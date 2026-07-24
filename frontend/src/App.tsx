@@ -128,11 +128,16 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: "Limits & Portfolio",
+    title: "Limits",
     items: [
       { key: "limits", label: "Limits" },
       { key: "disbursement", label: "Disbursement · CPs" },
       { key: "drawingpower", label: "Drawing Power" },
+    ],
+  },
+  {
+    title: "Portfolio & Monitoring",
+    items: [
       { key: "monitoring", label: "Monitoring · MER" },
       { key: "srm", label: "SRM · Renewals" },
       { key: "monitoringartifacts", label: "Monitoring Artifacts" },
@@ -253,9 +258,9 @@ export default function App() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     const stored = lsGet("helix.nav.collapsed", "");
     if (stored) { try { return JSON.parse(stored); } catch { /* fall through to curated default */ } }
-    // First-time user (no saved preference): keep the two secondary groups collapsed so
+    // First-time user (no saved preference): keep the secondary groups collapsed so
     // fewer options show upfront. A returning user's saved map is honoured verbatim.
-    return { "Limits & Portfolio": true, "Configure & Govern": true };
+    return { "Limits": true, "Portfolio & Monitoring": true, "Configure & Govern": true };
   });
   const [railCollapsed, setRailCollapsed] = useState(() => lsGet("helix.nav.rail", "0") === "1");
   const [navOpen, setNavOpen] = useState(false);   // mobile drawer
