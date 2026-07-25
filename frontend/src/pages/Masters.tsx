@@ -20,12 +20,16 @@ import {
  */
 const TYPES: { key: string; label: string }[] = [
   { key: "ACTOR_ROLE", label: "Actor roles (RBAC)" },
+  { key: "ACTION_ROLE", label: "Action → role catalogue (RBAC)" },
+  { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)" },
   { key: "MODEL_DEFINITION", label: "Scoring models (definitions)" },
   { key: "FINANCIAL_TEMPLATE", label: "Financial templates (charts of accounts)" },
+  { key: "PROJECTION_TEMPLATE", label: "Projection templates (proforma)" },
   { key: "ESG_BAND", label: "ESG bands (model-driven options)" },
   { key: "BENCHMARK", label: "Floating-rate benchmarks" },
   { key: "DEDUP_RULES", label: "Dedup rules" },
   { key: "NEGATIVE_LIST", label: "Negative list" },
+  { key: "RISK_FLAG", label: "Risk flags (screening)" },
   { key: "FACILITY_MASTER", label: "Facility master" },
   { key: "COLLATERAL_MASTER", label: "Collateral master" },
   { key: "COVENANT_LIBRARY", label: "Covenant library" },
@@ -33,6 +37,7 @@ const TYPES: { key: string; label: string }[] = [
   { key: "CHECKLIST_MASTER", label: "Documentation checklist" },
   { key: "DOC_TEMPLATE_MASTER", label: "Doc templates" },
   { key: "TNC_MASTER", label: "T&C master" },
+  { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)" },
   { key: "EMAIL_TEMPLATE", label: "Email templates" },
   { key: "INDUSTRY_BENCHMARK", label: "Industry benchmarks" },
   { key: "INACTIVITY_THRESHOLD", label: "Inactivity threshold" },
@@ -40,12 +45,14 @@ const TYPES: { key: string; label: string }[] = [
   { key: "CHARGE_AGENCY", label: "Charge agencies" },
   { key: "VALUATION_AGENCY", label: "Valuation agencies" },
   { key: "EXTERNAL_RATING_AGENCY", label: "External rating agencies" },
+  { key: "PEER_PRICING", label: "Peer / benchmark pricing" },
   { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks" },
   { key: "RAROC_FTP", label: "RAROC · FTP" },
   { key: "RAROC_CCF", label: "RAROC · CCF" },
   { key: "RAROC_LIQUIDITY_PREMIUM", label: "RAROC · liquidity premium" },
   { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost" },
   { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure" },
+  { key: "CODE_VALUE", label: "Code values (dropdown domains)" },
 ];
 
 export default function Masters() {

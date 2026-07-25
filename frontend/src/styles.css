@@ -1792,3 +1792,124 @@ tr.dt-row-selected td {
    .btnrow; the wrapper carries the `title` so the tooltip still shows while the
    button is disabled (a disabled <button> does not surface its own title). */
 .authz-gate { display: inline-block; }
+
+/* ============================ Guided config forms =========================
+   Shared styling for the guided (non-raw-JSON) config editors: the array-of-
+   objects "list" field in config-forms.tsx SchemaForm, the visual Model Builder
+   (sections / parameters / options / score-bands / iterative fields) and the
+   WORKFLOW_DEFINITION stage editor in RulePacks. Self-contained, prefixed
+   .cfgform-* so it merges cleanly. Reuses the shared design tokens. */
+
+/* --- Form ↔ Raw JSON toggle strip (Model Builder / Workflow editor) --- */
+.cfgform-mb-toolbar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: 10px 0 12px;
+}
+
+/* --- repeatable list field (masters) --- */
+.cfgform-list { margin: 4px 0 2px; }
+.cfgform-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;
+}
+.cfgform-list-label {
+  font-size: 12px; font-weight: 600; color: var(--ink); letter-spacing: .01em;
+}
+.cfgform-list-label.cfgform-sub-label { font-size: 11.5px; color: var(--ocean-7); text-transform: uppercase; letter-spacing: .05em; }
+.cfgform-list-label .req { color: var(--down); }
+.cfgform-list-hint { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.cfgform-list-empty {
+  font-size: 12px; color: var(--muted); font-style: italic;
+  padding: 8px 10px; border: 1px dashed var(--hairline); border-radius: var(--r-sm);
+  background: var(--surface-soft); margin-bottom: 6px;
+}
+.cfgform-addbtn { font-size: 11px; }
+
+/* one row of a list field = index chip + fields grid + controls */
+.cfgform-row {
+  display: flex; gap: 10px; align-items: flex-start;
+  border: 1px solid var(--hairline); border-radius: var(--r-md);
+  background: var(--surface-soft); padding: 10px 12px; margin-bottom: 8px;
+}
+.cfgform-row-idx {
+  flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%; background: var(--surface-strong); color: var(--muted);
+  font-size: 11px; font-weight: 600;
+}
+.cfgform-row-fields {
+  flex: 1 1 auto; min-width: 0;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px;
+}
+.cfgform-cell { min-width: 0; }
+.cfgform-row-ctrls { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; }
+
+/* control buttons (up / down / remove) */
+.cfgform-move, .cfgform-del {
+  width: 26px; height: 26px; padding: 0; line-height: 1;
+  border: 1px solid var(--hairline); border-radius: var(--r-sm);
+  background: var(--canvas); color: var(--body); cursor: pointer; font-size: 13px;
+}
+.cfgform-move:hover:not(:disabled) { border-color: var(--ocean-6); color: var(--ocean-7); }
+.cfgform-move:disabled { opacity: .4; cursor: not-allowed; }
+.cfgform-del:hover { border-color: var(--down); color: var(--down); background: #fdf2f4; }
+.cfgform-move:focus-visible, .cfgform-del:focus-visible { outline: 2px solid var(--ocean-6); outline-offset: 1px; }
+
+/* --- Model Builder blocks (sections) + parameters --- */
+.cfgform-mb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.cfgform-mb-note {
+  font-size: 11.5px; color: var(--muted); margin-top: 10px;
+  padding: 8px 10px; border-left: 3px solid var(--det); background: var(--det-soft); border-radius: var(--r-sm);
+}
+.cfgform-mb-sections { margin-top: 14px; }
+
+.cfgform-block {
+  border: 1px solid var(--hairline); border-radius: var(--r-md);
+  background: var(--surface-soft); padding: 12px 14px; margin-bottom: 12px;
+}
+.cfgform-block-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--hairline-soft);
+}
+.cfgform-block-title { font-size: 12.5px; font-weight: 600; color: var(--ocean-7); }
+
+.cfgform-mb-questions { margin-top: 10px; }
+.cfgform-q {
+  border: 1px solid var(--hairline-soft); border-radius: var(--r-sm);
+  background: var(--canvas); padding: 10px 12px; margin-bottom: 8px;
+}
+.cfgform-q-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+}
+.cfgform-q-title { font-size: 12px; font-weight: 600; color: var(--ink); font-family: ui-monospace, Menlo, monospace; }
+
+/* a sub-panel inside a parameter (source / options / score-bands / iterative) */
+.cfgform-sub {
+  margin-top: 8px; padding: 8px 10px;
+  border: 1px dashed var(--hairline); border-radius: var(--r-sm); background: var(--surface-soft);
+}
+.cfgform-sub-head {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--muted); font-weight: 600; margin-bottom: 6px;
+}
+
+/* compact inline rows (options / score-bands / iterative fields) */
+.cfgform-mb-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.cfgform-inline-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cfgform-inline-row input, .cfgform-inline-row select { width: auto; }
+.cfgform-inline-grow { flex: 1 1 120px; min-width: 90px; }
+.cfgform-inline-num { flex: 0 0 92px; width: 92px; }
+.cfgform-inline-sel { flex: 0 0 auto; }
+.cfgform-inline-tag {
+  flex: 0 0 auto; font-size: 10px; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--muted); background: var(--surface-strong); border-radius: var(--r-sm); padding: 2px 6px;
+}
+.cfgform-inline-when { flex: 0 0 auto; font-size: 11px; color: var(--muted); }
+
+@media (max-width: 760px) {
+  .cfgform-row-fields, .cfgform-mb-grid { grid-template-columns: 1fr; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .cfgform-del:hover { background: rgba(178,0,35,.14); }
+}
+:root[data-theme="dark"] .cfgform-del:hover { background: rgba(178,0,35,.14); }
