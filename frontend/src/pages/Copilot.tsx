@@ -1,16 +1,15 @@
 import CopilotPanel from "../CopilotPanel";
-import { Card, GovFlow } from "../ui";
+import { Card, GovFlow, InfoDot } from "../ui";
 
 export default function Copilot() {
   return (
     <div className="grid">
       {/* Governance banner — same pattern as Risk Lab / Pricing Lab */}
       <div className="gov-banner">
-        <h3>Ask anything. Credit Intel answers from your data — or refuses.</h3>
-        <div className="gb-sub">
+        <h3>Ask anything. Credit Intel answers from your data — or refuses. <InfoDot text={<>
           A persona-scoped, grounded-and-cited, <b>non-binding</b> conversational layer that fans out read-only across the
           nine services. It refuses to fabricate, and refuses credit-consequential actions — routing them to the gated workflow.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>Persona-scoped</b> · 8 roles</span>
           <span className="gb-chip"><b>Grounded</b> · cites the service + endpoint</span>

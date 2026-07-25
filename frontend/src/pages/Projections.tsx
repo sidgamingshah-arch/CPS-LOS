@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { origination, projections } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, useAsync } from "../ui";
 
 const fmtN = (v: any) =>
   typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "—";
@@ -50,12 +50,11 @@ export default function Projections() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>FINANCIAL PROJECTIONS</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>FINANCIAL PROJECTIONS <InfoDot text={<>
           Multi-year proforma from base-year actuals × driver assumptions × a configurable
           PROJECTION_TEMPLATE. Deterministic and <em>advisory</em> — it never moves the
           authoritative rating, capital or pricing.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="USER · ASSUMPTIONS" human="HUMAN · CONFIRMS" note="PROFORMA DETERMINISTIC" />
         </span>

@@ -973,9 +973,48 @@ export function SimChip({ label = "SIMULATED", title }: { label?: string; title?
   );
 }
 
-/** A compact hover-info affordance — replaces verbose on-screen design blurbs with a tooltip. */
-export function InfoDot({ text }: { text: string }) {
-  return <span className="info-dot" tabIndex={0} role="note" aria-label={text} title={text}>ⓘ</span>;
+/**
+ * A compact info affordance — collapses a verbose on-screen blurb behind an ⓘ button that reveals
+ * the full text on HOVER or CLICK (click pins it open; Escape / outside-click / re-click closes).
+ * Replaces heavy inline header/hero copy without truncating it (native `title=` clipped long
+ * strings and never wrapped). `title` gives the popover an optional heading; `align="right"` flips
+ * the popover to open leftward for dots that sit near the right screen edge.
+ */
+export function InfoDot({ text, title, align = "left" }: { text: React.ReactNode; title?: string; align?: "left" | "right" }) {
+  const [open, setOpen] = useState(false);
+  const popId = useId();
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <span className="info-dot-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="info-dot"
+        aria-label={title ? `${title} — more information` : "More information"}
+        aria-expanded={open}
+        aria-describedby={popId}
+        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
+      >
+        ⓘ
+      </button>
+      <span id={popId} className={"info-dot-pop" + (open ? " open" : "") + (align === "right" ? " right" : "")} role="note">
+        {title && <b className="info-dot-pop-title">{title}</b>}
+        {text}
+      </span>
+    </span>
+  );
 }
 
 /* ============================================================================

@@ -19,6 +19,7 @@ import {
   EmptyState,
   Field,
   GovFlow,
+  InfoDot,
   Modal,
   Stat,
   Unchanged,
@@ -118,12 +119,11 @@ export default function Groups() {
     <div className="grid">
       {/* ── Governance banner ── */}
       <div className="gov-banner">
-        <h3>One group. One rollup. Member figures never move.</h3>
-        <div className="gb-sub">
+        <h3>One group. One rollup. Member figures never move. <InfoDot text={<>
           AI suggests the parent group from name + identifier fuzziness. A human still tags it. Group
           insights and the combined credit proposal aggregate every member's <b>authoritative</b>
           {" "}grade, capital and pricing — quoting them verbatim, never recomputing.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI · ADVISORY</b> group identification</span>
           <span className="gb-chip"><b>HUMAN-GATED</b> tag · sign-off</span>

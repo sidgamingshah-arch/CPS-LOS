@@ -5,7 +5,7 @@ import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
   type RoleWorkspaceMap,
 } from "./role-scope";
-import { Toast, AiBadge, HumanBadge, DeterministicBadge, GovernanceStrip } from "./ui";
+import { Toast, AiBadge, HumanBadge, DeterministicBadge, GovernanceStrip, InfoDot } from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -469,8 +469,12 @@ export default function App() {
             <div className="topbar-left">
               <button className="hamburger" aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>≡</button>
               <div>
-                <div className="crumb">{CRUMB[view] || ""}</div>
-                <h2 style={{ margin: 0 }}>{title}</h2>
+                {/* The screen's descriptive blurb (long "information item") now lives behind an ⓘ
+                    rather than as a heavy always-on crumb line — hover or click to read it. */}
+                <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 4 }}>
+                  {title}
+                  {CRUMB[view] && <InfoDot title={title} text={CRUMB[view]} />}
+                </h2>
               </div>
               {showDealChip && (
                 <button className="cmdk-btn" title="Open the deal workspace" onClick={() => nav("workspace", ref)}>

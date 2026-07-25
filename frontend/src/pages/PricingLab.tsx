@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, Stat, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Stat, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
@@ -223,11 +223,10 @@ export default function PricingLab() {
     <div className="grid">
       {/* Governance banner */}
       <div className="gov-banner">
-        <h3>Optimise freely. The price of record stays preserved.</h3>
-        <div className="gb-sub">
+        <h3>Optimise freely. The price of record stays preserved. <InfoDot text={<>
           The goal-seek optimiser explores rate, fee and collateral mixes; concessions route through a
           maker-checker authority workflow. Through all of it, the <b>authoritative pricing is never overwritten</b>.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · scenario optimiser</span>
           <span className="gb-chip"><b>Human</b> · concession approval (SoD, 1–2 levels)</span>
@@ -683,7 +682,7 @@ export default function PricingLab() {
                       ? (k === "ftp" && typeof (v as any).ftp === "number"
                           ? `${fmt.pct((v as any).ftp)} · ${(v as any).source ?? ""}` +
                             ((v as any).behaviourType ? ` · ${(v as any).behaviourType} ${(v as any).behaviouralMonths}m` : "")
-                          : JSON.stringify(v))
+                          : Object.entries(v as Record<string, unknown>).map(([kk, vv]) => `${kk}: ${vv}`).join(" · "))
                       : numVal !== null
                       ? isRate
                         ? fmt.pct(numVal)

@@ -15,7 +15,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { masters, reports, ReportDefinition, ReportResult } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, useAsync,
+  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, useAsync,
 } from "../ui";
 import { useCodes } from "../code-values";
 
@@ -234,12 +234,11 @@ export default function ReportBuilder() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>AD-HOC REPORT BUILDER</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>AD-HOC REPORT BUILDER <InfoDot text={<>
           Drag fields from a <em>whitelisted</em> dataset into the zones; the engine
           aggregates the system-of-record book and never mutates a figure. Saved
           definitions go through master maker-checker.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="USER · DEFINES" human="HUMAN · APPROVES SAVED DEF" note="FIGURES DETERMINISTIC" />
         </span>

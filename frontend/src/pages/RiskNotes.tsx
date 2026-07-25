@@ -3,7 +3,7 @@ import { origination, risk, riskNotes, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AiBadge, Badge, Button, Card, Col, DataTable, EmptyState, Field, GovSplit,
-  GradeBadge, HumanBadge, Stat, Unchanged, statusTone, useAsync,
+  GradeBadge, HumanBadge, InfoDot, Stat, Unchanged, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -60,11 +60,10 @@ export default function RiskNotes() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <h3>The risk function's own opinion — recorded, reviewed, approved. The rating never moves.</h3>
-        <div className="gb-sub">
+        <h3>The risk function's own opinion — recorded, reviewed, approved. The rating never moves. <InfoDot text={<>
           An Independent Risk Note is a governed <b>opinion record</b>, distinct from the statistical RAG overlay.
           It forms a view <i>about</i> the deterministic rating and quotes a snapshot of it — but writes nothing back.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · optional advisory draft</span>
           <span className="gb-chip"><b>Human</b> · authors, reviews, approves (SoD)</span>

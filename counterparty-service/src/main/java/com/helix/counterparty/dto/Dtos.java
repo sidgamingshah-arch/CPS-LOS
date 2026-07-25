@@ -31,6 +31,13 @@ public final class Dtos {
             boolean adverseMedia,
             boolean highRiskJurisdiction,
             boolean complexOwnership,
+            // Owning Relationship Manager. Drives coverage + segregation-of-duties. Optional on the
+            // wire — the service defaults it to the creating actor when blank (the maker still owns).
+            String rmId,
+            // Free-text borrower-GROUP tag (e.g. "MERIDIAN_GROUP"). Optional; when present the service
+            // find-or-creates a CounterpartyGroup by name and tags this obligor to it for combined
+            // exposure / group decisioning. Empty = ungrouped.
+            String groupTag,
             // Config-defined risk flags BEYOND the six typed booleans above (RISK_FLAG master keys
             // -> boolean). Optional/nullable; lets a newly-authored catalogue flag be captured
             // without a schema change. The six known keys still ride the typed booleans.

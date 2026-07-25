@@ -11,7 +11,7 @@
 import { useState } from "react";
 import { config, governance, masters } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, InfoDot, useAsync } from "../ui";
 
 export default function Governance() {
   const { actor, notify } = useApp();
@@ -72,13 +72,12 @@ export default function Governance() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <h3>AI off-switch — capability-level, jurisdiction-overridable.</h3>
-        <div className="gb-sub">
+        <h3>AI off-switch — capability-level, jurisdiction-overridable. <InfoDot text={<>
           Every governed AI capability is listed below. Disabling a capability
           blocks the endpoint server-side (HTTP 403) <b>and</b> hides the surface
           from this nav. A jurisdiction override (e.g. AE-CBUAE) layers on top of
           the default record and applies only to deals in that jurisdiction.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>SERVER-SIDE 403</b> enforced</span>
           <span className="gb-chip"><b>UI HIDE</b> on disable</span>

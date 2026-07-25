@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, models, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
@@ -295,11 +295,10 @@ export default function RiskLab() {
     <div className="grid">
       {/* Governance banner */}
       <div className="gov-banner">
-        <h3>AI recommends. Humans decide. The rating of record never moves.</h3>
-        <div className="gb-sub">
+        <h3>AI recommends. Humans decide. The rating of record never moves. <InfoDot text={<>
           Risk Lab runs statistical RAG scoring and macro stress overlays as <b>advisory, non-binding</b> signals.
           They read the same ratios the deterministic scorecard reads — but they never rewrite the authoritative rating.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · advisory overlays</span>
           <span className="gb-chip"><b>Human</b> · credit decision</span>

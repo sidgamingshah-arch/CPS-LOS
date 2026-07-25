@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { config, fmt } from "../api";
 import { useApp } from "../app-context";
 import { Badge, Button, Card, Field, useAsync } from "../ui";
-import { JsonDiff, NumberInput, PayloadEditor, RationaleBox } from "../config-forms";
+import { JsonDiff, NumberInput, PayloadEditor, PayloadView, RationaleBox } from "../config-forms";
 
 const TYPES = [
   "CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "LGD_MAP",
@@ -125,7 +125,10 @@ export default function RulePacks() {
                 <small className="prov">
                   Policy: {pack.policySignedOffBy || "—"} · Model risk: {pack.modelRiskSignedOffBy || "—"}
                 </small>
-                <pre className="trace" style={{ marginTop: 10 }}>{JSON.stringify(pack.payload, null, 2)}</pre>
+                <div style={{ marginTop: 10 }}>
+                  <div className="sub" style={{ marginBottom: 4 }}>Pack parameters</div>
+                  <PayloadView payload={pack.payload} />
+                </div>
               </>
             ) : <div className="muted">No pack of this type for {active}.</div>}
           </Card>

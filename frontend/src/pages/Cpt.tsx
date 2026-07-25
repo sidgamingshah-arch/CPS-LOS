@@ -17,6 +17,7 @@ import {
   EmptyState,
   Field,
   GovFlow,
+  InfoDot,
   Stat,
   Unchanged,
   useAsync,
@@ -91,12 +92,11 @@ export default function Cpt() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <h3>Plan the relationship. Figures stay deterministic.</h3>
-        <div className="gb-sub">
+        <h3>Plan the relationship. Figures stay deterministic. <InfoDot text={<>
           Auto-drafted from the counterparty record, every live application's envelope, the
           risk-service rating/pricing/RAROC, and the immutable audit trail. The RM signs the plan;
           rating, capital and pricing are <b>not</b> mutated by this module.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI · ADVISORY</b> wallet sizing + nudges</span>
           <span className="gb-chip"><b>HUMAN-GATED</b> RM sign-off</span>

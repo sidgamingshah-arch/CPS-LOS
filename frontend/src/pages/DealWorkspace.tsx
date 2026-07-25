@@ -13,6 +13,31 @@ const FALLBACK_REASON = "OTHER";
 function line(v: number) {
   return { value: v, sourceDocument: "audited_financials_FY24.pdf", sourcePage: "P12", coordinates: "tbl1", confidence: 0.97 };
 }
+
+/** Human label for a trace key. The capital-trace keys are camelCase (nominalExposure,
+ *  appliedRiskWeight, …), so — unlike the enum-token `humanize` — split on case boundaries too
+ *  and title-case, without lower-casing the rest (keeps acronyms like RWA/EAD/CRM intact). */
+function labelizeKey(k: string): string {
+  return k
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")   // camelCase -> "camel Case"
+    .replace(/[_-]+/g, " ")                     // snake / kebab -> space
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+/** Compact one-line rendering of a capital-trace value (number/bool/string/array/object) for the
+ *  readable trace table that replaced the raw JSON dump. */
+function formatTraceValue(v: any): string {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : String(v);
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (Array.isArray(v)) return v.length ? v.map(formatTraceValue).join(", ") : "—";
+  if (typeof v === "object") {
+    return Object.entries(v).map(([k, vv]) => `${k}: ${formatTraceValue(vv)}`).join("  ·  ");
+  }
+  return String(v);
+}
 const SAMPLE_PERIODS = {
   periods: [
     { label: "FY2024", gaap: "IND_AS", currency: "INR", lines: {
@@ -517,7 +542,24 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           </div>
           {expl.data && <div className="gate" style={{ marginTop: 10 }}>AI explanation (grounded, quotes engine values): {expl.data.explanation}</div>}
         </div>
-        <div><h4>Computation trace</h4><pre className="trace">{JSON.stringify(capital.trace, null, 2)}</pre></div>
+        <div><h4>Computation trace</h4><TraceView trace={capital.trace} /></div>
+      </div>
+    );
+  }
+
+  /** Renders the deterministic capital computation trace as a readable key/value table (was a raw
+   *  JSON dump). Nested objects/arrays are flattened to a compact one-line summary per row. */
+  function TraceView({ trace }: { trace: any }) {
+    const entries = Object.entries(trace || {});
+    if (entries.length === 0) return <div className="muted">No trace available.</div>;
+    return (
+      <div className="kv">
+        {entries.map(([k, v]) => (
+          <Fragment key={k}>
+            <div className="k">{labelizeKey(k)}</div>
+            <div className="v mono">{formatTraceValue(v)}</div>
+          </Fragment>
+        ))}
       </div>
     );
   }

@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fmt, workflow, WorkflowInstance, WorkflowStage, WorkflowView } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, InfoDot, useAsync } from "../ui";
 
 function StatusBadge({ s }: { s: string }) {
   const map: Record<string, string> = {
@@ -125,12 +125,11 @@ export default function WorkflowTracker() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>WORKFLOW TRACKER</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>WORKFLOW TRACKER <InfoDot text={<>
           The lifecycle visualised from the seeded <code>WORKFLOW_DEFINITION</code> pack.
           Stage advances respect the pack's <code>humanGate</code> + <code>autonomy</code> contract;
           authoritative figures (rating, capital, pricing) are <em>never</em> touched by this surface.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="AI · STAGES ADVISORY" human="HUMAN · GATES BINDING" />
         </span>

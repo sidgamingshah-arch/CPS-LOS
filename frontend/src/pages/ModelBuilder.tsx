@@ -17,7 +17,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { masters, models } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge, InfoDot, useAsync } from "../ui";
 import { JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
 
 const STARTER = {
@@ -486,12 +486,11 @@ export default function ModelBuilder() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>MODEL BUILDER</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>MODEL BUILDER <InfoDot text={<>
           Configure scoring models as data — sections (qualitative + quantitative), typed questions
           (dropdown / input / number / iterative), visibility rules, min/max-answered constraints,
           master-driven options, weighted composite. Definitions are maker-checker governed.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="USER · CONFIGURES" human="HUMAN · APPROVES DEFINITION" note="SCORING DETERMINISTIC" />
         </span>
@@ -509,7 +508,7 @@ export default function ModelBuilder() {
                     <tr key={r.id}>
                       <td><b>{r.payload?.modelKey || r.recordKey}</b><div className="muted" style={{ fontSize: 11 }}>{r.payload?.displayName}</div></td>
                       <td className="mono" style={{ fontSize: 11 }}>
-                        {JSON.stringify(r.payload?.selector || {})}
+                        {Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "—"}
                       </td>
                       <td className="mono">v{r.version}</td>
                       <td><PayloadView payload={r.payload} /></td>

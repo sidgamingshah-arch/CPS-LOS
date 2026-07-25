@@ -8,23 +8,25 @@ import {
 import { useCodes } from "../code-values";
 import { differsFromCreator } from "../authz";
 
-// A SAMPLE ownership structure that pre-fills the UBO editor — a placeholder to edit, NOT real
-// data. The graph is whatever a human declares here; the backend runs a deterministic ownership
-// roll-up on it (no registry pull, no AI).
-const SAMPLE_UBO = JSON.stringify({
-  nodes: [
-    { key: "ROOT", name: "(this counterparty)", type: "ROOT", country: "IN", confidence: 1.0 },
-    { key: "HOLDCO", name: "Holding Co", type: "ENTITY", country: "IN", confidence: 1.0 },
-    { key: "P1", name: "Promoter One", type: "PERSON", country: "IN", confidence: 0.95 },
-    { key: "P2", name: "Promoter Two", type: "PERSON", country: "AE", confidence: 0.7 },
-  ],
-  edges: [
-    { parent: "HOLDCO", child: "ROOT", ownershipPct: 0.8 },
-    { parent: "P1", child: "HOLDCO", ownershipPct: 0.6 },
-    { parent: "P1", child: "ROOT", ownershipPct: 0.1 },
-    { parent: "P2", child: "HOLDCO", ownershipPct: 0.4 },
-  ],
-}, null, 2);
+// The declared ownership graph the UBO editor edits. Shape mirrors the backend resolve contract:
+// a flat node list + directed parent→child ownership edges. The graph is whatever a human declares
+// — not pulled from any registry and not AI-generated; the backend runs a deterministic roll-up.
+type UboNode = { key: string; name: string; type: "ROOT" | "ENTITY" | "PERSON"; country: string; confidence: number };
+type UboEdge = { parent: string; child: string; ownershipPct: number };
+
+// A SAMPLE ownership structure that pre-fills the editor — a placeholder to edit, NOT real data.
+const SAMPLE_UBO_NODES: UboNode[] = [
+  { key: "ROOT", name: "(this counterparty)", type: "ROOT", country: "IN", confidence: 1.0 },
+  { key: "HOLDCO", name: "Holding Co", type: "ENTITY", country: "IN", confidence: 1.0 },
+  { key: "P1", name: "Promoter One", type: "PERSON", country: "IN", confidence: 0.95 },
+  { key: "P2", name: "Promoter Two", type: "PERSON", country: "AE", confidence: 0.7 },
+];
+const SAMPLE_UBO_EDGES: UboEdge[] = [
+  { parent: "HOLDCO", child: "ROOT", ownershipPct: 0.8 },
+  { parent: "P1", child: "HOLDCO", ownershipPct: 0.6 },
+  { parent: "P1", child: "ROOT", ownershipPct: 0.1 },
+  { parent: "P2", child: "HOLDCO", ownershipPct: 0.4 },
+];
 
 /** RISK_FLAG recordKey -> the typed boolean field on the create request (the historical 6). */
 const KNOWN_FLAG_FIELD: Record<string, string> = {
@@ -511,12 +513,39 @@ export default function Counterparties() {
     const cp = useAsync(() => counterparty.get(id), [id]);
     const hits = useAsync(() => counterparty.screening(id), [id]);
     const ubo = useAsync(() => counterparty.ubo(id), [id]);
-    const [uboText, setUboText] = useState(SAMPLE_UBO);
+    const [uboNodes, setUboNodes] = useState<UboNode[]>(SAMPLE_UBO_NODES);
+    const [uboEdges, setUboEdges] = useState<UboEdge[]>(SAMPLE_UBO_EDGES);
     const [tab, setTab] = useState("profile");
 
     const act = async (fn: () => Promise<any>, ok: string) => {
       try { await fn(); notify(ok); cp.reload(); hits.reload(); ubo.reload(); onChange(); }
       catch (e: any) { notify(e.message, true); }
+    };
+    const patchNode = (i: number, patch: Partial<UboNode>) =>
+      setUboNodes((ns) => ns.map((n, j) => (j === i ? { ...n, ...patch } : n)));
+    const patchEdge = (i: number, patch: Partial<UboEdge>) =>
+      setUboEdges((es) => es.map((e, j) => (j === i ? { ...e, ...patch } : e)));
+    const resolveUboGraph = () => {
+      // Client-side sanity checks before the deterministic backend roll-up (same {nodes,edges}
+      // contract the raw-JSON editor used — we just build it from the structured rows now).
+      // Drop fully-blank scaffolding rows (an untouched "+ Add party"/"+ Add link") so they don't
+      // reach the backend's @NotBlank check as an opaque 400.
+      const cleanNodes = uboNodes
+        .map((n) => ({ ...n, key: n.key.trim() }))
+        .filter((n) => n.key !== "" || n.name.trim() !== "");
+      if (cleanNodes.length === 0) { notify("Declare at least one party", true); return; }
+      const incomplete = cleanNodes.find((n) => !n.key || !n.name.trim());
+      if (incomplete) { notify("Each party needs both a key and a name", true); return; }
+      const keys = cleanNodes.map((n) => n.key);
+      if (new Set(keys).size !== keys.length) { notify("Party keys must be unique", true); return; }
+      const cleanEdges = uboEdges.filter((e) => e.parent || e.child);
+      const dangling = cleanEdges.find((e) => !keys.includes(e.parent) || !keys.includes(e.child));
+      if (dangling) { notify("Every ownership link must connect two declared parties", true); return; }
+      const body = {
+        nodes: cleanNodes,
+        edges: cleanEdges.map((e) => ({ parent: e.parent, child: e.child, ownershipPct: e.ownershipPct })),
+      };
+      act(() => counterparty.resolveUbo(id, body, actor), "UBO resolved");
     };
     const ingestFeed = async () => {
       const c = cp.data;
@@ -660,15 +689,80 @@ export default function Counterparties() {
                 </table>
               )}
               <div className="spacer" />
-              <Field label="Declared ownership structure (editable JSON)"
-                hint="Pre-filled with a SAMPLE placeholder — replace with the counterparty's declared structure.">
-                <textarea rows={8} className="mono" value={uboText} onChange={(e) => setUboText(e.target.value)} />
-              </Field>
-              <div style={{ margin: "4px 0" }}><SimChip label="SAMPLE" title="This is a placeholder ownership structure to edit — not real data." /> sample structure — edit before resolving</div>
-              <Button kind="ghost" onClick={() => {
-                try { const body = JSON.parse(uboText); act(() => counterparty.resolveUbo(id, body, actor), "UBO resolved"); }
-                catch { notify("Invalid JSON", true); }
-              }}>Resolve UBO graph</Button>
+              {/* STRUCTURED ownership editor — replaces the old raw-JSON textarea. The human declares
+                  parties + directed ownership links in a form; we assemble the {nodes,edges} the
+                  deterministic backend roll-up expects. No JSON on screen. */}
+              <div className="flexbetween" style={{ marginBottom: 4 }}>
+                <b style={{ fontSize: 13 }}>Declared ownership structure</b>
+                <span className="sub"><SimChip label="SAMPLE" title="Placeholder ownership structure to edit — not real data." /> edit before resolving</span>
+              </div>
+
+              <div className="sub" style={{ margin: "8px 0 4px" }}>
+                Parties
+                <InfoDot text="Every party in the ownership chain: the counterparty itself (ROOT), intermediate holding entities (ENTITY) and natural-person promoters (PERSON). Confidence 0–1 is how certain the declared identity is; low-confidence persons are routed to review." />
+              </div>
+              <div className="scroll-x">
+                <table className="ubo-edit">
+                  <thead><tr><th>Key</th><th>Name</th><th>Type</th><th>Country</th><th className="num">Confidence</th><th aria-label="remove" /></tr></thead>
+                  <tbody>
+                    {uboNodes.map((n, i) => (
+                      <tr key={i}>
+                        <td><input value={n.key} onChange={(e) => patchNode(i, { key: e.target.value.replace(/\s+/g, "") })} placeholder="KEY" /></td>
+                        <td><input value={n.name} onChange={(e) => patchNode(i, { name: e.target.value })} placeholder="Legal / person name" /></td>
+                        <td>
+                          <select value={n.type} onChange={(e) => patchNode(i, { type: e.target.value as UboNode["type"] })}>
+                            <option value="ROOT">ROOT</option>
+                            <option value="ENTITY">ENTITY</option>
+                            <option value="PERSON">PERSON</option>
+                          </select>
+                        </td>
+                        <td><input value={n.country} onChange={(e) => patchNode(i, { country: e.target.value })} placeholder="IN" /></td>
+                        <td className="num"><input type="number" min={0} max={1} step={0.05} value={n.confidence}
+                          onChange={(e) => patchNode(i, { confidence: Number(e.target.value) })} /></td>
+                        <td><button className="btn subtle iconbtn" aria-label="Remove party"
+                          onClick={() => { setUboNodes((ns) => ns.filter((_, j) => j !== i)); }}>✕</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Button kind="subtle" onClick={() => setUboNodes((ns) => [...ns, { key: "", name: "", type: "PERSON", country: c.country || "IN", confidence: 0.9 }])}>+ Add party</Button>
+
+              <div className="sub" style={{ margin: "14px 0 4px" }}>
+                Ownership links
+                <InfoDot text="A directed “parent owns child” link with the ownership fraction (0–1, e.g. 0.6 = 60%). Effective ownership is the deterministic product of fractions along every path to a party; ≥10% flags a UBO." />
+              </div>
+              <div className="scroll-x">
+                <table className="ubo-edit">
+                  <thead><tr><th>Parent (owner)</th><th>Child (owned)</th><th className="num">Ownership</th><th aria-label="remove" /></tr></thead>
+                  <tbody>
+                    {uboEdges.map((ed, i) => (
+                      <tr key={i}>
+                        <td>
+                          <select value={ed.parent} onChange={(e) => patchEdge(i, { parent: e.target.value })}>
+                            <option value="">— select —</option>
+                            {uboNodes.map((n, j) => <option key={j} value={n.key}>{n.key || "(unnamed)"}</option>)}
+                          </select>
+                        </td>
+                        <td>
+                          <select value={ed.child} onChange={(e) => patchEdge(i, { child: e.target.value })}>
+                            <option value="">— select —</option>
+                            {uboNodes.map((n, j) => <option key={j} value={n.key}>{n.key || "(unnamed)"}</option>)}
+                          </select>
+                        </td>
+                        <td className="num"><input type="number" min={0} max={1} step={0.05} value={ed.ownershipPct}
+                          onChange={(e) => patchEdge(i, { ownershipPct: Number(e.target.value) })} /></td>
+                        <td><button className="btn subtle iconbtn" aria-label="Remove link"
+                          onClick={() => { setUboEdges((es) => es.filter((_, j) => j !== i)); }}>✕</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Button kind="subtle" onClick={() => setUboEdges((es) => [...es, { parent: "", child: "", ownershipPct: 0 }])}>+ Add link</Button>
+
+              <div className="spacer" />
+              <Button onClick={resolveUboGraph}>Resolve UBO graph</Button>
             </div>
           )}
 
