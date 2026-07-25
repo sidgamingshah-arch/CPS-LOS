@@ -561,27 +561,49 @@ public class MasterSeeder implements CommandLineRunner {
      * never a credit figure.</p>
      */
     private void seedBorrowerProfilePolicies() {
-        // The seven tabs + the fields that count toward each tab's completeness meter. All advisory
-        // (mandatory:false) by default — admins flip the ones they want to enforce per regime.
-        java.util.List<Map<String, Object>> tabs = java.util.List.of(
-                tab("constitution", "Constitution & Registration", false, "incorporationDate", "ownershipType"),
-                tab("addresses", "Addresses & Contact", false, "addresses"),
-                tab("business", "Business Profile", false, "natureOfBusiness", "industryCode"),
-                tab("management", "Management & Governance", false, "keyPersons"),
-                tab("ownership", "Ownership & Group", false, "shareholding"),
-                tab("banking", "Banking & Credit", false, "bankingArrangement"),
-                tab("compliance", "Compliance & Regulatory", false, "customerRiskCategory"));
+        // FIELD-LEVEL policy: each tab lists field overrides {key, mandatory, hidden}. A field the
+        // policy doesn't list defaults to mandatory:false, hidden:false — the screen renders the full
+        // known field set and applies these overrides. mandatory:true HARD-GATES CDD sign-off;
+        // hidden:true removes the field from the screen. All admin-editable (maker-checker).
+
+        // DEFAULT + AE-CBUAE — advisory (no mandatory field, nothing gated).
+        java.util.List<Map<String, Object>> advisory = java.util.List.of(
+                tabF("constitution", "Constitution & Registration"),
+                tabF("addresses", "Addresses & Contact"),
+                tabF("business", "Business Profile"),
+                tabF("management", "Management & Governance"),
+                tabF("ownership", "Ownership & Group"),
+                tabF("banking", "Banking & Credit"),
+                tabF("compliance", "Compliance & Regulatory"));
         masters.seedActive("BORROWER_PROFILE_POLICY", "DEFAULT", null, map(
-                "label", "Default borrower-profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "", "tabs", tabs));
-        masters.seedActive("BORROWER_PROFILE_POLICY", "IN-RBI", null, map(
-                "label", "India (RBI) borrower-profile policy (advisory)", "jurisdiction", "IN-RBI", "segment", "", "tabs", tabs));
+                "label", "Default borrower-profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "", "tabs", advisory));
         masters.seedActive("BORROWER_PROFILE_POLICY", "AE-CBUAE", null, map(
-                "label", "UAE (CBUAE) borrower-profile policy (advisory)", "jurisdiction", "AE-CBUAE", "segment", "", "tabs", tabs));
+                "label", "UAE (CBUAE) borrower-profile policy (advisory)", "jurisdiction", "AE-CBUAE", "segment", "", "tabs", advisory));
+
+        // IN-RBI — curated-minimal HARD gate: incorporation date + ownership type + customer risk
+        // category must be captured before CDD sign-off. Everything else advisory. Tighten per field
+        // any time in the admin policy editor.
+        masters.seedActive("BORROWER_PROFILE_POLICY", "IN-RBI", null, map(
+                "label", "India (RBI) borrower-profile policy", "jurisdiction", "IN-RBI", "segment", "",
+                "tabs", java.util.List.of(
+                        tabF("constitution", "Constitution & Registration",
+                                field("incorporationDate", true, false), field("ownershipType", true, false)),
+                        tabF("addresses", "Addresses & Contact"),
+                        tabF("business", "Business Profile"),
+                        tabF("management", "Management & Governance"),
+                        tabF("ownership", "Ownership & Group"),
+                        tabF("banking", "Banking & Credit"),
+                        tabF("compliance", "Compliance & Regulatory",
+                                field("customerRiskCategory", true, false)))));
     }
 
-    private Map<String, Object> tab(String key, String label, boolean mandatory, String... requiredFields) {
-        return map("key", key, "label", label, "mandatory", mandatory,
-                "requiredFields", java.util.List.of((Object[]) requiredFields));
+    @SafeVarargs
+    private final Map<String, Object> tabF(String key, String label, Map<String, Object>... fields) {
+        return map("key", key, "label", label, "fields", java.util.List.of(fields));
+    }
+
+    private Map<String, Object> field(String key, boolean mandatory, boolean hidden) {
+        return map("key", key, "mandatory", mandatory, "hidden", hidden);
     }
 
     // ---------------------------------------------------------------- peer / benchmark pricing

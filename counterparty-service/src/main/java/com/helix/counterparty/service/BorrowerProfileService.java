@@ -42,7 +42,8 @@ public class BorrowerProfileService {
     @Transactional(readOnly = true)
     public BorrowerProfileView getProfile(Long id) {
         Counterparty cp = cp(id);
-        return new BorrowerProfileView(cp.getId(), cp.getReference(), toData(cp), completenessFor(cp));
+        Map<String, Object> policy = config.borrowerProfilePolicy(cp.getJurisdiction(), cp.getSegment());
+        return new BorrowerProfileView(cp.getId(), cp.getReference(), toData(cp), completeness(cp, policy), policy);
     }
 
     @Transactional
@@ -50,13 +51,14 @@ public class BorrowerProfileService {
         Counterparty cp = cp(id);
         applyData(cp, d);
         Counterparty saved = repository.save(cp);
-        ProfileCompleteness pc = completenessFor(saved);
+        Map<String, Object> policy = config.borrowerProfilePolicy(saved.getJurisdiction(), saved.getSegment());
+        ProfileCompleteness pc = completeness(saved, policy);
         audit.human(actor, "BORROWER_PROFILE_UPDATED", "Counterparty", saved.getReference(),
                 "Updated extended borrower profile (%.0f%% complete%s)".formatted(
                         pc.overallPct(), pc.signOffBlocked() ? ", mandatory tabs outstanding" : ""),
                 Map.of("overallPct", pc.overallPct(), "signOffBlocked", pc.signOffBlocked(),
                         "blockingTabs", pc.blockingTabs()));
-        return new BorrowerProfileView(saved.getId(), saved.getReference(), toData(saved), pc);
+        return new BorrowerProfileView(saved.getId(), saved.getReference(), toData(saved), pc, policy);
     }
 
     private Counterparty cp(Long id) {
@@ -65,14 +67,20 @@ public class BorrowerProfileService {
 
     // ---------------------------------------------------------------- completeness
 
-    /**
-     * Per-tab completeness against the resolved BORROWER_PROFILE_POLICY. A tab is COMPLETE when every
-     * one of its policy-required fields is filled; a MANDATORY tab that is not complete blocks CDD
-     * sign-off. Overall % is field-level across all required fields (empty policy ⇒ 100%).
-     */
-    @SuppressWarnings("unchecked")
+    /** Fetch the resolved policy and compute completeness (used by the verifyKyc gate). */
     public ProfileCompleteness completenessFor(Counterparty cp) {
-        Map<String, Object> policy = config.borrowerProfilePolicy(cp.getJurisdiction(), cp.getSegment());
+        return completeness(cp, config.borrowerProfilePolicy(cp.getJurisdiction(), cp.getSegment()));
+    }
+
+    /**
+     * FIELD-LEVEL completeness against the resolved BORROWER_PROFILE_POLICY. Each tab lists field
+     * overrides {@code fields:[{key, mandatory, hidden}]}; a field counts as REQUIRED when it is
+     * {@code mandatory:true} and not {@code hidden:true} (a hidden field is never gated — the user
+     * can't fill what they can't see). A tab is COMPLETE when all its required fields are filled; an
+     * incomplete tab that has ≥1 required field blocks CDD sign-off. Overall % is field-level across
+     * all required fields (no mandatory field anywhere ⇒ advisory ⇒ 100%, nothing blocks).
+     */
+    public ProfileCompleteness completeness(Counterparty cp, Map<String, Object> policy) {
         String basis = String.valueOf(policy.getOrDefault("label", "profile policy"));
         Map<String, Object> flat = flat(cp);
 
@@ -80,10 +88,8 @@ public class BorrowerProfileService {
         List<String> blocking = new ArrayList<>();
         int totalRequired = 0, totalFilled = 0;
 
-        // Tolerate a malformed master payload (the policy is admin-editable via the generic
-        // maker-checker master UI, with no schema validation): skip null / non-map tab entries
-        // rather than 500-ing GET/PUT /profile and — critically — CDD sign-off, which would brick
-        // the 409 gate system-wide for everyone resolving to that policy record.
+        // Tolerate a malformed master payload (admin-editable via the master UI): skip null /
+        // non-map tab and field entries rather than 500-ing GET/PUT /profile and CDD sign-off.
         Object rawTabs = policy.get("tabs");
         List<?> tabDefs = rawTabs instanceof List<?> l ? l : List.of();
         for (Object rawTab : tabDefs) {
@@ -92,28 +98,44 @@ public class BorrowerProfileService {
             Map<String, Object> t = (Map<String, Object>) tm;
             String key = String.valueOf(t.getOrDefault("key", ""));
             String label = String.valueOf(t.getOrDefault("label", key));
-            boolean mandatory = Boolean.TRUE.equals(t.get("mandatory"));
-            List<String> required = asStrings(t.get("requiredFields"));
+            List<String> mandatoryKeys = mandatoryFieldKeys(t);
             List<String> missing = new ArrayList<>();
             int filled = 0;
-            for (String f : required) {
+            for (String f : mandatoryKeys) {
                 if (filled(flat.get(f))) {
                     filled++;
                 } else {
                     missing.add(f);
                 }
             }
+            boolean tabMandatory = !mandatoryKeys.isEmpty();
             boolean complete = missing.isEmpty();
-            totalRequired += required.size();
+            totalRequired += mandatoryKeys.size();
             totalFilled += filled;
-            tabs.add(new TabCompleteness(key, label, mandatory, complete, filled, required.size(), missing));
-            if (mandatory && !complete) {
+            tabs.add(new TabCompleteness(key, label, tabMandatory, complete, filled, mandatoryKeys.size(), missing));
+            if (tabMandatory && !complete) {
                 blocking.add(label);
             }
         }
 
         double overallPct = totalRequired == 0 ? 100.0 : Math.round((double) totalFilled / totalRequired * 1000.0) / 10.0;
         return new ProfileCompleteness(overallPct, !blocking.isEmpty(), blocking, basis, tabs);
+    }
+
+    /** The field keys that gate this tab: {@code fields[]} entries with mandatory:true and not hidden. */
+    private static List<String> mandatoryFieldKeys(Map<String, Object> tab) {
+        List<String> keys = new ArrayList<>();
+        Object rawFields = tab.get("fields");
+        if (rawFields instanceof List<?> fl) {
+            for (Object rf : fl) {
+                if (!(rf instanceof Map<?, ?> fm)) continue;
+                boolean mand = Boolean.TRUE.equals(fm.get("mandatory"));
+                boolean hidden = Boolean.TRUE.equals(fm.get("hidden"));
+                Object fk = fm.get("key");
+                if (mand && !hidden && fk != null) keys.add(String.valueOf(fk));
+            }
+        }
+        return keys;
     }
 
     private static boolean filled(Object v) {

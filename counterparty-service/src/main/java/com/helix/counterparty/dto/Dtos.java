@@ -154,8 +154,13 @@ public final class Dtos {
                                       String basis, List<TabCompleteness> tabs) {
     }
 
-    /** GET /profile read model — the data plus the config-driven completeness view. */
+    /**
+     * GET /profile read model — the data, the config-driven completeness view, and the RESOLVED
+     * policy ({@code {tabs:[{key,label,fields:[{key,mandatory,hidden}]}]}}) so the screen can render
+     * per policy: hide {@code hidden} fields and hard-require {@code mandatory} ones.
+     */
     public record BorrowerProfileView(Long counterpartyId, String reference,
-                                      BorrowerProfileData profile, ProfileCompleteness completeness) {
+                                      BorrowerProfileData profile, ProfileCompleteness completeness,
+                                      Map<String, Object> policy) {
     }
 }
