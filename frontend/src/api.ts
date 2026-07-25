@@ -637,6 +637,67 @@ export const portfolio = {
     call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/drawing-power` + (facilityRef ? `?facilityRef=${facilityRef}` : ""), "GET"),
 };
 
+// ---- peer-cohort benchmarking (cross-cutting; deterministic statistics over the booked book) ----
+// One engine surfaced on many screens (Risk Lab · Pricing Lab · Credit Proposal). It benchmarks a
+// subject against comparable BOOKED exposures — advisory + deterministic, never a figure of record.
+// Metric keys: pd, lgd, rwaDensity, ead, raroc, rate. pd/lgd/rwaDensity/raroc/rate are FRACTIONS;
+// ead is an amount. `subjectPercentile` is 0–100 (e.g. 62 → "P62").
+export type PeerMetricStat = {
+  metric: string; label: string;
+  p25: number; p50: number; p75: number; mean: number; count: number;
+  subjectValue: number | null; subjectPercentile: number | null;
+};
+export type PeerGradeShare = { grade: string; count: number; pct: number };
+export type PeerBenchmarkView = {
+  subjectRef: string | null;
+  basis: "SEGMENT+SECTOR" | "SEGMENT" | "ALL_BOOKED" | string;
+  segment: string | null; sector: string | null;
+  cohortSize: number;
+  gradeMix: PeerGradeShare[];
+  metrics: PeerMetricStat[];
+  advisory: boolean; note: string;
+};
+// Subject metrics for a PRE-BOOKING (ad-hoc) benchmark. Segment is the only hard requirement;
+// null / undefined / blank / non-finite values are omitted from the query string.
+export type PeerAdhocParams = {
+  segment: string;
+  sector?: string | null;
+  grade?: string | null;
+  pd?: number | null;
+  lgd?: number | null;
+  ead?: number | null;
+  rwa?: number | null;
+  raroc?: number | null;
+  rate?: number | null;
+  excludeRef?: string | null;
+};
+export const peers = {
+  // Benchmark a BOOKED subject — cohort keys + metrics auto-filled from the book.
+  forDeal: (reference: string) =>
+    call<PeerBenchmarkView>(`/portfolio/api/peers/${encodeURIComponent(reference)}`, "GET"),
+  // Benchmark a PRE-BOOKING subject from supplied metrics (segment required; blanks omitted).
+  adhoc: (params: PeerAdhocParams) => {
+    const q = new URLSearchParams();
+    q.set("segment", params.segment);
+    const put = (k: string, v: unknown) => {
+      if (v === undefined || v === null) return;
+      if (typeof v === "number") { if (Number.isFinite(v)) q.set(k, String(v)); return; }
+      const s = String(v).trim();
+      if (s) q.set(k, s);
+    };
+    put("sector", params.sector);
+    put("grade", params.grade);
+    put("pd", params.pd);
+    put("lgd", params.lgd);
+    put("ead", params.ead);
+    put("rwa", params.rwa);
+    put("raroc", params.raroc);
+    put("rate", params.rate);
+    put("excludeRef", params.excludeRef);
+    return call<PeerBenchmarkView>(`/portfolio/api/peers?${q.toString()}`, "GET");
+  },
+};
+
 // ---- mis / reports / 360 dashboards ----
 export const mis = {
   dashboard: () => call<any>("/portfolio/api/mis/dashboard", "GET"),

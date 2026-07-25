@@ -1913,3 +1913,81 @@ tr.dt-row-selected td {
   .rb-palette.removable { background: rgba(178,0,35,.10); }
   .rb-palette.removable .rb-palette-foot { color: #e79aa6; }
 }
+
+/* ============================================================================
+   Peer-cohort benchmark (PeerBenchmark.tsx) — a cross-cutting, DETERMINISTIC
+   statistical view over the booked book, surfaced on Risk Lab · Pricing Lab ·
+   Credit Proposal. Advisory context, never a figure of record. Self-contained
+   .peer-* block (kept at the end of the file so it merges cleanly).
+   ============================================================================ */
+.peer { display: flex; flex-direction: column; gap: 12px; }
+
+.peer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.peer-head-meta {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px;
+}
+.peer-basis { color: var(--muted); }
+.peer-size {
+  font-weight: 600; padding: 1px 9px; border-radius: 999px;
+  background: var(--det-soft); color: var(--det); font-size: 12px;
+}
+.peer-note { font-size: 12px; }
+
+/* grade mix strip */
+.peer-grademix { display: flex; flex-direction: column; gap: 6px; }
+.peer-grademix-bar {
+  display: flex; height: 12px; border-radius: 6px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--surface-soft);
+}
+.peer-grademix-seg { height: 100%; background: var(--det); opacity: .85; min-width: 2px; }
+.peer-grademix-seg.ok   { background: var(--human); }
+.peer-grademix-seg.warn { background: #d19a00; }
+.peer-grademix-seg.bad  { background: var(--bad); }
+.peer-grademix-seg + .peer-grademix-seg { border-left: 1px solid rgba(255,255,255,.55); }
+.peer-grademix-legend {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px;
+}
+.peer-grademix-key { display: inline-flex; align-items: center; gap: 4px; }
+
+/* per-metric P25–median–P75 range rows */
+.peer-metrics { display: flex; flex-direction: column; gap: 14px; }
+.peer-metric { display: flex; flex-direction: column; gap: 5px; }
+.peer-metric-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+}
+.peer-metric-label { font-weight: 600; font-size: 13px; }
+.peer-metric-sub { font-size: 13px; display: inline-flex; align-items: center; gap: 8px; }
+.peer-pct {
+  font-weight: 700; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  background: var(--det-soft); color: var(--det); letter-spacing: .02em;
+}
+
+.peer-track {
+  position: relative; height: 10px; border-radius: 999px;
+  background: var(--surface-soft); border: 1px solid var(--line);
+}
+.peer-band {
+  position: absolute; top: 0; bottom: 0; border-radius: 999px;
+  background: var(--det-soft); border: 1px solid var(--det); opacity: .85; min-width: 2px;
+}
+.peer-median {
+  position: absolute; top: -3px; bottom: -3px; width: 2px;
+  background: var(--det); transform: translateX(-1px);
+}
+.peer-marker {
+  position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%;
+  background: #f59e0b; border: 2px solid var(--canvas);
+  transform: translate(-50%, -50%); box-shadow: 0 0 0 1px #b4740a;
+}
+.peer-scale {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 11px; color: var(--muted);
+}
+
+@media (prefers-color-scheme: dark) {
+  .peer-grademix-seg + .peer-grademix-seg { border-left-color: rgba(0,0,0,.4); }
+  .peer-marker { border-color: var(--surface, var(--canvas)); }
+}

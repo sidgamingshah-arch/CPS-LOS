@@ -4,9 +4,10 @@
  * rating produced by the risk engine.
  */
 import { useState } from "react";
-import { origination, risk, models, fmt } from "../api";
+import { origination, risk, models, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import { authorityLabel, canRole } from "../authz";
@@ -218,7 +219,32 @@ export default function RiskLab() {
   const sum = ratingAsync.data;
   const rating = sum?.rating ?? null;
   const capital = sum?.capital ?? null;
+  const pricing = sum?.pricing ?? null;
   const perFacilityCapital: any[] = capital?.trace?.perFacility ?? [];
+
+  // Peer-cohort benchmark — reuses the metrics already loaded by risk.summary (rating / capital /
+  // pricing) + the deal's segment/sector. Segment is the only hard requirement; every other metric
+  // is optional and simply enriches the subject's percentile position. Advisory & deterministic.
+  const peerSegment: string | undefined = selectedApp?.segment;
+  const peerReady = !!(ref && peerSegment);
+  // Re-key the PeerBenchmark on the metric signature so it refetches once the summary arrives.
+  const peersKey = [
+    ref, peerSegment ?? "", rating?.finalGrade ?? "", rating?.pd ?? "", capital?.ead ?? "",
+    capital?.rwa ?? "", pricing?.raroc ?? "", pricing?.recommendedRate ?? "",
+  ].join(":");
+  const loadPeers = () =>
+    peers.adhoc({
+      segment: peerSegment as string,
+      sector: selectedApp?.sector,
+      grade: rating?.finalGrade,
+      pd: rating?.pd,
+      lgd: rating?.lgd,
+      ead: capital?.ead,
+      rwa: capital?.rwa,
+      raroc: pricing?.raroc,
+      rate: pricing?.recommendedRate,
+      excludeRef: ref,
+    });
   const latestRag = (ragAsync.data ?? [])[0] ?? null;
   const latestMacro = (macroAsync.data ?? [])[0] ?? null;
 
@@ -331,6 +357,7 @@ export default function RiskLab() {
             { key: "capital", label: "Capital" },
             { key: "macro", label: "Macro" },
             { key: "model", label: "Model" },
+            { key: "peers", label: "Peers" },
             { key: "override", label: "Override" },
           ]}
           active={tab}
@@ -699,6 +726,27 @@ export default function RiskLab() {
               grade={ratingAsync.data?.rating?.finalGrade}
               model={modelAsync}
             />
+          </div>
+        )}
+
+        {/* ── Peers — cross-cutting peer-cohort benchmark (deterministic, advisory) ── */}
+        {tab === "peers" && (
+          <div role="tabpanel" id="tabpanel-peers" aria-labelledby="tab-peers" className="grid">
+            <Card
+              title="Peer cohort benchmark"
+              sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Deterministic statistics over the real book; advisory context, never a figure of record."
+              right={<DeterministicBadge label="advisory peer view" />}
+            >
+              {peerReady ? (
+                <PeerBenchmark key={peersKey} load={loadPeers} />
+              ) : (
+                <EmptyState
+                  glyph="◴"
+                  title="Segment unavailable"
+                  sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
+                />
+              )}
+            </Card>
           </div>
         )}
 
