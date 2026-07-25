@@ -228,7 +228,7 @@ export default function Escrow() {
             </Field>
             <Field label="Amount"><input value={tAmount} onChange={(e) => setTAmount(e.target.value)} /></Field>
             <Field label="Category">
-              <Select value={tCategory} onChange={setTCategory} placeholder="— untagged —"
+              <Select value={tCategory} onChange={setTCategory} placeholder="— untagged —" autoSingle={false}
                 options={((view.data as any)?.activeBudgetLines ?? []).map((l: any) => ({ code: String(l.category), label: String(l.category) }))} />
             </Field>
             <Field label="Value date"><input type="date" value={tValueDate} onChange={(e) => setTValueDate(e.target.value)} /></Field>

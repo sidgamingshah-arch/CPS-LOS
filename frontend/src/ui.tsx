@@ -1275,15 +1275,20 @@ export function CodeSelect({
   const opts = shown.map((v) => ({ code: v.code, label: v.label }));
   const codesKey = opts.map((o) => o.code).join("|");
   const inList = opts.some((o) => o.code === value);
+  // The master default is applied AT MOST ONCE — the first time real options are available. This
+  // pre-fills an empty field, but never fights a user who deliberately clears back to the empty /
+  // "meaningful blank" state (unsecured, auto-classify, …): once consumed, we don't re-apply.
+  const defaultApplied = useRef(false);
   useEffect(() => {
     // Single-option auto-fill is handled by the inner <Select>; here we only apply the admin
     // default when the field is empty and there is a genuine multi-option choice.
-    if (disabled) return;
-    if (value && inList) return;
-    if (opts.length <= 1) return;
+    if (disabled || defaultApplied.current) return;
+    if (opts.length <= 1) return;          // wait until the real (loaded) option set is present
+    if (value && inList) { defaultApplied.current = true; return; }  // had a value → never override
     if (!value) {
       const def = shown.find((v) => v.isDefault);
-      if (def && value !== def.code) onChange(def.code);
+      if (def) onChange(def.code);
+      defaultApplied.current = true;       // first real opportunity consumed, with or without a default
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codesKey, value, disabled]);

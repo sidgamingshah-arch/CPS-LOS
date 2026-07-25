@@ -1042,7 +1042,7 @@ function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; o
   const [newItem, setNewItem] = useState<Record<string, string>>({});
   if (q.type === "DROPDOWN") {
     return (
-      <Select disabled={disabled} value={q.answer ?? ""}
+      <Select disabled={disabled} value={q.answer ?? ""} autoSingle={false}
         onChange={(v) => onAnswer([{ questionKey: q.key, value: v }])}
         placeholder="— select —"
         options={(q.options || []).map((o: any) => ({ code: o.label, label: `${o.label} (${o.score})` }))} />

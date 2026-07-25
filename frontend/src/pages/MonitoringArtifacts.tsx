@@ -257,7 +257,7 @@ export default function MonitoringArtifacts() {
               ) : (
                 <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 8 }}>
                   <Field label="Vendor" required hint="Chosen from VENDOR_MASTER — never auto-selected">
-                    <Select value={vendorId} onChange={setVendorId} placeholder="— select vendor —"
+                    <Select value={vendorId} onChange={setVendorId} placeholder="— select vendor —" autoSingle={false}
                       options={(vendors.data ?? []).map((v: any) => ({ code: v.recordKey, label: v.payload?.name ? `${v.recordKey} · ${v.payload.name}` : v.recordKey }))} />
                   </Field>
                   <Field label="Question">

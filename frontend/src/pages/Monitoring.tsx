@@ -55,7 +55,7 @@ export default function Monitoring() {
         </div>
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Scope">
-            <Select value={ref} onChange={setRef} placeholder="Active inbox (all deals)"
+            <Select value={ref} onChange={setRef} placeholder="Active inbox (all deals)" autoSingle={false}
               options={(apps.data || []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName}` }))} />
           </Field>
           <BuildRegister cases={buildable} actor={actor} notify={notify}

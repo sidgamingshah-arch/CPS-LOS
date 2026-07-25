@@ -77,7 +77,7 @@ export default function RiskNotes() {
             right={<HumanBadge label="RISK OPINION RECORD" />}
             sub="Filter by deal, or browse every note. Click a row to open its lifecycle.">
             <Field label="Filter by deal">
-              <Select value={subject} onChange={(v) => { setSubject(v); setSelected(null); }} placeholder="— all deals —"
+              <Select value={subject} onChange={(v) => { setSubject(v); setSelected(null); }} placeholder="— all deals —" autoSingle={false}
                 options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
             </Field>
             {(list.data || []).length === 0 ? (

@@ -110,7 +110,7 @@ export default function Scf() {
           <div className="grid cols-2">
             <Field label="Anchor counterparty" required
               hint="Pick an onboarded counterparty (auto-fills reference + name), or choose “Enter manually” to type the anchor reference.">
-              <Select value={anchorPick} onChange={chooseAnchor} placeholder="— Enter manually —"
+              <Select value={anchorPick} onChange={chooseAnchor} placeholder="— Enter manually —" autoSingle={false}
                 options={(cps.data || []).map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
             </Field>
             <Field label="Anchor reference" required>

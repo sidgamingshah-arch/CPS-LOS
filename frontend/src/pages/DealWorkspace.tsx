@@ -993,7 +993,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           <Field label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></Field>
           <Field label="Facility">
             <Select value={v.facilityId ? String(v.facilityId) : ""}
-              onChange={(val) => setV({ ...v, facilityId: val ? +val : null })} placeholder="(pooled to deal)"
+              onChange={(val) => setV({ ...v, facilityId: val ? +val : null })} placeholder="(pooled to deal)" autoSingle={false}
               options={facList.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} />
           </Field>
         </div>

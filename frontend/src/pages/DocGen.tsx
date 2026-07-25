@@ -356,7 +356,7 @@ export default function DocGen() {
                     <Card title="Add clause" sub="Pick a standard T&C clause from the library, or write a custom one.">
                       {(tncClauses.data ?? []).length > 0 && (
                         <Field label="T&C clause (library)" hint="Picking a library clause keys it automatically — no reference needed.">
-                          <Select value={addTncKey} onChange={setAddTncKey} placeholder="— custom clause —"
+                          <Select value={addTncKey} onChange={setAddTncKey} placeholder="— custom clause —" autoSingle={false}
                             options={(tncClauses.data ?? []).map((c: any) => ({ code: String(c.recordKey), label: `${c.recordKey}${c.appliesTo ? ` (${c.appliesTo})` : ""}` }))} />
                         </Field>
                       )}

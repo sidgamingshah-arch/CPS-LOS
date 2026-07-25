@@ -157,7 +157,7 @@ function RequestDrawForm({ currency, isPf, milestones, busy, onSubmit, onCancel 
       {isPf && (milestones.length > 0 ? (
         <Field label="Milestone this tranche draws against"
           hint="The PF gate blocks the draw until this milestone is LIE-certified">
-          <Select value={seq} onChange={setSeq} placeholder="— none —"
+          <Select value={seq} onChange={setSeq} placeholder="— none —" autoSingle={false}
             options={milestones.map((m: any) => ({ code: String(m.sequence), label: `#${m.sequence} · ${m.name} · ${m.status}` }))} />
         </Field>
       ) : (

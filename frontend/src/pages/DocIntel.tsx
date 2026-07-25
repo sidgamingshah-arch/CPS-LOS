@@ -310,6 +310,7 @@ export default function DocIntel() {
                   onChange={setUploadDeclaredType}
                   placeholder="(auto-classify)"
                   ariaLabel="Optional declared type"
+                  autoSingle={false}
                 />
                 <Button onClick={handleUploadFile} busy={uploadingFile} disabled={!uploadFile}>
                   Upload &amp; extract

@@ -138,7 +138,7 @@ export default function Deals() {
               <Field label="Currency"><input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })} /></Field>
               <Field label="Tenor (months)"><input type="number" value={f.tenorMonths} onChange={(e) => setF({ ...f, tenorMonths: +e.target.value })} /></Field>
               <Field label="Collateral type">
-                <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType}
+                <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
                   onChange={(v) => setF({ ...f, collateralType: v })} placeholder="(unsecured)" />
               </Field>
               {!policy.collateralValue?.hidden && (
