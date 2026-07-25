@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { mis, origination, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Card, EmptyState, Field, GradeBadge, Stat, useAsync } from "../ui";
+import { Badge, Card, EmptyState, Field, GradeBadge, Select, Stat, useAsync } from "../ui";
 
 /**
  * Customer-360 — single-borrower view aggregating profile, limits, triggers,
@@ -20,12 +20,8 @@ export default function Customer360() {
         sub="Integrates data across services into a comprehensive borrower view. Select a deal to load.">
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Deal reference">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select —</option>
-              {(apps.data || []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select —"
+              options={(apps.data || []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
           </Field>
         </div>
       </Card>

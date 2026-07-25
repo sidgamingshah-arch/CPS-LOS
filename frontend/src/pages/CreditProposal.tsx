@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { origination, decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Unchanged, useAsync,
+  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, Unchanged, useAsync,
 } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { CommentaryPanel } from "./Commentary";
@@ -191,12 +191,8 @@ export default function CreditProposal() {
       <Card title="Deal selector">
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Deal">
-            <select value={selectedRef} onChange={(e) => setSelectedRef(e.target.value)}>
-              <option value="">— select deal —</option>
-              {(deals.data ?? []).map((d: any) => (
-                <option key={d.reference} value={d.reference}>{d.reference} · {d.counterpartyName} · {d.status}</option>
-              ))}
-            </select>
+            <Select value={selectedRef} onChange={setSelectedRef} placeholder="— select deal —"
+              options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
           </Field>
           {selectedRef && (
             <div className="btnrow" style={{ gap: 10, alignItems: "center" }}>

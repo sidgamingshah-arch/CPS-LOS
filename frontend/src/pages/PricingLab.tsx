@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Stat, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Select, Stat, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
@@ -237,17 +237,8 @@ export default function PricingLab() {
       {/* Deal selector + authoritative pricing stats */}
       <Card title="Deal selector" right={pricing ? <Unchanged label="PRICING OF RECORD · PRESERVED" /> : undefined}>
         <Field label="Application">
-          <select
-            value={ref}
-            onChange={(e) => { setRef(e.target.value); setResult(null); }}
-          >
-            <option value="">— select a deal —</option>
-            {(apps.data ?? []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>
-                {a.reference} · {a.counterpartyName} · {a.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={(v) => { setRef(v); setResult(null); }} placeholder="— select a deal —"
+            options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
         </Field>
 
         {ref && (

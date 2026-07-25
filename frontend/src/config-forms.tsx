@@ -24,7 +24,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { masters } from "./api";
-import { Badge, Button, Field } from "./ui";
+import { Badge, Button, CodeSelect, Field, Select } from "./ui";
 
 /* =============================== schema model ============================== */
 
@@ -37,6 +37,9 @@ export type SchemaField = {
   type: SchemaFieldType;
   required?: boolean;
   enum?: string[];
+  /** For type "select": a CODE_VALUE domain to source options from (auto-single + master default).
+   *  When set it is preferred over `enum` and renders a CodeSelect. */
+  codeDomain?: string;
   hint?: string;
   placeholder?: string;
   default?: any;
@@ -44,6 +47,9 @@ export type SchemaField = {
   itemFields?: SchemaField[];
   /** For type "list": singular noun used in the add / remove controls (default "row"). */
   itemLabel?: string;
+  /** For a checkbox sub-field inside a `list`: radio-like "at most one row true".
+   *  Toggling it ON in one row clears it on every other row. */
+  exclusive?: boolean;
 };
 
 export type MasterSchema = {
@@ -272,12 +278,14 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       {
         name: "values", label: "Code values (ordered)", type: "list", required: true,
         itemLabel: "value",
-        hint: "The dropdown options in order; sortOrder pins the position.",
+        hint: "The dropdown options in order; sortOrder pins the position. Mark one value Default to pre-select it in every dropdown on this domain (if several are marked, the first wins).",
         itemFields: [
           { name: "code", label: "Code", type: "text", required: true },
           { name: "label", label: "Label", type: "text", required: true },
           { name: "score", label: "Score", type: "number", hint: "optional (e.g. notch limit)" },
           { name: "sortOrder", label: "Sort order", type: "number" },
+          { name: "default", label: "Default", type: "checkbox", exclusive: true,
+            hint: "Pre-selected when the field is empty" },
         ],
       },
     ],
@@ -489,11 +497,18 @@ function FieldInput({ f, value, onChange }: {
   f: SchemaField; value: any; onChange: (v: any) => void;
 }) {
   if (f.type === "select") {
+    // A schema field may source its options from a CODE_VALUE domain (master default +
+    // auto-single) or from a static enum. Both flow through the shared dropdown primitives
+    // so config/master forms pick up the auto-single-and-default conveniences.
+    if (f.codeDomain) {
+      return (
+        <CodeSelect domain={f.codeDomain} value={value ?? ""} onChange={onChange}
+          placeholder="— select —" ariaLabel={f.label} />
+      );
+    }
     return (
-      <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-        <option value="">— select —</option>
-        {(f.enum || []).map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
+      <Select value={value ?? ""} onChange={onChange} options={f.enum || []}
+        placeholder="— select —" ariaLabel={f.label} />
     );
   }
   if (f.type === "checkbox") {
@@ -534,8 +549,16 @@ function ListField({ f, rows, showErrors, onChange }: {
   const noun = f.itemLabel || "row";
   const list = Array.isArray(rows) ? rows : [];
   const add = () => onChange([...list, encodeRow(items, undefined)]);
-  const setCell = (i: number, name: string, v: any) =>
+  const setCell = (i: number, name: string, v: any) => {
+    // Radio-like exclusivity: turning an `exclusive` checkbox ON in one row clears it in
+    // every other row, so at most one row can hold the flag (e.g. the CODE_VALUE default).
+    const sf = items.find((x) => x.name === name);
+    if (sf?.type === "checkbox" && sf.exclusive && v === true) {
+      onChange(list.map((r, idx) => ({ ...r, [name]: idx === i })));
+      return;
+    }
     onChange(list.map((r, idx) => (idx === i ? { ...r, [name]: v } : r)));
+  };
   const remove = (i: number) => onChange(list.filter((_, idx) => idx !== i));
   const move = (i: number, dir: -1 | 1) => {
     const j = i + dir;

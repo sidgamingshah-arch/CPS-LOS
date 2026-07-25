@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { docCompare, docs, origination, decision, fmt, type Comparison, type DiffRow } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Toast, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Select, Toast, useAsync } from "../ui";
 
 /**
  * Document comparison / incremental-change diff (CLoM F57). A deterministic, read-only engine
@@ -98,14 +98,8 @@ export default function DocCompare() {
       >
         <div className="cmp-controls">
           <Field label="Deal (subject)">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select deal —</option>
-              {(apps.data ?? []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>
-                  {a.reference} · {a.counterpartyName} · {a.status}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select deal —"
+              options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
           </Field>
           <Field label="Artifact kind">
             <select value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
@@ -136,20 +130,12 @@ export default function DocCompare() {
           {!artifacts.loading && opts.length >= 2 && (
             <div className="cmp-controls">
               <Field label="Left (baseline)">
-                <select value={leftRef} onChange={(e) => setLeftRef(e.target.value)}>
-                  <option value="">— select —</option>
-                  {opts.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
-                  ))}
-                </select>
+                <Select value={leftRef} onChange={setLeftRef} placeholder="— select —"
+                  options={opts.map((o) => ({ code: String(o.value), label: o.label }))} />
               </Field>
               <Field label="Right (revised)">
-                <select value={rightRef} onChange={(e) => setRightRef(e.target.value)}>
-                  <option value="">— select —</option>
-                  {opts.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
-                  ))}
-                </select>
+                <Select value={rightRef} onChange={setRightRef} placeholder="— select —"
+                  options={opts.map((o) => ({ code: String(o.value), label: o.label }))} />
               </Field>
               <Button onClick={runCompare} busy={busy} disabled={!leftRef || !rightRef || leftRef === rightRef}>
                 Compare

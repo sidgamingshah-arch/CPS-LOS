@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { decision, origination, fmt, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, Stat, Toast, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, Select, Stat, Toast, statusTone, useAsync } from "../ui";
 
 /**
  * Committee Room — quorum voting on a committee-routed decision (D9/committee mode) and the
@@ -61,14 +61,8 @@ export default function Committee() {
       <Toast msg={toast} onClose={() => setToast(null)} />
       <Card title="Committee Room" sub="Quorum voting on committee-routed decisions + the sanction letter that follows approval. Named-human votes with segregation of duties; AI never votes.">
         <Field label="Deal">
-          <select value={ref} onChange={(e) => setRef(e.target.value)}>
-            <option value="">— select deal —</option>
-            {(apps.data ?? []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>
-                {a.reference} · {a.counterpartyName} · {a.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={setRef} placeholder="— select deal —"
+            options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
         </Field>
       </Card>
 

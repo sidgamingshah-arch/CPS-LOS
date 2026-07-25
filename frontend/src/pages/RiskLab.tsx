@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, models, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
@@ -96,7 +96,6 @@ function ScoringApproval({ approval, confirmed, busy, actor, onApprove }: {
 export default function RiskLab() {
   const { actor, notify, ref: ctxRef } = useApp();
   const apps = useAsync(() => origination.list(), []);
-  const sectorOutlooks = useCodes("SECTOR_OUTLOOK");
   const [ref, setRef] = useState<string>(ctxRef ?? "");
   // Which workflow tab is showing (Item: Risk Lab is a tabbed workspace, not one long scroll).
   const [tab, setTab] = useState<string>("rating");
@@ -311,17 +310,14 @@ export default function RiskLab() {
       <Card title="Deal selector">
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Application">
-            <select
+            <Select
               value={ref}
-              onChange={(e) => { setRef(e.target.value); }}
-            >
-              <option value="">— select a deal —</option>
-              {(apps.data ?? []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>
-                  {a.reference} · {a.counterpartyName} · {a.status}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => { setRef(v); }}
+              placeholder="— select a deal —"
+              options={(apps.data ?? []).map((a: any) => ({
+                code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}`,
+              }))}
+            />
           </Field>
           <Button kind="subtle" onClick={reloadAll} disabled={!ref}>Refresh</Button>
         </div>
@@ -611,16 +607,13 @@ export default function RiskLab() {
                   />
                 </Field>
                 <Field label="Sector outlook">
-                  <select
+                  <CodeSelect
+                    domain="SECTOR_OUTLOOK"
                     value={macroForm.sectorOutlook}
-                    onChange={(e) =>
-                      setMacroForm((f) => ({ ...f, sectorOutlook: e.target.value as SectorOutlook }))
+                    onChange={(v) =>
+                      setMacroForm((f) => ({ ...f, sectorOutlook: v as SectorOutlook }))
                     }
-                  >
-                    {sectorOutlooks.map((o) => (
-                      <option key={o.code} value={o.code}>{o.label}</option>
-                    ))}
-                  </select>
+                  />
                 </Field>
                 <Field label="Interest rate shift (bps)">
                   <input
@@ -784,7 +777,6 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
 }) {
   const { actor, notify, roles: actorRoles } = useApp();
   const grades = useCodes("GRADE_SCALE");
-  const reasons = useCodes("OVERRIDE_REASON");
   const roles = useCodes("OVERRIDE_ROLE");
   const gradeCodes = grades.map((g) => g.code);
   // Per-role notch ceilings, keyed by (upper-cased) role code — the SAME OVERRIDE_ROLE master
@@ -868,16 +860,12 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
 
       <div className="grid cols-3" style={{ alignItems: "end" }}>
         <Field label="Override to grade">
-          <select value={proposedGrade} onChange={(e) => setProposedGrade(e.target.value)}>
-            <option value="">— select grade —</option>
-            {grades.map((g) => <option key={g.code} value={g.code}>{g.label}</option>)}
-          </select>
+          <CodeSelect domain="GRADE_SCALE" value={proposedGrade} onChange={setProposedGrade}
+            placeholder="— select grade —" />
         </Field>
         <Field label="Reason code">
-          <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value)}>
-            <option value="">— select reason —</option>
-            {reasons.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
-          </select>
+          <CodeSelect domain="OVERRIDE_REASON" value={reasonCode} onChange={setReasonCode}
+            placeholder="— select reason —" />
         </Field>
         <Field label="Your override authority">
           {/* Read-only — the server enforces this from the actor's ACTOR_ROLE roles, not a picker. */}
@@ -1054,11 +1042,10 @@ function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; o
   const [newItem, setNewItem] = useState<Record<string, string>>({});
   if (q.type === "DROPDOWN") {
     return (
-      <select disabled={disabled} value={q.answer ?? ""}
-        onChange={(e) => onAnswer([{ questionKey: q.key, value: e.target.value }])}>
-        <option value="">— select —</option>
-        {(q.options || []).map((o: any) => <option key={o.label} value={o.label}>{o.label} ({o.score})</option>)}
-      </select>
+      <Select disabled={disabled} value={q.answer ?? ""}
+        onChange={(v) => onAnswer([{ questionKey: q.key, value: v }])}
+        placeholder="— select —"
+        options={(q.options || []).map((o: any) => ({ code: o.label, label: `${o.label} (${o.score})` }))} />
     );
   }
   if (q.type === "ITERATIVE") {

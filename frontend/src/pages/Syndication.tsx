@@ -12,7 +12,7 @@
 import { useState } from "react";
 import { fmt, syndication } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Stat, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Select, Stat, useAsync } from "../ui";
 
 export default function Syndication() {
   const { actor, notify, ref: ctxRef } = useApp();
@@ -57,12 +57,8 @@ export default function Syndication() {
         sub="Fee waterfall · agency reconciliation · participant statements — the agent-bank mechanics on top of the syndicate participation capture."
         right={<DeterministicBadge label="DETERMINISTIC · COMPUTED" />}>
         <Field label="Syndicated deal">
-          <select value={ref} onChange={(e) => setRef(e.target.value)}>
-            <option value="">— select —</option>
-            {(deals.data || []).map((d: any) => (
-              <option key={d.reference} value={d.reference}>{d.borrower} · {d.reference}</option>
-            ))}
-          </select>
+          <Select value={ref} onChange={setRef} placeholder="— select —"
+            options={(deals.data || []).map((d: any) => ({ code: String(d.reference), label: `${d.borrower} · ${d.reference}` }))} />
         </Field>
         <div className="scf-note">
           Only <b>SYNDICATION</b>-structured deals are listed. Participants and commitments are

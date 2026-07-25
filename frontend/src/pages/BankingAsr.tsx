@@ -3,7 +3,7 @@ import { bankingAsr, fmt, origination } from "../api";
 import { useApp } from "../app-context";
 import {
   AiBadge, Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field,
-  GovFlow, HumanBadge, Stat, statusTone, useAsync,
+  GovFlow, HumanBadge, Select, Stat, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -151,12 +151,8 @@ function CreateAsr({ actor, notify, onDone }: {
     <Card title="Capture a banking ASR" sub="Metrics are computed deterministically on save; you then confirm the review.">
       <Field label="Application" required hint="Origination application the statements belong to"
         error={err && !applicationRef.trim() ? err : null}>
-        <select value={applicationRef} onChange={(e) => setApplicationRef(e.target.value)}>
-          <option value="">— select an application —</option>
-          {(apps.data || []).map((a: any) => (
-            <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>
-          ))}
-        </select>
+        <Select value={applicationRef} onChange={setApplicationRef} placeholder="— select an application —"
+          options={(apps.data || []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
       </Field>
       <div className="grid cols-2">
         <Field label="Bank" required error={err && applicationRef.trim() && !bankName.trim() ? err : null}>

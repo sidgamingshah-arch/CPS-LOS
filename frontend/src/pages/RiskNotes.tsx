@@ -3,7 +3,7 @@ import { origination, risk, riskNotes, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AiBadge, Badge, Button, Card, Col, DataTable, EmptyState, Field, GovSplit,
-  GradeBadge, HumanBadge, InfoDot, Stat, Unchanged, statusTone, useAsync,
+  GradeBadge, HumanBadge, InfoDot, Select, Stat, Unchanged, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -77,14 +77,8 @@ export default function RiskNotes() {
             right={<HumanBadge label="RISK OPINION RECORD" />}
             sub="Filter by deal, or browse every note. Click a row to open its lifecycle.">
             <Field label="Filter by deal">
-              <select value={subject} onChange={(e) => { setSubject(e.target.value); setSelected(null); }}>
-                <option value="">— all deals —</option>
-                {(apps.data ?? []).map((a: any) => (
-                  <option key={a.reference} value={a.reference}>
-                    {a.reference} · {a.counterpartyName} · {a.status}
-                  </option>
-                ))}
-              </select>
+              <Select value={subject} onChange={(v) => { setSubject(v); setSelected(null); }} placeholder="— all deals —"
+                options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
             </Field>
             {(list.data || []).length === 0 ? (
               <EmptyState glyph="◲" title="No risk notes yet" sub="Raise one with the form below." />
@@ -143,14 +137,8 @@ function CreateRiskNote({ apps, preset, actor, notify, onDone }: {
     <Card title="Raise an independent risk note"
       sub="Created as DRAFT under your name; author the sections next, then submit for review.">
       <Field label="Deal (subject)" required error={err}>
-        <select value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)}>
-          <option value="">— select a deal —</option>
-          {apps.map((a) => (
-            <option key={a.reference} value={a.reference}>
-              {a.reference} · {a.counterpartyName}
-            </option>
-          ))}
-        </select>
+        <Select value={subjectRef} onChange={setSubjectRef} placeholder="— select a deal —"
+          options={apps.map((a) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName}` }))} />
       </Field>
       <Field label="Recommended action" hint="Optional at draft; set it before approval">
         <select value={action} onChange={(e) => setAction(e.target.value)}>

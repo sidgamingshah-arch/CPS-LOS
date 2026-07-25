@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { fmt, masters, srm } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, statusTone, useAsync,
+  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -125,10 +125,8 @@ function CreateSrm({ checklistKeys, actor, notify, onDone }: {
         <input value={counterpartyName} onChange={(e) => setCounterpartyName(e.target.value)} placeholder="Legal name" />
       </Field>
       <Field label="Checklist" hint="From the SRM_CHECKLIST master; leave as default to use the first active row">
-        <select value={checklistKey} onChange={(e) => setChecklistKey(e.target.value)}>
-          <option value="">Default (first active)</option>
-          {checklistKeys.map((k) => <option key={k} value={k}>{k}</option>)}
-        </select>
+        <Select value={checklistKey} onChange={setChecklistKey} placeholder="Default (first active)"
+          options={checklistKeys.map((k) => ({ code: k, label: k }))} />
       </Field>
       <Button onClick={submit} busy={busy}>Open review</Button>
     </Card>

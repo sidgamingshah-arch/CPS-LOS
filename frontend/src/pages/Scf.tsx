@@ -13,7 +13,7 @@
 import { useState } from "react";
 import { counterparty, scf, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
 
 const PROGRAM_TYPES = ["VENDOR", "DEALER"];
 
@@ -110,12 +110,8 @@ export default function Scf() {
           <div className="grid cols-2">
             <Field label="Anchor counterparty" required
               hint="Pick an onboarded counterparty (auto-fills reference + name), or choose “Enter manually” to type the anchor reference.">
-              <select value={anchorPick} onChange={(e) => chooseAnchor(e.target.value)}>
-                <option value="">— Enter manually —</option>
-                {(cps.data || []).map((c: any) => (
-                  <option key={c.id} value={String(c.id)}>{c.legalName} · {c.reference}</option>
-                ))}
-              </select>
+              <Select value={anchorPick} onChange={chooseAnchor} placeholder="— Enter manually —"
+                options={(cps.data || []).map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
             </Field>
             <Field label="Anchor reference" required>
               <input value={anchorRef} readOnly={anchorPick !== ""}

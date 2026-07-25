@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { coi, origination, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Toast, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Select, Toast, statusTone, useAsync } from "../ui";
 
 /**
  * Conflict-of-interest (COI) attestations. A named human records their <b>own</b> declaration
@@ -62,14 +62,8 @@ export default function Coi() {
         right={<HumanBadge label="NAMED-HUMAN ATTESTATION" />}
       >
         <Field label="Deal (subject)">
-          <select value={ref} onChange={(e) => setRef(e.target.value)}>
-            <option value="">— select deal —</option>
-            {(apps.data ?? []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>
-                {a.reference} · {a.counterpartyName} · {a.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={setRef} placeholder="— select deal —"
+            options={(apps.data ?? []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
         </Field>
       </Card>
 

@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt } from "../api";
 import { useApp, isNavEnabled } from "../app-context";
-import { AiBadge, Badge, Button, Card, Field, GovFlow, GradeBadge, statusTone, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, CodeSelect, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
@@ -112,9 +112,6 @@ const isStructureEditable = (status?: string) =>
 export default function DealWorkspace({ reference }: { reference: string }) {
   const { actor, notify, nav, aiEnabled } = useApp();
   // CODE_VALUE dropdowns shared across the nested forms below.
-  const grades = useCodes("GRADE_SCALE");
-  const overrideReasons = useCodes("OVERRIDE_REASON");
-  const decisionOutcomes = useCodes("DECISION_OUTCOME");
   const facilityTypes = useCodes("FACILITY_TYPE");
   const collateralTypes = useCodes("COLLATERAL_TYPE");
   const app = useAsync(() => origination.get(reference), [reference]);
@@ -511,8 +508,8 @@ export default function DealWorkspace({ reference }: { reference: string }) {
     return (
       <div className="card" style={{ marginTop: 10, background: "#fbfaff" }}>
         <div className="grid cols-2">
-          <Field label="Proposed grade"><select value={g} onChange={(e) => setG(e.target.value)}>{grades.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</select></Field>
-          <Field label="Reason code"><select value={rc} onChange={(e) => setRc(e.target.value)}>{overrideReasons.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</select></Field>
+          <Field label="Proposed grade"><CodeSelect domain="GRADE_SCALE" value={g} onChange={setG} /></Field>
+          <Field label="Reason code"><CodeSelect domain="OVERRIDE_REASON" value={rc} onChange={setRc} /></Field>
           <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         </div>
         <div className="btnrow">
@@ -639,7 +636,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
       <div className="card" style={{ marginTop: 12, background: "#fbfaff" }}>
         <div className="gate">Named human decision required at {required} authority. AI cannot approve.</div>
         <div className="grid cols-2">
-          <Field label="Outcome"><select value={outcome} onChange={(e) => setOutcome(e.target.value)}>{decisionOutcomes.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</select></Field>
+          <Field label="Outcome"><CodeSelect domain="DECISION_OUTCOME" value={outcome} onChange={setOutcome} /></Field>
           <Field label="Your authority (acting as decider)"><input value={required} disabled /></Field>
         </div>
         <Field label="Conditions (one per line)"><textarea rows={2} value={conds} onChange={(e) => setConds(e.target.value)} /></Field>
@@ -884,9 +881,8 @@ export default function DealWorkspace({ reference }: { reference: string }) {
       <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: 10, marginTop: 8 }}>
         <div className="grid cols-4" style={{ gap: 8 }}>
           <Field label="Facility type">
-            <select value={v.facilityType} onChange={(e) => setV({ ...v, facilityType: e.target.value })}>
-              {facilityTypes.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-            </select>
+            <CodeSelect domain="FACILITY_TYPE" value={v.facilityType}
+              onChange={(val) => setV({ ...v, facilityType: val })} />
           </Field>
           <Field label="Amount"><input type="number" value={v.amount} onChange={(e) => setV({ ...v, amount: +e.target.value })} /></Field>
           <Field label="Tenor (months)"><input type="number" value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: +e.target.value })} /></Field>
@@ -983,9 +979,8 @@ export default function DealWorkspace({ reference }: { reference: string }) {
       <div style={{ padding: 8 }}>
         <div className="grid cols-4" style={{ gap: 8 }}>
           <Field label="Type">
-            <select value={v.collateralType} onChange={(e) => setV({ ...v, collateralType: e.target.value })}>
-              {collateralTypes.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-            </select>
+            <CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType}
+              onChange={(val) => setV({ ...v, collateralType: val })} />
           </Field>
           <Field label="Description"><input value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} /></Field>
           <Field label="Haircut (0–1)"><input type="number" step="0.01" value={v.haircut} onChange={(e) => setV({ ...v, haircut: +e.target.value })} /></Field>
@@ -997,10 +992,9 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           <Field label="Owner"><input value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} /></Field>
           <Field label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></Field>
           <Field label="Facility">
-            <select value={v.facilityId || ""} onChange={(e) => setV({ ...v, facilityId: e.target.value ? +e.target.value : null })}>
-              <option value="">(pooled to deal)</option>
-              {facList.map((f) => <option key={f.id} value={f.id}>#{f.ordinal} {f.facilityType}</option>)}
-            </select>
+            <Select value={v.facilityId ? String(v.facilityId) : ""}
+              onChange={(val) => setV({ ...v, facilityId: val ? +val : null })} placeholder="(pooled to deal)"
+              options={facList.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} />
           </Field>
         </div>
         <div className="btnrow" style={{ marginTop: 6 }}>
@@ -1316,12 +1310,11 @@ function CollateralIntelBlock({ reference, cols, onChange }: { reference: string
       <div className="grid cols-2" style={{ alignItems: "start" }}>
         <div>
           <Field label="Collateral">
-            <select value={revalCollateralId} onChange={(e) => setRevalCollateralId(e.target.value ? Number(e.target.value) : "")}>
-              <option value="">— select collateral —</option>
-              {(cols || []).map((c: any) => (
-                <option key={c.id} value={c.id}>#{c.id} · {c.collateralType} · {fmt.money(c.marketValue, "")}</option>
-              ))}
-            </select>
+            <Select value={String(revalCollateralId)}
+              onChange={(v) => setRevalCollateralId(v ? Number(v) : "")} placeholder="— select collateral —"
+              options={(cols || []).map((c: any) => ({
+                code: String(c.id), label: `#${c.id} · ${c.collateralType} · ${fmt.money(c.marketValue, "")}`,
+              }))} />
           </Field>
           <div className="grid cols-2">
             <Field label="New market value"><input type="number" value={revalNewMV} onChange={(e) => setRevalNewMV(e.target.value)} /></Field>

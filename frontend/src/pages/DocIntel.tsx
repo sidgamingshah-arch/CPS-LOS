@@ -31,8 +31,7 @@
 import { useState } from "react";
 import { origination, docIntel, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, useAsync } from "../ui";
-import { useCodes } from "../code-values";
+import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
 const FALLBACK_DECLARED_TYPE = "FINANCIAL_STATEMENT";
 
@@ -112,8 +111,6 @@ export default function DocIntel() {
 
   // Upload form
   const [uploadFileName, setUploadFileName] = useState("");
-  const docKinds = useCodes("DOC_KIND");
-  const translationLanguages = useCodes("TRANSLATION_LANGUAGE");
   const [uploadDeclaredType, setUploadDeclaredType] = useState(FALLBACK_DECLARED_TYPE);
   const [uploading, setUploading] = useState(false);
   // Real file upload (bytes → DMS + text extraction)
@@ -276,14 +273,10 @@ export default function DocIntel() {
       <Card title="Document Intelligence" sub="Select a deal to browse and analyse its documents. AI extraction is advisory — it never auto-applies to the figure path; a human analyst must confirm."
         right={<GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="figures stay human-spread" />}>
         <Field label="Deal">
-          <select value={selectedRef} onChange={(e) => handleSelectRef(e.target.value)}>
-            <option value="">— select deal —</option>
-            {(deals.data || []).map((d: any) => (
-              <option key={d.reference} value={d.reference}>
-                {d.reference} · {d.counterpartyName} · {d.status}
-              </option>
-            ))}
-          </select>
+          <Select value={selectedRef} onChange={handleSelectRef} placeholder="— select deal —"
+            options={(deals.data || []).map((d: any) => ({
+              code: d.reference, label: `${d.reference} · ${d.counterpartyName} · ${d.status}`,
+            }))} />
         </Field>
       </Card>
 
@@ -311,16 +304,13 @@ export default function DocIntel() {
                   onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                   style={{ maxWidth: 220 }}
                 />
-                <select
+                <CodeSelect
+                  domain="DOC_KIND"
                   value={uploadDeclaredType}
-                  onChange={(e) => setUploadDeclaredType(e.target.value)}
-                  title="Optional declared type"
-                >
-                  <option value="">(auto-classify)</option>
-                  {docKinds.map((t) => (
-                    <option key={t.code} value={t.code}>{t.label}</option>
-                  ))}
-                </select>
+                  onChange={setUploadDeclaredType}
+                  placeholder="(auto-classify)"
+                  ariaLabel="Optional declared type"
+                />
                 <Button onClick={handleUploadFile} busy={uploadingFile} disabled={!uploadFile}>
                   Upload &amp; extract
                 </Button>
@@ -653,11 +643,7 @@ export default function DocIntel() {
               />
             </Field>
             <Field label="Target language">
-              <select value={transLang} onChange={(e) => setTransLang(e.target.value)}>
-                {translationLanguages.map((l) => (
-                  <option key={l.code} value={l.code}>{l.label} ({l.code})</option>
-                ))}
-              </select>
+              <CodeSelect domain="TRANSLATION_LANGUAGE" value={transLang} onChange={setTransLang} />
             </Field>
             <div className="btnrow">
               <Button onClick={handleTranslate} busy={translating} disabled={!transText.trim()}>

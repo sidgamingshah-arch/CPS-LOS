@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { config, fmt, origination } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
 /**
  * SpreadJS-style financial spreading grid (PRD spreading UI). Rows are taxonomy line
@@ -108,10 +108,8 @@ export default function Spreading() {
         </span>}>
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Deal">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select —</option>
-              {(apps.data || []).map((d: any) => <option key={d.reference} value={d.reference}>{d.reference} · {d.counterpartyName}</option>)}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select —"
+              options={(apps.data || []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName}` }))} />
           </Field>
           <div className="btnrow">
             {ref && (

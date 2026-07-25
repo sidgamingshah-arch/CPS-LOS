@@ -11,7 +11,7 @@
 import { useState } from "react";
 import { config, governance, masters } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, InfoDot, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, InfoDot, Select, useAsync } from "../ui";
 
 export default function Governance() {
   const { actor, notify } = useApp();
@@ -88,14 +88,8 @@ export default function Governance() {
       <Card title="Jurisdiction scope"
         sub="Leave blank to edit the default record (applies everywhere unless an override exists). Pick a jurisdiction to layer an override.">
         <Field label="Jurisdiction">
-          <select value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
-            <option value="">— default (all jurisdictions) —</option>
-            {(jurisdictions.data ?? []).map((j: any) => (
-              <option key={j.code} value={j.code}>
-                {j.code} · {j.name}
-              </option>
-            ))}
-          </select>
+          <Select value={jurisdiction} onChange={setJurisdiction} placeholder="— default (all jurisdictions) —"
+            options={(jurisdictions.data ?? []).map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }))} />
         </Field>
       </Card>
 

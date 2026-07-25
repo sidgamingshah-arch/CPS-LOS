@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { fmt, masters, origination, perfection } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
 
 /**
  * Mortgage / MOE security-perfection workspace.
@@ -84,10 +84,8 @@ function NewCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string; 
         <input value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)} placeholder="e.g. COL-000123" />
       </Field>
       <Field label="Application (optional — deal linkage)">
-        <select value={applicationRef} onChange={(e) => setApplicationRef(e.target.value)}>
-          <option value="">(none)</option>
-          {apps.map((a) => <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>)}
-        </select>
+        <Select value={applicationRef} onChange={setApplicationRef} placeholder="(none)"
+          options={apps.map((a) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
       </Field>
       <Button onClick={submit}>Open case</Button>
     </Card>

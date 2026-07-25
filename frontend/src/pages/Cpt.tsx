@@ -18,6 +18,7 @@ import {
   Field,
   GovFlow,
   InfoDot,
+  Select,
   Stat,
   Unchanged,
   useAsync,
@@ -110,14 +111,8 @@ export default function Cpt() {
         right={<GovFlow ai="AI DRAFTS" human="RM CONFIRMS" />}>
         <div className="grid cols-2">
           <Field label="Counterparty">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select counterparty —</option>
-              {(list.data ?? []).map((c: any) => (
-                <option key={c.id} value={c.reference}>
-                  {c.reference} · {c.legalName} · {c.recordType}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select counterparty —"
+              options={(list.data ?? []).map((c: any) => ({ code: String(c.reference), label: `${c.reference} · ${c.legalName} · ${c.recordType}` }))} />
           </Field>
           <Field label="Trend override (MOST_LIKELY, %)">
             <input type="number" value={trend} onChange={(e) => setTrend(e.target.value)} placeholder="leave blank for default 10%" />

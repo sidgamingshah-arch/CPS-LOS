@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { masters, monitoringArtifacts, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Toast, statusTone, useAsync,
+  Badge, Button, Card, DataTable, EmptyState, Field, HumanBadge, Select, Toast, statusTone, useAsync,
 } from "../ui";
 import type { Col } from "../ui";
 
@@ -154,12 +154,8 @@ export default function MonitoringArtifacts() {
         right={<div className="gov-chips"><HumanBadge label="HUMAN-GATED RECORD" /></div>}>
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
           <Field label="Artifact type" required hint="Driven by the MONITORING_ARTIFACT_TYPE master">
-            <select value={artifactType} onChange={(e) => setArtifactType(e.target.value)}>
-              <option value="">— select type —</option>
-              {(types.data ?? []).map((t: any) => (
-                <option key={t.recordKey} value={t.recordKey}>{t.recordKey}</option>
-              ))}
-            </select>
+            <Select value={artifactType} onChange={setArtifactType} placeholder="— select type —"
+              options={(types.data ?? []).map((t: any) => ({ code: t.recordKey, label: t.recordKey }))} />
           </Field>
           <Field label="Subject type">
             <select value={subjectType} onChange={(e) => setSubjectType(e.target.value)}>
@@ -261,14 +257,8 @@ export default function MonitoringArtifacts() {
               ) : (
                 <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 8 }}>
                   <Field label="Vendor" required hint="Chosen from VENDOR_MASTER — never auto-selected">
-                    <select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
-                      <option value="">— select vendor —</option>
-                      {(vendors.data ?? []).map((v: any) => (
-                        <option key={v.recordKey} value={v.recordKey}>
-                          {v.payload?.name ? `${v.recordKey} · ${v.payload.name}` : v.recordKey}
-                        </option>
-                      ))}
-                    </select>
+                    <Select value={vendorId} onChange={setVendorId} placeholder="— select vendor —"
+                      options={(vendors.data ?? []).map((v: any) => ({ code: v.recordKey, label: v.payload?.name ? `${v.recordKey} · ${v.payload.name}` : v.recordKey }))} />
                   </Field>
                   <Field label="Question">
                     <input value={vendorQuestion} onChange={(e) => setVendorQuestion(e.target.value)}

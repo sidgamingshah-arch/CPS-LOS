@@ -2,8 +2,8 @@ import { type ReactNode, useEffect, useState } from "react";
 import { config, counterparty, fmt, initiation, masters, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EmptyState, Field, GovFlow,
-  humanize, InfoDot, Modal, QuickCreate, SimChip, statusTone, Tabs, Unchanged, useAsync,
+  AiBadge, Badge, Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, EmptyState, Field, GovFlow,
+  humanize, InfoDot, Modal, QuickCreate, Select, SimChip, statusTone, Tabs, Unchanged, useAsync,
 } from "../ui";
 import { useCodes } from "../code-values";
 import { differsFromCreator } from "../authz";
@@ -239,10 +239,8 @@ function RecordTable({ rows, specs, onAdd, onPatch, onRemove, addLabel }: {
                       ) : s.kind === "bool" ? (
                         <input type="checkbox" style={{ width: "auto" }} checked={!!v} onChange={(e) => set(e.target.checked)} />
                       ) : s.kind === "select" ? (
-                        <select value={v ?? ""} onChange={(e) => set(e.target.value || undefined)}>
-                          <option value="">—</option>
-                          {(s.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
-                        </select>
+                        <Select value={v ?? ""} onChange={(val) => set(val || undefined)} placeholder="—"
+                          options={s.options || []} />
                       ) : (
                         <input value={v ?? ""} onChange={(e) => set(e.target.value)} />
                       )}
@@ -602,31 +600,22 @@ export default function Counterparties() {
             <input value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} placeholder="15-char GSTIN" />
           </Field>
           <Field label="Jurisdiction" hint="Onboarding is RBI (India) only.">
-            <select value={f.jurisdiction} onChange={(e) => setF({ ...f, jurisdiction: e.target.value })}>
-              {onboardingJurisdictions.map((j: any) => <option key={j.code} value={j.code}>{j.code}</option>)}
-            </select>
+            <Select value={f.jurisdiction} onChange={(v) => setF({ ...f, jurisdiction: v })}
+              options={onboardingJurisdictions.map((j: any) => ({ code: j.code, label: j.code }))} />
           </Field>
           <Field label="Segment">
-            <select value={f.segment} onChange={(e) => setF({ ...f, segment: e.target.value })}>
-              {segments.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="SEGMENT" value={f.segment} onChange={(v) => setF({ ...f, segment: v })} />
           </Field>
           <Field label="Sector">
-            <select value={f.sector} onChange={(e) => setF({ ...f, sector: e.target.value })}>
-              {sectors.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="SECTOR" value={f.sector} onChange={(v) => setF({ ...f, sector: v })} />
           </Field>
           <Field label="Country">
-            <select value={f.country} onChange={(e) => setF({ ...f, country: e.target.value })}>
-              {countries.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="COUNTRY" value={f.country} onChange={(v) => setF({ ...f, country: v })} />
           </Field>
           <Field label="Relationship Manager (RM)" required
             hint="Owning RM — drives coverage & segregation-of-duties. Defaults server-side to the creator if unset.">
-            <select value={f.rmId} onChange={(e) => setF({ ...f, rmId: e.target.value })}>
-              <option value="">— select RM —</option>
-              {rmOptions.map((u) => <option key={u} value={u}>{u}</option>)}
-            </select>
+            <Select value={f.rmId} onChange={(v) => setF({ ...f, rmId: v })} placeholder="— select RM —"
+              options={rmOptions} />
           </Field>
           <Field label="Group (optional)" hint="Borrower-group tag for combined exposure / group decisioning">
             <input value={f.groupTag} onChange={(e) => setF({ ...f, groupTag: e.target.value })} placeholder="e.g. MERIDIAN_GROUP" />
@@ -921,10 +910,8 @@ export default function Counterparties() {
       </label>
     );
     const selField = (key: string, options: string[]) => (
-      <select value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value || undefined)}>
-        <option value="">— select —</option>
-        {options.map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
+      <Select value={pform?.[key] ?? ""} onChange={(v) => setP(key, v || undefined)} placeholder="— select —"
+        options={options} />
     );
     const csvField = (key: string, ph?: string) => (
       <input

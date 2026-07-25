@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { globalCashflow, initiation, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Stat, Toast, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
 
 /**
  * Global / combined cash-flow (relationship consolidated debt-service). Consolidates each
@@ -76,14 +76,8 @@ export default function GlobalCashflow() {
         right={<div className="gov-chips"><DeterministicBadge label="DETERMINISTIC · CONSOLIDATED" /></div>}>
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
           <Field label="Borrower group">
-            <select value={groupRef} onChange={(e) => { setGroupRef(e.target.value); setCurrent(null); }}>
-              <option value="">— select group —</option>
-              {(groups.data ?? []).map((g: any) => (
-                <option key={g.reference} value={g.reference}>
-                  {g.reference} · {g.name}
-                </option>
-              ))}
-            </select>
+            <Select value={groupRef} onChange={(v) => { setGroupRef(v); setCurrent(null); }} placeholder="— select group —"
+              options={(groups.data ?? []).map((g: any) => ({ code: String(g.reference), label: `${g.reference} · ${g.name}` }))} />
           </Field>
           <Button onClick={consolidate} busy={busy} disabled={!groupRef}>Consolidate cash-flow</Button>
         </div>
