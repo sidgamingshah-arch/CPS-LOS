@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Extended borrower profile + config-governed mandatory tabs — e2e (round-4 Wave 4D).
+Extended borrower profile + FIELD-LEVEL config-governed gate — e2e (round-4 Wave 4E).
 
-The borrower screen now captures the full commercial-credit obligor master across seven tabs
-(constitution, addresses, business, management, ownership, banking, compliance). Which tabs are
-MANDATORY is DATA in the BORROWER_PROFILE_POLICY master (per jurisdiction+segment). The seeded
-policies are ADVISORY by default (a completeness meter that never blocks) so new tabs don't
-retroactively block in-flight borrowers; an admin flips a tab to mandatory to ENFORCE it, and an
-incomplete mandatory tab then blocks CDD sign-off.
+The obligor master spans seven tabs (constitution, addresses, business, management, ownership,
+banking, compliance). The BORROWER_PROFILE_POLICY master carries FIELD-LEVEL overrides
+(fields:[{key,mandatory,hidden}]) per jurisdiction+segment: mandatory HARD-GATES CDD sign-off,
+hidden removes the field from the screen. All admin-editable (maker-checker).
 
 Proves:
-  1. Safe default: a normal IN-RBI borrower resolves to the seeded ADVISORY policy — every tab is
-     mandatory:false and sign-off is NOT blocked (existing lifecycles are untouched).
-  2. Enforcement is real + config-driven: authoring a STRICT policy (maker-checker) for an isolated
-     jurisdiction+segment makes its mandatory tabs block CDD sign-off (409, after the SoD check).
-  3. Filling the mandatory tabs' fields clears the block, unblocks sign-off, and round-trips the
-     stored fields (scalars + child records like directors).
-  4. The profile save is HUMAN-audited (BORROWER_PROFILE_UPDATED). No credit figure is touched.
+  1. Seeded IN-RBI is a curated-minimal HARD gate: a fresh IN-RBI borrower reports its mandatory
+     fields (incorporationDate, ownershipType, customerRiskCategory) incomplete and sign-off blocked;
+     the resolved policy is returned so the screen can render per policy.
+  2. CDD sign-off is refused (409, after the SoD check) while a mandatory field is empty.
+  3. Filling the mandatory fields clears the block, unblocks sign-off, and round-trips scalars + child
+     records (directors).
+  4. FIELD-LEVEL admin control is real: authoring a policy (maker-checker) that HIDES one field and
+     marks another mandatory is reflected in the resolved policy + the gate — pure config, no code.
+  5. The profile save is HUMAN-audited (BORROWER_PROFILE_UPDATED). No credit figure is touched.
 
-Self-contained (authors its own strict policy under a bespoke segment). Against the gateway on :8080.
+Self-contained. Against the gateway on :8080.
 """
 import json
 import sys
@@ -27,7 +27,6 @@ import urllib.request
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
-GATE_SEGMENT = "PROFILE_GATE_TEST"   # bespoke — no other suite uses it, so the strict policy is isolated
 
 
 def call(method, path, body=None, actor="rm.user"):
@@ -75,71 +74,84 @@ def tabs_by_key(view):
     return {t["key"]: t for t in (view.get("completeness", {}).get("tabs") or [])}
 
 
-print("== 0. Author a STRICT profile policy for an isolated jurisdiction+segment (maker-checker) ==")
-strict_tabs = [
-    {"key": "constitution", "label": "Constitution & Registration", "mandatory": True,
-     "requiredFields": ["incorporationDate", "ownershipType"]},
-    {"key": "addresses", "label": "Addresses & Contact", "mandatory": True, "requiredFields": ["addresses"]},
-    {"key": "business", "label": "Business Profile", "mandatory": False, "requiredFields": ["natureOfBusiness"]},
-    {"key": "management", "label": "Management & Governance", "mandatory": False, "requiredFields": ["keyPersons"]},
-    {"key": "ownership", "label": "Ownership & Group", "mandatory": False, "requiredFields": ["shareholding"]},
-    {"key": "banking", "label": "Banking & Credit", "mandatory": False, "requiredFields": ["bankingArrangement"]},
-    {"key": "compliance", "label": "Compliance & Regulatory", "mandatory": True, "requiredFields": ["customerRiskCategory"]},
-]
-st, rec = call("POST", "/config/api/masters/BORROWER_PROFILE_POLICY", {
-    "recordKey": "IN-RBI:" + GATE_SEGMENT,
-    "payload": {"label": "e2e strict profile gate", "jurisdiction": "IN-RBI", "segment": GATE_SEGMENT,
-                "tabs": strict_tabs}}, actor="config.admin")
-rec = must(st, rec, "propose strict policy")
-st2, _ = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
-must(st2, _, "approve strict policy")
-check("strict BORROWER_PROFILE_POLICY authored + approved (maker-checker)", st2 == 200, f"HTTP {st2}")
+def policy_field(view, tabkey, fieldkey):
+    for t in (view.get("policy", {}).get("tabs") or []):
+        if t.get("key") == tabkey:
+            for f in (t.get("fields") or []):
+                if f.get("key") == fieldkey:
+                    return f
+    return None
 
-print("== 1. Safe default: a normal IN-RBI borrower is ADVISORY (not blocked) ==")
-cpN = create("Profile Default Ltd", "IN-RBI", "MID_CORPORATE")
-st, vN = call("GET", f"/counterparty/api/counterparties/{cpN['id']}/profile")
-vN = must(st, vN, "get default profile")
-check("seeded default lists all seven tabs", len(vN["completeness"]["tabs"]) == 7, str(len(vN["completeness"]["tabs"])))
-check("seeded default is advisory — no mandatory tab", all(not t["mandatory"] for t in vN["completeness"]["tabs"]),
-      str([t["key"] for t in vN["completeness"]["tabs"] if t["mandatory"]]))
-check("seeded default does NOT block sign-off (in-flight borrowers untouched)",
-      vN["completeness"]["signOffBlocked"] is False, str(vN["completeness"]))
 
-print("== 2. Enforcement: the STRICT policy blocks CDD sign-off on an incomplete mandatory tab ==")
-cp = create("Profile Gate Ltd", "IN-RBI", GATE_SEGMENT, actor="rm.user")
+print("== 1. Seeded IN-RBI is a curated-minimal HARD gate + resolves a policy ==")
+cp = create("Profile Gate Ltd", "IN-RBI", "MID_CORPORATE", actor="rm.user")
 st, view = call("GET", f"/counterparty/api/counterparties/{cp['id']}/profile")
-view = must(st, view, "get strict profile")
-check("strict policy marks Constitution mandatory", tabs_by_key(view)["constitution"]["mandatory"] is True, str(tabs_by_key(view)["constitution"]))
-check("incomplete mandatory tabs block sign-off", view["completeness"]["signOffBlocked"] is True and view["completeness"]["blockingTabs"], str(view["completeness"].get("blockingTabs")))
+view = must(st, view, "get profile")
+check("resolved policy returned for per-field rendering", isinstance(view.get("policy"), dict) and view["policy"].get("tabs"), str(view.get("policy"))[:120])
+check("Constitution + Compliance are mandatory (field-level curated gate)",
+      tabs_by_key(view)["constitution"]["mandatory"] is True and tabs_by_key(view)["compliance"]["mandatory"] is True,
+      str({k: tabs_by_key(view)[k]["mandatory"] for k in ("constitution", "compliance")}))
+check("incorporationDate is a required field on Constitution", "incorporationDate" in (tabs_by_key(view)["constitution"]["missing"]),
+      str(tabs_by_key(view)["constitution"]["missing"]))
+check("sign-off blocked by the incomplete mandatory fields",
+      view["completeness"]["signOffBlocked"] is True and view["completeness"]["blockingTabs"], str(view["completeness"].get("blockingTabs")))
+
+print("== 2. CDD sign-off refused while a mandatory field is empty (SoD-valid actor) ==")
 st, r = call("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="credit.officer")
-check("verify blocked -> 409 while a mandatory tab is incomplete (SoD-valid actor)", st == 409, f"HTTP {st} {r}")
+check("verify blocked -> 409 while a mandatory field incomplete", st == 409, f"HTTP {st} {r}")
 check("409 message points at the profile gate", isinstance(r, dict) and "profile" in json.dumps(r).lower(), str(r))
 
-print("== 3. Fill the mandatory tabs: gate clears + fields round-trip ==")
+print("== 3. Fill the mandatory fields: gate clears + fields round-trip ==")
 full = {
-    "incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
-    "addresses": [{"addressType": "REGISTERED", "line1": "1 MG Road", "city": "Mumbai", "state": "MH",
-                   "country": "IN", "postalCode": "400001", "primary": True}],
+    "incorporationDate": "2015-06-01", "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM",
     "keyPersons": [{"personType": "DIRECTOR", "name": "A. Promoter", "designation": "Managing Director",
                     "din": "00012345", "experienceYears": 22}],
-    "customerRiskCategory": "MEDIUM",
 }
 st, saved = call("PUT", f"/counterparty/api/counterparties/{cp['id']}/profile", full, actor="rm.user")
 saved = must(st, saved, "save profile")
-sk = tabs_by_key(saved)
-check("mandatory tabs now complete", all(sk[k]["complete"] for k in ("constitution", "addresses", "compliance")),
-      str({k: sk[k]["complete"] for k in ("constitution", "addresses", "compliance")}))
 check("save clears the sign-off block", saved["completeness"]["signOffBlocked"] is False, str(saved["completeness"]))
+check("mandatory tabs now complete",
+      tabs_by_key(saved)["constitution"]["complete"] and tabs_by_key(saved)["compliance"]["complete"],
+      str({k: tabs_by_key(saved)[k]["complete"] for k in ("constitution", "compliance")}))
 check("scalar round-trips (ownershipType)", saved["profile"]["ownershipType"] == "PRIVATE", str(saved["profile"].get("ownershipType")))
 check("child record round-trips (director name)",
       (saved["profile"].get("keyPersons") or [{}])[0].get("name") == "A. Promoter", str(saved["profile"].get("keyPersons")))
 
-print("== 4. Sign-off now succeeds (SoD-valid actor, mandatory profile complete, no open hits) ==")
+print("== 4. Sign-off now succeeds (SoD-valid actor, mandatory fields complete, no open hits) ==")
 st, ver = call("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="credit.officer")
 ver = must(st, ver, "verify after complete")
-check("KYC verified once mandatory profile complete", ver.get("kycStatus") == "VERIFIED", str(ver.get("kycStatus")))
+check("KYC verified once mandatory fields complete", ver.get("kycStatus") == "VERIFIED", str(ver.get("kycStatus")))
 
-print("== 5. Profile save is HUMAN-audited; no figure touched ==")
+print("== 5. FIELD-LEVEL admin control: author a policy that HIDES + requires specific fields ==")
+cfg_tabs = [
+    {"key": "constitution", "label": "Constitution & Registration",
+     "fields": [{"key": "tan", "mandatory": True, "hidden": False},
+                {"key": "swiftBic", "mandatory": False, "hidden": True}]},
+    {"key": "addresses", "label": "Addresses & Contact", "fields": []},
+    {"key": "business", "label": "Business Profile", "fields": []},
+    {"key": "management", "label": "Management & Governance", "fields": []},
+    {"key": "ownership", "label": "Ownership & Group", "fields": []},
+    {"key": "banking", "label": "Banking & Credit", "fields": []},
+    {"key": "compliance", "label": "Compliance & Regulatory", "fields": []},
+]
+st, rec = call("POST", "/config/api/masters/BORROWER_PROFILE_POLICY", {
+    "recordKey": "IN-RBI:PROFILE_CFG_TEST",
+    "payload": {"label": "e2e field-level config", "jurisdiction": "IN-RBI", "segment": "PROFILE_CFG_TEST",
+                "tabs": cfg_tabs}}, actor="config.admin")
+rec = must(st, rec, "propose field-level policy")
+st2, _ = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
+must(st2, _, "approve field-level policy")
+cpc = create("Profile Cfg Ltd", "IN-RBI", "PROFILE_CFG_TEST", actor="rm.user")
+st, vc = call("GET", f"/counterparty/api/counterparties/{cpc['id']}/profile")
+vc = must(st, vc, "get cfg profile")
+check("admin-hidden field reflected in resolved policy (swiftBic hidden)",
+      (policy_field(vc, "constitution", "swiftBic") or {}).get("hidden") is True, str(policy_field(vc, "constitution", "swiftBic")))
+check("admin-mandatory field reflected + gates (tan mandatory)",
+      (policy_field(vc, "constitution", "tan") or {}).get("mandatory") is True
+      and "tan" in tabs_by_key(vc)["constitution"]["missing"], str(tabs_by_key(vc)["constitution"]))
+check("field-level mandatory blocks sign-off", vc["completeness"]["signOffBlocked"] is True, str(vc["completeness"]))
+
+print("== 6. Profile save is HUMAN-audited; no figure touched ==")
 st, aud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={cp['reference']}")
 aud = aud or []
 pev = [e for e in aud if e.get("eventType") == "BORROWER_PROFILE_UPDATED"]
