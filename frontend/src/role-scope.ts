@@ -28,11 +28,12 @@
 export const GROUP_OVERVIEW = "Overview";
 export const GROUP_ORIGINATE = "Originate";
 export const GROUP_ASSESS = "Assess & Decide";
-export const GROUP_PORTFOLIO = "Limits & Portfolio";
+export const GROUP_LIMITS = "Limits";
+export const GROUP_PORTFOLIO = "Portfolio & Monitoring";
 export const GROUP_CONFIG = "Configure & Govern";
 
 export const ALL_GROUPS = [
-  GROUP_OVERVIEW, GROUP_ORIGINATE, GROUP_ASSESS, GROUP_PORTFOLIO, GROUP_CONFIG,
+  GROUP_OVERVIEW, GROUP_ORIGINATE, GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO, GROUP_CONFIG,
 ];
 
 /** Roles that see the entire platform (default-permissive escape). */
@@ -76,11 +77,15 @@ export const FALLBACK: RoleWorkspaceMap = {
   CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   CREDIT_OFFICER:   { groups: [GROUP_ASSESS], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], landing: "home" },
-  COMPLIANCE:       { groups: [GROUP_ORIGINATE], items: ["governance", "audit", "notifications"], landing: "home" },
-  PORTFOLIO:        { groups: [GROUP_PORTFOLIO], landing: "dashboard" },
-  CAD_OPS:          { groups: [GROUP_ASSESS, GROUP_PORTFOLIO], landing: "home" },
-  LOAN_OPS:         { groups: [GROUP_PORTFOLIO], landing: "home" },
-  TREASURY_OPS:     { groups: [GROUP_PORTFOLIO], landing: "home" },
+  // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
+  // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications"], landing: "home" },
+  // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
+  // own the Portfolio & Monitoring section. Roles that do both get both (the split is structural).
+  PORTFOLIO:        { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "dashboard" },
+  CAD_OPS:          { groups: [GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
+  LOAN_OPS:         { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
+  TREASURY_OPS:     { groups: [GROUP_LIMITS, GROUP_PORTFOLIO], landing: "home" },
   LIE:              { groups: [GROUP_PORTFOLIO], landing: "home" },
   COLLECTIONS_OPS:  { groups: [GROUP_PORTFOLIO], landing: "home" },
   COLLECTIONS_HEAD: { groups: [GROUP_PORTFOLIO, GROUP_ASSESS], landing: "home" },
@@ -209,8 +214,9 @@ export function personaFor(actor: string, roles: string[]): Persona {
   if (has("CREDIT_OFFICER") || has("CREDIT_COMMITTEE") || has("CREDIT_OPS") || has("LEGAL")) return "CREDIT";
   if (has("CAD_OPS") || has("LOAN_OPS") || has("TREASURY_OPS") || has("LIE")) return "CAD";
   if (has("ANALYST")) return "RISK";
-  if (has("RM") || has("RM_HEAD") || has("COMPLIANCE")) return "RELATIONSHIP";
-  if (has("PORTFOLIO") || has("COLLECTIONS_HEAD") || has("COLLECTIONS_OPS")) return "PORTFOLIO";
+  if (has("RM") || has("RM_HEAD")) return "RELATIONSHIP";
+  // Compliance is oversight, not coverage — bucket it with the portfolio/monitoring persona.
+  if (has("PORTFOLIO") || has("COLLECTIONS_HEAD") || has("COLLECTIONS_OPS") || has("COMPLIANCE")) return "PORTFOLIO";
   return "ADMIN";
 }
 

@@ -22,7 +22,18 @@ public enum AiCapability {
     GROUP_SUGGEST("group-suggest", "Group identification advisory match"),
     COPILOT("copilot", "Conversational read-only copilot"),
     MODEL_SCORING("model-scoring",
-            "Configurable scoring-model engine — advisory section/question suggestion, human-confirmed");
+            "Configurable scoring-model engine — advisory section/question suggestion, human-confirmed"),
+    FINANCIAL_EXTRACTION("financial-extraction",
+            "Financial-statement spreading extraction — AI drafts figures from documents into the "
+            + "spread grid; the analyst confirms the authoritative spread (deterministic figures unchanged)"),
+    MONTE_CARLO("monte-carlo-projection",
+            "Monte-Carlo financial projections — stochastic simulation over per-line driver "
+            + "distributions calibrated from industry / peer / historical inputs (advisory P10/P50/P90 "
+            + "bands + breach probability; never moves the authoritative rating/capital/pricing)"),
+    CAD_DOC_AI("cad-doc-ai",
+            "CAD document verification — advisory signature-specimen match + title/property-document "
+            + "field extraction and completeness check over a checklist item. Never auto-complies an "
+            + "item: it produces an advisory finding a named human confirms and then sets the status");
 
     private final String key;
     private final String description;

@@ -241,6 +241,9 @@ st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops
 check("routed for approval", st == 200, f"{st} {dec}")
 required = dec["requiredAuthority"]
 check("required authority resolved", required in ("RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE"), required)
+# Stage-4 committee ladder: the routed decision now names its committee tier + composition (additive).
+check("routed decision names its Stage-4 committee tier", bool(dec.get("committeeLabel")), dec.get("committeeLabel"))
+check("routed decision carries committee composition", bool(dec.get("committeeComposition")), dec.get("committeeComposition"))
 
 # negative (G1): authority is resolved from ACTOR_ROLE, never the request body. An
 # analyst self-attesting BOARD_COMMITTEE in the body is STILL blocked.
@@ -1243,6 +1246,20 @@ st, rej = call("POST", f"/decision/api/commentary/{mgmt['id']}/review",
 check("commentary reject path -> REJECTED", st == 200 and rej["status"] == "REJECTED", f"{st}")
 st, listall = call("GET", f"/decision/api/commentary/applications/{ref}")
 check("commentary list queryable", st == 200 and len(listall) >= 5, f"{st}")
+
+# 39b. CONFIRMED commentary now FLOWS INTO the credit proposal itself (no separate module).
+st, grade_before = call("GET", f"/risk/api/risk/{ref}")
+gb = grade_before["rating"]["finalGrade"]
+st, propc = call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generate", actor="credit.ops")
+check("proposal regenerated after commentary confirm", st == 200 and "markdown" in (propc or {}), f"{st}")
+pmd = (propc or {}).get("markdown", "")
+snippet = fin["narrative"].strip()[:40]
+check("confirmed AI commentary is woven INTO the credit proposal (not a separate module)",
+      "AI commentary — human-confirmed" in pmd and snippet in pmd, snippet)
+# The authoritative rating is untouched by weaving in the advisory commentary.
+st, grade_after = call("GET", f"/risk/api/risk/{ref}")
+check("authoritative grade UNCHANGED after commentary woven into proposal",
+      grade_after["rating"]["finalGrade"] == gb, f"{gb} -> {grade_after['rating']['finalGrade']}")
 
 print("== 40. Pricing scenario optimiser (goal-seek · advisory · authoritative pricing unchanged) ==")
 st, before_pricing = call("POST", f"/risk/api/risk/{ref}/pricing", actor="pricing.analyst")

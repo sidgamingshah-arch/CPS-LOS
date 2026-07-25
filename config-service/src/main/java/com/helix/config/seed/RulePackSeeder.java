@@ -300,17 +300,71 @@ public class RulePackSeeder implements CommandLineRunner {
         );
     }
 
-    /** Delegated authority: amount × rating → approver level. */
+    /**
+     * Delegated authority: amount × rating → approver level, now carrying the NAMED committee ladder
+     * (Stage-4 sanctioning ladder). The {@code (max_amount, min_grade, authority)} routing keys and
+     * the committee/quorum flags are UNCHANGED (behaviour-preserving); {@code committee_label} +
+     * {@code composition} are additive display metadata surfaced on the decision + sanction letter.
+     * The full PSB committee ladder (Regional/Zonal → Circle/FGM → HOCAC-I/II/III → MCB → Board) is
+     * documented in {@code committee_ladder} for the governance view; the cross-cutting escalation
+     * matrix and the three lines of defence ride alongside as config-as-data.
+     */
     private Map<String, Object> doaMatrix(double l1, double l2, double l3) {
         return map(
                 "levels", List.of(
-                        map("max_amount", l1, "min_grade", "BBB", "authority", "RM_HEAD"),
-                        map("max_amount", l2, "min_grade", "BB", "authority", "CREDIT_OFFICER"),
-                        map("max_amount", l3, "min_grade", "B", "authority", "CREDIT_COMMITTEE"),
-                        map("max_amount", Double.MAX_VALUE, "min_grade", "D", "authority", "BOARD_COMMITTEE")
+                        map("max_amount", l1, "min_grade", "BBB", "authority", "RM_HEAD",
+                                "committee_label", "Regional/Zonal Office Credit Committee",
+                                "composition", "DGM/GM-chaired — smaller wholesale limits, renewals"),
+                        map("max_amount", l2, "min_grade", "BB", "authority", "CREDIT_OFFICER",
+                                "committee_label", "Circle / FGM-level Credit Committee",
+                                "composition", "GM/CGM-chaired — mid-corporate range"),
+                        map("max_amount", l3, "min_grade", "B", "authority", "CREDIT_COMMITTEE",
+                                "committee_label", "Head-Office Credit Approval Committee (HOCAC-I/II)",
+                                "composition", "CGM/ED-chaired, with risk & finance — large corporate"),
+                        map("max_amount", Double.MAX_VALUE, "min_grade", "D", "authority", "BOARD_COMMITTEE",
+                                "committee_label", "HOCAC-III / Management Committee of the Board / Board",
+                                "composition", "MD & CEO-chaired, escalating to the Board — largest exposures")
                 ),
                 "deviation_escalates_one_level", true,
-                "below_hurdle_requires_escalation", true
+                "below_hurdle_requires_escalation", true,
+                // New-to-bank obligors weaker than this grade escalate one authority tier with CRO
+                // concurrence (Stage-4 hurdle-rating norm). Config-driven; the router honours it.
+                "hurdle_grade", "BB",
+                // Full PSB committee ladder (reference for the governance view; monetary spans are
+                // bank-internal and set via the tiers above). Private banks run the joint
+                // business-risk equivalent escalating to a Senior Credit Committee + Committee of Directors.
+                "committee_ladder", List.of(
+                        map("tier", "Regional/Zonal Office Credit Committee", "chair", "DGM/GM",
+                                "span", "Smaller wholesale limits, renewals"),
+                        map("tier", "Circle / FGM-level Credit Committee", "chair", "GM/CGM",
+                                "span", "Mid-corporate range"),
+                        map("tier", "HOCAC-I", "chair", "CGM, with risk & finance", "span", "Large corporate, lower band"),
+                        map("tier", "HOCAC-II", "chair", "ED", "span", "Large corporate, upper band"),
+                        map("tier", "HOCAC-III", "chair", "MD & CEO", "span", "Largest within MD's delegated powers"),
+                        map("tier", "Management Committee of the Board (MCB)", "chair", "MD, EDs, directors",
+                                "span", "Beyond MD's powers"),
+                        map("tier", "Board / Board Credit Committee", "chair", "Full board",
+                                "span", "Policy, ratification, review of sanctions")
+                ),
+                // Cross-cutting escalation matrix (Stage-4 / cross-cutting): trigger -> escalates_to.
+                "escalation_matrix", List.of(
+                        map("trigger", "Quantum exceeds tier's DoP", "escalates_to", "Next committee tier (the ladder above)"),
+                        map("trigger", "Rating below hurdle / rating override", "escalates_to",
+                                "One level above normal sanctioning tier + CRO concurrence"),
+                        map("trigger", "Policy deviation (LTV, tenor, unsecured, pricing concession)",
+                                "escalates_to", "Deviation grid — typically one tier up"),
+                        map("trigger", "Group exposure nearing internal / LEF cap", "escalates_to",
+                                "HOCAC-III / MCB with risk vetting"),
+                        map("trigger", "Any sanction exercised", "escalates_to",
+                                "Post-facto review by the next higher authority / MCB / Board")
+                ),
+                // Three lines of defence (role -> line) — coverage originates, credit/risk concurs, audit reviews.
+                "lines_of_defence", map(
+                        "RM", "FIRST", "RM_HEAD", "FIRST", "ANALYST", "FIRST",
+                        "CREDIT_OPS", "SECOND", "CREDIT_OFFICER", "SECOND", "CREDIT_COMMITTEE", "SECOND",
+                        "CRO", "SECOND", "COMPLIANCE", "SECOND", "PORTFOLIO", "SECOND",
+                        "LEGAL", "SECOND", "CAD_OPS", "SECOND",
+                        "BOARD_COMMITTEE", "OVERSIGHT")
         );
     }
 
@@ -403,17 +457,17 @@ public class RulePackSeeder implements CommandLineRunner {
      */
     private Map<String, Object> workflowMidCorporate(String segment, boolean ddRequired) {
         return map("segment", segment, "stages", List.of(
-                stage("INTAKE", "Application intake & document classification", "A", true, false, 4),
+                stageQ("INTAKE", "Application intake & document classification", "A", true, false, 4, "origination.queue"),
                 stage("KYC_CDD", "KYC/CDD · UBO · screening", "C", true, true, 24),
                 stage("SPREADING", "Financial spreading with provenance", "C", true, false, 12),
-                stage("SPREAD_CONFIRM", "Analyst confirms canonical spread", "—", false, true, 4),
+                stageQ("SPREAD_CONFIRM", "Analyst confirms canonical spread", "—", false, true, 4, "analyst.queue"),
                 stage("RATING", "Scorecard rating with notch-limited overrides", "D", true, true, 8),
                 stage("CAPITAL_PROJECTION", "Capital projection for RAROC (internal)", "—", false, false, 1),
                 stage("PRICING", "RAROC-based risk-adjusted pricing (advisory)", "D", true, false, 1),
                 stage("CREDIT_PROPOSAL", "Generate credit memo (grounded, cited)", "C", true, false, 2),
-                stage("APPROVAL", "DoA routing & named-human decision", "—", false, true,
-                        ddRequired ? 72 : 48),
-                stage("DOCUMENTATION", "Sanction & security documentation · CP/CS", "C", true, true, 48),
+                stageQ("APPROVAL", "DoA routing & named-human decision", "—", false, true,
+                        ddRequired ? 72 : 48, "approval.queue"),
+                stageQ("DOCUMENTATION", "Sanction & security documentation · CP/CS", "C", true, true, 48, "cad.queue"),
                 stage("LIMIT_SETUP_BOOKING", "Limit setup · core-banking booking", "—", false, true, 8),
                 stage("MONITORING", "Covenant testing · EWS · review triggers", "A", true, true, 0),
                 stage("ECL_PROVISIONING", "Periodic ECL/IRAC (parallel to bank engine)", "—", false, false, 0),
@@ -425,14 +479,14 @@ public class RulePackSeeder implements CommandLineRunner {
         // STP-eligible clean SME path (PRD §3.3) — fewer manual touch-points; clean
         // names still require a named human at the approval gate.
         return map("segment", segment, "stp_eligible", true, "stages", List.of(
-                stage("INTAKE", "Application intake & document classification", "A", true, false, 1),
+                stageQ("INTAKE", "Application intake & document classification", "A", true, false, 1, "origination.queue"),
                 stage("KYC_CDD", "Simplified KYC (where eligible)", "C", true, true, 8),
                 stage("SPREADING", "Templated spreading + alt-data", "C", true, false, 2),
-                stage("SPREAD_CONFIRM", "Analyst confirms canonical spread", "—", false, true, 1),
+                stageQ("SPREAD_CONFIRM", "Analyst confirms canonical spread", "—", false, true, 1, "analyst.queue"),
                 stage("RATING", "Templated scorecard", "D", true, true, 1),
                 stage("CAPITAL_PROJECTION", "Capital projection for RAROC", "—", false, false, 1),
                 stage("PRICING", "RAROC-based pricing", "D", true, false, 1),
-                stage("APPROVAL", "DoA routing — STP candidate, human signs", "—", false, true, 4),
+                stageQ("APPROVAL", "DoA routing — STP candidate, human signs", "—", false, true, 4, "approval.queue"),
                 stage("LIMIT_SETUP_BOOKING", "Limit setup · booking", "—", false, true, 2),
                 stage("MONITORING", "Covenants · EWS", "A", true, true, 0)));
     }
@@ -442,6 +496,18 @@ public class RulePackSeeder implements CommandLineRunner {
                                              boolean ai, boolean humanGate, int slaHours) {
         return map("key", key, "label", label, "autonomy", autonomy, "ai", ai,
                 "humanGate", humanGate, "slaHours", slaHours);
+    }
+
+    /**
+     * A workflow stage that ALSO drops into a work-queue: entering it mints a WorkItem into
+     * {@code queueKey}'s ASSIGNMENT_POOL (R3-2C hybrid deal queue). The deal then "sits" with the
+     * owning role/team and moves on explicit advance or reassignment; it stays globally searchable
+     * (the WorkItem is a best-effort mirror that never gates the deal).
+     */
+    private static Map<String, Object> stageQ(String key, String label, String autonomy,
+                                               boolean ai, boolean humanGate, int slaHours, String queueKey) {
+        return map("key", key, "label", label, "autonomy", autonomy, "ai", ai,
+                "humanGate", humanGate, "slaHours", slaHours, "queueKey", queueKey);
     }
 
     private Map<String, Object> pricing(double hurdleRaroc, double costOfFunds, double opexRate) {
