@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { config, counterparty, fmt, initiation, masters, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
@@ -60,6 +60,29 @@ function isProspect(c: any): boolean {
   return c?.recordType === "PROSPECT" || c?.lifecycleStatus === "DRAFT";
 }
 
+/**
+ * Read an advisory field from a doc-intel suggestion. The extractor may surface a value
+ * either as a top-level property or inside a `fields` map keyed by the profile field name;
+ * we look in both (fields map wins) and treat "" / null as "not returned". Advisory only —
+ * every consumer still human-confirms and nothing is auto-committed.
+ */
+function extractField(s: any, key: string): any {
+  if (!s) return undefined;
+  const fromFields = s.fields && typeof s.fields === "object" ? s.fields[key] : undefined;
+  const v = fromFields ?? s[key];
+  return v === "" || v == null ? undefined : v;
+}
+
+/** Normalise the extractor's directors[] (array of strings or {name,designation,din}) to a name list of objects. */
+function extractDirectors(s: any): { name: string; designation?: string; din?: string }[] {
+  const raw = extractField(s, "directors");
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((d: any) => (typeof d === "string" ? { name: d } : (d && typeof d === "object" ? d : null)))
+    .filter((d: any): d is { name: string; designation?: string; din?: string } => !!d && !!String(d.name || "").trim())
+    .map((d: any) => ({ name: String(d.name).trim(), designation: d.designation, din: d.din }));
+}
+
 /* ============================================================================
    Extended borrower profile — a deep KYB profile edited across seven tabs. The
    profile itself is a flat, all-optional BorrowerProfileData object; the backend
@@ -80,7 +103,7 @@ const MSME_CATEGORIES = ["MICRO", "SMALL", "MEDIUM", "NA"];
 const RISK_CATEGORIES = ["LOW", "MEDIUM", "HIGH"];
 
 // The seven extended-profile tabs, in order. Keys match ProfileCompleteness.tabs[].key.
-const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
+export const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
   { key: "constitution", label: "Constitution" },
   { key: "addresses", label: "Addresses & Contact" },
   { key: "business", label: "Business" },
@@ -90,6 +113,92 @@ const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
   { key: "compliance", label: "Compliance" },
 ];
 const PROFILE_TAB_KEYS = PROFILE_TAB_DEFS.map((t) => t.key);
+
+/**
+ * The known profile field keys per tab — the single source of truth shared by (a) the
+ * policy-aware profile renderer below and (b) the Borrower Profile Policy editor
+ * (`BorrowerProfilePolicy.tsx`). Keys MUST match the field keys the profile tabs edit
+ * (scalars, boolean flags, and the child-record collection keys). Labels are for the
+ * policy editor's grid. Kept here so the two screens can never drift apart.
+ */
+export const PROFILE_POLICY_FIELDS: Record<string, { key: string; label: string }[]> = {
+  constitution: [
+    { key: "incorporationDate", label: "Incorporation date" },
+    { key: "commencementDate", label: "Commencement date" },
+    { key: "registrationAuthority", label: "Registration authority" },
+    { key: "placeOfIncorporation", label: "Place of incorporation" },
+    { key: "ownershipType", label: "Ownership type" },
+    { key: "listingStatus", label: "Listing status" },
+    { key: "stockExchange", label: "Stock exchange" },
+    { key: "stockTicker", label: "Stock ticker" },
+    { key: "marketCap", label: "Market cap" },
+    { key: "employeeCount", label: "Employee count" },
+    { key: "tan", label: "TAN" },
+    { key: "iec", label: "IEC" },
+    { key: "udyamRegistration", label: "Udyam registration" },
+    { key: "dunsNumber", label: "DUNS number" },
+    { key: "epfNumber", label: "EPF number" },
+    { key: "esicNumber", label: "ESIC number" },
+    { key: "swiftBic", label: "SWIFT / BIC" },
+    { key: "regulatoryLicenceNo", label: "Regulatory licence no" },
+  ],
+  addresses: [
+    { key: "phone", label: "Phone" },
+    { key: "email", label: "Email" },
+    { key: "website", label: "Website" },
+    { key: "addresses", label: "Addresses (table)" },
+  ],
+  business: [
+    { key: "industryCodeType", label: "Industry code type" },
+    { key: "industryCode", label: "Industry code" },
+    { key: "natureOfBusiness", label: "Nature of business" },
+    { key: "productsServices", label: "Products / services" },
+    { key: "yearsInBusiness", label: "Years in business" },
+    { key: "installedCapacity", label: "Installed capacity" },
+    { key: "capacityUtilisationPct", label: "Capacity utilisation %" },
+    { key: "exportPct", label: "Export %" },
+    { key: "keyCustomers", label: "Key customers" },
+    { key: "keySuppliers", label: "Key suppliers" },
+  ],
+  management: [
+    { key: "keyPersons", label: "Key persons (table)" },
+    { key: "statutoryAuditorName", label: "Statutory auditor name" },
+    { key: "auditorFirm", label: "Auditor firm" },
+    { key: "auditorSince", label: "Auditor since" },
+    { key: "auditQualificationNote", label: "Audit qualification note" },
+    { key: "lastAuditQualified", label: "Last audit qualified" },
+  ],
+  ownership: [
+    { key: "shareholding", label: "Shareholding (table)" },
+    { key: "associates", label: "Associates & group (table)" },
+  ],
+  banking: [
+    { key: "bankingArrangement", label: "Banking arrangement" },
+    { key: "leadBank", label: "Lead bank" },
+    { key: "dealingSince", label: "Dealing since" },
+    { key: "accountConductSummary", label: "Account conduct summary" },
+    { key: "existingFacilities", label: "Existing facilities (table)" },
+    { key: "bureauName", label: "Bureau name" },
+    { key: "bureauScore", label: "Bureau score" },
+    { key: "bureauReportDate", label: "Bureau report date" },
+    { key: "defaulterStatus", label: "Defaulter status" },
+    { key: "externalRatings", label: "External ratings (table)" },
+    { key: "pendingLitigation", label: "Pending litigation" },
+    { key: "willfulDefaulter", label: "Wilful defaulter" },
+    { key: "crilcReported", label: "CRILC reported" },
+    { key: "statutoryDuesDefault", label: "Statutory dues default" },
+  ],
+  compliance: [
+    { key: "fatcaStatus", label: "FATCA status" },
+    { key: "crsStatus", label: "CRS status" },
+    { key: "taxResidencyCountry", label: "Tax residency country" },
+    { key: "msmeCategory", label: "MSME category" },
+    { key: "prioritySectorCategory", label: "Priority-sector category" },
+    { key: "customerRiskCategory", label: "Customer risk category" },
+    { key: "prioritySector", label: "Priority sector" },
+    { key: "relatedPartyLending", label: "Related-party lending" },
+  ],
+};
 
 // A compact, editable child-record table — the exact .ubo-edit + .iconbtn + .scroll-x
 // idiom the UBO structured editor uses. "+ Add" appends a blank row; ✕ removes one.
@@ -218,6 +327,13 @@ export default function Counterparties() {
   const countries = useCodes("COUNTRY");
   const jurisdictionsAsync = useAsync<any[]>(() => config.jurisdictions(), []);
   const jurisdictions = (jurisdictionsAsync.data || []) as any[];
+  // RBI-only onboarding: the create paths offer India (IN-RBI) only — CBUAE is excluded
+  // from onboarding (but remains available everywhere else, e.g. rule packs). If the
+  // jurisdictions list is empty/unreachable, default to a single IN-RBI option.
+  const onboardingJurisdictions: any[] = (() => {
+    const filtered = jurisdictions.filter((j: any) => j.code !== "AE-CBUAE");
+    return filtered.length ? filtered : [{ code: "IN-RBI" }];
+  })();
   const [selId, setSelId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [pulling, setPulling] = useState(false);
@@ -276,7 +392,7 @@ export default function Counterparties() {
                   fields={[
                     { name: "legalName", label: "Legal name", required: true, placeholder: "e.g. Meridian Steel Ltd" },
                     { name: "segment", label: "Segment", type: "select", options: segments.map((s) => ({ value: s.code, label: s.label })) },
-                    { name: "jurisdiction", label: "Jurisdiction", type: "select", options: jurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
+                    { name: "jurisdiction", label: "Jurisdiction", type: "select", options: onboardingJurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
                     { name: "sector", label: "Sector", type: "select", options: sectorOpts },
                     { name: "country", label: "Country", type: "select", options: countryOpts },
                   ]}
@@ -367,12 +483,14 @@ export default function Counterparties() {
       setExtracting(true);
       try {
         const s = await counterparty.extractDoc(file, undefined, actor);
+        // Only overwrite an identity field the parser actually returned — never clobber a
+        // value the user already typed (extractField() also reads the `fields` map).
         setF((prev: any) => ({
           ...prev,
-          legalName: s.legalName || prev.legalName,
-          registrationNo: s.registrationNo || prev.registrationNo,
-          cin: s.cin || prev.cin,
-          gstin: s.gstin || prev.gstin,
+          legalName: extractField(s, "legalName") ?? prev.legalName,
+          registrationNo: extractField(s, "registrationNo") ?? prev.registrationNo,
+          cin: extractField(s, "cin") ?? prev.cin,
+          gstin: extractField(s, "gstin") ?? prev.gstin,
         }));
         setDetected(s);
         notify(
@@ -436,14 +554,39 @@ export default function Counterparties() {
               />
             </label>
           </div>
-          {detected && (detected.incorporationDate || detected.registeredAddress || (detected.directors || []).length > 0) && (
-            <div className="prov-chips" style={{ marginTop: 8 }}>
-              <AiBadge label="ALSO DETECTED · advisory (not stored)" />
-              {detected.incorporationDate && <span className="prov-chip">incorporated · {detected.incorporationDate}</span>}
-              {detected.registeredAddress && <span className="prov-chip">address · {detected.registeredAddress}</span>}
-              {(detected.directors || []).length > 0 && <span className="prov-chip">directors · {detected.directors.join(", ")}</span>}
-            </div>
-          )}
+          {detected && (() => {
+            // Everything below is advisory + NOT stored by the create form — the identity fields
+            // above are the only ones this form persists. The richer profile fields (address,
+            // directors, PAN/LEI/TAN, contact, …) belong to the borrower profile, where a
+            // dedicated autofill (in the profile tabs) can pre-fill them into the editable state.
+            const dirs = extractDirectors(detected);
+            const chips: { k: string; label: string; v: string }[] = [];
+            const push = (k: string, label: string) => {
+              const v = extractField(detected, k);
+              if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+            };
+            push("pan", "PAN"); push("lei", "LEI"); push("tan", "TAN");
+            push("incorporationDate", "incorporated");
+            push("registeredAddress", "address");
+            push("ownershipType", "ownership"); push("listingStatus", "listing");
+            push("website", "website"); push("email", "email"); push("phone", "phone");
+            push("natureOfBusiness", "business");
+            const auditor = extractField(detected, "statutoryAuditorName") ?? extractField(detected, "statutoryAuditor");
+            if (auditor) chips.push({ k: "auditor", label: "auditor", v: String(auditor) });
+            if (dirs.length) chips.push({ k: "directors", label: "directors", v: dirs.map((d) => d.name).join(", ") });
+            if (chips.length === 0) return null;
+            return (
+              <div className="prov-chips" style={{ marginTop: 8 }}>
+                <AiBadge label="ALSO DETECTED · advisory (not stored)" />
+                {chips.map((c) => (
+                  <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v.length > 40 ? c.v.slice(0, 40) + "…" : c.v}</span>
+                ))}
+                <span className="sub" style={{ width: "100%", marginTop: 2 }}>
+                  Profile fields are pre-fillable from the borrower profile's own autofill after onboarding — human confirms, nothing auto-committed.
+                </span>
+              </div>
+            );
+          })()}
         </div>
         <Field label="Legal name" required>
           <input value={f.legalName} onChange={(e) => setF({ ...f, legalName: e.target.value })} placeholder="e.g. Meridian Steel Ltd" />
@@ -458,9 +601,9 @@ export default function Counterparties() {
           <Field label="GSTIN" hint="India GST identification number">
             <input value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} placeholder="15-char GSTIN" />
           </Field>
-          <Field label="Jurisdiction">
+          <Field label="Jurisdiction" hint="Onboarding is RBI (India) only.">
             <select value={f.jurisdiction} onChange={(e) => setF({ ...f, jurisdiction: e.target.value })}>
-              {jurisdictions.map((j: any) => <option key={j.code} value={j.code}>{j.code}</option>)}
+              {onboardingJurisdictions.map((j: any) => <option key={j.code} value={j.code}>{j.code}</option>)}
             </select>
           </Field>
           <Field label="Segment">
@@ -671,8 +814,33 @@ export default function Counterparties() {
     // re-seeded on every reload (so a save picks up server-side normalisation).
     const [pform, setPform] = useState<any>(null);
     const [savingProfile, setSavingProfile] = useState(false);
+    const [extractingProfile, setExtractingProfile] = useState(false);
+    const [profileDetected, setProfileDetected] = useState<any | null>(null);
     useEffect(() => { if (profileAsync.data) setPform(profileAsync.data.profile || {}); }, [profileAsync.data]);
     const completeness = profileAsync.data?.completeness;
+
+    // ---- resolved field-level policy (from the GET's `policy` block) ----
+    // Build tab → field → {hidden, mandatory}. A field NOT listed defaults to visible + optional.
+    // Defensive: absent/empty policy ⇒ everything renders exactly as before.
+    const policyByTab: Record<string, Record<string, { hidden?: boolean; mandatory?: boolean }>> = {};
+    for (const pt of (profileAsync.data?.policy?.tabs || [])) {
+      const m: Record<string, { hidden?: boolean; mandatory?: boolean }> = {};
+      for (const fld of (pt?.fields || [])) if (fld?.key) m[fld.key] = { hidden: !!fld.hidden, mandatory: !!fld.mandatory };
+      policyByTab[pt.key] = m;
+    }
+    const fieldPol = (tabKey: string, fieldKey: string) => policyByTab[tabKey]?.[fieldKey] || {};
+    const isHidden = (tabKey: string, fieldKey: string) => !!fieldPol(tabKey, fieldKey).hidden;
+    const isMand = (tabKey: string, fieldKey: string) => !!fieldPol(tabKey, fieldKey).mandatory;
+    // Policy-aware scalar field: hidden ⇒ not rendered; mandatory ⇒ the red `*` required affordance.
+    const PF = (tabKey: string, key: string, label: string, control: ReactNode, hint?: string): ReactNode =>
+      isHidden(tabKey, key) ? null
+        : <Field key={key} label={label} hint={hint} required={isMand(tabKey, key)}>{control}</Field>;
+    // Policy-aware boolean flag (hidden ⇒ not rendered; mandatory is not meaningful for a checkbox).
+    const PBool = (tabKey: string, key: string, label: string): ReactNode =>
+      isHidden(tabKey, key) ? null : boolField(key, label);
+    // A small red `*` heading affordance for a mandatory child-record collection.
+    const reqMark = (tabKey: string, key: string): ReactNode =>
+      isMand(tabKey, key) ? <span className="req" style={{ color: "var(--bad)" }} aria-hidden="true"> *</span> : null;
 
     const act = async (fn: () => Promise<any>, ok: string) => {
       try { await fn(); notify(ok); cp.reload(); hits.reload(); ubo.reload(); onChange(); }
@@ -765,6 +933,63 @@ export default function Counterparties() {
         placeholder={ph}
       />
     );
+    // AI EXTRACTS → HUMAN CONFIRMS (profile edition): upload a KYB doc; the parser's advisory
+    // suggestions PRE-FILL the editable profile state. We only fill a field the parser returned
+    // AND that the user hasn't already typed (never clobber). registeredAddress → an addresses[]
+    // row; directors[] → keyPersons[] rows (personType DIRECTOR). Nothing is committed until the
+    // human clicks Save — the completeness gate + PUT are unchanged.
+    const applyExtractionToProfile = (s: any) => {
+      setPform((prev: any) => {
+        const p = { ...(prev || {}) };
+        const fillIfEmpty = (k: string, v: any) => {
+          if (v == null || v === "") return;
+          if (p[k] == null || p[k] === "") p[k] = v;
+        };
+        fillIfEmpty("tan", extractField(s, "tan"));
+        fillIfEmpty("incorporationDate", extractField(s, "incorporationDate"));
+        fillIfEmpty("ownershipType", extractField(s, "ownershipType"));
+        fillIfEmpty("listingStatus", extractField(s, "listingStatus"));
+        fillIfEmpty("website", extractField(s, "website"));
+        fillIfEmpty("email", extractField(s, "email"));
+        fillIfEmpty("phone", extractField(s, "phone"));
+        fillIfEmpty("natureOfBusiness", extractField(s, "natureOfBusiness"));
+        fillIfEmpty("statutoryAuditorName", extractField(s, "statutoryAuditorName") ?? extractField(s, "statutoryAuditor"));
+        // registeredAddress → an addresses[] row (append; skip if the same line1 already exists).
+        const addr = extractField(s, "registeredAddress");
+        if (addr) {
+          const rows = Array.isArray(p.addresses) ? p.addresses : [];
+          if (!rows.some((r: any) => String(r?.line1 || "").trim() === String(addr).trim())) {
+            p.addresses = [...rows, { addressType: "REGISTERED", line1: String(addr), line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: rows.length === 0 }];
+          }
+        }
+        // directors[] → keyPersons[] rows (personType DIRECTOR); dedup on name, never remove existing.
+        const dirs = extractDirectors(s);
+        if (dirs.length) {
+          const rows = Array.isArray(p.keyPersons) ? p.keyPersons : [];
+          const have = new Set(rows.map((r: any) => String(r?.name || "").trim().toLowerCase()).filter(Boolean));
+          const adds = dirs
+            .filter((d) => !have.has(d.name.toLowerCase()))
+            .map((d) => ({ personType: "DIRECTOR", name: d.name, designation: d.designation || "", din: d.din || "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false }));
+          if (adds.length) p.keyPersons = [...rows, ...adds];
+        }
+        return p;
+      });
+    };
+    const handleProfileExtract = async (file: File) => {
+      setExtractingProfile(true);
+      try {
+        const s = await counterparty.extractDoc(file, undefined, actor);
+        applyExtractionToProfile(s);
+        setProfileDetected(s);
+        notify(
+          s?.contentDerived
+            ? "Profile fields pre-filled from the document — review & Save to commit"
+            : "No fields recognised in the document — enter the details manually",
+          !s?.contentDerived,
+        );
+      } catch (e: any) { notify(e.message, true); } finally { setExtractingProfile(false); }
+    };
+
     const saveProfile = async () => {
       if (!pform) return;
       setSavingProfile(true);
@@ -1010,193 +1235,262 @@ export default function Counterparties() {
           {PROFILE_TAB_KEYS.includes(tab) && (
             <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
               <ProfileMeter completeness={completeness} />
+              {/* AI EXTRACTS → HUMAN CONFIRMS: doc-intel autofill for the borrower profile. Advisory,
+                  editable, nothing auto-committed — it only pre-fills the editable state; the human
+                  reviews and clicks Save. Fields already typed are never clobbered. */}
+              <div className="card" style={{ margin: "0 0 12px", background: "var(--ai-soft)", borderStyle: "dashed" }}>
+                <div className="flexbetween" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <div className="flexbetween" style={{ gap: 8, justifyContent: "flex-start" }}>
+                      <b style={{ fontSize: 13 }}>Autofill profile from a document</b>
+                      <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="KYB doc · advisory · editable · nothing auto-committed" />
+                    </div>
+                    <div className="sub" style={{ marginTop: 4 }}>
+                      Upload a KYB document (PDF or text). The parser suggests identity, constitution,
+                      contact and management fields — including the registered address (added as an
+                      address row) and directors (added as key persons). Review and Save to commit.
+                    </div>
+                  </div>
+                  <label className="btn subtle" style={{ cursor: extractingProfile ? "wait" : "pointer", whiteSpace: "nowrap" }}>
+                    {extractingProfile ? "Extracting…" : "⇪ Upload document"}
+                    <input
+                      type="file"
+                      accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
+                      style={{ display: "none" }}
+                      disabled={extractingProfile}
+                      onChange={(e) => { const file = e.target.files?.[0]; if (file) handleProfileExtract(file); e.currentTarget.value = ""; }}
+                    />
+                  </label>
+                </div>
+                {profileDetected && (() => {
+                  // Advisory chips for values with NO profile field to fill (e.g. PAN / LEI) — shown
+                  // for the human's awareness only; not stored anywhere.
+                  const chips: { k: string; label: string; v: string }[] = [];
+                  const push = (k: string, label: string) => {
+                    const v = extractField(profileDetected, k);
+                    if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+                  };
+                  push("pan", "PAN"); push("lei", "LEI");
+                  if (chips.length === 0) return null;
+                  return (
+                    <div className="prov-chips" style={{ marginTop: 8 }}>
+                      <AiBadge label="ALSO DETECTED · advisory (no profile field)" />
+                      {chips.map((c) => <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v}</span>)}
+                    </div>
+                  );
+                })()}
+              </div>
               {!pform ? <div className="loading" /> : (
                 <>
                   {tab === "constitution" && (
                     <div className="grid cols-2">
-                      <Field label="Incorporation date">{dte("incorporationDate")}</Field>
-                      <Field label="Commencement date">{dte("commencementDate")}</Field>
-                      <Field label="Registration authority">{txt("registrationAuthority")}</Field>
-                      <Field label="Place of incorporation">{txt("placeOfIncorporation")}</Field>
-                      <Field label="Ownership type" hint="e.g. Private / Public / Government / Foreign">{txt("ownershipType")}</Field>
-                      <Field label="Listing status" hint="e.g. Listed / Unlisted">{txt("listingStatus")}</Field>
-                      <Field label="Stock exchange">{txt("stockExchange")}</Field>
-                      <Field label="Stock ticker">{txt("stockTicker")}</Field>
-                      <Field label="Market cap">{num("marketCap")}</Field>
-                      <Field label="Employee count">{int("employeeCount")}</Field>
-                      <Field label="TAN">{txt("tan")}</Field>
-                      <Field label="IEC">{txt("iec")}</Field>
-                      <Field label="Udyam registration">{txt("udyamRegistration")}</Field>
-                      <Field label="DUNS number">{txt("dunsNumber")}</Field>
-                      <Field label="EPF number">{txt("epfNumber")}</Field>
-                      <Field label="ESIC number">{txt("esicNumber")}</Field>
-                      <Field label="SWIFT / BIC">{txt("swiftBic")}</Field>
-                      <Field label="Regulatory licence no">{txt("regulatoryLicenceNo")}</Field>
+                      {PF("constitution", "incorporationDate", "Incorporation date", dte("incorporationDate"))}
+                      {PF("constitution", "commencementDate", "Commencement date", dte("commencementDate"))}
+                      {PF("constitution", "registrationAuthority", "Registration authority", txt("registrationAuthority"))}
+                      {PF("constitution", "placeOfIncorporation", "Place of incorporation", txt("placeOfIncorporation"))}
+                      {PF("constitution", "ownershipType", "Ownership type", txt("ownershipType"), "e.g. Private / Public / Government / Foreign")}
+                      {PF("constitution", "listingStatus", "Listing status", txt("listingStatus"), "e.g. Listed / Unlisted")}
+                      {PF("constitution", "stockExchange", "Stock exchange", txt("stockExchange"))}
+                      {PF("constitution", "stockTicker", "Stock ticker", txt("stockTicker"))}
+                      {PF("constitution", "marketCap", "Market cap", num("marketCap"))}
+                      {PF("constitution", "employeeCount", "Employee count", int("employeeCount"))}
+                      {PF("constitution", "tan", "TAN", txt("tan"))}
+                      {PF("constitution", "iec", "IEC", txt("iec"))}
+                      {PF("constitution", "udyamRegistration", "Udyam registration", txt("udyamRegistration"))}
+                      {PF("constitution", "dunsNumber", "DUNS number", txt("dunsNumber"))}
+                      {PF("constitution", "epfNumber", "EPF number", txt("epfNumber"))}
+                      {PF("constitution", "esicNumber", "ESIC number", txt("esicNumber"))}
+                      {PF("constitution", "swiftBic", "SWIFT / BIC", txt("swiftBic"))}
+                      {PF("constitution", "regulatoryLicenceNo", "Regulatory licence no", txt("regulatoryLicenceNo"))}
                     </div>
                   )}
 
                   {tab === "addresses" && (
                     <>
                       <div className="grid cols-2">
-                        <Field label="Phone">{txt("phone")}</Field>
-                        <Field label="Email">{txt("email")}</Field>
-                        <Field label="Website">{txt("website")}</Field>
+                        {PF("addresses", "phone", "Phone", txt("phone"))}
+                        {PF("addresses", "email", "Email", txt("email"))}
+                        {PF("addresses", "website", "Website", txt("website"))}
                       </div>
-                      <div className="sub" style={{ margin: "12px 0 4px" }}>Addresses</div>
-                      <RecordTable
-                        rows={rowsOf("addresses")}
-                        specs={[
-                          { key: "addressType", header: "Type" },
-                          { key: "line1", header: "Line 1" },
-                          { key: "line2", header: "Line 2" },
-                          { key: "city", header: "City" },
-                          { key: "state", header: "State" },
-                          { key: "country", header: "Country" },
-                          { key: "postalCode", header: "Postal" },
-                          { key: "primary", header: "Primary", kind: "bool" },
-                        ]}
-                        onAdd={() => addRow("addresses", { addressType: "", line1: "", line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: false })}
-                        onPatch={(i, patch) => patchRow("addresses", i, patch)}
-                        onRemove={(i) => removeRow("addresses", i)}
-                        addLabel="+ Add address"
-                      />
+                      {!isHidden("addresses", "addresses") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>Addresses{reqMark("addresses", "addresses")}</div>
+                          <RecordTable
+                            rows={rowsOf("addresses")}
+                            specs={[
+                              { key: "addressType", header: "Type" },
+                              { key: "line1", header: "Line 1" },
+                              { key: "line2", header: "Line 2" },
+                              { key: "city", header: "City" },
+                              { key: "state", header: "State" },
+                              { key: "country", header: "Country" },
+                              { key: "postalCode", header: "Postal" },
+                              { key: "primary", header: "Primary", kind: "bool" },
+                            ]}
+                            onAdd={() => addRow("addresses", { addressType: "", line1: "", line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: false })}
+                            onPatch={(i, patch) => patchRow("addresses", i, patch)}
+                            onRemove={(i) => removeRow("addresses", i)}
+                            addLabel="+ Add address"
+                          />
+                        </>
+                      )}
                     </>
                   )}
 
                   {tab === "business" && (
                     <div className="grid cols-2">
-                      <Field label="Industry code type" hint="e.g. NIC / SIC / NAICS">{txt("industryCodeType")}</Field>
-                      <Field label="Industry code">{txt("industryCode")}</Field>
-                      <Field label="Nature of business">{area("natureOfBusiness")}</Field>
-                      <Field label="Products / services">{area("productsServices")}</Field>
-                      <Field label="Years in business">{int("yearsInBusiness")}</Field>
-                      <Field label="Installed capacity">{txt("installedCapacity")}</Field>
-                      <Field label="Capacity utilisation %">{num("capacityUtilisationPct")}</Field>
-                      <Field label="Export %">{num("exportPct")}</Field>
-                      <Field label="Key customers" hint="comma-separated">{csvField("keyCustomers")}</Field>
-                      <Field label="Key suppliers" hint="comma-separated">{csvField("keySuppliers")}</Field>
+                      {PF("business", "industryCodeType", "Industry code type", txt("industryCodeType"), "e.g. NIC / SIC / NAICS")}
+                      {PF("business", "industryCode", "Industry code", txt("industryCode"))}
+                      {PF("business", "natureOfBusiness", "Nature of business", area("natureOfBusiness"))}
+                      {PF("business", "productsServices", "Products / services", area("productsServices"))}
+                      {PF("business", "yearsInBusiness", "Years in business", int("yearsInBusiness"))}
+                      {PF("business", "installedCapacity", "Installed capacity", txt("installedCapacity"))}
+                      {PF("business", "capacityUtilisationPct", "Capacity utilisation %", num("capacityUtilisationPct"))}
+                      {PF("business", "exportPct", "Export %", num("exportPct"))}
+                      {PF("business", "keyCustomers", "Key customers", csvField("keyCustomers"), "comma-separated")}
+                      {PF("business", "keySuppliers", "Key suppliers", csvField("keySuppliers"), "comma-separated")}
                     </div>
                   )}
 
                   {tab === "management" && (
                     <>
-                      <div className="sub" style={{ margin: "0 0 4px" }}>Key persons (directors · promoters · KMP)</div>
-                      <RecordTable
-                        rows={rowsOf("keyPersons")}
-                        specs={[
-                          { key: "personType", header: "Type", kind: "select", options: PERSON_TYPES },
-                          { key: "name", header: "Name" },
-                          { key: "designation", header: "Designation" },
-                          { key: "din", header: "DIN" },
-                          { key: "sinceDate", header: "Since", kind: "date" },
-                          { key: "experienceYears", header: "Exp (yrs)", kind: "number" },
-                          { key: "background", header: "Background" },
-                          { key: "netWorth", header: "Net worth", kind: "number" },
-                          { key: "pep", header: "PEP", kind: "bool" },
-                        ]}
-                        onAdd={() => addRow("keyPersons", { personType: "DIRECTOR", name: "", designation: "", din: "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false })}
-                        onPatch={(i, patch) => patchRow("keyPersons", i, patch)}
-                        onRemove={(i) => removeRow("keyPersons", i)}
-                        addLabel="+ Add person"
-                      />
+                      {!isHidden("management", "keyPersons") && (
+                        <>
+                          <div className="sub" style={{ margin: "0 0 4px" }}>Key persons (directors · promoters · KMP){reqMark("management", "keyPersons")}</div>
+                          <RecordTable
+                            rows={rowsOf("keyPersons")}
+                            specs={[
+                              { key: "personType", header: "Type", kind: "select", options: PERSON_TYPES },
+                              { key: "name", header: "Name" },
+                              { key: "designation", header: "Designation" },
+                              { key: "din", header: "DIN" },
+                              { key: "sinceDate", header: "Since", kind: "date" },
+                              { key: "experienceYears", header: "Exp (yrs)", kind: "number" },
+                              { key: "background", header: "Background" },
+                              { key: "netWorth", header: "Net worth", kind: "number" },
+                              { key: "pep", header: "PEP", kind: "bool" },
+                            ]}
+                            onAdd={() => addRow("keyPersons", { personType: "DIRECTOR", name: "", designation: "", din: "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false })}
+                            onPatch={(i, patch) => patchRow("keyPersons", i, patch)}
+                            onRemove={(i) => removeRow("keyPersons", i)}
+                            addLabel="+ Add person"
+                          />
+                        </>
+                      )}
                       <div className="grid cols-2" style={{ marginTop: 12 }}>
-                        <Field label="Statutory auditor name">{txt("statutoryAuditorName")}</Field>
-                        <Field label="Auditor firm">{txt("auditorFirm")}</Field>
-                        <Field label="Auditor since">{dte("auditorSince")}</Field>
-                        <Field label="Audit qualification note">{area("auditQualificationNote")}</Field>
+                        {PF("management", "statutoryAuditorName", "Statutory auditor name", txt("statutoryAuditorName"))}
+                        {PF("management", "auditorFirm", "Auditor firm", txt("auditorFirm"))}
+                        {PF("management", "auditorSince", "Auditor since", dte("auditorSince"))}
+                        {PF("management", "auditQualificationNote", "Audit qualification note", area("auditQualificationNote"))}
                       </div>
-                      <div style={{ marginTop: 8 }}>{boolField("lastAuditQualified", "Last audit qualified")}</div>
+                      <div style={{ marginTop: 8 }}>{PBool("management", "lastAuditQualified", "Last audit qualified")}</div>
                     </>
                   )}
 
                   {tab === "ownership" && (
                     <>
-                      <div className="sub" style={{ margin: "0 0 4px" }}>Shareholding pattern</div>
-                      <RecordTable
-                        rows={rowsOf("shareholding")}
-                        specs={[
-                          { key: "holderCategory", header: "Category", kind: "select", options: HOLDER_CATEGORIES },
-                          { key: "holderName", header: "Holder" },
-                          { key: "percentage", header: "%", kind: "number" },
-                          { key: "pledgedPercentage", header: "Pledged %", kind: "number" },
-                        ]}
-                        onAdd={() => addRow("shareholding", { holderCategory: "PROMOTER", holderName: "", percentage: undefined, pledgedPercentage: undefined })}
-                        onPatch={(i, patch) => patchRow("shareholding", i, patch)}
-                        onRemove={(i) => removeRow("shareholding", i)}
-                        addLabel="+ Add shareholder"
-                      />
-                      <div className="sub" style={{ margin: "14px 0 4px" }}>Associates &amp; group entities</div>
-                      <RecordTable
-                        rows={rowsOf("associates")}
-                        specs={[
-                          { key: "name", header: "Name" },
-                          { key: "relationshipType", header: "Relationship", kind: "select", options: RELATIONSHIP_TYPES },
-                          { key: "stakePct", header: "Stake %", kind: "number" },
-                          { key: "country", header: "Country" },
-                          { key: "hasExposure", header: "Exposure", kind: "bool" },
-                          { key: "notes", header: "Notes" },
-                        ]}
-                        onAdd={() => addRow("associates", { name: "", relationshipType: "SUBSIDIARY", stakePct: undefined, country: "", hasExposure: false, notes: "" })}
-                        onPatch={(i, patch) => patchRow("associates", i, patch)}
-                        onRemove={(i) => removeRow("associates", i)}
-                        addLabel="+ Add associate"
-                      />
+                      {!isHidden("ownership", "shareholding") && (
+                        <>
+                          <div className="sub" style={{ margin: "0 0 4px" }}>Shareholding pattern{reqMark("ownership", "shareholding")}</div>
+                          <RecordTable
+                            rows={rowsOf("shareholding")}
+                            specs={[
+                              { key: "holderCategory", header: "Category", kind: "select", options: HOLDER_CATEGORIES },
+                              { key: "holderName", header: "Holder" },
+                              { key: "percentage", header: "%", kind: "number" },
+                              { key: "pledgedPercentage", header: "Pledged %", kind: "number" },
+                            ]}
+                            onAdd={() => addRow("shareholding", { holderCategory: "PROMOTER", holderName: "", percentage: undefined, pledgedPercentage: undefined })}
+                            onPatch={(i, patch) => patchRow("shareholding", i, patch)}
+                            onRemove={(i) => removeRow("shareholding", i)}
+                            addLabel="+ Add shareholder"
+                          />
+                        </>
+                      )}
+                      {!isHidden("ownership", "associates") && (
+                        <>
+                          <div className="sub" style={{ margin: "14px 0 4px" }}>Associates &amp; group entities{reqMark("ownership", "associates")}</div>
+                          <RecordTable
+                            rows={rowsOf("associates")}
+                            specs={[
+                              { key: "name", header: "Name" },
+                              { key: "relationshipType", header: "Relationship", kind: "select", options: RELATIONSHIP_TYPES },
+                              { key: "stakePct", header: "Stake %", kind: "number" },
+                              { key: "country", header: "Country" },
+                              { key: "hasExposure", header: "Exposure", kind: "bool" },
+                              { key: "notes", header: "Notes" },
+                            ]}
+                            onAdd={() => addRow("associates", { name: "", relationshipType: "SUBSIDIARY", stakePct: undefined, country: "", hasExposure: false, notes: "" })}
+                            onPatch={(i, patch) => patchRow("associates", i, patch)}
+                            onRemove={(i) => removeRow("associates", i)}
+                            addLabel="+ Add associate"
+                          />
+                        </>
+                      )}
                     </>
                   )}
 
                   {tab === "banking" && (
                     <>
                       <div className="grid cols-2">
-                        <Field label="Banking arrangement">{selField("bankingArrangement", BANKING_ARRANGEMENTS)}</Field>
-                        <Field label="Lead bank">{txt("leadBank")}</Field>
-                        <Field label="Dealing since">{dte("dealingSince")}</Field>
-                        <Field label="Account conduct summary">{area("accountConductSummary")}</Field>
+                        {PF("banking", "bankingArrangement", "Banking arrangement", selField("bankingArrangement", BANKING_ARRANGEMENTS))}
+                        {PF("banking", "leadBank", "Lead bank", txt("leadBank"))}
+                        {PF("banking", "dealingSince", "Dealing since", dte("dealingSince"))}
+                        {PF("banking", "accountConductSummary", "Account conduct summary", area("accountConductSummary"))}
                       </div>
-                      <div className="sub" style={{ margin: "12px 0 4px" }}>Existing facilities (other lenders)</div>
-                      <RecordTable
-                        rows={rowsOf("existingFacilities")}
-                        specs={[
-                          { key: "lenderName", header: "Lender" },
-                          { key: "facilityType", header: "Type" },
-                          { key: "sanctionedLimit", header: "Sanctioned", kind: "number" },
-                          { key: "outstanding", header: "Outstanding", kind: "number" },
-                          { key: "security", header: "Security" },
-                          { key: "conduct", header: "Conduct" },
-                          { key: "asOfDate", header: "As of", kind: "date" },
-                        ]}
-                        onAdd={() => addRow("existingFacilities", { lenderName: "", facilityType: "", sanctionedLimit: undefined, outstanding: undefined, security: "", conduct: "", asOfDate: "" })}
-                        onPatch={(i, patch) => patchRow("existingFacilities", i, patch)}
-                        onRemove={(i) => removeRow("existingFacilities", i)}
-                        addLabel="+ Add facility"
-                      />
+                      {!isHidden("banking", "existingFacilities") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>Existing facilities (other lenders){reqMark("banking", "existingFacilities")}</div>
+                          <RecordTable
+                            rows={rowsOf("existingFacilities")}
+                            specs={[
+                              { key: "lenderName", header: "Lender" },
+                              { key: "facilityType", header: "Type" },
+                              { key: "sanctionedLimit", header: "Sanctioned", kind: "number" },
+                              { key: "outstanding", header: "Outstanding", kind: "number" },
+                              { key: "security", header: "Security" },
+                              { key: "conduct", header: "Conduct" },
+                              { key: "asOfDate", header: "As of", kind: "date" },
+                            ]}
+                            onAdd={() => addRow("existingFacilities", { lenderName: "", facilityType: "", sanctionedLimit: undefined, outstanding: undefined, security: "", conduct: "", asOfDate: "" })}
+                            onPatch={(i, patch) => patchRow("existingFacilities", i, patch)}
+                            onRemove={(i) => removeRow("existingFacilities", i)}
+                            addLabel="+ Add facility"
+                          />
+                        </>
+                      )}
                       <div className="grid cols-2" style={{ marginTop: 12 }}>
-                        <Field label="Bureau name">{selField("bureauName", BUREAU_NAMES)}</Field>
-                        <Field label="Bureau score">{int("bureauScore")}</Field>
-                        <Field label="Bureau report date">{dte("bureauReportDate")}</Field>
-                        <Field label="Defaulter status">{selField("defaulterStatus", DEFAULTER_STATUSES)}</Field>
+                        {PF("banking", "bureauName", "Bureau name", selField("bureauName", BUREAU_NAMES))}
+                        {PF("banking", "bureauScore", "Bureau score", int("bureauScore"))}
+                        {PF("banking", "bureauReportDate", "Bureau report date", dte("bureauReportDate"))}
+                        {PF("banking", "defaulterStatus", "Defaulter status", selField("defaulterStatus", DEFAULTER_STATUSES))}
                       </div>
-                      <div className="sub" style={{ margin: "12px 0 4px" }}>External ratings</div>
-                      <RecordTable
-                        rows={rowsOf("externalRatings")}
-                        specs={[
-                          { key: "agency", header: "Agency", kind: "select", options: RATING_AGENCIES },
-                          { key: "rating", header: "Rating" },
-                          { key: "outlook", header: "Outlook" },
-                          { key: "ratedInstrument", header: "Instrument" },
-                          { key: "ratingDate", header: "Date", kind: "date" },
-                        ]}
-                        onAdd={() => addRow("externalRatings", { agency: "CRISIL", rating: "", outlook: "", ratedInstrument: "", ratingDate: "" })}
-                        onPatch={(i, patch) => patchRow("externalRatings", i, patch)}
-                        onRemove={(i) => removeRow("externalRatings", i)}
-                        addLabel="+ Add rating"
-                      />
+                      {!isHidden("banking", "externalRatings") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>External ratings{reqMark("banking", "externalRatings")}</div>
+                          <RecordTable
+                            rows={rowsOf("externalRatings")}
+                            specs={[
+                              { key: "agency", header: "Agency", kind: "select", options: RATING_AGENCIES },
+                              { key: "rating", header: "Rating" },
+                              { key: "outlook", header: "Outlook" },
+                              { key: "ratedInstrument", header: "Instrument" },
+                              { key: "ratingDate", header: "Date", kind: "date" },
+                            ]}
+                            onAdd={() => addRow("externalRatings", { agency: "CRISIL", rating: "", outlook: "", ratedInstrument: "", ratingDate: "" })}
+                            onPatch={(i, patch) => patchRow("externalRatings", i, patch)}
+                            onRemove={(i) => removeRow("externalRatings", i)}
+                            addLabel="+ Add rating"
+                          />
+                        </>
+                      )}
                       <div className="grid cols-2" style={{ marginTop: 12 }}>
-                        <Field label="Pending litigation">{area("pendingLitigation")}</Field>
+                        {PF("banking", "pendingLitigation", "Pending litigation", area("pendingLitigation"))}
                       </div>
                       <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
-                        {boolField("willfulDefaulter", "Wilful defaulter")}
-                        {boolField("crilcReported", "CRILC reported")}
-                        {boolField("statutoryDuesDefault", "Statutory dues default")}
+                        {PBool("banking", "willfulDefaulter", "Wilful defaulter")}
+                        {PBool("banking", "crilcReported", "CRILC reported")}
+                        {PBool("banking", "statutoryDuesDefault", "Statutory dues default")}
                       </div>
                     </>
                   )}
@@ -1204,16 +1498,16 @@ export default function Counterparties() {
                   {tab === "compliance" && (
                     <>
                       <div className="grid cols-2">
-                        <Field label="FATCA status">{txt("fatcaStatus")}</Field>
-                        <Field label="CRS status">{txt("crsStatus")}</Field>
-                        <Field label="Tax residency country">{txt("taxResidencyCountry")}</Field>
-                        <Field label="MSME category">{selField("msmeCategory", MSME_CATEGORIES)}</Field>
-                        <Field label="Priority-sector category">{txt("prioritySectorCategory")}</Field>
-                        <Field label="Customer risk category">{selField("customerRiskCategory", RISK_CATEGORIES)}</Field>
+                        {PF("compliance", "fatcaStatus", "FATCA status", txt("fatcaStatus"))}
+                        {PF("compliance", "crsStatus", "CRS status", txt("crsStatus"))}
+                        {PF("compliance", "taxResidencyCountry", "Tax residency country", txt("taxResidencyCountry"))}
+                        {PF("compliance", "msmeCategory", "MSME category", selField("msmeCategory", MSME_CATEGORIES))}
+                        {PF("compliance", "prioritySectorCategory", "Priority-sector category", txt("prioritySectorCategory"))}
+                        {PF("compliance", "customerRiskCategory", "Customer risk category", selField("customerRiskCategory", RISK_CATEGORIES))}
                       </div>
                       <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
-                        {boolField("prioritySector", "Priority sector")}
-                        {boolField("relatedPartyLending", "Related-party lending")}
+                        {PBool("compliance", "prioritySector", "Priority sector")}
+                        {PBool("compliance", "relatedPartyLending", "Related-party lending")}
                       </div>
                     </>
                   )}

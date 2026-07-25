@@ -32,6 +32,7 @@ import Exceptions from "./pages/Exceptions";
 import Srm from "./pages/Srm";
 import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
+import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
 import Structuring from "./pages/Structuring";
 import Scf from "./pages/Scf";
 import Syndication from "./pages/Syndication";
@@ -158,6 +159,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "rulepacks", label: "Jurisdictions & Rule Packs" },
       { key: "masters", label: "Master Data" },
+      { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
       { key: "modelbuilder", label: "Model Builder" },
       { key: "approvalrules", label: "Approval Rules" },
       { key: "integrationhub", label: "Integration Hub" },
@@ -224,6 +226,7 @@ const CRUMB: Record<string, string> = {
   copilot: "Scoped, grounded, non-binding assistant",
   rulepacks: "Regulatory abstraction layer",
   masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
+  borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
   integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
   governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
@@ -564,6 +567,7 @@ export default function App() {
             {view === "rulepacks" && <RulePacks />}
             {view === "governance" && <Governance />}
             {view === "masters" && <Masters />}
+            {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
             {view === "modelbuilder" && <ModelBuilder />}
             {view === "approvalrules" && <ApprovalRules />}
             {view === "audit" && <AuditLog />}
