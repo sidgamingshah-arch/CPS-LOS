@@ -166,6 +166,12 @@ export const counterparty = {
     call<any>(`/counterparty/api/counterparties/${id}/close`, "POST", body, actor),
   reKycSweep: (asOf: string | undefined, actor: string) =>
     call<any>(`/counterparty/api/counterparties/rekyc/sweep` + (asOf ? `?asOf=${asOf}` : ""), "POST", undefined, actor),
+  // ---- extended borrower profile (deep KYB profile + deterministic completeness gate) ----
+  // GET returns { counterpartyId, reference, profile: BorrowerProfileData, completeness: ProfileCompleteness };
+  // PUT takes the FULL BorrowerProfileData object and returns the refreshed view.
+  profile: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/profile`, "GET"),
+  saveProfile: (id: number, data: any, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/profile`, "PUT", data, actor),
 };
 
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----

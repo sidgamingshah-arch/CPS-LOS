@@ -126,6 +126,10 @@ public class CreditProposalService {
         }
         List<Covenant> covs = covenants.findByApplicationReference(reference);
         CreditDecision dec = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        // Descriptive borrower master data (extended profile) — best-effort, may be null (group /
+        // ad-hoc proposal, or counterparty-service unreachable). NEVER a figure source: it enriches the
+        // qualitative sections only, beneath the deterministic figures and the advisory narrative.
+        Map<String, Object> profile = upstream.borrowerProfileForApplication(reference);
 
         ResolvedFormat fmt = resolveFormat(format, env.segment());
 
@@ -149,7 +153,7 @@ public class CreditProposalService {
         // Assemble ONLY the resolved format's sections, in that order, via the keyed builders.
         // When the format does not list a standalone `sublimits` section, the sublimits block is
         // rendered inline right after the facilities table — exactly as the universal layout did.
-        Ctx ctx = new Ctx(env, rs, covs, dec);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -220,6 +224,10 @@ public class CreditProposalService {
         }
         List<Covenant> covs = covenants.findByApplicationReference(reference);
         CreditDecision dec = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        // Descriptive borrower master data (extended profile) — best-effort, may be null (group /
+        // ad-hoc proposal, or counterparty-service unreachable). NEVER a figure source: it enriches the
+        // qualitative sections only, beneath the deterministic figures and the advisory narrative.
+        Map<String, Object> profile = upstream.borrowerProfileForApplication(reference);
 
         ResolvedFormat fmt = resolveFormat(format, env.segment());
 
@@ -235,7 +243,7 @@ public class CreditProposalService {
             md.line(proposalDraft.text().strip());
         }
 
-        Ctx ctx = new Ctx(env, rs, covs, dec);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -441,8 +449,11 @@ public class CreditProposalService {
 
     // ----------------------------------------------------------- section builders (keyed)
 
-    /** Immutable bundle of the deal figures every section builder renders from. */
-    private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec) {
+    /** Immutable bundle of the deal figures every section builder renders from. The {@code profile}
+     *  is DESCRIPTIVE borrower master data (extended profile) — best-effort and may be null; it is
+     *  never a figure source and never alters an authoritative value. */
+    private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec,
+                       Map<String, Object> profile) {
     }
 
     /** Dispatch a stable section key to its builder. Unknown keys are skipped (forward-compatible). */
@@ -770,6 +781,10 @@ public class CreditProposalService {
                 bullet("Proposed total exposure", money(env.totalProposedAmount(), env.currency())),
                 bullet("Facility lines", String.valueOf(env.facilities() == null ? 0 : env.facilities().size())),
                 bullet("Indicative tenor", env.tenorMonths() + " months"));
+        // DETERMINISTIC borrower-master facts (constitution / address / directors / auditor / external
+        // ratings) rendered above the advisory narrative. Fail-soft: renders nothing when no profile is
+        // captured, so the section degrades to today's behaviour. Descriptive only — never a figure.
+        renderBorrowerProfileFacts(md, ctx.profile());
         LlmResult n = advisoryNarrative("proposal-borrower-background",
                 "Summarise the borrower's business profile and management standing at a high level.",
                 "Borrower: " + nv(env.counterpartyName()) + "; jurisdiction/segment: " + nv(env.jurisdiction())
@@ -898,11 +913,142 @@ public class CreditProposalService {
         if (!any) md.line("_Unsecured / no collateral or perfection case on record._");
     }
 
-    /** Banking account-conduct summary — sourced from a feed not wired here; graceful placeholder. */
+    /**
+     * Banking account-conduct summary — rendered from the DETERMINISTIC borrower master (banking
+     * arrangement, lead bank, dealing-since, credit bureau, defaulter / wilful / CRILC flags, the
+     * existing-facilities-with-other-lenders table and the free-text conduct summary). Every value is
+     * quoted as declared in the master — descriptive data, never an authoritative figure. Fail-soft:
+     * when no profile / no banking detail is captured it keeps a graceful muted note.
+     */
     private void secAccountConduct(Md md, Ctx ctx) {
         md.h2("Account conduct (banking summary)");
-        md.muted("Account-conduct / ASR (account-statement-review) data is sourced from the core-banking conduct feed, "
-                + "which is not wired into this proposal build. Attach the banking-conduct summary manually — no figure is asserted here.");
+        Map<String, Object> profile = ctx.profile();
+        if (profile == null || profile.isEmpty()) {
+            md.muted("No borrower banking / account-conduct data captured in the borrower master, and the core-banking "
+                    + "conduct feed is not wired into this proposal build. Attach the banking-conduct summary manually — "
+                    + "no figure is asserted here.");
+            return;
+        }
+        boolean any = false;
+
+        Map<String, String> kv = new LinkedHashMap<>();
+        putIf(kv, "Banking arrangement", ps(profile, "bankingArrangement"));
+        putIf(kv, "Lead bank", ps(profile, "leadBank"));
+        putIf(kv, "Dealing since", ps(profile, "dealingSince"));
+        String bureau = ps(profile, "bureauName");
+        String bureauScore = pnum(profile, "bureauScore");
+        if (bureau != null || bureauScore != null) {
+            String asOf = ps(profile, "bureauReportDate");
+            kv.put("Credit bureau", coalesce(bureau, "—")
+                    + (bureauScore == null ? "" : " · score " + bureauScore)
+                    + (asOf == null ? "" : " · as of " + asOf));
+        }
+        String defaulter = ps(profile, "defaulterStatus");
+        List<String> flags = new ArrayList<>();
+        if (pb(profile, "willfulDefaulter")) flags.add("WILFUL DEFAULTER");
+        if (pb(profile, "crilcReported")) flags.add("CRILC-reported");
+        if (pb(profile, "statutoryDuesDefault")) flags.add("statutory-dues default");
+        if (defaulter != null || !flags.isEmpty()) {
+            kv.put("Default / watchlist status", coalesce(defaulter, "None reported")
+                    + (flags.isEmpty() ? "" : " · " + String.join(" · ", flags)));
+        }
+        if (!kv.isEmpty()) { md.kvBlock(kv); any = true; }
+
+        List<Map<String, Object>> facs = asList(profile.get("existingFacilities"));
+        if (!facs.isEmpty()) {
+            any = true;
+            md.line("**Existing facilities with other lenders** (as declared — descriptive, not recomputed):");
+            md.table(new String[]{"Lender", "Type", "Sanctioned", "Outstanding", "Security", "Conduct", "As of"});
+            for (Map<String, Object> f : facs) {
+                md.row(nv(ps(f, "lenderName")), nv(ps(f, "facilityType")),
+                        nv(pnum(f, "sanctionedLimit")), nv(pnum(f, "outstanding")),
+                        nv(ps(f, "security")), nv(ps(f, "conduct")), nv(ps(f, "asOfDate")));
+            }
+        }
+
+        String summary = ps(profile, "accountConductSummary");
+        if (summary != null) { md.line("**Account conduct summary:** " + summary); any = true; }
+
+        if (!any) {
+            md.muted("Borrower master carries no banking / account-conduct detail yet. Attach the banking-conduct "
+                    + "summary manually — no figure is asserted here.");
+        } else {
+            md.muted("Banking & conduct facts above are descriptive borrower-master data, quoted as declared; they are "
+                    + "not authoritative figures and the credit grade / capital / pricing are unchanged by them.");
+        }
+    }
+
+    /**
+     * Render the DETERMINISTIC stored borrower-profile facts (descriptive master data — NEVER a
+     * figure): constitution & registration, registered address, directors & promoters, statutory
+     * auditor, and external credit ratings. Fail-soft: renders nothing when the profile is null/empty
+     * or carries no populated fields, so the proposal is byte-identical to before in that case.
+     */
+    private void renderBorrowerProfileFacts(Md md, Map<String, Object> profile) {
+        if (profile == null || profile.isEmpty()) return;
+
+        // Constitution & registration
+        Map<String, String> constitution = new LinkedHashMap<>();
+        putIf(constitution, "Date of incorporation", ps(profile, "incorporationDate"));
+        putIf(constitution, "Commenced business", ps(profile, "commencementDate"));
+        putIf(constitution, "Registration authority", ps(profile, "registrationAuthority"));
+        putIf(constitution, "Place of incorporation", ps(profile, "placeOfIncorporation"));
+        putIf(constitution, "Ownership type", ps(profile, "ownershipType"));
+        String listing = ps(profile, "listingStatus");
+        if (listing != null) {
+            String exch = ps(profile, "stockExchange");
+            String ticker = ps(profile, "stockTicker");
+            constitution.put("Listing status", listing
+                    + (exch == null ? "" : " · " + exch)
+                    + (ticker == null ? "" : " (" + ticker + ")"));
+        }
+        putIf(constitution, "Employees", pnum(profile, "employeeCount"));
+        putIf(constitution, "Years in business", pnum(profile, "yearsInBusiness"));
+        if (!constitution.isEmpty()) {
+            md.line("**Constitution & registration** (borrower master — descriptive, not a credit figure):");
+            md.kvBlock(constitution);
+        }
+
+        // Registered / primary address
+        String addr = primaryAddress(profile);
+        if (addr != null) md.line("**Registered address:** " + addr);
+
+        // Directors & promoters
+        List<Map<String, Object>> persons = asList(profile.get("keyPersons"));
+        if (!persons.isEmpty()) {
+            md.line("**Directors & promoters:**");
+            md.table(new String[]{"Name", "Designation / role", "DIN", "Experience"});
+            for (Map<String, Object> p : persons) {
+                String exp = pnum(p, "experienceYears");
+                md.row(nv(ps(p, "name")),
+                        nv(coalesce(ps(p, "designation"), ps(p, "personType"))),
+                        nv(ps(p, "din")),
+                        exp == null ? "—" : exp + " yrs");
+            }
+        }
+
+        // Statutory auditor
+        String auditorName = coalesce(ps(profile, "statutoryAuditorName"), ps(profile, "auditorFirm"));
+        if (auditorName != null) {
+            String since = ps(profile, "auditorSince");
+            boolean qualified = pb(profile, "lastAuditQualified");
+            String note = ps(profile, "auditQualificationNote");
+            md.line("**Statutory auditor:** " + auditorName
+                    + (since == null ? "" : " · since " + since)
+                    + " · " + (qualified ? "last audit QUALIFIED" : "last audit unqualified")
+                    + (qualified && note != null ? " (" + note + ")" : ""));
+        }
+
+        // External credit ratings (external agencies — descriptive, NOT the internal grade)
+        List<Map<String, Object>> ratings = asList(profile.get("externalRatings"));
+        if (!ratings.isEmpty()) {
+            md.line("**External credit ratings** (as reported — descriptive, not the internal grade):");
+            md.table(new String[]{"Agency", "Rating", "Outlook", "Instrument", "As of"});
+            for (Map<String, Object> r : ratings) {
+                md.row(nv(ps(r, "agency")), nv(ps(r, "rating")), nv(ps(r, "outlook")),
+                        nv(ps(r, "ratedInstrument")), nv(ps(r, "ratingDate")));
+            }
+        }
     }
 
     /** Deviations & justifications — CAD waivers/deviations + any routing deviations. */
@@ -1291,6 +1437,78 @@ public class CreditProposalService {
 
     private static String nv(String s) {
         return s == null || s.isBlank() ? "—" : s;
+    }
+
+    // ---- borrower-profile (extended master) accessors — descriptive data only, never a figure ----
+
+    /** A profile field as a trimmed string, or null when absent / blank. */
+    private static String ps(Map<String, Object> m, String key) {
+        if (m == null) return null;
+        Object v = m.get(key);
+        if (v == null) return null;
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    /** A boolean-ish profile flag (true / "true"), false otherwise. */
+    private static boolean pb(Map<String, Object> m, String key) {
+        if (m == null) return false;
+        Object v = m.get(key);
+        return Boolean.TRUE.equals(v) || "true".equalsIgnoreCase(String.valueOf(v));
+    }
+
+    /** A numeric profile field rendered with thousands separators (whole numbers), or the raw string
+     *  when non-numeric, or null when absent / blank. Quotes the value as declared — no computation. */
+    private static String pnum(Map<String, Object> m, String key) {
+        if (m == null) return null;
+        Object v = m.get(key);
+        if (v == null) return null;
+        if (v instanceof Number n) return String.format(Locale.UK, "%,.0f", n.doubleValue());
+        String s = String.valueOf(v).trim();
+        if (s.isEmpty()) return null;
+        try {
+            return String.format(Locale.UK, "%,.0f", Double.parseDouble(s));
+        } catch (NumberFormatException e) {
+            return s;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> asList(Object o) {
+        if (!(o instanceof List<?> l)) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object e : l) {
+            if (e instanceof Map<?, ?> m) out.add((Map<String, Object>) m);
+        }
+        return out;
+    }
+
+    /** The primary / REGISTERED address (else the first), assembled into one line, or null. */
+    private static String primaryAddress(Map<String, Object> profile) {
+        List<Map<String, Object>> addresses = asList(profile.get("addresses"));
+        if (addresses.isEmpty()) return null;
+        Map<String, Object> chosen = null;
+        for (Map<String, Object> a : addresses) {
+            if (pb(a, "primary") || "REGISTERED".equalsIgnoreCase(ps(a, "addressType"))) {
+                chosen = a;
+                break;
+            }
+        }
+        if (chosen == null) chosen = addresses.get(0);
+        List<String> parts = new ArrayList<>();
+        for (String k : List.of("line1", "line2", "city", "state", "country", "postalCode")) {
+            String v = ps(chosen, k);
+            if (v != null) parts.add(v);
+        }
+        return parts.isEmpty() ? null : String.join(", ", parts);
+    }
+
+    private static void putIf(Map<String, String> kv, String label, String value) {
+        if (value != null && !value.isBlank()) kv.put(label, value);
+    }
+
+    private static String coalesce(String a, String b) {
+        return a != null ? a : b;
     }
 
     private static Map<String, String> format(Map<String, Double> values, Map<String, String> labels) {

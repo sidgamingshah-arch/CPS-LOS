@@ -469,6 +469,63 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * Read model of the extended borrower profile (R4-D) as exposed by
+     * {@code counterparty-service GET /api/counterparties/by-reference/{ref}/profile}. Only the
+     * {@code profile} map is consumed here (descriptive master data); {@code completeness} is kept as an
+     * opaque map so the shape stays forward-compatible.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BorrowerProfileViewDto(Long counterpartyId, String reference,
+                                         Map<String, Object> profile, Map<String, Object> completeness) {
+    }
+
+    /**
+     * Best-effort resolution of a deal's counterparty reference from origination
+     * ({@code GET /api/applications/{ref}} carries {@code counterpartyRef}). Returns null on any
+     * failure or when the application has no single counterparty ref. NEVER throws.
+     */
+    public String counterpartyRefForApplication(String reference) {
+        if (reference == null || reference.isBlank()) return null;
+        try {
+            LoanApplicationRefDto app = origination.get().uri("/api/applications/{ref}", reference)
+                    .retrieve().body(LoanApplicationRefDto.class);
+            return app == null ? null : app.counterpartyRef();
+        } catch (Exception e) {
+            log.warn("origination application lookup unavailable for {} ({})", reference, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Best-effort extended borrower profile for a counterparty reference. Returns the {@code profile}
+     * map (descriptive master data), or null on any failure / when absent — NEVER throws. This data is
+     * strictly DESCRIPTIVE: it must never become or alter an authoritative figure (grade / PD / pricing
+     * / capital).
+     */
+    public Map<String, Object> borrowerProfileByCounterpartyRef(String counterpartyRef) {
+        if (counterpartyRef == null || counterpartyRef.isBlank()) return null;
+        try {
+            BorrowerProfileViewDto v = counterparty.get()
+                    .uri("/api/counterparties/by-reference/{r}/profile", counterpartyRef)
+                    .retrieve().body(BorrowerProfileViewDto.class);
+            return v == null ? null : v.profile();
+        } catch (Exception e) {
+            log.warn("counterparty-service borrower profile unavailable for {} ({})", counterpartyRef, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Convenience: resolve the deal's counterparty reference then fetch its extended borrower profile.
+     * Fully fallback-safe — null when the reference can't be resolved (group / ad-hoc proposal), when
+     * counterparty-service is unreachable, or when no profile is on file. NEVER throws.
+     */
+    public Map<String, Object> borrowerProfileForApplication(String reference) {
+        String cpRef = counterpartyRefForApplication(reference);
+        return cpRef == null ? null : borrowerProfileByCounterpartyRef(cpRef);
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record AuditEventDto(Long id, String actor, String actorType, String eventType,
                                 String subjectType, String subjectId, String summary,

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { config, counterparty, fmt, initiation, masters, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, type Col, DataTable, EmptyState, Field, GovFlow,
+  AiBadge, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EmptyState, Field, GovFlow,
   humanize, InfoDot, Modal, QuickCreate, SimChip, statusTone, Tabs, Unchanged, useAsync,
 } from "../ui";
 import { useCodes } from "../code-values";
@@ -58,6 +58,156 @@ function flagImpact(p: any): string {
 /** A counterparty is prospect-stage until a named human promotes it to an obligor. */
 function isProspect(c: any): boolean {
   return c?.recordType === "PROSPECT" || c?.lifecycleStatus === "DRAFT";
+}
+
+/* ============================================================================
+   Extended borrower profile — a deep KYB profile edited across seven tabs. The
+   profile itself is a flat, all-optional BorrowerProfileData object; the backend
+   returns a DETERMINISTIC ProfileCompleteness alongside it that gates CDD sign-off
+   (no AI in this path). Child records (addresses / key persons / shareholding /
+   associates / facilities / ratings) reuse the exact .ubo-edit table idiom.
+   ============================================================================ */
+
+// Enum option sets from the backend contract (rendered verbatim in <select>s).
+const PERSON_TYPES = ["DIRECTOR", "PROMOTER", "KMP"];
+const HOLDER_CATEGORIES = ["PROMOTER", "PUBLIC", "INSTITUTIONAL", "FOREIGN", "GOVERNMENT", "OTHER"];
+const RELATIONSHIP_TYPES = ["PARENT", "SUBSIDIARY", "ASSOCIATE", "JV", "RELATED_PARTY"];
+const BANKING_ARRANGEMENTS = ["SOLE", "MULTIPLE", "CONSORTIUM"];
+const BUREAU_NAMES = ["CIBIL_COMMERCIAL", "CRIF", "EXPERIAN"];
+const RATING_AGENCIES = ["CRISIL", "ICRA", "CARE", "MOODYS", "SP", "FITCH"];
+const DEFAULTER_STATUSES = ["NONE", "SMA0", "SMA1", "SMA2", "NPA"];
+const MSME_CATEGORIES = ["MICRO", "SMALL", "MEDIUM", "NA"];
+const RISK_CATEGORIES = ["LOW", "MEDIUM", "HIGH"];
+
+// The seven extended-profile tabs, in order. Keys match ProfileCompleteness.tabs[].key.
+const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
+  { key: "constitution", label: "Constitution" },
+  { key: "addresses", label: "Addresses & Contact" },
+  { key: "business", label: "Business" },
+  { key: "management", label: "Management" },
+  { key: "ownership", label: "Ownership & Group" },
+  { key: "banking", label: "Banking & Credit" },
+  { key: "compliance", label: "Compliance" },
+];
+const PROFILE_TAB_KEYS = PROFILE_TAB_DEFS.map((t) => t.key);
+
+// A compact, editable child-record table — the exact .ubo-edit + .iconbtn + .scroll-x
+// idiom the UBO structured editor uses. "+ Add" appends a blank row; ✕ removes one.
+type CellKind = "text" | "number" | "date" | "select" | "bool";
+type CellSpec = { key: string; header: string; kind?: CellKind; options?: string[] };
+
+function RecordTable({ rows, specs, onAdd, onPatch, onRemove, addLabel }: {
+  rows: any[];
+  specs: CellSpec[];
+  onAdd: () => void;
+  onPatch: (index: number, patch: Record<string, unknown>) => void;
+  onRemove: (index: number) => void;
+  addLabel: string;
+}) {
+  return (
+    <>
+      <div className="scroll-x">
+        <table className="ubo-edit">
+          <thead>
+            <tr>
+              {specs.map((s) => <th key={s.key} className={s.kind === "number" ? "num" : undefined}>{s.header}</th>)}
+              <th aria-label="remove" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {specs.map((s) => {
+                  const v = r?.[s.key];
+                  const set = (val: unknown) => onPatch(i, { [s.key]: val });
+                  return (
+                    <td key={s.key} className={s.kind === "number" ? "num" : undefined}>
+                      {s.kind === "number" ? (
+                        <input type="number" value={v ?? ""}
+                          onChange={(e) => set(e.target.value === "" ? undefined : Number(e.target.value))} />
+                      ) : s.kind === "date" ? (
+                        <input type="date" value={v ?? ""} onChange={(e) => set(e.target.value || undefined)} />
+                      ) : s.kind === "bool" ? (
+                        <input type="checkbox" style={{ width: "auto" }} checked={!!v} onChange={(e) => set(e.target.checked)} />
+                      ) : s.kind === "select" ? (
+                        <select value={v ?? ""} onChange={(e) => set(e.target.value || undefined)}>
+                          <option value="">—</option>
+                          {(s.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+                        </select>
+                      ) : (
+                        <input value={v ?? ""} onChange={(e) => set(e.target.value)} />
+                      )}
+                    </td>
+                  );
+                })}
+                <td>
+                  <button className="btn subtle iconbtn" aria-label="Remove row" onClick={() => onRemove(i)}>✕</button>
+                </td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr><td colSpan={specs.length + 1} className="muted">None yet — use “{addLabel}”.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Button kind="subtle" onClick={onAdd}>{addLabel}</Button>
+    </>
+  );
+}
+
+// A tab label that reflects mandatory/complete state from ProfileCompleteness:
+// complete → green ✓, mandatory-but-incomplete → amber ●, else the plain label.
+function ProfileTabLabel({ base, t }: { base: string; t?: any }) {
+  if (!t) return <>{base}</>;
+  if (t.complete) return <>{base} <span style={{ color: "var(--ok)" }} aria-label="complete">✓</span></>;
+  if (t.mandatory) return <>{base} <span style={{ color: "var(--warn)" }} aria-label="mandatory, incomplete">●</span></>;
+  return <>{base}</>;
+}
+
+// The deterministic completeness meter shown atop every extended-profile tab.
+function ProfileMeter({ completeness }: { completeness: any }) {
+  if (!completeness) return null;
+  const pct = Math.max(0, Math.min(100, Math.round(completeness.overallPct ?? 0)));
+  const tone = pct >= 100 ? "ok" : pct >= 60 ? "warn" : "bad";
+  return (
+    <div className="card" style={{ margin: "0 0 12px" }}>
+      <div className="flexbetween">
+        <div>
+          <b style={{ fontSize: 13 }}>Profile completeness</b>
+          {completeness.basis && <div className="sub">{completeness.basis}</div>}
+        </div>
+        <span className="btnrow">
+          <DeterministicBadge label="DETERMINISTIC" />
+          {completeness.signOffBlocked
+            ? <Badge kind="warn">SIGN-OFF BLOCKED</Badge>
+            : <Badge kind="ok">SIGN-OFF READY</Badge>}
+        </span>
+      </div>
+      <div className="xai-conf" style={{ marginTop: 8 }}>
+        <div className="xai-conf-row">
+          <span className="xai-conf-label">Overall</span>
+          <span className={`xai-conf-val ${tone}`}>{pct}%</span>
+        </div>
+        <div className="xai-conf-track"><div className={`xai-conf-fill ${tone}`} style={{ width: `${pct}%` }} /></div>
+      </div>
+      <div className="prov-chips" style={{ marginTop: 10 }}>
+        {(completeness.tabs || []).map((t: any) => {
+          const done = !!t.complete;
+          const mandIncomplete = !done && !!t.mandatory;
+          const col = done ? "var(--ok)" : mandIncomplete ? "var(--warn)" : "var(--muted)";
+          return (
+            <span key={t.key} className="prov-chip" style={{ borderColor: col, color: col }}
+              title={`${t.label}${t.mandatory ? " (mandatory)" : ""} · ${t.filled}/${t.required} filled`}>
+              {done ? "✓" : mandIncomplete ? "●" : "○"} {t.label}{t.mandatory ? " *" : ""}{" "}
+              <small>{t.filled}/{t.required}</small>
+              {(t.missing || []).length > 0 && <InfoDot text={`Missing: ${(t.missing || []).join(", ")}`} />}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export default function Counterparties() {
@@ -513,9 +663,16 @@ export default function Counterparties() {
     const cp = useAsync(() => counterparty.get(id), [id]);
     const hits = useAsync(() => counterparty.screening(id), [id]);
     const ubo = useAsync(() => counterparty.ubo(id), [id]);
+    const profileAsync = useAsync<any>(() => counterparty.profile(id), [id]);
     const [uboNodes, setUboNodes] = useState<UboNode[]>(SAMPLE_UBO_NODES);
     const [uboEdges, setUboEdges] = useState<UboEdge[]>(SAMPLE_UBO_EDGES);
     const [tab, setTab] = useState("profile");
+    // Editable local copy of BorrowerProfileData, seeded from the loaded view and
+    // re-seeded on every reload (so a save picks up server-side normalisation).
+    const [pform, setPform] = useState<any>(null);
+    const [savingProfile, setSavingProfile] = useState(false);
+    useEffect(() => { if (profileAsync.data) setPform(profileAsync.data.profile || {}); }, [profileAsync.data]);
+    const completeness = profileAsync.data?.completeness;
 
     const act = async (fn: () => Promise<any>, ok: string) => {
       try { await fn(); notify(ok); cp.reload(); hits.reload(); ubo.reload(); onChange(); }
@@ -565,8 +722,76 @@ export default function Counterparties() {
         hits.reload();
       } catch (e: any) { notify(e.message, true); }
     };
+
+    // ---- extended-profile editing helpers (flat BorrowerProfileData) ----
+    const setP = (key: string, value: unknown) => setPform((p: any) => ({ ...(p || {}), [key]: value }));
+    const rowsOf = (key: string): any[] => (Array.isArray(pform?.[key]) ? pform[key] : []);
+    const addRow = (key: string, blank: any) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: [...(Array.isArray(p?.[key]) ? p[key] : []), blank] }));
+    const patchRow = (key: string, i: number, patch: any) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: (Array.isArray(p?.[key]) ? p[key] : []).map((r: any, j: number) => (j === i ? { ...r, ...patch } : r)) }));
+    const removeRow = (key: string, i: number) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: (Array.isArray(p?.[key]) ? p[key] : []).filter((_: any, j: number) => j !== i) }));
+    // Scalar control builders (each returns a single element so Field can clone it for a11y).
+    const txt = (key: string, ph?: string) =>
+      <input value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value)} placeholder={ph} />;
+    const area = (key: string, ph?: string) =>
+      <textarea rows={2} value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value)} placeholder={ph} />;
+    const num = (key: string, ph?: string) =>
+      <input type="number" value={pform?.[key] ?? ""}
+        onChange={(e) => setP(key, e.target.value === "" ? undefined : Number(e.target.value))} placeholder={ph} />;
+    // Integer-typed backend fields (employeeCount / yearsInBusiness / bureauScore) — coerce to a
+    // whole number so a fractional entry can't 400 the whole-object PUT on Jackson Integer binding.
+    const int = (key: string, ph?: string) =>
+      <input type="number" step={1} value={pform?.[key] ?? ""}
+        onChange={(e) => setP(key, e.target.value === "" ? undefined : Math.trunc(Number(e.target.value)))} placeholder={ph} />;
+    const dte = (key: string) =>
+      <input type="date" value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value || undefined)} />;
+    const boolField = (key: string, label: string) => (
+      <label className="inline" style={{ fontSize: 13 }}>
+        <input type="checkbox" style={{ width: "auto" }} checked={!!pform?.[key]} onChange={(e) => setP(key, e.target.checked)} /> {label}
+      </label>
+    );
+    const selField = (key: string, options: string[]) => (
+      <select value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value || undefined)}>
+        <option value="">— select —</option>
+        {options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+    const csvField = (key: string, ph?: string) => (
+      <input
+        value={Array.isArray(pform?.[key]) ? pform[key].join(", ") : (pform?.[key] ?? "")}
+        onChange={(e) => setP(key, e.target.value.split(",").map((s) => s.trim()).filter(Boolean))}
+        placeholder={ph}
+      />
+    );
+    const saveProfile = async () => {
+      if (!pform) return;
+      setSavingProfile(true);
+      try {
+        const v = await counterparty.saveProfile(id, pform, actor);
+        if (v?.profile) setPform(v.profile);
+        notify("Borrower profile saved");
+        profileAsync.reload();
+        onChange();
+      } catch (e: any) { notify(e.message, true); }
+      finally { setSavingProfile(false); }
+    };
+
     const c = cp.data;
     if (!c) return <Card title="Loading…"><div className="loading" /></Card>;
+
+    // Completeness-driven sign-off gate (deterministic; combined with the SoD gate below).
+    const sod = differsFromCreator(actor, c.createdBy);
+    const signOffBlocked = !!completeness?.signOffBlocked;
+    const labelForTab = (k: string) => {
+      const t = (completeness?.tabs || []).find((x: any) => x.key === k || x.label === k);
+      return t?.label || humanize(k);
+    };
+    const blockingLabels: string[] = (completeness?.blockingTabs || []).map(labelForTab);
+    const compByKey: Record<string, any> = {};
+    for (const t of (completeness?.tabs || [])) compByKey[t.key] = t;
+    const currentProfileTabLabel = PROFILE_TAB_DEFS.find((d) => d.key === tab)?.label ?? "profile";
 
     const prospect = isProspect(c);
 
@@ -584,6 +809,10 @@ export default function Counterparties() {
               { key: "screening", label: `Screening${(hits.data || []).length ? ` · ${hits.data!.length}` : ""}` },
               { key: "ubo", label: "UBO graph" },
               { key: "fetch", label: "Data fetch" },
+              ...PROFILE_TAB_DEFS.map((d) => ({
+                key: d.key,
+                label: <ProfileTabLabel base={d.label} t={compByKey[d.key]} />,
+              })),
             ]}
           />
 
@@ -611,9 +840,10 @@ export default function Counterparties() {
                   <div className="btnrow" style={{ marginTop: 8 }}>
                     <Button onClick={() => { setTab("screening"); act(() => counterparty.runScreening(id, actor), "Screening run"); }}>Run screening</Button>
                     <span className="authz-gate"
-                      title={differsFromCreator(actor, c.createdBy) ? undefined
-                        : "Requires a different signer than the creator — segregation of duties"}>
-                      <Button kind="ghost" disabled={c.kycStatus === "VERIFIED" || !differsFromCreator(actor, c.createdBy)}
+                      title={!sod ? "Requires a different signer than the creator — segregation of duties"
+                        : signOffBlocked ? `Complete mandatory profile tabs before sign-off: ${blockingLabels.join(", ")}`
+                        : undefined}>
+                      <Button kind="ghost" disabled={c.kycStatus === "VERIFIED" || !sod || signOffBlocked}
                         onClick={() => act(() => counterparty.verifyKyc(id, actor), "KYC verified — CDD tier signed off")}>Sign off CDD / Verify KYC</Button>
                     </span>
                     <Button kind="danger" disabled={c.lifecycleStatus === "CLOSED"}
@@ -622,6 +852,11 @@ export default function Counterparties() {
                         if (reason) act(() => counterparty.close(id, { reason }, actor), "Relationship closed");
                       }}>{c.lifecycleStatus === "CLOSED" ? "Closed" : "Close relationship"}</Button>
                   </div>
+                  {signOffBlocked && blockingLabels.length > 0 && (
+                    <div className="gate" style={{ marginTop: 8 }}>
+                      Complete mandatory tabs ({blockingLabels.join(", ")}) before sign-off.
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -769,6 +1004,226 @@ export default function Counterparties() {
           {tab === "fetch" && (
             <div role="tabpanel" id="tabpanel-fetch" aria-labelledby="tab-fetch">
               <AutoFetch id={id} />
+            </div>
+          )}
+
+          {PROFILE_TAB_KEYS.includes(tab) && (
+            <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
+              <ProfileMeter completeness={completeness} />
+              {!pform ? <div className="loading" /> : (
+                <>
+                  {tab === "constitution" && (
+                    <div className="grid cols-2">
+                      <Field label="Incorporation date">{dte("incorporationDate")}</Field>
+                      <Field label="Commencement date">{dte("commencementDate")}</Field>
+                      <Field label="Registration authority">{txt("registrationAuthority")}</Field>
+                      <Field label="Place of incorporation">{txt("placeOfIncorporation")}</Field>
+                      <Field label="Ownership type" hint="e.g. Private / Public / Government / Foreign">{txt("ownershipType")}</Field>
+                      <Field label="Listing status" hint="e.g. Listed / Unlisted">{txt("listingStatus")}</Field>
+                      <Field label="Stock exchange">{txt("stockExchange")}</Field>
+                      <Field label="Stock ticker">{txt("stockTicker")}</Field>
+                      <Field label="Market cap">{num("marketCap")}</Field>
+                      <Field label="Employee count">{int("employeeCount")}</Field>
+                      <Field label="TAN">{txt("tan")}</Field>
+                      <Field label="IEC">{txt("iec")}</Field>
+                      <Field label="Udyam registration">{txt("udyamRegistration")}</Field>
+                      <Field label="DUNS number">{txt("dunsNumber")}</Field>
+                      <Field label="EPF number">{txt("epfNumber")}</Field>
+                      <Field label="ESIC number">{txt("esicNumber")}</Field>
+                      <Field label="SWIFT / BIC">{txt("swiftBic")}</Field>
+                      <Field label="Regulatory licence no">{txt("regulatoryLicenceNo")}</Field>
+                    </div>
+                  )}
+
+                  {tab === "addresses" && (
+                    <>
+                      <div className="grid cols-2">
+                        <Field label="Phone">{txt("phone")}</Field>
+                        <Field label="Email">{txt("email")}</Field>
+                        <Field label="Website">{txt("website")}</Field>
+                      </div>
+                      <div className="sub" style={{ margin: "12px 0 4px" }}>Addresses</div>
+                      <RecordTable
+                        rows={rowsOf("addresses")}
+                        specs={[
+                          { key: "addressType", header: "Type" },
+                          { key: "line1", header: "Line 1" },
+                          { key: "line2", header: "Line 2" },
+                          { key: "city", header: "City" },
+                          { key: "state", header: "State" },
+                          { key: "country", header: "Country" },
+                          { key: "postalCode", header: "Postal" },
+                          { key: "primary", header: "Primary", kind: "bool" },
+                        ]}
+                        onAdd={() => addRow("addresses", { addressType: "", line1: "", line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: false })}
+                        onPatch={(i, patch) => patchRow("addresses", i, patch)}
+                        onRemove={(i) => removeRow("addresses", i)}
+                        addLabel="+ Add address"
+                      />
+                    </>
+                  )}
+
+                  {tab === "business" && (
+                    <div className="grid cols-2">
+                      <Field label="Industry code type" hint="e.g. NIC / SIC / NAICS">{txt("industryCodeType")}</Field>
+                      <Field label="Industry code">{txt("industryCode")}</Field>
+                      <Field label="Nature of business">{area("natureOfBusiness")}</Field>
+                      <Field label="Products / services">{area("productsServices")}</Field>
+                      <Field label="Years in business">{int("yearsInBusiness")}</Field>
+                      <Field label="Installed capacity">{txt("installedCapacity")}</Field>
+                      <Field label="Capacity utilisation %">{num("capacityUtilisationPct")}</Field>
+                      <Field label="Export %">{num("exportPct")}</Field>
+                      <Field label="Key customers" hint="comma-separated">{csvField("keyCustomers")}</Field>
+                      <Field label="Key suppliers" hint="comma-separated">{csvField("keySuppliers")}</Field>
+                    </div>
+                  )}
+
+                  {tab === "management" && (
+                    <>
+                      <div className="sub" style={{ margin: "0 0 4px" }}>Key persons (directors · promoters · KMP)</div>
+                      <RecordTable
+                        rows={rowsOf("keyPersons")}
+                        specs={[
+                          { key: "personType", header: "Type", kind: "select", options: PERSON_TYPES },
+                          { key: "name", header: "Name" },
+                          { key: "designation", header: "Designation" },
+                          { key: "din", header: "DIN" },
+                          { key: "sinceDate", header: "Since", kind: "date" },
+                          { key: "experienceYears", header: "Exp (yrs)", kind: "number" },
+                          { key: "background", header: "Background" },
+                          { key: "netWorth", header: "Net worth", kind: "number" },
+                          { key: "pep", header: "PEP", kind: "bool" },
+                        ]}
+                        onAdd={() => addRow("keyPersons", { personType: "DIRECTOR", name: "", designation: "", din: "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false })}
+                        onPatch={(i, patch) => patchRow("keyPersons", i, patch)}
+                        onRemove={(i) => removeRow("keyPersons", i)}
+                        addLabel="+ Add person"
+                      />
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        <Field label="Statutory auditor name">{txt("statutoryAuditorName")}</Field>
+                        <Field label="Auditor firm">{txt("auditorFirm")}</Field>
+                        <Field label="Auditor since">{dte("auditorSince")}</Field>
+                        <Field label="Audit qualification note">{area("auditQualificationNote")}</Field>
+                      </div>
+                      <div style={{ marginTop: 8 }}>{boolField("lastAuditQualified", "Last audit qualified")}</div>
+                    </>
+                  )}
+
+                  {tab === "ownership" && (
+                    <>
+                      <div className="sub" style={{ margin: "0 0 4px" }}>Shareholding pattern</div>
+                      <RecordTable
+                        rows={rowsOf("shareholding")}
+                        specs={[
+                          { key: "holderCategory", header: "Category", kind: "select", options: HOLDER_CATEGORIES },
+                          { key: "holderName", header: "Holder" },
+                          { key: "percentage", header: "%", kind: "number" },
+                          { key: "pledgedPercentage", header: "Pledged %", kind: "number" },
+                        ]}
+                        onAdd={() => addRow("shareholding", { holderCategory: "PROMOTER", holderName: "", percentage: undefined, pledgedPercentage: undefined })}
+                        onPatch={(i, patch) => patchRow("shareholding", i, patch)}
+                        onRemove={(i) => removeRow("shareholding", i)}
+                        addLabel="+ Add shareholder"
+                      />
+                      <div className="sub" style={{ margin: "14px 0 4px" }}>Associates &amp; group entities</div>
+                      <RecordTable
+                        rows={rowsOf("associates")}
+                        specs={[
+                          { key: "name", header: "Name" },
+                          { key: "relationshipType", header: "Relationship", kind: "select", options: RELATIONSHIP_TYPES },
+                          { key: "stakePct", header: "Stake %", kind: "number" },
+                          { key: "country", header: "Country" },
+                          { key: "hasExposure", header: "Exposure", kind: "bool" },
+                          { key: "notes", header: "Notes" },
+                        ]}
+                        onAdd={() => addRow("associates", { name: "", relationshipType: "SUBSIDIARY", stakePct: undefined, country: "", hasExposure: false, notes: "" })}
+                        onPatch={(i, patch) => patchRow("associates", i, patch)}
+                        onRemove={(i) => removeRow("associates", i)}
+                        addLabel="+ Add associate"
+                      />
+                    </>
+                  )}
+
+                  {tab === "banking" && (
+                    <>
+                      <div className="grid cols-2">
+                        <Field label="Banking arrangement">{selField("bankingArrangement", BANKING_ARRANGEMENTS)}</Field>
+                        <Field label="Lead bank">{txt("leadBank")}</Field>
+                        <Field label="Dealing since">{dte("dealingSince")}</Field>
+                        <Field label="Account conduct summary">{area("accountConductSummary")}</Field>
+                      </div>
+                      <div className="sub" style={{ margin: "12px 0 4px" }}>Existing facilities (other lenders)</div>
+                      <RecordTable
+                        rows={rowsOf("existingFacilities")}
+                        specs={[
+                          { key: "lenderName", header: "Lender" },
+                          { key: "facilityType", header: "Type" },
+                          { key: "sanctionedLimit", header: "Sanctioned", kind: "number" },
+                          { key: "outstanding", header: "Outstanding", kind: "number" },
+                          { key: "security", header: "Security" },
+                          { key: "conduct", header: "Conduct" },
+                          { key: "asOfDate", header: "As of", kind: "date" },
+                        ]}
+                        onAdd={() => addRow("existingFacilities", { lenderName: "", facilityType: "", sanctionedLimit: undefined, outstanding: undefined, security: "", conduct: "", asOfDate: "" })}
+                        onPatch={(i, patch) => patchRow("existingFacilities", i, patch)}
+                        onRemove={(i) => removeRow("existingFacilities", i)}
+                        addLabel="+ Add facility"
+                      />
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        <Field label="Bureau name">{selField("bureauName", BUREAU_NAMES)}</Field>
+                        <Field label="Bureau score">{int("bureauScore")}</Field>
+                        <Field label="Bureau report date">{dte("bureauReportDate")}</Field>
+                        <Field label="Defaulter status">{selField("defaulterStatus", DEFAULTER_STATUSES)}</Field>
+                      </div>
+                      <div className="sub" style={{ margin: "12px 0 4px" }}>External ratings</div>
+                      <RecordTable
+                        rows={rowsOf("externalRatings")}
+                        specs={[
+                          { key: "agency", header: "Agency", kind: "select", options: RATING_AGENCIES },
+                          { key: "rating", header: "Rating" },
+                          { key: "outlook", header: "Outlook" },
+                          { key: "ratedInstrument", header: "Instrument" },
+                          { key: "ratingDate", header: "Date", kind: "date" },
+                        ]}
+                        onAdd={() => addRow("externalRatings", { agency: "CRISIL", rating: "", outlook: "", ratedInstrument: "", ratingDate: "" })}
+                        onPatch={(i, patch) => patchRow("externalRatings", i, patch)}
+                        onRemove={(i) => removeRow("externalRatings", i)}
+                        addLabel="+ Add rating"
+                      />
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        <Field label="Pending litigation">{area("pendingLitigation")}</Field>
+                      </div>
+                      <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
+                        {boolField("willfulDefaulter", "Wilful defaulter")}
+                        {boolField("crilcReported", "CRILC reported")}
+                        {boolField("statutoryDuesDefault", "Statutory dues default")}
+                      </div>
+                    </>
+                  )}
+
+                  {tab === "compliance" && (
+                    <>
+                      <div className="grid cols-2">
+                        <Field label="FATCA status">{txt("fatcaStatus")}</Field>
+                        <Field label="CRS status">{txt("crsStatus")}</Field>
+                        <Field label="Tax residency country">{txt("taxResidencyCountry")}</Field>
+                        <Field label="MSME category">{selField("msmeCategory", MSME_CATEGORIES)}</Field>
+                        <Field label="Priority-sector category">{txt("prioritySectorCategory")}</Field>
+                        <Field label="Customer risk category">{selField("customerRiskCategory", RISK_CATEGORIES)}</Field>
+                      </div>
+                      <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
+                        {boolField("prioritySector", "Priority sector")}
+                        {boolField("relatedPartyLending", "Related-party lending")}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="btnrow" style={{ marginTop: 14, alignItems: "center" }}>
+                    <Button onClick={saveProfile} busy={savingProfile}>Save {currentProfileTabLabel}</Button>
+                    <span className="sub">Saves the full borrower profile · deterministic completeness, no AI in this path.</span>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </Card>

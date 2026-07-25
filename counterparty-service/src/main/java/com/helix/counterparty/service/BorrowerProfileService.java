@@ -80,9 +80,16 @@ public class BorrowerProfileService {
         List<String> blocking = new ArrayList<>();
         int totalRequired = 0, totalFilled = 0;
 
+        // Tolerate a malformed master payload (the policy is admin-editable via the generic
+        // maker-checker master UI, with no schema validation): skip null / non-map tab entries
+        // rather than 500-ing GET/PUT /profile and — critically — CDD sign-off, which would brick
+        // the 409 gate system-wide for everyone resolving to that policy record.
         Object rawTabs = policy.get("tabs");
-        List<Map<String, Object>> tabDefs = rawTabs instanceof List ? (List<Map<String, Object>>) rawTabs : List.of();
-        for (Map<String, Object> t : tabDefs) {
+        List<?> tabDefs = rawTabs instanceof List<?> l ? l : List.of();
+        for (Object rawTab : tabDefs) {
+            if (!(rawTab instanceof Map<?, ?> tm)) continue;
+            @SuppressWarnings("unchecked")
+            Map<String, Object> t = (Map<String, Object>) tm;
             String key = String.valueOf(t.getOrDefault("key", ""));
             String label = String.valueOf(t.getOrDefault("label", key));
             boolean mandatory = Boolean.TRUE.equals(t.get("mandatory"));
@@ -172,6 +179,7 @@ public class BorrowerProfileService {
         m.put("statutoryAuditorName", cp.getStatutoryAuditorName());
         m.put("auditorFirm", cp.getAuditorFirm());
         m.put("auditorSince", cp.getAuditorSince());
+        m.put("lastAuditQualified", cp.isLastAuditQualified());
         m.put("auditQualificationNote", cp.getAuditQualificationNote());
         // ownership
         m.put("shareholding", cp.getShareholding());
@@ -187,13 +195,18 @@ public class BorrowerProfileService {
         m.put("bureauReportDate", cp.getBureauReportDate());
         m.put("externalRatings", cp.getExternalRatings());
         m.put("defaulterStatus", cp.getDefaulterStatus());
+        m.put("willfulDefaulter", cp.isWillfulDefaulter());
+        m.put("crilcReported", cp.isCrilcReported());
+        m.put("statutoryDuesDefault", cp.isStatutoryDuesDefault());
         m.put("pendingLitigation", cp.getPendingLitigation());
         // compliance
         m.put("fatcaStatus", cp.getFatcaStatus());
         m.put("crsStatus", cp.getCrsStatus());
         m.put("taxResidencyCountry", cp.getTaxResidencyCountry());
         m.put("msmeCategory", cp.getMsmeCategory());
+        m.put("prioritySector", cp.isPrioritySector());
         m.put("prioritySectorCategory", cp.getPrioritySectorCategory());
+        m.put("relatedPartyLending", cp.isRelatedPartyLending());
         m.put("customerRiskCategory", cp.getCustomerRiskCategory());
         return m;
     }

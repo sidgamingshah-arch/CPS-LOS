@@ -45,11 +45,12 @@ services:
     environment:
       SERVER_PORT: "8085"
       CONFIG_SERVICE_URL: http://config-service:8081
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       ORIGINATION_SERVICE_URL: http://origination-service:8083
       RISK_SERVICE_URL: http://risk-service:8084
     ports: ["8085:8085"]
     volumes: ["decision-data:/data"]
-    depends_on: [config-service, origination-service, risk-service]
+    depends_on: [config-service, counterparty-service, origination-service, risk-service]
 
   portfolio-service:
     build: { <<: *service-build, args: { SERVICE: portfolio-service } }
