@@ -94,6 +94,14 @@ def cd(hdrs):
     return hdrs.get("Content-Disposition") or ""
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 # ------------------------------------------------------------------ deal setup
 print("== doc-office 0. Deal setup (counterparty -> rated -> decided) ==")
 st, cp = call("POST", "/counterparty/api/counterparties", {
@@ -110,6 +118,7 @@ st, hits = call("POST", f"/counterparty/api/counterparties/{cp_id}/screening/run
 for h in (hits or []):
     call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
          {"disposition": "FALSE_POSITIVE", "note": "no secondary identifier match"}, actor="compliance.officer")
+fill_min_profile(cp_id, "rm.user")
 st, cpv = call("POST", f"/counterparty/api/counterparties/{cp_id}/kyc/verify", actor="compliance.officer")
 check("KYC verified", st == 200 and cpv.get("kycStatus") == "VERIFIED", f"{st} {cpv.get('kycStatus') if cpv else cpv}")
 

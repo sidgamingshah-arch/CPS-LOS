@@ -316,6 +316,14 @@ def create_prospect(b, stats):
     stats.by_segment[b["segment"]] += 1
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 def onboard(b, stats):
     """Create a real obligor and run screening + dispositions + KYC verify. Returns the
     counterparty dict (even if KYC is blocked by a severe hit), else None."""
@@ -341,6 +349,7 @@ def onboard(b, stats):
             disp = "FALSE_POSITIVE" if h.get("severity") in ("LOW", "MEDIUM") else "ESCALATED"
             call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
                  {"disposition": disp, "note": "seed disposition"}, actor="compliance.bot")
+    fill_min_profile(cp["id"], "rm.bot")
     st, _ = call("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="compliance.bot")
     if st != 200:
         stats.kyc_blocked += 1   # expected for severe hits; obligor stays IN_PROGRESS

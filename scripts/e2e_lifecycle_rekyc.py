@@ -77,7 +77,16 @@ def make(suffix, **flags):
     return must(st, cp, f"create {suffix}")
 
 
+def fill_min_profile(cp_id, actor="rm.user"):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 def verify(cp_id):
+    fill_min_profile(cp_id)
     st, v = call("POST", f"/counterparty/api/counterparties/{cp_id}/kyc/verify", actor="compliance.officer")
     return must(st, v, "verify")
 

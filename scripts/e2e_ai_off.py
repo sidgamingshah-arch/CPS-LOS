@@ -78,6 +78,15 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; the
+    # /profile path is deterministic (not on the AI denylist); not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 def line(v):
     return {"value": v, "sourceDocument": "manually_keyed_by_analyst",
             "sourcePage": "n/a", "coordinates": "n/a", "confidence": 1.0}
@@ -102,6 +111,7 @@ st, cp = call("POST", "/counterparty/api/counterparties", {
     "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
 check("counterparty created", st == 200, f"{st} {cp}")
 cp_id, cp_ref = cp["id"], cp["reference"]
+fill_min_profile(cp_id, "rm.user")
 st, _ = call("POST", f"/counterparty/api/counterparties/{cp_id}/kyc/verify", actor="compliance.officer")
 check("KYC verified (human)", st == 200, f"{st}")
 

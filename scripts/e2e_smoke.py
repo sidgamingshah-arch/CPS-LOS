@@ -34,6 +34,15 @@ def check(name, cond, detail=""):
         print(f"  FAIL  {name}  {detail}")
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; harmless
+    # for AE-CBUAE (advisory there); not SoD-gated so any actor works.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 print("== 1. Abstraction layer ==")
 st, js = call("GET", "/config/api/jurisdictions")
 check("two jurisdictions seeded", st == 200 and len(js) == 2, f"{st}")
@@ -130,6 +139,7 @@ check("P1 flagged UBO", p1.get("ubo") is True)
 p2 = next((n for n in ubo if n["nodeKey"] == "P2"), {})
 check("low-confidence node needs review", p2.get("needsReview") is True)
 
+fill_min_profile(cp_id, "rm.user")
 st, cp = call("POST", f"/counterparty/api/counterparties/{cp_id}/kyc/verify", actor="compliance.officer")
 check("KYC verified after clearing hits", st == 200 and cp["kycStatus"] == "VERIFIED", f"{st} {cp.get('kycStatus')}")
 

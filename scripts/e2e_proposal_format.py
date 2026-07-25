@@ -86,6 +86,14 @@ def die_if_none(label, obj):
         sys.exit(1)
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 def period(label):
     def line(v):
         return {"value": v, "sourceDocument": "PF_FY24.pdf", "sourcePage": "P12",
@@ -113,6 +121,7 @@ def setup_deal(name, reg_no, segment, decide=True):
     for h in (hits or []):
         call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
              {"disposition": "FALSE_POSITIVE", "note": "no secondary identifier match"}, actor="compliance.officer")
+    fill_min_profile(cp_id, "rm.user")
     call("POST", f"/counterparty/api/counterparties/{cp_id}/kyc/verify", actor="compliance.officer")
 
     st, app = call("POST", "/origination/api/applications", {
