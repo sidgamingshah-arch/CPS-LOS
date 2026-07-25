@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { config, fmt } from "../api";
 import { useApp } from "../app-context";
 import { Badge, Button, Card, Field, useAsync } from "../ui";
-import { JsonDiff, PayloadEditor, RationaleBox } from "../config-forms";
+import { JsonDiff, NumberInput, PayloadEditor, RationaleBox } from "../config-forms";
 
 const TYPES = [
   "CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "LGD_MAP",
@@ -200,8 +200,13 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
         </div>
       )}
 
-      <PayloadEditor schema={null} initial={initial} resetKey={resetKey}
-        onChange={(p, errs) => { setPayload(p); setPayloadErrors(errs); }} />
+      {type === "WORKFLOW_DEFINITION" ? (
+        <WorkflowEditor initial={initial} resetKey={resetKey}
+          onChange={(p, errs) => { setPayload(p); setPayloadErrors(errs); }} />
+      ) : (
+        <PayloadEditor schema={null} initial={initial} resetKey={resetKey}
+          onChange={(p, errs) => { setPayload(p); setPayloadErrors(errs); }} />
+      )}
 
       {isEdit && (
         <Card title="Diff vs active version" sub="What this draft changes if it is signed off and activated.">
@@ -214,5 +219,192 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
 
       <Button onClick={submit}>Submit draft for sign-off</Button>
     </Card>
+  );
+}
+
+/* ============================ WorkflowEditor ==============================
+   Guided editor for a WORKFLOW_DEFINITION pack payload
+   ({ segment, stp_eligible?, stages:[{ key,label,autonomy,ai,humanGate,slaHours,
+   queueKey? }] }). A stage list is added / removed / reordered instead of raw
+   JSON; a Raw JSON toggle is kept as the escape hatch. Reports the same
+   (payload, errors) shape as PayloadEditor so the sign-off flow + diff are
+   unchanged. The structured form edits the payload object in place, so it
+   round-trips faithfully — the JSON the backend receives is unchanged. */
+
+const AUTONOMY = ["A", "C", "D", "—"];
+
+function seedWorkflow(initial: any): any {
+  const base = initial && typeof initial === "object" ? JSON.parse(JSON.stringify(initial)) : {};
+  if (typeof base.segment !== "string") base.segment = base.segment != null ? String(base.segment) : "";
+  if (!Array.isArray(base.stages)) base.stages = [];
+  return base;
+}
+
+function normalizeWorkflow(model: any): any {
+  const m = JSON.parse(JSON.stringify(model ?? {}));
+  if (m.stp_eligible !== true) delete m.stp_eligible;
+  if (Array.isArray(m.stages)) {
+    m.stages = m.stages.map((s: any) => {
+      const o: any = { ...s };
+      o.ai = !!o.ai;
+      o.humanGate = !!o.humanGate;
+      if (o.queueKey === "" || o.queueKey == null) delete o.queueKey;
+      if (o.slaHours == null) delete o.slaHours;
+      return o;
+    });
+  }
+  return m;
+}
+
+function WorkflowEditor({ initial, resetKey, onChange }: {
+  initial: any; resetKey?: any; onChange: (payload: any, errors: Record<string, string>) => void;
+}) {
+  const [mode, setMode] = useState<"form" | "raw">("form");
+  const [model, setModel] = useState<any>(() => seedWorkflow(initial));
+  const [rawText, setRawText] = useState<string>(() => JSON.stringify(seedWorkflow(initial), null, 2));
+  const [rawError, setRawError] = useState("");
+  const [tick, setTick] = useState(0);
+  const bump = () => setTick((t) => t + 1);
+
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  // Full reset when the parent bumps resetKey (type switch / clone-from-active).
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const seeded = seedWorkflow(initial);
+    setModel(seeded);
+    setRawText(JSON.stringify(seeded, null, 2));
+    setRawError("");
+    setMode("form");
+    bump();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
+
+  // Report the current payload upward whenever it changes.
+  useEffect(() => {
+    if (mode === "raw") {
+      try { const p = JSON.parse(rawText); setRawError(""); onChangeRef.current(p, {}); }
+      catch (e: any) { setRawError("Invalid JSON: " + e.message); onChangeRef.current(model, { _raw: "Invalid JSON" }); }
+    } else {
+      onChangeRef.current(normalizeWorkflow(model), {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model, rawText, mode]);
+
+  const stages: any[] = Array.isArray(model.stages) ? model.stages : [];
+  const setStages = (next: any[]) => setModel((m: any) => ({ ...m, stages: next }));
+  const patchStage = (i: number, p: any) => setStages(stages.map((s, idx) => (idx === i ? { ...s, ...p } : s)));
+  const addStage = () => {
+    setStages([...stages, { key: "", label: "", autonomy: "C", ai: false, humanGate: false, slaHours: 0 }]);
+    bump();
+  };
+  const removeStage = (i: number) => { setStages(stages.filter((_, idx) => idx !== i)); bump(); };
+  const moveStage = (i: number, d: -1 | 1) => {
+    const j = i + d;
+    if (j < 0 || j >= stages.length) return;
+    const n = stages.slice();
+    const t = n[i]; n[i] = n[j]; n[j] = t;
+    setStages(n); bump();
+  };
+
+  function toForm() {
+    try { const p = JSON.parse(rawText); setModel(seedWorkflow(p)); setRawError(""); setMode("form"); bump(); }
+    catch (e: any) { setRawError("Invalid JSON: " + e.message); }
+  }
+  function toRaw() {
+    setRawText(JSON.stringify(normalizeWorkflow(model), null, 2));
+    setRawError("");
+    setMode("raw");
+  }
+
+  return (
+    <div>
+      <div className="cfgform-mb-toolbar">
+        <button type="button" className={`btn ${mode === "form" ? "" : "subtle"}`} style={{ fontSize: 11 }}
+          onClick={() => (mode === "form" ? undefined : toForm())}>Form</button>
+        <button type="button" className={`btn ${mode === "raw" ? "" : "subtle"}`} style={{ fontSize: 11 }}
+          onClick={() => (mode === "raw" ? undefined : toRaw())}>Raw JSON</button>
+        <span className="muted" style={{ fontSize: 11 }}>
+          {mode === "form" ? "structured — workflow stages" : "escape hatch — hand-edit the full payload"}
+        </span>
+      </div>
+
+      {mode === "form" ? (
+        <div>
+          <div className="cfgform-mb-grid">
+            <Field label="Segment" hint="e.g. MID_CORPORATE, SME">
+              <input value={model.segment ?? ""} onChange={(e) => setModel((m: any) => ({ ...m, segment: e.target.value }))} />
+            </Field>
+            <Field label="STP-eligible" hint="clean straight-through-processing path">
+              <label className="inline" style={{ padding: "6px 0" }}>
+                <input type="checkbox" checked={!!model.stp_eligible} style={{ width: "auto" }}
+                  onChange={(e) => setModel((m: any) => {
+                    const n = { ...m }; if (e.target.checked) n.stp_eligible = true; else delete n.stp_eligible; return n;
+                  })} />
+                <span className="muted" style={{ fontSize: 12 }}>{model.stp_eligible ? "true" : "false"}</span>
+              </label>
+            </Field>
+          </div>
+
+          <div className="cfgform-list-head">
+            <span className="cfgform-list-label">Stages</span>
+            <button type="button" className="btn subtle cfgform-addbtn" onClick={addStage}>+ Add stage</button>
+          </div>
+          {stages.length === 0 && <div className="cfgform-list-empty">No stages yet — use “+ Add stage”.</div>}
+          {stages.map((s, i) => (
+            <div className="cfgform-block" key={`${tick}-${i}`}>
+              <div className="cfgform-block-head">
+                <span className="cfgform-block-title">Stage {i + 1}{s.key ? ` · ${s.key}` : ""}</span>
+                <div className="cfgform-row-ctrls">
+                  <button type="button" className="cfgform-move" title="Move up" aria-label="Move up"
+                    disabled={i === 0} onClick={() => moveStage(i, -1)}>↑</button>
+                  <button type="button" className="cfgform-move" title="Move down" aria-label="Move down"
+                    disabled={i === stages.length - 1} onClick={() => moveStage(i, 1)}>↓</button>
+                  <button type="button" className="cfgform-del" title="Remove stage" aria-label="Remove stage"
+                    onClick={() => removeStage(i)}>✕</button>
+                </div>
+              </div>
+              <div className="cfgform-mb-grid">
+                <Field label="Key"><input value={s.key ?? ""} onChange={(e) => patchStage(i, { key: e.target.value })} /></Field>
+                <Field label="Autonomy" hint="A / C / D · — = none">
+                  <select value={s.autonomy ?? "C"} onChange={(e) => patchStage(i, { autonomy: e.target.value })}>
+                    {AUTONOMY.map((a) => <option key={a} value={a}>{a}</option>)}
+                  </select>
+                </Field>
+                <div style={{ gridColumn: "1 / -1" }}>
+                  <Field label="Label"><input value={s.label ?? ""} onChange={(e) => patchStage(i, { label: e.target.value })} /></Field>
+                </div>
+                <Field label="AI-assisted">
+                  <label className="inline" style={{ padding: "6px 0" }}>
+                    <input type="checkbox" checked={!!s.ai} style={{ width: "auto" }}
+                      onChange={(e) => patchStage(i, { ai: e.target.checked })} />
+                    <span className="muted" style={{ fontSize: 12 }}>{s.ai ? "true" : "false"}</span>
+                  </label>
+                </Field>
+                <Field label="Human gate">
+                  <label className="inline" style={{ padding: "6px 0" }}>
+                    <input type="checkbox" checked={!!s.humanGate} style={{ width: "auto" }}
+                      onChange={(e) => patchStage(i, { humanGate: e.target.checked })} />
+                    <span className="muted" style={{ fontSize: 12 }}>{s.humanGate ? "true" : "false"}</span>
+                  </label>
+                </Field>
+                <Field label="SLA (hours)"><NumberInput value={s.slaHours} onChange={(n) => patchStage(i, { slaHours: n })} /></Field>
+                <Field label="Queue key (optional)" hint="drops the deal into an ASSIGNMENT_POOL queue">
+                  <input value={s.queueKey ?? ""} onChange={(e) => patchStage(i, { queueKey: e.target.value })} placeholder="e.g. approval.queue" />
+                </Field>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Field label="Payload (JSON)" error={rawError || undefined}>
+          <textarea rows={14} value={rawText}
+            style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
+            onChange={(e) => setRawText(e.target.value)} />
+        </Field>
+      )}
+    </div>
   );
 }

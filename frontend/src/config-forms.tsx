@@ -29,7 +29,7 @@ import { Badge, Button, Field } from "./ui";
 /* =============================== schema model ============================== */
 
 export type SchemaFieldType =
-  | "text" | "number" | "select" | "checkbox" | "textarea" | "tags" | "json";
+  | "text" | "number" | "select" | "checkbox" | "textarea" | "tags" | "json" | "list";
 
 export type SchemaField = {
   name: string;
@@ -40,6 +40,10 @@ export type SchemaField = {
   hint?: string;
   placeholder?: string;
   default?: any;
+  /** For type "list": the typed sub-fields that make up ONE row of the repeatable sub-form. */
+  itemFields?: SchemaField[];
+  /** For type "list": singular noun used in the add / remove controls (default "row"). */
+  itemLabel?: string;
 };
 
 export type MasterSchema = {
@@ -192,6 +196,178 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       },
     ],
   },
+
+  /* ---- Workflow & RBAC ---- */
+  ACTOR_ROLE: {
+    keyHint: "actor id, e.g. rm.user, credit.officer",
+    fields: [
+      { name: "displayName", label: "Display name", type: "text", required: true },
+      { name: "roles", label: "Roles held", type: "tags", required: true,
+        hint: "comma-separated, e.g. CREDIT_OFFICER, CREDIT_COMMITTEE" },
+    ],
+  },
+  ACTION_ROLE: {
+    keyHint: "protected-action key, e.g. LIMIT_UTILISE, RATING_OVERRIDE",
+    fields: [
+      { name: "roles", label: "Permitted roles", type: "tags", required: true,
+        hint: "comma-separated roles allowed to perform this action" },
+      { name: "description", label: "Description", type: "text" },
+    ],
+  },
+  ASSIGNMENT_POOL: {
+    keyHint: "queue key, e.g. origination.queue, approval.queue",
+    fields: [
+      { name: "members", label: "Members", type: "tags", required: true,
+        hint: "actor ids that pull from this queue" },
+      { name: "supervisors", label: "Supervisors", type: "tags",
+        hint: "actor ids that supervise the queue" },
+      { name: "strategy", label: "Assignment strategy", type: "select", required: true,
+        enum: ["ROUND_ROBIN", "MANUAL", "LEAST_LOADED"], default: "ROUND_ROBIN" },
+      { name: "slaHours", label: "SLA (hours)", type: "number" },
+      { name: "description", label: "Description", type: "text" },
+    ],
+  },
+
+  /* ---- Pricing & Funding ---- */
+  PEER_PRICING: {
+    keyHint: "{SEGMENT}:{GRADE}:{PRODUCT} → … → DEFAULT (most-specific wins)",
+    fields: [
+      { name: "allInRateBps", label: "All-in benchmark rate (bps)", type: "number",
+        hint: "absolute market all-in rate; leave blank to quote a spread instead" },
+      { name: "spreadBps", label: "Spread over cost of funds (bps)", type: "number",
+        hint: "used when there is no absolute all-in rate" },
+      { name: "source", label: "Benchmark source", type: "text", required: true,
+        hint: "provenance of the quoted rate" },
+    ],
+  },
+
+  /* ---- Initiation & KYC ---- */
+  RISK_FLAG: {
+    keyHint: "flag key, e.g. PEP, ADVERSE_MEDIA, HIGH_RISK_JURISDICTION",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "description", label: "Description", type: "textarea" },
+      { name: "cddImpact", label: "CDD impact", type: "select",
+        enum: ["ENHANCED", "SIMPLIFIED", "STANDARD"] },
+      { name: "screeningListSource", label: "Screening list source", type: "text",
+        hint: "e.g. PEP, ADVERSE_MEDIA, OFAC" },
+      { name: "defaultSeverity", label: "Default severity", type: "select",
+        enum: ["HIGH", "MEDIUM", "LOW"] },
+      { name: "defaultScore", label: "Default score", type: "number", hint: "0.00–1.00" },
+      { name: "matchedAttributes", label: "Matched attributes", type: "tags",
+        hint: "comma-separated; {country} is interpolated at screening time" },
+      { name: "order", label: "Display order", type: "number" },
+      { name: "blocksKyc", label: "Blocks KYC on hit", type: "checkbox" },
+      { name: "active", label: "Active", type: "checkbox", default: true },
+    ],
+  },
+
+  /* ---- Reference / Generic ---- */
+  CODE_VALUE: {
+    keyHint: "domain key, e.g. GRADE_SCALE, SECTOR, FACILITY_TYPE",
+    fields: [
+      { name: "domain", label: "Domain", type: "text", required: true,
+        hint: "usually equals the record key" },
+      { name: "label", label: "Domain label", type: "text", required: true },
+      {
+        name: "values", label: "Code values (ordered)", type: "list", required: true,
+        itemLabel: "value",
+        hint: "The dropdown options in order; sortOrder pins the position.",
+        itemFields: [
+          { name: "code", label: "Code", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "score", label: "Score", type: "number", hint: "optional (e.g. notch limit)" },
+          { name: "sortOrder", label: "Sort order", type: "number" },
+        ],
+      },
+    ],
+  },
+
+  /* ---- Documents & CAM ---- */
+  PROPOSAL_FORMAT: {
+    keyHint: "CAM format code, e.g. STANDARD, PROJECT_FINANCE, FULL_CAM",
+    fields: [
+      { name: "label", label: "Format label", type: "text", required: true },
+      { name: "segment", label: "Default-from segment", type: "text",
+        hint: "segment this format defaults for (blank = explicit-pick only)" },
+      {
+        name: "sections", label: "Sections (ordered)", type: "list", required: true,
+        itemLabel: "section",
+        hint: "Section keys map to the credit-proposal section builders.",
+        itemFields: [
+          { name: "key", label: "Section key", type: "text", required: true },
+          { name: "title", label: "Title", type: "text", required: true },
+        ],
+      },
+    ],
+  },
+
+  /* ---- Rating & Scoring models ---- */
+  PROJECTION_TEMPLATE: {
+    keyHint: "template key, e.g. proj-corp-v1",
+    fields: [
+      { name: "templateKey", label: "Template key", type: "text", required: true },
+      { name: "displayName", label: "Display name", type: "text", required: true },
+      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
+        hint: 'most-specific match wins, e.g. {"segment":"SME"} — {} matches all' },
+      { name: "horizonYears", label: "Horizon (years)", type: "number", required: true },
+      {
+        name: "drivers", label: "Drivers", type: "list", itemLabel: "driver",
+        hint: "proforma drivers; volatility is the Monte-Carlo σ-fraction.",
+        itemFields: [
+          { name: "key", label: "Key", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "defaultValue", label: "Default value", type: "number" },
+          { name: "volatility", label: "Volatility (σ)", type: "number" },
+        ],
+      },
+      {
+        name: "lines", label: "Projected lines", type: "list", itemLabel: "line",
+        hint: "formula may reference a driver, base_<LINE>, prev_<LINE> or <LINE>.",
+        itemFields: [
+          { name: "key", label: "Key", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "formula", label: "Formula", type: "text", required: true },
+          { name: "seedFrom", label: "Seed from (base actual)", type: "text",
+            hint: "base-year line that seeds prev_/base_ (blank = computed only)" },
+        ],
+      },
+    ],
+  },
+  FINANCIAL_TEMPLATE: {
+    keyHint: "template key, e.g. fin-default, fin-sme, fin-mfg",
+    fields: [
+      { name: "templateKey", label: "Template key", type: "text", required: true },
+      { name: "displayName", label: "Display name", type: "text", required: true },
+      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
+        hint: 'most-specific match wins, e.g. {"sector":"MANUFACTURING"} — {} matches all' },
+      {
+        name: "extraInputLines", label: "Extra input lines", type: "list", itemLabel: "line",
+        itemFields: [
+          { name: "key", label: "Key", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+        ],
+      },
+      {
+        name: "extraDerivedLines", label: "Extra derived lines", type: "list", itemLabel: "line",
+        itemFields: [
+          { name: "key", label: "Key", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "formula", label: "Formula", type: "text", required: true },
+        ],
+      },
+      {
+        name: "extraRatios", label: "Extra ratios", type: "list", itemLabel: "ratio",
+        itemFields: [
+          { name: "key", label: "Key", type: "text", required: true },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "formula", label: "Formula", type: "text", required: true },
+        ],
+      },
+      { name: "extractionMap", label: "Extraction map (JSON)", type: "json",
+        hint: "extraction-field → canonical taxonomy key mapping" },
+    ],
+  },
 };
 
 export function schemaFor(type: string): MasterSchema | null {
@@ -200,25 +376,91 @@ export function schemaFor(type: string): MasterSchema | null {
 
 /* =============================== SchemaForm =============================== */
 
-function hydrate(schema: MasterSchema, payload: any): Record<string, any> {
-  const form: Record<string, any> = {};
-  for (const f of schema.fields) {
-    const v = payload ? payload[f.name] : undefined;
-    switch (f.type) {
-      case "checkbox":
-        form[f.name] = typeof v === "boolean" ? v : (f.default ?? false); break;
-      case "tags":
-        form[f.name] = Array.isArray(v) ? v.join(", ") : (v != null ? String(v) : (f.default ?? "")); break;
-      case "json":
-        form[f.name] = v != null
-          ? JSON.stringify(v, null, 2)
-          : (f.default != null ? JSON.stringify(f.default, null, 2) : ""); break;
-      case "number":
-        form[f.name] = v != null ? String(v) : (f.default != null ? String(f.default) : ""); break;
-      default:
-        form[f.name] = v != null ? String(v) : (f.default != null ? String(f.default) : "");
+/* Per-field encode (payload value → form buffer) / decode (form buffer → payload
+   value). Split out so the repeatable `list` sub-form can reuse the exact same
+   round-trip for each of its rows. Behaviour for the scalar types is identical to
+   the previous inline switch — this is a refactor, not a change. */
+
+function encodeFieldValue(f: SchemaField, v: any): any {
+  switch (f.type) {
+    case "checkbox":
+      return typeof v === "boolean" ? v : (f.default ?? false);
+    case "tags":
+      return Array.isArray(v) ? v.join(", ") : (v != null ? String(v) : (f.default ?? ""));
+    case "json":
+      return v != null
+        ? JSON.stringify(v, null, 2)
+        : (f.default != null ? JSON.stringify(f.default, null, 2) : "");
+    case "number":
+      return v != null ? String(v) : (f.default != null ? String(f.default) : "");
+    case "list": {
+      const src = Array.isArray(v) ? v : (Array.isArray(f.default) ? f.default : []);
+      return src.map((row) => encodeRow(f.itemFields || [], row));
+    }
+    default:
+      return v != null ? String(v) : (f.default != null ? String(f.default) : "");
+  }
+}
+
+function encodeRow(itemFields: SchemaField[], row: any): Record<string, any> {
+  const r: Record<string, any> = {};
+  for (const sf of itemFields) r[sf.name] = encodeFieldValue(sf, row ? row[sf.name] : undefined);
+  return r;
+}
+
+type Decoded = { present: boolean; value?: any; error?: string };
+
+function decodeFieldValue(f: SchemaField, raw: any): Decoded {
+  switch (f.type) {
+    case "text": case "textarea": case "select": {
+      const s = raw == null ? "" : String(raw);
+      if (s.length) return { present: true, value: s };
+      return { present: false, error: f.required ? "Required" : undefined };
+    }
+    case "number": {
+      const s = raw == null ? "" : String(raw).trim();
+      if (!s.length) return { present: false, error: f.required ? "Required" : undefined };
+      const n = Number(s);
+      if (Number.isNaN(n)) return { present: false, error: "Must be a number" };
+      return { present: true, value: n };
+    }
+    case "checkbox":
+      return { present: true, value: !!raw };
+    case "tags": {
+      const arr = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (arr.length) return { present: true, value: arr };
+      return { present: false, error: f.required ? "Required" : undefined };
+    }
+    case "json": {
+      const s = raw == null ? "" : String(raw).trim();
+      if (!s.length) return { present: false, error: f.required ? "Required" : undefined };
+      try { return { present: true, value: JSON.parse(s) }; }
+      catch { return { present: false, error: "Invalid JSON" }; }
+    }
+    case "list": {
+      const rows: any[] = Array.isArray(raw) ? raw : [];
+      const items = f.itemFields || [];
+      const out: any[] = [];
+      let error: string | undefined;
+      rows.forEach((row, ri) => {
+        const obj: Record<string, any> = {};
+        for (const sf of items) {
+          const d = decodeFieldValue(sf, row ? row[sf.name] : undefined);
+          if (d.error && !error) error = `Row ${ri + 1}: ${sf.label} — ${d.error}`;
+          if (d.present) obj[sf.name] = d.value;
+        }
+        out.push(obj);
+      });
+      if (rows.length === 0 && f.required && !error) error = "Add at least one row";
+      return { present: true, value: out, error };
     }
   }
+  return { present: false };
+}
+
+function hydrate(schema: MasterSchema, payload: any): Record<string, any> {
+  const form: Record<string, any> = {};
+  for (const f of schema.fields) form[f.name] = encodeFieldValue(f, payload ? payload[f.name] : undefined);
   return form;
 }
 
@@ -233,37 +475,117 @@ function toPayload(schema: MasterSchema, form: Record<string, any>, extra: Recor
   const payload: Record<string, any> = { ...extra };
   const errors: Record<string, string> = {};
   for (const f of schema.fields) {
-    const raw = form[f.name];
-    switch (f.type) {
-      case "text": case "textarea": case "select": {
-        const s = raw == null ? "" : String(raw);
-        if (s.length) payload[f.name] = s;
-        else if (f.required) errors[f.name] = "Required";
-        break;
-      }
-      case "number": {
-        const s = raw == null ? "" : String(raw).trim();
-        if (!s.length) { if (f.required) errors[f.name] = "Required"; }
-        else { const n = Number(s); if (Number.isNaN(n)) errors[f.name] = "Must be a number"; else payload[f.name] = n; }
-        break;
-      }
-      case "checkbox":
-        payload[f.name] = !!raw; break;
-      case "tags": {
-        const arr = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
-        if (arr.length) payload[f.name] = arr;
-        else if (f.required) errors[f.name] = "Required";
-        break;
-      }
-      case "json": {
-        const s = raw == null ? "" : String(raw).trim();
-        if (!s.length) { if (f.required) errors[f.name] = "Required"; }
-        else { try { payload[f.name] = JSON.parse(s); } catch { errors[f.name] = "Invalid JSON"; } }
-        break;
-      }
-    }
+    const d = decodeFieldValue(f, form[f.name]);
+    if (d.present) payload[f.name] = d.value;
+    if (d.error) errors[f.name] = d.error;
   }
   return { payload, errors };
+}
+
+/* One leaf control (text / number / select / checkbox / textarea / tags / json).
+   Shared by the top-level SchemaForm and each list-row cell so both look/behave
+   identically. `list` is handled separately by ListField. */
+function FieldInput({ f, value, onChange }: {
+  f: SchemaField; value: any; onChange: (v: any) => void;
+}) {
+  if (f.type === "select") {
+    return (
+      <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+        <option value="">— select —</option>
+        {(f.enum || []).map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+  }
+  if (f.type === "checkbox") {
+    return (
+      <label className="inline" style={{ padding: "6px 0" }}>
+        <input type="checkbox" checked={!!value} style={{ width: "auto" }}
+          onChange={(e) => onChange(e.target.checked)} />
+        <span className="muted" style={{ fontSize: 12 }}>{value ? "true" : "false"}</span>
+      </label>
+    );
+  }
+  if (f.type === "textarea") {
+    return <textarea rows={4} value={value ?? ""} placeholder={f.placeholder}
+      onChange={(e) => onChange(e.target.value)} />;
+  }
+  if (f.type === "json") {
+    return <textarea rows={5} value={value ?? ""} placeholder={f.placeholder}
+      style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
+      onChange={(e) => onChange(e.target.value)} />;
+  }
+  if (f.type === "number") {
+    return <input type="number" value={value ?? ""} placeholder={f.placeholder}
+      onChange={(e) => onChange(e.target.value)} />;
+  }
+  return <input value={value ?? ""} placeholder={f.placeholder}
+    onChange={(e) => onChange(e.target.value)} />;
+}
+
+/* Repeatable sub-form for an array-of-objects field. Each row is a small set of
+   typed sub-fields; rows can be added, removed and reordered. The row buffers use
+   the same encode/decode round-trip as the top-level form, so the JSON the backend
+   receives is unchanged. */
+function ListField({ f, rows, showErrors, onChange }: {
+  f: SchemaField; rows: Record<string, any>[]; showErrors?: boolean;
+  onChange: (rows: Record<string, any>[]) => void;
+}) {
+  const items = (f.itemFields || []).filter((sf) => sf.type !== "list");
+  const noun = f.itemLabel || "row";
+  const list = Array.isArray(rows) ? rows : [];
+  const add = () => onChange([...list, encodeRow(items, undefined)]);
+  const setCell = (i: number, name: string, v: any) =>
+    onChange(list.map((r, idx) => (idx === i ? { ...r, [name]: v } : r)));
+  const remove = (i: number) => onChange(list.filter((_, idx) => idx !== i));
+  const move = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return;
+    const next = list.slice();
+    const t = next[i]; next[i] = next[j]; next[j] = t;
+    onChange(next);
+  };
+  return (
+    <div className="cfgform-list">
+      <div className="cfgform-list-head">
+        <span className="cfgform-list-label">
+          {f.label}{f.required && <span className="req" aria-hidden="true"> *</span>}
+        </span>
+        <button type="button" className="btn subtle cfgform-addbtn" onClick={add}>+ Add {noun}</button>
+      </div>
+      {f.hint && <div className="cfgform-list-hint">{f.hint}</div>}
+      {list.length === 0 && (
+        <div className="cfgform-list-empty">No {noun}s yet — use “+ Add {noun}”.</div>
+      )}
+      {list.map((row, i) => (
+        <div className="cfgform-row" key={i}>
+          <div className="cfgform-row-idx">{i + 1}</div>
+          <div className="cfgform-row-fields">
+            {items.map((sf) => {
+              const d = decodeFieldValue(sf, row[sf.name]);
+              const err = showErrors ? d.error : undefined;
+              const wide = sf.type === "textarea" || sf.type === "json";
+              return (
+                <div key={sf.name} className="cfgform-cell"
+                  style={wide ? { gridColumn: "1 / -1" } : undefined}>
+                  <Field label={sf.label} required={sf.required} hint={sf.hint} error={err}>
+                    <FieldInput f={sf} value={row[sf.name]} onChange={(v) => setCell(i, sf.name, v)} />
+                  </Field>
+                </div>
+              );
+            })}
+          </div>
+          <div className="cfgform-row-ctrls">
+            <button type="button" className="cfgform-move" title="Move up" aria-label="Move up"
+              disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+            <button type="button" className="cfgform-move" title="Move down" aria-label="Move down"
+              disabled={i === list.length - 1} onClick={() => move(i, 1)}>↓</button>
+            <button type="button" className="cfgform-del" title={`Remove ${noun}`}
+              aria-label={`Remove ${noun}`} onClick={() => remove(i)}>✕</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: {
@@ -298,36 +620,20 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
     <div>
       <div className="grid cols-2">
         {schema.fields.map((f) => {
+          if (f.type === "list") {
+            return (
+              <div key={f.name} style={{ gridColumn: "1 / -1" }}>
+                <ListField f={f} rows={Array.isArray(form[f.name]) ? form[f.name] : []}
+                  showErrors={showErrors} onChange={(rowsNext) => set(f.name, rowsNext)} />
+              </div>
+            );
+          }
           const err = showErrors ? out.errors[f.name] : undefined;
           const wide = f.type === "textarea" || f.type === "json";
           return (
             <div key={f.name} style={wide ? { gridColumn: "1 / -1" } : undefined}>
               <Field label={f.label} required={f.required} hint={f.hint} error={err}>
-                {f.type === "select" ? (
-                  <select value={form[f.name] ?? ""} onChange={(e) => set(f.name, e.target.value)}>
-                    <option value="">— select —</option>
-                    {(f.enum || []).map((o) => <option key={o} value={o}>{o}</option>)}
-                  </select>
-                ) : f.type === "checkbox" ? (
-                  <label className="inline" style={{ padding: "6px 0" }}>
-                    <input type="checkbox" checked={!!form[f.name]} style={{ width: "auto" }}
-                      onChange={(e) => set(f.name, e.target.checked)} />
-                    <span className="muted" style={{ fontSize: 12 }}>{form[f.name] ? "true" : "false"}</span>
-                  </label>
-                ) : f.type === "textarea" ? (
-                  <textarea rows={4} value={form[f.name] ?? ""} placeholder={f.placeholder}
-                    onChange={(e) => set(f.name, e.target.value)} />
-                ) : f.type === "json" ? (
-                  <textarea rows={5} value={form[f.name] ?? ""} placeholder={f.placeholder}
-                    style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
-                    onChange={(e) => set(f.name, e.target.value)} />
-                ) : f.type === "number" ? (
-                  <input type="number" value={form[f.name] ?? ""} placeholder={f.placeholder}
-                    onChange={(e) => set(f.name, e.target.value)} />
-                ) : (
-                  <input value={form[f.name] ?? ""} placeholder={f.placeholder}
-                    onChange={(e) => set(f.name, e.target.value)} />
-                )}
+                <FieldInput f={f} value={form[f.name]} onChange={(v) => set(f.name, v)} />
               </Field>
             </div>
           );
@@ -340,6 +646,29 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
         </div>
       )}
     </div>
+  );
+}
+
+/* =============================== NumberInput ==============================
+   A number input that keeps a private text buffer while the user types (so a
+   half-typed "0." isn't stamped back to "0" mid-edit) and reports a real number
+   (or undefined when cleared) to the parent. It initialises from the prop ONCE
+   and never re-syncs — callers that reorder rows must remount it via a key that
+   changes on the structural op (see ModelBuilder / RulePacks workflow editor). */
+export function NumberInput({ value, onChange, placeholder, step, className }: {
+  value: any; onChange: (n: number | undefined) => void;
+  placeholder?: string; step?: string; className?: string;
+}) {
+  const [txt, setTxt] = useState<string>(value == null ? "" : String(value));
+  return (
+    <input type="number" className={className} value={txt} placeholder={placeholder} step={step}
+      onChange={(e) => {
+        const s = e.target.value;
+        setTxt(s);
+        if (s.trim() === "") { onChange(undefined); return; }
+        const n = Number(s);
+        if (!Number.isNaN(n)) onChange(n);
+      }} />
   );
 }
 
