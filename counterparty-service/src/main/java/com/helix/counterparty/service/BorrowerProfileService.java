@@ -122,7 +122,17 @@ public class BorrowerProfileService {
         return new ProfileCompleteness(overallPct, !blocking.isEmpty(), blocking, basis, tabs);
     }
 
-    /** The field keys that gate this tab: {@code fields[]} entries with mandatory:true and not hidden. */
+    /**
+     * Boolean profile fields are backed by primitive {@code boolean} columns — they are never null,
+     * so "mandatory" on them can never be UNsatisfied (false is a valid answer). Gating on them would
+     * be a silent no-op that misleads the admin, so they are NOT gate-eligible: a policy that marks
+     * one mandatory is ignored here (and the policy editor doesn't offer the toggle for them).
+     */
+    private static final java.util.Set<String> NON_GATEABLE_BOOLEAN_KEYS = java.util.Set.of(
+            "lastAuditQualified", "willfulDefaulter", "crilcReported", "statutoryDuesDefault",
+            "prioritySector", "relatedPartyLending");
+
+    /** The field keys that gate this tab: {@code fields[]} entries with mandatory:true, not hidden, gate-eligible. */
     private static List<String> mandatoryFieldKeys(Map<String, Object> tab) {
         List<String> keys = new ArrayList<>();
         Object rawFields = tab.get("fields");
@@ -132,7 +142,9 @@ public class BorrowerProfileService {
                 boolean mand = Boolean.TRUE.equals(fm.get("mandatory"));
                 boolean hidden = Boolean.TRUE.equals(fm.get("hidden"));
                 Object fk = fm.get("key");
-                if (mand && !hidden && fk != null) keys.add(String.valueOf(fk));
+                if (mand && !hidden && fk != null && !NON_GATEABLE_BOOLEAN_KEYS.contains(String.valueOf(fk))) {
+                    keys.add(String.valueOf(fk));
+                }
             }
         }
         return keys;
@@ -144,16 +156,6 @@ public class BorrowerProfileService {
         if (v instanceof Collection<?> c) return !c.isEmpty();
         if (v instanceof Map<?, ?> m) return !m.isEmpty();
         return true;   // present number / date / boolean
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> asStrings(Object o) {
-        if (o instanceof List<?> l) {
-            List<String> out = new ArrayList<>();
-            for (Object x : l) if (x != null) out.add(String.valueOf(x));
-            return out;
-        }
-        return List.of();
     }
 
     // ---------------------------------------------------------------- mapping

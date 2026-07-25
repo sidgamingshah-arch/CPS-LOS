@@ -159,7 +159,10 @@ public class ConfigMasterClient {
      * precedence over the master's recordKeys: {@code "<JUR>:<SEGMENT>"} → {@code "<JUR>"} →
      * {@code "DEFAULT"}; degrades to a built-in universal policy if config-service is unreachable or
      * seeds nothing, so the completeness gate is deterministic regardless of reachability.
-     * Returns the resolved payload: {@code {label, jurisdiction, segment, tabs:[{key,label,mandatory,requiredFields[]}]}}.
+     * Returns the resolved payload: {@code {label, jurisdiction, segment, tabs:[{key,label,fields:[{key,mandatory,hidden}]}]}}
+     * (FIELD-LEVEL — R4-E). A pre-R4-E record with only tab-level {@code requiredFields} resolves to
+     * zero mandatory fields under the field-level consumer, i.e. reverts to advisory; a fresh deploy
+     * re-seeds the field-level shape, so this only matters for an in-place upgrade of an old DB.
      */
     public Map<String, Object> borrowerProfilePolicy(String jurisdiction, String segment) {
         List<MasterRecordDto> all = listActive("BORROWER_PROFILE_POLICY");
@@ -180,22 +183,23 @@ public class ConfigMasterClient {
 
     /**
      * Built-in profile policy used only when config-service seeds no BORROWER_PROFILE_POLICY.
-     * ADVISORY (every tab {@code mandatory:false}) so a config-service outage can never gate CDD
-     * sign-off — enforcement only ever comes from an explicit seeded/authored policy.
+     * FIELD-LEVEL + fully ADVISORY (every tab has empty {@code fields}, so nothing is mandatory/
+     * hidden) — a config-service outage can never gate CDD sign-off; enforcement only ever comes
+     * from an explicit seeded/authored policy.
      */
     private static final Map<String, Object> BORROWER_PROFILE_POLICY_FALLBACK = Map.of(
             "label", "Built-in default profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "",
             "tabs", List.of(
-                    tab("constitution", "Constitution & Registration", false, List.of("incorporationDate", "ownershipType")),
-                    tab("addresses", "Addresses & Contact", false, List.of("addresses")),
-                    tab("business", "Business Profile", false, List.of("natureOfBusiness", "industryCode")),
-                    tab("management", "Management & Governance", false, List.of("keyPersons")),
-                    tab("ownership", "Ownership & Group", false, List.of("shareholding")),
-                    tab("banking", "Banking & Credit", false, List.of("bankingArrangement")),
-                    tab("compliance", "Compliance & Regulatory", false, List.of("customerRiskCategory"))));
+                    tab("constitution", "Constitution & Registration"),
+                    tab("addresses", "Addresses & Contact"),
+                    tab("business", "Business Profile"),
+                    tab("management", "Management & Governance"),
+                    tab("ownership", "Ownership & Group"),
+                    tab("banking", "Banking & Credit"),
+                    tab("compliance", "Compliance & Regulatory")));
 
-    private static Map<String, Object> tab(String key, String label, boolean mandatory, List<String> requiredFields) {
-        return Map.of("key", key, "label", label, "mandatory", mandatory, "requiredFields", requiredFields);
+    private static Map<String, Object> tab(String key, String label) {
+        return Map.of("key", key, "label", label, "fields", List.of());
     }
 
     public int draftCleanupMonths() {

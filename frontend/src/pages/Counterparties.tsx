@@ -945,14 +945,18 @@ export default function Counterparties() {
           if (v == null || v === "") return;
           if (p[k] == null || p[k] === "") p[k] = v;
         };
-        fillIfEmpty("tan", extractField(s, "tan"));
-        fillIfEmpty("incorporationDate", extractField(s, "incorporationDate"));
-        fillIfEmpty("ownershipType", extractField(s, "ownershipType"));
-        fillIfEmpty("listingStatus", extractField(s, "listingStatus"));
-        fillIfEmpty("website", extractField(s, "website"));
-        fillIfEmpty("email", extractField(s, "email"));
-        fillIfEmpty("phone", extractField(s, "phone"));
-        fillIfEmpty("natureOfBusiness", extractField(s, "natureOfBusiness"));
+        // Statutory identifiers + constitution + contact + business fields the expanded doc-intel
+        // extractor can surface — map every one it recognises (advisory; never clobbers a typed value).
+        for (const k of [
+          "tan", "iec", "udyamRegistration", "dunsNumber",
+          "incorporationDate", "commencementDate", "registrationAuthority", "placeOfIncorporation",
+          "ownershipType", "listingStatus", "employeeCount",
+          "website", "email", "phone",
+          "natureOfBusiness", "industryCode",
+          "auditorFirm",
+        ]) {
+          fillIfEmpty(k, extractField(s, k));
+        }
         fillIfEmpty("statutoryAuditorName", extractField(s, "statutoryAuditorName") ?? extractField(s, "statutoryAuditor"));
         // registeredAddress → an addresses[] row (append; skip if the same line1 already exists).
         const addr = extractField(s, "registeredAddress");

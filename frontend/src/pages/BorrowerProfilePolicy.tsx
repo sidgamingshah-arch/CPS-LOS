@@ -21,6 +21,15 @@ import { PROFILE_POLICY_FIELDS, PROFILE_TAB_DEFS } from "./Counterparties";
  */
 
 const MASTER_TYPE = "BORROWER_PROFILE_POLICY";
+
+// Boolean profile fields are never null (primitive booleans; false is a valid answer), so marking
+// one "mandatory" can never be UNsatisfied — it would be a silent no-op. They are Hidden-only here;
+// the backend gate independently ignores mandatory on these keys.
+const BOOLEAN_POLICY_FIELDS = new Set<string>([
+  "lastAuditQualified", "willfulDefaulter", "crilcReported", "statutoryDuesDefault",
+  "prioritySector", "relatedPartyLending",
+]);
+
 type Override = { mandatory: boolean; hidden: boolean };
 type OverrideMap = Record<string, Record<string, Override>>;
 
@@ -91,19 +100,20 @@ export default function BorrowerProfilePolicy() {
     setLoadedKey(null);
   };
 
-  // Compact overrides: per tab, only fields where mandatory OR hidden is true; only tabs with ≥1.
+  // Always emit ALL seven tabs (matching the seeded shape) so the completeness meter keeps showing
+  // all tab chips; within each, list only the fields that carry an override (mandatory OR hidden).
   const buildTabs = () =>
-    PROFILE_TAB_DEFS
-      .map((t) => {
-        const fields = (PROFILE_POLICY_FIELDS[t.key] || [])
-          .map((f) => {
-            const o = get(t.key, f.key);
-            return o.mandatory || o.hidden ? { key: f.key, mandatory: !!o.mandatory, hidden: !!o.hidden } : null;
-          })
-          .filter(Boolean);
-        return fields.length ? { key: t.key, label: t.label, fields } : null;
-      })
-      .filter(Boolean);
+    PROFILE_TAB_DEFS.map((t) => {
+      const fields = (PROFILE_POLICY_FIELDS[t.key] || [])
+        .map((f) => {
+          const o = get(t.key, f.key);
+          // Booleans can't be gated (false is a valid answer) — never emit mandatory for them.
+          const mandatory = !!o.mandatory && !BOOLEAN_POLICY_FIELDS.has(f.key);
+          return mandatory || o.hidden ? { key: f.key, mandatory, hidden: !!o.hidden } : null;
+        })
+        .filter(Boolean);
+      return { key: t.key, label: t.label, fields };
+    });
 
   const totals = useMemo(() => {
     let mand = 0, hid = 0;
@@ -297,10 +307,14 @@ export default function BorrowerProfilePolicy() {
                   <tr key={f.key}>
                     <td><b>{f.label}</b><br /><small className="prov">{f.key}</small></td>
                     <td>
-                      <label className="inline">
-                        <input type="checkbox" style={{ width: "auto" }} checked={o.mandatory}
-                          onChange={() => toggle(activeTab, f.key, "mandatory")} /> required
-                      </label>
+                      {BOOLEAN_POLICY_FIELDS.has(f.key)
+                        ? <span className="muted" title="Yes/No fields can't be made mandatory — 'No' is a valid answer">n/a</span>
+                        : (
+                          <label className="inline">
+                            <input type="checkbox" style={{ width: "auto" }} checked={o.mandatory}
+                              onChange={() => toggle(activeTab, f.key, "mandatory")} /> required
+                          </label>
+                        )}
                     </td>
                     <td>
                       <label className="inline">
@@ -310,7 +324,7 @@ export default function BorrowerProfilePolicy() {
                     </td>
                     <td>
                       {o.hidden ? <Badge kind="info">not shown</Badge>
-                        : o.mandatory ? <Badge kind="warn">required *</Badge>
+                        : (o.mandatory && !BOOLEAN_POLICY_FIELDS.has(f.key)) ? <Badge kind="warn">required *</Badge>
                         : <span className="muted">visible · optional</span>}
                     </td>
                   </tr>

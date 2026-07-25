@@ -548,17 +548,17 @@ public class MasterSeeder implements CommandLineRunner {
     // ---------------------------------------------------------------- borrower profile policy (R4-D)
 
     /**
-     * BORROWER_PROFILE_POLICY master — which of the seven extended borrower-profile tabs count toward
-     * completeness (and, when a tab is {@code mandatory:true}, gate CDD sign-off), resolved by
-     * counterparty-service per jurisdiction+segment. recordKey precedence in the consumer:
-     * {@code "<JUR>:<SEGMENT>"} → {@code "<JUR>"} → {@code "DEFAULT"}.
+     * BORROWER_PROFILE_POLICY master (R4-E: FIELD-LEVEL) — per tab, a list of field overrides
+     * {@code fields:[{key, mandatory, hidden}]}. A field defaults to visible + optional unless the
+     * policy lists it; {@code mandatory:true} HARD-GATES CDD sign-off (an incomplete mandatory field
+     * → 409), {@code hidden:true} removes the field from the screen. Resolved by counterparty-service
+     * per jurisdiction+segment; recordKey precedence {@code "<JUR>:<SEGMENT>"} → {@code "<JUR>"} →
+     * {@code "DEFAULT"}. Admin-editable (maker-checker) via the Borrower Profile Policy editor.
      *
-     * <p>ADVISORY BY DEFAULT: the seeded policies mark every tab {@code mandatory:false}, so out of
-     * the box the tabs drive a completeness METER + nudges but never block a sign-off — new tabs must
-     * not retroactively block every in-flight borrower. Enforcement is a deliberate admin action:
-     * flip a tab to {@code mandatory:true} for a jurisdiction/segment (maker-checker) and an
-     * incomplete instance of that tab then blocks CDD sign-off (409). It is a data-quality gate,
-     * never a credit figure.</p>
+     * <p>DEFAULT + AE-CBUAE are seeded fully advisory (no mandatory field). IN-RBI is a
+     * curated-minimal hard gate: incorporation date, ownership type and customer risk category must
+     * be captured before sign-off — a deliberate, tightenable default, never retroactively blocking
+     * more than those three. It is a data-quality gate, never a credit figure.</p>
      */
     private void seedBorrowerProfilePolicies() {
         // FIELD-LEVEL policy: each tab lists field overrides {key, mandatory, hidden}. A field the
