@@ -1267,7 +1267,7 @@ export const projections = {
 };
 
 // ---- code values (the generic dropdown source of truth) ----
-export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number };
+export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
   get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),

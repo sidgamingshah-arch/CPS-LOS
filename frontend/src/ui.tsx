@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCodes } from "./code-values";
 
 export function Card({ title, sub, right, children }: {
   title?: string; sub?: string; right?: React.ReactNode; children: React.ReactNode;
@@ -1200,5 +1201,94 @@ export function RichText({
       )}
       <div className="rt-hint">Markdown — **bold**, *italic*, - lists, [links](https://…). Stored as text.</div>
     </div>
+  );
+}
+
+/* ============================================================================
+   Select + CodeSelect — shared dropdowns with two governed conveniences:
+   (1) AUTO-SINGLE: when exactly one option is available (e.g. a conditional
+       dropdown has narrowed to one), it is auto-selected so the user never has
+       to open a one-item list.
+   (2) MASTER DEFAULT (CodeSelect only): when the field is empty, pre-select the
+       value an admin marked default on the CODE_VALUE master (isDefault).
+       Single-option auto-fill takes precedence over the default.
+   Both fire only when the field is empty / its value isn't among the options —
+   they never override a value the user (or loaded data) already set.
+   ========================================================================== */
+
+export type SelectOption = { code: string; label: string };
+
+function normalizeOptions(options: Array<SelectOption | string>): SelectOption[] {
+  return (options || []).map((o) => (typeof o === "string" ? { code: o, label: o } : o));
+}
+
+export function Select({
+  value, onChange, options, placeholder, autoSingle = true, disabled, ariaLabel, id, className,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: Array<SelectOption | string>;
+  placeholder?: string;
+  autoSingle?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  className?: string;
+}) {
+  const opts = normalizeOptions(options);
+  const codesKey = opts.map((o) => o.code).join("|");
+  const inList = opts.some((o) => o.code === value);
+  useEffect(() => {
+    if (!autoSingle || disabled) return;
+    if (opts.length === 1 && (!value || !inList) && value !== opts[0].code) {
+      onChange(opts[0].code);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codesKey, value, autoSingle, disabled]);
+  const single = autoSingle && opts.length === 1;
+  return (
+    <select id={id} className={className} aria-label={ariaLabel} value={value} disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}>
+      {placeholder != null && !single && <option value="">{placeholder}</option>}
+      {opts.map((o) => <option key={o.code} value={o.code}>{o.label}</option>)}
+    </select>
+  );
+}
+
+export function CodeSelect({
+  domain, value, onChange, placeholder, autoSingle = true, disabled, ariaLabel, id, className, filter,
+}: {
+  domain: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  autoSingle?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  className?: string;
+  /** Optional client-side narrowing (a conditional dropdown); pairs naturally with auto-single. */
+  filter?: (code: string, label: string) => boolean;
+}) {
+  const values = useCodes(domain);
+  const shown = filter ? values.filter((v) => filter(v.code, v.label)) : values;
+  const opts = shown.map((v) => ({ code: v.code, label: v.label }));
+  const codesKey = opts.map((o) => o.code).join("|");
+  const inList = opts.some((o) => o.code === value);
+  useEffect(() => {
+    // Single-option auto-fill is handled by the inner <Select>; here we only apply the admin
+    // default when the field is empty and there is a genuine multi-option choice.
+    if (disabled) return;
+    if (value && inList) return;
+    if (opts.length <= 1) return;
+    if (!value) {
+      const def = shown.find((v) => v.isDefault);
+      if (def && value !== def.code) onChange(def.code);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codesKey, value, disabled]);
+  return (
+    <Select value={value} onChange={onChange} options={opts} placeholder={placeholder}
+      autoSingle={autoSingle} disabled={disabled} ariaLabel={ariaLabel} id={id} className={className} />
   );
 }

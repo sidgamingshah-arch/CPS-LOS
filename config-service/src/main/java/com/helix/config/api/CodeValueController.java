@@ -30,7 +30,7 @@ public class CodeValueController {
         this.masters = masters;
     }
 
-    public record CodeValue(String code, String label, Double score, Integer sortOrder) { }
+    public record CodeValue(String code, String label, Double score, Integer sortOrder, Boolean isDefault) { }
 
     public record CodeValueSet(String domain, String label, List<CodeValue> values) { }
 
@@ -68,7 +68,11 @@ public class CodeValueController {
                 String label = v.get("label") == null ? code : String.valueOf(v.get("label"));
                 Double score = v.get("score") instanceof Number n ? n.doubleValue() : null;
                 Integer sort = v.get("sortOrder") instanceof Number n ? n.intValue() : null;
-                values.add(new CodeValue(code, label, score, sort));
+                // Optional per-value DEFAULT flag (admin-defined): the dropdown pre-selects this
+                // value when the field is otherwise empty. Accept "default" or "isDefault".
+                boolean isDefault = Boolean.TRUE.equals(v.get("default")) || Boolean.TRUE.equals(v.get("isDefault"))
+                        || "true".equalsIgnoreCase(String.valueOf(v.get("default")));
+                values.add(new CodeValue(code, label, score, sort, isDefault ? Boolean.TRUE : null));
             }
         }
         // Preserve declared order when sortOrder is missing; otherwise sort by it.
