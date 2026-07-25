@@ -24,8 +24,12 @@ foreach ($svc in $order) {
   }
   Write-Host "starting $svc on $port"
   # Pass the port as a Spring arg (race-free vs. mutating an env var in a loop).
+  # QUOTE the jar path: Start-Process does NOT auto-quote -ArgumentList elements, so a repo
+  # checked out under a path with spaces (e.g. C:\Users\Sid Shah\... or a OneDrive folder)
+  # otherwise reaches java as `-jar C:\Users\Sid` and fails ("Unable to access jarfile ...").
+  # A single argument STRING with the jar explicitly double-quoted works on PowerShell 5.1 + 7.
   $p = Start-Process -PassThru -NoNewWindow -FilePath "java" `
-        -ArgumentList "-jar","$jar","--server.port=$port" `
+        -ArgumentList "-jar `"$jar`" --server.port=$port" `
         -RedirectStandardOutput "$env:TEMP\helix-$svc.log" `
         -RedirectStandardError  "$env:TEMP\helix-$svc.err.log"
   $p.Id | Set-Content "$env:TEMP\helix-$svc.pid"
