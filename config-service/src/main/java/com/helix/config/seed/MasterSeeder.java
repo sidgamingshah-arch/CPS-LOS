@@ -542,6 +542,59 @@ public class MasterSeeder implements CommandLineRunner {
         seedScoringApprovalPolicy();
         seedAnnexureTypes();
         seedPeerPricing();
+        seedBorrowerProfilePolicies();
+    }
+
+    // ---------------------------------------------------------------- borrower profile policy (R4-D)
+
+    /**
+     * BORROWER_PROFILE_POLICY master — which of the seven extended borrower-profile tabs are
+     * MANDATORY (and which fields count toward completeness), resolved by counterparty-service per
+     * jurisdiction+segment. recordKey precedence in the consumer: {@code "<JUR>:<SEGMENT>"} →
+     * {@code "<JUR>"} → {@code "DEFAULT"}. An incomplete MANDATORY tab blocks CDD sign-off; this is a
+     * data-quality gate, never a credit figure. Editable under maker-checker like any master.
+     */
+    private void seedBorrowerProfilePolicies() {
+        // DEFAULT — universal baseline: constitution + addresses + compliance mandatory.
+        masters.seedActive("BORROWER_PROFILE_POLICY", "DEFAULT", null, map(
+                "label", "Default borrower-profile policy", "jurisdiction", "DEFAULT", "segment", "",
+                "tabs", java.util.List.of(
+                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType"),
+                        tab("addresses", "Addresses & Contact", true, "addresses"),
+                        tab("business", "Business Profile", false, "natureOfBusiness", "industryCode"),
+                        tab("management", "Management & Governance", false, "keyPersons"),
+                        tab("ownership", "Ownership & Group", false, "shareholding"),
+                        tab("banking", "Banking & Credit", false, "bankingArrangement"),
+                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory"))));
+
+        // IN-RBI — the fuller bank CAM expectation: every tab mandatory, MSME category captured.
+        masters.seedActive("BORROWER_PROFILE_POLICY", "IN-RBI", null, map(
+                "label", "India (RBI) borrower-profile policy", "jurisdiction", "IN-RBI", "segment", "",
+                "tabs", java.util.List.of(
+                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType", "registrationAuthority"),
+                        tab("addresses", "Addresses & Contact", true, "addresses"),
+                        tab("business", "Business Profile", true, "natureOfBusiness", "industryCode"),
+                        tab("management", "Management & Governance", true, "keyPersons"),
+                        tab("ownership", "Ownership & Group", true, "shareholding"),
+                        tab("banking", "Banking & Credit", true, "bankingArrangement"),
+                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory", "msmeCategory"))));
+
+        // AE-CBUAE — management + banking + compliance mandatory; lighter on business/ownership.
+        masters.seedActive("BORROWER_PROFILE_POLICY", "AE-CBUAE", null, map(
+                "label", "UAE (CBUAE) borrower-profile policy", "jurisdiction", "AE-CBUAE", "segment", "",
+                "tabs", java.util.List.of(
+                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType"),
+                        tab("addresses", "Addresses & Contact", true, "addresses"),
+                        tab("business", "Business Profile", false, "natureOfBusiness"),
+                        tab("management", "Management & Governance", true, "keyPersons"),
+                        tab("ownership", "Ownership & Group", false, "shareholding"),
+                        tab("banking", "Banking & Credit", true, "bankingArrangement"),
+                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory"))));
+    }
+
+    private Map<String, Object> tab(String key, String label, boolean mandatory, String... requiredFields) {
+        return map("key", key, "label", label, "mandatory", mandatory,
+                "requiredFields", java.util.List.of((Object[]) requiredFields));
     }
 
     // ---------------------------------------------------------------- peer / benchmark pricing

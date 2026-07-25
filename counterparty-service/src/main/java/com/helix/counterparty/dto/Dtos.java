@@ -3,6 +3,7 @@ package com.helix.counterparty.dto;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -106,5 +107,55 @@ public final class Dtos {
 
     public record HygieneResult(Long counterpartyId, String reference, String status,
                                 List<HygieneCheck> checks) {
+    }
+
+    // ==================== Extended borrower profile (R4-D) ====================
+    // One data record carries every profile field (read + write). Repeating child records are
+    // List<Map<String,Object>> (the same shape the entity persists as JSON). Dates are ISO strings
+    // (Jackson binds them to LocalDate). A full-object PUT: the frontend sends the loaded+edited
+    // profile, the service overwrites all profile fields — so null/empty means intentionally empty.
+
+    public record BorrowerProfileData(
+            // constitution & registration
+            LocalDate incorporationDate, LocalDate commencementDate, String registrationAuthority,
+            String placeOfIncorporation, String ownershipType, String listingStatus, String stockExchange,
+            String stockTicker, Double marketCap, Integer employeeCount, String tan, String iec,
+            String udyamRegistration, String dunsNumber, String epfNumber, String esicNumber,
+            String swiftBic, String regulatoryLicenceNo,
+            // addresses & contact
+            String phone, String email, String website, List<Map<String, Object>> addresses,
+            // business profile
+            String industryCodeType, String industryCode, String natureOfBusiness, String productsServices,
+            Integer yearsInBusiness, String installedCapacity, Double capacityUtilisationPct, Double exportPct,
+            List<String> keyCustomers, List<String> keySuppliers,
+            // management & governance
+            List<Map<String, Object>> keyPersons, String statutoryAuditorName, String auditorFirm,
+            LocalDate auditorSince, boolean lastAuditQualified, String auditQualificationNote,
+            // ownership & group
+            List<Map<String, Object>> shareholding, List<Map<String, Object>> associates,
+            // banking & credit
+            String bankingArrangement, String leadBank, LocalDate dealingSince, String accountConductSummary,
+            List<Map<String, Object>> existingFacilities, String bureauName, Integer bureauScore,
+            LocalDate bureauReportDate, List<Map<String, Object>> externalRatings, String defaulterStatus,
+            boolean willfulDefaulter, boolean crilcReported, String pendingLitigation, boolean statutoryDuesDefault,
+            // compliance & regulatory
+            String fatcaStatus, String crsStatus, String taxResidencyCountry, String msmeCategory,
+            boolean prioritySector, String prioritySectorCategory, boolean relatedPartyLending,
+            String customerRiskCategory) {
+    }
+
+    /** Per-tab completeness against the BORROWER_PROFILE_POLICY master. */
+    public record TabCompleteness(String key, String label, boolean mandatory, boolean complete,
+                                  int filled, int required, List<String> missing) {
+    }
+
+    /** Whole-profile completeness rollup + whether an incomplete MANDATORY tab blocks CDD sign-off. */
+    public record ProfileCompleteness(double overallPct, boolean signOffBlocked, List<String> blockingTabs,
+                                      String basis, List<TabCompleteness> tabs) {
+    }
+
+    /** GET /profile read model — the data plus the config-driven completeness view. */
+    public record BorrowerProfileView(Long counterpartyId, String reference,
+                                      BorrowerProfileData profile, ProfileCompleteness completeness) {
     }
 }

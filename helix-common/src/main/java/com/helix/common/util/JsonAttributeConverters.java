@@ -44,6 +44,36 @@ public final class JsonAttributeConverters {
         }
     }
 
+    /**
+     * List-of-objects converter — persists a {@code List<Map<String,Object>>} (repeating child
+     * records like directors, shareholding lines, existing facilities) as a JSON TEXT column.
+     * Typed DTO records mediate the API; the store stays schema-flexible like {@code extraRiskFlags}.
+     */
+    @Converter
+    public static class ObjectListConverter implements AttributeConverter<List<Map<String, Object>>, String> {
+        @Override
+        public String convertToDatabaseColumn(List<Map<String, Object>> attribute) {
+            try {
+                return attribute == null ? "[]" : MAPPER.writeValueAsString(attribute);
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot serialize object list to JSON", e);
+            }
+        }
+
+        @Override
+        public List<Map<String, Object>> convertToEntityAttribute(String dbData) {
+            try {
+                if (dbData == null || dbData.isBlank()) {
+                    return new java.util.ArrayList<>();
+                }
+                return MAPPER.readValue(dbData, new TypeReference<>() {
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot deserialize JSON to object list", e);
+            }
+        }
+    }
+
     @Converter
     public static class StringListConverter implements AttributeConverter<List<String>, String> {
         @Override

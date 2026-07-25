@@ -47,11 +47,12 @@ public class CounterpartyService {
     private final ConfigMasterClient config;
     private final NotificationService notifications;
     private final ConfigValidator validator;
+    private final BorrowerProfileService profileService;
 
     public CounterpartyService(CounterpartyRepository repository, ScreeningHitRepository hits,
                                CounterpartyGroupRepository groups, AuditService audit,
                                ConfigMasterClient config, NotificationService notifications,
-                               ConfigValidator validator) {
+                               ConfigValidator validator, BorrowerProfileService profileService) {
         this.repository = repository;
         this.hits = hits;
         this.groups = groups;
@@ -59,6 +60,7 @@ public class CounterpartyService {
         this.config = config;
         this.notifications = notifications;
         this.validator = validator;
+        this.profileService = profileService;
     }
 
     @Transactional
@@ -342,6 +344,15 @@ public class CounterpartyService {
         if (!open.isEmpty()) {
             throw ApiException.conflict(
                     "Cannot verify KYC: %d unresolved screening hit(s) at/above MEDIUM severity".formatted(open.size()));
+        }
+        // Data-quality precondition: every MANDATORY borrower-profile tab (per the jurisdiction+
+        // segment BORROWER_PROFILE_POLICY) must be complete before CDD sign-off. Config-driven — an
+        // empty/relaxed policy blocks nothing; a strict one lists the outstanding tabs.
+        var completeness = profileService.completenessFor(cp);
+        if (completeness.signOffBlocked()) {
+            throw ApiException.conflict(
+                    "Cannot sign off CDD: mandatory borrower-profile tab(s) incomplete — "
+                            + String.join(", ", completeness.blockingTabs()));
         }
         cp.setKycStatus(KycStatus.VERIFIED.name());
         cp.setVerifiedBy(actor);
