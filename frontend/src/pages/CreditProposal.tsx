@@ -10,11 +10,12 @@
  * format is a RENDERING, not a figure source.
  */
 import { useEffect, useMemo, useState } from "react";
-import { origination, decision, printing, fmt } from "../api";
+import { origination, decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Unchanged, useAsync,
 } from "../ui";
+import { PeerBenchmark } from "../PeerBenchmark";
 import { CommentaryPanel } from "./Commentary";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
@@ -59,6 +60,20 @@ export default function CreditProposal() {
   // The selected deal (for its segment → format default) and the format catalogue for that segment.
   const deal = useAsync(() => (selectedRef ? origination.get(selectedRef).catch(() => null) : Promise.resolve(null)), [selectedRef]);
   const segment: string | undefined = deal.data?.segment;
+  const sector: string | undefined = deal.data?.sector;
+
+  // Peer-cohort benchmark — reuses the deal record already fetched (segment/sector). A BOOKED deal
+  // auto-fills the subject metrics; a pre-booking deal falls back to a segment/sector cohort.
+  // Deterministic statistics over the real book; advisory context, never a figure of record.
+  const peerReady = !!(selectedRef && segment);
+  const peersKey = `${selectedRef}:${segment ?? ""}:${sector ?? ""}`;
+  const loadPeers = async () => {
+    try {
+      return await peers.forDeal(selectedRef);
+    } catch {
+      return await peers.adhoc({ segment: segment as string, sector, excludeRef: selectedRef });
+    }
+  };
   const formats = useAsync<FormatView[]>(
     () => (selectedRef ? decision.proposalFormats(segment).catch(() => [] as any) : Promise.resolve([] as any)),
     [selectedRef, segment],
@@ -202,6 +217,23 @@ export default function CreditProposal() {
 
       {selectedRef && (
         <>
+          {/* ── peer comparison (cross-cutting peer-cohort benchmark) ── */}
+          <Card
+            title="Peer comparison"
+            sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Deterministic statistics over the real book; advisory context for the memo, never a figure of record."
+            right={<DeterministicBadge label="advisory peer view" />}
+          >
+            {peerReady ? (
+              <PeerBenchmark key={peersKey} load={loadPeers} />
+            ) : (
+              <EmptyState
+                glyph="◴"
+                title="Segment unavailable"
+                sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
+              />
+            )}
+          </Card>
+
           {/* ── AI commentary (advisory → human-confirmed) ── */}
           <Card title="AI commentary (advisory → human-confirmed)"
             sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below."

@@ -4,9 +4,10 @@
  * pricing produced by the risk engine is never modified.
  */
 import { useState } from "react";
-import { origination, risk, optimiser, config, fmt } from "../api";
+import { origination, risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, Stat, Unchanged, useAsync } from "../ui";
+import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
   id: number;
@@ -125,6 +126,30 @@ export default function PricingLab() {
   const flatHurdle: number | undefined = pricingPack?.payload?.hurdle_raroc;
   const segmentOverride = segment && hurdleOverrides[segment] != null ? hurdleOverrides[segment] : undefined;
   const resolvedHurdle = segmentOverride ?? flatHurdle;
+
+  // Peer-cohort benchmark — reuses the metrics already loaded by risk.summary (rating / capital /
+  // pricing) + the deal's segment/sector. Focused on RAROC + priced rate vs the cohort. Segment is
+  // the only hard requirement; other metrics simply enrich the subject's percentile position.
+  const rating = sum?.rating ?? null;
+  const capital = sum?.capital ?? null;
+  const peerReady = !!(ref && segment);
+  const peersKey = [
+    ref, segment, rating?.finalGrade ?? "", rating?.pd ?? "", capital?.ead ?? "",
+    capital?.rwa ?? "", pricing?.raroc ?? "", pricing?.recommendedRate ?? "",
+  ].join(":");
+  const loadPeers = () =>
+    peers.adhoc({
+      segment,
+      sector: selectedApp?.sector,
+      grade: rating?.finalGrade,
+      pd: rating?.pd,
+      lgd: rating?.lgd,
+      ead: capital?.ead,
+      rwa: capital?.rwa,
+      raroc: pricing?.raroc,
+      rate: pricing?.recommendedRate,
+      excludeRef: ref,
+    });
 
   const handleOptimise = async () => {
     if (!ref) { notify("Select a deal first", true); return; }
@@ -292,6 +317,25 @@ export default function PricingLab() {
             <div className="muted" style={{ marginTop: 10 }}>
               No PEER_PRICING benchmark configured for this segment/grade/product — showing the RAROC price only (fail-soft).
             </div>
+          )}
+        </Card>
+      )}
+
+      {/* Peer-cohort benchmark — RAROC + priced rate vs comparable booked exposures. */}
+      {ref && pricing && (
+        <Card
+          title="Peer comparison — RAROC & priced rate"
+          sub="How this deal's RAROC and priced rate sit against comparable booked exposures. Deterministic statistics over the real book; advisory context, never the pricing of record."
+          right={<DeterministicBadge label="advisory peer view" />}
+        >
+          {peerReady ? (
+            <PeerBenchmark key={peersKey} load={loadPeers} only={["raroc", "rate"]} />
+          ) : (
+            <EmptyState
+              glyph="◴"
+              title="Segment unavailable"
+              sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
+            />
           )}
         </Card>
       )}
