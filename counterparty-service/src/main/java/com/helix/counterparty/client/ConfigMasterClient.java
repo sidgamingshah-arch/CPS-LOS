@@ -178,17 +178,21 @@ public class ConfigMasterClient {
         return BORROWER_PROFILE_POLICY_FALLBACK;
     }
 
-    /** Built-in profile policy used only when config-service seeds no BORROWER_PROFILE_POLICY. */
+    /**
+     * Built-in profile policy used only when config-service seeds no BORROWER_PROFILE_POLICY.
+     * ADVISORY (every tab {@code mandatory:false}) so a config-service outage can never gate CDD
+     * sign-off — enforcement only ever comes from an explicit seeded/authored policy.
+     */
     private static final Map<String, Object> BORROWER_PROFILE_POLICY_FALLBACK = Map.of(
-            "label", "Built-in default profile policy", "jurisdiction", "DEFAULT", "segment", "",
+            "label", "Built-in default profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "",
             "tabs", List.of(
-                    tab("constitution", "Constitution & Registration", true, List.of("incorporationDate", "ownershipType")),
-                    tab("addresses", "Addresses & Contact", true, List.of("addresses")),
+                    tab("constitution", "Constitution & Registration", false, List.of("incorporationDate", "ownershipType")),
+                    tab("addresses", "Addresses & Contact", false, List.of("addresses")),
                     tab("business", "Business Profile", false, List.of("natureOfBusiness", "industryCode")),
                     tab("management", "Management & Governance", false, List.of("keyPersons")),
                     tab("ownership", "Ownership & Group", false, List.of("shareholding")),
                     tab("banking", "Banking & Credit", false, List.of("bankingArrangement")),
-                    tab("compliance", "Compliance & Regulatory", true, List.of("customerRiskCategory"))));
+                    tab("compliance", "Compliance & Regulatory", false, List.of("customerRiskCategory"))));
 
     private static Map<String, Object> tab(String key, String label, boolean mandatory, List<String> requiredFields) {
         return Map.of("key", key, "label", label, "mandatory", mandatory, "requiredFields", requiredFields);

@@ -548,48 +548,35 @@ public class MasterSeeder implements CommandLineRunner {
     // ---------------------------------------------------------------- borrower profile policy (R4-D)
 
     /**
-     * BORROWER_PROFILE_POLICY master — which of the seven extended borrower-profile tabs are
-     * MANDATORY (and which fields count toward completeness), resolved by counterparty-service per
-     * jurisdiction+segment. recordKey precedence in the consumer: {@code "<JUR>:<SEGMENT>"} →
-     * {@code "<JUR>"} → {@code "DEFAULT"}. An incomplete MANDATORY tab blocks CDD sign-off; this is a
-     * data-quality gate, never a credit figure. Editable under maker-checker like any master.
+     * BORROWER_PROFILE_POLICY master — which of the seven extended borrower-profile tabs count toward
+     * completeness (and, when a tab is {@code mandatory:true}, gate CDD sign-off), resolved by
+     * counterparty-service per jurisdiction+segment. recordKey precedence in the consumer:
+     * {@code "<JUR>:<SEGMENT>"} → {@code "<JUR>"} → {@code "DEFAULT"}.
+     *
+     * <p>ADVISORY BY DEFAULT: the seeded policies mark every tab {@code mandatory:false}, so out of
+     * the box the tabs drive a completeness METER + nudges but never block a sign-off — new tabs must
+     * not retroactively block every in-flight borrower. Enforcement is a deliberate admin action:
+     * flip a tab to {@code mandatory:true} for a jurisdiction/segment (maker-checker) and an
+     * incomplete instance of that tab then blocks CDD sign-off (409). It is a data-quality gate,
+     * never a credit figure.</p>
      */
     private void seedBorrowerProfilePolicies() {
-        // DEFAULT — universal baseline: constitution + addresses + compliance mandatory.
+        // The seven tabs + the fields that count toward each tab's completeness meter. All advisory
+        // (mandatory:false) by default — admins flip the ones they want to enforce per regime.
+        java.util.List<Map<String, Object>> tabs = java.util.List.of(
+                tab("constitution", "Constitution & Registration", false, "incorporationDate", "ownershipType"),
+                tab("addresses", "Addresses & Contact", false, "addresses"),
+                tab("business", "Business Profile", false, "natureOfBusiness", "industryCode"),
+                tab("management", "Management & Governance", false, "keyPersons"),
+                tab("ownership", "Ownership & Group", false, "shareholding"),
+                tab("banking", "Banking & Credit", false, "bankingArrangement"),
+                tab("compliance", "Compliance & Regulatory", false, "customerRiskCategory"));
         masters.seedActive("BORROWER_PROFILE_POLICY", "DEFAULT", null, map(
-                "label", "Default borrower-profile policy", "jurisdiction", "DEFAULT", "segment", "",
-                "tabs", java.util.List.of(
-                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType"),
-                        tab("addresses", "Addresses & Contact", true, "addresses"),
-                        tab("business", "Business Profile", false, "natureOfBusiness", "industryCode"),
-                        tab("management", "Management & Governance", false, "keyPersons"),
-                        tab("ownership", "Ownership & Group", false, "shareholding"),
-                        tab("banking", "Banking & Credit", false, "bankingArrangement"),
-                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory"))));
-
-        // IN-RBI — the fuller bank CAM expectation: every tab mandatory, MSME category captured.
+                "label", "Default borrower-profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "", "tabs", tabs));
         masters.seedActive("BORROWER_PROFILE_POLICY", "IN-RBI", null, map(
-                "label", "India (RBI) borrower-profile policy", "jurisdiction", "IN-RBI", "segment", "",
-                "tabs", java.util.List.of(
-                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType", "registrationAuthority"),
-                        tab("addresses", "Addresses & Contact", true, "addresses"),
-                        tab("business", "Business Profile", true, "natureOfBusiness", "industryCode"),
-                        tab("management", "Management & Governance", true, "keyPersons"),
-                        tab("ownership", "Ownership & Group", true, "shareholding"),
-                        tab("banking", "Banking & Credit", true, "bankingArrangement"),
-                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory", "msmeCategory"))));
-
-        // AE-CBUAE — management + banking + compliance mandatory; lighter on business/ownership.
+                "label", "India (RBI) borrower-profile policy (advisory)", "jurisdiction", "IN-RBI", "segment", "", "tabs", tabs));
         masters.seedActive("BORROWER_PROFILE_POLICY", "AE-CBUAE", null, map(
-                "label", "UAE (CBUAE) borrower-profile policy", "jurisdiction", "AE-CBUAE", "segment", "",
-                "tabs", java.util.List.of(
-                        tab("constitution", "Constitution & Registration", true, "incorporationDate", "ownershipType"),
-                        tab("addresses", "Addresses & Contact", true, "addresses"),
-                        tab("business", "Business Profile", false, "natureOfBusiness"),
-                        tab("management", "Management & Governance", true, "keyPersons"),
-                        tab("ownership", "Ownership & Group", false, "shareholding"),
-                        tab("banking", "Banking & Credit", true, "bankingArrangement"),
-                        tab("compliance", "Compliance & Regulatory", true, "customerRiskCategory"))));
+                "label", "UAE (CBUAE) borrower-profile policy (advisory)", "jurisdiction", "AE-CBUAE", "segment", "", "tabs", tabs));
     }
 
     private Map<String, Object> tab(String key, String label, boolean mandatory, String... requiredFields) {

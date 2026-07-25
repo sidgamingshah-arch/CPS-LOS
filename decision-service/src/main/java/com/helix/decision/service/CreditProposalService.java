@@ -924,7 +924,7 @@ public class CreditProposalService {
         md.h2("Account conduct (banking summary)");
         Map<String, Object> profile = ctx.profile();
         if (profile == null || profile.isEmpty()) {
-            md.muted("No borrower banking / account-conduct data captured in the borrower master, and the core-banking "
+            md.muted("Account-conduct: no borrower banking data captured in the borrower master, and the core-banking "
                     + "conduct feed is not wired into this proposal build. Attach the banking-conduct summary manually — "
                     + "no figure is asserted here.");
             return;
@@ -970,7 +970,7 @@ public class CreditProposalService {
         if (summary != null) { md.line("**Account conduct summary:** " + summary); any = true; }
 
         if (!any) {
-            md.muted("Borrower master carries no banking / account-conduct detail yet. Attach the banking-conduct "
+            md.muted("Account-conduct: borrower master carries no banking detail yet. Attach the banking-conduct "
                     + "summary manually — no figure is asserted here.");
         } else {
             md.muted("Banking & conduct facts above are descriptive borrower-master data, quoted as declared; they are "
