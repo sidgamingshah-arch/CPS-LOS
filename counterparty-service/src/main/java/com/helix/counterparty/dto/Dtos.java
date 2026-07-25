@@ -60,8 +60,16 @@ public final class Dtos {
      * pasted text, for pre-filling the counterparty create form. Every value is copied verbatim
      * from the document — a named human still reviews, edits and submits. NOTHING is persisted by
      * the extract call; this is a pure read/parse. {@code fields} carries the raw
-     * {@code key -> {value, confidence, sourceLine}} map (with a 1-based line citation) and the
-     * top-level fields are the convenience prefill values.
+     * {@code key -> {value, confidence, sourceLine}} map (with a 1-based line citation), keyed by
+     * the EXACT borrower-profile field name (camelCase) so the create screen can pre-fill the
+     * profile tabs directly — e.g. {@code pan}, {@code lei}, {@code tan}, {@code iec},
+     * {@code udyamRegistration}, {@code dunsNumber}, {@code cin}, {@code gstin},
+     * {@code incorporationDate}, {@code commencementDate}, {@code registrationAuthority},
+     * {@code placeOfIncorporation}, {@code ownershipType}, {@code listingStatus},
+     * {@code employeeCount}, {@code phone}, {@code email}, {@code website},
+     * {@code registeredAddress}, {@code natureOfBusiness}, {@code industryCode}, {@code directors},
+     * {@code keyPersons} ({@code [{personType,name,designation,din}]}), {@code statutoryAuditorName}
+     * and {@code auditorFirm}. The top-level typed fields remain the convenience prefill values.
      */
     public record DocFieldSuggestion(
             String detectedType,
