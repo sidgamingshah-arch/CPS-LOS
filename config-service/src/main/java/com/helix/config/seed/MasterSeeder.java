@@ -543,6 +543,24 @@ public class MasterSeeder implements CommandLineRunner {
         seedAnnexureTypes();
         seedPeerPricing();
         seedBorrowerProfilePolicies();
+        seedLlmConfig();
+    }
+
+    // ---------------------------------------------------------------- LLM configuration (R4-G)
+
+    /**
+     * LLM_CONFIG master — the admin-editable overlay on the boot {@code helix.llm.*} config, consumed
+     * by the governed LlmClient in every service. Seeded with {@code provider: none} so out of the box
+     * every AI capability stays on its deterministic path, byte-identical to a platform with no LLM
+     * wired. An admin points Helix at a real provider via the LLM-configuration screen (api-key never
+     * leaves the server). Edited under the generic master governance + a dedicated masked controller.
+     */
+    private void seedLlmConfig() {
+        masters.seedActive("LLM_CONFIG", "DEFAULT", null, map(
+                "provider", "none", "baseUrl", "", "model", "",
+                "timeoutMs", 20000, "maxTokens", 1024, "temperature", 0.2,
+                "anthropicVersion", "2023-06-01", "azureApiVersion", "2024-02-15-preview",
+                "capabilityModels", java.util.Map.of()));
     }
 
     // ---------------------------------------------------------------- borrower profile policy (R4-D)
