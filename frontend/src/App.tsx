@@ -33,6 +33,8 @@ import Srm from "./pages/Srm";
 import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
 import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
+import LlmConfig from "./pages/LlmConfig";
+import LlmUsage from "./pages/LlmUsage";
 import Structuring from "./pages/Structuring";
 import Scf from "./pages/Scf";
 import Syndication from "./pages/Syndication";
@@ -164,6 +166,8 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "approvalrules", label: "Approval Rules" },
       { key: "integrationhub", label: "Integration Hub" },
       { key: "governance", label: "AI Governance" },
+      { key: "llmconfig", label: "LLM Configuration" },
+      { key: "llmusage", label: "LLM Usage" },
       { key: "notifications", label: "Notifications" },
       { key: "audit", label: "Audit Trail" },
     ],
@@ -230,6 +234,8 @@ const CRUMB: Record<string, string> = {
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
   integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
   governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
+  llmconfig: "Governed LLM chokepoint · provider / model / limits / per-capability overrides · API key write-only (never returned) · provider none = fully deterministic · save invalidates every service cache",
+  llmusage: "LLM token usage · tokens taken by each agent for every task · captured at the single governed chokepoint · per-capability rollup + recent calls · zero-token agents ran deterministically",
   committee: "Committee/quorum voting · SoD (router can't vote · no double-vote) · sanction letter (AI draft → human confirm)",
   coi: "Conflict-of-interest attestations · named-human self-declaration · gates the decision/vote only where the DOA pack requires it (default-off)",
   drawingpower: "Working-capital drawing power · borrowing base · deterministic + advisory · ledger unchanged",
@@ -566,6 +572,8 @@ export default function App() {
             {view === "copilot" && <Copilot />}
             {view === "rulepacks" && <RulePacks />}
             {view === "governance" && <Governance />}
+            {view === "llmconfig" && <LlmConfig />}
+            {view === "llmusage" && <LlmUsage />}
             {view === "masters" && <Masters />}
             {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
             {view === "modelbuilder" && <ModelBuilder />}
