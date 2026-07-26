@@ -87,6 +87,20 @@ check("provider stayed 'none' (no live provider switched on)", saved.get("provid
 check("secret value absent from the whole masked payload",
       "sk-e2e-secret-should-never-echo" not in json.dumps(saved), "leak!")
 
+print("== 2b. The key never leaks via the GENERIC Master-Data API (stored encrypted at rest) ==")
+# LLM_CONFIG is served by the same generic /api/masters engine as every other master; the key must
+# be stored ENCRYPTED so this path (and its /history) can only ever return ciphertext, not the secret.
+st, raw = call("GET", "/config/api/masters/LLM_CONFIG")
+raw = must(st, raw, "generic master read")
+blob = json.dumps(raw)
+check("generic master API does NOT return the plaintext api key",
+      "sk-e2e-secret-should-never-echo" not in blob, "PLAINTEXT KEY LEAK via /api/masters")
+st, hist = call("GET", "/config/api/masters/LLM_CONFIG/DEFAULT/history")
+# history may or may not be exposed; only assert when it is
+if st == 200 and hist is not None:
+    check("master history does NOT return the plaintext api key",
+          "sk-e2e-secret-should-never-echo" not in json.dumps(hist), "PLAINTEXT KEY LEAK via /history")
+
 print("== 3. A blank apiKey on a later save KEEPS the stored key (merge semantics) ==")
 st, saved2 = call("PUT", "/config/api/governance/llm/config",
                   {"provider": "none", "model": "e2e-probe-model-2", "apiKey": ""}, actor="llm.admin")

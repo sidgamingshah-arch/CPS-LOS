@@ -24,8 +24,10 @@ public class GovernedLlmClient implements LlmClient {
     private final LlmConfigClient configClient;
     private final LlmUsageRecorder recorder;
 
-    private volatile String sig;
-    private volatile HttpLlmClient delegate;
+    /** {signature, client} published together behind one volatile so a reader can't mix an old
+     *  client with a new signature (a false cache hit right after a config change). */
+    private record Delegate(String sig, HttpLlmClient client) {}
+    private volatile Delegate delegate;
 
     public GovernedLlmClient(LlmConfigClient configClient, LlmUsageRecorder recorder) {
         this.configClient = configClient;
@@ -69,16 +71,17 @@ public class GovernedLlmClient implements LlmClient {
     /** Reuse one HttpLlmClient until the effective config signature changes. */
     private HttpLlmClient clientFor(LlmProperties eff) {
         String s = signature(eff);
-        HttpLlmClient d = delegate;
-        if (d != null && s.equals(sig)) {
-            return d;
+        Delegate d = delegate;
+        if (d != null && s.equals(d.sig())) {
+            return d.client();
         }
         synchronized (this) {
-            if (delegate == null || !s.equals(sig)) {
-                delegate = new HttpLlmClient(eff);
-                sig = s;
+            Delegate cur = delegate;
+            if (cur == null || !s.equals(cur.sig())) {
+                cur = new Delegate(s, new HttpLlmClient(eff));
+                delegate = cur;
             }
-            return delegate;
+            return cur.client();
         }
     }
 

@@ -186,7 +186,7 @@ public class CovenantIntelligenceService {
                 + ">=, <=, >, <, ==. Every value is a SUGGESTION a named human will confirm — quote figures from the "
                 + "text and never invent a threshold that is not present. Return ONLY a JSON object.";
         String user = "Credit-proposal free text:\n" + (text == null ? "" : text);
-        LlmResult r = safeComplete(LlmRequest.of("covenant-extract", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("covenant-extract", system, user, reference));
         if (!r.usable()) {
             return null;
         }
@@ -431,7 +431,7 @@ public class CovenantIntelligenceService {
         // from the authoritative spread + covenant threshold), the covenant mapping and the taxonomy-mismatch
         // flag are untouched; when a status is overlaid the agreement is RE-DERIVED by the SAME deterministic
         // comparison. Provider 'none' / unparseable / no-mappable-line → deterministic fields stand, byte-identical.
-        LlmCertResult llmCert = llmAssistCertificate(text, det);
+        LlmCertResult llmCert = llmAssistCertificate(text, det, reference);
         boolean llmDrafted = llmCert != null;
         if (llmDrafted) {
             applyLlmOverlay(det, llmCert);
@@ -469,7 +469,7 @@ public class CovenantIntelligenceService {
      * compliance. Returns {@code null} when not configured / unparseable / empty so the caller keeps the
      * fully deterministic assessment (fail-soft, byte-identical default).
      */
-    private LlmCertResult llmAssistCertificate(String text, List<CertificateAssessment> det) {
+    private LlmCertResult llmAssistCertificate(String text, List<CertificateAssessment> det, String subjectRef) {
         if (det.isEmpty()) {
             return null;
         }
@@ -481,7 +481,7 @@ public class CovenantIntelligenceService {
                 + "NET_WORTH; reportedStatus is one of COMPLIED, NOT_COMPLIED, UNKNOWN. Extract only what the borrower "
                 + "stated — never invent a value and never compute or judge compliance yourself. Return ONLY a JSON object.";
         String user = "Compliance certificate text:\n" + (text == null ? "" : text);
-        LlmResult r = safeComplete(LlmRequest.of("covenant-certificate", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("covenant-certificate", system, user, subjectRef));
         if (!r.usable()) {
             return null;
         }

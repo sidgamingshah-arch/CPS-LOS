@@ -41,9 +41,6 @@ public class LlmUsage {
 
     private String subjectRef;
 
-    @Column(length = 60)
-    private String actor;
-
     @Column(length = 20)
     private String provider;
 
@@ -72,8 +69,6 @@ public class LlmUsage {
     public void setCapability(String capability) { this.capability = capability; }
     public String getSubjectRef() { return subjectRef; }
     public void setSubjectRef(String subjectRef) { this.subjectRef = subjectRef; }
-    public String getActor() { return actor; }
-    public void setActor(String actor) { this.actor = actor; }
     public String getProvider() { return provider; }
     public void setProvider(String provider) { this.provider = provider; }
     public String getModel() { return model; }

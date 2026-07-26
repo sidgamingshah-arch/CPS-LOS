@@ -131,6 +131,22 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
 
     @Override
     public String convertToDatabaseColumn(String attribute) {
+        return encrypt(attribute);
+    }
+
+    @Override
+    public String convertToEntityAttribute(String dbData) {
+        return decrypt(dbData);
+    }
+
+    /**
+     * Encrypt a value with the shared at-rest key — usable outside JPA (e.g. a secret stored inside
+     * a JSON master payload that the generic Master-Data API would otherwise serve in cleartext).
+     * Same contract as the converter: {@code null}/blank pass through verbatim; the result is a
+     * Base64 {@code IV||ciphertext||tag} blob that {@link #decrypt(String)} reverses. Every service
+     * shares {@code HELIX_FIELD_KEY}, so a value encrypted in one service decrypts in another.
+     */
+    public static String encrypt(String attribute) {
         // Null / blank pass through unencrypted so optional fields are untouched.
         if (attribute == null || attribute.isBlank()) {
             return attribute;
@@ -151,8 +167,8 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
         }
     }
 
-    @Override
-    public String convertToEntityAttribute(String dbData) {
+    /** Reverse of {@link #encrypt(String)}. Legacy-tolerant: a plaintext / non-blob value is returned verbatim. */
+    public static String decrypt(String dbData) {
         if (dbData == null || dbData.isBlank()) {
             return dbData;
         }

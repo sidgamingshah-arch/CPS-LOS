@@ -315,7 +315,7 @@ public class OriginationService {
         boolean llmDrafted = false;
         String llmModel = null;
         if (c.confidence() < DocumentClassifier.AUTO_ROUTE_THRESHOLD) {
-            LlmResult r = llmClassify(req.fileName(), req.declaredType(), c.type());
+            LlmResult r = llmClassify(req.fileName(), req.declaredType(), c.type(), reference);
             if (r.usable()) {
                 DocumentType picked = parseDocumentType(r.text());
                 if (picked != null) {
@@ -396,7 +396,7 @@ public class OriginationService {
         boolean llmDrafted = false;
         String llmModel = null;
         if (c.confidence() < DocumentClassifier.AUTO_ROUTE_THRESHOLD) {
-            LlmResult r = llmClassify(fileName, declaredType, c.type());
+            LlmResult r = llmClassify(fileName, declaredType, c.type(), reference);
             if (r.usable()) {
                 DocumentType picked = parseDocumentType(r.text());
                 if (picked != null) {
@@ -1692,7 +1692,8 @@ public class OriginationService {
      * the {@link DocumentType} set (see {@link #parseDocumentType}); anything else falls back to the
      * keyword classifier. The prompt lists the allowed labels and is prose (never a JSON object).
      */
-    private LlmResult llmClassify(String fileName, String declaredType, DocumentType deterministic) {
+    private LlmResult llmClassify(String fileName, String declaredType, DocumentType deterministic,
+                                  String subjectRef) {
         String system = "You are an ADVISORY document classifier for wholesale-credit intake. Classify the "
                 + "described document into EXACTLY ONE of these allowed types: " + allowedDocTypeLabels() + ". "
                 + "This is an advisory suggestion for a human reviewer and never sets a figure, score or "
@@ -1701,7 +1702,7 @@ public class OriginationService {
         String user = "File name: " + nz(fileName)
                 + (declaredType == null || declaredType.isBlank() ? "" : "\nDeclared type hint: " + declaredType)
                 + "\nDeterministic keyword guess: " + deterministic.name();
-        return safeComplete(LlmRequest.of("doc-classify", system, user));
+        return safeComplete(LlmRequest.of("doc-classify", system, user, subjectRef));
     }
 
     private static String allowedDocTypeLabels() {
@@ -1754,7 +1755,7 @@ public class OriginationService {
                 + "capability=spreading-extract";
         String user = "Application: " + reference + "\nPeriod: " + nz(latest.label())
                 + "\nCurrency: " + nz(latest.currency()) + "\nSource lines:\n" + lines;
-        return safeComplete(LlmRequest.of("spreading-extract", system, user));
+        return safeComplete(LlmRequest.of("spreading-extract", system, user, reference));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

@@ -549,18 +549,17 @@ public class MasterSeeder implements CommandLineRunner {
     // ---------------------------------------------------------------- LLM configuration (R4-G)
 
     /**
-     * LLM_CONFIG master — the admin-editable overlay on the boot {@code helix.llm.*} config, consumed
-     * by the governed LlmClient in every service. Seeded with {@code provider: none} so out of the box
-     * every AI capability stays on its deterministic path, byte-identical to a platform with no LLM
-     * wired. An admin points Helix at a real provider via the LLM-configuration screen (api-key never
-     * leaves the server). Edited under the generic master governance + a dedicated masked controller.
+     * LLM_CONFIG master — the admin-editable OVERLAY on the boot {@code helix.llm.*} config
+     * (env / {@code config/llm.yml}), consumed by the governed LlmClient in every service. Seeded
+     * with an EMPTY payload on purpose: the overlay is a NO-OP until an admin configures a provider
+     * on the LLM-configuration screen, so the boot config stays authoritative out of the box (the
+     * default {@code provider=none} keeps every capability deterministic, and an operator who wired a
+     * real provider via env is NOT silently clobbered back to none by the seed). {@code LlmConfigClient}
+     * skips the overlay entirely while the payload is empty. The dedicated masked controller still
+     * surfaces sensible field defaults for the screen; the api-key never leaves the server.
      */
     private void seedLlmConfig() {
-        masters.seedActive("LLM_CONFIG", "DEFAULT", null, map(
-                "provider", "none", "baseUrl", "", "model", "",
-                "timeoutMs", 20000, "maxTokens", 1024, "temperature", 0.2,
-                "anthropicVersion", "2023-06-01", "azureApiVersion", "2024-02-15-preview",
-                "capabilityModels", java.util.Map.of()));
+        masters.seedActive("LLM_CONFIG", "DEFAULT", null, map());
     }
 
     // ---------------------------------------------------------------- borrower profile policy (R4-D)

@@ -7,8 +7,10 @@
 import { fmt, llm, type LlmUsageRow, type LlmUsageSummary } from "../api";
 import { AiBadge, Card, DeterministicBadge, EmptyState, Stat, useAsync } from "../ui";
 
-// Recent-call feed is read from a few services and merged (best-effort), newest first.
-const RECENT_SERVICES = ["decision", "risk", "origination"];
+// Recent-call feed is merged (best-effort, newest first) from every AI service — the same set the
+// summary aggregates, so a token spent by any capability (e.g. screening-rationale, ews-narrative)
+// also appears here, not just in the totals.
+const RECENT_SERVICES = ["decision", "risk", "origination", "counterparty", "copilot", "portfolio"];
 
 const n = (v: number | null | undefined) => (v == null ? "0" : v.toLocaleString("en-US"));
 

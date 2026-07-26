@@ -121,7 +121,7 @@ public class CopilotService {
         // needRef reply (those returned above), never invents figures, and the grounding
         // envelope (grounded flag + citations + suggestedAction) is preserved unchanged.
         // Provider 'none' (default) → deterministic answer byte-identical to today.
-        Composed drafted = groundedRewrite(req, c);
+        Composed drafted = groundedRewrite(req, c, ref);
         boolean llmDrafted = drafted != c;
 
         Map<String, Object> detail = new LinkedHashMap<>();
@@ -144,7 +144,7 @@ public class CopilotService {
      * grounded flag are carried through untouched. Any not-configured / failed / empty result
      * returns the original deterministic {@code Composed} — fail-soft.
      */
-    private Composed groundedRewrite(AskRequest req, Composed c) {
+    private Composed groundedRewrite(AskRequest req, Composed c, String subjectRef) {
         if (c == null || !c.grounded() || c.citations() == null || c.citations().isEmpty()
                 || c.text() == null || c.text().isBlank()) {
             return c;
@@ -157,7 +157,7 @@ public class CopilotService {
         String user = "Question: " + nz(req.question()) + "\n\n"
                 + "Grounded facts (source of truth — do not alter any value):\n" + c.text() + "\n\n"
                 + "Sources: " + citationsText(c.citations());
-        LlmResult r = safeComplete(LlmRequest.of("copilot", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("copilot", system, user, subjectRef));
         if (!r.usable()) {
             return c;
         }

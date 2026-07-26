@@ -31,9 +31,4 @@ public record LlmRequest(
     public static LlmRequest of(String capability, String systemPrompt, String userPrompt, String subjectRef) {
         return new LlmRequest(capability, systemPrompt, userPrompt, null, null, null, subjectRef);
     }
-
-    /** Return a copy tagged with the given task/subject reference. */
-    public LlmRequest withSubject(String ref) {
-        return new LlmRequest(capability, systemPrompt, userPrompt, modelOverride, maxTokens, temperature, ref);
-    }
 }

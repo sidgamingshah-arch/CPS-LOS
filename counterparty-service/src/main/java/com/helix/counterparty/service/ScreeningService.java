@@ -106,7 +106,7 @@ public class ScreeningService {
         // (setHumanRationale). The deterministic match facts still ground the model prompt but are
         // never persisted as a stand-in. Match score/severity/disposition are set deterministically.
         String grounding = groundingFacts(source, name, score, attrs);   // LLM prompt only; never stored
-        RationaleDraft drafted = llmRationale(source, name, score, severity, attrs, grounding);
+        RationaleDraft drafted = llmRationale(source, name, score, severity, attrs, grounding, cp.getReference());
         if (drafted != null) {
             h.setAiRationale(drafted.text());
             h.setRationaleSource("AI");
@@ -205,7 +205,7 @@ public class ScreeningService {
      * the deterministic template — fail-soft, byte-identical default.
      */
     private RationaleDraft llmRationale(String source, String name, double score, String severity,
-                                        List<String> attrs, String deterministic) {
+                                        List<String> attrs, String deterministic, String subjectRef) {
         String system = "You are drafting an ADVISORY rationale narrative for one sanctions/PEP/adverse-media "
                 + "screening match in a wholesale-credit KYC workflow. capability=screening-rationale. In 2-3 "
                 + "sentences of plain prose, explain WHY the candidate is a potential match, citing ONLY the match "
@@ -220,7 +220,7 @@ public class ScreeningService {
                 + "\nMatched attributes: " + String.join(", ", attrs)
                 + "\nDisposition status: OPEN (awaiting named-human disposition)"
                 + "\nDeterministic rationale for reference (improve the wording, not the facts): " + deterministic;
-        LlmResult r = safeComplete(LlmRequest.of("screening-rationale", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("screening-rationale", system, user, subjectRef));
         if (!r.usable()) {
             return null;
         }

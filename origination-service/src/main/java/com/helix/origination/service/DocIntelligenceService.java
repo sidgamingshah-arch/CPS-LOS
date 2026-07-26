@@ -110,7 +110,7 @@ public class DocIntelligenceService {
         // human confirm — it is NEVER auto-applied to the deterministic spread (confirm() records
         // review accountability only, see below). Provider 'none' (default) → the content parser
         // above (or the deterministic template), byte-identical to today for text-less documents.
-        LlmExtraction lx = llmExtract(type, doc.getFileName(), lang, fields, conf, docText);
+        LlmExtraction lx = llmExtract(type, doc.getFileName(), lang, fields, conf, docText, ref);
         boolean llmDrafted = lx != null;
         if (llmDrafted) {
             fields = lx.fields();
@@ -154,7 +154,8 @@ public class DocIntelligenceService {
      * The result is only ever persisted as a SUGGESTED extraction (never auto-applied).
      */
     private LlmExtraction llmExtract(String type, String fileName, String lang,
-                                     Map<String, Object> deterministic, double conf, String extractedText) {
+                                     Map<String, Object> deterministic, double conf, String extractedText,
+                                     String subjectRef) {
         String system = "You are an ADVISORY document-intelligence extractor for wholesale-credit "
                 + "documents. Extract the key fields from the document as a flat JSON object of "
                 + "field -> value. This is a SUGGESTION only: a named human will review and confirm it, and "
@@ -168,7 +169,7 @@ public class DocIntelligenceService {
             String slice = extractedText.length() > 6000 ? extractedText.substring(0, 6000) : extractedText;
             user = user + "\n\nDocument text follows:\n" + slice;
         }
-        LlmResult r = safeComplete(LlmRequest.of("doc-extract", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("doc-extract", system, user, subjectRef));
         if (!r.usable()) {
             return null;
         }
@@ -259,14 +260,14 @@ public class DocIntelligenceService {
 
     /** Advisory LLM redraft of one document-check finding's explanation MESSAGE (severity/code fixed). */
     private LlmResult llmExplainCheck(String fileName, String classifiedType, String level,
-                                      String code, String message) {
+                                      String code, String message, String subjectRef) {
         String system = "You are an ADVISORY document-check explainer for wholesale-credit staff. Rewrite the "
                 + "given finding into one clear sentence for a reviewer. Do NOT change the finding's severity "
                 + "or code, and reuse any figures and type names verbatim; invent nothing. The explanation is "
                 + "advisory and sets no figure or decision. Reply with only the sentence. capability=doc-checks";
         String user = "Document: " + nz(fileName) + "\nClassified type: " + nz(classifiedType)
                 + "\nSeverity: " + level + "\nCode: " + code + "\nDeterministic finding: " + message;
-        return safeComplete(LlmRequest.of("doc-checks", system, user));
+        return safeComplete(LlmRequest.of("doc-checks", system, user, subjectRef));
     }
 
     private static String nz(String s) {
@@ -459,7 +460,7 @@ public class DocIntelligenceService {
         String llmModel = null;
         List<DocCheckFinding> drafted = new ArrayList<>(findings.size());
         for (DocCheckFinding f : findings) {
-            LlmResult r = llmExplainCheck(doc.getFileName(), doc.getClassifiedType(), f.level(), f.code(), f.message());
+            LlmResult r = llmExplainCheck(doc.getFileName(), doc.getClassifiedType(), f.level(), f.code(), f.message(), ref);
             if (r.usable()) {
                 drafted.add(new DocCheckFinding(f.level(), f.code(), r.text().strip()));
                 llmDrafted = true;

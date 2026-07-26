@@ -789,7 +789,8 @@ public class CreditProposalService {
                 "Summarise the borrower's business profile and management standing at a high level.",
                 "Borrower: " + nv(env.counterpartyName()) + "; jurisdiction/segment: " + nv(env.jurisdiction())
                         + " / " + nv(env.segment()) + "; proposed exposure "
-                        + money(env.totalProposedAmount(), env.currency()) + " over " + env.tenorMonths() + " months.");
+                        + money(env.totalProposedAmount(), env.currency()) + " over " + env.tenorMonths() + " months.",
+                env.applicationReference());
         if (n.usable()) md.line(n.text().strip());
         else md.muted("Company & management narrative to be completed by the RM (no AI narrative provider configured).");
     }
@@ -810,7 +811,8 @@ public class CreditProposalService {
         }
         LlmResult n = advisoryNarrative("proposal-industry-outlook",
                 "Give a brief, balanced sector view (demand-supply, regulation, key headwinds/tailwinds) for the borrower's segment.",
-                "Segment: " + nv(env.segment()) + "; jurisdiction: " + nv(env.jurisdiction()) + ".");
+                "Segment: " + nv(env.segment()) + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
+                env.applicationReference());
         if (n.usable()) md.line(n.text().strip());
         else md.muted("Sector outlook not available — no SECTOR_OUTLOOK master seeded and no AI narrative provider configured. Attach the industry-scenario annexure manually.");
     }
@@ -883,7 +885,8 @@ public class CreditProposalService {
         }
         LlmResult n = advisoryNarrative("proposal-key-risks",
                 "Given the derived risk flags, suggest standard mitigants (covenants, security, monitoring). Do not add new risks or figures.",
-                "Risk flags: " + (risks.isEmpty() ? "none material" : String.join("; ", risks)) + ".");
+                "Risk flags: " + (risks.isEmpty() ? "none material" : String.join("; ", risks)) + ".",
+                env.applicationReference());
         if (n.usable()) { md.line("**Mitigants (advisory):**"); md.line(n.text().strip()); }
     }
 
@@ -1119,7 +1122,8 @@ public class CreditProposalService {
         LlmResult n = advisoryNarrative("proposal-esg",
                 "Give a brief environmental / social / governance risk view for the borrower's segment.",
                 "Borrower: " + nv(env.counterpartyName()) + "; segment: " + nv(env.segment())
-                        + "; jurisdiction: " + nv(env.jurisdiction()) + ".");
+                        + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
+                env.applicationReference());
         if (n.usable()) md.line(n.text().strip());
         else md.muted("ESG assessment not available — no ESG annexure attached and no AI narrative provider configured.");
     }
@@ -1200,12 +1204,12 @@ public class CreditProposalService {
      * figure and never recommends a credit decision. Fail-soft: {@code none}/error/empty returns an
      * unusable {@link LlmResult}, so the caller falls back to grounded facts or a graceful note.
      */
-    private LlmResult advisoryNarrative(String capability, String guidance, String facts) {
+    private LlmResult advisoryNarrative(String capability, String guidance, String facts, String subjectRef) {
         String system = "You are drafting an ADVISORY, prose-only section for a wholesale-credit appraisal memo "
                 + "(capability=" + capability + "). " + guidance + " Use ONLY the facts supplied; quote every figure "
                 + "verbatim and never invent, estimate or change a value. Do not approve, reject or recommend a credit "
                 + "decision — a named human at the required authority signs. Reply with 3-5 sentences of plain prose.";
-        return safeComplete(LlmRequest.of(capability, system, facts));
+        return safeComplete(LlmRequest.of(capability, system, facts, subjectRef));
     }
 
     /** The SECTOR_OUTLOOK master matching the deal segment (by record key or payload segment), or null. */
@@ -1409,7 +1413,7 @@ public class CreditProposalService {
                     .append(", status ").append(nv(dec.getStatus()))
                     .append(dec.getOutcome() == null ? "" : (", outcome " + dec.getOutcome())).append(".\n");
         }
-        return safeComplete(LlmRequest.of("proposal-draft", system, user.toString()));
+        return safeComplete(LlmRequest.of("proposal-draft", system, user.toString(), env.applicationReference()));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

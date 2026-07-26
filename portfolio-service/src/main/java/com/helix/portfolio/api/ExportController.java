@@ -42,10 +42,15 @@ public class ExportController {
         return exports.generateCpr(actor);
     }
 
-    /** RBI CRILC large-credit feed — borrowers in SMA/NPA at/above the reporting threshold. */
+    /**
+     * RBI CRILC large-credit feed — borrowers in SMA/NPA at/above the reporting threshold. Optional
+     * {@code asOf} overrides the report's as-of label (default today); it is the idempotency
+     * discriminator, so a specific reporting date re-reports into its own batch.
+     */
     @PostMapping("/crilc")
-    public ExportBatch crilc(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
-        return exports.generateCrilc(actor);
+    public ExportBatch crilc(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor,
+                             @RequestParam(required = false) String asOf) {
+        return exports.generateCrilc(actor, asOf);
     }
 
     @GetMapping("/batches")

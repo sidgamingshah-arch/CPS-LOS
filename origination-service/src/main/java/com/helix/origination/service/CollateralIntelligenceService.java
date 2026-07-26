@@ -199,7 +199,7 @@ public class CollateralIntelligenceService {
         // unusable reply → the deterministic regex extraction, byte-identical to today.
         boolean llmDrafted = false;
         String llmModel = null;
-        LlmResult lr = llmExtractCollateral(kind, content, MANDATORY.get(kind));
+        LlmResult lr = llmExtractCollateral(kind, content, MANDATORY.get(kind), reference);
         if (lr.usable()) {
             Map<String, Object> aiFields = parseAiFields(lr.text());
             if (aiFields != null && !aiFields.isEmpty()) {
@@ -373,7 +373,7 @@ public class CollateralIntelligenceService {
         boolean llmDrafted = false;
         String llmModel = null;
         LlmResult lr = llmRevalNarrative(collateralId, prev, newMv, drawn, ltvBefore, ltvAfter,
-                threshold, severity, breached);
+                threshold, severity, breached, app.getReference());
         if (lr.usable()) {
             summary = lr.text().strip();
             llmDrafted = true;
@@ -729,7 +729,7 @@ public class CollateralIntelligenceService {
      * JSON object; the reply is parsed leniently. Fail-soft via {@link #safeComplete} — a non-usable
      * result leaves the caller on its deterministic regex extraction.
      */
-    private LlmResult llmExtractCollateral(String kind, String text, List<String> expected) {
+    private LlmResult llmExtractCollateral(String kind, String text, List<String> expected, String subjectRef) {
         String system = "You are an ADVISORY collateral-document extractor for wholesale credit. Extract the "
                 + "key fields from the collateral document as a flat JSON object of field -> value. This is a "
                 + "SUGGESTION only: a named human reviews and confirms it before any collateral value is "
@@ -741,7 +741,7 @@ public class CollateralIntelligenceService {
         // parser always runs over the full untruncated text, so no field is missed either way.
         String user = "Document kind: " + kind + "\nExpected fields: " + expected + "\nDocument text:\n"
                 + (text.length() > 6000 ? text.substring(0, 6000) : text);
-        return safeComplete(LlmRequest.of("collateral-extract", system, user));
+        return safeComplete(LlmRequest.of("collateral-extract", system, user, subjectRef));
     }
 
     /** Map a parsed JSON object into the {@code field -> {value, confidence}} shape; null when empty. */
@@ -765,7 +765,7 @@ public class CollateralIntelligenceService {
     /** Advisory LTV alert narrative. Prose (never a JSON object); reuses the deterministic figures verbatim. */
     private LlmResult llmRevalNarrative(Long collateralId, double prev, double newMv, double drawn,
                                         double ltvBefore, double ltvAfter, double threshold,
-                                        String severity, boolean breached) {
+                                        String severity, boolean breached, String subjectRef) {
         String system = "You are an ADVISORY collateral-monitoring assistant. Write a one- to two-sentence "
                 + "alert narrative describing this collateral revaluation and its loan-to-value impact. Reuse "
                 + "the supplied figures verbatim and never invent values; do not change the threshold, "
@@ -775,7 +775,7 @@ public class CollateralIntelligenceService {
                 + "\nNew market value: " + fmt(newMv) + "\nDrawn exposure: " + fmt(drawn)
                 + "\nLTV before: " + ltvBefore + "\nLTV after: " + ltvAfter
                 + "\nLTV threshold: " + threshold + "\nSeverity: " + severity + "\nBreached: " + breached;
-        return safeComplete(LlmRequest.of("collateral-monitor", system, user));
+        return safeComplete(LlmRequest.of("collateral-monitor", system, user, subjectRef));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

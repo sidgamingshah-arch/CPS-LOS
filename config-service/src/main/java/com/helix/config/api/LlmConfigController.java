@@ -1,6 +1,7 @@
 package com.helix.config.api;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.util.EncryptedStringConverter;
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.MasterDataService;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -82,10 +83,19 @@ public class LlmConfigController {
             }
         }
         // api-key: replace only when a non-blank new value is supplied; otherwise keep the stored one.
+        // Stored ENCRYPTED at rest (AES-GCM, shared HELIX_FIELD_KEY) so the pre-existing generic
+        // Master-Data API (GET /api/masters/LLM_CONFIG + /history) can only ever serve ciphertext —
+        // the plaintext key never leaves this method. LlmConfigClient decrypts it on consumption.
         Object newKey = body.get("apiKey");
-        if (newKey != null && !String.valueOf(newKey).isBlank()) {
-            next.put("apiKey", String.valueOf(newKey));
+        boolean apiKeyChanged = newKey != null && !String.valueOf(newKey).isBlank();
+        if (apiKeyChanged) {
+            next.put("apiKey", EncryptedStringConverter.encrypt(String.valueOf(newKey)));
         }
+        // Intentional maker-checker exemption: LLM_CONFIG is an infrastructure toggle with no
+        // credit consequence (it never touches an authoritative figure — provider none keeps every
+        // capability deterministic), so it is written active in one step rather than through the
+        // dual-control submit/approve flow that governs credit-consequential masters. The change is
+        // still fully accountable via the audit.human stamp below (real actor, before/after provider).
         masters.seedActive(TYPE, KEY, null, next);
         String provider = String.valueOf(next.getOrDefault("provider", "none"));
         audit.human(actor, "LLM_CONFIG_UPDATED", "LlmConfig", KEY,

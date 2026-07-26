@@ -38,33 +38,30 @@ public class LlmUsageController {
         return repo.findTop500ByOrderByOccurredAtDesc();
     }
 
-    /** Aggregate: per-capability call/token totals + an overall roll-up for this service. */
+    /**
+     * Aggregate: per-capability call/token totals + an overall roll-up for this service. The
+     * aggregation runs in the DB (GROUP BY capability), so the cost scales with the number of
+     * distinct capabilities, not the row count of this ever-growing append-only ledger.
+     */
     @GetMapping("/summary")
     public Map<String, Object> summary() {
-        Map<String, long[]> byCap = new LinkedHashMap<>(); // capability -> [calls, prompt, completion, total, configuredCalls]
-        long calls = 0, prompt = 0, completion = 0, total = 0, configured = 0;
-        for (LlmUsage u : repo.findAll()) {
-            String cap = u.getCapability() == null ? "(unknown)" : u.getCapability();
-            long[] a = byCap.computeIfAbsent(cap, k -> new long[5]);
-            a[0]++; a[1] += u.getPromptTokens(); a[2] += u.getCompletionTokens(); a[3] += u.getTotalTokens();
-            if (u.isConfigured()) a[4]++;
-            calls++; prompt += u.getPromptTokens(); completion += u.getCompletionTokens();
-            total += u.getTotalTokens(); if (u.isConfigured()) configured++;
-        }
         List<Map<String, Object>> caps = new ArrayList<>();
-        byCap.entrySet().stream()
-                .sorted((x, y) -> Long.compare(y.getValue()[3], x.getValue()[3]))
-                .forEach(e -> {
-                    long[] a = e.getValue();
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("capability", e.getKey());
-                    m.put("calls", a[0]);
-                    m.put("promptTokens", a[1]);
-                    m.put("completionTokens", a[2]);
-                    m.put("totalTokens", a[3]);
-                    m.put("configuredCalls", a[4]);
-                    caps.add(m);
-                });
+        long calls = 0, prompt = 0, completion = 0, total = 0, configured = 0;
+        List<Object[]> rows = repo.aggregateByCapability();
+        rows.sort((x, y) -> Long.compare(num(y[4]), num(x[4]))); // by totalTokens desc
+        for (Object[] r : rows) {
+            String cap = r[0] == null ? "(unknown)" : String.valueOf(r[0]);
+            long c = num(r[1]), p = num(r[2]), cm = num(r[3]), t = num(r[4]), cfg = num(r[5]);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("capability", cap);
+            m.put("calls", c);
+            m.put("promptTokens", p);
+            m.put("completionTokens", cm);
+            m.put("totalTokens", t);
+            m.put("configuredCalls", cfg);
+            caps.add(m);
+            calls += c; prompt += p; completion += cm; total += t; configured += cfg;
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("calls", calls);
         out.put("promptTokens", prompt);
@@ -73,5 +70,9 @@ public class LlmUsageController {
         out.put("configuredCalls", configured);
         out.put("byCapability", caps);
         return out;
+    }
+
+    private static long num(Object o) {
+        return o instanceof Number n ? n.longValue() : 0L;
     }
 }

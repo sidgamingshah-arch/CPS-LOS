@@ -243,7 +243,7 @@ public class DocGenService {
             // a DRAFT document, and the confirm-lock + SoD gate are unchanged. Provider 'none' (default)
             // → the custom text is used verbatim, byte-identical to today. The canonical TNC_MASTER
             // text (above) is never rewritten.
-            LlmResult polished = llmPolishClause(title, text);
+            LlmResult polished = llmPolishClause(title, text, d.getApplicationReference());
             if (polished.usable()) {
                 text = polished.text().strip();
                 llmDrafted = true;
@@ -280,7 +280,7 @@ public class DocGenService {
      * SoD gate. Returns the {@link LlmResult} so the caller keeps the verbatim custom text on
      * {@code none}/failure/empty — the byte-identical default.
      */
-    private LlmResult llmPolishClause(String title, String text) {
+    private LlmResult llmPolishClause(String title, String text, String subjectRef) {
         String system = "You are polishing a single ADVISORY clause for a wholesale-credit facility/sanction "
                 + "document (capability=docgen-clause). Rewrite the supplied clause text into clear, formal legal "
                 + "prose WITHOUT changing its meaning. Preserve every party name, amount, rate, date and defined "
@@ -288,7 +288,7 @@ public class DocGenService {
                 + "advisory suggestion inside a DRAFT document that a named human must confirm. Reply with only the "
                 + "revised clause text.";
         String user = "Clause title: " + (title == null ? "" : title) + "\nClause text to polish:\n" + text;
-        return safeComplete(LlmRequest.of("docgen-clause", system, user));
+        return safeComplete(LlmRequest.of("docgen-clause", system, user, subjectRef));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

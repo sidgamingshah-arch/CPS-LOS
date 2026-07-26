@@ -422,7 +422,7 @@ public class GroupInsightsService {
         user.append("Members below RAROC hurdle: ").append(belowHurdle)
                 .append("; members with a rating override: ").append(overridden).append(".\n");
         user.append("Deterministic reference narrative (reword only — keep every figure exactly): ").append(deterministic);
-        return safeComplete(LlmRequest.of("group-insights", system, user.toString()));
+        return safeComplete(LlmRequest.of("group-insights", system, user.toString(), group.reference()));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

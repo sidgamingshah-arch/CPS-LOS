@@ -174,7 +174,6 @@ export type LlmUsageRow = {
   service: string;
   capability: string;
   subjectRef: string;
-  actor: string;
   provider: string;
   model: string;
   promptTokens: number;

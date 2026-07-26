@@ -1,6 +1,7 @@
 package com.helix.common.llm;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.helix.common.util.EncryptedStringConverter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,6 +31,9 @@ public class LlmConfigClient {
 
     private volatile LlmProperties cached;
     private volatile long cachedAt;
+    // Bumped by invalidate(); a fetch that started before the bump refuses to publish its (now
+    // stale) result, so a slow in-flight fetch can't silently undo a concurrent invalidate.
+    private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
 
     public LlmConfigClient(LlmProperties boot,
                            @Value("${helix.config-service.base-url:}") String baseUrl,
@@ -54,13 +58,19 @@ public class LlmConfigClient {
         if (c != null && (now - cachedAt) < ttlMs) {
             return c;
         }
+        long gen = generation.get();
         LlmProperties resolved = fetchAndOverlay();
-        cached = resolved;
-        cachedAt = now;
+        // Publish only if no invalidate() landed while we were fetching (a whole HTTP round-trip);
+        // otherwise this result is already stale — discard it and let the next call refetch.
+        if (generation.get() == gen) {
+            cached = resolved;
+            cachedAt = now;
+        }
         return resolved;
     }
 
     public void invalidate() {
+        generation.incrementAndGet();
         cached = null;
         cachedAt = 0L;
     }
@@ -90,7 +100,15 @@ public class LlmConfigClient {
         LlmProperties e = new LlmProperties();
         e.setProvider(str(p.get("provider"), boot.getProvider()));
         e.setBaseUrl(str(p.get("baseUrl"), boot.getBaseUrl()));
-        e.setApiKey(str(p.get("apiKey"), boot.getApiKey()));
+        // The master stores the api-key ENCRYPTED at rest (see LlmConfigController); decrypt it on
+        // consumption. Legacy-tolerant: decrypt() returns a plaintext value verbatim, so a boot key
+        // or a hand-set plaintext master value still works. Falls back to the boot key when unset.
+        Object masterKey = p.get("apiKey");
+        if (masterKey != null && !String.valueOf(masterKey).isBlank()) {
+            e.setApiKey(EncryptedStringConverter.decrypt(String.valueOf(masterKey)));
+        } else {
+            e.setApiKey(boot.getApiKey());
+        }
         e.setModel(str(p.get("model"), boot.getModel()));
         e.setTimeoutMs(lng(p.get("timeoutMs"), boot.getTimeoutMs()));
         e.setMaxTokens((int) lng(p.get("maxTokens"), boot.getMaxTokens()));
