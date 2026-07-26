@@ -4,9 +4,10 @@
  * rating produced by the risk engine.
  */
 import { useState } from "react";
-import { origination, risk, models, fmt } from "../api";
+import { origination, risk, models, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import { authorityLabel, canRole } from "../authz";
@@ -95,7 +96,6 @@ function ScoringApproval({ approval, confirmed, busy, actor, onApprove }: {
 export default function RiskLab() {
   const { actor, notify, ref: ctxRef } = useApp();
   const apps = useAsync(() => origination.list(), []);
-  const sectorOutlooks = useCodes("SECTOR_OUTLOOK");
   const [ref, setRef] = useState<string>(ctxRef ?? "");
   // Which workflow tab is showing (Item: Risk Lab is a tabbed workspace, not one long scroll).
   const [tab, setTab] = useState<string>("rating");
@@ -218,7 +218,32 @@ export default function RiskLab() {
   const sum = ratingAsync.data;
   const rating = sum?.rating ?? null;
   const capital = sum?.capital ?? null;
+  const pricing = sum?.pricing ?? null;
   const perFacilityCapital: any[] = capital?.trace?.perFacility ?? [];
+
+  // Peer-cohort benchmark — reuses the metrics already loaded by risk.summary (rating / capital /
+  // pricing) + the deal's segment/sector. Segment is the only hard requirement; every other metric
+  // is optional and simply enriches the subject's percentile position. Advisory & deterministic.
+  const peerSegment: string | undefined = selectedApp?.segment;
+  const peerReady = !!(ref && peerSegment);
+  // Re-key the PeerBenchmark on the metric signature so it refetches once the summary arrives.
+  const peersKey = [
+    ref, peerSegment ?? "", rating?.finalGrade ?? "", rating?.pd ?? "", capital?.ead ?? "",
+    capital?.rwa ?? "", pricing?.raroc ?? "", pricing?.recommendedRate ?? "",
+  ].join(":");
+  const loadPeers = () =>
+    peers.adhoc({
+      segment: peerSegment as string,
+      sector: selectedApp?.sector,
+      grade: rating?.finalGrade,
+      pd: rating?.pd,
+      lgd: rating?.lgd,
+      ead: capital?.ead,
+      rwa: capital?.rwa,
+      raroc: pricing?.raroc,
+      rate: pricing?.recommendedRate,
+      excludeRef: ref,
+    });
   const latestRag = (ragAsync.data ?? [])[0] ?? null;
   const latestMacro = (macroAsync.data ?? [])[0] ?? null;
 
@@ -269,11 +294,10 @@ export default function RiskLab() {
     <div className="grid">
       {/* Governance banner */}
       <div className="gov-banner">
-        <h3>AI recommends. Humans decide. The rating of record never moves.</h3>
-        <div className="gb-sub">
+        <h3>AI recommends. Humans decide. The rating of record never moves. <InfoDot text={<>
           Risk Lab runs statistical RAG scoring and macro stress overlays as <b>advisory, non-binding</b> signals.
           They read the same ratios the deterministic scorecard reads — but they never rewrite the authoritative rating.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · advisory overlays</span>
           <span className="gb-chip"><b>Human</b> · credit decision</span>
@@ -286,17 +310,14 @@ export default function RiskLab() {
       <Card title="Deal selector">
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Application">
-            <select
+            <Select
               value={ref}
-              onChange={(e) => { setRef(e.target.value); }}
-            >
-              <option value="">— select a deal —</option>
-              {(apps.data ?? []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>
-                  {a.reference} · {a.counterpartyName} · {a.status}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => { setRef(v); }}
+              placeholder="— select a deal —"
+              options={(apps.data ?? []).map((a: any) => ({
+                code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}`,
+              }))}
+            />
           </Field>
           <Button kind="subtle" onClick={reloadAll} disabled={!ref}>Refresh</Button>
         </div>
@@ -331,6 +352,7 @@ export default function RiskLab() {
             { key: "capital", label: "Capital" },
             { key: "macro", label: "Macro" },
             { key: "model", label: "Model" },
+            { key: "peers", label: "Peers" },
             { key: "override", label: "Override" },
           ]}
           active={tab}
@@ -585,16 +607,13 @@ export default function RiskLab() {
                   />
                 </Field>
                 <Field label="Sector outlook">
-                  <select
+                  <CodeSelect
+                    domain="SECTOR_OUTLOOK"
                     value={macroForm.sectorOutlook}
-                    onChange={(e) =>
-                      setMacroForm((f) => ({ ...f, sectorOutlook: e.target.value as SectorOutlook }))
+                    onChange={(v) =>
+                      setMacroForm((f) => ({ ...f, sectorOutlook: v as SectorOutlook }))
                     }
-                  >
-                    {sectorOutlooks.map((o) => (
-                      <option key={o.code} value={o.code}>{o.label}</option>
-                    ))}
-                  </select>
+                  />
                 </Field>
                 <Field label="Interest rate shift (bps)">
                   <input
@@ -702,6 +721,27 @@ export default function RiskLab() {
           </div>
         )}
 
+        {/* ── Peers — cross-cutting peer-cohort benchmark (deterministic, advisory) ── */}
+        {tab === "peers" && (
+          <div role="tabpanel" id="tabpanel-peers" aria-labelledby="tab-peers" className="grid">
+            <Card
+              title="Peer cohort benchmark"
+              sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Deterministic statistics over the real book; advisory context, never a figure of record."
+              right={<DeterministicBadge label="advisory peer view" />}
+            >
+              {peerReady ? (
+                <PeerBenchmark key={peersKey} load={loadPeers} />
+              ) : (
+                <EmptyState
+                  glyph="◴"
+                  title="Segment unavailable"
+                  sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
+                />
+              )}
+            </Card>
+          </div>
+        )}
+
         {/* ── Override ── */}
         {tab === "override" && (
           <div role="tabpanel" id="tabpanel-override" aria-labelledby="tab-override" className="grid">
@@ -737,7 +777,6 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
 }) {
   const { actor, notify, roles: actorRoles } = useApp();
   const grades = useCodes("GRADE_SCALE");
-  const reasons = useCodes("OVERRIDE_REASON");
   const roles = useCodes("OVERRIDE_ROLE");
   const gradeCodes = grades.map((g) => g.code);
   // Per-role notch ceilings, keyed by (upper-cased) role code — the SAME OVERRIDE_ROLE master
@@ -821,16 +860,12 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
 
       <div className="grid cols-3" style={{ alignItems: "end" }}>
         <Field label="Override to grade">
-          <select value={proposedGrade} onChange={(e) => setProposedGrade(e.target.value)}>
-            <option value="">— select grade —</option>
-            {grades.map((g) => <option key={g.code} value={g.code}>{g.label}</option>)}
-          </select>
+          <CodeSelect domain="GRADE_SCALE" value={proposedGrade} onChange={setProposedGrade}
+            placeholder="— select grade —" />
         </Field>
         <Field label="Reason code">
-          <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value)}>
-            <option value="">— select reason —</option>
-            {reasons.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
-          </select>
+          <CodeSelect domain="OVERRIDE_REASON" value={reasonCode} onChange={setReasonCode}
+            placeholder="— select reason —" />
         </Field>
         <Field label="Your override authority">
           {/* Read-only — the server enforces this from the actor's ACTOR_ROLE roles, not a picker. */}
@@ -1007,11 +1042,10 @@ function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; o
   const [newItem, setNewItem] = useState<Record<string, string>>({});
   if (q.type === "DROPDOWN") {
     return (
-      <select disabled={disabled} value={q.answer ?? ""}
-        onChange={(e) => onAnswer([{ questionKey: q.key, value: e.target.value }])}>
-        <option value="">— select —</option>
-        {(q.options || []).map((o: any) => <option key={o.label} value={o.label}>{o.label} ({o.score})</option>)}
-      </select>
+      <Select disabled={disabled} value={q.answer ?? ""} autoSingle={false}
+        onChange={(v) => onAnswer([{ questionKey: q.key, value: v }])}
+        placeholder="— select —"
+        options={(q.options || []).map((o: any) => ({ code: o.label, label: `${o.label} (${o.score})` }))} />
     );
   }
   if (q.type === "ITERATIVE") {

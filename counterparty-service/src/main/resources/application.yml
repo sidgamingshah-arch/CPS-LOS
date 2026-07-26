@@ -18,6 +18,10 @@ spring:
     properties:
       hibernate:
         dialect: org.hibernate.community.dialect.SQLiteDialect
+        # SQLite JDBC getColumns() unions one term per column across all tables; grouped
+        # extraction overflows SQLITE_MAX_COMPOUND_SELECT once the schema is large enough.
+        # Extract column metadata per-table so ddl-auto=update stays under the limit.
+        hbm2ddl.jdbc_metadata_extraction_strategy: individually
     show-sql: false
   # Allow a realistic trade-licence / MOA / AOA PDF for the create-screen autofill upload
   # (Spring's 1MB default is too small). The parsed text is capped in-service regardless.

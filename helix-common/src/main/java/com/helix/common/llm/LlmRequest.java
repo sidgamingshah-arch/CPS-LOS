@@ -13,10 +13,22 @@ public record LlmRequest(
         String userPrompt,
         String modelOverride,
         Integer maxTokens,
-        Double temperature) {
+        Double temperature,
+        String subjectRef) {
+
+    /** Backward-compatible 6-arg constructor (subjectRef null) — preserves existing call sites. */
+    public LlmRequest(String capability, String systemPrompt, String userPrompt,
+                      String modelOverride, Integer maxTokens, Double temperature) {
+        this(capability, systemPrompt, userPrompt, modelOverride, maxTokens, temperature, null);
+    }
 
     /** Convenience factory for the common case (defaults for model / tokens / temperature). */
     public static LlmRequest of(String capability, String systemPrompt, String userPrompt) {
-        return new LlmRequest(capability, systemPrompt, userPrompt, null, null, null);
+        return new LlmRequest(capability, systemPrompt, userPrompt, null, null, null, null);
+    }
+
+    /** Same, tagged with the task/subject it serves (e.g. a deal reference) for per-task usage attribution. */
+    public static LlmRequest of(String capability, String systemPrompt, String userPrompt, String subjectRef) {
+        return new LlmRequest(capability, systemPrompt, userPrompt, null, null, null, subjectRef);
     }
 }

@@ -117,7 +117,7 @@ public class UboService {
         // (node/UBO counts, threshold, cycle flag, per-UBO effective ownership). The ownership
         // maths, UBO flags and the graph are authoritative and untouched — only the accompanying
         // explanation text changes. Provider 'none' (default) → the deterministic message.
-        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template);
+        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference);
         if (r.usable()) {
             message = r.text().strip();
             detail.put("llmDrafted", true);
@@ -136,7 +136,7 @@ public class UboService {
      * when not configured / failed / empty so the caller keeps the deterministic message.
      */
     private LlmResult llmNarrative(int nodeCount, int uboCount, boolean hasCycle,
-                                   List<String> uboFacts, String deterministic) {
+                                   List<String> uboFacts, String deterministic, String subjectRef) {
         String system = "You are drafting an ADVISORY, plain-prose explanation that accompanies a resolved "
                 + "beneficial-ownership (UBO) graph in a wholesale-credit KYC workflow. capability=ubo-narrative. "
                 + "In 2-3 sentences, summarise the resolution outcome using ONLY the facts supplied. Reuse the node "
@@ -150,7 +150,7 @@ public class UboService {
                 + "\nPer-UBO effective ownership (nodeKey=pct — do not change): "
                 + (uboFacts.isEmpty() ? "none at/above threshold" : String.join(", ", uboFacts))
                 + "\nDeterministic summary for reference (improve the wording, not the facts): " + deterministic;
-        return safeComplete(LlmRequest.of("ubo-narrative", system, user));
+        return safeComplete(LlmRequest.of("ubo-narrative", system, user, subjectRef));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

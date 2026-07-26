@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { origination, projections } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, Select, useAsync } from "../ui";
 
 const fmtN = (v: any) =>
   typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "—";
@@ -50,12 +50,11 @@ export default function Projections() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>FINANCIAL PROJECTIONS</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>FINANCIAL PROJECTIONS <InfoDot text={<>
           Multi-year proforma from base-year actuals × driver assumptions × a configurable
           PROJECTION_TEMPLATE. Deterministic and <em>advisory</em> — it never moves the
           authoritative rating, capital or pricing.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="USER · ASSUMPTIONS" human="HUMAN · CONFIRMS" note="PROFORMA DETERMINISTIC" />
         </span>
@@ -63,12 +62,8 @@ export default function Projections() {
 
       <Card title="Deal">
         <Field label="Application">
-          <select value={ref} onChange={(e) => setRef(e.target.value)}>
-            <option value="">— select a deal —</option>
-            {(apps.data || []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>
-            ))}
-          </select>
+          <Select value={ref} onChange={setRef} placeholder="— select a deal —"
+            options={(apps.data || []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
         </Field>
       </Card>
 
@@ -121,9 +116,8 @@ export default function Projections() {
           <Card title="Sensitivity" sub="Flex one driver and see the projected-DSCR move (advisory).">
             <div className="btnrow" style={{ gap: 6, alignItems: "end" }}>
               <Field label="Driver">
-                <select value={sensDriver} onChange={(e) => setSensDriver(e.target.value)}>
-                  {view.drivers.map((d: any) => <option key={d.key} value={d.key}>{d.label}</option>)}
-                </select>
+                <Select value={sensDriver} onChange={setSensDriver}
+                  options={view.drivers.map((d: any) => ({ code: d.key, label: d.label }))} />
               </Field>
               <Field label="Delta (absolute)"><input type="number" step="0.01" value={sensDelta} onChange={(e) => setSensDelta(e.target.value)} /></Field>
               <Button kind="subtle" busy={busy} onClick={runSensitivity}>Run</Button>

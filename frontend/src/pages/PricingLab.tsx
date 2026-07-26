@@ -4,9 +4,10 @@
  * pricing produced by the risk engine is never modified.
  */
 import { useState } from "react";
-import { origination, risk, optimiser, config, fmt } from "../api";
+import { origination, risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, Stat, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Select, Stat, Unchanged, useAsync } from "../ui";
+import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
   id: number;
@@ -126,6 +127,30 @@ export default function PricingLab() {
   const segmentOverride = segment && hurdleOverrides[segment] != null ? hurdleOverrides[segment] : undefined;
   const resolvedHurdle = segmentOverride ?? flatHurdle;
 
+  // Peer-cohort benchmark — reuses the metrics already loaded by risk.summary (rating / capital /
+  // pricing) + the deal's segment/sector. Focused on RAROC + priced rate vs the cohort. Segment is
+  // the only hard requirement; other metrics simply enrich the subject's percentile position.
+  const rating = sum?.rating ?? null;
+  const capital = sum?.capital ?? null;
+  const peerReady = !!(ref && segment);
+  const peersKey = [
+    ref, segment, rating?.finalGrade ?? "", rating?.pd ?? "", capital?.ead ?? "",
+    capital?.rwa ?? "", pricing?.raroc ?? "", pricing?.recommendedRate ?? "",
+  ].join(":");
+  const loadPeers = () =>
+    peers.adhoc({
+      segment,
+      sector: selectedApp?.sector,
+      grade: rating?.finalGrade,
+      pd: rating?.pd,
+      lgd: rating?.lgd,
+      ead: capital?.ead,
+      rwa: capital?.rwa,
+      raroc: pricing?.raroc,
+      rate: pricing?.recommendedRate,
+      excludeRef: ref,
+    });
+
   const handleOptimise = async () => {
     if (!ref) { notify("Select a deal first", true); return; }
     setBusy(true);
@@ -198,11 +223,10 @@ export default function PricingLab() {
     <div className="grid">
       {/* Governance banner */}
       <div className="gov-banner">
-        <h3>Optimise freely. The price of record stays preserved.</h3>
-        <div className="gb-sub">
+        <h3>Optimise freely. The price of record stays preserved. <InfoDot text={<>
           The goal-seek optimiser explores rate, fee and collateral mixes; concessions route through a
           maker-checker authority workflow. Through all of it, the <b>authoritative pricing is never overwritten</b>.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · scenario optimiser</span>
           <span className="gb-chip"><b>Human</b> · concession approval (SoD, 1–2 levels)</span>
@@ -213,17 +237,8 @@ export default function PricingLab() {
       {/* Deal selector + authoritative pricing stats */}
       <Card title="Deal selector" right={pricing ? <Unchanged label="PRICING OF RECORD · PRESERVED" /> : undefined}>
         <Field label="Application">
-          <select
-            value={ref}
-            onChange={(e) => { setRef(e.target.value); setResult(null); }}
-          >
-            <option value="">— select a deal —</option>
-            {(apps.data ?? []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>
-                {a.reference} · {a.counterpartyName} · {a.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={(v) => { setRef(v); setResult(null); }} placeholder="— select a deal —"
+            options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
         </Field>
 
         {ref && (
@@ -292,6 +307,25 @@ export default function PricingLab() {
             <div className="muted" style={{ marginTop: 10 }}>
               No PEER_PRICING benchmark configured for this segment/grade/product — showing the RAROC price only (fail-soft).
             </div>
+          )}
+        </Card>
+      )}
+
+      {/* Peer-cohort benchmark — RAROC + priced rate vs comparable booked exposures. */}
+      {ref && pricing && (
+        <Card
+          title="Peer comparison — RAROC & priced rate"
+          sub="How this deal's RAROC and priced rate sit against comparable booked exposures. Deterministic statistics over the real book; advisory context, never the pricing of record."
+          right={<DeterministicBadge label="advisory peer view" />}
+        >
+          {peerReady ? (
+            <PeerBenchmark key={peersKey} load={loadPeers} only={["raroc", "rate"]} />
+          ) : (
+            <EmptyState
+              glyph="◴"
+              title="Segment unavailable"
+              sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
+            />
           )}
         </Card>
       )}
@@ -639,7 +673,7 @@ export default function PricingLab() {
                       ? (k === "ftp" && typeof (v as any).ftp === "number"
                           ? `${fmt.pct((v as any).ftp)} · ${(v as any).source ?? ""}` +
                             ((v as any).behaviourType ? ` · ${(v as any).behaviourType} ${(v as any).behaviouralMonths}m` : "")
-                          : JSON.stringify(v))
+                          : Object.entries(v as Record<string, unknown>).map(([kk, vv]) => `${kk}: ${vv}`).join(" · "))
                       : numVal !== null
                       ? isRate
                         ? fmt.pct(numVal)

@@ -100,6 +100,14 @@ def make_cin():
     return "U" + f"{random.randint(0, 99999):05d}" + "MH2019PTC" + f"{random.randint(0, 999999):06d}"
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 def cp_body(name, **extra):
     b = {"legalName": name, "legalForm": "PRIVATE_LTD", "jurisdiction": "IN-RBI",
          "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
@@ -207,6 +215,7 @@ for h in hits:
     call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
          {"disposition": "FALSE_POSITIVE", "note": "weak partial match, no secondary identifier"},
          actor="compliance.officer")
+fill_min_profile(cp_full["id"], "rm.user")
 st, _ = call("POST", f"/counterparty/api/counterparties/{cp_full['id']}/kyc/verify", actor="compliance.officer")
 check("KYC verified", st == 200, f"{st}")
 st, before = call("GET", f"/counterparty/api/counterparties/{cp_full['id']}")

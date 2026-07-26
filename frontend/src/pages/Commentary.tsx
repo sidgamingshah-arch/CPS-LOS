@@ -8,7 +8,7 @@
 import { useState } from "react";
 import { origination, commentary, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Stat, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, Stat, useAsync } from "../ui";
 import { CitationList, normalizeCitations } from "../xai";
 
 // ── types ──────────────────────────────────────────────────────────────────
@@ -323,17 +323,8 @@ export default function Commentary() {
       {/* ── Deal selector ── */}
       <Card title="Deal selector">
         <Field label="Deal">
-          <select
-            value={selectedRef}
-            onChange={(e) => { setSelectedRef(e.target.value); }}
-          >
-            <option value="">— select deal —</option>
-            {(deals.data ?? []).map((d: any) => (
-              <option key={d.reference} value={d.reference}>
-                {d.reference} · {d.counterpartyName} · {d.status}
-              </option>
-            ))}
-          </select>
+          <Select value={selectedRef} onChange={setSelectedRef} placeholder="— select deal —"
+            options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
         </Field>
       </Card>
 

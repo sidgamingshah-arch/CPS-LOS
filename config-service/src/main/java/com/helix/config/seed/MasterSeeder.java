@@ -542,6 +542,85 @@ public class MasterSeeder implements CommandLineRunner {
         seedScoringApprovalPolicy();
         seedAnnexureTypes();
         seedPeerPricing();
+        seedBorrowerProfilePolicies();
+        seedLlmConfig();
+    }
+
+    // ---------------------------------------------------------------- LLM configuration (R4-G)
+
+    /**
+     * LLM_CONFIG master — the admin-editable OVERLAY on the boot {@code helix.llm.*} config
+     * (env / {@code config/llm.yml}), consumed by the governed LlmClient in every service. Seeded
+     * with an EMPTY payload on purpose: the overlay is a NO-OP until an admin configures a provider
+     * on the LLM-configuration screen, so the boot config stays authoritative out of the box (the
+     * default {@code provider=none} keeps every capability deterministic, and an operator who wired a
+     * real provider via env is NOT silently clobbered back to none by the seed). {@code LlmConfigClient}
+     * skips the overlay entirely while the payload is empty. The dedicated masked controller still
+     * surfaces sensible field defaults for the screen; the api-key never leaves the server.
+     */
+    private void seedLlmConfig() {
+        masters.seedActive("LLM_CONFIG", "DEFAULT", null, map());
+    }
+
+    // ---------------------------------------------------------------- borrower profile policy (R4-D)
+
+    /**
+     * BORROWER_PROFILE_POLICY master (R4-E: FIELD-LEVEL) — per tab, a list of field overrides
+     * {@code fields:[{key, mandatory, hidden}]}. A field defaults to visible + optional unless the
+     * policy lists it; {@code mandatory:true} HARD-GATES CDD sign-off (an incomplete mandatory field
+     * → 409), {@code hidden:true} removes the field from the screen. Resolved by counterparty-service
+     * per jurisdiction+segment; recordKey precedence {@code "<JUR>:<SEGMENT>"} → {@code "<JUR>"} →
+     * {@code "DEFAULT"}. Admin-editable (maker-checker) via the Borrower Profile Policy editor.
+     *
+     * <p>DEFAULT + AE-CBUAE are seeded fully advisory (no mandatory field). IN-RBI is a
+     * curated-minimal hard gate: incorporation date, ownership type and customer risk category must
+     * be captured before sign-off — a deliberate, tightenable default, never retroactively blocking
+     * more than those three. It is a data-quality gate, never a credit figure.</p>
+     */
+    private void seedBorrowerProfilePolicies() {
+        // FIELD-LEVEL policy: each tab lists field overrides {key, mandatory, hidden}. A field the
+        // policy doesn't list defaults to mandatory:false, hidden:false — the screen renders the full
+        // known field set and applies these overrides. mandatory:true HARD-GATES CDD sign-off;
+        // hidden:true removes the field from the screen. All admin-editable (maker-checker).
+
+        // DEFAULT + AE-CBUAE — advisory (no mandatory field, nothing gated).
+        java.util.List<Map<String, Object>> advisory = java.util.List.of(
+                tabF("constitution", "Constitution & Registration"),
+                tabF("addresses", "Addresses & Contact"),
+                tabF("business", "Business Profile"),
+                tabF("management", "Management & Governance"),
+                tabF("ownership", "Ownership & Group"),
+                tabF("banking", "Banking & Credit"),
+                tabF("compliance", "Compliance & Regulatory"));
+        masters.seedActive("BORROWER_PROFILE_POLICY", "DEFAULT", null, map(
+                "label", "Default borrower-profile policy (advisory)", "jurisdiction", "DEFAULT", "segment", "", "tabs", advisory));
+        masters.seedActive("BORROWER_PROFILE_POLICY", "AE-CBUAE", null, map(
+                "label", "UAE (CBUAE) borrower-profile policy (advisory)", "jurisdiction", "AE-CBUAE", "segment", "", "tabs", advisory));
+
+        // IN-RBI — curated-minimal HARD gate: incorporation date + ownership type + customer risk
+        // category must be captured before CDD sign-off. Everything else advisory. Tighten per field
+        // any time in the admin policy editor.
+        masters.seedActive("BORROWER_PROFILE_POLICY", "IN-RBI", null, map(
+                "label", "India (RBI) borrower-profile policy", "jurisdiction", "IN-RBI", "segment", "",
+                "tabs", java.util.List.of(
+                        tabF("constitution", "Constitution & Registration",
+                                field("incorporationDate", true, false), field("ownershipType", true, false)),
+                        tabF("addresses", "Addresses & Contact"),
+                        tabF("business", "Business Profile"),
+                        tabF("management", "Management & Governance"),
+                        tabF("ownership", "Ownership & Group"),
+                        tabF("banking", "Banking & Credit"),
+                        tabF("compliance", "Compliance & Regulatory",
+                                field("customerRiskCategory", true, false)))));
+    }
+
+    @SafeVarargs
+    private final Map<String, Object> tabF(String key, String label, Map<String, Object>... fields) {
+        return map("key", key, "label", label, "fields", java.util.List.of(fields));
+    }
+
+    private Map<String, Object> field(String key, boolean mandatory, boolean hidden) {
+        return map("key", key, "mandatory", mandatory, "hidden", hidden);
     }
 
     // ---------------------------------------------------------------- peer / benchmark pricing

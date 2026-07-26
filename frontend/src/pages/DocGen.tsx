@@ -16,7 +16,7 @@
 import { useState } from "react";
 import { origination, docs, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, useAsync } from "../ui";
 
 /** Shape of a generated document as returned by docs.list / docs.generate */
 type GeneratedDocument = {
@@ -192,17 +192,8 @@ export default function DocGen() {
       <Card title="Document Generation" sub="Select a deal to manage its generated documents."
         right={<GovFlow ai="AI DRAFTS" human="HUMAN CONFIRMS" note="confirmation locks the document" />}>
         <Field label="Deal reference">
-          <select
-            value={ref}
-            onChange={(e) => { setRef(e.target.value); setSelectedId(null); }}
-          >
-            <option value="">— pick a deal —</option>
-            {(apps.data ?? []).map((a: any) => (
-              <option key={a.reference} value={a.reference}>
-                {a.reference} · {a.counterpartyName} · {a.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={(v) => { setRef(v); setSelectedId(null); }} placeholder="— pick a deal —"
+            options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
         </Field>
       </Card>
 
@@ -222,14 +213,8 @@ export default function DocGen() {
           <Card title="Generate document" sub="Pick a template and generate a new DRAFT.">
             <div className="grid cols-2">
               <Field label="Template">
-                <select value={genTemplate} onChange={(e) => setGenTemplate(e.target.value)}>
-                  <option value="">— select template —</option>
-                  {(templates.data ?? []).map((t: any) => (
-                    <option key={t.recordKey} value={t.recordKey}>
-                      {t.recordKey} ({t.format}) — {(t.clauses ?? []).length} clauses
-                    </option>
-                  ))}
-                </select>
+                <Select value={genTemplate} onChange={setGenTemplate} placeholder="— select template —"
+                  options={(templates.data ?? []).map((t: any) => ({ code: String(t.recordKey), label: `${t.recordKey} (${t.format}) — ${(t.clauses ?? []).length} clauses` }))} />
               </Field>
               <div style={{ display: "flex", alignItems: "flex-end" }}>
                 <Button onClick={handleGenerate} busy={genBusy} disabled={!genTemplate || !ref}>
@@ -371,14 +356,8 @@ export default function DocGen() {
                     <Card title="Add clause" sub="Pick a standard T&C clause from the library, or write a custom one.">
                       {(tncClauses.data ?? []).length > 0 && (
                         <Field label="T&C clause (library)" hint="Picking a library clause keys it automatically — no reference needed.">
-                          <select value={addTncKey} onChange={(e) => setAddTncKey(e.target.value)}>
-                            <option value="">— custom clause —</option>
-                            {(tncClauses.data ?? []).map((c: any) => (
-                              <option key={c.recordKey} value={c.recordKey}>
-                                {c.recordKey}{c.appliesTo ? ` (${c.appliesTo})` : ""}
-                              </option>
-                            ))}
-                          </select>
+                          <Select value={addTncKey} onChange={setAddTncKey} placeholder="— custom clause —" autoSingle={false}
+                            options={(tncClauses.data ?? []).map((c: any) => ({ code: String(c.recordKey), label: `${c.recordKey}${c.appliesTo ? ` (${c.appliesTo})` : ""}` }))} />
                         </Field>
                       )}
                       {!addTncKey && (

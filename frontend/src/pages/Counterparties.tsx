@@ -1,30 +1,32 @@
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { config, counterparty, fmt, initiation, masters, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, type Col, DataTable, EmptyState, Field, GovFlow,
-  humanize, InfoDot, Modal, QuickCreate, SimChip, statusTone, Tabs, Unchanged, useAsync,
+  AiBadge, Badge, Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, EmptyState, Field, GovFlow,
+  humanize, InfoDot, Modal, QuickCreate, Select, SimChip, statusTone, Tabs, Unchanged, useAsync,
 } from "../ui";
 import { useCodes } from "../code-values";
 import { differsFromCreator } from "../authz";
 
-// A SAMPLE ownership structure that pre-fills the UBO editor — a placeholder to edit, NOT real
-// data. The graph is whatever a human declares here; the backend runs a deterministic ownership
-// roll-up on it (no registry pull, no AI).
-const SAMPLE_UBO = JSON.stringify({
-  nodes: [
-    { key: "ROOT", name: "(this counterparty)", type: "ROOT", country: "IN", confidence: 1.0 },
-    { key: "HOLDCO", name: "Holding Co", type: "ENTITY", country: "IN", confidence: 1.0 },
-    { key: "P1", name: "Promoter One", type: "PERSON", country: "IN", confidence: 0.95 },
-    { key: "P2", name: "Promoter Two", type: "PERSON", country: "AE", confidence: 0.7 },
-  ],
-  edges: [
-    { parent: "HOLDCO", child: "ROOT", ownershipPct: 0.8 },
-    { parent: "P1", child: "HOLDCO", ownershipPct: 0.6 },
-    { parent: "P1", child: "ROOT", ownershipPct: 0.1 },
-    { parent: "P2", child: "HOLDCO", ownershipPct: 0.4 },
-  ],
-}, null, 2);
+// The declared ownership graph the UBO editor edits. Shape mirrors the backend resolve contract:
+// a flat node list + directed parent→child ownership edges. The graph is whatever a human declares
+// — not pulled from any registry and not AI-generated; the backend runs a deterministic roll-up.
+type UboNode = { key: string; name: string; type: "ROOT" | "ENTITY" | "PERSON"; country: string; confidence: number };
+type UboEdge = { parent: string; child: string; ownershipPct: number };
+
+// A SAMPLE ownership structure that pre-fills the editor — a placeholder to edit, NOT real data.
+const SAMPLE_UBO_NODES: UboNode[] = [
+  { key: "ROOT", name: "(this counterparty)", type: "ROOT", country: "IN", confidence: 1.0 },
+  { key: "HOLDCO", name: "Holding Co", type: "ENTITY", country: "IN", confidence: 1.0 },
+  { key: "P1", name: "Promoter One", type: "PERSON", country: "IN", confidence: 0.95 },
+  { key: "P2", name: "Promoter Two", type: "PERSON", country: "AE", confidence: 0.7 },
+];
+const SAMPLE_UBO_EDGES: UboEdge[] = [
+  { parent: "HOLDCO", child: "ROOT", ownershipPct: 0.8 },
+  { parent: "P1", child: "HOLDCO", ownershipPct: 0.6 },
+  { parent: "P1", child: "ROOT", ownershipPct: 0.1 },
+  { parent: "P2", child: "HOLDCO", ownershipPct: 0.4 },
+];
 
 /** RISK_FLAG recordKey -> the typed boolean field on the create request (the historical 6). */
 const KNOWN_FLAG_FIELD: Record<string, string> = {
@@ -58,6 +60,263 @@ function isProspect(c: any): boolean {
   return c?.recordType === "PROSPECT" || c?.lifecycleStatus === "DRAFT";
 }
 
+/**
+ * Read an advisory field from a doc-intel suggestion. The extractor may surface a value
+ * either as a top-level property or inside a `fields` map keyed by the profile field name;
+ * we look in both (fields map wins) and treat "" / null as "not returned". Advisory only —
+ * every consumer still human-confirms and nothing is auto-committed.
+ */
+function extractField(s: any, key: string): any {
+  if (!s) return undefined;
+  const fromFields = s.fields && typeof s.fields === "object" ? s.fields[key] : undefined;
+  const v = fromFields ?? s[key];
+  return v === "" || v == null ? undefined : v;
+}
+
+/** Normalise the extractor's directors[] (array of strings or {name,designation,din}) to a name list of objects. */
+function extractDirectors(s: any): { name: string; designation?: string; din?: string }[] {
+  const raw = extractField(s, "directors");
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((d: any) => (typeof d === "string" ? { name: d } : (d && typeof d === "object" ? d : null)))
+    .filter((d: any): d is { name: string; designation?: string; din?: string } => !!d && !!String(d.name || "").trim())
+    .map((d: any) => ({ name: String(d.name).trim(), designation: d.designation, din: d.din }));
+}
+
+/* ============================================================================
+   Extended borrower profile — a deep KYB profile edited across seven tabs. The
+   profile itself is a flat, all-optional BorrowerProfileData object; the backend
+   returns a DETERMINISTIC ProfileCompleteness alongside it that gates CDD sign-off
+   (no AI in this path). Child records (addresses / key persons / shareholding /
+   associates / facilities / ratings) reuse the exact .ubo-edit table idiom.
+   ============================================================================ */
+
+// Enum option sets from the backend contract (rendered verbatim in <select>s).
+const PERSON_TYPES = ["DIRECTOR", "PROMOTER", "KMP"];
+const HOLDER_CATEGORIES = ["PROMOTER", "PUBLIC", "INSTITUTIONAL", "FOREIGN", "GOVERNMENT", "OTHER"];
+const RELATIONSHIP_TYPES = ["PARENT", "SUBSIDIARY", "ASSOCIATE", "JV", "RELATED_PARTY"];
+const BANKING_ARRANGEMENTS = ["SOLE", "MULTIPLE", "CONSORTIUM"];
+const BUREAU_NAMES = ["CIBIL_COMMERCIAL", "CRIF", "EXPERIAN"];
+const RATING_AGENCIES = ["CRISIL", "ICRA", "CARE", "MOODYS", "SP", "FITCH"];
+const DEFAULTER_STATUSES = ["NONE", "SMA0", "SMA1", "SMA2", "NPA"];
+const MSME_CATEGORIES = ["MICRO", "SMALL", "MEDIUM", "NA"];
+const RISK_CATEGORIES = ["LOW", "MEDIUM", "HIGH"];
+
+// The seven extended-profile tabs, in order. Keys match ProfileCompleteness.tabs[].key.
+export const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
+  { key: "constitution", label: "Constitution" },
+  { key: "addresses", label: "Addresses & Contact" },
+  { key: "business", label: "Business" },
+  { key: "management", label: "Management" },
+  { key: "ownership", label: "Ownership & Group" },
+  { key: "banking", label: "Banking & Credit" },
+  { key: "compliance", label: "Compliance" },
+];
+const PROFILE_TAB_KEYS = PROFILE_TAB_DEFS.map((t) => t.key);
+
+/**
+ * The known profile field keys per tab — the single source of truth shared by (a) the
+ * policy-aware profile renderer below and (b) the Borrower Profile Policy editor
+ * (`BorrowerProfilePolicy.tsx`). Keys MUST match the field keys the profile tabs edit
+ * (scalars, boolean flags, and the child-record collection keys). Labels are for the
+ * policy editor's grid. Kept here so the two screens can never drift apart.
+ */
+export const PROFILE_POLICY_FIELDS: Record<string, { key: string; label: string }[]> = {
+  constitution: [
+    { key: "incorporationDate", label: "Incorporation date" },
+    { key: "commencementDate", label: "Commencement date" },
+    { key: "registrationAuthority", label: "Registration authority" },
+    { key: "placeOfIncorporation", label: "Place of incorporation" },
+    { key: "ownershipType", label: "Ownership type" },
+    { key: "listingStatus", label: "Listing status" },
+    { key: "stockExchange", label: "Stock exchange" },
+    { key: "stockTicker", label: "Stock ticker" },
+    { key: "marketCap", label: "Market cap" },
+    { key: "employeeCount", label: "Employee count" },
+    { key: "tan", label: "TAN" },
+    { key: "iec", label: "IEC" },
+    { key: "udyamRegistration", label: "Udyam registration" },
+    { key: "dunsNumber", label: "DUNS number" },
+    { key: "epfNumber", label: "EPF number" },
+    { key: "esicNumber", label: "ESIC number" },
+    { key: "swiftBic", label: "SWIFT / BIC" },
+    { key: "regulatoryLicenceNo", label: "Regulatory licence no" },
+  ],
+  addresses: [
+    { key: "phone", label: "Phone" },
+    { key: "email", label: "Email" },
+    { key: "website", label: "Website" },
+    { key: "addresses", label: "Addresses (table)" },
+  ],
+  business: [
+    { key: "industryCodeType", label: "Industry code type" },
+    { key: "industryCode", label: "Industry code" },
+    { key: "natureOfBusiness", label: "Nature of business" },
+    { key: "productsServices", label: "Products / services" },
+    { key: "yearsInBusiness", label: "Years in business" },
+    { key: "installedCapacity", label: "Installed capacity" },
+    { key: "capacityUtilisationPct", label: "Capacity utilisation %" },
+    { key: "exportPct", label: "Export %" },
+    { key: "keyCustomers", label: "Key customers" },
+    { key: "keySuppliers", label: "Key suppliers" },
+  ],
+  management: [
+    { key: "keyPersons", label: "Key persons (table)" },
+    { key: "statutoryAuditorName", label: "Statutory auditor name" },
+    { key: "auditorFirm", label: "Auditor firm" },
+    { key: "auditorSince", label: "Auditor since" },
+    { key: "auditQualificationNote", label: "Audit qualification note" },
+    { key: "lastAuditQualified", label: "Last audit qualified" },
+  ],
+  ownership: [
+    { key: "shareholding", label: "Shareholding (table)" },
+    { key: "associates", label: "Associates & group (table)" },
+  ],
+  banking: [
+    { key: "bankingArrangement", label: "Banking arrangement" },
+    { key: "leadBank", label: "Lead bank" },
+    { key: "dealingSince", label: "Dealing since" },
+    { key: "accountConductSummary", label: "Account conduct summary" },
+    { key: "existingFacilities", label: "Existing facilities (table)" },
+    { key: "bureauName", label: "Bureau name" },
+    { key: "bureauScore", label: "Bureau score" },
+    { key: "bureauReportDate", label: "Bureau report date" },
+    { key: "defaulterStatus", label: "Defaulter status" },
+    { key: "externalRatings", label: "External ratings (table)" },
+    { key: "pendingLitigation", label: "Pending litigation" },
+    { key: "willfulDefaulter", label: "Wilful defaulter" },
+    { key: "crilcReported", label: "CRILC reported" },
+    { key: "statutoryDuesDefault", label: "Statutory dues default" },
+  ],
+  compliance: [
+    { key: "fatcaStatus", label: "FATCA status" },
+    { key: "crsStatus", label: "CRS status" },
+    { key: "taxResidencyCountry", label: "Tax residency country" },
+    { key: "msmeCategory", label: "MSME category" },
+    { key: "prioritySectorCategory", label: "Priority-sector category" },
+    { key: "customerRiskCategory", label: "Customer risk category" },
+    { key: "prioritySector", label: "Priority sector" },
+    { key: "relatedPartyLending", label: "Related-party lending" },
+  ],
+};
+
+// A compact, editable child-record table — the exact .ubo-edit + .iconbtn + .scroll-x
+// idiom the UBO structured editor uses. "+ Add" appends a blank row; ✕ removes one.
+type CellKind = "text" | "number" | "date" | "select" | "bool";
+type CellSpec = { key: string; header: string; kind?: CellKind; options?: string[] };
+
+function RecordTable({ rows, specs, onAdd, onPatch, onRemove, addLabel }: {
+  rows: any[];
+  specs: CellSpec[];
+  onAdd: () => void;
+  onPatch: (index: number, patch: Record<string, unknown>) => void;
+  onRemove: (index: number) => void;
+  addLabel: string;
+}) {
+  return (
+    <>
+      <div className="scroll-x">
+        <table className="ubo-edit">
+          <thead>
+            <tr>
+              {specs.map((s) => <th key={s.key} className={s.kind === "number" ? "num" : undefined}>{s.header}</th>)}
+              <th aria-label="remove" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {specs.map((s) => {
+                  const v = r?.[s.key];
+                  const set = (val: unknown) => onPatch(i, { [s.key]: val });
+                  return (
+                    <td key={s.key} className={s.kind === "number" ? "num" : undefined}>
+                      {s.kind === "number" ? (
+                        <input type="number" value={v ?? ""}
+                          onChange={(e) => set(e.target.value === "" ? undefined : Number(e.target.value))} />
+                      ) : s.kind === "date" ? (
+                        <input type="date" value={v ?? ""} onChange={(e) => set(e.target.value || undefined)} />
+                      ) : s.kind === "bool" ? (
+                        <input type="checkbox" style={{ width: "auto" }} checked={!!v} onChange={(e) => set(e.target.checked)} />
+                      ) : s.kind === "select" ? (
+                        <Select value={v ?? ""} onChange={(val) => set(val || undefined)} placeholder="—"
+                          options={s.options || []} />
+                      ) : (
+                        <input value={v ?? ""} onChange={(e) => set(e.target.value)} />
+                      )}
+                    </td>
+                  );
+                })}
+                <td>
+                  <button className="btn subtle iconbtn" aria-label="Remove row" onClick={() => onRemove(i)}>✕</button>
+                </td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr><td colSpan={specs.length + 1} className="muted">None yet — use “{addLabel}”.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Button kind="subtle" onClick={onAdd}>{addLabel}</Button>
+    </>
+  );
+}
+
+// A tab label that reflects mandatory/complete state from ProfileCompleteness:
+// complete → green ✓, mandatory-but-incomplete → amber ●, else the plain label.
+function ProfileTabLabel({ base, t }: { base: string; t?: any }) {
+  if (!t) return <>{base}</>;
+  if (t.complete) return <>{base} <span style={{ color: "var(--ok)" }} aria-label="complete">✓</span></>;
+  if (t.mandatory) return <>{base} <span style={{ color: "var(--warn)" }} aria-label="mandatory, incomplete">●</span></>;
+  return <>{base}</>;
+}
+
+// The deterministic completeness meter shown atop every extended-profile tab.
+function ProfileMeter({ completeness }: { completeness: any }) {
+  if (!completeness) return null;
+  const pct = Math.max(0, Math.min(100, Math.round(completeness.overallPct ?? 0)));
+  const tone = pct >= 100 ? "ok" : pct >= 60 ? "warn" : "bad";
+  return (
+    <div className="card" style={{ margin: "0 0 12px" }}>
+      <div className="flexbetween">
+        <div>
+          <b style={{ fontSize: 13 }}>Profile completeness</b>
+          {completeness.basis && <div className="sub">{completeness.basis}</div>}
+        </div>
+        <span className="btnrow">
+          <DeterministicBadge label="DETERMINISTIC" />
+          {completeness.signOffBlocked
+            ? <Badge kind="warn">SIGN-OFF BLOCKED</Badge>
+            : <Badge kind="ok">SIGN-OFF READY</Badge>}
+        </span>
+      </div>
+      <div className="xai-conf" style={{ marginTop: 8 }}>
+        <div className="xai-conf-row">
+          <span className="xai-conf-label">Overall</span>
+          <span className={`xai-conf-val ${tone}`}>{pct}%</span>
+        </div>
+        <div className="xai-conf-track"><div className={`xai-conf-fill ${tone}`} style={{ width: `${pct}%` }} /></div>
+      </div>
+      <div className="prov-chips" style={{ marginTop: 10 }}>
+        {(completeness.tabs || []).map((t: any) => {
+          const done = !!t.complete;
+          const mandIncomplete = !done && !!t.mandatory;
+          const col = done ? "var(--ok)" : mandIncomplete ? "var(--warn)" : "var(--muted)";
+          return (
+            <span key={t.key} className="prov-chip" style={{ borderColor: col, color: col }}
+              title={`${t.label}${t.mandatory ? " (mandatory)" : ""} · ${t.filled}/${t.required} filled`}>
+              {done ? "✓" : mandIncomplete ? "●" : "○"} {t.label}{t.mandatory ? " *" : ""}{" "}
+              <small>{t.filled}/{t.required}</small>
+              {(t.missing || []).length > 0 && <InfoDot text={`Missing: ${(t.missing || []).join(", ")}`} />}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function Counterparties() {
   const { actor, notify } = useApp();
   const list = useAsync(() => counterparty.list(), []);
@@ -66,6 +325,13 @@ export default function Counterparties() {
   const countries = useCodes("COUNTRY");
   const jurisdictionsAsync = useAsync<any[]>(() => config.jurisdictions(), []);
   const jurisdictions = (jurisdictionsAsync.data || []) as any[];
+  // RBI-only onboarding: the create paths offer India (IN-RBI) only — CBUAE is excluded
+  // from onboarding (but remains available everywhere else, e.g. rule packs). If the
+  // jurisdictions list is empty/unreachable, default to a single IN-RBI option.
+  const onboardingJurisdictions: any[] = (() => {
+    const filtered = jurisdictions.filter((j: any) => j.code !== "AE-CBUAE");
+    return filtered.length ? filtered : [{ code: "IN-RBI" }];
+  })();
   const [selId, setSelId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [pulling, setPulling] = useState(false);
@@ -124,7 +390,7 @@ export default function Counterparties() {
                   fields={[
                     { name: "legalName", label: "Legal name", required: true, placeholder: "e.g. Meridian Steel Ltd" },
                     { name: "segment", label: "Segment", type: "select", options: segments.map((s) => ({ value: s.code, label: s.label })) },
-                    { name: "jurisdiction", label: "Jurisdiction", type: "select", options: jurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
+                    { name: "jurisdiction", label: "Jurisdiction", type: "select", options: onboardingJurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
                     { name: "sector", label: "Sector", type: "select", options: sectorOpts },
                     { name: "country", label: "Country", type: "select", options: countryOpts },
                   ]}
@@ -215,12 +481,14 @@ export default function Counterparties() {
       setExtracting(true);
       try {
         const s = await counterparty.extractDoc(file, undefined, actor);
+        // Only overwrite an identity field the parser actually returned — never clobber a
+        // value the user already typed (extractField() also reads the `fields` map).
         setF((prev: any) => ({
           ...prev,
-          legalName: s.legalName || prev.legalName,
-          registrationNo: s.registrationNo || prev.registrationNo,
-          cin: s.cin || prev.cin,
-          gstin: s.gstin || prev.gstin,
+          legalName: extractField(s, "legalName") ?? prev.legalName,
+          registrationNo: extractField(s, "registrationNo") ?? prev.registrationNo,
+          cin: extractField(s, "cin") ?? prev.cin,
+          gstin: extractField(s, "gstin") ?? prev.gstin,
         }));
         setDetected(s);
         notify(
@@ -284,14 +552,39 @@ export default function Counterparties() {
               />
             </label>
           </div>
-          {detected && (detected.incorporationDate || detected.registeredAddress || (detected.directors || []).length > 0) && (
-            <div className="prov-chips" style={{ marginTop: 8 }}>
-              <AiBadge label="ALSO DETECTED · advisory (not stored)" />
-              {detected.incorporationDate && <span className="prov-chip">incorporated · {detected.incorporationDate}</span>}
-              {detected.registeredAddress && <span className="prov-chip">address · {detected.registeredAddress}</span>}
-              {(detected.directors || []).length > 0 && <span className="prov-chip">directors · {detected.directors.join(", ")}</span>}
-            </div>
-          )}
+          {detected && (() => {
+            // Everything below is advisory + NOT stored by the create form — the identity fields
+            // above are the only ones this form persists. The richer profile fields (address,
+            // directors, PAN/LEI/TAN, contact, …) belong to the borrower profile, where a
+            // dedicated autofill (in the profile tabs) can pre-fill them into the editable state.
+            const dirs = extractDirectors(detected);
+            const chips: { k: string; label: string; v: string }[] = [];
+            const push = (k: string, label: string) => {
+              const v = extractField(detected, k);
+              if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+            };
+            push("pan", "PAN"); push("lei", "LEI"); push("tan", "TAN");
+            push("incorporationDate", "incorporated");
+            push("registeredAddress", "address");
+            push("ownershipType", "ownership"); push("listingStatus", "listing");
+            push("website", "website"); push("email", "email"); push("phone", "phone");
+            push("natureOfBusiness", "business");
+            const auditor = extractField(detected, "statutoryAuditorName") ?? extractField(detected, "statutoryAuditor");
+            if (auditor) chips.push({ k: "auditor", label: "auditor", v: String(auditor) });
+            if (dirs.length) chips.push({ k: "directors", label: "directors", v: dirs.map((d) => d.name).join(", ") });
+            if (chips.length === 0) return null;
+            return (
+              <div className="prov-chips" style={{ marginTop: 8 }}>
+                <AiBadge label="ALSO DETECTED · advisory (not stored)" />
+                {chips.map((c) => (
+                  <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v.length > 40 ? c.v.slice(0, 40) + "…" : c.v}</span>
+                ))}
+                <span className="sub" style={{ width: "100%", marginTop: 2 }}>
+                  Profile fields are pre-fillable from the borrower profile's own autofill after onboarding — human confirms, nothing auto-committed.
+                </span>
+              </div>
+            );
+          })()}
         </div>
         <Field label="Legal name" required>
           <input value={f.legalName} onChange={(e) => setF({ ...f, legalName: e.target.value })} placeholder="e.g. Meridian Steel Ltd" />
@@ -306,32 +599,23 @@ export default function Counterparties() {
           <Field label="GSTIN" hint="India GST identification number">
             <input value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} placeholder="15-char GSTIN" />
           </Field>
-          <Field label="Jurisdiction">
-            <select value={f.jurisdiction} onChange={(e) => setF({ ...f, jurisdiction: e.target.value })}>
-              {jurisdictions.map((j: any) => <option key={j.code} value={j.code}>{j.code}</option>)}
-            </select>
+          <Field label="Jurisdiction" hint="Onboarding is RBI (India) only.">
+            <Select value={f.jurisdiction} onChange={(v) => setF({ ...f, jurisdiction: v })}
+              options={onboardingJurisdictions.map((j: any) => ({ code: j.code, label: j.code }))} />
           </Field>
           <Field label="Segment">
-            <select value={f.segment} onChange={(e) => setF({ ...f, segment: e.target.value })}>
-              {segments.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="SEGMENT" value={f.segment} onChange={(v) => setF({ ...f, segment: v })} />
           </Field>
           <Field label="Sector">
-            <select value={f.sector} onChange={(e) => setF({ ...f, sector: e.target.value })}>
-              {sectors.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="SECTOR" value={f.sector} onChange={(v) => setF({ ...f, sector: v })} />
           </Field>
           <Field label="Country">
-            <select value={f.country} onChange={(e) => setF({ ...f, country: e.target.value })}>
-              {countries.map((s) => <option key={s.code} value={s.code}>{s.label}</option>)}
-            </select>
+            <CodeSelect domain="COUNTRY" value={f.country} onChange={(v) => setF({ ...f, country: v })} />
           </Field>
           <Field label="Relationship Manager (RM)" required
             hint="Owning RM — drives coverage & segregation-of-duties. Defaults server-side to the creator if unset.">
-            <select value={f.rmId} onChange={(e) => setF({ ...f, rmId: e.target.value })}>
-              <option value="">— select RM —</option>
-              {rmOptions.map((u) => <option key={u} value={u}>{u}</option>)}
-            </select>
+            <Select value={f.rmId} onChange={(v) => setF({ ...f, rmId: v })} placeholder="— select RM —"
+              options={rmOptions} />
           </Field>
           <Field label="Group (optional)" hint="Borrower-group tag for combined exposure / group decisioning">
             <input value={f.groupTag} onChange={(e) => setF({ ...f, groupTag: e.target.value })} placeholder="e.g. MERIDIAN_GROUP" />
@@ -511,12 +795,71 @@ export default function Counterparties() {
     const cp = useAsync(() => counterparty.get(id), [id]);
     const hits = useAsync(() => counterparty.screening(id), [id]);
     const ubo = useAsync(() => counterparty.ubo(id), [id]);
-    const [uboText, setUboText] = useState(SAMPLE_UBO);
+    const profileAsync = useAsync<any>(() => counterparty.profile(id), [id]);
+    const [uboNodes, setUboNodes] = useState<UboNode[]>(SAMPLE_UBO_NODES);
+    const [uboEdges, setUboEdges] = useState<UboEdge[]>(SAMPLE_UBO_EDGES);
     const [tab, setTab] = useState("profile");
+    // Editable local copy of BorrowerProfileData, seeded from the loaded view and
+    // re-seeded on every reload (so a save picks up server-side normalisation).
+    const [pform, setPform] = useState<any>(null);
+    const [savingProfile, setSavingProfile] = useState(false);
+    const [extractingProfile, setExtractingProfile] = useState(false);
+    const [profileDetected, setProfileDetected] = useState<any | null>(null);
+    useEffect(() => { if (profileAsync.data) setPform(profileAsync.data.profile || {}); }, [profileAsync.data]);
+    const completeness = profileAsync.data?.completeness;
+
+    // ---- resolved field-level policy (from the GET's `policy` block) ----
+    // Build tab → field → {hidden, mandatory}. A field NOT listed defaults to visible + optional.
+    // Defensive: absent/empty policy ⇒ everything renders exactly as before.
+    const policyByTab: Record<string, Record<string, { hidden?: boolean; mandatory?: boolean }>> = {};
+    for (const pt of (profileAsync.data?.policy?.tabs || [])) {
+      const m: Record<string, { hidden?: boolean; mandatory?: boolean }> = {};
+      for (const fld of (pt?.fields || [])) if (fld?.key) m[fld.key] = { hidden: !!fld.hidden, mandatory: !!fld.mandatory };
+      policyByTab[pt.key] = m;
+    }
+    const fieldPol = (tabKey: string, fieldKey: string) => policyByTab[tabKey]?.[fieldKey] || {};
+    const isHidden = (tabKey: string, fieldKey: string) => !!fieldPol(tabKey, fieldKey).hidden;
+    const isMand = (tabKey: string, fieldKey: string) => !!fieldPol(tabKey, fieldKey).mandatory;
+    // Policy-aware scalar field: hidden ⇒ not rendered; mandatory ⇒ the red `*` required affordance.
+    const PF = (tabKey: string, key: string, label: string, control: ReactNode, hint?: string): ReactNode =>
+      isHidden(tabKey, key) ? null
+        : <Field key={key} label={label} hint={hint} required={isMand(tabKey, key)}>{control}</Field>;
+    // Policy-aware boolean flag (hidden ⇒ not rendered; mandatory is not meaningful for a checkbox).
+    const PBool = (tabKey: string, key: string, label: string): ReactNode =>
+      isHidden(tabKey, key) ? null : boolField(key, label);
+    // A small red `*` heading affordance for a mandatory child-record collection.
+    const reqMark = (tabKey: string, key: string): ReactNode =>
+      isMand(tabKey, key) ? <span className="req" style={{ color: "var(--bad)" }} aria-hidden="true"> *</span> : null;
 
     const act = async (fn: () => Promise<any>, ok: string) => {
       try { await fn(); notify(ok); cp.reload(); hits.reload(); ubo.reload(); onChange(); }
       catch (e: any) { notify(e.message, true); }
+    };
+    const patchNode = (i: number, patch: Partial<UboNode>) =>
+      setUboNodes((ns) => ns.map((n, j) => (j === i ? { ...n, ...patch } : n)));
+    const patchEdge = (i: number, patch: Partial<UboEdge>) =>
+      setUboEdges((es) => es.map((e, j) => (j === i ? { ...e, ...patch } : e)));
+    const resolveUboGraph = () => {
+      // Client-side sanity checks before the deterministic backend roll-up (same {nodes,edges}
+      // contract the raw-JSON editor used — we just build it from the structured rows now).
+      // Drop fully-blank scaffolding rows (an untouched "+ Add party"/"+ Add link") so they don't
+      // reach the backend's @NotBlank check as an opaque 400.
+      const cleanNodes = uboNodes
+        .map((n) => ({ ...n, key: n.key.trim() }))
+        .filter((n) => n.key !== "" || n.name.trim() !== "");
+      if (cleanNodes.length === 0) { notify("Declare at least one party", true); return; }
+      const incomplete = cleanNodes.find((n) => !n.key || !n.name.trim());
+      if (incomplete) { notify("Each party needs both a key and a name", true); return; }
+      const keys = cleanNodes.map((n) => n.key);
+      if (new Set(keys).size !== keys.length) { notify("Party keys must be unique", true); return; }
+      const cleanEdges = uboEdges.filter((e) => e.parent || e.child);
+      const dangling = cleanEdges.find((e) => !keys.includes(e.parent) || !keys.includes(e.child));
+      if (dangling) { notify("Every ownership link must connect two declared parties", true); return; }
+      const body = {
+        nodes: cleanNodes,
+        edges: cleanEdges.map((e) => ({ parent: e.parent, child: e.child, ownershipPct: e.ownershipPct })),
+      };
+      act(() => counterparty.resolveUbo(id, body, actor), "UBO resolved");
     };
     const ingestFeed = async () => {
       const c = cp.data;
@@ -536,8 +879,135 @@ export default function Counterparties() {
         hits.reload();
       } catch (e: any) { notify(e.message, true); }
     };
+
+    // ---- extended-profile editing helpers (flat BorrowerProfileData) ----
+    const setP = (key: string, value: unknown) => setPform((p: any) => ({ ...(p || {}), [key]: value }));
+    const rowsOf = (key: string): any[] => (Array.isArray(pform?.[key]) ? pform[key] : []);
+    const addRow = (key: string, blank: any) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: [...(Array.isArray(p?.[key]) ? p[key] : []), blank] }));
+    const patchRow = (key: string, i: number, patch: any) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: (Array.isArray(p?.[key]) ? p[key] : []).map((r: any, j: number) => (j === i ? { ...r, ...patch } : r)) }));
+    const removeRow = (key: string, i: number) =>
+      setPform((p: any) => ({ ...(p || {}), [key]: (Array.isArray(p?.[key]) ? p[key] : []).filter((_: any, j: number) => j !== i) }));
+    // Scalar control builders (each returns a single element so Field can clone it for a11y).
+    const txt = (key: string, ph?: string) =>
+      <input value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value)} placeholder={ph} />;
+    const area = (key: string, ph?: string) =>
+      <textarea rows={2} value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value)} placeholder={ph} />;
+    const num = (key: string, ph?: string) =>
+      <input type="number" value={pform?.[key] ?? ""}
+        onChange={(e) => setP(key, e.target.value === "" ? undefined : Number(e.target.value))} placeholder={ph} />;
+    // Integer-typed backend fields (employeeCount / yearsInBusiness / bureauScore) — coerce to a
+    // whole number so a fractional entry can't 400 the whole-object PUT on Jackson Integer binding.
+    const int = (key: string, ph?: string) =>
+      <input type="number" step={1} value={pform?.[key] ?? ""}
+        onChange={(e) => setP(key, e.target.value === "" ? undefined : Math.trunc(Number(e.target.value)))} placeholder={ph} />;
+    const dte = (key: string) =>
+      <input type="date" value={pform?.[key] ?? ""} onChange={(e) => setP(key, e.target.value || undefined)} />;
+    const boolField = (key: string, label: string) => (
+      <label className="inline" style={{ fontSize: 13 }}>
+        <input type="checkbox" style={{ width: "auto" }} checked={!!pform?.[key]} onChange={(e) => setP(key, e.target.checked)} /> {label}
+      </label>
+    );
+    const selField = (key: string, options: string[]) => (
+      <Select value={pform?.[key] ?? ""} onChange={(v) => setP(key, v || undefined)} placeholder="— select —"
+        options={options} />
+    );
+    const csvField = (key: string, ph?: string) => (
+      <input
+        value={Array.isArray(pform?.[key]) ? pform[key].join(", ") : (pform?.[key] ?? "")}
+        onChange={(e) => setP(key, e.target.value.split(",").map((s) => s.trim()).filter(Boolean))}
+        placeholder={ph}
+      />
+    );
+    // AI EXTRACTS → HUMAN CONFIRMS (profile edition): upload a KYB doc; the parser's advisory
+    // suggestions PRE-FILL the editable profile state. We only fill a field the parser returned
+    // AND that the user hasn't already typed (never clobber). registeredAddress → an addresses[]
+    // row; directors[] → keyPersons[] rows (personType DIRECTOR). Nothing is committed until the
+    // human clicks Save — the completeness gate + PUT are unchanged.
+    const applyExtractionToProfile = (s: any) => {
+      setPform((prev: any) => {
+        const p = { ...(prev || {}) };
+        const fillIfEmpty = (k: string, v: any) => {
+          if (v == null || v === "") return;
+          if (p[k] == null || p[k] === "") p[k] = v;
+        };
+        // Statutory identifiers + constitution + contact + business fields the expanded doc-intel
+        // extractor can surface — map every one it recognises (advisory; never clobbers a typed value).
+        for (const k of [
+          "tan", "iec", "udyamRegistration", "dunsNumber",
+          "incorporationDate", "commencementDate", "registrationAuthority", "placeOfIncorporation",
+          "ownershipType", "listingStatus", "employeeCount",
+          "website", "email", "phone",
+          "natureOfBusiness", "industryCode",
+          "auditorFirm",
+        ]) {
+          fillIfEmpty(k, extractField(s, k));
+        }
+        fillIfEmpty("statutoryAuditorName", extractField(s, "statutoryAuditorName") ?? extractField(s, "statutoryAuditor"));
+        // registeredAddress → an addresses[] row (append; skip if the same line1 already exists).
+        const addr = extractField(s, "registeredAddress");
+        if (addr) {
+          const rows = Array.isArray(p.addresses) ? p.addresses : [];
+          if (!rows.some((r: any) => String(r?.line1 || "").trim() === String(addr).trim())) {
+            p.addresses = [...rows, { addressType: "REGISTERED", line1: String(addr), line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: rows.length === 0 }];
+          }
+        }
+        // directors[] → keyPersons[] rows (personType DIRECTOR); dedup on name, never remove existing.
+        const dirs = extractDirectors(s);
+        if (dirs.length) {
+          const rows = Array.isArray(p.keyPersons) ? p.keyPersons : [];
+          const have = new Set(rows.map((r: any) => String(r?.name || "").trim().toLowerCase()).filter(Boolean));
+          const adds = dirs
+            .filter((d) => !have.has(d.name.toLowerCase()))
+            .map((d) => ({ personType: "DIRECTOR", name: d.name, designation: d.designation || "", din: d.din || "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false }));
+          if (adds.length) p.keyPersons = [...rows, ...adds];
+        }
+        return p;
+      });
+    };
+    const handleProfileExtract = async (file: File) => {
+      setExtractingProfile(true);
+      try {
+        const s = await counterparty.extractDoc(file, undefined, actor);
+        applyExtractionToProfile(s);
+        setProfileDetected(s);
+        notify(
+          s?.contentDerived
+            ? "Profile fields pre-filled from the document — review & Save to commit"
+            : "No fields recognised in the document — enter the details manually",
+          !s?.contentDerived,
+        );
+      } catch (e: any) { notify(e.message, true); } finally { setExtractingProfile(false); }
+    };
+
+    const saveProfile = async () => {
+      if (!pform) return;
+      setSavingProfile(true);
+      try {
+        const v = await counterparty.saveProfile(id, pform, actor);
+        if (v?.profile) setPform(v.profile);
+        notify("Borrower profile saved");
+        profileAsync.reload();
+        onChange();
+      } catch (e: any) { notify(e.message, true); }
+      finally { setSavingProfile(false); }
+    };
+
     const c = cp.data;
     if (!c) return <Card title="Loading…"><div className="loading" /></Card>;
+
+    // Completeness-driven sign-off gate (deterministic; combined with the SoD gate below).
+    const sod = differsFromCreator(actor, c.createdBy);
+    const signOffBlocked = !!completeness?.signOffBlocked;
+    const labelForTab = (k: string) => {
+      const t = (completeness?.tabs || []).find((x: any) => x.key === k || x.label === k);
+      return t?.label || humanize(k);
+    };
+    const blockingLabels: string[] = (completeness?.blockingTabs || []).map(labelForTab);
+    const compByKey: Record<string, any> = {};
+    for (const t of (completeness?.tabs || [])) compByKey[t.key] = t;
+    const currentProfileTabLabel = PROFILE_TAB_DEFS.find((d) => d.key === tab)?.label ?? "profile";
 
     const prospect = isProspect(c);
 
@@ -555,6 +1025,10 @@ export default function Counterparties() {
               { key: "screening", label: `Screening${(hits.data || []).length ? ` · ${hits.data!.length}` : ""}` },
               { key: "ubo", label: "UBO graph" },
               { key: "fetch", label: "Data fetch" },
+              ...PROFILE_TAB_DEFS.map((d) => ({
+                key: d.key,
+                label: <ProfileTabLabel base={d.label} t={compByKey[d.key]} />,
+              })),
             ]}
           />
 
@@ -582,9 +1056,10 @@ export default function Counterparties() {
                   <div className="btnrow" style={{ marginTop: 8 }}>
                     <Button onClick={() => { setTab("screening"); act(() => counterparty.runScreening(id, actor), "Screening run"); }}>Run screening</Button>
                     <span className="authz-gate"
-                      title={differsFromCreator(actor, c.createdBy) ? undefined
-                        : "Requires a different signer than the creator — segregation of duties"}>
-                      <Button kind="ghost" disabled={c.kycStatus === "VERIFIED" || !differsFromCreator(actor, c.createdBy)}
+                      title={!sod ? "Requires a different signer than the creator — segregation of duties"
+                        : signOffBlocked ? `Complete mandatory profile tabs before sign-off: ${blockingLabels.join(", ")}`
+                        : undefined}>
+                      <Button kind="ghost" disabled={c.kycStatus === "VERIFIED" || !sod || signOffBlocked}
                         onClick={() => act(() => counterparty.verifyKyc(id, actor), "KYC verified — CDD tier signed off")}>Sign off CDD / Verify KYC</Button>
                     </span>
                     <Button kind="danger" disabled={c.lifecycleStatus === "CLOSED"}
@@ -593,6 +1068,11 @@ export default function Counterparties() {
                         if (reason) act(() => counterparty.close(id, { reason }, actor), "Relationship closed");
                       }}>{c.lifecycleStatus === "CLOSED" ? "Closed" : "Close relationship"}</Button>
                   </div>
+                  {signOffBlocked && blockingLabels.length > 0 && (
+                    <div className="gate" style={{ marginTop: 8 }}>
+                      Complete mandatory tabs ({blockingLabels.join(", ")}) before sign-off.
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -660,21 +1140,375 @@ export default function Counterparties() {
                 </table>
               )}
               <div className="spacer" />
-              <Field label="Declared ownership structure (editable JSON)"
-                hint="Pre-filled with a SAMPLE placeholder — replace with the counterparty's declared structure.">
-                <textarea rows={8} className="mono" value={uboText} onChange={(e) => setUboText(e.target.value)} />
-              </Field>
-              <div style={{ margin: "4px 0" }}><SimChip label="SAMPLE" title="This is a placeholder ownership structure to edit — not real data." /> sample structure — edit before resolving</div>
-              <Button kind="ghost" onClick={() => {
-                try { const body = JSON.parse(uboText); act(() => counterparty.resolveUbo(id, body, actor), "UBO resolved"); }
-                catch { notify("Invalid JSON", true); }
-              }}>Resolve UBO graph</Button>
+              {/* STRUCTURED ownership editor — replaces the old raw-JSON textarea. The human declares
+                  parties + directed ownership links in a form; we assemble the {nodes,edges} the
+                  deterministic backend roll-up expects. No JSON on screen. */}
+              <div className="flexbetween" style={{ marginBottom: 4 }}>
+                <b style={{ fontSize: 13 }}>Declared ownership structure</b>
+                <span className="sub"><SimChip label="SAMPLE" title="Placeholder ownership structure to edit — not real data." /> edit before resolving</span>
+              </div>
+
+              <div className="sub" style={{ margin: "8px 0 4px" }}>
+                Parties
+                <InfoDot text="Every party in the ownership chain: the counterparty itself (ROOT), intermediate holding entities (ENTITY) and natural-person promoters (PERSON). Confidence 0–1 is how certain the declared identity is; low-confidence persons are routed to review." />
+              </div>
+              <div className="scroll-x">
+                <table className="ubo-edit">
+                  <thead><tr><th>Key</th><th>Name</th><th>Type</th><th>Country</th><th className="num">Confidence</th><th aria-label="remove" /></tr></thead>
+                  <tbody>
+                    {uboNodes.map((n, i) => (
+                      <tr key={i}>
+                        <td><input value={n.key} onChange={(e) => patchNode(i, { key: e.target.value.replace(/\s+/g, "") })} placeholder="KEY" /></td>
+                        <td><input value={n.name} onChange={(e) => patchNode(i, { name: e.target.value })} placeholder="Legal / person name" /></td>
+                        <td>
+                          <select value={n.type} onChange={(e) => patchNode(i, { type: e.target.value as UboNode["type"] })}>
+                            <option value="ROOT">ROOT</option>
+                            <option value="ENTITY">ENTITY</option>
+                            <option value="PERSON">PERSON</option>
+                          </select>
+                        </td>
+                        <td><input value={n.country} onChange={(e) => patchNode(i, { country: e.target.value })} placeholder="IN" /></td>
+                        <td className="num"><input type="number" min={0} max={1} step={0.05} value={n.confidence}
+                          onChange={(e) => patchNode(i, { confidence: Number(e.target.value) })} /></td>
+                        <td><button className="btn subtle iconbtn" aria-label="Remove party"
+                          onClick={() => { setUboNodes((ns) => ns.filter((_, j) => j !== i)); }}>✕</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Button kind="subtle" onClick={() => setUboNodes((ns) => [...ns, { key: "", name: "", type: "PERSON", country: c.country || "IN", confidence: 0.9 }])}>+ Add party</Button>
+
+              <div className="sub" style={{ margin: "14px 0 4px" }}>
+                Ownership links
+                <InfoDot text="A directed “parent owns child” link with the ownership fraction (0–1, e.g. 0.6 = 60%). Effective ownership is the deterministic product of fractions along every path to a party; ≥10% flags a UBO." />
+              </div>
+              <div className="scroll-x">
+                <table className="ubo-edit">
+                  <thead><tr><th>Parent (owner)</th><th>Child (owned)</th><th className="num">Ownership</th><th aria-label="remove" /></tr></thead>
+                  <tbody>
+                    {uboEdges.map((ed, i) => (
+                      <tr key={i}>
+                        <td>
+                          <select value={ed.parent} onChange={(e) => patchEdge(i, { parent: e.target.value })}>
+                            <option value="">— select —</option>
+                            {uboNodes.map((n, j) => <option key={j} value={n.key}>{n.key || "(unnamed)"}</option>)}
+                          </select>
+                        </td>
+                        <td>
+                          <select value={ed.child} onChange={(e) => patchEdge(i, { child: e.target.value })}>
+                            <option value="">— select —</option>
+                            {uboNodes.map((n, j) => <option key={j} value={n.key}>{n.key || "(unnamed)"}</option>)}
+                          </select>
+                        </td>
+                        <td className="num"><input type="number" min={0} max={1} step={0.05} value={ed.ownershipPct}
+                          onChange={(e) => patchEdge(i, { ownershipPct: Number(e.target.value) })} /></td>
+                        <td><button className="btn subtle iconbtn" aria-label="Remove link"
+                          onClick={() => { setUboEdges((es) => es.filter((_, j) => j !== i)); }}>✕</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Button kind="subtle" onClick={() => setUboEdges((es) => [...es, { parent: "", child: "", ownershipPct: 0 }])}>+ Add link</Button>
+
+              <div className="spacer" />
+              <Button onClick={resolveUboGraph}>Resolve UBO graph</Button>
             </div>
           )}
 
           {tab === "fetch" && (
             <div role="tabpanel" id="tabpanel-fetch" aria-labelledby="tab-fetch">
               <AutoFetch id={id} />
+            </div>
+          )}
+
+          {PROFILE_TAB_KEYS.includes(tab) && (
+            <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
+              <ProfileMeter completeness={completeness} />
+              {/* AI EXTRACTS → HUMAN CONFIRMS: doc-intel autofill for the borrower profile. Advisory,
+                  editable, nothing auto-committed — it only pre-fills the editable state; the human
+                  reviews and clicks Save. Fields already typed are never clobbered. */}
+              <div className="card" style={{ margin: "0 0 12px", background: "var(--ai-soft)", borderStyle: "dashed" }}>
+                <div className="flexbetween" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <div className="flexbetween" style={{ gap: 8, justifyContent: "flex-start" }}>
+                      <b style={{ fontSize: 13 }}>Autofill profile from a document</b>
+                      <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="KYB doc · advisory · editable · nothing auto-committed" />
+                    </div>
+                    <div className="sub" style={{ marginTop: 4 }}>
+                      Upload a KYB document (PDF or text). The parser suggests identity, constitution,
+                      contact and management fields — including the registered address (added as an
+                      address row) and directors (added as key persons). Review and Save to commit.
+                    </div>
+                  </div>
+                  <label className="btn subtle" style={{ cursor: extractingProfile ? "wait" : "pointer", whiteSpace: "nowrap" }}>
+                    {extractingProfile ? "Extracting…" : "⇪ Upload document"}
+                    <input
+                      type="file"
+                      accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
+                      style={{ display: "none" }}
+                      disabled={extractingProfile}
+                      onChange={(e) => { const file = e.target.files?.[0]; if (file) handleProfileExtract(file); e.currentTarget.value = ""; }}
+                    />
+                  </label>
+                </div>
+                {profileDetected && (() => {
+                  // Advisory chips for values with NO profile field to fill (e.g. PAN / LEI) — shown
+                  // for the human's awareness only; not stored anywhere.
+                  const chips: { k: string; label: string; v: string }[] = [];
+                  const push = (k: string, label: string) => {
+                    const v = extractField(profileDetected, k);
+                    if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+                  };
+                  push("pan", "PAN"); push("lei", "LEI");
+                  if (chips.length === 0) return null;
+                  return (
+                    <div className="prov-chips" style={{ marginTop: 8 }}>
+                      <AiBadge label="ALSO DETECTED · advisory (no profile field)" />
+                      {chips.map((c) => <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v}</span>)}
+                    </div>
+                  );
+                })()}
+              </div>
+              {!pform ? <div className="loading" /> : (
+                <>
+                  {tab === "constitution" && (
+                    <div className="grid cols-2">
+                      {PF("constitution", "incorporationDate", "Incorporation date", dte("incorporationDate"))}
+                      {PF("constitution", "commencementDate", "Commencement date", dte("commencementDate"))}
+                      {PF("constitution", "registrationAuthority", "Registration authority", txt("registrationAuthority"))}
+                      {PF("constitution", "placeOfIncorporation", "Place of incorporation", txt("placeOfIncorporation"))}
+                      {PF("constitution", "ownershipType", "Ownership type", txt("ownershipType"), "e.g. Private / Public / Government / Foreign")}
+                      {PF("constitution", "listingStatus", "Listing status", txt("listingStatus"), "e.g. Listed / Unlisted")}
+                      {PF("constitution", "stockExchange", "Stock exchange", txt("stockExchange"))}
+                      {PF("constitution", "stockTicker", "Stock ticker", txt("stockTicker"))}
+                      {PF("constitution", "marketCap", "Market cap", num("marketCap"))}
+                      {PF("constitution", "employeeCount", "Employee count", int("employeeCount"))}
+                      {PF("constitution", "tan", "TAN", txt("tan"))}
+                      {PF("constitution", "iec", "IEC", txt("iec"))}
+                      {PF("constitution", "udyamRegistration", "Udyam registration", txt("udyamRegistration"))}
+                      {PF("constitution", "dunsNumber", "DUNS number", txt("dunsNumber"))}
+                      {PF("constitution", "epfNumber", "EPF number", txt("epfNumber"))}
+                      {PF("constitution", "esicNumber", "ESIC number", txt("esicNumber"))}
+                      {PF("constitution", "swiftBic", "SWIFT / BIC", txt("swiftBic"))}
+                      {PF("constitution", "regulatoryLicenceNo", "Regulatory licence no", txt("regulatoryLicenceNo"))}
+                    </div>
+                  )}
+
+                  {tab === "addresses" && (
+                    <>
+                      <div className="grid cols-2">
+                        {PF("addresses", "phone", "Phone", txt("phone"))}
+                        {PF("addresses", "email", "Email", txt("email"))}
+                        {PF("addresses", "website", "Website", txt("website"))}
+                      </div>
+                      {!isHidden("addresses", "addresses") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>Addresses{reqMark("addresses", "addresses")}</div>
+                          <RecordTable
+                            rows={rowsOf("addresses")}
+                            specs={[
+                              { key: "addressType", header: "Type" },
+                              { key: "line1", header: "Line 1" },
+                              { key: "line2", header: "Line 2" },
+                              { key: "city", header: "City" },
+                              { key: "state", header: "State" },
+                              { key: "country", header: "Country" },
+                              { key: "postalCode", header: "Postal" },
+                              { key: "primary", header: "Primary", kind: "bool" },
+                            ]}
+                            onAdd={() => addRow("addresses", { addressType: "", line1: "", line2: "", city: "", state: "", country: c.country || "", postalCode: "", primary: false })}
+                            onPatch={(i, patch) => patchRow("addresses", i, patch)}
+                            onRemove={(i) => removeRow("addresses", i)}
+                            addLabel="+ Add address"
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {tab === "business" && (
+                    <div className="grid cols-2">
+                      {PF("business", "industryCodeType", "Industry code type", txt("industryCodeType"), "e.g. NIC / SIC / NAICS")}
+                      {PF("business", "industryCode", "Industry code", txt("industryCode"))}
+                      {PF("business", "natureOfBusiness", "Nature of business", area("natureOfBusiness"))}
+                      {PF("business", "productsServices", "Products / services", area("productsServices"))}
+                      {PF("business", "yearsInBusiness", "Years in business", int("yearsInBusiness"))}
+                      {PF("business", "installedCapacity", "Installed capacity", txt("installedCapacity"))}
+                      {PF("business", "capacityUtilisationPct", "Capacity utilisation %", num("capacityUtilisationPct"))}
+                      {PF("business", "exportPct", "Export %", num("exportPct"))}
+                      {PF("business", "keyCustomers", "Key customers", csvField("keyCustomers"), "comma-separated")}
+                      {PF("business", "keySuppliers", "Key suppliers", csvField("keySuppliers"), "comma-separated")}
+                    </div>
+                  )}
+
+                  {tab === "management" && (
+                    <>
+                      {!isHidden("management", "keyPersons") && (
+                        <>
+                          <div className="sub" style={{ margin: "0 0 4px" }}>Key persons (directors · promoters · KMP){reqMark("management", "keyPersons")}</div>
+                          <RecordTable
+                            rows={rowsOf("keyPersons")}
+                            specs={[
+                              { key: "personType", header: "Type", kind: "select", options: PERSON_TYPES },
+                              { key: "name", header: "Name" },
+                              { key: "designation", header: "Designation" },
+                              { key: "din", header: "DIN" },
+                              { key: "sinceDate", header: "Since", kind: "date" },
+                              { key: "experienceYears", header: "Exp (yrs)", kind: "number" },
+                              { key: "background", header: "Background" },
+                              { key: "netWorth", header: "Net worth", kind: "number" },
+                              { key: "pep", header: "PEP", kind: "bool" },
+                            ]}
+                            onAdd={() => addRow("keyPersons", { personType: "DIRECTOR", name: "", designation: "", din: "", sinceDate: "", experienceYears: undefined, background: "", netWorth: undefined, pep: false })}
+                            onPatch={(i, patch) => patchRow("keyPersons", i, patch)}
+                            onRemove={(i) => removeRow("keyPersons", i)}
+                            addLabel="+ Add person"
+                          />
+                        </>
+                      )}
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        {PF("management", "statutoryAuditorName", "Statutory auditor name", txt("statutoryAuditorName"))}
+                        {PF("management", "auditorFirm", "Auditor firm", txt("auditorFirm"))}
+                        {PF("management", "auditorSince", "Auditor since", dte("auditorSince"))}
+                        {PF("management", "auditQualificationNote", "Audit qualification note", area("auditQualificationNote"))}
+                      </div>
+                      <div style={{ marginTop: 8 }}>{PBool("management", "lastAuditQualified", "Last audit qualified")}</div>
+                    </>
+                  )}
+
+                  {tab === "ownership" && (
+                    <>
+                      {!isHidden("ownership", "shareholding") && (
+                        <>
+                          <div className="sub" style={{ margin: "0 0 4px" }}>Shareholding pattern{reqMark("ownership", "shareholding")}</div>
+                          <RecordTable
+                            rows={rowsOf("shareholding")}
+                            specs={[
+                              { key: "holderCategory", header: "Category", kind: "select", options: HOLDER_CATEGORIES },
+                              { key: "holderName", header: "Holder" },
+                              { key: "percentage", header: "%", kind: "number" },
+                              { key: "pledgedPercentage", header: "Pledged %", kind: "number" },
+                            ]}
+                            onAdd={() => addRow("shareholding", { holderCategory: "PROMOTER", holderName: "", percentage: undefined, pledgedPercentage: undefined })}
+                            onPatch={(i, patch) => patchRow("shareholding", i, patch)}
+                            onRemove={(i) => removeRow("shareholding", i)}
+                            addLabel="+ Add shareholder"
+                          />
+                        </>
+                      )}
+                      {!isHidden("ownership", "associates") && (
+                        <>
+                          <div className="sub" style={{ margin: "14px 0 4px" }}>Associates &amp; group entities{reqMark("ownership", "associates")}</div>
+                          <RecordTable
+                            rows={rowsOf("associates")}
+                            specs={[
+                              { key: "name", header: "Name" },
+                              { key: "relationshipType", header: "Relationship", kind: "select", options: RELATIONSHIP_TYPES },
+                              { key: "stakePct", header: "Stake %", kind: "number" },
+                              { key: "country", header: "Country" },
+                              { key: "hasExposure", header: "Exposure", kind: "bool" },
+                              { key: "notes", header: "Notes" },
+                            ]}
+                            onAdd={() => addRow("associates", { name: "", relationshipType: "SUBSIDIARY", stakePct: undefined, country: "", hasExposure: false, notes: "" })}
+                            onPatch={(i, patch) => patchRow("associates", i, patch)}
+                            onRemove={(i) => removeRow("associates", i)}
+                            addLabel="+ Add associate"
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {tab === "banking" && (
+                    <>
+                      <div className="grid cols-2">
+                        {PF("banking", "bankingArrangement", "Banking arrangement", selField("bankingArrangement", BANKING_ARRANGEMENTS))}
+                        {PF("banking", "leadBank", "Lead bank", txt("leadBank"))}
+                        {PF("banking", "dealingSince", "Dealing since", dte("dealingSince"))}
+                        {PF("banking", "accountConductSummary", "Account conduct summary", area("accountConductSummary"))}
+                      </div>
+                      {!isHidden("banking", "existingFacilities") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>Existing facilities (other lenders){reqMark("banking", "existingFacilities")}</div>
+                          <RecordTable
+                            rows={rowsOf("existingFacilities")}
+                            specs={[
+                              { key: "lenderName", header: "Lender" },
+                              { key: "facilityType", header: "Type" },
+                              { key: "sanctionedLimit", header: "Sanctioned", kind: "number" },
+                              { key: "outstanding", header: "Outstanding", kind: "number" },
+                              { key: "security", header: "Security" },
+                              { key: "conduct", header: "Conduct" },
+                              { key: "asOfDate", header: "As of", kind: "date" },
+                            ]}
+                            onAdd={() => addRow("existingFacilities", { lenderName: "", facilityType: "", sanctionedLimit: undefined, outstanding: undefined, security: "", conduct: "", asOfDate: "" })}
+                            onPatch={(i, patch) => patchRow("existingFacilities", i, patch)}
+                            onRemove={(i) => removeRow("existingFacilities", i)}
+                            addLabel="+ Add facility"
+                          />
+                        </>
+                      )}
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        {PF("banking", "bureauName", "Bureau name", selField("bureauName", BUREAU_NAMES))}
+                        {PF("banking", "bureauScore", "Bureau score", int("bureauScore"))}
+                        {PF("banking", "bureauReportDate", "Bureau report date", dte("bureauReportDate"))}
+                        {PF("banking", "defaulterStatus", "Defaulter status", selField("defaulterStatus", DEFAULTER_STATUSES))}
+                      </div>
+                      {!isHidden("banking", "externalRatings") && (
+                        <>
+                          <div className="sub" style={{ margin: "12px 0 4px" }}>External ratings{reqMark("banking", "externalRatings")}</div>
+                          <RecordTable
+                            rows={rowsOf("externalRatings")}
+                            specs={[
+                              { key: "agency", header: "Agency", kind: "select", options: RATING_AGENCIES },
+                              { key: "rating", header: "Rating" },
+                              { key: "outlook", header: "Outlook" },
+                              { key: "ratedInstrument", header: "Instrument" },
+                              { key: "ratingDate", header: "Date", kind: "date" },
+                            ]}
+                            onAdd={() => addRow("externalRatings", { agency: "CRISIL", rating: "", outlook: "", ratedInstrument: "", ratingDate: "" })}
+                            onPatch={(i, patch) => patchRow("externalRatings", i, patch)}
+                            onRemove={(i) => removeRow("externalRatings", i)}
+                            addLabel="+ Add rating"
+                          />
+                        </>
+                      )}
+                      <div className="grid cols-2" style={{ marginTop: 12 }}>
+                        {PF("banking", "pendingLitigation", "Pending litigation", area("pendingLitigation"))}
+                      </div>
+                      <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
+                        {PBool("banking", "willfulDefaulter", "Wilful defaulter")}
+                        {PBool("banking", "crilcReported", "CRILC reported")}
+                        {PBool("banking", "statutoryDuesDefault", "Statutory dues default")}
+                      </div>
+                    </>
+                  )}
+
+                  {tab === "compliance" && (
+                    <>
+                      <div className="grid cols-2">
+                        {PF("compliance", "fatcaStatus", "FATCA status", txt("fatcaStatus"))}
+                        {PF("compliance", "crsStatus", "CRS status", txt("crsStatus"))}
+                        {PF("compliance", "taxResidencyCountry", "Tax residency country", txt("taxResidencyCountry"))}
+                        {PF("compliance", "msmeCategory", "MSME category", selField("msmeCategory", MSME_CATEGORIES))}
+                        {PF("compliance", "prioritySectorCategory", "Priority-sector category", txt("prioritySectorCategory"))}
+                        {PF("compliance", "customerRiskCategory", "Customer risk category", selField("customerRiskCategory", RISK_CATEGORIES))}
+                      </div>
+                      <div className="btnrow" style={{ marginTop: 8, gap: 16 }}>
+                        {PBool("compliance", "prioritySector", "Priority sector")}
+                        {PBool("compliance", "relatedPartyLending", "Related-party lending")}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="btnrow" style={{ marginTop: 14, alignItems: "center" }}>
+                    <Button onClick={saveProfile} busy={savingProfile}>Save {currentProfileTabLabel}</Button>
+                    <span className="sub">Saves the full borrower profile · deterministic completeness, no AI in this path.</span>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </Card>

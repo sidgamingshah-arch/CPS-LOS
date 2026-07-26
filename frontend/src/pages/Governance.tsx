@@ -11,7 +11,7 @@
 import { useState } from "react";
 import { config, governance, masters } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, InfoDot, Select, useAsync } from "../ui";
 
 export default function Governance() {
   const { actor, notify } = useApp();
@@ -72,13 +72,12 @@ export default function Governance() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <h3>AI off-switch — capability-level, jurisdiction-overridable.</h3>
-        <div className="gb-sub">
+        <h3>AI off-switch — capability-level, jurisdiction-overridable. <InfoDot text={<>
           Every governed AI capability is listed below. Disabling a capability
           blocks the endpoint server-side (HTTP 403) <b>and</b> hides the surface
           from this nav. A jurisdiction override (e.g. AE-CBUAE) layers on top of
           the default record and applies only to deals in that jurisdiction.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>SERVER-SIDE 403</b> enforced</span>
           <span className="gb-chip"><b>UI HIDE</b> on disable</span>
@@ -89,14 +88,8 @@ export default function Governance() {
       <Card title="Jurisdiction scope"
         sub="Leave blank to edit the default record (applies everywhere unless an override exists). Pick a jurisdiction to layer an override.">
         <Field label="Jurisdiction">
-          <select value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
-            <option value="">— default (all jurisdictions) —</option>
-            {(jurisdictions.data ?? []).map((j: any) => (
-              <option key={j.code} value={j.code}>
-                {j.code} · {j.name}
-              </option>
-            ))}
-          </select>
+          <Select value={jurisdiction} onChange={setJurisdiction} placeholder="— default (all jurisdictions) —"
+            options={(jurisdictions.data ?? []).map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }))} />
         </Field>
       </Card>
 

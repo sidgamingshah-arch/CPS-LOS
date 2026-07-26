@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cad, fmt, mer, origination } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Field, Stat, useAsync } from "../ui";
+import { Badge, Button, Card, Field, Select, Stat, useAsync } from "../ui";
 
 /**
  * Monitoring of Exceptions & Renewals (MER) register (PRD deferred-documentation /
@@ -55,10 +55,8 @@ export default function Monitoring() {
         </div>
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Scope">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">Active inbox (all deals)</option>
-              {(apps.data || []).map((a: any) => <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>)}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="Active inbox (all deals)" autoSingle={false}
+              options={(apps.data || []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName}` }))} />
           </Field>
           <BuildRegister cases={buildable} actor={actor} notify={notify}
             onBuilt={(builtRef) => { setRef(builtRef); reloadAll(); cases.reload(); }} />

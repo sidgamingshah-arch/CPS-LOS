@@ -2,6 +2,8 @@ package com.helix.counterparty.api;
 
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.Ingestion.Result;
+import com.helix.counterparty.dto.Dtos.BorrowerProfileData;
+import com.helix.counterparty.dto.Dtos.BorrowerProfileView;
 import com.helix.counterparty.dto.Dtos.CloseRequest;
 import com.helix.counterparty.dto.Dtos.CreateCounterpartyRequest;
 import com.helix.counterparty.dto.Dtos.DispositionRequest;
@@ -14,6 +16,7 @@ import com.helix.counterparty.dto.IngestDtos.RawScreeningPayload;
 import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.entity.ScreeningHit;
 import com.helix.counterparty.entity.UboNode;
+import com.helix.counterparty.service.BorrowerProfileService;
 import com.helix.counterparty.service.CounterpartyService;
 import com.helix.counterparty.service.DocFieldExtractionService;
 import com.helix.counterparty.service.ScreeningIngestionService;
@@ -43,15 +46,36 @@ public class CounterpartyController {
     private final ScreeningService screening;
     private final ScreeningIngestionService screeningIngestion;
     private final DocFieldExtractionService docExtraction;
+    private final BorrowerProfileService borrowerProfile;
 
     public CounterpartyController(CounterpartyService counterparties, UboService ubo, ScreeningService screening,
                                   ScreeningIngestionService screeningIngestion,
-                                  DocFieldExtractionService docExtraction) {
+                                  DocFieldExtractionService docExtraction, BorrowerProfileService borrowerProfile) {
         this.counterparties = counterparties;
         this.ubo = ubo;
         this.screening = screening;
         this.screeningIngestion = screeningIngestion;
         this.docExtraction = docExtraction;
+        this.borrowerProfile = borrowerProfile;
+    }
+
+    /** Extended borrower profile (R4-D) — the seven config-governed tabs + completeness rollup. */
+    @GetMapping("/{id}/profile")
+    public BorrowerProfileView getProfile(@PathVariable Long id) {
+        return borrowerProfile.getProfile(id);
+    }
+
+    /** Same profile view resolved by counterparty REFERENCE — used by decision-service to enrich the CAM. */
+    @GetMapping("/by-reference/{reference}/profile")
+    public BorrowerProfileView getProfileByReference(@PathVariable String reference) {
+        return borrowerProfile.getProfile(counterparties.getByReference(reference).getId());
+    }
+
+    /** Full-object save of the borrower profile; returns the refreshed data + completeness/gate. */
+    @org.springframework.web.bind.annotation.PutMapping("/{id}/profile")
+    public BorrowerProfileView updateProfile(@PathVariable Long id, @RequestBody BorrowerProfileData body,
+                                             @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
+        return borrowerProfile.updateProfile(id, body, actor);
     }
 
     @PostMapping

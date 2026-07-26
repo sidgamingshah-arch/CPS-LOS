@@ -442,7 +442,8 @@ public class RiskNoteService {
                     + "Reply with 2-4 sentences of plain prose.",
                     "Section: " + key + "\nAuthoritative grade: " + (grade == null ? "n/a" : grade)
                     + "\nAuthoritative PD: " + pd
-                    + "\nRecommended action: " + (n.getRecommendedAction() == null ? "n/a" : n.getRecommendedAction())));
+                    + "\nRecommended action: " + (n.getRecommendedAction() == null ? "n/a" : n.getRecommendedAction()),
+                    n.getSubjectRef()));
             if (r.usable()) {
                 sections.put(key, r.text().strip());
                 drafted.add(key);

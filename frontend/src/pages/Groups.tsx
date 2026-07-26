@@ -19,7 +19,9 @@ import {
   EmptyState,
   Field,
   GovFlow,
+  InfoDot,
   Modal,
+  Select,
   Stat,
   Unchanged,
   useAsync,
@@ -118,12 +120,11 @@ export default function Groups() {
     <div className="grid">
       {/* ── Governance banner ── */}
       <div className="gov-banner">
-        <h3>One group. One rollup. Member figures never move.</h3>
-        <div className="gb-sub">
+        <h3>One group. One rollup. Member figures never move. <InfoDot text={<>
           AI suggests the parent group from name + identifier fuzziness. A human still tags it. Group
           insights and the combined credit proposal aggregate every member's <b>authoritative</b>
           {" "}grade, capital and pricing — quoting them verbatim, never recomputing.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI · ADVISORY</b> group identification</span>
           <span className="gb-chip"><b>HUMAN-GATED</b> tag · sign-off</span>
@@ -137,18 +138,8 @@ export default function Groups() {
         right={<Button kind="ghost" onClick={() => setCreatingGroup({})}>＋ Create group</Button>}
       >
         <Field label="Borrower group">
-          <select
-            value={selectedGroupRef}
-            onChange={(e) => setSelectedGroupRef(e.target.value)}
-          >
-            <option value="">— select group —</option>
-            {groupList.map((g: any) => (
-              <option key={g.id} value={g.reference}>
-                {g.reference} · {g.name} · RM {g.groupRmId}
-                {g.multiCountry ? " · multi-country" : ""}
-              </option>
-            ))}
-          </select>
+          <Select value={selectedGroupRef} onChange={setSelectedGroupRef} placeholder="— select group —"
+            options={groupList.map((g: any) => ({ code: g.reference, label: `${g.reference} · ${g.name} · RM ${g.groupRmId}${g.multiCountry ? " · multi-country" : ""}` }))} />
         </Field>
         {groupList.length === 0 && !allGroups.loading && (
           <div style={{ marginTop: 6 }}>
@@ -175,21 +166,10 @@ export default function Groups() {
       >
         <div className="grid cols-2">
           <Field label="Counterparty">
-            <select
-              value={suggestForId}
-              onChange={(e) => {
-                setSuggestForId(e.target.value ? Number(e.target.value) : "");
-                setSuggestion(null);
-              }}
-            >
-              <option value="">— select counterparty —</option>
-              {cpList.map((c: any) => (
-                <option key={c.id} value={c.id}>
-                  {c.reference} · {c.legalName}
-                  {c.groupId ? ` · tagged group #${c.groupId}` : ""}
-                </option>
-              ))}
-            </select>
+            <Select value={String(suggestForId)}
+              onChange={(v) => { setSuggestForId(v ? Number(v) : ""); setSuggestion(null); }}
+              placeholder="— select counterparty —"
+              options={cpList.map((c: any) => ({ code: String(c.id), label: `${c.reference} · ${c.legalName}${c.groupId ? ` · tagged group #${c.groupId}` : ""}` }))} />
           </Field>
           <div style={{ display: "flex", alignItems: "flex-end" }}>
             <Button onClick={runSuggest} busy={suggesting} disabled={!suggestForId}>

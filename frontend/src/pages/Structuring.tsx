@@ -11,8 +11,7 @@
 import { useState } from "react";
 import { amendments, origination, structure, syndication, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, type Col, DataTable, Field, Stat, useAsync } from "../ui";
-import { useCodes } from "../code-values";
+import { Badge, Button, Card, CodeSelect, type Col, DataTable, Field, Select, Stat, useAsync } from "../ui";
 
 // CODE_VALUE domain fallbacks — used ONLY for non-hook initial-state defaults
 // before the master loads; the dropdowns themselves render from useCodes.
@@ -28,9 +27,6 @@ function findingKind(level: string): string {
 
 export default function Structuring() {
   const { actor, notify, ref: ctxRef } = useApp();
-  const structureTypes = useCodes("STRUCTURE_TYPE");
-  const participantRoles = useCodes("PARTICIPANT_ROLE");
-  const liabilityTypes = useCodes("LIABILITY_TYPE");
 
   // ── Deal selector ──────────────────────────────────────────────────────────
   const deals = useAsync(() => origination.list(), []);
@@ -170,14 +166,10 @@ export default function Structuring() {
       {/* ── Deal selector ── */}
       <Card title="Deal structuring" sub="Group, joint/dual-obligor, syndication, FI ICR · manage participants and copy for renewals">
         <Field label="Select deal">
-          <select value={ref} onChange={(e) => { setRef(e.target.value); setPOpen(false); }}>
-            <option value="">— choose a deal —</option>
-            {(deals.data ?? []).map((d: any) => (
-              <option key={d.reference} value={d.reference}>
-                {d.reference} · {d.counterpartyName} · {d.status}
-              </option>
-            ))}
-          </select>
+          <Select value={ref} onChange={(v) => { setRef(v); setPOpen(false); }} placeholder="— choose a deal —"
+            options={(deals.data ?? []).map((d: any) => ({
+              code: d.reference, label: `${d.reference} · ${d.counterpartyName} · ${d.status}`,
+            }))} />
         </Field>
         {deals.loading && <div className="muted">Loading deals…</div>}
       </Card>
@@ -187,14 +179,10 @@ export default function Structuring() {
         <Card title="Copy structure from another deal" sub="Use for amendments and renewals — copies structure type and participants from the source deal.">
           <div className="grid cols-2">
             <Field label="Source deal">
-              <select value={copyRef} onChange={(e) => setCopyRef(e.target.value)}>
-                <option value="">— choose source —</option>
-                {otherDeals.map((d: any) => (
-                  <option key={d.reference} value={d.reference}>
-                    {d.reference} · {d.counterpartyName}
-                  </option>
-                ))}
-              </select>
+              <Select value={copyRef} onChange={setCopyRef} placeholder="— choose source —"
+                options={otherDeals.map((d: any) => ({
+                  code: d.reference, label: `${d.reference} · ${d.counterpartyName}`,
+                }))} />
             </Field>
             <div className="btnrow" style={{ alignSelf: "flex-end" }}>
               <Button disabled={!copyRef} busy={copyBusy} onClick={handleCopyFrom}>Copy from</Button>
@@ -209,9 +197,7 @@ export default function Structuring() {
         <Card title="Set structure" sub="Define the deal structure type before adding participants.">
           <div className="grid cols-2">
             <Field label="Structure type">
-              <select value={sType} onChange={(e) => setSType(e.target.value)}>
-                {structureTypes.map((t) => <option key={t.code} value={t.code}>{t.label}</option>)}
-              </select>
+              <CodeSelect domain="STRUCTURE_TYPE" value={sType} onChange={setSType} />
             </Field>
             <Field label="Islamic window">
               <input type="checkbox" checked={sIslamic} onChange={(e) => setSIslamic(e.target.checked)} />
@@ -319,9 +305,7 @@ export default function Structuring() {
               <div className="card" style={{ marginTop: 12, background: "#fbfaff" }}>
                 <div className="grid cols-2">
                   <Field label="Role">
-                    <select value={pRole} onChange={(e) => setPRole(e.target.value)}>
-                      {participantRoles.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
-                    </select>
+                    <CodeSelect domain="PARTICIPANT_ROLE" value={pRole} onChange={setPRole} />
                   </Field>
                   <Field label="Name">
                     <input value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Counterparty name" />
@@ -330,9 +314,7 @@ export default function Structuring() {
                     <input value={pExtRef} onChange={(e) => setPExtRef(e.target.value)} placeholder="CIF / external ID" />
                   </Field>
                   <Field label="Liability type">
-                    <select value={pLiability} onChange={(e) => setPLiability(e.target.value)}>
-                      {liabilityTypes.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
-                    </select>
+                    <CodeSelect domain="LIABILITY_TYPE" value={pLiability} onChange={setPLiability} />
                   </Field>
                   <Field label="Share %">
                     <input type="number" value={pSharePct} onChange={(e) => setPSharePct(+e.target.value)} />
@@ -416,14 +398,11 @@ function AmendmentsCard({ refValue }: { refValue: string }) {
       <div className="grid cols-2">
         <div>
           <Field label="Facility">
-            <select value={facilityRef} onChange={(e) => setFacilityRef(e.target.value)}>
-              <option value="">— select —</option>
-              {(facs.data ?? []).map((f: any) => (
-                <option key={f.reference} value={f.reference}>
-                  {f.facilityType} · {f.amount.toLocaleString()} {f.currency} · {f.tenorMonths}m
-                </option>
-              ))}
-            </select>
+            <Select value={facilityRef} onChange={setFacilityRef} placeholder="— select —"
+              options={(facs.data ?? []).map((f: any) => ({
+                code: f.reference,
+                label: `${f.facilityType} · ${f.amount.toLocaleString()} ${f.currency} · ${f.tenorMonths}m`,
+              }))} />
           </Field>
           <Field label="New amount (blank = unchanged)">
             <input value={newAmount} onChange={(e) => setNewAmount(e.target.value)} placeholder="e.g. 900000000" />
@@ -629,12 +608,10 @@ function SyndicationLifecycleCard({ refValue, participants }: { refValue: string
         sub="Sell down UNFUNDED commitment to a new bank. Funded historical allocations stay with the original lender. SoD: agent settler ≠ transferor.">
         <div className="grid cols-4" style={{ alignItems: "end" }}>
           <Field label="Selling lender">
-            <select value={tFromId} onChange={(e) => setTFromId(e.target.value ? Number(e.target.value) : "")}>
-              <option value="">— select —</option>
-              {lenders.map((p: any) => (
-                <option key={p.id} value={p.id}>{p.name} ({p.role}, {fmt.money(p.committedAmount || 0)})</option>
-              ))}
-            </select>
+            <Select value={String(tFromId)} onChange={(v) => setTFromId(v ? Number(v) : "")} placeholder="— select —"
+              options={lenders.map((p: any) => ({
+                code: String(p.id), label: `${p.name} (${p.role}, ${fmt.money(p.committedAmount || 0)})`,
+              }))} />
           </Field>
           <Field label="Buyer (bank)">
             <input value={tToBank} onChange={(e) => setTToBank(e.target.value)} placeholder="e.g. Polestar Asset Mgmt" />

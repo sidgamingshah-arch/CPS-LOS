@@ -16,7 +16,7 @@
 import { useMemo, useState } from "react";
 import { docs, execution, origination } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, HumanBadge, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
 
 type GeneratedDocument = {
   id: number;
@@ -79,17 +79,8 @@ export default function Execution() {
           right={<HumanBadge label="HUMAN-EXECUTED" />}
         >
           <Field label="Deal reference">
-            <select
-              value={ref}
-              onChange={(e) => { setRef(e.target.value); setSelected(null); }}
-            >
-              <option value="">— pick a deal —</option>
-              {(apps.data ?? []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>
-                  {a.reference} · {a.counterpartyName} · {a.status}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={(v) => { setRef(v); setSelected(null); }} placeholder="— pick a deal —"
+              options={(apps.data ?? []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
           </Field>
           <div className="exec-gate">
             <span>Execution tracks status only. The source generated document (content +

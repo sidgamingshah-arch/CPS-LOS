@@ -5,7 +5,7 @@ import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
   type RoleWorkspaceMap,
 } from "./role-scope";
-import { Toast, AiBadge, HumanBadge, DeterministicBadge, GovernanceStrip } from "./ui";
+import { Toast, AiBadge, HumanBadge, DeterministicBadge, GovernanceStrip, InfoDot } from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -32,6 +32,9 @@ import Exceptions from "./pages/Exceptions";
 import Srm from "./pages/Srm";
 import Limits from "./pages/Limits";
 import Masters from "./pages/Masters";
+import BorrowerProfilePolicy from "./pages/BorrowerProfilePolicy";
+import LlmConfig from "./pages/LlmConfig";
+import LlmUsage from "./pages/LlmUsage";
 import Structuring from "./pages/Structuring";
 import Scf from "./pages/Scf";
 import Syndication from "./pages/Syndication";
@@ -158,10 +161,13 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "rulepacks", label: "Jurisdictions & Rule Packs" },
       { key: "masters", label: "Master Data" },
+      { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
       { key: "modelbuilder", label: "Model Builder" },
       { key: "approvalrules", label: "Approval Rules" },
       { key: "integrationhub", label: "Integration Hub" },
       { key: "governance", label: "AI Governance" },
+      { key: "llmconfig", label: "LLM Configuration" },
+      { key: "llmusage", label: "LLM Usage" },
       { key: "notifications", label: "Notifications" },
       { key: "audit", label: "Audit Trail" },
     ],
@@ -224,9 +230,12 @@ const CRUMB: Record<string, string> = {
   copilot: "Scoped, grounded, non-binding assistant",
   rulepacks: "Regulatory abstraction layer",
   masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
+  borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
   integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
   governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
+  llmconfig: "Governed LLM chokepoint · provider / model / limits / per-capability overrides · API key write-only (never returned) · provider none = fully deterministic · save invalidates every service cache",
+  llmusage: "LLM token usage · tokens taken by each agent for every task · captured at the single governed chokepoint · per-capability rollup + recent calls · zero-token agents ran deterministically",
   committee: "Committee/quorum voting · SoD (router can't vote · no double-vote) · sanction letter (AI draft → human confirm)",
   coi: "Conflict-of-interest attestations · named-human self-declaration · gates the decision/vote only where the DOA pack requires it (default-off)",
   drawingpower: "Working-capital drawing power · borrowing base · deterministic + advisory · ledger unchanged",
@@ -469,8 +478,12 @@ export default function App() {
             <div className="topbar-left">
               <button className="hamburger" aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>≡</button>
               <div>
-                <div className="crumb">{CRUMB[view] || ""}</div>
-                <h2 style={{ margin: 0 }}>{title}</h2>
+                {/* The screen's descriptive blurb (long "information item") now lives behind an ⓘ
+                    rather than as a heavy always-on crumb line — hover or click to read it. */}
+                <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 4 }}>
+                  {title}
+                  {CRUMB[view] && <InfoDot title={title} text={CRUMB[view]} />}
+                </h2>
               </div>
               {showDealChip && (
                 <button className="cmdk-btn" title="Open the deal workspace" onClick={() => nav("workspace", ref)}>
@@ -559,7 +572,10 @@ export default function App() {
             {view === "copilot" && <Copilot />}
             {view === "rulepacks" && <RulePacks />}
             {view === "governance" && <Governance />}
+            {view === "llmconfig" && <LlmConfig />}
+            {view === "llmusage" && <LlmUsage />}
             {view === "masters" && <Masters />}
+            {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
             {view === "modelbuilder" && <ModelBuilder />}
             {view === "approvalrules" && <ApprovalRules />}
             {view === "audit" && <AuditLog />}

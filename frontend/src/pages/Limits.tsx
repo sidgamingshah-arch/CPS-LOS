@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { counterparty, fmt, limits as L, origination } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, type Col, DataTable, EmptyState, Field, Stat, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, type Col, DataTable, EmptyState, Field, Select, Stat, statusTone, useAsync } from "../ui";
 
 /**
  * Limit management: build limit tree from a deal, view per-CIF tree with
@@ -44,10 +44,8 @@ export default function Limits() {
         sub="Multi-level tree, fungibility pools, View / Validation / Utilisation APIs. Build the tree from an approved deal once.">
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Counterparty (CIF)">
-            <select value={cif} onChange={(e) => { setCif(e.target.value); }}>
-              <option value="">— select —</option>
-              {(cps.data || []).map((c: any) => <option key={c.id} value={c.reference}>{c.legalName} · {c.reference}</option>)}
-            </select>
+            <Select value={cif} onChange={setCif} placeholder="— select —"
+              options={(cps.data || []).map((c: any) => ({ code: String(c.reference), label: `${c.legalName} · ${c.reference}` }))} />
           </Field>
           <div>
             <BuildFromDeal apps={apps.data || []} actor={actor} notify={notify}

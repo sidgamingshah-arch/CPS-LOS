@@ -30,6 +30,7 @@ import {
   EmptyState,
   Field,
   HumanBadge,
+  Select,
   Stat,
   useAsync,
 } from "../ui";
@@ -156,14 +157,8 @@ function RequestDrawForm({ currency, isPf, milestones, busy, onSubmit, onCancel 
       {isPf && (milestones.length > 0 ? (
         <Field label="Milestone this tranche draws against"
           hint="The PF gate blocks the draw until this milestone is LIE-certified">
-          <select value={seq} onChange={(e) => setSeq(e.target.value)}>
-            <option value="">— none —</option>
-            {milestones.map((m: any) => (
-              <option key={m.id} value={m.sequence}>
-                #{m.sequence} · {m.name} · {m.status}
-              </option>
-            ))}
-          </select>
+          <Select value={seq} onChange={setSeq} placeholder="— none —" autoSingle={false}
+            options={milestones.map((m: any) => ({ code: String(m.sequence), label: `#${m.sequence} · ${m.name} · ${m.status}` }))} />
         </Field>
       ) : (
         <Field label="Milestone sequence" hint="e.g. 1 — leave blank if not milestone-gated">
@@ -526,24 +521,12 @@ export default function Disbursement() {
         right={<HumanBadge label="DRAWDOWN GATE · HUMAN-AUTHORISED" />}>
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Application">
-            <select value={ref} onChange={(e) => { setRef(e.target.value); setFacilityRef(""); }}>
-              <option value="">— select —</option>
-              {(apps.data || []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>
-                  {a.counterpartyName} · {a.reference}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={(v) => { setRef(v); setFacilityRef(""); }} placeholder="— select —"
+              options={(apps.data || []).map((a: any) => ({ code: String(a.reference), label: `${a.counterpartyName} · ${a.reference}` }))} />
           </Field>
           <Field label="Facility">
-            <select value={facilityRef} onChange={(e) => setFacilityRef(e.target.value)}>
-              <option value="">— select —</option>
-              {facilities.map((f: any) => (
-                <option key={f.reference} value={f.reference}>
-                  {f.facilityType} · {fmt.money(f.amount, f.currency)} · {f.reference}
-                </option>
-              ))}
-            </select>
+            <Select value={facilityRef} onChange={setFacilityRef} placeholder="— select —"
+              options={facilities.map((f: any) => ({ code: String(f.reference), label: `${f.facilityType} · ${fmt.money(f.amount, f.currency)} · ${f.reference}` }))} />
           </Field>
         </div>
         {ref && (

@@ -119,7 +119,8 @@ public class AdvisoryRiskService {
         // contributions computed above. It is persisted as advisory prose on the RagAssessment (inside the
         // factors map) and NEVER alters the authoritative rating, nor the band or the score. Provider 'none'
         // (default) → no narrative key added, byte-identical to today.
-        LlmNarrative rag = llmRagNarrative(band, score, grade, rating == null ? 0.0 : rating.getPd(), breakdown);
+        LlmNarrative rag = llmRagNarrative(band, score, grade, rating == null ? 0.0 : rating.getPd(), breakdown,
+                reference);
         boolean llmDrafted = rag != null;
         if (llmDrafted) {
             factors.put("narrative", rag.text());
@@ -206,7 +207,7 @@ public class AdvisoryRiskService {
         // the direction are computed deterministically and untouched. Provider 'none' (default) → deterministic
         // rationale, byte-identical to today.
         LlmNarrative macro = llmMacroNarrative(scenarioName, basePd, round4(stressedPd), deltaBps, notch,
-                direction, contributions, rationale);
+                direction, contributions, rationale, reference);
         boolean llmDrafted = macro != null;
         String finalRationale = llmDrafted ? macro.text() : rationale;
 
@@ -293,7 +294,7 @@ public class AdvisoryRiskService {
      * band or score. Returns {@code null} when not configured / failed / empty (deterministic fallback).
      */
     private LlmNarrative llmRagNarrative(String band, double score, String grade, double pd,
-                                         List<Map<String, Object>> breakdown) {
+                                         List<Map<String, Object>> breakdown, String subjectRef) {
         String system = "You are drafting an ADVISORY, non-binding risk narrative for a wholesale-credit "
                 + "RAG (Red/Amber/Green) overlay. capability=rag-narrative. Explain in professional prose why the "
                 + "name sits in its band, using ONLY the figures provided — the band, the 0-100 score, the "
@@ -304,7 +305,7 @@ public class AdvisoryRiskService {
                 + "Authoritative grade: " + (grade == null ? "n/a" : grade) + "\n"
                 + "Authoritative PD: " + pd + "\n"
                 + "Per-factor contributions (source of truth — do not alter): " + breakdown;
-        LlmResult r = safeComplete(LlmRequest.of("rag-narrative", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("rag-narrative", system, user, subjectRef));
         return r.usable() ? new LlmNarrative(r.text().strip(), r.model()) : null;
     }
 
@@ -315,7 +316,8 @@ public class AdvisoryRiskService {
      */
     private LlmNarrative llmMacroNarrative(String scenarioName, double basePd, double stressedPd,
                                            double deltaBps, double notch, String direction,
-                                           Map<String, Object> contributions, String deterministic) {
+                                           Map<String, Object> contributions, String deterministic,
+                                           String subjectRef) {
         String system = "You are drafting an ADVISORY, non-binding macro directional-impact narrative for a "
                 + "wholesale-credit name. capability=macro-narrative. Summarise how the macro scenario moves the PD "
                 + "and the implied rating-notch direction, using ONLY the figures provided. Reuse every figure "
@@ -325,7 +327,7 @@ public class AdvisoryRiskService {
                 + "\nPD delta (bps): " + deltaBps + "\nNotch estimate (signed; negative = downgrade): " + notch
                 + "\nDirection: " + direction + "\nFactor contributions (source of truth): " + contributions
                 + "\nDeterministic rationale for reference (improve the wording, keep the facts): " + deterministic;
-        LlmResult r = safeComplete(LlmRequest.of("macro-narrative", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("macro-narrative", system, user, subjectRef));
         return r.usable() ? new LlmNarrative(r.text().strip(), r.model()) : null;
     }
 

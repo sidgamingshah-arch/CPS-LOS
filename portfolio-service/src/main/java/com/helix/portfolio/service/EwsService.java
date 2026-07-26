@@ -241,7 +241,7 @@ public class EwsService {
                 + "\nSource: " + s.getSource() + "\nScore (0-1): " + s.getScore()
                 + "\nDeterministic rationale (source of truth): " + s.getRationale()
                 + "\nProposed action: " + s.getProposedAction();
-        LlmResult r = safeComplete(LlmRequest.of("ews-narrative", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("ews-narrative", system, user, s.getApplicationReference()));
         return r.usable() ? new LlmNarrative(r.text().strip(), r.model()) : null;
     }
 

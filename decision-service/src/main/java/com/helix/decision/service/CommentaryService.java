@@ -78,7 +78,7 @@ public class CommentaryService {
         // named human must review-confirm (SoD below), still advisory, and never touches the
         // authoritative figure path. Provider 'none' (default) → deterministic draft, and the
         // hint handling is byte-identical to today.
-        String llmNarrative = llmDraft(s, sources, bullets, narrative, hint);
+        String llmNarrative = llmDraft(s, sources, bullets, narrative, hint, reference);
         boolean llmDrafted = llmNarrative != null;
         if (llmDrafted) {
             narrative = llmNarrative;
@@ -119,7 +119,7 @@ public class CommentaryService {
      * caller keeps the deterministic narrative (fail-soft, byte-identical default).
      */
     private String llmDraft(String section, Map<String, Object> sources, List<String> bullets,
-                            String deterministic, String hint) {
+                            String deterministic, String hint, String subjectRef) {
         String system = "You are drafting an ADVISORY narrative paragraph for the '" + section
                 + "' section of a wholesale-credit proposal. Write grounded, professional prose using ONLY "
                 + "the facts provided. Never invent or alter any figure, ratio, grade, PD or amount — quote "
@@ -133,7 +133,7 @@ public class CommentaryService {
         if (hint != null && !hint.isBlank()) {
             user.append("\nReviewer hint: ").append(hint);
         }
-        LlmResult r = safeComplete(LlmRequest.of("commentary", system, user.toString()));
+        LlmResult r = safeComplete(LlmRequest.of("commentary", system, user.toString(), subjectRef));
         if (!r.usable()) {
             return null;
         }

@@ -3,7 +3,7 @@ import { origination, risk, riskNotes, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AiBadge, Badge, Button, Card, Col, DataTable, EmptyState, Field, GovSplit,
-  GradeBadge, HumanBadge, Stat, Unchanged, statusTone, useAsync,
+  GradeBadge, HumanBadge, InfoDot, Select, Stat, Unchanged, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -60,11 +60,10 @@ export default function RiskNotes() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <h3>The risk function's own opinion — recorded, reviewed, approved. The rating never moves.</h3>
-        <div className="gb-sub">
+        <h3>The risk function's own opinion — recorded, reviewed, approved. The rating never moves. <InfoDot text={<>
           An Independent Risk Note is a governed <b>opinion record</b>, distinct from the statistical RAG overlay.
           It forms a view <i>about</i> the deterministic rating and quotes a snapshot of it — but writes nothing back.
-        </div>
+        </>} /></h3>
         <div className="gb-chips">
           <span className="gb-chip"><b>AI</b> · optional advisory draft</span>
           <span className="gb-chip"><b>Human</b> · authors, reviews, approves (SoD)</span>
@@ -78,14 +77,8 @@ export default function RiskNotes() {
             right={<HumanBadge label="RISK OPINION RECORD" />}
             sub="Filter by deal, or browse every note. Click a row to open its lifecycle.">
             <Field label="Filter by deal">
-              <select value={subject} onChange={(e) => { setSubject(e.target.value); setSelected(null); }}>
-                <option value="">— all deals —</option>
-                {(apps.data ?? []).map((a: any) => (
-                  <option key={a.reference} value={a.reference}>
-                    {a.reference} · {a.counterpartyName} · {a.status}
-                  </option>
-                ))}
-              </select>
+              <Select value={subject} onChange={(v) => { setSubject(v); setSelected(null); }} placeholder="— all deals —" autoSingle={false}
+                options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
             </Field>
             {(list.data || []).length === 0 ? (
               <EmptyState glyph="◲" title="No risk notes yet" sub="Raise one with the form below." />
@@ -144,14 +137,8 @@ function CreateRiskNote({ apps, preset, actor, notify, onDone }: {
     <Card title="Raise an independent risk note"
       sub="Created as DRAFT under your name; author the sections next, then submit for review.">
       <Field label="Deal (subject)" required error={err}>
-        <select value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)}>
-          <option value="">— select a deal —</option>
-          {apps.map((a) => (
-            <option key={a.reference} value={a.reference}>
-              {a.reference} · {a.counterpartyName}
-            </option>
-          ))}
-        </select>
+        <Select value={subjectRef} onChange={setSubjectRef} placeholder="— select a deal —"
+          options={apps.map((a) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName}` }))} />
       </Field>
       <Field label="Recommended action" hint="Optional at draft; set it before approval">
         <select value={action} onChange={(e) => setAction(e.target.value)}>

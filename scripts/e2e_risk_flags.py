@@ -72,6 +72,15 @@ def cp_body(name, **extra):
     return b
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated,
+    # so filling here lets the SoD (maker!=checker) check still be the one that fires below.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 print(f"== RISK_FLAG catalogue + CDD/HITL governance (run {RUN}) ==")
 
 # 1. RISK_FLAG master seeded ---------------------------------------------------
@@ -137,6 +146,7 @@ print("== 5. CDD sign-off maker!=checker ==")
 st, clean = call("POST", "/counterparty/api/counterparties", cp_body(f"RF Signoff {RUN}"), actor="rm.maker1")
 must(st, clean, "create clean obligor by rm.maker1")
 call("POST", f"/counterparty/api/counterparties/{clean['id']}/screening/run", actor="compliance.officer")
+fill_min_profile(clean["id"], "rm.maker1")
 st, _self = call("POST", f"/counterparty/api/counterparties/{clean['id']}/kyc/verify", actor="rm.maker1")
 check("creator cannot sign off their own CDD tier (403 SoD)", st == 403, f"{st}")
 st, ok = call("POST", f"/counterparty/api/counterparties/{clean['id']}/kyc/verify", actor="compliance.checker1")

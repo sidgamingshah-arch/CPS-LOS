@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { counterparty, origination, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, type Col, DataTable, EmptyState, Field, QuickCreate, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, CodeSelect, type Col, DataTable, EmptyState, Field, QuickCreate, Select, statusTone, useAsync } from "../ui";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
 
@@ -10,7 +10,6 @@ export default function Deals() {
   const apps = useAsync(() => origination.list(), []);
   const cps = useAsync(() => counterparty.list(), []);
   const facilities = useCodes("FACILITY_TYPE");
-  const collaterals = useCodes("COLLATERAL_TYPE");
   const [creating, setCreating] = useState(false);
 
   // Refresh the borrower list whenever the New-deal form opens so a counterparty onboarded
@@ -124,15 +123,13 @@ export default function Deals() {
         {cps.length === 0 ? <div className="alert err">Onboard a counterparty first (Counterparties tab).</div> : (
           <>
             <Field label="Counterparty">
-              <select value={cpId} onChange={(e) => setCpId(e.target.value)}>
-                {cps.map((c) => <option key={c.id} value={c.id}>{c.legalName} · {c.segment} · {c.jurisdiction}</option>)}
-              </select>
+              <Select value={cpId} onChange={setCpId}
+                options={cps.map((c) => ({ code: String(c.id), label: `${c.legalName} · ${c.segment} · ${c.jurisdiction}` }))} />
             </Field>
             <div className="grid cols-2">
               <Field label="Facility type">
-                <select value={f.facilityType} onChange={(e) => setF({ ...f, facilityType: e.target.value })}>
-                  {facilities.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-                </select>
+                <CodeSelect domain="FACILITY_TYPE" value={f.facilityType}
+                  onChange={(v) => setF({ ...f, facilityType: v })} />
               </Field>
               <Field label={policy.requestedAmount?.label || "Requested amount"}
                      hint={policy.requestedAmount?.help} required={policy.requestedAmount?.required}>
@@ -141,10 +138,8 @@ export default function Deals() {
               <Field label="Currency"><input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })} /></Field>
               <Field label="Tenor (months)"><input type="number" value={f.tenorMonths} onChange={(e) => setF({ ...f, tenorMonths: +e.target.value })} /></Field>
               <Field label="Collateral type">
-                <select value={f.collateralType} onChange={(e) => setF({ ...f, collateralType: e.target.value })}>
-                  <option value="">(unsecured)</option>
-                  {collaterals.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-                </select>
+                <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
+                  onChange={(v) => setF({ ...f, collateralType: v })} placeholder="(unsecured)" />
               </Field>
               {!policy.collateralValue?.hidden && (
                 <Field label={policy.collateralValue?.label || "Collateral value"}

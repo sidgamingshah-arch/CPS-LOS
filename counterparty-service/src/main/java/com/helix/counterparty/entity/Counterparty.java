@@ -17,7 +17,9 @@ import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -129,6 +131,110 @@ public class Counterparty {
     private String externalId;                // CRM / core-banking obligor id mapping
     private String droppedReason;
     private Instant lastActivityAt;
+
+    // ======================= Extended borrower profile (R4-D) =======================
+    // The stored fields behind the seven config-governed profile tabs. Whether a tab is
+    // MANDATORY (and which fields count toward completeness) is DATA in the BORROWER_PROFILE_POLICY
+    // master (per jurisdiction+segment), never a code branch. Repeating child records persist as
+    // JSON lists (typed DTO records mediate the API) — same idea as extraRiskFlags.
+
+    // ---- Constitution & registration ----
+    private LocalDate incorporationDate;
+    private LocalDate commencementDate;
+    private String registrationAuthority;         // ROC / registrar of companies
+    private String placeOfIncorporation;
+    @Column(length = 30)
+    private String ownershipType;                 // PRIVATE | PUBLIC | PSU | GOVERNMENT | MNC | FAMILY_OWNED | JV
+    @Column(length = 20)
+    private String listingStatus;                 // LISTED | UNLISTED
+    private String stockExchange;
+    private String stockTicker;
+    private Double marketCap;
+    private Integer employeeCount;
+    @Column(length = 15) private String tan;                 // India TAN
+    @Column(length = 15) private String iec;                 // Import-Export Code
+    @Column(length = 25) private String udyamRegistration;   // MSME / Udyam registration
+    @Column(length = 15) private String dunsNumber;
+    @Column(length = 25) private String epfNumber;
+    @Column(length = 25) private String esicNumber;
+    @Column(length = 15) private String swiftBic;            // financial institutions
+    private String regulatoryLicenceNo;
+
+    // ---- Addresses & contact ----
+    private String phone;
+    private String email;
+    private String website;
+    /** {addressType(REGISTERED|CORPORATE|COMMUNICATION|PLANT|BRANCH), line1, line2, city, state, country, postalCode, primary}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> addresses = new ArrayList<>();
+
+    // ---- Business profile ----
+    @Column(length = 20) private String industryCodeType;    // NIC_2008 | NAICS | SIC | ISIC
+    private String industryCode;
+    @Column(length = 1000) private String natureOfBusiness;
+    @Column(length = 1000) private String productsServices;
+    private Integer yearsInBusiness;
+    private String installedCapacity;
+    private Double capacityUtilisationPct;
+    private Double exportPct;
+    @Convert(converter = JsonAttributeConverters.StringListConverter.class)
+    @Column(length = 2000) private List<String> keyCustomers = new ArrayList<>();
+    @Convert(converter = JsonAttributeConverters.StringListConverter.class)
+    @Column(length = 2000) private List<String> keySuppliers = new ArrayList<>();
+
+    // ---- Management & governance ----
+    /** {personType(DIRECTOR|PROMOTER|KMP), name, designation, din, sinceDate, experienceYears, background, netWorth, pep}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> keyPersons = new ArrayList<>();
+    private String statutoryAuditorName;
+    private String auditorFirm;
+    private LocalDate auditorSince;
+    private boolean lastAuditQualified;
+    @Column(length = 1000) private String auditQualificationNote;
+
+    // ---- Ownership & group ----
+    /** {holderCategory(PROMOTER|PUBLIC|INSTITUTIONAL|FOREIGN|GOVERNMENT|OTHER), holderName, percentage, pledgedPercentage}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> shareholding = new ArrayList<>();
+    /** {name, relationshipType(PARENT|SUBSIDIARY|ASSOCIATE|JV|RELATED_PARTY), stakePct, country, hasExposure, notes}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> associates = new ArrayList<>();
+
+    // ---- Banking & credit relationships ----
+    @Column(length = 20) private String bankingArrangement;  // SOLE | MULTIPLE | CONSORTIUM
+    private String leadBank;
+    private LocalDate dealingSince;
+    @Column(length = 2000) private String accountConductSummary;
+    /** {lenderName, facilityType, sanctionedLimit, outstanding, security, conduct, asOfDate}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> existingFacilities = new ArrayList<>();
+    @Column(length = 30) private String bureauName;          // CIBIL_COMMERCIAL | CRIF | EXPERIAN
+    private Integer bureauScore;
+    private LocalDate bureauReportDate;
+    /** {agency(CRISIL|ICRA|CARE|MOODYS|SP|FITCH), rating, outlook, ratedInstrument, ratingDate}. */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    private List<Map<String, Object>> externalRatings = new ArrayList<>();
+    @Column(length = 10) private String defaulterStatus;     // NONE | SMA0 | SMA1 | SMA2 | NPA
+    private boolean willfulDefaulter;
+    private boolean crilcReported;
+    @Column(length = 1000) private String pendingLitigation;
+    private boolean statutoryDuesDefault;
+
+    // ---- Compliance & regulatory ----
+    @Column(length = 20) private String fatcaStatus;
+    @Column(length = 20) private String crsStatus;
+    @Column(length = 5) private String taxResidencyCountry;
+    @Column(length = 10) private String msmeCategory;        // MICRO | SMALL | MEDIUM | NA
+    private boolean prioritySector;
+    private String prioritySectorCategory;
+    private boolean relatedPartyLending;                     // RBI 20(1) directors' interest
+    @Column(length = 10) private String customerRiskCategory; // LOW | MEDIUM | HIGH
 
     @CreationTimestamp
     @Column(updatable = false)

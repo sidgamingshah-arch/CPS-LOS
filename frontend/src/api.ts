@@ -127,6 +127,120 @@ export const governance = {
       `/${svc}/api/governance/rbac/posture`, "GET"),
 };
 
+// ---- governed LLM chokepoint: masked config + token-usage telemetry ----
+// A single governed LLM chokepoint fronts every AI capability. config-service owns the masked
+// provider config (the API key is WRITE-ONLY — set on save, NEVER returned). A save fans a
+// cache-invalidate across every service so the new config takes effect at once. Usage telemetry
+// (tokens per capability per call) is captured at that chokepoint and read back per service.
+
+// Services hosting the LLM cache-invalidate endpoint (config-service caches its own effective
+// config too, so it is included). Gateway strips the first segment (see application.yml routes).
+const LLM_SERVICES = [
+  "config", "counterparty", "origination", "risk", "decision",
+  "portfolio", "copilot", "limits", "workflow",
+];
+// The subset that actually issues LLM calls — their usage summaries are merged for the dashboard.
+const LLM_USAGE_SERVICES = ["decision", "risk", "origination", "counterparty", "copilot", "portfolio"];
+
+export type LlmConfig = {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+  maxTokens: number;
+  temperature: number;
+  anthropicVersion: string;
+  azureApiVersion: string;
+  capabilityModels: Record<string, string>;
+  apiKeySet: boolean;
+};
+export type LlmUsageCapability = {
+  capability: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  configuredCalls: number;
+};
+export type LlmUsageSummary = {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  configuredCalls: number;
+  byCapability: LlmUsageCapability[];
+};
+export type LlmUsageRow = {
+  service: string;
+  capability: string;
+  subjectRef: string;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  configured: boolean;
+  success: boolean;
+  latencyMs: number;
+  error: string | null;
+  occurredAt: string;
+};
+
+export const llm = {
+  // Masked config — the api key is NEVER returned (apiKeySet flags whether one is stored).
+  getConfig: () => call<LlmConfig>("/config/api/governance/llm/config", "GET"),
+  // Persist any subset of the fields (+ optional apiKey; blank/omitted keeps the stored key).
+  saveConfig: (body: Partial<LlmConfig> & { apiKey?: string }, actor: string) =>
+    call<LlmConfig>("/config/api/governance/llm/config", "PUT", body, actor),
+  // Drop every service's cached effective config so a save is live immediately. Best-effort per
+  // service — a down service must not fail the fan-out (mirrors governance.invalidateCaches).
+  invalidateCaches: () =>
+    Promise.allSettled(
+      LLM_SERVICES.map((s) => call<any>(`/${s}/api/governance/llm/cache/invalidate`, "POST"))),
+  // Fan the per-service usage summaries across the AI services and MERGE into one book-wide view
+  // (per-capability rows summed across services). Best-effort: a service that errors is skipped.
+  usageSummary: async (): Promise<LlmUsageSummary> => {
+    const results = await Promise.allSettled(
+      LLM_USAGE_SERVICES.map((s) => call<LlmUsageSummary>(`/${s}/api/llm/usage/summary`, "GET")));
+    const merged: LlmUsageSummary = {
+      calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0,
+      configuredCalls: 0, byCapability: [],
+    };
+    const byCap = new Map<string, LlmUsageCapability>();
+    for (const r of results) {
+      if (r.status !== "fulfilled" || !r.value) continue;
+      const s = r.value;
+      merged.calls += s.calls ?? 0;
+      merged.promptTokens += s.promptTokens ?? 0;
+      merged.completionTokens += s.completionTokens ?? 0;
+      merged.totalTokens += s.totalTokens ?? 0;
+      merged.configuredCalls += s.configuredCalls ?? 0;
+      for (const c of s.byCapability ?? []) {
+        const cur = byCap.get(c.capability) ?? {
+          capability: c.capability, calls: 0,
+          promptTokens: 0, completionTokens: 0, totalTokens: 0, configuredCalls: 0,
+        };
+        cur.calls += c.calls ?? 0;
+        cur.promptTokens += c.promptTokens ?? 0;
+        cur.completionTokens += c.completionTokens ?? 0;
+        cur.totalTokens += c.totalTokens ?? 0;
+        cur.configuredCalls += c.configuredCalls ?? 0;
+        byCap.set(c.capability, cur);
+      }
+    }
+    merged.byCapability = [...byCap.values()];
+    return merged;
+  },
+  // Recent LlmUsage rows for a single service (default decision), optionally filtered.
+  usageRecent: (service = "decision", params?: { capability?: string; subjectRef?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.capability) q.set("capability", params.capability);
+    if (params?.subjectRef) q.set("subjectRef", params.subjectRef);
+    const qs = q.toString();
+    return call<LlmUsageRow[]>(`/${service}/api/llm/usage${qs ? `?${qs}` : ""}`, "GET");
+  },
+};
+
 // ---- counterparty ----
 export const counterparty = {
   list: () => call<any[]>("/counterparty/api/counterparties", "GET"),
@@ -166,6 +280,12 @@ export const counterparty = {
     call<any>(`/counterparty/api/counterparties/${id}/close`, "POST", body, actor),
   reKycSweep: (asOf: string | undefined, actor: string) =>
     call<any>(`/counterparty/api/counterparties/rekyc/sweep` + (asOf ? `?asOf=${asOf}` : ""), "POST", undefined, actor),
+  // ---- extended borrower profile (deep KYB profile + deterministic completeness gate) ----
+  // GET returns { counterpartyId, reference, profile: BorrowerProfileData, completeness: ProfileCompleteness };
+  // PUT takes the FULL BorrowerProfileData object and returns the refreshed view.
+  profile: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/profile`, "GET"),
+  saveProfile: (id: number, data: any, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/profile`, "PUT", data, actor),
 };
 
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
@@ -635,6 +755,67 @@ export const portfolio = {
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/drawing-power`, "POST", body, actor),
   drawingPowerHistory: (ref: string, facilityRef?: string) =>
     call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/drawing-power` + (facilityRef ? `?facilityRef=${facilityRef}` : ""), "GET"),
+};
+
+// ---- peer-cohort benchmarking (cross-cutting; deterministic statistics over the booked book) ----
+// One engine surfaced on many screens (Risk Lab · Pricing Lab · Credit Proposal). It benchmarks a
+// subject against comparable BOOKED exposures — advisory + deterministic, never a figure of record.
+// Metric keys: pd, lgd, rwaDensity, ead, raroc, rate. pd/lgd/rwaDensity/raroc/rate are FRACTIONS;
+// ead is an amount. `subjectPercentile` is 0–100 (e.g. 62 → "P62").
+export type PeerMetricStat = {
+  metric: string; label: string;
+  p25: number; p50: number; p75: number; mean: number; count: number;
+  subjectValue: number | null; subjectPercentile: number | null;
+};
+export type PeerGradeShare = { grade: string; count: number; pct: number };
+export type PeerBenchmarkView = {
+  subjectRef: string | null;
+  basis: "SEGMENT+SECTOR" | "SEGMENT" | "ALL_BOOKED" | string;
+  segment: string | null; sector: string | null;
+  cohortSize: number;
+  gradeMix: PeerGradeShare[];
+  metrics: PeerMetricStat[];
+  advisory: boolean; note: string;
+};
+// Subject metrics for a PRE-BOOKING (ad-hoc) benchmark. Segment is the only hard requirement;
+// null / undefined / blank / non-finite values are omitted from the query string.
+export type PeerAdhocParams = {
+  segment: string;
+  sector?: string | null;
+  grade?: string | null;
+  pd?: number | null;
+  lgd?: number | null;
+  ead?: number | null;
+  rwa?: number | null;
+  raroc?: number | null;
+  rate?: number | null;
+  excludeRef?: string | null;
+};
+export const peers = {
+  // Benchmark a BOOKED subject — cohort keys + metrics auto-filled from the book.
+  forDeal: (reference: string) =>
+    call<PeerBenchmarkView>(`/portfolio/api/peers/${encodeURIComponent(reference)}`, "GET"),
+  // Benchmark a PRE-BOOKING subject from supplied metrics (segment required; blanks omitted).
+  adhoc: (params: PeerAdhocParams) => {
+    const q = new URLSearchParams();
+    q.set("segment", params.segment);
+    const put = (k: string, v: unknown) => {
+      if (v === undefined || v === null) return;
+      if (typeof v === "number") { if (Number.isFinite(v)) q.set(k, String(v)); return; }
+      const s = String(v).trim();
+      if (s) q.set(k, s);
+    };
+    put("sector", params.sector);
+    put("grade", params.grade);
+    put("pd", params.pd);
+    put("lgd", params.lgd);
+    put("ead", params.ead);
+    put("rwa", params.rwa);
+    put("raroc", params.raroc);
+    put("rate", params.rate);
+    put("excludeRef", params.excludeRef);
+    return call<PeerBenchmarkView>(`/portfolio/api/peers?${q.toString()}`, "GET");
+  },
 };
 
 // ---- mis / reports / 360 dashboards ----
@@ -1200,7 +1381,7 @@ export const projections = {
 };
 
 // ---- code values (the generic dropdown source of truth) ----
-export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number };
+export type CodeValue = { code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
   get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),

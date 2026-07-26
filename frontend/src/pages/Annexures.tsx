@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { annexures, masters, origination, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, DataTable, EmptyState, Field, GovFlow, HumanBadge, Toast,
+  AiBadge, Badge, Button, Card, DataTable, EmptyState, Field, GovFlow, HumanBadge, Select, Toast,
   statusTone, useAsync,
 } from "../ui";
 import type { Col } from "../ui";
@@ -167,24 +167,12 @@ export default function Annexures() {
         right={<GovFlow ai="AI DRAFTS" human="HUMANS AUTHOR · APPROVE" note="figures quoted verbatim" />}>
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
           <Field label="Annexure type" required hint="Driven by the ANNEXURE_TYPE master">
-            <select value={annexureType} onChange={(e) => setAnnexureType(e.target.value)}>
-              <option value="">— select type —</option>
-              {(types.data ?? []).map((t: any) => (
-                <option key={t.recordKey} value={t.recordKey}>
-                  {t.payload?.label ? `${t.recordKey} · ${t.payload.label}` : t.recordKey}
-                </option>
-              ))}
-            </select>
+            <Select value={annexureType} onChange={setAnnexureType} placeholder="— select type —"
+              options={(types.data ?? []).map((t: any) => ({ code: t.recordKey, label: t.payload?.label ? `${t.recordKey} · ${t.payload.label}` : t.recordKey }))} />
           </Field>
           <Field label="Deal" required hint="The application / proposal this annexure attaches to">
-            <select value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)}>
-              <option value="">— select deal —</option>
-              {(deals.data ?? []).map((d: any) => (
-                <option key={d.reference} value={d.reference}>
-                  {d.counterpartyName ? `${d.reference} · ${d.counterpartyName}` : d.reference}
-                </option>
-              ))}
-            </select>
+            <Select value={subjectRef} onChange={setSubjectRef} placeholder="— select deal —"
+              options={(deals.data ?? []).map((d: any) => ({ code: d.reference, label: d.counterpartyName ? `${d.reference} · ${d.counterpartyName}` : d.reference }))} />
           </Field>
           <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="optional" /></Field>
           <Button onClick={create} busy={busy} disabled={!annexureType}>Create draft</Button>

@@ -16,7 +16,7 @@ import { syndication, syndicationIm, fmt, type SyndicationIm as Im } from "../ap
 import { useApp } from "../app-context";
 import {
   Badge, Button, Card, type Col, DataTable, EmptyState, Field, GovFlow, HumanBadge,
-  MarkdownView, QuickCreate, RichText, statusTone, useAsync,
+  MarkdownView, QuickCreate, RichText, Select, statusTone, useAsync,
 } from "../ui";
 
 // Standard IM sections. Any non-standard section already present on the IM is
@@ -72,12 +72,8 @@ export default function SyndicationIm() {
         right={<GovFlow ai="DESK DRAFTS" human="NAMED HUMAN FINALISES" note="finaliser ≠ creator (SoD)" />}
       >
         <Field label="Syndicated deal">
-          <select value={ref} onChange={(e) => { setRef(e.target.value); setSelId(null); }}>
-            <option value="">— select deal —</option>
-            {(deals.data ?? []).map((d: any) => (
-              <option key={d.reference} value={d.reference}>{d.borrower} · {d.reference}</option>
-            ))}
-          </select>
+          <Select value={ref} onChange={(v) => { setRef(v); setSelId(null); }} placeholder="— select deal —"
+            options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.borrower} · ${d.reference}` }))} />
         </Field>
         <div className="scf-note">
           Only <b>SYNDICATION</b>-structured deals are listed — set a deal's structure to SYNDICATION

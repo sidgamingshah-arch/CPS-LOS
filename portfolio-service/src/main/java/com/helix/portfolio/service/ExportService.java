@@ -146,7 +146,19 @@ public class ExportService {
      */
     @Transactional
     public ExportBatch generateCrilc(String actor) {
-        String asOf = LocalDate.now().toString();
+        return generateCrilc(actor, null);
+    }
+
+    /**
+     * As {@link #generateCrilc(String)} but with an explicit as-of label (defaults to today when
+     * blank). The as-of is the batch's idempotency discriminator, so a caller that needs an isolated
+     * batch — a regulatory re-report for a specific reporting date, or a test that must not collide
+     * with another same-day generator — supplies its own value.
+     */
+    @Transactional
+    public ExportBatch generateCrilc(String actor, String asOfOverride) {
+        String asOf = (asOfOverride == null || asOfOverride.isBlank())
+                ? LocalDate.now().toString() : asOfOverride.trim();
         String key = "CRILC:LARGE_CREDIT:" + asOf;
         ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;

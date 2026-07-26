@@ -216,7 +216,7 @@ public class BankingAsrService {
                 + "capability=banking-asr-summary";
         String user = "Bank: " + nz(a.getBankName()) + "\nCurrency: " + nz(a.getCurrency())
                 + "\nDeterministic metrics (quote verbatim):\n" + deterministic;
-        return LlmRequest.of("banking-asr-summary", system, user);
+        return LlmRequest.of("banking-asr-summary", system, user, a.getApplicationRef());
     }
 
     /** Deterministic fallback narrative — pure string assembly over the computed metrics. */

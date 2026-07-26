@@ -2,7 +2,7 @@ import { useState } from "react";
 import { counterparty, fmt, ipNotes } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, statusTone, useAsync,
+  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -149,12 +149,8 @@ function CreateIpNote({ actor, notify, onDone }: {
       <Field label="Counterparty" required
         hint="Pick the prospect / obligor — its id, reference, name, jurisdiction and segment are filled in automatically."
         error={err && !cpPick ? err : null}>
-        <select value={cpPick} onChange={(e) => chooseCp(e.target.value)}>
-          <option value="">— select counterparty —</option>
-          {(cps.data || []).map((c: any) => (
-            <option key={c.id} value={String(c.id)}>{c.legalName} · {c.reference}</option>
-          ))}
-        </select>
+        <Select value={cpPick} onChange={chooseCp} placeholder="— select counterparty —"
+          options={(cps.data || []).map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
       </Field>
       {cpPick && (
         <p className="prov">Selected: {counterpartyName} · {counterpartyRef} (id {counterpartyId})</p>

@@ -407,7 +407,7 @@ public class CadDocAiService {
                 + "SPECIMEN name and give a one-sentence rationale for whether they plausibly denote the same person. "
                 + "You do NOT decide document compliance and you never invent a name. Reply with only the sentence.";
         String user = "Claimed signatory: " + claimed + "\nSpecimen on file: " + specimen;
-        LlmResult r = safeComplete(LlmRequest.of(CAP, system, user));
+        LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (r.usable()) {
             findings.add("AI second opinion: " + clamp(r.text().strip(), 200));
             v.setLlmDrafted(true);
@@ -435,7 +435,7 @@ public class CadDocAiService {
                 + "value (omit a field entirely if it is not present). Never invent a value. Field keys: "
                 + String.join(", ", stillMissing) + ".";
         String user = "Document text:\n" + text;
-        LlmResult r = safeComplete(LlmRequest.of(CAP, system, user));
+        LlmResult r = safeComplete(LlmRequest.of(CAP, system, user, v.getApplicationRef()));
         if (!r.usable()) {
             return;
         }

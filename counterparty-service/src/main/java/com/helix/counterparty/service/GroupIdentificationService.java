@@ -150,8 +150,8 @@ public class GroupIdentificationService {
         // never changes a similarity score, the recommendation or topScore — the human still tags
         // the group. Provider 'none' (default) → signals byte-identical to today.
         List<String> llmModels = new ArrayList<>();
-        List<GroupCandidate> groupOut = draftGroupRationales(groupMatches, llmModels);
-        List<SiblingCandidate> siblingOut = draftSiblingRationales(siblings, llmModels);
+        List<GroupCandidate> groupOut = draftGroupRationales(groupMatches, llmModels, subject.getReference());
+        List<SiblingCandidate> siblingOut = draftSiblingRationales(siblings, llmModels, subject.getReference());
 
         CounterpartyGroup current = subject.getGroupId() == null ? null
                 : groupById.get(subject.getGroupId());
@@ -183,11 +183,12 @@ public class GroupIdentificationService {
 
     // ------------------------------------------------------- advisory LLM rationale
 
-    private List<GroupCandidate> draftGroupRationales(List<GroupCandidate> in, List<String> llmModels) {
+    private List<GroupCandidate> draftGroupRationales(List<GroupCandidate> in, List<String> llmModels,
+                                                      String subjectRef) {
         List<GroupCandidate> out = new ArrayList<>(in.size());
         for (GroupCandidate g : in) {
             List<String> sig = llmRationale("parent group", g.name() + " (" + g.reference() + ")",
-                    g.score(), g.signals(), llmModels);
+                    g.score(), g.signals(), llmModels, subjectRef);
             out.add(sig == g.signals() ? g
                     : new GroupCandidate(g.groupId(), g.reference(), g.name(), g.groupRm(),
                             g.memberCount(), g.score(), sig));
@@ -195,11 +196,12 @@ public class GroupIdentificationService {
         return out;
     }
 
-    private List<SiblingCandidate> draftSiblingRationales(List<SiblingCandidate> in, List<String> llmModels) {
+    private List<SiblingCandidate> draftSiblingRationales(List<SiblingCandidate> in, List<String> llmModels,
+                                                          String subjectRef) {
         List<SiblingCandidate> out = new ArrayList<>(in.size());
         for (SiblingCandidate s : in) {
             List<String> sig = llmRationale("sibling counterparty", s.legalName() + " (" + s.reference() + ")",
-                    s.score(), s.signals(), llmModels);
+                    s.score(), s.signals(), llmModels, subjectRef);
             out.add(sig == s.signals() ? s
                     : new SiblingCandidate(s.counterpartyId(), s.reference(), s.legalName(),
                             s.country(), s.sector(), s.score(), sig));
@@ -215,7 +217,7 @@ public class GroupIdentificationService {
      * list unchanged when not configured / failed / empty — fail-soft, byte-identical default.
      */
     private List<String> llmRationale(String kind, String label, double score,
-                                      List<String> signals, List<String> llmModels) {
+                                      List<String> signals, List<String> llmModels, String subjectRef) {
         if (signals == null || signals.isEmpty()) {
             return signals;
         }
@@ -228,7 +230,7 @@ public class GroupIdentificationService {
         String user = "Candidate " + kind + ": " + label
                 + "\nSimilarity score (0..1 — do not change): " + String.format(Locale.UK, "%.3f", score)
                 + "\nComputed signals (source of truth): " + String.join("; ", signals);
-        LlmResult r = safeComplete(LlmRequest.of("group-identification", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("group-identification", system, user, subjectRef));
         if (!r.usable()) {
             return signals;
         }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { origination, portfolio } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Stat, Toast, Unchanged, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, Unchanged, useAsync } from "../ui";
 import { fmt } from "../api";
 
 /**
@@ -52,22 +52,12 @@ export default function DrawingPower() {
         right={<div className="gov-chips"><DeterministicBadge label="DETERMINISTIC · ADVISORY" /></div>}>
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
           <Field label="Deal">
-            <select value={ref} onChange={(e) => { setRef(e.target.value); setFacilityRef(""); }}>
-              <option value="">— select deal —</option>
-              {(apps.data ?? []).map((a: any) => (
-                <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName} · {a.status}</option>
-              ))}
-            </select>
+            <Select value={ref} onChange={(v) => { setRef(v); setFacilityRef(""); }} placeholder="— select deal —"
+              options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
           </Field>
           <Field label="Facility">
-            <select value={facilityRef} onChange={(e) => setFacilityRef(e.target.value)} disabled={!ref}>
-              <option value="">— select facility —</option>
-              {(facs.data ?? []).map((f: any) => (
-                <option key={f.reference} value={f.reference}>
-                  {f.reference} · {f.facilityType} · {fmt.money(f.amount, f.currency)}
-                </option>
-              ))}
-            </select>
+            <Select value={facilityRef} onChange={setFacilityRef} disabled={!ref} placeholder="— select facility —"
+              options={(facs.data ?? []).map((f: any) => ({ code: String(f.reference), label: `${f.reference} · ${f.facilityType} · ${fmt.money(f.amount, f.currency)}` }))} />
           </Field>
           <Field label="Stock"><input value={stock} onChange={(e) => setStock(e.target.value)} /></Field>
           <Field label="Debtors"><input value={debtors} onChange={(e) => setDebtors(e.target.value)} /></Field>

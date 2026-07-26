@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { fmt, masters, notings } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, statusTone, useAsync,
+  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -121,9 +121,7 @@ function CreateNoting({ typeKeys, actor, notify, onDone }: {
   return (
     <Card title="Raise a noting" sub="Created as DRAFT under your name; submit to route it for approval.">
       <Field label="Noting type" required>
-        <select value={notingType} onChange={(e) => setNotingType(e.target.value)}>
-          {typeKeys.map((t) => <option key={t} value={t}>{t}</option>)}
-        </select>
+        <Select value={notingType} onChange={setNotingType} options={typeKeys} />
       </Field>
       <Field label="Subject reference" required hint="Application ref / obligor / facility this noting is about"
         error={err && !subjectRef.trim() ? err : null}>

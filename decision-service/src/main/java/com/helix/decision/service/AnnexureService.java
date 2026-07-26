@@ -254,7 +254,7 @@ public class AnnexureService {
                 continue;   // never overwrite existing (author) content
             }
             String title = String.valueOf(cell.getOrDefault("title", key));
-            String draft = llmDraft(a.getAnnexureType(), title, grounding, hint);
+            String draft = llmDraft(a.getAnnexureType(), title, grounding, hint, a.getSubjectRef());
             if (draft == null || draft.isBlank()) {
                 continue;   // fail-soft — leave the section empty for the author
             }
@@ -265,7 +265,8 @@ public class AnnexureService {
         return drafted;
     }
 
-    private String llmDraft(String annexureType, String sectionTitle, String grounding, String hint) {
+    private String llmDraft(String annexureType, String sectionTitle, String grounding, String hint,
+                            String subjectRef) {
         String system = "You are drafting an ADVISORY '" + sectionTitle + "' section of a '" + annexureType
                 + "' annexure to a wholesale-credit appraisal memorandum. Write grounded, professional prose "
                 + "using ONLY the facts provided. Never invent or alter any figure, ratio, grade, PD or amount — "
@@ -277,7 +278,7 @@ public class AnnexureService {
         if (hint != null && !hint.isBlank()) {
             user.append("\nAuthor hint: ").append(hint);
         }
-        LlmResult r = safeComplete(LlmRequest.of("annexure", system, user.toString()));
+        LlmResult r = safeComplete(LlmRequest.of("annexure", system, user.toString(), subjectRef));
         return r.usable() ? r.text().strip() : null;
     }
 

@@ -60,6 +60,14 @@ def line(v, doc="Bharat_Forgings_FY24_audited.pdf", page="P&L"):
             "coordinates": "auto", "confidence": 0.96}
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; not SoD-gated.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 # ------------------------------------------------------------------ 1. ONBOARD
 step(1, "Counterparty onboarding · KYC · screening")
 st, cp = call("POST", "/counterparty/api/counterparties", {
@@ -85,6 +93,7 @@ st, scr = call("POST", f"/counterparty/api/counterparties/{cid}/screening/run", 
 scr = ok(st, scr, "screening")
 print(f"  engine ->  screening hits  : {len(scr) if isinstance(scr, list) else scr} "
       f"(AI-advisory, human dispositions)")
+fill_min_profile(cid, "rm.anita")
 st, kyc = call("POST", f"/counterparty/api/counterparties/{cid}/kyc/verify", actor="kyc.ops")
 kyc = ok(st, kyc, "kyc")
 print(f"  engine ->  KYC verified     -> {kyc.get('kycStatus')}")

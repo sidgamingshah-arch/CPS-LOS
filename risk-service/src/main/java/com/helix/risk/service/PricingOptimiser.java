@@ -240,7 +240,7 @@ public class PricingOptimiser {
                 + "\nRecommended RAROC: " + recommended.raroc()
                 + "\nMeets target: " + recommended.meetsTarget()
                 + (recommended.constraintHit() == null ? "" : "\nBinding constraint: " + recommended.constraintHit());
-        LlmResult r = safeComplete(LlmRequest.of("pricing-narrative", system, user));
+        LlmResult r = safeComplete(LlmRequest.of("pricing-narrative", system, user, reference));
         return r.usable() ? new LlmNarrative(r.text().strip(), r.model()) : null;
     }
 

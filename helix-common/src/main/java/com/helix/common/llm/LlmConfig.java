@@ -1,39 +1,27 @@
 package com.helix.common.llm;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Wires exactly one {@link LlmClient} for every service (picked up via helix-common's
- * {@code com.helix} component scan). The active bean is selected by {@code helix.llm.provider}:
+ * Wires the single governed {@link LlmClient} for every service (picked up via helix-common's
+ * {@code com.helix} component scan). {@link GovernedLlmClient} is that one bean: it resolves the
+ * EFFECTIVE config at call time ({@link LlmConfigClient} = boot {@code helix.llm.*} overlaid by the
+ * admin-editable {@code LLM_CONFIG} master), dispatches to a real {@link HttpLlmClient} when a
+ * provider is configured (else returns {@link LlmResult#notConfigured()} — the byte-identical
+ * {@code provider=none} default), and records per-call token usage ({@link LlmUsageRecorder}).
  *
- * <ul>
- *   <li>{@code none} (DEFAULT, incl. property absent) → {@link NoneLlmClient}: no external
- *       call, deterministic fallback everywhere — the byte-identical regression contract.</li>
- *   <li>{@code openai} / {@code anthropic} / {@code azure-openai} → {@link HttpLlmClient}:
- *       a real, timeout-bounded, fail-soft chat call.</li>
- * </ul>
- *
- * The {@code none} bean is declared first with {@code matchIfMissing=true}; the HTTP bean is
- * {@code @ConditionalOnMissingBean}, so it only registers when the provider is <em>not</em>
- * {@code none} (i.e. the {@code none} bean did not match).
+ * <p>So a provider can be switched on/off from the LLM-configuration admin screen at runtime, and
+ * every call is metered — without changing any caller: they still depend only on {@link LlmClient}
+ * and branch on {@link LlmResult#usable()}.</p>
  */
 @Configuration
 @EnableConfigurationProperties(LlmProperties.class)
 public class LlmConfig {
 
     @Bean
-    @ConditionalOnProperty(name = "helix.llm.provider", havingValue = "none", matchIfMissing = true)
-    public LlmClient noneLlmClient() {
-        return new NoneLlmClient();
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(LlmClient.class)
-    public LlmClient httpLlmClient(LlmProperties properties) {
-        return new HttpLlmClient(properties);
+    public LlmClient llmClient(LlmConfigClient configClient, LlmUsageRecorder usageRecorder) {
+        return new GovernedLlmClient(configClient, usageRecorder);
     }
 }

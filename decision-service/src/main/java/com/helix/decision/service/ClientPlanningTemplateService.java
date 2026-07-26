@@ -304,7 +304,7 @@ public class ClientPlanningTemplateService {
         if (peerInsights != null && !peerInsights.isEmpty()) {
             user.append("Peer observations: ").append(String.join("; ", peerInsights)).append(".\n");
         }
-        return safeComplete(LlmRequest.of("cpt-draft", system, user.toString()));
+        return safeComplete(LlmRequest.of("cpt-draft", system, user.toString(), cp.reference()));
     }
 
     private LlmResult safeComplete(LlmRequest req) {

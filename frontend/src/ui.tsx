@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCodes } from "./code-values";
 
 export function Card({ title, sub, right, children }: {
   title?: string; sub?: string; right?: React.ReactNode; children: React.ReactNode;
@@ -973,9 +974,48 @@ export function SimChip({ label = "SIMULATED", title }: { label?: string; title?
   );
 }
 
-/** A compact hover-info affordance — replaces verbose on-screen design blurbs with a tooltip. */
-export function InfoDot({ text }: { text: string }) {
-  return <span className="info-dot" tabIndex={0} role="note" aria-label={text} title={text}>ⓘ</span>;
+/**
+ * A compact info affordance — collapses a verbose on-screen blurb behind an ⓘ button that reveals
+ * the full text on HOVER or CLICK (click pins it open; Escape / outside-click / re-click closes).
+ * Replaces heavy inline header/hero copy without truncating it (native `title=` clipped long
+ * strings and never wrapped). `title` gives the popover an optional heading; `align="right"` flips
+ * the popover to open leftward for dots that sit near the right screen edge.
+ */
+export function InfoDot({ text, title, align = "left" }: { text: React.ReactNode; title?: string; align?: "left" | "right" }) {
+  const [open, setOpen] = useState(false);
+  const popId = useId();
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <span className="info-dot-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="info-dot"
+        aria-label={title ? `${title} — more information` : "More information"}
+        aria-expanded={open}
+        aria-describedby={popId}
+        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
+      >
+        ⓘ
+      </button>
+      <span id={popId} className={"info-dot-pop" + (open ? " open" : "") + (align === "right" ? " right" : "")} role="note">
+        {title && <b className="info-dot-pop-title">{title}</b>}
+        {text}
+      </span>
+    </span>
+  );
 }
 
 /* ============================================================================
@@ -1161,5 +1201,99 @@ export function RichText({
       )}
       <div className="rt-hint">Markdown — **bold**, *italic*, - lists, [links](https://…). Stored as text.</div>
     </div>
+  );
+}
+
+/* ============================================================================
+   Select + CodeSelect — shared dropdowns with two governed conveniences:
+   (1) AUTO-SINGLE: when exactly one option is available (e.g. a conditional
+       dropdown has narrowed to one), it is auto-selected so the user never has
+       to open a one-item list.
+   (2) MASTER DEFAULT (CodeSelect only): when the field is empty, pre-select the
+       value an admin marked default on the CODE_VALUE master (isDefault).
+       Single-option auto-fill takes precedence over the default.
+   Both fire only when the field is empty / its value isn't among the options —
+   they never override a value the user (or loaded data) already set.
+   ========================================================================== */
+
+export type SelectOption = { code: string; label: string };
+
+function normalizeOptions(options: Array<SelectOption | string>): SelectOption[] {
+  return (options || []).map((o) => (typeof o === "string" ? { code: o, label: o } : o));
+}
+
+export function Select({
+  value, onChange, options, placeholder, autoSingle = true, disabled, ariaLabel, id, className,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: Array<SelectOption | string>;
+  placeholder?: string;
+  autoSingle?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  className?: string;
+}) {
+  const opts = normalizeOptions(options);
+  const codesKey = opts.map((o) => o.code).join("|");
+  const inList = opts.some((o) => o.code === value);
+  useEffect(() => {
+    if (!autoSingle || disabled) return;
+    if (opts.length === 1 && (!value || !inList) && value !== opts[0].code) {
+      onChange(opts[0].code);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codesKey, value, autoSingle, disabled]);
+  const single = autoSingle && opts.length === 1;
+  return (
+    <select id={id} className={className} aria-label={ariaLabel} value={value} disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}>
+      {placeholder != null && !single && <option value="">{placeholder}</option>}
+      {opts.map((o) => <option key={o.code} value={o.code}>{o.label}</option>)}
+    </select>
+  );
+}
+
+export function CodeSelect({
+  domain, value, onChange, placeholder, autoSingle = true, disabled, ariaLabel, id, className, filter,
+}: {
+  domain: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  autoSingle?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  className?: string;
+  /** Optional client-side narrowing (a conditional dropdown); pairs naturally with auto-single. */
+  filter?: (code: string, label: string) => boolean;
+}) {
+  const values = useCodes(domain);
+  const shown = filter ? values.filter((v) => filter(v.code, v.label)) : values;
+  const opts = shown.map((v) => ({ code: v.code, label: v.label }));
+  const codesKey = opts.map((o) => o.code).join("|");
+  const inList = opts.some((o) => o.code === value);
+  // The master default is applied AT MOST ONCE — the first time real options are available. This
+  // pre-fills an empty field, but never fights a user who deliberately clears back to the empty /
+  // "meaningful blank" state (unsecured, auto-classify, …): once consumed, we don't re-apply.
+  const defaultApplied = useRef(false);
+  useEffect(() => {
+    // Single-option auto-fill is handled by the inner <Select>; here we only apply the admin
+    // default when the field is empty and there is a genuine multi-option choice.
+    if (disabled || defaultApplied.current) return;
+    if (opts.length <= 1) return;          // wait until the real (loaded) option set is present
+    if (value && inList) { defaultApplied.current = true; return; }  // had a value → never override
+    if (!value) {
+      const def = shown.find((v) => v.isDefault);
+      if (def) onChange(def.code);
+      defaultApplied.current = true;       // first real opportunity consumed, with or without a default
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codesKey, value, disabled]);
+  return (
+    <Select value={value} onChange={onChange} options={opts} placeholder={placeholder}
+      autoSingle={autoSingle} disabled={disabled} ariaLabel={ariaLabel} id={id} className={className} />
   );
 }

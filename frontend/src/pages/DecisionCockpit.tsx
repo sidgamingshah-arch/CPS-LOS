@@ -19,7 +19,7 @@ import { origination, risk, decision, commentary, mis, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field,
-  GovSplit, GradeBadge, HumanBadge, Stat, Unchanged, statusTone, useAsync,
+  GovSplit, GradeBadge, HumanBadge, Select, Stat, Unchanged, statusTone, useAsync,
 } from "../ui";
 
 /** The four approver actions, mapped to the backend DecisionOutcome codes. */
@@ -99,14 +99,8 @@ export default function DecisionCockpit() {
       >
         <div className="grid cols-3" style={{ alignItems: "end" }}>
           <Field label="Deal">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select a deal —</option>
-              {(apps.data ?? []).map((x: any) => (
-                <option key={x.reference} value={x.reference}>
-                  {x.reference} · {x.counterpartyName} · {x.status}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select a deal —"
+              options={(apps.data ?? []).map((x: any) => ({ code: String(x.reference), label: `${x.reference} · ${x.counterpartyName} · ${x.status}` }))} />
           </Field>
           {ref && (
             <Button kind="subtle" onClick={() => { dealA.reload(); sumA.reload(); decA.reload(); covsA.reload(); testsA.reload(); propA.reload(); commA.reload(); c360A.reload(); }}>

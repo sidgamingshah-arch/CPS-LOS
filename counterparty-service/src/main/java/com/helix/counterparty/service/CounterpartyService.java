@@ -11,7 +11,9 @@ import com.helix.counterparty.dto.Dtos.CreateCounterpartyRequest;
 import com.helix.counterparty.dto.Dtos.HygieneCheck;
 import com.helix.counterparty.dto.Dtos.HygieneResult;
 import com.helix.counterparty.entity.Counterparty;
+import com.helix.counterparty.entity.CounterpartyGroup;
 import com.helix.counterparty.entity.ScreeningHit;
+import com.helix.counterparty.repo.CounterpartyGroupRepository;
 import com.helix.counterparty.repo.CounterpartyRepository;
 import com.helix.counterparty.repo.ScreeningHitRepository;
 import com.helix.common.util.References;
@@ -40,20 +42,25 @@ public class CounterpartyService {
 
     private final CounterpartyRepository repository;
     private final ScreeningHitRepository hits;
+    private final CounterpartyGroupRepository groups;
     private final AuditService audit;
     private final ConfigMasterClient config;
     private final NotificationService notifications;
     private final ConfigValidator validator;
+    private final BorrowerProfileService profileService;
 
-    public CounterpartyService(CounterpartyRepository repository, ScreeningHitRepository hits, AuditService audit,
+    public CounterpartyService(CounterpartyRepository repository, ScreeningHitRepository hits,
+                               CounterpartyGroupRepository groups, AuditService audit,
                                ConfigMasterClient config, NotificationService notifications,
-                               ConfigValidator validator) {
+                               ConfigValidator validator, BorrowerProfileService profileService) {
         this.repository = repository;
         this.hits = hits;
+        this.groups = groups;
         this.audit = audit;
         this.config = config;
         this.notifications = notifications;
         this.validator = validator;
+        this.profileService = profileService;
     }
 
     @Transactional
@@ -90,6 +97,13 @@ public class CounterpartyService {
             cp.getExtraRiskFlags().putAll(req.extraRiskFlags());
         }
         cp.setCreatedBy(actor);   // maker — anchors the maker≠checker KYC sign-off gate
+        // Owning RM: explicit if supplied, else the creating actor owns coverage by default.
+        cp.setRmId(req.rmId() != null && !req.rmId().isBlank() ? req.rmId().trim() : actor);
+        // Optional borrower-group tag: find-or-create the group and link it for combined exposure.
+        Long groupId = resolveGroupTag(req.groupTag(), actor);
+        if (groupId != null) {
+            cp.setGroupId(groupId);
+        }
 
         CddTier tier = deriveCddTier(cp);
         cp.setCddTier(tier.name());
@@ -97,10 +111,42 @@ public class CounterpartyService {
         cp.setReKycDueDate(LocalDate.now().plusMonths(config.reKycMonths(cp.getJurisdiction(), tier.name())));
 
         Counterparty saved = repository.save(cp);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("jurisdiction", saved.getJurisdiction());
+        detail.put("cddTier", tier.name());
+        detail.put("rmId", saved.getRmId());
+        if (saved.getGroupId() != null) {
+            detail.put("groupId", saved.getGroupId());
+        }
         audit.human(actor, "COUNTERPARTY_CREATED", "Counterparty", saved.getReference(),
-                "Onboarded %s with CDD tier %s".formatted(saved.getLegalName(), tier),
-                Map.of("jurisdiction", saved.getJurisdiction(), "cddTier", tier.name()));
+                "Onboarded %s with CDD tier %s (RM %s)".formatted(saved.getLegalName(), tier, saved.getRmId()),
+                detail);
         return saved;
+    }
+
+    /**
+     * Resolve a free-text borrower-group tag to a group id, find-or-creating the group by name
+     * (case-insensitive) so re-using the same tag re-uses the same group. Returns {@code null} for a
+     * blank tag (ungrouped). A newly-created group is stamped GROUP_CREATED against the actor.
+     */
+    private Long resolveGroupTag(String groupTag, String actor) {
+        if (groupTag == null || groupTag.isBlank()) {
+            return null;
+        }
+        String name = groupTag.trim();
+        return groups.findByNameIgnoreCase(name)
+                .map(CounterpartyGroup::getId)
+                .orElseGet(() -> {
+                    CounterpartyGroup g = new CounterpartyGroup();
+                    g.setReference("GRP-" + References.forCounterparty());
+                    g.setName(name);
+                    g.setGroupRmId(actor);
+                    CounterpartyGroup savedGroup = groups.save(g);
+                    audit.human(actor, "GROUP_CREATED", "Group", savedGroup.getReference(),
+                            "Auto-created group %s from borrower onboarding".formatted(name),
+                            Map.of("source", "COUNTERPARTY_CREATE", "groupRm", actor));
+                    return savedGroup.getId();
+                });
     }
 
     /**
@@ -298,6 +344,15 @@ public class CounterpartyService {
         if (!open.isEmpty()) {
             throw ApiException.conflict(
                     "Cannot verify KYC: %d unresolved screening hit(s) at/above MEDIUM severity".formatted(open.size()));
+        }
+        // Data-quality precondition: every MANDATORY borrower-profile tab (per the jurisdiction+
+        // segment BORROWER_PROFILE_POLICY) must be complete before CDD sign-off. Config-driven — an
+        // empty/relaxed policy blocks nothing; a strict one lists the outstanding tabs.
+        var completeness = profileService.completenessFor(cp);
+        if (completeness.signOffBlocked()) {
+            throw ApiException.conflict(
+                    "Cannot sign off CDD: mandatory borrower-profile tab(s) incomplete — "
+                            + String.join(", ", completeness.blockingTabs()));
         }
         cp.setKycStatus(KycStatus.VERIFIED.name());
         cp.setVerifiedBy(actor);

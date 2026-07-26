@@ -15,9 +15,8 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { masters, reports, ReportDefinition, ReportResult } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, useAsync,
+  Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, Select, useAsync,
 } from "../ui";
-import { useCodes } from "../code-values";
 
 type FieldMeta = { name: string; type: string; dimension: boolean; measure: boolean };
 type DatasetMeta = {
@@ -64,7 +63,6 @@ function arrayMove<T>(arr: T[], from: number, to: number): T[] {
 export default function ReportBuilder() {
   const { actor, notify } = useApp();
   const { data: dsList, loading } = useAsync(() => reports.datasets(), []);
-  const sortDirections = useCodes("SORT_DIRECTION");
   const [datasetKey, setDatasetKey] = useState<string>("");
   const [title, setTitle] = useState("Ad-hoc report");
   const [dimensions, setDimensions] = useState<string[]>([]);
@@ -234,12 +232,11 @@ export default function ReportBuilder() {
   return (
     <div className="grid">
       <div className="gov-banner">
-        <strong>AD-HOC REPORT BUILDER</strong>
-        <span style={{ marginLeft: 12 }}>
+        <strong>AD-HOC REPORT BUILDER <InfoDot text={<>
           Drag fields from a <em>whitelisted</em> dataset into the zones; the engine
           aggregates the system-of-record book and never mutates a figure. Saved
           definitions go through master maker-checker.
-        </span>
+        </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <GovFlow ai="USER · DEFINES" human="HUMAN · APPROVES SAVED DEF" note="FIGURES DETERMINISTIC" />
         </span>
@@ -248,13 +245,12 @@ export default function ReportBuilder() {
       <Card title="Builder" sub="Drag fields into the zones (or use the ＋ buttons). Live preview reruns on each Run; nothing is persisted until you Save.">
         <div className="grid cols-2">
           <Field label="Dataset">
-            <select className="select" value={datasetKey} onChange={(e) => {
-              setDatasetKey(e.target.value);
+            <Select className="select" value={datasetKey} onChange={(v) => {
+              setDatasetKey(v);
               setDimensions([]); setMeasures([{ field: "*", agg: "COUNT", as: "deals" }]);
               setFilters([]); setSortBy(""); setResult(null);
-            }}>
-              {(dsList || []).map((d: any) => <option key={d.key} value={d.key}>{d.label}</option>)}
-            </select>
+            }}
+              options={(dsList || []).map((d: any) => ({ code: d.key, label: d.label }))} />
           </Field>
           <Field label="Title">
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -372,15 +368,12 @@ export default function ReportBuilder() {
                       <span className="rb-grip" draggable
                         onDragStart={(e) => startItemDrag(e, "measure", i)} onDragEnd={clearDrag}
                         title="Drag to reorder" aria-label="Drag to reorder">⠿</span>
-                      <select className="select" value={m.agg}
-                        onChange={(e) => { const arr = [...measures]; arr[i] = { ...m, agg: e.target.value }; setMeasures(arr); }}>
-                        {(dataset?.aggregations || []).map((a) => <option key={a}>{a}</option>)}
-                      </select>
-                      <select className="select" value={m.field}
-                        onChange={(e) => { const arr = [...measures]; arr[i] = { ...m, field: e.target.value }; setMeasures(arr); }}>
-                        <option value="*">*</option>
-                        {fields.filter((f) => f.measure).map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}
-                      </select>
+                      <Select className="select" value={m.agg}
+                        onChange={(v) => { const arr = [...measures]; arr[i] = { ...m, agg: v }; setMeasures(arr); }}
+                        options={dataset?.aggregations || []} />
+                      <Select className="select" value={m.field}
+                        onChange={(v) => { const arr = [...measures]; arr[i] = { ...m, field: v }; setMeasures(arr); }}
+                        options={[{ code: "*", label: "*" }, ...fields.filter((f) => f.measure).map((f) => ({ code: f.name, label: f.name }))]} />
                       <input className="input" placeholder="as (column name)" value={m.as}
                         onChange={(e) => { const arr = [...measures]; arr[i] = { ...m, as: e.target.value }; setMeasures(arr); }} />
                       <button type="button" className="rb-x" aria-label="Remove measure"
@@ -425,15 +418,13 @@ export default function ReportBuilder() {
                         <span className="rb-grip" draggable
                           onDragStart={(e) => startItemDrag(e, "filter", i)} onDragEnd={clearDrag}
                           title="Drag to reorder" aria-label="Drag to reorder">⠿</span>
-                        <select className="select" value={f.field}
-                          onChange={(e) => { const arr = [...filters]; arr[i] = { ...f, field: e.target.value }; setFilters(arr); }}>
-                          <option value="">— pick —</option>
-                          {fields.map((x) => <option key={x.name} value={x.name}>{x.name}</option>)}
-                        </select>
-                        <select className="select" value={f.op}
-                          onChange={(e) => { const arr = [...filters]; arr[i] = { ...f, op: e.target.value }; setFilters(arr); }}>
-                          {ops.map((o) => <option key={o}>{o}</option>)}
-                        </select>
+                        <Select className="select" value={f.field}
+                          onChange={(v) => { const arr = [...filters]; arr[i] = { ...f, field: v }; setFilters(arr); }}
+                          placeholder="— pick —"
+                          options={fields.map((x) => ({ code: x.name, label: x.name }))} />
+                        <Select className="select" value={f.op}
+                          onChange={(v) => { const arr = [...filters]; arr[i] = { ...f, op: v }; setFilters(arr); }}
+                          options={ops} />
                         <input className="input" placeholder="value (CSV for IN/BETWEEN)" value={f.value}
                           onChange={(e) => { const arr = [...filters]; arr[i] = { ...f, value: e.target.value }; setFilters(arr); }} />
                         <button type="button" className="rb-x" aria-label="Remove filter"
@@ -461,9 +452,8 @@ export default function ReportBuilder() {
             {measures.map((m) => <option key={m.as} value={m.as}>{m.as}</option>)}
             {dimensions.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
-          <select className="select" value={sortDir} onChange={(e) => setSortDir(e.target.value as any)}>
-            {sortDirections.map((d) => <option key={d.code} value={d.code}>{d.label}</option>)}
-          </select>
+          <CodeSelect domain="SORT_DIRECTION" className="select" value={sortDir}
+            onChange={(v) => setSortDir(v as "ASC" | "DESC")} />
           <input className="input" type="number" value={limit} min={0} max={5000}
             onChange={(e) => setLimit(Number(e.target.value))} style={{ width: 90 }} />
           <Badge>limit</Badge>

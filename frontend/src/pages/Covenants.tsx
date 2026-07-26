@@ -13,7 +13,7 @@
 import { useState } from "react";
 import { decision, origination, risk, tracking as covTracking, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
 function sevTone(s?: string): string {
   return s === "CRITICAL" || s === "HIGH" ? "bad" : s === "MAJOR" || s === "MEDIUM" ? "warn" : "info";
@@ -65,14 +65,8 @@ export default function Covenants() {
       >
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Deal">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select a deal —</option>
-              {(deals.data ?? []).map((d: any) => (
-                <option key={d.reference} value={d.reference}>
-                  {d.reference} · {d.counterpartyName} · {d.status}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select a deal —"
+              options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
           </Field>
           {ref && (
             <div className="inline" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { escrow, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Stat, Toast, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
 
 /**
  * Escrow monitoring — a record / monitoring surface (post-disbursement). Accounts host
@@ -137,14 +137,8 @@ export default function Escrow() {
         right={<div className="gov-chips"><DeterministicBadge label="DETERMINISTIC · MONITORING" /></div>}>
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
           <Field label="Escrow account">
-            <select value={ref} onChange={(e) => setRef(e.target.value)}>
-              <option value="">— select account —</option>
-              {(accounts.data ?? []).map((a: any) => (
-                <option key={a.escrowRef} value={a.escrowRef}>
-                  {a.escrowRef} · {a.subjectRef || a.purpose || a.subjectType} · {a.currency}
-                </option>
-              ))}
-            </select>
+            <Select value={ref} onChange={setRef} placeholder="— select account —"
+              options={(accounts.data ?? []).map((a: any) => ({ code: String(a.escrowRef), label: `${a.escrowRef} · ${a.subjectRef || a.purpose || a.subjectType} · ${a.currency}` }))} />
           </Field>
           {ref && <Button kind="subtle" onClick={reloadAll}>Refresh</Button>}
         </div>
@@ -234,12 +228,8 @@ export default function Escrow() {
             </Field>
             <Field label="Amount"><input value={tAmount} onChange={(e) => setTAmount(e.target.value)} /></Field>
             <Field label="Category">
-              <select value={tCategory} onChange={(e) => setTCategory(e.target.value)}>
-                <option value="">— untagged —</option>
-                {((view.data as any)?.activeBudgetLines ?? []).map((l: any) => (
-                  <option key={l.category} value={l.category}>{l.category}</option>
-                ))}
-              </select>
+              <Select value={tCategory} onChange={setTCategory} placeholder="— untagged —" autoSingle={false}
+                options={((view.data as any)?.activeBudgetLines ?? []).map((l: any) => ({ code: String(l.category), label: String(l.category) }))} />
             </Field>
             <Field label="Value date"><input type="date" value={tValueDate} onChange={(e) => setTValueDate(e.target.value)} /></Field>
             <Field label="Memo"><input value={tMemo} onChange={(e) => setTMemo(e.target.value)} /></Field>

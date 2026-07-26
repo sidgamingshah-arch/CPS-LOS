@@ -47,6 +47,15 @@ def call(method, path, body=None, actor="seed.bot", expect=None):
             return e.code, {"message": txt}
 
 
+def fill_min_profile(cp_id, actor):
+    # IN-RBI borrower-profile hard gate: the 3 mandatory profile tabs must be set
+    # before CDD sign-off (kyc/verify), else verify -> 409. Full-object PUT; harmless
+    # for AE-CBUAE (advisory there); not SoD-gated so the maker actor is fine.
+    call("PUT", f"/counterparty/api/counterparties/{cp_id}/profile",
+         {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+          "customerRiskCategory": "MEDIUM"}, actor=actor)
+
+
 # --------------------------------------------------------------- population
 
 SEGMENTS = [
@@ -191,6 +200,7 @@ def onboard(idx, segment, jurisdiction, red_flag, stats: Stats):
             call("POST", f"/counterparty/api/counterparties/screening/{h['id']}/disposition",
                  {"disposition": disp, "note": "bulk"}, actor="compliance.bot")
 
+    fill_min_profile(cp["id"], "rm.bot")
     st, _ = call("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="compliance.bot")
     if st != 200:
         stats.kyc_blocked += 1
