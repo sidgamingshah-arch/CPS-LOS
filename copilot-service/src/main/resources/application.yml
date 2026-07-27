@@ -46,3 +46,7 @@ helix:
     base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
   portfolio-service:
     base-url: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
+  limit-service:
+    base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
+  workflow-service:
+    base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}

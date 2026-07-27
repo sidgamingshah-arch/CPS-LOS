@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Persona-scoped, grounded, non-binding conversational copilot (PRD §6.6).
@@ -98,18 +99,33 @@ public class CopilotService {
                     null, List.of(), scope);
         }
 
-        // 3) Retrieve + ground.
+        // 3) Retrieve + ground. Book-wide-capable intents answer across the book when no deal
+        // reference is given (aggregate endpoint) and narrow when a reference is supplied
+        // (mirroring the dual-mode ECL handler). Inherently single-subject intents fall back to
+        // needRef() when no reference is present.
         Composed c = switch (intent) {
             case SUMMARY -> summary(ref);
-            case RATING -> rating(ref);
+            case RATING -> ratingOrOverrideStats(ref, q);
             case CAPITAL -> capital(ref);
             case PRICING -> pricing(ref);
             case SPREAD -> spread(ref);
             case COVENANTS -> covenants(ref);
+            case COVENANT_BREACH_LIST -> covenantBreachList();
             case DECISION -> decision(ref);
             case ECL -> ecl(ref);
             case EWS -> ews(ref);
-            case CONCENTRATION, PORTFOLIO -> portfolio();
+            case EWS_WATCHLIST -> ewsWatchlist();
+            case CONCENTRATION, CONCENTRATION_DIM -> concentrationDim();
+            case PORTFOLIO -> portfolio();
+            case PORTFOLIO_EXPOSURE -> portfolioExposure();
+            case RAROC_VARIANCE -> rarocVarianceBook();
+            case MIS_TAT -> misTat(q);
+            case QUEUES -> queues(q);
+            case PEER_COMPARE -> peerCompare(ref);
+            case LIMITS -> limits(q);
+            case EXPORTS -> exports();
+            case DEFINITIONAL -> definitional(q);
+            case EXPLAIN -> explain(q, ref);
             case KYC -> kyc(ref);
             case SCREENING -> screening(ref);
             case UBO -> ubo(ref);
@@ -329,6 +345,321 @@ public class CopilotService {
                 new Citation("portfolio-service", "/api/portfolio/concentration", "breaches")));
     }
 
+    // ---------------------------------------------------- book-wide / cross-cutting handlers
+
+    private Composed portfolioExposure() {
+        Map<String, Object> comp = up.misComposition();
+        if (comp == null) return Composed.of("Couldn't retrieve the book composition.", false, List.of());
+        String text = "Book exposure: total EAD %s across %s exposure(s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
+                money(dbl(comp, "totalEad")), num(dbl(comp, "exposureCount")),
+                moneyMap(comp.get("bySegment"), 6), moneyMap(comp.get("byGrade"), 6), moneyMap(comp.get("byJurisdiction"), 6));
+        return Composed.of(text, true, List.of(
+                new Citation("portfolio-service", "/api/mis/composition", "totalEad,bySegment,byGrade,byJurisdiction")));
+    }
+
+    private Composed concentrationDim() {
+        Map<String, Object> c = up.concentrationMulti("IN-RBI", true);
+        if (c == null) return Composed.of("Couldn't retrieve the concentration view.", false, List.of());
+        List<Map<String, Object>> dims = list(c, "dimensions");
+        String top = dims.stream()
+                .sorted((a, b) -> Double.compare(dbl(b, "hhi"), dbl(a, "hhi"))).limit(4)
+                .map(d -> "%s (HHI %s, top %s, %s breach)".formatted(str(d, "dimension"), num(dbl(d, "hhi")),
+                        pct(dbl(d, "topBucketShare")), num(dbl(d, "breachCount"))))
+                .collect(Collectors.joining("; "));
+        List<?> breaches = (List<?>) c.get("breaches");
+        String text = "Whole-book concentration (%s, EAD %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
+                str(c, "jurisdiction"), money(dbl(c, "totalExposure")), num(dbl(c, "dimensionCount")),
+                num(dbl(c, "totalBreaches")), top.isEmpty() ? "—" : top);
+        text += breaches != null && !breaches.isEmpty()
+                ? " Breaches: " + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + "."
+                : " No dimension breaches.";
+        return Composed.of(text, true, List.of(
+                new Citation("portfolio-service", "/api/portfolio/concentration/multi", "dimensions,hhi,breaches")));
+    }
+
+    private Composed covenantBreachList() {
+        List<Map<String, Object>> b = up.covenantBreaches();
+        if (b.isEmpty()) return Composed.of("No covenant breaches or overdue tests across the book.", true,
+                List.of(new Citation("decision-service", "/api/covenants/tracking/breaches", "status")));
+        String joined = b.stream().limit(12)
+                .map(s -> "%s %s [%s, due %s]".formatted(str(s, "applicationReference"), str(s, "metric"),
+                        str(s, "status"), str(s, "currentDueDate")))
+                .collect(Collectors.joining("; "));
+        return Composed.of(("%d covenant schedule(s) breached/overdue: %s. Remediation (waiver / extension / freeze) "
+                + "is human-decided.").formatted(b.size(), joined), true, List.of(
+                new Citation("decision-service", "/api/covenants/tracking/breaches",
+                        "applicationReference,metric,status,currentDueDate")));
+    }
+
+    private Composed ewsWatchlist() {
+        List<Map<String, Object>> sigs = up.ewsWatchlist();
+        Map<String, Object> sum = up.misWatchlist();
+        if (sigs.isEmpty()) return Composed.of("No open early-warning signals on the book.", true,
+                List.of(new Citation("portfolio-service", "/api/portfolio/ews/watchlist", "status")));
+        String top = sigs.stream()
+                .sorted((a, b) -> Double.compare(dbl(b, "score"), dbl(a, "score"))).limit(8)
+                .map(s -> "%s %s [%s, %s]".formatted(str(s, "applicationReference"), str(s, "signalType"),
+                        str(s, "severity"), num(dbl(s, "score"))))
+                .collect(Collectors.joining("; "));
+        String bySev = sum == null ? "" : " By severity: " + numMap(sum.get("bySeverity")) + ".";
+        return Composed.of(("Watchlist: %d open signal(s).%s Top: %s. Signals are flags only — staging / "
+                + "remediation is human-decided.").formatted(sigs.size(), bySev, top), true, List.of(
+                new Citation("portfolio-service", "/api/portfolio/ews/watchlist", "signalType,severity,score"),
+                new Citation("portfolio-service", "/api/mis/watchlist", "bySeverity,bySignalType")));
+    }
+
+    private Composed rarocVarianceBook() {
+        Map<String, Object> v = up.rarocVarianceBook();
+        List<Map<String, Object>> bh = up.belowHurdle();
+        StringBuilder sb = new StringBuilder();
+        List<Citation> cites = new ArrayList<>();
+        if (v != null) {
+            sb.append("RAROC tracking: %s deal(s) with actuals, average variance %s, %s below projected, %s material miss(es) (threshold %s).".formatted(
+                    num(dbl(v, "trackedDeals")), pct(dbl(v, "averageVariance")), num(dbl(v, "belowProjected")),
+                    num(dbl(v, "materialMisses")), pct(dbl(v, "materialAlertThreshold"))));
+            cites.add(new Citation("portfolio-service", "/api/portfolio/raroc/variance",
+                    "trackedDeals,averageVariance,belowProjected,materialMisses"));
+        }
+        if (!bh.isEmpty()) {
+            String joined = bh.stream().limit(10)
+                    .map(p -> "%s (RAROC %s vs hurdle %s)".formatted(str(p, "applicationReference"),
+                            pct(dbl(p, "raroc")), pct(dbl(p, "hurdleRaroc"))))
+                    .collect(Collectors.joining("; "));
+            sb.append(" In-pipeline below the RAROC hurdle: %d deal(s): %s. Below-hurdle deals require explicit human escalation.".formatted(bh.size(), joined));
+            cites.add(new Citation("risk-service", "/api/risk/pricing/below-hurdle", "applicationReference,raroc,hurdleRaroc"));
+        } else {
+            sb.append(" No in-pipeline deals below the RAROC hurdle.");
+            cites.add(new Citation("risk-service", "/api/risk/pricing/below-hurdle", "belowHurdle"));
+        }
+        if (sb.length() == 0) return Composed.of("Couldn't retrieve RAROC variance.", false, List.of());
+        return Composed.of(sb.toString().trim(), true, cites);
+    }
+
+    private Composed misTat(String q) {
+        boolean ageing = has(q, "ageing", "aging", "pipeline")
+                && !has(q, "tat", "turnaround", "turn-around", " sla", "cycle", "throughput");
+        if (ageing) {
+            Map<String, Object> pa = up.misPipelineAgeing();
+            if (pa == null) return Composed.of("Couldn't retrieve pipeline ageing.", false, List.of());
+            return Composed.of("Pipeline ageing — average age (days) by status: %s; count by status: %s.".formatted(
+                    numMap(pa.get("avgAgeDays")), numMap(pa.get("countByStatus"))), true,
+                    List.of(new Citation("portfolio-service", "/api/mis/pipeline-ageing", "avgAgeDays,countByStatus")));
+        }
+        Map<String, Object> mis = up.tasksMis();
+        Map<String, Object> totals = sub(mis, "totals");
+        if (totals == null) return Composed.of("Couldn't retrieve case TAT / MIS.", false, List.of());
+        String text = ("Case TAT / MIS: %s task(s) — %s open, %s completed. Cycle time: avg %s h, median %s h. "
+                + "SLA breach rate %s, send-back rate %s.").formatted(
+                num(dbl(totals, "count")), num(dbl(totals, "openCount")), num(dbl(totals, "completedCount")),
+                num(dbl(totals, "avgCycleHours")), num(dbl(totals, "medianCycleHours")),
+                pct(dbl(totals, "breachRate")), pct(dbl(totals, "sendBackRate")));
+        return Composed.of(text, true, List.of(
+                new Citation("workflow-service", "/api/tasks/mis", "totals.avgCycleHours,breachRate,sendBackRate")));
+    }
+
+    private Composed queues(String q) {
+        if (has(q, "mer", "exception register", "deferred doc", "renewal")) {
+            List<Map<String, Object>> mer = up.merInbox();
+            return Composed.of("MER register: %d open item(s)%s. All clearance / waiver is maker-checker gated.".formatted(mer.size(),
+                    mer.isEmpty() ? "" : " — " + mer.stream().limit(8)
+                            .map(m -> "%s %s [%s]".formatted(str(m, "applicationReference"), str(m, "itemType"), str(m, "status")))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("decision-service", "/api/mer/inbox", "applicationReference,itemType,status")));
+        }
+        if (has(q, "cad")) {
+            List<Map<String, Object>> cad = up.cadCases();
+            return Composed.of("CAD cases: %d%s.".formatted(cad.size(),
+                    cad.isEmpty() ? "" : " — " + cad.stream().limit(8)
+                            .map(m -> "%s [%s]".formatted(str(m, "counterpartyName"), str(m, "status")))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("decision-service", "/api/cad/cases", "counterpartyName,status")));
+        }
+        if (has(q, "cap", "corrective")) {
+            List<Map<String, Object>> cap = up.capInbox();
+            return Composed.of("CAP: %d open corrective action(s)%s.".formatted(cap.size(),
+                    cap.isEmpty() ? "" : " — " + cap.stream().limit(8)
+                            .map(m -> "%s %s [%s]".formatted(str(m, "applicationReference"), str(m, "criticality"), str(m, "status")))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("portfolio-service", "/api/cap/inbox", "applicationReference,criticality,status")));
+        }
+        if (has(q, "fi ", "financial institution", "fi transaction", "fi queue")) {
+            List<Map<String, Object>> fi = up.fiPending();
+            return Composed.of("FI transactions pending approval: %d%s.".formatted(fi.size(),
+                    fi.isEmpty() ? "" : " — " + fi.stream().limit(8)
+                            .map(m -> "%s %s %s".formatted(str(m, "fid"), str(m, "cif"), money(dbl(m, "amount"))))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("limit-service", "/api/limits/fi/transactions/pending", "fid,cif,amount")));
+        }
+        if (has(q, "concession", "pricing exception", "exception")) {
+            List<Map<String, Object>> pe = up.pricingExceptionsPending();
+            return Composed.of("Pricing concessions pending sign-off: %d%s. Two-tier maker-checker with SoD.".formatted(pe.size(),
+                    pe.isEmpty() ? "" : " — " + pe.stream().limit(8)
+                            .map(m -> "%s %sbps [%s]".formatted(str(m, "applicationReference"), num(dbl(m, "concessionBps")), str(m, "status")))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("risk-service", "/api/risk/pricing/exception/pending", "applicationReference,concessionBps,status")));
+        }
+        if (has(q, "decision", "approval", "sanction", "committee")) {
+            List<Map<String, Object>> dec = up.decisionsPending();
+            return Composed.of("Credit decisions awaiting approval: %d%s. The approver is a named human at the required authority.".formatted(dec.size(),
+                    dec.isEmpty() ? "" : " — " + dec.stream().limit(8)
+                            .map(m -> "%s %s (%s)".formatted(str(m, "applicationReference"), str(m, "counterpartyName"), str(m, "requiredAuthority")))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("decision-service", "/api/decisions/pending", "applicationReference,requiredAuthority,status")));
+        }
+        // combined pending-work summary
+        List<Map<String, Object>> dec = up.decisionsPending();
+        List<Map<String, Object>> pe = up.pricingExceptionsPending();
+        List<Map<String, Object>> mer = up.merInbox();
+        List<Map<String, Object>> cap = up.capInbox();
+        List<Map<String, Object>> cad = up.cadCases();
+        List<Map<String, Object>> fi = up.fiPending();
+        String text = ("Pending work across the book: %d credit approval(s), %d pricing concession(s), %d MER item(s), "
+                + "%d corrective action(s), %d CAD case(s), %d FI transaction(s). Every one is gated to an accountable human.")
+                .formatted(dec.size(), pe.size(), mer.size(), cap.size(), cad.size(), fi.size());
+        return Composed.of(text, true, List.of(
+                new Citation("decision-service", "/api/decisions/pending", "status"),
+                new Citation("risk-service", "/api/risk/pricing/exception/pending", "status"),
+                new Citation("decision-service", "/api/mer/inbox", "status"),
+                new Citation("portfolio-service", "/api/cap/inbox", "status"),
+                new Citation("decision-service", "/api/cad/cases", "status"),
+                new Citation("limit-service", "/api/limits/fi/transactions/pending", "status")));
+    }
+
+    private Composed peerCompare(String ref) {
+        if (ref == null) return needRefWide("A peer-cohort benchmark", "total exposure by sector");
+        Map<String, Object> pv = up.peersBooked(ref);
+        if (pv == null) return notFound(ref);
+        List<Map<String, Object>> metrics = list(pv, "metrics");
+        String m = metrics.stream().limit(5)
+                .map(x -> "%s: subject %s vs cohort median %s".formatted(str(x, "label"),
+                        num(dbl(x, "subjectValue")), num(dbl(x, "p50"))))
+                .collect(Collectors.joining("; "));
+        return Composed.of(("Peer benchmark for %s (%s / %s; cohort of %s): %s. Advisory statistical view over the "
+                + "booked book — never an authoritative figure.").formatted(ref, str(pv, "segment"), str(pv, "sector"),
+                num(dbl(pv, "cohortSize")), m.isEmpty() ? "no comparable metrics" : m), true,
+                List.of(new Citation("portfolio-service", "/api/peers/" + ref, "cohortSize,metrics")));
+    }
+
+    private Composed limits(String q) {
+        if (has(q, "override")) {
+            List<Map<String, Object>> ov = up.limitOverrides();
+            return Composed.of("Limit overrides exercised: %d utilisation(s)%s. Each override is on the review queue.".formatted(ov.size(),
+                    ov.isEmpty() ? "" : " — " + ov.stream().limit(8)
+                            .map(u -> "%s %s".formatted(str(u, "cif"), money(dbl(u, "amount"))))
+                            .collect(Collectors.joining("; "))), true,
+                    List.of(new Citation("limit-service", "/api/limits/overrides", "cif,amount,overrideApplied")));
+        }
+        if (has(q, "fi ", "fi transaction", "financial institution")) {
+            return queues("fi transaction");
+        }
+        List<Map<String, Object>> c = up.countries();
+        if (c.isEmpty()) return Composed.of("No country limits are configured.", true,
+                List.of(new Citation("limit-service", "/api/limits/countries", "country")));
+        String joined = c.stream().limit(10)
+                .map(x -> "%s %s (outstanding %s, %s)".formatted(str(x, "country"), money(dbl(x, "overallLimit")),
+                        money(dbl(x, "outstanding")), str(x, "status")))
+                .collect(Collectors.joining("; "));
+        return Composed.of("Country limits (%d): %s.".formatted(c.size(), joined), true, List.of(
+                new Citation("limit-service", "/api/limits/countries", "country,overallLimit,outstanding,status")));
+    }
+
+    private Composed exports() {
+        List<Map<String, Object>> b = up.exportBatches();
+        if (b.isEmpty()) return Composed.of("No downstream export batches have been generated yet.", true,
+                List.of(new Citation("portfolio-service", "/api/exports/batches", "destination")));
+        String joined = b.stream().limit(10)
+                .map(x -> "%s/%s as-of %s (%s rec, %s)".formatted(str(x, "destination"), str(x, "feedType"),
+                        str(x, "asOf"), num(dbl(x, "recordCount")), str(x, "status")))
+                .collect(Collectors.joining("; "));
+        return Composed.of("%d downstream export batch(es): %s.".formatted(b.size(), joined), true, List.of(
+                new Citation("portfolio-service", "/api/exports/batches", "destination,feedType,asOf,recordCount")));
+    }
+
+    /** RATING is book-wide only for override-governance stats; a specific-deal rating still needs a ref. */
+    private Composed ratingOrOverrideStats(String ref, String q) {
+        if (ref == null && (isBookWide(q) || has(q, "override", "overridden"))) {
+            String seg = segmentFrom(q);
+            Map<String, Object> s = up.overrideStats(seg);
+            if (s == null) return Composed.of("Couldn't retrieve override statistics.", false, List.of());
+            return Composed.of("Rating overrides in %s: %s of %s rated deal(s) overridden (rate %s%s).".formatted(
+                    seg, num(dbl(s, "overridden")), num(dbl(s, "total")), pct(dbl(s, "overrideRate")),
+                    Boolean.TRUE.equals(s.get("exceedsAlertThreshold")) ? ", above the alert threshold" : ""), true,
+                    List.of(new Citation("risk-service", "/api/risk/override-stats",
+                            "segment,total,overridden,overrideRate")));
+        }
+        return rating(ref);
+    }
+
+    private String segmentFrom(String q) {
+        if (has(q, "large corporate", "large-corporate")) return "LARGE_CORPORATE";
+        if (has(q, "mid corporate", "mid-corporate")) return "MID_CORPORATE";
+        if (has(q, "sme")) return "SME";
+        if (has(q, "retail")) return "RETAIL";
+        if (has(q, "nbfc")) return "NBFC";
+        if (has(q, "financial institution")) return "FI";
+        return "MID_CORPORATE";
+    }
+
+    /** Curated glossary — grounded in domain knowledge, not book data (so grounded=false, no citation). */
+    private static final Map<String, String> GLOSSARY = Map.ofEntries(
+            Map.entry("raroc", "RAROC (Risk-Adjusted Return On Capital) = (income − expected loss − opex − cost of funds) ÷ capital charge. Helix computes it deterministically; a deal below the hurdle RAROC needs explicit human escalation."),
+            Map.entry("pd", "PD (Probability of Default) — the scorecard-estimated likelihood the obligor defaults over the horizon. A deterministic figure in the rating path."),
+            Map.entry("lgd", "LGD (Loss Given Default) — the fraction of exposure expected to be lost if the obligor defaults, after recoveries/collateral."),
+            Map.entry("ead", "EAD (Exposure At Default) — the expected exposure amount at the time of default."),
+            Map.entry("ecl", "ECL (Expected Credit Loss, IFRS 9 / Ind AS 109) — provision built from PD×LGD×EAD, staged 1/2/3 by significant increase in credit risk. Deterministic; AI never sets it."),
+            Map.entry("irac", "IRAC — the RBI asset-classification norms (Standard / Sub-standard / Doubtful / Loss). The reported provision is the max of ECL and the IRAC floor."),
+            Map.entry("rwa", "RWA (Risk-Weighted Assets) — exposure scaled by the regulatory risk weight; capital required = RWA × the target capital ratio."),
+            Map.entry("hurdle", "Hurdle RAROC — the minimum risk-adjusted return a deal must clear; below it, the deal is flagged for concession approval / escalation."),
+            Map.entry("covenant", "Covenant — a contractual financial/behavioural test (e.g. DSCR ≥ 1.2) monitored on a schedule; a breach triggers a human-decided waiver / extension / freeze."),
+            Map.entry("concentration", "Concentration — how exposure clusters by name / sector / geography / segment; measured per dimension with an HHI and checked against limits."),
+            Map.entry("hhi", "HHI (Herfindahl-Hirschman Index) — a concentration measure: the sum of squared shares. Higher = more concentrated."),
+            Map.entry("ews", "EWS (Early-Warning Signals) — the monitoring agent flags deteriorating obligors [A]; it only flags, humans decide staging / remediation."),
+            Map.entry("doa", "DoA (Delegation of Authority) — the quantum × grade matrix that routes a credit decision to the right named approver or committee."),
+            Map.entry("segregation", "Segregation of Duties (SoD) — the maker cannot be the checker; approvers must differ across levels. Enforced server-side across the platform."),
+            Map.entry("advisory", "Advisory — an AI/overlay output that sits beside, and never mutates, an authoritative deterministic figure."),
+            Map.entry("authoritative", "Authoritative — the deterministic source-of-record figure (rating, capital, ECL, pricing); never produced or changed by AI."));
+
+    private Composed definitional(String q) {
+        for (Map.Entry<String, String> e : GLOSSARY.entrySet()) {
+            if (q.contains(e.getKey())) return Composed.of(e.getValue(), false, List.of());
+        }
+        String terms = GLOSSARY.keySet().stream().map(s -> s.toUpperCase(Locale.ROOT)).sorted()
+                .collect(Collectors.joining(", "));
+        return Composed.of("I can define wholesale-credit terms such as: " + terms
+                + ". Ask e.g. \"what does RAROC mean?\".", false, List.of());
+    }
+
+    private Composed explain(String q, String ref) {
+        if (ref != null) return summary(ref);   // "explain this deal" → the grounded deal snapshot
+        return Composed.of("I'm Helix Credit Intel — a grounded, non-binding assistant. I answer from platform data and "
+                + "cite the source service + endpoint; I never approve, override, price, stage or book (those are gated "
+                + "to accountable humans). Authoritative figures — rating, capital, ECL, pricing — are deterministic and "
+                + "are never produced or changed by AI; advisory overlays sit beside them, clearly labelled. Ask about a "
+                + "deal (name an HLX-… reference) or the whole book: exposure, concentration, the EWS watchlist, RAROC "
+                + "variance, pending queues or TAT.", false, List.of());
+    }
+
+    // ---- book-wide rendering helpers ----
+
+    /** Render a {key → numeric} map as the top-N by value, formatted as money. */
+    private String moneyMap(Object mapObj, int n) {
+        if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
+        return m.entrySet().stream()
+                .filter(e -> e.getValue() instanceof Number)
+                .sorted((a, b) -> Double.compare(((Number) b.getValue()).doubleValue(), ((Number) a.getValue()).doubleValue()))
+                .limit(n)
+                .map(e -> e.getKey() + " " + money(((Number) e.getValue()).doubleValue()))
+                .collect(Collectors.joining(", "));
+    }
+
+    /** Render a {key → number} map verbatim (counts, ages) in key order. */
+    private String numMap(Object mapObj) {
+        if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
+        return m.entrySet().stream()
+                .map(e -> e.getKey() + " " + (e.getValue() instanceof Number nn ? num(nn.doubleValue()) : String.valueOf(e.getValue())))
+                .collect(Collectors.joining(", "));
+    }
+
     private Composed kyc(String ref) {
         Map<String, Object> cp = counterpartyFor(ref);
         if (cp == null) return needRef();
@@ -374,22 +705,77 @@ public class CopilotService {
         return ACTION_PHRASES.stream().anyMatch(q::contains);
     }
 
+    /**
+     * Keyword-first intent detection. Cross-cutting / book-wide phrasing is routed to the
+     * book-wide intents BEFORE the single-subject ones, so "which deals breach covenants?"
+     * resolves to the portfolio list, not a single-deal covenant read. The book-wide intents
+     * are separate enum values (not a mode flag on the narrow ones) so persona-scoping stays
+     * least-privilege — a book-wide topic an RM/GUEST cannot see is refused at the scope gate.
+     */
     private Intent detectIntent(String q) {
+        boolean wide = isBookWide(q);
+
+        // ---- help / glossary (specific phrasing; carries no book data) ----
+        if (has(q, "what can you", "what can i ask", "how do you work", "how are you governed",
+                "who are you", "your capabilities", "how does credit intel", "how does the copilot",
+                "how are you governed")) return Intent.EXPLAIN;
+        if (has(q, "define ", "definition of", "what does ", "what is a ", "what is an ", "glossary",
+                "meaning of", "what's a ", "stand for", "what is raroc", "what is ecl")) return Intent.DEFINITIONAL;
+
+        // ---- explicit book-wide topics (no single-subject equivalent) ----
+        if (has(q, "watchlist")) return Intent.EWS_WATCHLIST;
+        if (has(q, "raroc variance", "variance", "actual vs projected", "projected vs actual",
+                "below projected", "model fit", "raroc tracking")) return Intent.RAROC_VARIANCE;
+        // "below hurdle" is book-wide only when the phrasing is cross-cutting; a single-deal
+        // "is this below hurdle?" stays PRICING (deal-scoped, RM-answerable).
+        if (has(q, "below hurdle", "below the hurdle")) return wide ? Intent.RAROC_VARIANCE : Intent.PRICING;
+        if (has(q, "tat", "turnaround", "turn-around", "turn around", "cycle time", " sla", "throughput",
+                "ageing", "aging", "pipeline")) return Intent.MIS_TAT;
+        if (has(q, "queue", "pending", "inbox", "backlog", "awaiting", "for approval", "to approve",
+                "outstanding approval", "work item")) return Intent.QUEUES;
+        if (has(q, "export", "downstream", "erm feed", "finance-gl", "finance gl", " cpr", "crilc",
+                "regulatory return", "reporting feed", "canonical feed")) return Intent.EXPORTS;
+        if (has(q, "peer", "cohort", "benchmark")) return Intent.PEER_COMPARE;
+        if (has(q, "country limit", "department limit", "dept limit", "fi transaction", "limit override",
+                "override queue", "limit tree", "limit headroom", "country exposure")) return Intent.LIMITS;
+
+        // ---- exposure / concentration book-wide ----
+        if (has(q, "total exposure", "exposure by", "exposure across", "total ead", "largest exposure",
+                "biggest exposure", "composition", "book composition")) return Intent.PORTFOLIO_EXPOSURE;
+        if (has(q, "concentration", "hhi", "by sector", "by geography", "by region", "by industry",
+                "single-name", "single name")) return Intent.CONCENTRATION_DIM;
+
+        // ---- covenants: breach list (book) vs single-deal ----
+        if (has(q, "covenant")) {
+            if (wide || has(q, "breach", "breaches", "breached", "overdue", "tracking")) return Intent.COVENANT_BREACH_LIST;
+            return Intent.COVENANTS;
+        }
+
+        // ---- single-subject topics (existing), with wide overrides ----
         if (has(q, "rwa", "risk weight", "capital requirement", "regulatory capital")) return Intent.CAPITAL;
         if (has(q, "raroc", "pricing", "interest rate", "price", "hurdle", "spread over")) return Intent.PRICING;
-        if (has(q, "rating", "grade", "pd", "score", "notch")) return Intent.RATING;
-        if (has(q, "covenant")) return Intent.COVENANTS;
+        if (has(q, "rating", "grade", "pd", "score", "notch", "override", "overridden")) return Intent.RATING;
         if (has(q, "ecl", "provision", "staging", "stage ", "ifrs", "irac", "impair")) return Intent.ECL;
-        if (has(q, "ews", "early warning", "watchlist", "signal")) return Intent.EWS;
-        if (has(q, "concentration", "limit", "headroom")) return Intent.CONCENTRATION;
-        if (has(q, "portfolio", "book ", "total exposure", "stress")) return Intent.PORTFOLIO;
+        if (has(q, "ews", "early warning", "signal")) return wide ? Intent.EWS_WATCHLIST : Intent.EWS;
+        if (has(q, "limit", "headroom")) return Intent.LIMITS;
         if (has(q, "screening", "sanction", "pep", "adverse media", "hit")) return Intent.SCREENING;
         if (has(q, "ubo", "beneficial owner", "ownership", "control")) return Intent.UBO;
         if (has(q, "kyc", "cdd", "onboard", "re-kyc")) return Intent.KYC;
         if (has(q, "ebitda", "leverage", "dscr", "ratio", "financ", "coverage")) return Intent.SPREAD;
         if (has(q, "decision", "authority", "doa", "approved", "who approves", "committee")) return Intent.DECISION;
-        if (has(q, "summari", "overview", "status", "tell me about", "describe", "what is the deal", "snapshot")) return Intent.SUMMARY;
+        if (has(q, "portfolio", "book ", "whole book", "stress")) return Intent.PORTFOLIO;
+        if (has(q, "summari", "overview", "status", "tell me about", "describe", "what is the deal", "snapshot"))
+            return wide ? Intent.PORTFOLIO_EXPOSURE : Intent.SUMMARY;
+        // final knowledge fallback
+        if (has(q, "explain", "why", "how does")) return Intent.EXPLAIN;
         return Intent.UNKNOWN;
+    }
+
+    /** Cross-cutting markers that force a book-wide reading of an otherwise single-subject topic. */
+    private boolean isBookWide(String q) {
+        return has(q, "across", "book-wide", "book wide", "portfolio", "which deal", "which obligor",
+                "list all", "all deals", "all obligors", "every deal", "top ", "by sector",
+                "by geography", "by region", "by industry", "by segment", "by grade", "whole book");
     }
 
     private boolean has(String q, String... needles) {
@@ -404,7 +790,14 @@ public class CopilotService {
     }
 
     private Composed needRef() {
-        return Composed.of("Please name a deal reference (e.g. HLX-2026-XXXXXX) so I can ground the answer.", false, List.of());
+        return Composed.of("That's a single-deal question — name a deal reference (e.g. HLX-2026-XXXXXX) so I can "
+                + "ground the answer. Or ask a book-wide question instead: total exposure, concentration, the EWS "
+                + "watchlist, RAROC variance, pending queues or TAT.", false, List.of());
+    }
+
+    private Composed needRefWide(String topic, String bookAlt) {
+        return Composed.of("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
+                + "angle, ask e.g. \"%s\".".formatted(topic, bookAlt), false, List.of());
     }
 
     private Composed notFound(String ref) {

@@ -4,12 +4,17 @@ import { useApp } from "./app-context";
 import { Badge, Button, Field } from "./ui";
 
 const EXAMPLES = [
+  // deal-scoped (name a reference, or leave it blank for a general question)
   "Summarise this deal",
   "What's the rating and why?",
-  "Explain the capital / RWA",
-  "Is it below the RAROC hurdle?",
-  "What covenants are set?",
-  "Any early-warning signals?",
+  // book-wide / cross-cutting — no deal reference needed
+  "Total exposure by sector",
+  "Which deals breach covenants?",
+  "Show the EWS watchlist",
+  "RAROC variance across the book",
+  "What's pending approval?",
+  "TAT by queue",
+  "What does RAROC mean?",
   "Approve this deal",          // demonstrates the refusal guardrail
 ];
 
@@ -34,6 +39,8 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
     <div>
       <div className="sub">
         Acting as <b>{actor}</b> — answers are scoped to your role, grounded in platform data, and never bind credit.
+        Ask about a single deal (name a reference) <b>or the whole book</b> (leave the reference blank) — exposure,
+        concentration, watchlist, RAROC variance, pending queues, TAT.
       </div>
       <div className="grid cols-2" style={{ gap: 10 }}>
         <Field label="Question">

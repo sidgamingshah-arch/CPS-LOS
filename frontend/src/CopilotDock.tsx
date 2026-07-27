@@ -33,12 +33,15 @@ type Meta = {
 };
 type Msg = { role: "user" | "assistant"; text: string; meta?: Meta };
 
-/** Quick-prompt chips — same spirit as CopilotPanel's EXAMPLES (incl. a refusal demo). */
+/** Quick-prompt chips — a mix of deal-scoped and book-wide (Credit Intel answers both),
+ *  plus a refusal demo. The deal reference stays optional throughout. */
 const QUICK_PROMPTS = [
   "Summarise this deal",
-  "What's the rating and why?",
-  "Any early-warning signals?",
-  "What covenants are set?",
+  "Total exposure by sector",
+  "Which deals breach covenants?",
+  "Show the EWS watchlist",
+  "RAROC variance across the book",
+  "What's pending approval?",
   "Approve this deal", // demonstrates the non-binding refusal guardrail
 ];
 
@@ -160,7 +163,8 @@ export default function CopilotDock({ reference }: { reference?: string }) {
       <div className="copilot-dock-body" ref={bodyRef}>
         {messages.length === 0 && (
           <div className="cd-empty">
-            Ask about a deal, rating, covenants, or the portfolio. Answers are scoped to <b>{actor}</b>,
+            Ask about a single deal (name an HLX-… reference) <b>or the whole book</b> — total exposure,
+            concentration, the EWS watchlist, RAROC variance, pending queues, TAT. Answers are scoped to <b>{actor}</b>,
             grounded in platform data, and never bind credit.
           </div>
         )}

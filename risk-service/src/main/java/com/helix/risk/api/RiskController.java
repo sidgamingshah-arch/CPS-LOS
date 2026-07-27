@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -84,6 +85,16 @@ public class RiskController {
     @GetMapping("/override-stats")
     public OverrideStats overrideStats(@RequestParam String segment) {
         return risk.overrideStats(segment);
+    }
+
+    /**
+     * Book-wide, in-pipeline deals priced below the RAROC hurdle (latest price per application),
+     * widest gap first. Read-only; the authoritative pricing rows are never mutated. Feeds the
+     * copilot's portfolio-wide "below hurdle" answer.
+     */
+    @GetMapping("/pricing/below-hurdle")
+    public List<Map<String, Object>> belowHurdle() {
+        return risk.belowHurdle();
     }
 
     // ---- capital ----

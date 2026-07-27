@@ -367,6 +367,12 @@ public class DecisionService {
         return decisions.findByApplicationReferenceOrderByCreatedAtDesc(reference);
     }
 
+    /** Book-wide queue of credit decisions still awaiting an approver / committee quorum (read-only). */
+    @Transactional(readOnly = true)
+    public List<CreditDecision> pending() {
+        return decisions.findByStatusOrderByCreatedAtDesc("PENDING_APPROVAL");
+    }
+
     private DecisionOutcome parseOutcome(String value) {
         try {
             return DecisionOutcome.valueOf(value.toUpperCase());
