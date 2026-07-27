@@ -408,8 +408,15 @@ public class DocIntelligenceService {
         }
         var res = counterparties.suggestProfilePrefill(cpRef, ext.getClassifiedType(),
                 ext.getApplicationReference() + "#" + ext.getId(), fields, actor);
-        markRouted(ext.getId(), "PROFILE_PREFILL",
-                res == null ? cpRef : cpRef + ":sug#" + res.id());
+        if (res == null) {
+            // Fail-soft: counterparty-service was unreachable / declined the suggestion. Do NOT mark
+            // routed — leaving routedTarget unset keeps routeAfterConfirm retryable (it is idempotent
+            // on routedTarget != null) and avoids recording a false PROFILE_PREFILL target.
+            log.warn("Profile-prefill routing for confirmed extraction #{} deferred: no suggestion "
+                    + "returned by counterparty-service (left un-routed for retry)", ext.getId());
+            return;
+        }
+        markRouted(ext.getId(), "PROFILE_PREFILL", cpRef + ":sug#" + res.id());
     }
 
     /**
@@ -445,6 +452,20 @@ public class DocIntelligenceService {
         Double rate = numField(f, "indicativeRate");
         AddFacilityRequest req = new AddFacilityRequest(facilityType, amount, currency, tenor, purpose, rate);
         com.helix.origination.entity.ProposedFacility created = origination.addFacility(ref, req, actor);
+        // AI provenance: addFacility stamps only the human FACILITY_ADDED, so the AI-derived draft
+        // would otherwise carry no advisory trace. Record an advisory AI event tying the confirmed
+        // extraction (documentId / extractionId) to the new facility. The human FACILITY_ADDED stamp
+        // is left untouched — this is additive advisory provenance, not a figure of record.
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("advisory", true);
+        detail.put("documentId", ext.getDocumentId());
+        detail.put("extractionId", ext.getId());
+        detail.put("facilityReference", created.getReference());
+        detail.put("facilityType", facilityType);
+        detail.put("amount", amount);
+        audit.ai("document-intelligence", "FACILITY_ROUTED_FROM_DOC", "Application", ref,
+                "Draft facility %s suggested from confirmed extraction #%d (document %s)"
+                        .formatted(created.getReference(), ext.getId(), ext.getDocumentId()), detail);
         markRouted(ext.getId(), "FACILITY_DRAFT", created.getReference());
     }
 

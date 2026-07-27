@@ -32,7 +32,8 @@ It asserts, through the gateway on :8080:
      VALUATION_REPORT (classifyByText understands the new collateral kinds).
 
 Assumes the stack is up on the gateway (bash scripts/run-all.sh), like the other suites.
-NOT registered in run_regression — run it standalone against the gateway.
+Registered in run_regression (scripts/run_regression.py) and also runnable standalone
+against the gateway.
 """
 import hashlib
 import json

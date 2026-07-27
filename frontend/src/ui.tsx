@@ -1383,6 +1383,13 @@ export function EntityPicker({
   // Any change to the filtered shape returns the active row to the top.
   useEffect(() => { setActiveIndex(0); }, [query]);
 
+  // Clamp the active row whenever the display list shrinks for ANY reason (not just a
+  // query/open change — e.g. the caller passes fewer items), so aria-activedescendant never
+  // points past the end and Enter stays actionable.
+  useEffect(() => {
+    setActiveIndex((i) => Math.min(i, Math.max(0, display.length - 1)));
+  }, [display.length]);
+
   // On open: clear the filter, seed the active row to the current selection, and
   // move focus into the filter input.
   useEffect(() => {

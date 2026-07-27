@@ -1716,8 +1716,10 @@ export const queries = {
 // window and invokes the browser's print-to-PDF ("Save as PDF"). These endpoints return
 // text/html (not JSON), so they use a raw text fetch that still forwards the auth token
 // and X-Actor (persisted as a *_RENDERED audit event server-side).
-async function fetchText(path: string, actor = "demo.user"): Promise<string> {
-  const headers: Record<string, string> = { "X-Actor": actor };
+async function fetchText(path: string, actor = ""): Promise<string> {
+  const headers: Record<string, string> = {};
+  // No identity → send NO X-Actor (never fabricate a default principal), consistent with call()/postForm().
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "GET", headers });
   const text = await res.text();

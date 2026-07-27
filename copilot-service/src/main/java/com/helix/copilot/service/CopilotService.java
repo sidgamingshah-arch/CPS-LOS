@@ -84,7 +84,7 @@ public class CopilotService {
         }
 
         // 2) Intent + scope (RBAC/ABAC) enforcement.
-        Intent intent = detectIntent(q);
+        Intent intent = detectIntent(q, ref);
         if (intent == Intent.UNKNOWN) {
             return answer(persona, role, intent, scope,
                     "I can help with: " + String.join(", ", scope) + ". Try naming a deal reference (HLX-…) and a topic.",
@@ -105,7 +105,8 @@ public class CopilotService {
         // needRef() when no reference is present.
         Composed c = switch (intent) {
             case SUMMARY -> summary(ref);
-            case RATING -> ratingOrOverrideStats(ref, q);
+            case RATING -> rating(ref);
+            case OVERRIDE_STATS -> overrideStatsBook(q);
             case CAPITAL -> capital(ref);
             case PRICING -> pricing(ref);
             case SPREAD -> spread(ref);
@@ -379,6 +380,7 @@ public class CopilotService {
 
     private Composed covenantBreachList() {
         List<Map<String, Object>> b = up.covenantBreaches();
+        if (b == null) return Composed.of("Couldn't retrieve covenant breaches right now.", false, List.of());
         if (b.isEmpty()) return Composed.of("No covenant breaches or overdue tests across the book.", true,
                 List.of(new Citation("decision-service", "/api/covenants/tracking/breaches", "status")));
         String joined = b.stream().limit(12)
@@ -393,6 +395,7 @@ public class CopilotService {
 
     private Composed ewsWatchlist() {
         List<Map<String, Object>> sigs = up.ewsWatchlist();
+        if (sigs == null) return Composed.of("Couldn't retrieve the EWS watchlist right now.", false, List.of());
         Map<String, Object> sum = up.misWatchlist();
         if (sigs.isEmpty()) return Composed.of("No open early-warning signals on the book.", true,
                 List.of(new Citation("portfolio-service", "/api/portfolio/ews/watchlist", "status")));
@@ -413,14 +416,22 @@ public class CopilotService {
         List<Map<String, Object>> bh = up.belowHurdle();
         StringBuilder sb = new StringBuilder();
         List<Citation> cites = new ArrayList<>();
+        // A failed fetch (v==null / bh==null) must not be rendered as a grounded "none" claim — the
+        // answer degrades to grounded=false for the half that couldn't be retrieved.
+        boolean grounded = true;
         if (v != null) {
             sb.append("RAROC tracking: %s deal(s) with actuals, average variance %s, %s below projected, %s material miss(es) (threshold %s).".formatted(
                     num(dbl(v, "trackedDeals")), pct(dbl(v, "averageVariance")), num(dbl(v, "belowProjected")),
                     num(dbl(v, "materialMisses")), pct(dbl(v, "materialAlertThreshold"))));
             cites.add(new Citation("portfolio-service", "/api/portfolio/raroc/variance",
                     "trackedDeals,averageVariance,belowProjected,materialMisses"));
+        } else {
+            grounded = false;
         }
-        if (!bh.isEmpty()) {
+        if (bh == null) {
+            sb.append(" Couldn't retrieve in-pipeline below-hurdle pricing right now.");
+            grounded = false;
+        } else if (!bh.isEmpty()) {
             String joined = bh.stream().limit(10)
                     .map(p -> "%s (RAROC %s vs hurdle %s)".formatted(str(p, "applicationReference"),
                             pct(dbl(p, "raroc")), pct(dbl(p, "hurdleRaroc"))))
@@ -432,7 +443,7 @@ public class CopilotService {
             cites.add(new Citation("risk-service", "/api/risk/pricing/below-hurdle", "belowHurdle"));
         }
         if (sb.length() == 0) return Composed.of("Couldn't retrieve RAROC variance.", false, List.of());
-        return Composed.of(sb.toString().trim(), true, cites);
+        return Composed.of(sb.toString().trim(), grounded, cites);
     }
 
     private Composed misTat(String q) {
@@ -460,6 +471,7 @@ public class CopilotService {
     private Composed queues(String q) {
         if (has(q, "mer", "exception register", "deferred doc", "renewal")) {
             List<Map<String, Object>> mer = up.merInbox();
+            if (mer == null) return Composed.of("Couldn't retrieve the MER register right now.", false, List.of());
             return Composed.of("MER register: %d open item(s)%s. All clearance / waiver is maker-checker gated.".formatted(mer.size(),
                     mer.isEmpty() ? "" : " — " + mer.stream().limit(8)
                             .map(m -> "%s %s [%s]".formatted(str(m, "applicationReference"), str(m, "itemType"), str(m, "status")))
@@ -468,6 +480,7 @@ public class CopilotService {
         }
         if (has(q, "cad")) {
             List<Map<String, Object>> cad = up.cadCases();
+            if (cad == null) return Composed.of("Couldn't retrieve CAD cases right now.", false, List.of());
             return Composed.of("CAD cases: %d%s.".formatted(cad.size(),
                     cad.isEmpty() ? "" : " — " + cad.stream().limit(8)
                             .map(m -> "%s [%s]".formatted(str(m, "counterpartyName"), str(m, "status")))
@@ -476,6 +489,7 @@ public class CopilotService {
         }
         if (has(q, "cap", "corrective")) {
             List<Map<String, Object>> cap = up.capInbox();
+            if (cap == null) return Composed.of("Couldn't retrieve the CAP register right now.", false, List.of());
             return Composed.of("CAP: %d open corrective action(s)%s.".formatted(cap.size(),
                     cap.isEmpty() ? "" : " — " + cap.stream().limit(8)
                             .map(m -> "%s %s [%s]".formatted(str(m, "applicationReference"), str(m, "criticality"), str(m, "status")))
@@ -484,6 +498,7 @@ public class CopilotService {
         }
         if (has(q, "fi ", "financial institution", "fi transaction", "fi queue")) {
             List<Map<String, Object>> fi = up.fiPending();
+            if (fi == null) return Composed.of("Couldn't retrieve pending FI transactions right now.", false, List.of());
             return Composed.of("FI transactions pending approval: %d%s.".formatted(fi.size(),
                     fi.isEmpty() ? "" : " — " + fi.stream().limit(8)
                             .map(m -> "%s %s %s".formatted(str(m, "fid"), str(m, "cif"), money(dbl(m, "amount"))))
@@ -492,6 +507,7 @@ public class CopilotService {
         }
         if (has(q, "concession", "pricing exception", "exception")) {
             List<Map<String, Object>> pe = up.pricingExceptionsPending();
+            if (pe == null) return Composed.of("Couldn't retrieve pending pricing concessions right now.", false, List.of());
             return Composed.of("Pricing concessions pending sign-off: %d%s. Two-tier maker-checker with SoD.".formatted(pe.size(),
                     pe.isEmpty() ? "" : " — " + pe.stream().limit(8)
                             .map(m -> "%s %sbps [%s]".formatted(str(m, "applicationReference"), num(dbl(m, "concessionBps")), str(m, "status")))
@@ -500,19 +516,24 @@ public class CopilotService {
         }
         if (has(q, "decision", "approval", "sanction", "committee")) {
             List<Map<String, Object>> dec = up.decisionsPending();
+            if (dec == null) return Composed.of("Couldn't retrieve pending credit decisions right now.", false, List.of());
             return Composed.of("Credit decisions awaiting approval: %d%s. The approver is a named human at the required authority.".formatted(dec.size(),
                     dec.isEmpty() ? "" : " — " + dec.stream().limit(8)
                             .map(m -> "%s %s (%s)".formatted(str(m, "applicationReference"), str(m, "counterpartyName"), str(m, "requiredAuthority")))
                             .collect(Collectors.joining("; "))), true,
                     List.of(new Citation("decision-service", "/api/decisions/pending", "applicationReference,requiredAuthority,status")));
         }
-        // combined pending-work summary
+        // combined pending-work summary — if ANY source is unreachable the count would be a false
+        // "zero", so a failed fetch degrades the whole summary to grounded=false.
         List<Map<String, Object>> dec = up.decisionsPending();
         List<Map<String, Object>> pe = up.pricingExceptionsPending();
         List<Map<String, Object>> mer = up.merInbox();
         List<Map<String, Object>> cap = up.capInbox();
         List<Map<String, Object>> cad = up.cadCases();
         List<Map<String, Object>> fi = up.fiPending();
+        if (dec == null || pe == null || mer == null || cap == null || cad == null || fi == null) {
+            return Composed.of("Couldn't retrieve the pending-work summary right now.", false, List.of());
+        }
         String text = ("Pending work across the book: %d credit approval(s), %d pricing concession(s), %d MER item(s), "
                 + "%d corrective action(s), %d CAD case(s), %d FI transaction(s). Every one is gated to an accountable human.")
                 .formatted(dec.size(), pe.size(), mer.size(), cap.size(), cad.size(), fi.size());
@@ -543,6 +564,7 @@ public class CopilotService {
     private Composed limits(String q) {
         if (has(q, "override")) {
             List<Map<String, Object>> ov = up.limitOverrides();
+            if (ov == null) return Composed.of("Couldn't retrieve limit overrides right now.", false, List.of());
             return Composed.of("Limit overrides exercised: %d utilisation(s)%s. Each override is on the review queue.".formatted(ov.size(),
                     ov.isEmpty() ? "" : " — " + ov.stream().limit(8)
                             .map(u -> "%s %s".formatted(str(u, "cif"), money(dbl(u, "amount"))))
@@ -553,6 +575,7 @@ public class CopilotService {
             return queues("fi transaction");
         }
         List<Map<String, Object>> c = up.countries();
+        if (c == null) return Composed.of("Couldn't retrieve country limits right now.", false, List.of());
         if (c.isEmpty()) return Composed.of("No country limits are configured.", true,
                 List.of(new Citation("limit-service", "/api/limits/countries", "country")));
         String joined = c.stream().limit(10)
@@ -565,6 +588,7 @@ public class CopilotService {
 
     private Composed exports() {
         List<Map<String, Object>> b = up.exportBatches();
+        if (b == null) return Composed.of("Couldn't retrieve downstream export batches right now.", false, List.of());
         if (b.isEmpty()) return Composed.of("No downstream export batches have been generated yet.", true,
                 List.of(new Citation("portfolio-service", "/api/exports/batches", "destination")));
         String joined = b.stream().limit(10)
@@ -575,19 +599,20 @@ public class CopilotService {
                 new Citation("portfolio-service", "/api/exports/batches", "destination,feedType,asOf,recordCount")));
     }
 
-    /** RATING is book-wide only for override-governance stats; a specific-deal rating still needs a ref. */
-    private Composed ratingOrOverrideStats(String ref, String q) {
-        if (ref == null && (isBookWide(q) || has(q, "override", "overridden"))) {
-            String seg = segmentFrom(q);
-            Map<String, Object> s = up.overrideStats(seg);
-            if (s == null) return Composed.of("Couldn't retrieve override statistics.", false, List.of());
-            return Composed.of("Rating overrides in %s: %s of %s rated deal(s) overridden (rate %s%s).".formatted(
-                    seg, num(dbl(s, "overridden")), num(dbl(s, "total")), pct(dbl(s, "overrideRate")),
-                    Boolean.TRUE.equals(s.get("exceedsAlertThreshold")) ? ", above the alert threshold" : ""), true,
-                    List.of(new Citation("risk-service", "/api/risk/override-stats",
-                            "segment,total,overridden,overrideRate")));
-        }
-        return rating(ref);
+    /**
+     * Book-wide rating-override governance statistics (override rate by segment) — a cross-cutting
+     * analytics view scoped to the portfolio/CRO personas, NOT the single-deal rating read that
+     * ANALYST/APPROVER reach. A specific-deal override question routes to {@link #rating(String)}.
+     */
+    private Composed overrideStatsBook(String q) {
+        String seg = segmentFrom(q);
+        Map<String, Object> s = up.overrideStats(seg);
+        if (s == null) return Composed.of("Couldn't retrieve override statistics.", false, List.of());
+        return Composed.of("Rating overrides in %s: %s of %s rated deal(s) overridden (rate %s%s).".formatted(
+                seg, num(dbl(s, "overridden")), num(dbl(s, "total")), pct(dbl(s, "overrideRate")),
+                Boolean.TRUE.equals(s.get("exceedsAlertThreshold")) ? ", above the alert threshold" : ""), true,
+                List.of(new Citation("risk-service", "/api/risk/override-stats",
+                        "segment,total,overridden,overrideRate")));
     }
 
     private String segmentFrom(String q) {
@@ -712,7 +737,7 @@ public class CopilotService {
      * are separate enum values (not a mode flag on the narrow ones) so persona-scoping stays
      * least-privilege — a book-wide topic an RM/GUEST cannot see is refused at the scope gate.
      */
-    private Intent detectIntent(String q) {
+    private Intent detectIntent(String q, String ref) {
         boolean wide = isBookWide(q);
 
         // ---- help / glossary (specific phrasing; carries no book data) ----
@@ -757,6 +782,12 @@ public class CopilotService {
         // ---- single-subject topics (existing), with wide overrides ----
         if (has(q, "rwa", "risk weight", "capital requirement", "regulatory capital")) return Intent.CAPITAL;
         if (has(q, "raroc", "pricing", "interest rate", "price", "hurdle", "spread over")) return Intent.PRICING;
+        // Rating-override governance statistics are a BOOK-WIDE analytics intent (override rate by
+        // segment) — distinct from a single-deal rating read, and least-privilege-scoped away from
+        // ANALYST/APPROVER. Route an override/overridden question to OVERRIDE_STATS when it is
+        // book-wide or ref-less; a specific-deal "why was THIS overridden?" (a ref present, not wide)
+        // falls through to the deal-scoped RATING read below.
+        if (has(q, "override", "overridden") && (wide || ref == null)) return Intent.OVERRIDE_STATS;
         if (has(q, "rating", "grade", "pd", "score", "notch", "override", "overridden")) return Intent.RATING;
         if (has(q, "ecl", "provision", "staging", "stage ", "ifrs", "irac", "impair")) return Intent.ECL;
         if (has(q, "ews", "early warning", "signal")) return wide ? Intent.EWS_WATCHLIST : Intent.EWS;

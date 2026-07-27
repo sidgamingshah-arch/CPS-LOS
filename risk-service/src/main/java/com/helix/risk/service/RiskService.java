@@ -469,13 +469,11 @@ public class RiskService {
      */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> belowHurdle() {
-        Map<String, PricingResult> latestByApp = new LinkedHashMap<>();
-        for (PricingResult p : pricingResults.findAllByOrderByCreatedAtDesc()) {
-            latestByApp.putIfAbsent(p.getApplicationReference(), p);   // newest-first → first seen is latest
-        }
+        // Latest-per-application-below-hurdle is resolved in SQL (widest gap first); no full-table
+        // load or in-memory dedup. The returned row shape is unchanged for its consumers (copilot +
+        // /api/risk/pricing/below-hurdle).
         List<Map<String, Object>> out = new java.util.ArrayList<>();
-        for (PricingResult p : latestByApp.values()) {
-            if (!p.isBelowHurdle()) continue;
+        for (PricingResult p : pricingResults.findLatestBelowHurdle()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("applicationReference", p.getApplicationReference());
             row.put("recommendedRate", p.getRecommendedRate());
@@ -484,7 +482,6 @@ public class RiskService {
             row.put("gap", Math.round((p.getHurdleRaroc() - p.getRaroc()) * 1_000_000.0) / 1_000_000.0);
             out.add(row);
         }
-        out.sort((a, b) -> Double.compare((double) b.get("gap"), (double) a.get("gap")));
         return out;
     }
 

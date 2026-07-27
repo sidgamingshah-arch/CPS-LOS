@@ -25,7 +25,8 @@ It talks to the gateway (:8080) and needs the full stack running. It seeds NO da
 book-wide handlers are grounded even on an empty book (an empty list is still a retrieved,
 cited fact), so the grounded/citation assertions hold regardless of what's booked.
 
-This suite is NOT registered in run_regression (run it standalone against the gateway).
+This suite is registered in run_regression (scripts/run_regression.py) and is also
+runnable standalone against the gateway.
 """
 import json
 import sys

@@ -24,6 +24,7 @@ public enum Intent {
     COVENANT_BREACH_LIST,   // book-wide covenant breaches / overdue tests
     EWS_WATCHLIST,          // book-wide early-warning watchlist
     RAROC_VARIANCE,         // RAROC actual-vs-projected variance + in-pipeline below-hurdle
+    OVERRIDE_STATS,         // book-wide rating-override governance stats (override rate by segment)
     MIS_TAT,                // turnaround / SLA / pipeline ageing
     QUEUES,                 // pending work: decisioning / MER / CAD / CAP / FI / concessions
     PEER_COMPARE,           // peer-cohort benchmark for a subject deal
