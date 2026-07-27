@@ -49,10 +49,12 @@ public class DocIntelligenceController {
     public DocExtraction confirm(@PathVariable Long id, @RequestBody(required = false) ConfirmRequest req,
                                  @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
         DocExtraction confirmed = docIntel.confirm(id, req == null ? null : req.note(), actor);
-        // AI LARGER ROLE: auto-draft the spread AFTER confirm() has committed (top-level, own
-        // transaction on a free connection — no pool-1 deadlock). Advisory + fail-soft; never
-        // affects the confirm response.
-        docIntel.autoDraftAfterConfirm(id, actor);
+        // AI LARGER ROLE: after confirm() has committed (top-level, own transaction on a free
+        // connection — no pool-1 deadlock), route the confirmed extraction to the correct target
+        // entity as an advisory prefill/suggestion (DRAFT spread / borrower-profile prefill / draft
+        // facility / collateral extraction). Advisory + fail-soft; never affects the confirm response
+        // and never writes a figure of record.
+        docIntel.routeAfterConfirm(id, actor);
         return confirmed;
     }
 

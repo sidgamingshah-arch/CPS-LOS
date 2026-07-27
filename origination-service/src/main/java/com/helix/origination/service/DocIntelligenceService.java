@@ -11,6 +11,7 @@ import com.helix.origination.dto.DocIntelDtos.DocCheckFinding;
 import com.helix.origination.dto.DocIntelDtos.DocCheckResponse;
 import com.helix.origination.dto.DocIntelDtos.NormaliseResponse;
 import com.helix.origination.dto.DocIntelDtos.TranslateResponse;
+import com.helix.origination.dto.Dtos.AddFacilityRequest;
 import com.helix.origination.dto.Dtos.SpreadFromExtractionRequest;
 import com.helix.origination.entity.DocExtraction;
 import com.helix.origination.entity.Document;
@@ -51,11 +52,19 @@ public class DocIntelligenceService {
     /** Spread engine — used to AUTO-draft a spread from a confirmed FS extraction. {@code @Lazy}
      *  keeps the wiring cycle-free and the draft is advisory (never confirms the spread). */
     private final OriginationService origination;
+    /** Collateral intelligence — a confirmed collateral-document extraction routes here to produce a
+     *  SUGGESTED {@code CollateralExtraction} (which materialises a real {@code Collateral} only on a
+     *  further human confirm). {@code @Lazy} keeps the wiring cycle-free. */
+    private final CollateralIntelligenceService collateralIntel;
+    /** Cross-service link to counterparty-service for advisory borrower-profile prefill suggestions. */
+    private final com.helix.origination.client.CounterpartyClient counterparties;
 
     public DocIntelligenceService(DocumentRepository documents, DocExtractionRepository extractions,
                                   LoanApplicationRepository applications, AuditService audit,
                                   com.helix.common.governance.AiGovernanceClient governance, LlmClient llm,
-                                  @Lazy OriginationService origination) {
+                                  @Lazy OriginationService origination,
+                                  @Lazy CollateralIntelligenceService collateralIntel,
+                                  com.helix.origination.client.CounterpartyClient counterparties) {
         this.documents = documents;
         this.extractions = extractions;
         this.applications = applications;
@@ -63,6 +72,8 @@ public class DocIntelligenceService {
         this.governance = governance;
         this.llm = llm;
         this.origination = origination;
+        this.collateralIntel = collateralIntel;
+        this.counterparties = counterparties;
     }
 
     // --------------------------------------------------- extraction (suggest → confirm)
@@ -330,6 +341,200 @@ public class DocIntelligenceService {
             log.warn("Auto-draft from confirmed extraction #{} skipped (non-fatal): {}",
                     extractionId, e.getMessage());
         }
+    }
+
+    /**
+     * TYPED ROUTING (advisory): after an extraction is CONFIRMED, route it to the correct target
+     * entity as an advisory prefill/suggestion — via the SAME service path a human uses, behind that
+     * target's own human gate, and NEVER writing a figure of record. Called TOP-LEVEL by the
+     * controller AFTER {@link #confirm} has committed (own transactions on free connections — no
+     * pool-1 deadlock). Fail-soft (never surfaces an error to the confirm) and idempotent
+     * ({@code routedTarget} is stamped once; a re-run is a no-op).
+     *
+     * <ul>
+     *   <li>FINANCIAL_STATEMENT → DRAFT spread ({@code spreadConfirmed=false}, unchanged).</li>
+     *   <li>KYC_ID / MOA_AOA / CONSTITUTION / UBO / BANK_STATEMENT / BUREAU_REPORT / TAX_GST →
+     *       an advisory borrower-profile prefill suggestion on the Counterparty (the profile WRITE
+     *       stays counterparty-service's own audited human submit).</li>
+     *   <li>FACILITY_DOC / SECURITY_DOC → a draft {@code ProposedFacility} via the facility-add path.</li>
+     *   <li>VALUATION_REPORT / TITLE_DEED / INSURANCE_POLICY / VEHICLE_RC / BOND_CERT / PG_DEED →
+     *       a SUGGESTED {@code CollateralExtraction} (which materialises a real {@code Collateral}
+     *       only on a further human confirm in CollateralIntelligenceService).</li>
+     * </ul>
+     */
+    public void routeAfterConfirm(Long extractionId, String actor) {
+        DocExtraction ext = extractions.findById(extractionId).orElse(null);
+        if (ext == null || !"CONFIRMED".equals(ext.getStatus()) || ext.getRoutedTarget() != null) {
+            return;   // not confirmed, or already routed (idempotent)
+        }
+        String type = ext.getClassifiedType() == null ? "OTHER" : ext.getClassifiedType();
+        try {
+            switch (type) {
+                case "FINANCIAL_STATEMENT" -> routeSpread(ext, actor);
+                case "KYC_ID", "MOA_AOA", "CONSTITUTION", "UBO",
+                     "BANK_STATEMENT", "BUREAU_REPORT", "TAX_GST" -> routeProfile(ext, actor);
+                case "FACILITY_DOC", "SECURITY_DOC" -> routeFacility(ext, actor);
+                case "VALUATION_REPORT", "TITLE_DEED", "INSURANCE_POLICY",
+                     "VEHICLE_RC", "BOND_CERT", "PG_DEED" -> routeCollateral(ext, actor);
+                default -> markRouted(extractionId, "NONE", null);
+            }
+        } catch (Exception e) {
+            log.warn("Typed routing for confirmed extraction #{} ({}) skipped (non-fatal): {}",
+                    extractionId, type, e.getMessage());
+        }
+    }
+
+    /** FINANCIAL_STATEMENT → DRAFT spread (delegates to the existing auto-draft; only fills an empty grid). */
+    private void routeSpread(DocExtraction ext, String actor) {
+        String ref = ext.getApplicationReference();
+        boolean had = ref != null && origination.hasSpread(ref);
+        autoDraftAfterConfirm(ext.getId(), actor);
+        boolean has = ref != null && origination.hasSpread(ref);
+        markRouted(ext.getId(), (!had && has) ? "SPREAD_DRAFT" : "NONE", ref);
+    }
+
+    /**
+     * Borrower-profile prefill → routed to counterparty-service as an ADVISORY, PENDING suggestion.
+     * The counterparty profile write stays counterparty-service's own audited human submit; this only
+     * carries the parsed fields across so the profile tab can pre-fill.
+     */
+    private void routeProfile(DocExtraction ext, String actor) {
+        String cpRef = applications.findByReference(ext.getApplicationReference())
+                .map(LoanApplication::getCounterpartyRef).orElse(null);
+        Map<String, Object> fields = ext.getFields();
+        if (cpRef == null || cpRef.isBlank() || fields == null || fields.isEmpty()) {
+            markRouted(ext.getId(), "NONE", null);
+            return;
+        }
+        var res = counterparties.suggestProfilePrefill(cpRef, ext.getClassifiedType(),
+                ext.getApplicationReference() + "#" + ext.getId(), fields, actor);
+        markRouted(ext.getId(), "PROFILE_PREFILL",
+                res == null ? cpRef : cpRef + ":sug#" + res.id());
+    }
+
+    /**
+     * FACILITY_DOC / SECURITY_DOC → a draft {@link com.helix.origination.entity.ProposedFacility} via
+     * the SAME facility-add path an analyst uses. A proposed facility is deal structure the analyst is
+     * building, not a figure of record; extracted values fall back to the application's headline
+     * request when a field is missing so the draft is always valid.
+     */
+    private void routeFacility(DocExtraction ext, String actor) {
+        String ref = ext.getApplicationReference();
+        LoanApplication app = applications.findByReference(ref).orElse(null);
+        Map<String, Object> f = ext.getFields();
+        if (app == null || f == null) {
+            markRouted(ext.getId(), "NONE", null);
+            return;
+        }
+        Double amount = numField(f, "amount");
+        if (amount == null || amount <= 0) {
+            amount = app.getRequestedAmount() > 0 ? app.getRequestedAmount() : null;
+        }
+        if (amount == null || amount <= 0) {
+            markRouted(ext.getId(), "NONE", null);   // nothing safe to place
+            return;
+        }
+        String facilityType = normaliseFacilityType(strField(f, "facilityType"), app);
+        String currency = firstNonBlank(strField(f, "currency"), app.getCurrency(), "INR");
+        Integer tenor = intField(f, "tenorMonths");
+        if (tenor == null || tenor <= 0) {
+            tenor = app.getTenorMonths() > 0 ? app.getTenorMonths() : 12;
+        }
+        String purpose = firstNonBlank(strField(f, "purpose"), app.getPurpose(),
+                "Drafted from confirmed extraction #" + ext.getId());
+        Double rate = numField(f, "indicativeRate");
+        AddFacilityRequest req = new AddFacilityRequest(facilityType, amount, currency, tenor, purpose, rate);
+        com.helix.origination.entity.ProposedFacility created = origination.addFacility(ref, req, actor);
+        markRouted(ext.getId(), "FACILITY_DRAFT", created.getReference());
+    }
+
+    /**
+     * Collateral document → routed into {@link CollateralIntelligenceService} using the SAME uploaded
+     * document's real text, producing a SUGGESTED {@code CollateralExtraction}. A real {@code Collateral}
+     * is materialised only on a further human confirm there — a double human gate, more conservative.
+     */
+    private void routeCollateral(DocExtraction ext, String actor) {
+        if (ext.getDocumentId() == null) {
+            markRouted(ext.getId(), "NONE", null);
+            return;
+        }
+        com.helix.origination.entity.CollateralExtraction ce = collateralIntel.extract(
+                ext.getApplicationReference(), ext.getClassifiedType(), null, ext.getDocumentId(), actor);
+        markRouted(ext.getId(), "COLLATERAL_EXTRACTION", "colext#" + ce.getId());
+    }
+
+    /** Stamp where a confirmed extraction was routed (idempotency + audit trace). */
+    private void markRouted(Long extractionId, String target, String ref) {
+        DocExtraction e = extractions.findById(extractionId).orElse(null);
+        if (e == null) {
+            return;
+        }
+        e.setRoutedTarget(target);
+        e.setRoutedRef(ref);
+        extractions.save(e);
+    }
+
+    // ---- routing field helpers (read the {value,…} cell shape of an extraction field) ----
+
+    private static Object cellValue(Object cell) {
+        return cell instanceof Map<?, ?> m ? m.get("value") : cell;
+    }
+
+    private static String strField(Map<String, Object> f, String key) {
+        Object v = cellValue(f.get(key));
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static Double numField(Map<String, Object> f, String key) {
+        Object v = cellValue(f.get(key));
+        if (v instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (v == null) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(String.valueOf(v).replaceAll("[,\\s]", ""));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Integer intField(Map<String, Object> f, String key) {
+        Double d = numField(f, key);
+        return d == null ? null : (int) Math.round(d);
+    }
+
+    private static String firstNonBlank(String... vals) {
+        for (String v : vals) {
+            if (v != null && !v.isBlank()) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /** Map free-text facility type onto a valid {@code Enums.FacilityType} name (fallback: the app's). */
+    private static String normaliseFacilityType(String raw, LoanApplication app) {
+        String base = app != null && app.getFacilityType() != null && !app.getFacilityType().isBlank()
+                ? app.getFacilityType() : "TERM_LOAN";
+        if (raw == null || raw.isBlank()) {
+            return base;
+        }
+        String u = raw.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z]", "_");
+        for (com.helix.common.model.Enums.FacilityType ft : com.helix.common.model.Enums.FacilityType.values()) {
+            if (u.contains(ft.name())) {
+                return ft.name();
+            }
+        }
+        String lc = raw.toLowerCase(java.util.Locale.ROOT);
+        if (lc.contains("working capital")) return "WORKING_CAPITAL";
+        if (lc.contains("revolv")) return "REVOLVING_CREDIT";
+        if (lc.contains("trade")) return "TRADE_LINE";
+        if (lc.contains("project")) return "PROJECT_LOAN";
+        if (lc.contains("guarantee")) return "GUARANTEE";
+        if (lc.contains("term")) return "TERM_LOAN";
+        return base;
     }
 
     @Transactional
@@ -601,35 +806,18 @@ public class DocIntelligenceService {
         }
         int before = fields.size();
         switch (type == null ? "OTHER" : type) {
-            case "FINANCIAL_STATEMENT" -> {
-                money(fields, text, "revenue",
-                        "(?:total\\s+revenue|revenue\\s+from\\s+operations|revenue|turnover|net\\s+sales|sales)", 0.90);
-                money(fields, text, "ebitda", "ebitda", 0.88);
-                money(fields, text, "total_debt",
-                        "(?:total\\s+debt|total\\s+borrowings|gross\\s+debt)", 0.86);
-                period(fields, text);
-                lineTail(fields, text, "auditor", "(?:statutory\\s+auditor|auditor)s?", 0.90);
-            }
+            case "FINANCIAL_STATEMENT" -> parseFinancialStatement(text, fields);
             case "TAX_GST" -> {
                 gstin(fields, text);
                 money(fields, text, "annual_turnover",
                         "(?:aggregate\\s+turnover|annual\\s+turnover|turnover)", 0.87);
             }
-            case "BANK_STATEMENT" -> {
-                lineTail(fields, text, "account_number",
-                        "(?:account\\s*(?:no|number)|a/c\\s*no)\\.?\\s*[:\\-]?", 0.90);
-                money(fields, text, "average_balance", "(?:average\\s+balance|avg\\s+balance)", 0.82);
-            }
-            case "KYC_ID", "MOA_AOA" -> {
-                cin(fields, text);
-                lineTail(fields, text, "legal_name",
-                        "(?:name\\s+of\\s+(?:the\\s+)?company|legal\\s+name|entity\\s+name)", 0.88);
-            }
-            case "FACILITY_DOC", "SECURITY_DOC" -> {
-                money(fields, text, "facility_amount",
-                        "(?:facility\\s+amount|sanctioned\\s+amount|loan\\s+amount)", 0.88);
-                lineTail(fields, text, "borrower", "(?:name\\s+of\\s+borrower|borrower|obligor)", 0.85);
-            }
+            case "BANK_STATEMENT" -> parseBankStatement(text, fields);
+            case "BUREAU_REPORT" -> parseBureauReport(text, fields);
+            // The identity types share the full borrower-profile key set from the shared parser.
+            case "KYC_ID", "MOA_AOA", "CONSTITUTION", "UBO" ->
+                    com.helix.common.docintel.IdentityFieldParser.parseIdentityFields(text, fields);
+            case "FACILITY_DOC", "SECURITY_DOC" -> parseFacility(text, fields);
             default -> {
                 // Unknown type: still attempt the common financial signals + identifiers.
                 money(fields, text, "revenue", "(?:total\\s+revenue|revenue|turnover)", 0.85);
@@ -639,6 +827,94 @@ public class DocIntelligenceService {
             }
         }
         return fields.size() - before;
+    }
+
+    /**
+     * FINANCIAL_STATEMENT — emit as many canonical INPUT_LINES keys as the text supports (the router's
+     * {@code spreadFromExtraction} maps each lower-cased key onto a taxonomy line, so more lines here
+     * means a fuller DRAFT spread). Every value is copied verbatim; derived lines (EBITDA, total_debt)
+     * are surfaced too but the spread engine recomputes derived lines — they never seed the grid.
+     */
+    private void parseFinancialStatement(String text, Map<String, Object> fields) {
+        money(fields, text, "revenue",
+                "(?:total\\s+revenue|revenue\\s+from\\s+operations|revenue|turnover|net\\s+sales|sales)", 0.90);
+        money(fields, text, "cogs",
+                "(?:cost\\s+of\\s+goods\\s+sold|cost\\s+of\\s+sales|cogs)", 0.86);
+        money(fields, text, "operating_expenses",
+                "(?:operating\\s+expenses|other\\s+expenses|opex)", 0.84);
+        money(fields, text, "depreciation",
+                "(?:depreciation(?:\\s+(?:and|&|and\\s+amortisation|amortisation))?|depreciation\\s+amortisation)", 0.84);
+        money(fields, text, "interest_expense",
+                "(?:interest\\s+expense|finance\\s+cost[s]?|interest)", 0.84);
+        money(fields, text, "tax", "(?:tax\\s+expense|income\\s+tax|current\\s+tax|tax)", 0.82);
+        money(fields, text, "ebitda", "ebitda", 0.88);
+        money(fields, text, "total_assets", "(?:total\\s+assets)", 0.86);
+        money(fields, text, "current_assets", "(?:current\\s+assets)", 0.84);
+        money(fields, text, "cash",
+                "(?:cash\\s+and\\s+cash\\s+equivalents|cash\\s+&\\s+cash\\s+equivalents|cash)", 0.84);
+        money(fields, text, "current_liabilities", "(?:current\\s+liabilities)", 0.84);
+        money(fields, text, "short_term_debt",
+                "(?:short[- ]term\\s+debt|short[- ]term\\s+borrowings)", 0.84);
+        money(fields, text, "long_term_debt",
+                "(?:long[- ]term\\s+debt|long[- ]term\\s+borrowings)", 0.84);
+        money(fields, text, "total_debt",
+                "(?:total\\s+debt|total\\s+borrowings|gross\\s+debt)", 0.86);
+        money(fields, text, "net_worth",
+                "(?:net\\s+worth|shareholders'?\\s+equity|total\\s+equity)", 0.85);
+        money(fields, text, "cfo",
+                "(?:cash\\s+flow\\s+from\\s+operations|net\\s+cash\\s+from\\s+operating\\s+activities"
+                        + "|operating\\s+cash\\s+flow)", 0.83);
+        period(fields, text);
+        lineTail(fields, text, "auditor", "(?:statutory\\s+auditor|auditor)s?", 0.90);
+    }
+
+    /** BANK_STATEMENT — banking-relationship borrower-profile fields (+ the legacy account signals). */
+    private void parseBankStatement(String text, Map<String, Object> fields) {
+        lineTail(fields, text, "leadBank",
+                "(?:lead\\s+bank|name\\s+of\\s+bank|banker|bank\\s+name)", 0.84);
+        lineTail(fields, text, "bankingArrangement",
+                "(?:banking\\s+arrangement|type\\s+of\\s+banking|consortium|multiple\\s+banking)", 0.80);
+        lineTail(fields, text, "accountConductSummary",
+                "(?:account\\s+conduct|conduct\\s+of\\s+(?:the\\s+)?account|account\\s+summary|remarks)", 0.78);
+        lineTail(fields, text, "account_number",
+                "(?:account\\s*(?:no|number)|a/c\\s*no)\\.?\\s*[:\\-]?", 0.90);
+        money(fields, text, "average_balance", "(?:average\\s+balance|avg\\s+balance)", 0.82);
+    }
+
+    /** BUREAU_REPORT — credit-bureau borrower-profile fields. */
+    private void parseBureauReport(String text, Map<String, Object> fields) {
+        lineTail(fields, text, "bureauName",
+                "(?:name\\s+of\\s+bureau|credit\\s+bureau|bureau\\s+name|bureau)", 0.82);
+        money(fields, text, "bureauScore",
+                "(?:bureau\\s+score|credit\\s+score|cibil\\s+score|commercial\\s+cibil\\s+rank|score)", 0.85);
+        lineTail(fields, text, "bureauReportDate",
+                "(?:bureau\\s+report\\s+date|report\\s+date|as\\s+on|dated)", 0.80);
+        lineTail(fields, text, "defaulterStatus",
+                "(?:defaulter\\s+status|default\\s+status)", 0.80);
+        lineTail(fields, text, "willfulDefaulter",
+                "(?:wil?l?ful\\s+defaulter)", 0.80);
+        lineTail(fields, text, "crilcReported",
+                "(?:crilc\\s+reported|reported\\s+to\\s+crilc|crilc\\s+status|crilc)", 0.78);
+    }
+
+    /** FACILITY_DOC / SECURITY_DOC — facility fields (+ any sublimit hint) for a draft ProposedFacility. */
+    private void parseFacility(String text, Map<String, Object> fields) {
+        lineTail(fields, text, "facilityType",
+                "(?:facility\\s+type|type\\s+of\\s+facility|nature\\s+of\\s+facility)", 0.85);
+        money(fields, text, "amount",
+                "(?:facility\\s+amount|sanctioned\\s+amount|loan\\s+amount|sanctioned\\s+limit|limit)", 0.88);
+        lineTail(fields, text, "currency", "(?:currency|denominated\\s+in|ccy)", 0.82);
+        money(fields, text, "tenorMonths",
+                "(?:tenor|tenure|repayment\\s+period)(?:\\s*\\(months\\))?", 0.82);
+        lineTail(fields, text, "purpose", "(?:purpose|end[- ]use|end\\s+use\\s+of\\s+funds)", 0.80);
+        money(fields, text, "indicativeRate",
+                "(?:indicative\\s+rate|rate\\s+of\\s+interest|interest\\s+rate|roi)", 0.80);
+        lineTail(fields, text, "rateType", "(?:rate\\s+type)", 0.80);
+        lineTail(fields, text, "benchmarkCode",
+                "(?:benchmark(?:\\s+code)?|reference\\s+rate)", 0.78);
+        money(fields, text, "spreadBps", "(?:spread|margin)(?:\\s*\\(bps\\))?", 0.78);
+        lineTail(fields, text, "sublimit_hint", "(?:sub[- ]?limit)", 0.75);
+        lineTail(fields, text, "borrower", "(?:name\\s+of\\s+borrower|borrower|obligor)", 0.85);
     }
 
     /** Matches {@code <label> [:-] [currency] <number>}; stores the number (long when integral). */

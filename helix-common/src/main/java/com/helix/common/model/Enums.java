@@ -123,7 +123,13 @@ public final class Enums {
         EXIT
     }
 
-    /** Document classification types (PRD §3). */
+    /**
+     * Document classification types (PRD §3). The first block is the original set; the
+     * CONSTITUTION / UBO identity types and the six collateral-document kinds are additive —
+     * they let uploaded documents route to the right extractor (borrower-profile prefill and
+     * {@code CollateralIntelligenceService} respectively). The collateral kind names match the
+     * {@code documentKind} keys that {@code CollateralIntelligenceService} already understands.
+     */
     public enum DocumentType {
         FINANCIAL_STATEMENT,
         MOA_AOA,
@@ -133,6 +139,16 @@ public final class Enums {
         BANK_STATEMENT,
         TAX_GST,
         KYC_ID,
+        // Additive identity types (borrower-profile prefill).
+        CONSTITUTION,
+        UBO,
+        // Additive collateral-document kinds (route into CollateralIntelligenceService).
+        VALUATION_REPORT,
+        TITLE_DEED,
+        INSURANCE_POLICY,
+        VEHICLE_RC,
+        BOND_CERT,
+        PG_DEED,
         OTHER
     }
 

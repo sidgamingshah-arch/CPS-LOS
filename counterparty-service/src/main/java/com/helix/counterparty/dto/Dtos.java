@@ -56,6 +56,15 @@ public final class Dtos {
     }
 
     /**
+     * Advisory borrower-profile prefill suggestion routed from origination's confirmed
+     * document-intelligence extraction. {@code fields} carries the parsed
+     * {@code profileFieldKey -> {value, confidence, sourceLine}} cells. Persisting a suggestion
+     * writes no counterparty field — the human applies it through the audited profile submit.
+     */
+    public record ProfilePrefillRequest(String sourceType, String sourceRef, Map<String, Object> fields) {
+    }
+
+    /**
      * Advisory field suggestions parsed FROM an uploaded document (trade licence / MOA / AOA) or
      * pasted text, for pre-filling the counterparty create form. Every value is copied verbatim
      * from the document — a named human still reviews, edits and submits. NOTHING is persisted by

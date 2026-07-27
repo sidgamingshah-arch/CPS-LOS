@@ -11,14 +11,17 @@ import com.helix.counterparty.dto.Dtos.DocFieldSuggestion;
 import com.helix.counterparty.dto.Dtos.ExtractDocRequest;
 import com.helix.counterparty.dto.Dtos.HumanRationaleRequest;
 import com.helix.counterparty.dto.Dtos.HygieneResult;
+import com.helix.counterparty.dto.Dtos.ProfilePrefillRequest;
 import com.helix.counterparty.dto.Dtos.UboStructureRequest;
 import com.helix.counterparty.dto.IngestDtos.RawScreeningPayload;
 import com.helix.counterparty.entity.Counterparty;
+import com.helix.counterparty.entity.ProfileFieldSuggestion;
 import com.helix.counterparty.entity.ScreeningHit;
 import com.helix.counterparty.entity.UboNode;
 import com.helix.counterparty.service.BorrowerProfileService;
 import com.helix.counterparty.service.CounterpartyService;
 import com.helix.counterparty.service.DocFieldExtractionService;
+import com.helix.counterparty.service.ProfileSuggestionService;
 import com.helix.counterparty.service.ScreeningIngestionService;
 import com.helix.counterparty.service.ScreeningService;
 import com.helix.counterparty.service.UboService;
@@ -47,16 +50,19 @@ public class CounterpartyController {
     private final ScreeningIngestionService screeningIngestion;
     private final DocFieldExtractionService docExtraction;
     private final BorrowerProfileService borrowerProfile;
+    private final ProfileSuggestionService profileSuggestions;
 
     public CounterpartyController(CounterpartyService counterparties, UboService ubo, ScreeningService screening,
                                   ScreeningIngestionService screeningIngestion,
-                                  DocFieldExtractionService docExtraction, BorrowerProfileService borrowerProfile) {
+                                  DocFieldExtractionService docExtraction, BorrowerProfileService borrowerProfile,
+                                  ProfileSuggestionService profileSuggestions) {
         this.counterparties = counterparties;
         this.ubo = ubo;
         this.screening = screening;
         this.screeningIngestion = screeningIngestion;
         this.docExtraction = docExtraction;
         this.borrowerProfile = borrowerProfile;
+        this.profileSuggestions = profileSuggestions;
     }
 
     /** Extended borrower profile (R4-D) — the seven config-governed tabs + completeness rollup. */
@@ -76,6 +82,42 @@ public class CounterpartyController {
     public BorrowerProfileView updateProfile(@PathVariable Long id, @RequestBody BorrowerProfileData body,
                                              @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {
         return borrowerProfile.updateProfile(id, body, actor);
+    }
+
+    // ---- advisory borrower-profile prefill suggestions (routed from origination doc-intel) ----
+
+    /**
+     * Record an ADVISORY borrower-profile prefill suggestion (called by origination when a
+     * KYC / constitution / UBO / banking / bureau extraction is confirmed). Persists a PENDING
+     * suggestion the profile tab reads; it writes NO profile field — a human applies it via the
+     * audited {@code PUT /profile} submit.
+     */
+    @PostMapping("/by-reference/{reference}/profile/suggestions")
+    public ProfileFieldSuggestion suggestProfilePrefill(@PathVariable String reference,
+                                                        @RequestBody ProfilePrefillRequest req,
+                                                        @RequestHeader(value = "X-Actor", defaultValue = "doc.intel") String actor) {
+        return profileSuggestions.suggest(reference, req.sourceType(), req.sourceRef(), req.fields(), actor);
+    }
+
+    /** Advisory prefill suggestions for the counterparty (PENDING only unless {@code all=true}). */
+    @GetMapping("/by-reference/{reference}/profile/suggestions")
+    public List<ProfileFieldSuggestion> profileSuggestions(@PathVariable String reference,
+                                                           @RequestParam(value = "all", defaultValue = "false") boolean all) {
+        return profileSuggestions.list(reference, !all);
+    }
+
+    /** Human gate: accept a prefill suggestion (the profile itself is written by the separate submit). */
+    @PostMapping("/profile/suggestions/{id}/apply")
+    public ProfileFieldSuggestion applyProfileSuggestion(@PathVariable Long id,
+                                                        @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+        return profileSuggestions.apply(id, actor);
+    }
+
+    /** Human gate: dismiss a prefill suggestion. */
+    @PostMapping("/profile/suggestions/{id}/dismiss")
+    public ProfileFieldSuggestion dismissProfileSuggestion(@PathVariable Long id,
+                                                          @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
+        return profileSuggestions.dismiss(id, actor);
     }
 
     @PostMapping
