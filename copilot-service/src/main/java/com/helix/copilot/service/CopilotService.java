@@ -727,8 +727,11 @@ public class CopilotService {
         if (has(q, "raroc variance", "variance", "actual vs projected", "projected vs actual",
                 "below projected", "model fit", "raroc tracking")) return Intent.RAROC_VARIANCE;
         // "below hurdle" is book-wide only when the phrasing is cross-cutting; a single-deal
-        // "is this below hurdle?" stays PRICING (deal-scoped, RM-answerable).
-        if (has(q, "below hurdle", "below the hurdle")) return wide ? Intent.RAROC_VARIANCE : Intent.PRICING;
+        // "is this below hurdle?" stays PRICING (deal-scoped, RM-answerable). A cross-cutting
+        // hurdle question ("which deals are below the RAROC hurdle across the book?") routes
+        // book-wide even though "raroc"/"hurdle" would otherwise fall through to single-deal PRICING.
+        if (has(q, "below hurdle", "below the hurdle", "below the raroc hurdle", "raroc hurdle")
+                || (wide && has(q, "hurdle"))) return wide ? Intent.RAROC_VARIANCE : Intent.PRICING;
         if (has(q, "tat", "turnaround", "turn-around", "turn around", "cycle time", " sla", "throughput",
                 "ageing", "aging", "pipeline")) return Intent.MIS_TAT;
         if (has(q, "queue", "pending", "inbox", "backlog", "awaiting", "for approval", "to approve",
