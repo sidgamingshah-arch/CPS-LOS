@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { fmt, masters, srm } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
+  Badge, Button, Card, EmptyState, EntityPicker, Field, HumanBadge, Modal, Select, statusTone, useAsync, Workspace,
 } from "../ui";
 
 /**
@@ -19,6 +19,7 @@ export default function Srm() {
   const list = useAsync(() => srm.list(), []);
   const checklistRows = useAsync(() => masters.list("SRM_CHECKLIST"), []);
   const [selected, setSelected] = useState<number | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
 
   const checklistKeys = useMemo(
     () => (checklistRows.data || []).map((r: any) => r.recordKey).filter(Boolean),
@@ -27,62 +28,60 @@ export default function Srm() {
 
   const reload = () => { list.reload(); };
 
-  const columns: Col<any>[] = [
-    { key: "srmRef", header: "Ref", render: (r) => <span className="mono">{r.srmRef}</span> },
-    { key: "subjectRef", header: "Subject", render: (r) => <span className="mono">{r.subjectRef}</span> },
-    { key: "title", header: "Title" },
-    { key: "notingRef", header: "Noting", render: (r) => <span className="mono">{r.notingRef || "—"}</span> },
-    {
-      key: "notingStatus", header: "Noting status",
-      render: (r) => r.notingStatus ? <Badge kind={statusTone(r.notingStatus)}>{r.notingStatus}</Badge> : <>—</>,
-    },
-    {
-      key: "status", header: "SRM status",
-      render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge>,
-    },
-    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
-  ];
+  const pickerItems = (list.data || []).map((r: any) => ({
+    id: String(r.id),
+    label: (r.title || r.srmRef) as string,
+    sublabel: `${r.subjectRef} · ${r.status}`,
+    meta: r.srmRef as string,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card
-          title="Structured reviews (SRM)"
-          right={<HumanBadge label="HUMAN DECISION RECORD" />}
-          sub="Renewal reviews built on the Noting engine — checklist + a linked SRM_RENEWAL noting; a record, never a figure mutation."
-        >
-          <div className="srm-note">
-            An SRM materialises its checklist from the <b>SRM_CHECKLIST</b> master and delegates the
-            governed decision to a <b>SRM_RENEWAL</b> noting. When that noting is <b>AUTHORIZED</b> the
-            subject's MER next-review date is advanced. It never writes to limits, exposure, ratings or pricing.
-          </div>
-          {(list.data || []).length === 0 ? (
-            <EmptyState glyph="◲" title="No SRM reviews yet" sub="Open one with the form below." />
-          ) : (
-            <DataTable
-              id="srm"
-              columns={columns}
-              rows={list.data || []}
-              rowKey={(r) => r.id}
-              onRowClick={(r) => setSelected(r.id)}
-              initialPageSize={10}
-            />
-          )}
-        </Card>
-        <CreateSrm checklistKeys={checklistKeys} actor={actor} notify={notify}
-          onDone={(id) => { reload(); setSelected(id); }} />
-      </div>
-      <div>
+    <>
+      <Workspace
+        picker={
+          <EntityPicker
+            items={pickerItems}
+            value={selected != null ? String(selected) : null}
+            onChange={(id) => setSelected(Number(id))}
+            placeholder="Search SRM reviews"
+            ariaLabel="SRM review"
+            loading={list.loading}
+          />
+        }
+        actions={
+          <>
+            <HumanBadge label="HUMAN DECISION RECORD" />
+            <Button kind="primary" onClick={() => setShowCreate(true)}>New review</Button>
+          </>
+        }
+      >
         {selected != null ? (
           <SrmDetail reviewId={selected} onChange={reload} />
         ) : (
-          <Card>
+          <Card
+            title="Structured reviews (SRM)"
+            sub="Renewal reviews built on the Noting engine — checklist + a linked SRM_RENEWAL noting; a record, never a figure mutation."
+          >
+            <div className="srm-note">
+              An SRM materialises its checklist from the <b>SRM_CHECKLIST</b> master and delegates the
+              governed decision to a <b>SRM_RENEWAL</b> noting. When that noting is <b>AUTHORIZED</b> the
+              subject's MER next-review date is advanced. It never writes to limits, exposure, ratings or pricing.
+            </div>
             <EmptyState glyph="◳" title="Select an SRM review"
-              sub="Click a row to mark checklist items, submit the renewal noting, and refresh its status." />
+              sub="Pick a review from the search bar above, or open one with New review, to mark checklist items, submit the renewal noting, and refresh its status." />
           </Card>
         )}
-      </div>
-    </div>
+      </Workspace>
+
+      {showCreate && (
+        <Modal title="Open an SRM review"
+          sub="Materialises the checklist and raises a linked SRM_RENEWAL noting under your name."
+          onClose={() => setShowCreate(false)}>
+          <CreateSrm checklistKeys={checklistKeys} actor={actor} notify={notify}
+            onDone={(id) => { reload(); setSelected(id); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -111,7 +110,7 @@ function CreateSrm({ checklistKeys, actor, notify, onDone }: {
   };
 
   return (
-    <Card title="Open an SRM review" sub="Materialises the checklist and raises a linked SRM_RENEWAL noting under your name.">
+    <>
       <Field label="Subject reference" required hint="Obligor / facility this renewal is about (also the MER reference)"
         error={err && !subjectRef.trim() ? err : null}>
         <input value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)} placeholder="e.g. CIF-000123 or APP-000123" />
@@ -129,7 +128,7 @@ function CreateSrm({ checklistKeys, actor, notify, onDone }: {
           options={checklistKeys.map((k) => ({ code: k, label: k }))} />
       </Field>
       <Button onClick={submit} busy={busy}>Open review</Button>
-    </Card>
+    </>
   );
 }
 

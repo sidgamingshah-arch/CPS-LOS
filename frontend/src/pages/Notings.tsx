@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { fmt, masters, notings } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
+  Badge, Button, Card, EmptyState, EntityPicker, EntityPickerItem, Field, HumanBadge, Modal, Select, Workspace, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -27,6 +27,7 @@ export default function Notings() {
   const list = useAsync(() => notings.list(), []);
   const typeRows = useAsync(() => masters.list("NOTING_TYPE"), []);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
 
   const typeKeys = useMemo(() => {
     const keys = (typeRows.data || []).map((r: any) => r.recordKey).filter(Boolean);
@@ -35,59 +36,63 @@ export default function Notings() {
 
   const reload = () => { list.reload(); };
 
-  const columns: Col<any>[] = [
-    { key: "notingRef", header: "Ref", render: (r) => <span className="mono">{r.notingRef}</span> },
-    { key: "notingType", header: "Type" },
-    { key: "subjectRef", header: "Subject", render: (r) => <span className="mono">{r.subjectRef}</span> },
-    { key: "title", header: "Title" },
-    { key: "raisedBy", header: "Raised by" },
-    {
-      key: "status", header: "Status",
-      render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge>,
-    },
-    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
-  ];
+  const rows: any[] = list.data || [];
+  const items: EntityPickerItem[] = rows.map((r) => ({
+    id: r.notingRef,
+    label: r.title || r.notingRef,
+    sublabel: `${r.notingRef} · ${r.notingType} · ${r.subjectRef}`,
+    meta: r.status,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
+    <Workspace
+      picker={
+        <EntityPicker
+          items={items}
+          value={selected}
+          onChange={setSelected}
+          placeholder="Select a noting"
+          label="Noting"
+          ariaLabel="Select a noting"
+          loading={list.loading}
+        />
+      }
+      actions={
+        <>
+          <HumanBadge label="HUMAN DECISION RECORD" />
+          <Button onClick={() => setShowCreate(true)}>New noting</Button>
+        </>
+      }
+    >
+      {selected ? (
+        <NotingDetail refId={selected} onChange={reload} />
+      ) : (
         <Card
           title="Notings"
-          right={<HumanBadge label="HUMAN DECISION RECORD" />}
           sub="Governed decision records — routed for approval, authoritative as a record, never a figure mutation."
         >
           <div className="noting-note">
             A noting routes per its <b>NOTING_TYPE</b> master (DoA or fixed-role) and captures a named human
             approval. It never writes to limits, exposure, ratings or pricing.
           </div>
-          {(list.data || []).length === 0 ? (
-            <EmptyState glyph="◲" title="No notings yet" sub="Raise one with the form below." />
-          ) : (
-            <DataTable
-              id="notings"
-              initialSort={{ key: "createdAt", dir: "desc" }}
-              columns={columns}
-              rows={list.data || []}
-              rowKey={(r) => r.notingRef}
-              onRowClick={(r) => setSelected(r.notingRef)}
-              initialPageSize={10}
-            />
-          )}
+          <EmptyState glyph="◳"
+            title={rows.length === 0 ? "No notings yet" : "Select a noting"}
+            sub={rows.length === 0
+              ? "Raise one with New noting above."
+              : "Pick a noting from the picker above to open its workflow — submit, approve, CAD-authorise, reject, reverse or withdraw."} />
         </Card>
-        <CreateNoting typeKeys={typeKeys} actor={actor} notify={notify}
-          onDone={(ref) => { reload(); setSelected(ref); }} />
-      </div>
-      <div>
-        {selected ? (
-          <NotingDetail refId={selected} onChange={reload} />
-        ) : (
-          <Card>
-            <EmptyState glyph="◳" title="Select a noting"
-              sub="Click a row to open its workflow — submit, approve, CAD-authorise, reject, reverse or withdraw." />
-          </Card>
-        )}
-      </div>
-    </div>
+      )}
+
+      {showCreate && (
+        <Modal
+          title="Raise a noting"
+          sub="Created as DRAFT under your name; submit to route it for approval."
+          onClose={() => setShowCreate(false)}>
+          <CreateNoting typeKeys={typeKeys} actor={actor} notify={notify}
+            onDone={(ref) => { reload(); setSelected(ref); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </Workspace>
   );
 }
 
@@ -119,7 +124,7 @@ function CreateNoting({ typeKeys, actor, notify, onDone }: {
   };
 
   return (
-    <Card title="Raise a noting" sub="Created as DRAFT under your name; submit to route it for approval.">
+    <>
       <Field label="Noting type" required>
         <Select value={notingType} onChange={setNotingType} options={typeKeys} />
       </Field>
@@ -138,7 +143,7 @@ function CreateNoting({ typeKeys, actor, notify, onDone }: {
           placeholder="Context / justification for the note" />
       </Field>
       <Button onClick={submit} busy={busy}>Create draft</Button>
-    </Card>
+    </>
   );
 }
 

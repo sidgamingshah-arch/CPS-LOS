@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fmt, workflow, WorkflowInstance, WorkflowStage, WorkflowView } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, InfoDot, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, EntityPicker, EntityPickerItem, GovFlow, HumanBadge, InfoDot, Workspace, useAsync } from "../ui";
 
 function StatusBadge({ s }: { s: string }) {
   const map: Record<string, string> = {
@@ -56,7 +56,7 @@ function StageChip({ s }: { s: WorkflowStage }) {
 
 export default function WorkflowTracker() {
   const { actor, notify } = useApp();
-  const { data: active, reload: reloadActive } = useAsync(() => workflow.active(), []);
+  const { data: active, reload: reloadActive, loading: activeLoading } = useAsync(() => workflow.active(), []);
   const [selected, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<WorkflowView | null>(null);
   const [breaches, setBreaches] = useState<any[] | null>(null);
@@ -122,6 +122,13 @@ export default function WorkflowTracker() {
     [view],
   );
 
+  const items: EntityPickerItem[] = (active || []).map((wf: WorkflowInstance) => ({
+    id: wf.applicationReference,
+    label: wf.applicationReference,
+    sublabel: wf.currentStageKey,
+    meta: wf.slaBreached ? "SLA BREACH" : undefined,
+  }));
+
   return (
     <div className="grid">
       <div className="gov-banner">
@@ -135,83 +142,80 @@ export default function WorkflowTracker() {
         </span>
       </div>
 
-      <div className="grid cols-2">
-        <Card title="Active workflows" sub={`${(active || []).length} in progress`}>
-          {(active || []).length === 0
-            ? <EmptyState title="No active workflows" sub="Create a new application — workflow instances materialise on /origination POST." />
-            : (
-              <div className="grid" style={{ gap: 6 }}>
-                {(active || []).map((wf: WorkflowInstance) => (
-                  <button key={wf.id}
-                          className={`btn ${selected === wf.applicationReference ? "" : "subtle"}`}
-                          onClick={() => setSelected(wf.applicationReference)}
-                          style={{ textAlign: "left", justifyContent: "space-between", display: "flex" }}>
-                    <span className="mono">{wf.applicationReference}</span>
-                    <span className="sub">{wf.currentStageKey}</span>
-                    {wf.slaBreached && <Badge kind="bad">SLA</Badge>}
-                  </button>
+      <Workspace
+        picker={
+          <EntityPicker
+            items={items}
+            value={selected}
+            onChange={setSelected}
+            placeholder="Select a workflow"
+            label="Workflow"
+            ariaLabel="Select a workflow instance"
+            loading={activeLoading}
+          />
+        }
+      >
+        <div className="grid">
+          {view ? (
+            <Card title={`Lifecycle · ${view.instance.applicationReference}`}
+                  sub={`Definition ${view.instance.definitionCode} v${view.instance.definitionVersion} · ${view.instance.jurisdiction} · ${view.instance.segment}`}
+                  right={
+                    <span>
+                      <Badge kind={view.instance.status === "COMPLETED" ? "ok" : "info"}>{view.instance.status}</Badge>
+                      {view.instance.slaBreached && <Badge kind="bad">SLA BREACH</Badge>}
+                    </span>
+                  }>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+                {view.stages.map((s) => (
+                  <div key={s.id}>
+                    <StageChip s={s} />
+                    {s.status === "IN_PROGRESS" && (
+                      <div className="btnrow" style={{ marginTop: 4, gap: 4 }}>
+                        <Button kind="primary" busy={busy} onClick={() => advance(s)}>Advance</Button>
+                        <Button kind="subtle" onClick={() => block(s)}>Block</Button>
+                      </div>
+                    )}
+                    {s.status === "BLOCKED" && (
+                      <Button kind="subtle" onClick={() => unblock(s)}>Unblock</Button>
+                    )}
+                  </div>
                 ))}
               </div>
-            )}
-        </Card>
-
-        <Card title="SLA breaches" sub="Stages past their slaDueAt; sweep runs every 5 min and on-demand.">
-          {(breaches || []).length === 0
-            ? <EmptyState glyph="◔" title="No SLA breaches" sub="The book is on time." />
-            : (
-              <table className="table">
-                <thead><tr><th>Deal</th><th>Stage</th><th>Status</th><th>Due</th></tr></thead>
-                <tbody>
-                  {(breaches || []).map((b: any, i: number) => (
-                    <tr key={i}>
-                      <td className="mono">{b.applicationReference}</td>
-                      <td><strong className="mono">{b.stageKey}</strong> {b.humanGate && <HumanBadge />}</td>
-                      <td><StatusBadge s={b.status} /></td>
-                      <td className="prov">{fmt.dateTime(b.slaDueAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-        </Card>
-      </div>
-
-      {view ? (
-        <Card title={`Lifecycle · ${view.instance.applicationReference}`}
-              sub={`Definition ${view.instance.definitionCode} v${view.instance.definitionVersion} · ${view.instance.jurisdiction} · ${view.instance.segment}`}
-              right={
-                <span>
-                  <Badge kind={view.instance.status === "COMPLETED" ? "ok" : "info"}>{view.instance.status}</Badge>
-                  {view.instance.slaBreached && <Badge kind="bad">SLA BREACH</Badge>}
-                </span>
-              }>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
-            {view.stages.map((s) => (
-              <div key={s.id}>
-                <StageChip s={s} />
-                {s.status === "IN_PROGRESS" && (
-                  <div className="btnrow" style={{ marginTop: 4, gap: 4 }}>
-                    <Button kind="primary" busy={busy} onClick={() => advance(s)}>Advance</Button>
-                    <Button kind="subtle" onClick={() => block(s)}>Block</Button>
-                  </div>
-                )}
-                {s.status === "BLOCKED" && (
-                  <Button kind="subtle" onClick={() => unblock(s)}>Unblock</Button>
-                )}
-              </div>
-            ))}
-          </div>
-          {current && (
-            <div className="prov" style={{ marginTop: 12 }}>
-              Currently at <strong className="mono">{current.stageKey}</strong> — {current.label}
-              {" · "} entered {fmt.dateTime(current.enteredAt)}
-              {current.slaDueAt && ` · SLA due ${fmt.dateTime(current.slaDueAt)}`}
-            </div>
+              {current && (
+                <div className="prov" style={{ marginTop: 12 }}>
+                  Currently at <strong className="mono">{current.stageKey}</strong> — {current.label}
+                  {" · "} entered {fmt.dateTime(current.enteredAt)}
+                  {current.slaDueAt && ` · SLA due ${fmt.dateTime(current.slaDueAt)}`}
+                </div>
+              )}
+            </Card>
+          ) : (active || []).length === 0 ? (
+            <EmptyState title="No active workflows" sub="Create a new application — workflow instances materialise on /origination POST." />
+          ) : (
+            <EmptyState title="Select an instance" sub="Pick a deal from the picker above to inspect its lifecycle." />
           )}
-        </Card>
-      ) : (
-        <EmptyState title="Select an instance" sub="Pick a deal on the left to inspect its lifecycle."/>
-      )}
+
+          <Card title="SLA breaches" sub="Stages past their slaDueAt; sweep runs every 5 min and on-demand.">
+            {(breaches || []).length === 0
+              ? <EmptyState glyph="◔" title="No SLA breaches" sub="The book is on time." />
+              : (
+                <table className="table">
+                  <thead><tr><th>Deal</th><th>Stage</th><th>Status</th><th>Due</th></tr></thead>
+                  <tbody>
+                    {(breaches || []).map((b: any, i: number) => (
+                      <tr key={i}>
+                        <td className="mono">{b.applicationReference}</td>
+                        <td><strong className="mono">{b.stageKey}</strong> {b.humanGate && <HumanBadge />}</td>
+                        <td><StatusBadge s={b.status} /></td>
+                        <td className="prov">{fmt.dateTime(b.slaDueAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+          </Card>
+        </div>
+      </Workspace>
     </div>
   );
 }

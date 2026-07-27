@@ -16,7 +16,7 @@
 import { useMemo, useState } from "react";
 import { docs, execution, origination } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, EntityPicker, HumanBadge, Modal, statusTone, useAsync, Workspace } from "../ui";
 
 type GeneratedDocument = {
   id: number;
@@ -64,74 +64,94 @@ export default function Execution() {
   const apps = useAsync(() => origination.list(), []);
   const [ref, setRef] = useState<string>(ctxRef ?? "");
   const [selected, setSelected] = useState<string | null>(null);
+  const [building, setBuilding] = useState(false);
 
   const packages = useAsync<any[]>(
     () => (ref ? execution.list(ref) : Promise.resolve([])),
     [ref],
   );
 
+  const dealItems = (apps.data ?? []).map((a: any) => ({
+    id: a.reference,
+    label: a.reference,
+    sublabel: a.counterpartyName,
+    meta: a.status,
+  }));
+
+  const pkgList = packages.data ?? [];
+  const pkgItems = pkgList.map((p: any) => ({
+    id: p.execRef,
+    label: p.execRef,
+    sublabel: p.status,
+    meta: p.subjectRef,
+  }));
+
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card
-          title="Document Execution"
-          sub="Select a deal to track the signing / receipt of its generated documents."
-          right={<HumanBadge label="HUMAN-EXECUTED" />}
-        >
-          <Field label="Deal reference">
-            <Select value={ref} onChange={(v) => { setRef(v); setSelected(null); }} placeholder="— pick a deal —"
-              options={(apps.data ?? []).map((a: any) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
-          </Field>
-          <div className="exec-gate">
-            <span>Execution tracks status only. The source generated document (content +
-              confirm-lock) is never edited — the authoritative document stays unchanged.</span>
-          </div>
+    <Workspace
+      picker={
+        <EntityPicker
+          label="Deal reference"
+          ariaLabel="Deal"
+          placeholder="— pick a deal —"
+          items={dealItems}
+          value={ref || null}
+          onChange={(v) => { setRef(v); setSelected(null); }}
+          loading={apps.loading}
+        />
+      }
+      actions={
+        <div className="btnrow">
+          <HumanBadge label="HUMAN-EXECUTED" />
+          <Button kind="ghost" disabled={!ref} onClick={() => setBuilding(true)}>+ Build package</Button>
+        </div>
+      }
+    >
+      {!ref ? (
+        <Card>
+          <EmptyState glyph="◧" title="Select a deal to track execution"
+            sub="Pick a deal above to track the signing / receipt of its generated documents." />
         </Card>
-
-        {ref && (
-          <Card
-            title="Execution packages"
-            sub={`${(packages.data ?? []).length} package(s) for ${ref}`}
-          >
-            {(packages.data ?? []).length === 0 ? (
-              <EmptyState glyph="◰" title="No execution packages yet"
-                sub="Build one on the right from this deal's generated documents." />
-            ) : (
-              <table>
-                <thead><tr><th>Package</th><th>Documents</th><th>Status</th></tr></thead>
-                <tbody>
-                  {(packages.data ?? []).map((p: any) => (
-                    <tr key={p.execRef} className="rowlink"
-                      onClick={() => setSelected(p.execRef)}
-                      style={p.execRef === selected ? { background: "var(--surface-raised, #f5f5f5)" } : undefined}>
-                      <td className="mono">{p.execRef}</td>
-                      <td className="muted">{p.subjectRef}</td>
-                      <td><Badge kind={statusTone(p.status)}>{p.status}</Badge></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+      ) : (
+        <div className="grid">
+          <Card title="Document Execution" sub={`${pkgList.length} package(s) for ${ref}`}>
+            <div className="exec-gate">
+              <span>Execution tracks status only. The source generated document (content +
+                confirm-lock) is never edited — the authoritative document stays unchanged.</span>
+            </div>
+            <EntityPicker
+              label="Execution package"
+              ariaLabel="Execution package"
+              placeholder={pkgList.length ? "— pick a package —" : "No packages yet"}
+              items={pkgItems}
+              value={selected}
+              onChange={setSelected}
+              loading={packages.loading}
+            />
           </Card>
-        )}
 
-        {ref && (
+          {selected ? (
+            <PackageDetail execRef={selected} onChange={packages.reload} />
+          ) : (
+            <Card>
+              <EmptyState glyph="◰"
+                title={pkgList.length ? "Select a package to track execution" : "No execution packages yet"}
+                sub={pkgList.length
+                  ? "Pick a package above to open its documents — build the signatory matrix, mark signatures, drive the status stepper, and tag deferrals / waivers."
+                  : "Build one with +&nbsp;Build package from this deal's generated documents."} />
+            </Card>
+          )}
+        </div>
+      )}
+
+      {building && ref && (
+        <Modal title="Build execution package"
+          sub="Select the generated documents to execute for this deal."
+          onClose={() => setBuilding(false)}>
           <BuildPackage ref_={ref} actor={actor} notify={notify}
-            onDone={(execRef) => { packages.reload(); setSelected(execRef); }} />
-        )}
-      </div>
-
-      <div>
-        {selected ? (
-          <PackageDetail execRef={selected} onChange={packages.reload} />
-        ) : (
-          <Card>
-            <EmptyState glyph="◧" title="Select a package to track execution"
-              sub="Pick a package to open its documents — build the signatory matrix, mark signatures, drive the status stepper, and tag deferrals / waivers." />
-          </Card>
-        )}
-      </div>
-    </div>
+            onDone={(execRef) => { setBuilding(false); packages.reload(); setSelected(execRef); }} />
+        </Modal>
+      )}
+    </Workspace>
   );
 }
 
@@ -165,7 +185,7 @@ function BuildPackage({ ref_, actor, notify, onDone }: {
   };
 
   return (
-    <Card title="Build execution package" sub="Select the generated documents to execute for this deal.">
+    <>
       {docList.loading && <div className="loading">Loading…</div>}
       {!docList.loading && (docList.data ?? []).length === 0 && (
         <EmptyState glyph="◰" title="No generated documents on this deal"
@@ -191,7 +211,7 @@ function BuildPackage({ ref_, actor, notify, onDone }: {
           </Button>
         </>
       )}
-    </Card>
+    </>
   );
 }
 

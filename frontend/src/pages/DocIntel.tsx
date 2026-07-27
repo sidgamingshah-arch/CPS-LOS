@@ -31,7 +31,7 @@
 import { useState } from "react";
 import { origination, docIntel, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
+import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, MultiFileInput, Select, useAsync, type MultiFileStatus } from "../ui";
 
 const FALLBACK_DECLARED_TYPE = "FINANCIAL_STATEMENT";
 
@@ -113,8 +113,9 @@ export default function DocIntel() {
   const [uploadFileName, setUploadFileName] = useState("");
   const [uploadDeclaredType, setUploadDeclaredType] = useState(FALLBACK_DECLARED_TYPE);
   const [uploading, setUploading] = useState(false);
-  // Real file upload (bytes → DMS + text extraction)
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  // Real file upload (bytes -> DMS + text extraction) - supports MULTIPLE files, one call per file.
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadStatus, setUploadStatus] = useState<Record<string, MultiFileStatus>>({});
   const [uploadingFile, setUploadingFile] = useState(false);
 
   // Extractions
@@ -168,20 +169,45 @@ export default function DocIntel() {
   };
 
   const handleUploadFile = async () => {
-    if (!selectedRef || !uploadFile) return;
+    if (!selectedRef || uploadFiles.length === 0) return;
+    const batch = uploadFiles;
     setUploadingFile(true);
-    try {
-      const doc = await origination.uploadDocumentFile(selectedRef, uploadFile, uploadDeclaredType || undefined, actor);
-      notify(`Uploaded ${doc.fileName} — ${doc.extractionMethod} · classified ${doc.classifiedType}`);
-      setUploadFile(null);
-      docs.reload();
-      // Select the freshly uploaded document so its extracted text + extraction flow show at once.
-      if (doc.id) { setSelectedDocId(doc.id); setChecks(null); }
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setUploadingFile(false);
+    // Mark every file pending up front so the per-file chips reflect the in-flight batch.
+    setUploadStatus(Object.fromEntries(batch.map((f): [string, MultiFileStatus] => [f.name, "pending"])));
+    // Upload all files concurrently; allSettled isolates failures so one bad file never aborts the batch.
+    // Each file owns its try/catch and stamps its own status as it settles.
+    const results = await Promise.allSettled(
+      batch.map(async (file) => {
+        try {
+          const doc = await origination.uploadDocumentFile(selectedRef, file, uploadDeclaredType || undefined, actor);
+          setUploadStatus((prev) => ({ ...prev, [file.name]: "done" }));
+          return doc;
+        } catch (e) {
+          setUploadStatus((prev) => ({ ...prev, [file.name]: "error" }));
+          throw e;
+        }
+      }),
+    );
+    let okCount = 0;
+    let lastOkId: number | null = null;
+    const failed: string[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") {
+        okCount++;
+        if (r.value?.id) lastOkId = r.value.id;
+      } else {
+        failed.push(batch[i].name);
+      }
+    });
+    if (failed.length === 0) {
+      notify(`Uploaded ${okCount}/${batch.length}`);
+    } else {
+      notify(`Uploaded ${okCount}/${batch.length} - ${failed.length} failed: ${failed.join(", ")}`, true);
     }
+    docs.reload();
+    // Select the last successfully-uploaded document so its extracted text + extraction flow show at once.
+    if (lastOkId) { setSelectedDocId(lastOkId); setChecks(null); }
+    setUploadingFile(false);
   };
 
   const handleExtract = async () => {
@@ -297,12 +323,16 @@ export default function DocIntel() {
           sub="Upload the real file — the server stores the bytes, extracts the document's actual text (PDFBox / OCR) and classifies from content. AI classification confidence routes low-confidence items to human review."
           right={
             <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
-              {/* Real file upload (bytes → DMS + text extraction) */}
-              <div className="btnrow">
-                <input
-                  type="file"
-                  onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                  style={{ maxWidth: 220 }}
+              {/* Real file upload (bytes -> DMS + text extraction) - MULTIPLE files, one call per file */}
+              <div className="btnrow" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
+                <MultiFileInput
+                  files={uploadFiles}
+                  status={uploadStatus}
+                  disabled={uploadingFile}
+                  buttonLabel="Choose files"
+                  ariaLabel="Choose one or more documents to upload"
+                  hint="Each file is stored, text-extracted and classified. The declared type below applies to all files."
+                  onChange={(files) => { setUploadFiles(files); setUploadStatus({}); }}
                 />
                 <CodeSelect
                   domain="DOC_KIND"
@@ -312,7 +342,7 @@ export default function DocIntel() {
                   ariaLabel="Optional declared type"
                   autoSingle={false}
                 />
-                <Button onClick={handleUploadFile} busy={uploadingFile} disabled={!uploadFile}>
+                <Button onClick={handleUploadFile} busy={uploadingFile} disabled={uploadingFile || uploadFiles.length === 0}>
                   Upload &amp; extract
                 </Button>
               </div>

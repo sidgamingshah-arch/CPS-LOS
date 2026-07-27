@@ -13,7 +13,7 @@
 import { useState } from "react";
 import { counterparty, scf, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, EntityPicker, Field, HumanBadge, Modal, Select, statusTone, useAsync, Workspace } from "../ui";
 
 const PROGRAM_TYPES = ["VENDOR", "DEALER"];
 
@@ -37,6 +37,7 @@ export default function Scf() {
   const [perSpokeCap, setPerSpokeCap] = useState("");
   const [currency, setCurrency] = useState("INR");
   const [createBusy, setCreateBusy] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
 
   // Pick an anchor from onboarded counterparties → auto-fill reference + name; ""
   // means enter the anchor reference by hand (fallback when it isn't onboarded yet).
@@ -66,47 +67,59 @@ export default function Scf() {
       setAnchorPick(""); setAnchorRef(""); setAnchorName(""); setProgramLimit(""); setPerSpokeCap("");
       programs.reload();
       setSelected(v.program.scfRef);
+      setShowCreate(false);
     } catch (e: any) { notify(e.message, true); } finally { setCreateBusy(false); }
   }
 
-  const columns: Col<any>[] = [
-    { key: "scfRef", header: "Ref", render: (r) => <span className="mono">{r.scfRef}</span> },
-    { key: "programType", header: "Type", render: (r) => <Badge kind="info">{r.programType}</Badge> },
-    { key: "anchorRef", header: "Anchor", render: (r) => <span className="mono">{r.anchorRef}</span> },
-    { key: "programLimit", header: "Limit", align: "right", value: (r) => r.programLimit, render: (r) => fmt.money(r.programLimit, r.currency) },
-    { key: "perSpokeCap", header: "Per-spoke cap", align: "right", value: (r) => r.perSpokeCap, render: (r) => fmt.money(r.perSpokeCap, r.currency) },
-    { key: "status", header: "Status", render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge> },
-    { key: "notingRef", header: "Noting", render: (r) => r.notingRef ? <span className="mono">{r.notingRef}</span> : <span className="muted">—</span> },
-  ];
+  const pickerItems = (programs.data || []).map((p: any) => ({
+    id: p.scfRef as string,
+    label: (p.anchorName || p.anchorRef) as string,
+    sublabel: `${p.programType} · ${p.status}`,
+    meta: p.scfRef as string,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card
-          title="SCF programmes"
-          right={<HumanBadge label="HUMAN-GATED APPROVAL" />}
-          sub="Anchor-backed vendor / dealer finance. Deterministic spoke eligibility · human-gated approval · limit registered via limit-service's own governed API."
-        >
-          <div className="scf-note">
-            Spoke eligibility is <b>deterministic</b> against the pinned <b>SCF_ELIGIBILITY</b> snapshot.
-            Submit raises a linked <b>PRODUCT_PAPER</b> noting; approval (SoD: approver ≠ raiser +
-            credit authority) registers the programme limit into the limit tree.
-          </div>
-          {(programs.data || []).length === 0 ? (
-            <EmptyState glyph="◲" title="No SCF programmes yet" sub="Draft one with the form below." />
-          ) : (
-            <DataTable
-              id="scf-programs"
-              columns={columns}
-              rows={programs.data || []}
-              rowKey={(r) => r.scfRef}
-              onRowClick={(r) => setSelected(r.scfRef)}
-              initialPageSize={10}
-            />
-          )}
-        </Card>
+    <>
+      <Workspace
+        picker={
+          <EntityPicker
+            items={pickerItems}
+            value={selected || null}
+            onChange={(id) => setSelected(id)}
+            placeholder="Search SCF programmes"
+            ariaLabel="SCF programme"
+            loading={programs.loading}
+          />
+        }
+        actions={
+          <>
+            <HumanBadge label="HUMAN-GATED APPROVAL" />
+            <Button kind="primary" onClick={() => setShowCreate(true)}>New programme</Button>
+          </>
+        }
+      >
+        {selected
+          ? <ProgramDetail key={selected} scfRef={selected} onChanged={() => programs.reload()} />
+          : <Card
+              title="Programme detail"
+              sub="Anchor-backed vendor / dealer finance. Deterministic spoke eligibility · human-gated approval · limit registered via limit-service's own governed API."
+            >
+              <div className="scf-note">
+                Spoke eligibility is <b>deterministic</b> against the pinned <b>SCF_ELIGIBILITY</b> snapshot.
+                Submit raises a linked <b>PRODUCT_PAPER</b> noting; approval (SoD: approver ≠ raiser +
+                credit authority) registers the programme limit into the limit tree.
+              </div>
+              <EmptyState glyph="◲" title="Select a programme to manage spokes"
+                sub="Pick a programme from the search bar above, or create one with New programme. Spokes can be added while the programme is DRAFT; from here you also submit for approval, then approve / reject under segregation of duties." />
+            </Card>}
+      </Workspace>
 
-        <Card title="Create anchor programme" sub="This is the anchor-programme creation form — an anchor-backed VENDOR or DEALER finance programme that spokes draw against. Eligibility criteria are pinned from the SCF_ELIGIBILITY master at create.">
+      {showCreate && (
+        <Modal
+          title="Create anchor programme"
+          sub="An anchor-backed VENDOR or DEALER finance programme that spokes draw against. Eligibility criteria are pinned from the SCF_ELIGIBILITY master at create."
+          onClose={() => setShowCreate(false)}
+        >
           <div className="grid cols-2">
             <Field label="Anchor counterparty" required
               hint="Pick an onboarded counterparty (auto-fills reference + name), or choose “Enter manually” to type the anchor reference.">
@@ -137,20 +150,12 @@ export default function Scf() {
             </Field>
           </div>
           <div className="btnrow">
+            <Button kind="subtle" onClick={() => setShowCreate(false)}>Cancel</Button>
             <Button kind="primary" busy={createBusy} onClick={createProgram}>Create programme</Button>
           </div>
-        </Card>
-      </div>
-
-      <div className="grid">
-        {selected
-          ? <ProgramDetail key={selected} scfRef={selected} onChanged={() => programs.reload()} />
-          : <Card title="Programme detail">
-              <EmptyState glyph="◲" title="Select a programme to manage spokes"
-                sub="Select a programme on the left — spokes can be added while the programme is DRAFT. From here you also submit for approval, then approve / reject under segregation of duties." />
-            </Card>}
-      </div>
-    </div>
+        </Modal>
+      )}
+    </>
   );
 }
 
