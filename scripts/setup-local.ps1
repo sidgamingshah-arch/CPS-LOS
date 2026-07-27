@@ -1,5 +1,5 @@
 # =====================================================================================
-#  Helix — one-click local setup for Windows (no Docker, no bash).
+#  Helix - one-click local setup for Windows (no Docker, no bash).
 #  Double-click  start-helix.cmd  in the repo root, or run:
 #     powershell -ExecutionPolicy Bypass -File scripts\setup-local.ps1
 #
