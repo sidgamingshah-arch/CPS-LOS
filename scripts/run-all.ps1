@@ -3,7 +3,18 @@
 # stop-all.ps1 can clean up. Build the jars first: mvn -DskipTests package
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-if (-not $env:HELIX_DATA_DIR) { $env:HELIX_DATA_DIR = "$root\data" }
+# Where the per-service SQLite files live. An explicit HELIX_DATA_DIR always wins. Otherwise
+# default to <repo>\data — UNLESS the repo sits under a cloud-synced folder (OneDrive / Dropbox /
+# Google Drive), where the sync client continuously locks the .db files (slow boots, "database is
+# locked"). In that case fall back to a non-synced local path so startup is fast and reliable.
+if (-not $env:HELIX_DATA_DIR) {
+  if ($root -match 'OneDrive|Dropbox|Google Drive') {
+    $env:HELIX_DATA_DIR = Join-Path $env:LOCALAPPDATA "Helix\data"
+    Write-Host "  data dir -> $env:HELIX_DATA_DIR  (repo is under a cloud-synced folder; using a local, non-synced path to avoid SQLite locks)" -ForegroundColor Yellow
+  } else {
+    $env:HELIX_DATA_DIR = "$root\data"
+  }
+}
 New-Item -ItemType Directory -Force -Path $env:HELIX_DATA_DIR | Out-Null
 
 # config first; the others fall back gracefully if it lags
