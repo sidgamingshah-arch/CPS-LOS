@@ -35,10 +35,10 @@ foreach ($svc in $order) {
   $p.Id | Set-Content "$env:TEMP\helix-$svc.pid"
 }
 
-Write-Host "All services launching. Waiting for health..."
+Write-Host "All services launching. Waiting for health (up to 180s each — cold JVM + slow disks are normal)..."
 foreach ($port in 8081,8082,8083,8084,8085,8086,8087,8088,8089,8080) {
   $up = $false
-  for ($i = 0; $i -lt 60; $i++) {
+  for ($i = 0; $i -lt 180; $i++) {
     try {
       Invoke-WebRequest -UseBasicParsing "http://localhost:$port/actuator/health" -TimeoutSec 2 | Out-Null
       $up = $true; break
