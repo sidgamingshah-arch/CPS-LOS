@@ -328,6 +328,45 @@ export const counterparty = {
     call<any>(`/counterparty/api/counterparties/${id}/profile`, "PUT", data, actor),
 };
 
+// ---- advisory borrower-profile prefill suggestions (routed from origination doc-intel) ----
+// A confirmed document extraction (KYC / constitution / UBO / bank / bureau / tax) routes its
+// parsed borrower-profile fields here as a PENDING, ADVISORY suggestion. The profile tab lists
+// these and a named human APPLIES or DISMISSES each — the apply is the audited human gate. The
+// authoritative profile write remains the counterparty's own PUT /profile submit. Nothing here
+// is a credit figure. `list` returns PENDING only unless `all` is set.
+export const profileSuggestions = {
+  list: (reference: string, all = false) =>
+    call<any[]>(
+      `/counterparty/api/counterparties/by-reference/${encodeURIComponent(reference)}/profile/suggestions${all ? "?all=true" : ""}`,
+      "GET",
+    ),
+  apply: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/profile/suggestions/${id}/apply`, "POST", undefined, actor),
+  dismiss: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/profile/suggestions/${id}/dismiss`, "POST", undefined, actor),
+};
+
+// ---- DMS document store (helix-common /api/documents, auto-exposed on every service) ----
+// A real multipart store + list-by-subject, reached here through the counterparty-service route.
+// `storeForSubject` uploads one real file (multipart field `file`) tagged with the subject; loop
+// it per file for a multi-upload with per-file error isolation. `listForSubject` reads the stored
+// StoredDocument metadata rows (filename / contentType / sizeBytes / createdAt / uploadedBy).
+export const documents = {
+  storeForSubject: (subjectType: string, subjectRef: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (subjectType) form.append("subjectType", subjectType);
+    if (subjectRef) form.append("subjectRef", subjectRef);
+    return postForm<any>("/counterparty/api/documents/multipart", form, actor);
+  },
+  listForSubject: (subjectType: string, subjectRef: string) => {
+    const q = new URLSearchParams();
+    if (subjectType) q.set("subjectType", subjectType);
+    if (subjectRef) q.set("subjectRef", subjectRef);
+    return call<any[]>(`/counterparty/api/documents?${q.toString()}`, "GET");
+  },
+};
+
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
 // Simulated PULLs by default (no external system needed). Every pulled record carries
 // provenance (source / vendor / retrieved-at) and is flagged advisory — an INPUT that
