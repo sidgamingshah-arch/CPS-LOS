@@ -11,8 +11,46 @@ export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 let authToken: string | null = null;
 export function setAuthToken(token: string | null) { authToken = token; }
 
-async function call<T>(path: string, method: Method, body?: unknown, actor = "demo.user"): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json", "X-Actor": actor };
+// Auth endpoints that must NOT trigger the generic 401 → reload-to-Login interceptor:
+//  - the login POST mints a token, so a 401 there is a bad-credentials message, not an
+//    expired session (reloading would throw away the error the user needs to see);
+//  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
+//    handled explicitly by App's boot check (clear session + render Login, no reload),
+//    which keeps the flow single-owner and loop-free.
+const AUTH_EXEMPT_PATHS = [
+  "/config/api/auth/login",
+  "/config/api/auth/me",
+  "/config/api/security/whoami",
+];
+const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
+
+// A restored/expired token that the gateway rejects (401) on a normal API call: drop the
+// persisted session and bounce to the Login gate. Guard on `authToken` presence so the
+// login request itself (no token yet) can never trigger a reload loop.
+function handleUnauthorized() {
+  try {
+    localStorage.setItem("helix.token", "");
+    localStorage.removeItem("helix.actor");
+    localStorage.removeItem("helix.roles");
+  } catch { /* ignore */ }
+  authToken = null;
+  try { window.location.reload(); } catch { /* non-browser env */ }
+}
+
+// Raise a request failure that also carries the HTTP status, so callers (e.g. App's boot
+// token check) can branch on 401 without string-matching. Message stays first-class, so
+// existing `catch (e) { e.message }` callers are unaffected.
+function fail(status: number, message: string): never {
+  const err = new Error(message) as Error & { status?: number };
+  err.status = status;
+  throw err;
+}
+
+async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
+  const hadToken = !!authToken;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  // No identity → send NO X-Actor (never fabricate a default principal); a real login sets it.
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, {
     method,
@@ -22,23 +60,25 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "de
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
-    const message = data?.message || res.statusText || "Request failed";
-    throw new Error(message);
+    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
+    fail(res.status, data?.message || res.statusText || "Request failed");
   }
   return data as T;
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
 // the multipart boundary itself. Forwards X-Actor + the bearer token exactly like call().
-async function postForm<T>(path: string, form: FormData, actor = "demo.user"): Promise<T> {
-  const headers: Record<string, string> = { "X-Actor": actor };
+async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
+  const hadToken = !!authToken;
+  const headers: Record<string, string> = {};
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
-    const message = data?.message || res.statusText || "Request failed";
-    throw new Error(message);
+    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
+    fail(res.status, data?.message || res.statusText || "Request failed");
   }
   return data as T;
 }
