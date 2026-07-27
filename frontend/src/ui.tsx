@@ -1297,3 +1297,346 @@ export function CodeSelect({
       autoSingle={autoSingle} disabled={disabled} ariaLabel={ariaLabel} id={id} className={className} />
   );
 }
+
+/* ============================================================================
+   EntityPicker + Workspace + MultiFileInput - the compact "top-of-page picker"
+   primitives. Many entity-scoped screens today reserve the LEFT HALF of the page
+   (`grid cols-2`) for a deal/obligor/case search+list, leaving the detail cramped
+   in the right half. These primitives replace that with a compact searchable
+   picker pinned at the TOP, freeing the FULL width for the workspace below.
+
+   - EntityPicker: a searchable single-select combobox (ARIA combobox + listbox,
+     aria-activedescendant roving, typeahead filter on label/sublabel/meta). NOT
+     the native <Select>; matches the a11y quality of Tabs (roving focus, arrow /
+     enter / escape, outside-click close).
+   - Workspace: a thin layout wrapper - the picker (+ optional right-aligned
+     actions) in a compact header bar, then full-width children below. The picker
+     itself is the "change" affordance. Exported also as PickerWorkspace.
+   - MultiFileInput: a controlled <input type="file" multiple> wrapper that
+     surfaces File[] via onChange, shows the selected count / names, and an
+     optional per-file status list. Reused by Doc-Intel and Counterparties.
+   ============================================================================ */
+
+export type EntityPickerItem = {
+  id: string;
+  label: string;
+  sublabel?: string;
+  meta?: string;
+};
+
+export function EntityPicker({
+  items, value, onChange, placeholder = "Select", label, ariaLabel,
+  loading, recentIds, disabled, id, className,
+}: {
+  items: EntityPickerItem[];
+  value: string | null;
+  onChange: (id: string) => void;
+  placeholder?: string;
+  label?: string;
+  ariaLabel?: string;
+  loading?: boolean;
+  recentIds?: string[];
+  disabled?: boolean;
+  id?: string;
+  className?: string;
+}) {
+  const rid = useId();
+  const baseId = id ?? rid;
+  const listId = `${baseId}-list`;
+  const labelId = label ? `${baseId}-lbl` : undefined;
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+
+  const selected = items.find((it) => it.id === value) ?? null;
+
+  // Ordered display list: keyword-filter by label / sublabel / meta. When the
+  // query is empty and recentIds are given, float those to the top under a
+  // "Recent" divider; `recentCount` tells the renderer where the divider sits.
+  const { display, recentCount } = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const match = (it: EntityPickerItem) =>
+      !q ||
+      it.label.toLowerCase().includes(q) ||
+      (it.sublabel ? it.sublabel.toLowerCase().includes(q) : false) ||
+      (it.meta ? it.meta.toLowerCase().includes(q) : false);
+    const matched = items.filter(match);
+    if (!q && recentIds && recentIds.length) {
+      const recent: EntityPickerItem[] = [];
+      for (const r of recentIds) {
+        const it = matched.find((m) => m.id === r);
+        if (it) recent.push(it);
+      }
+      const recentSet = new Set(recent.map((r) => r.id));
+      const rest = matched.filter((m) => !recentSet.has(m.id));
+      return { display: [...recent, ...rest], recentCount: recent.length };
+    }
+    return { display: matched, recentCount: 0 };
+  }, [items, query, recentIds]);
+
+  // Any change to the filtered shape returns the active row to the top.
+  useEffect(() => { setActiveIndex(0); }, [query]);
+
+  // On open: clear the filter, seed the active row to the current selection, and
+  // move focus into the filter input.
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const selIdx = display.findIndex((it) => it.id === value);
+    setActiveIndex(selIdx >= 0 ? selIdx : 0);
+    const raf = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Close on an outside click (no refocus - the pointer is elsewhere).
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  // Keep the active option scrolled into view as it moves.
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open, display.length]);
+
+  const close = useCallback((refocus: boolean) => {
+    setOpen(false);
+    if (refocus) triggerRef.current?.focus();
+  }, []);
+
+  const pick = useCallback((it: EntityPickerItem | undefined) => {
+    if (!it) return;
+    onChange(it.id);
+    close(true);
+  }, [onChange, close]);
+
+  const onInputKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setActiveIndex((i) => Math.min(display.length - 1, i + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIndex((i) => Math.max(0, i - 1)); }
+    else if (e.key === "Home") { e.preventDefault(); setActiveIndex(0); }
+    else if (e.key === "End") { e.preventDefault(); setActiveIndex(Math.max(0, display.length - 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); pick(display[activeIndex]); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") { setOpen(false); }
+  };
+
+  const contextName = ariaLabel ?? label ?? "Selection";
+  const stateName = selected ? selected.label : (loading ? "loading" : "none selected");
+  const activeOptionId = display.length ? `${baseId}-opt-${activeIndex}` : undefined;
+
+  return (
+    <div className={`entity-picker${disabled ? " disabled" : ""}${className ? " " + className : ""}`} ref={wrapRef}>
+      {label && <span className="entity-picker-label" id={labelId}>{label}</span>}
+      <button
+        ref={triggerRef}
+        type="button"
+        id={baseId}
+        className={`entity-picker-trigger${open ? " open" : ""}${selected ? "" : " placeholder"}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${contextName}: ${stateName}`}
+        disabled={disabled}
+        onClick={() => { if (!disabled) setOpen((o) => !o); }}
+        onKeyDown={(e) => { if (!open && e.key === "ArrowDown") { e.preventDefault(); setOpen(true); } }}
+      >
+        <span className="entity-picker-value">
+          {selected ? (
+            <>
+              <span className="entity-picker-value-label">{selected.label}</span>
+              {selected.meta && <span className="entity-picker-value-meta">{selected.meta}</span>}
+            </>
+          ) : (loading ? "Loading" : placeholder)}
+        </span>
+        <span className="entity-picker-caret" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="entity-picker-menu" role="presentation">
+          <div className="entity-picker-search">
+            <input
+              ref={inputRef}
+              className="entity-picker-search-input"
+              type="text"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={activeOptionId}
+              aria-label={`Filter ${label ?? ariaLabel ?? "options"}`}
+              value={query}
+              placeholder="Type to filter"
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onInputKey}
+            />
+          </div>
+          <ul
+            className="entity-picker-list" role="listbox" id={listId}
+            aria-label={label ?? ariaLabel ?? "Options"} ref={listRef}
+          >
+            {loading ? (
+              <li className="entity-picker-msg">Loading</li>
+            ) : display.length === 0 ? (
+              <li className="entity-picker-msg">{items.length === 0 ? "Nothing to pick yet" : "No matches"}</li>
+            ) : (
+              display.map((it, i) => {
+                const isActive = i === activeIndex;
+                const isSelected = it.id === value;
+                return (
+                  <React.Fragment key={it.id}>
+                    {recentCount > 0 && i === 0 && <li className="entity-picker-group" role="presentation">Recent</li>}
+                    {recentCount > 0 && i === recentCount && <li className="entity-picker-group" role="presentation">All</li>}
+                    <li
+                      id={`${baseId}-opt-${i}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      data-active={isActive ? "true" : undefined}
+                      className={`entity-picker-opt${isActive ? " active" : ""}${isSelected ? " selected" : ""}`}
+                      onMouseEnter={() => setActiveIndex(i)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => pick(it)}
+                    >
+                      <span className="entity-picker-opt-main">
+                        <span className="entity-picker-opt-label">{it.label}</span>
+                        {it.sublabel && <span className="entity-picker-opt-sub">{it.sublabel}</span>}
+                      </span>
+                      {it.meta && <span className="entity-picker-opt-meta">{it.meta}</span>}
+                    </li>
+                  </React.Fragment>
+                );
+              })
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Workspace - a thin layout wrapper: the picker (+ optional right-aligned actions)
+ * in a compact header bar, then full-width children below. Replaces a screen's
+ * `grid cols-2` with `<Workspace picker={<EntityPicker .../>}>{fullWidthDetail}</Workspace>`.
+ * Screens may also drop an EntityPicker at the top directly without this wrapper.
+ */
+export function Workspace({ picker, actions, children }: {
+  picker: React.ReactNode;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="picker-workspace">
+      <div className="picker-workspace-bar">
+        <div className="picker-workspace-picker">{picker}</div>
+        {actions && <div className="picker-workspace-actions">{actions}</div>}
+      </div>
+      <div className="picker-workspace-body">{children}</div>
+    </div>
+  );
+}
+export { Workspace as PickerWorkspace };
+
+export type MultiFileStatus = "pending" | "done" | "error";
+
+function multiFileSize(n: number): string {
+  if (!Number.isFinite(n)) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * MultiFileInput - a controlled multi-file upload control. Surfaces the picked
+ * File[] via onChange, renders the selected count + names, and an optional
+ * per-file status keyed by File.name. Pass `files` to make it fully controlled
+ * (parent owns state); omit it to let the component hold its own selection.
+ */
+export function MultiFileInput({
+  onChange, accept, multiple = true, disabled, buttonLabel = "Choose files",
+  files, status, id, ariaLabel, hint, showSize = true,
+}: {
+  onChange: (files: File[]) => void;
+  accept?: string;
+  multiple?: boolean;
+  disabled?: boolean;
+  buttonLabel?: React.ReactNode;
+  /** Controlled selected files (parent owns state). Falls back to internal state if omitted. */
+  files?: File[];
+  /** Optional per-file status keyed by File.name. */
+  status?: Record<string, MultiFileStatus>;
+  id?: string;
+  ariaLabel?: string;
+  hint?: string;
+  showSize?: boolean;
+}) {
+  const rid = useId();
+  const inputId = id ?? rid;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [internal, setInternal] = useState<File[]>([]);
+  const shown = files ?? internal;
+
+  const emit = (next: File[]) => {
+    if (files === undefined) setInternal(next);
+    onChange(next);
+  };
+
+  const clear = () => {
+    if (inputRef.current) inputRef.current.value = "";
+    emit([]);
+  };
+
+  const statusLabel: Record<MultiFileStatus, string> = { pending: "Pending", done: "Done", error: "Error" };
+
+  return (
+    <div className={`multifile${disabled ? " disabled" : ""}`}>
+      <div className="multifile-controls">
+        <label className={`multifile-btn${disabled ? " disabled" : ""}`}>
+          <span>{buttonLabel}</span>
+          <input
+            ref={inputRef}
+            id={inputId}
+            className="multifile-input-hidden"
+            type="file"
+            multiple={multiple}
+            accept={accept}
+            disabled={disabled}
+            aria-label={ariaLabel ?? "Upload files"}
+            onChange={(e) => emit(Array.from(e.target.files ?? []))}
+          />
+        </label>
+        <span className="multifile-count" aria-live="polite">
+          {shown.length === 0 ? "No files selected" : `${shown.length} file${shown.length === 1 ? "" : "s"} selected`}
+        </span>
+        {shown.length > 0 && !disabled && (
+          <button type="button" className="multifile-clear" onClick={clear}>Clear</button>
+        )}
+      </div>
+      {hint && <div className="multifile-hint">{hint}</div>}
+      {shown.length > 0 && (
+        <ul className="multifile-files">
+          {shown.map((f, i) => {
+            const st = status?.[f.name];
+            return (
+              <li key={`${f.name}-${i}`} className="multifile-file">
+                <span className="multifile-file-name" title={f.name}>{f.name}</span>
+                {showSize && <span className="multifile-file-size">{multiFileSize(f.size)}</span>}
+                {st && <span className={`multifile-status ${st}`}>{statusLabel[st]}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

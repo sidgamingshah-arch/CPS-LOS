@@ -2146,3 +2146,151 @@ tr.dt-row-selected td {
   .cfgform-del:hover { background: rgba(178,0,35,.14); }
 }
 :root[data-theme="dark"] .cfgform-del:hover { background: rgba(178,0,35,.14); }
+
+/* ============================================================================
+   EntityPicker + Workspace + MultiFileInput (top-of-page compact picker).
+   Replaces the left-half `grid cols-2` search+list on entity-scoped screens
+   with a compact searchable picker pinned at the top, freeing the full width
+   for the workspace below. Reuses the shared tokens (canvas / hairline / ocean /
+   light-blue / surface / muted) and the pill + input geometry so the picker
+   reads as existing design language. Self-contained, prefixed classes so it
+   merges cleanly. Appended section. */
+
+/* --- EntityPicker: searchable single-select combobox --- */
+.entity-picker {
+  position: relative; display: inline-flex; flex-direction: column; gap: 5px;
+  min-width: 240px; max-width: 380px; width: 100%;
+}
+.entity-picker-label { font-size: 12px; color: var(--muted); font-weight: 500; }
+
+.entity-picker-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 9px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md);
+  background: var(--canvas); color: var(--ink); font: inherit; font-family: var(--font-sans);
+  font-size: 13.5px; line-height: 1.2; cursor: pointer; text-align: left;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.entity-picker-trigger:hover:not(:disabled) { border-color: var(--ocean-6); }
+.entity-picker-trigger.open,
+.entity-picker-trigger:focus-visible {
+  outline: none; border-color: var(--ocean-8); box-shadow: 0 0 0 3px var(--light-blue-soft);
+}
+.entity-picker-trigger:disabled { background: var(--surface-soft); color: var(--muted-soft); cursor: not-allowed; }
+.entity-picker-trigger.placeholder .entity-picker-value { color: var(--muted); }
+
+.entity-picker-value { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+.entity-picker-value-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.entity-picker-value-meta { flex: 0 0 auto; font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); }
+
+/* pure-CSS caret (no glyph) so the file stays ASCII */
+.entity-picker-caret {
+  flex: 0 0 auto; width: 0; height: 0; margin-left: 4px;
+  border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--muted);
+  transition: transform .12s ease;
+}
+.entity-picker-trigger.open .entity-picker-caret { transform: rotate(180deg); }
+
+.entity-picker-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 50;
+  width: 100%; min-width: 240px; max-width: 460px;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md);
+  box-shadow: var(--shadow-hover);
+}
+
+.entity-picker-search {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--hairline);
+}
+.entity-picker-search-input {
+  flex: 1; min-width: 0; width: auto; border: 0; padding: 0; background: transparent;
+  font-size: 13px; color: var(--ink); box-shadow: none !important;
+}
+.entity-picker-search-input:focus { border: 0; outline: none; box-shadow: none !important; }
+.entity-picker-search-input::placeholder { color: var(--muted); }
+
+.entity-picker-list { list-style: none; margin: 0; padding: 6px; max-height: 320px; overflow-y: auto; }
+.entity-picker-group {
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+  font-weight: 600; padding: 8px 10px 4px;
+}
+.entity-picker-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: var(--r-sm); cursor: pointer; color: var(--ink);
+}
+.entity-picker-opt.selected { font-weight: 600; box-shadow: inset 2px 0 0 var(--ocean-8); }
+.entity-picker-opt.active { background: var(--light-blue-soft); }
+.entity-picker-opt-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.entity-picker-opt-label { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-picker-opt-sub {
+  font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.entity-picker-opt-meta {
+  flex: 0 0 auto; font-size: 11px; color: var(--muted); font-family: var(--font-mono); white-space: nowrap;
+}
+.entity-picker-msg { padding: 16px 12px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.entity-picker.disabled { opacity: .7; }
+
+/* --- Workspace: compact header bar + full-width body --- */
+.picker-workspace { display: flex; flex-direction: column; gap: 16px; }
+.picker-workspace-bar {
+  display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--canvas);
+}
+.picker-workspace-picker { flex: 1 1 260px; min-width: 0; display: flex; align-items: flex-end; gap: 10px; }
+.picker-workspace-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.picker-workspace-body { width: 100%; min-width: 0; }
+@media (max-width: 640px) {
+  .picker-workspace-actions { margin-left: 0; width: 100%; }
+}
+
+/* --- MultiFileInput: controlled multi-file upload --- */
+.multifile { display: flex; flex-direction: column; gap: 8px; }
+.multifile-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.multifile-btn {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  padding: 9px 16px; border-radius: var(--r-pill); font-weight: 600; font-size: 13.5px;
+  background: var(--canvas); color: var(--ocean-8); border: 1px dashed var(--ocean-6);
+  transition: background .12s ease, border-color .12s ease;
+}
+.multifile-btn:hover { background: var(--light-blue-soft); border-color: var(--ocean-8); }
+.multifile-btn:focus-within { border-color: var(--ocean-8); box-shadow: 0 0 0 3px var(--light-blue-soft); }
+.multifile.disabled .multifile-btn, .multifile-btn.disabled { opacity: .6; pointer-events: none; }
+/* visually-hidden but focusable file input (label-wrapped) */
+.multifile-input-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.multifile-count { font-size: 12.5px; color: var(--muted); }
+.multifile-clear {
+  border: 0; background: transparent; color: var(--ocean-8); font-size: 12.5px; font-weight: 600;
+  cursor: pointer; padding: 2px 4px; width: auto; border-radius: var(--r-sm);
+}
+.multifile-clear:hover { text-decoration: underline; }
+.multifile-hint { font-size: 11.5px; color: var(--muted); }
+.multifile-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.multifile-file {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px;
+  border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface-soft); font-size: 12.5px;
+}
+.multifile-file-name {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink);
+}
+.multifile-file-size { flex: 0 0 auto; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+.multifile-status {
+  flex: 0 0 auto; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  padding: 2px 9px; border-radius: var(--r-pill);
+}
+.multifile-status.pending { background: var(--surface-strong); color: var(--muted); }
+.multifile-status.done { background: var(--human-soft); color: #136b24; }
+.multifile-status.error { background: #f8e0e4; color: #8c0019; }
+
+/* dark-theme patches for the hardcoded status-chip colours (token surfaces track
+   the shared palette; only these baked hues need an override, per sim-chip). */
+@media (prefers-color-scheme: dark) {
+  .multifile-status.done { background: rgba(27,141,47,.18); color: #7fd493; }
+  .multifile-status.error { background: rgba(178,0,35,.18); color: #f0a6b1; }
+}
+:root[data-theme="dark"] .multifile-status.done { background: rgba(27,141,47,.18); color: #7fd493; }
+:root[data-theme="dark"] .multifile-status.error { background: rgba(178,0,35,.18); color: #f0a6b1; }
+:root[data-theme="light"] .multifile-status.done { background: var(--human-soft); color: #136b24; }
+:root[data-theme="light"] .multifile-status.error { background: #f8e0e4; color: #8c0019; }
