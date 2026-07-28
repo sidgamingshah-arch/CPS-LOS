@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppContext, AI_BY_NAV, isNavEnabled } from "./app-context";
-import { governance, masters, origination, setAuthToken } from "./api";
+import { auth, governance, masters, origination, setAuthToken } from "./api";
 import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
   type RoleWorkspaceMap,
@@ -249,6 +249,12 @@ const lsGet = (k: string, fallback: string) => {
   try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; }
 };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+/* Wipe every auth/session key. Pure UI-preference keys (helix.nav.*, helix.dt.*,
+   helix.copilot.*) are identity-free and deliberately left intact. */
+const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref"];
+const clearSessionStorage = () => {
+  for (const k of SESSION_KEYS) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+};
 
 export default function App() {
   const [view, setView] = useState(() => lsGet("helix.view", "dashboard"));
@@ -256,7 +262,8 @@ export default function App() {
   // Auth: token + logged-in identity. The token is restored into the api client on
   // boot; without one the app renders the Login screen.
   const [token, setToken] = useState<string | null>(() => lsGet("helix.token", "") || null);
-  const [actor, setActor] = useState(() => lsGet("helix.actor", "demo.user"));
+  // No default identity — a fresh visit has NO actor until a real login sets the username.
+  const [actor, setActor] = useState(() => lsGet("helix.actor", ""));
   // The acting identity's roles (from the ACTOR_ROLE master, echoed at login).
   // Restored from localStorage on reload so role-scope survives a refresh.
   const [roles, setRoles] = useState<string[]>(() => {
@@ -286,6 +293,8 @@ export default function App() {
   // users land on the freshly-rendered screen (skipped on first mount).
   const mainRef = useRef<HTMLElement>(null);
   const didMountRef = useRef(false);
+  // Guards the one-shot boot token validation so it can never re-fire into a loop.
+  const bootTokenCheckedRef = useRef(false);
 
   // Pull the resolved AI-governance map on boot. Conservative fallback: if the
   // call fails we treat every capability as enabled (matches the server's TTL'd
@@ -310,6 +319,29 @@ export default function App() {
       .catch(() => setRoleWorkspace({}));
   }, []);
 
+  // Validate a token restored from localStorage on boot, so a stale/expired token never
+  // silently drops us into a "logged-in" shell. Calls the lightweight /auth/me probe:
+  //  - success → the token is accepted (in security mode=none the backend accepts anything,
+  //    which is fine — the point is only to never crash and to catch a real rejection);
+  //  - HTTP 401 → clear the session (see onLogout) and re-render the Login gate;
+  //  - any other failure (e.g. config-service briefly unreachable) → keep the session, so a
+  //    transient outage doesn't log the user out.
+  // Runs at most once (bootTokenCheckedRef) and only when a token exists, so it cannot loop.
+  useEffect(() => {
+    if (bootTokenCheckedRef.current || !token) return;
+    bootTokenCheckedRef.current = true;
+    let alive = true;
+    auth.me().catch((e: any) => {
+      if (!alive || e?.status !== 401) return;
+      clearSessionStorage();
+      setAuthToken(null);
+      setToken(null);
+      setActor("");
+      setRoles([]);
+    });
+    return () => { alive = false; };
+  }, [token]);
+
   const notify = useCallback((text: string, err?: boolean) => setMsg({ text, err }), []);
   const nav = useCallback((v: string, r?: string) => {
     setView(v);
@@ -330,9 +362,17 @@ export default function App() {
     if (!ws.seeAll) setView(ws.landing);
   }, [roleWorkspace]);
   const onLogout = useCallback(() => {
+    // Full teardown: drop every auth/session key, reset the api client + all in-memory
+    // identity state, then hard-reload so no stale component/context survives into the
+    // next session. UI-preference keys (nav collapse, datatable prefs) are kept.
+    clearSessionStorage();
     setAuthToken(null);
     setToken(null);
-    lsSet("helix.token", "");
+    setActor("");
+    setRoles([]);
+    setView("dashboard");
+    setRef(undefined);
+    window.location.reload();
   }, []);
   const toggleGroup = useCallback(
     (title: string) => setCollapsed((c) => ({ ...c, [title]: !c[title] })),

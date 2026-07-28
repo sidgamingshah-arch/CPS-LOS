@@ -59,6 +59,19 @@ public class DocExtraction {
     private Instant reviewedAt;
     private String reviewNote;
 
+    /**
+     * Where a CONFIRMED extraction was routed as an advisory prefill/suggestion (SPREAD_DRAFT |
+     * PROFILE_PREFILL | FACILITY_DRAFT | COLLATERAL_EXTRACTION | NONE) and an optional reference to
+     * the created advisory artefact. Both nullable; set once by {@code routeAfterConfirm} so routing
+     * is idempotent (a re-run is a no-op) and the trail records where the suggestion landed. Routing
+     * never writes a figure of record — the target is an advisory suggestion behind its own human gate.
+     */
+    @Column(name = "routed_target", length = 30)
+    private String routedTarget;
+
+    @Column(name = "routed_ref", length = 120)
+    private String routedRef;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;

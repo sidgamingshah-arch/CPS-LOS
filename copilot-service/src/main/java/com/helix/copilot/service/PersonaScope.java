@@ -1,5 +1,7 @@
 package com.helix.copilot.service;
 
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -8,6 +10,12 @@ import java.util.Set;
  * RBAC/ABAC-style scoping (PRD §6.6): a copilot answers only within the asking
  * persona's data scope. Out-of-scope topics are refused, not answered — the
  * scope-leak guardrail.
+ *
+ * <p>Least-privilege is preserved as the copilot broadens to book-wide analytics:
+ * GUEST/RM stay narrow (single-deal + help), while the portfolio/CRO personas get the
+ * cross-cutting analytics (exposure, concentration, watchlist, RAROC variance, queues,
+ * TAT, limits, exports). The glossary/help intents (DEFINITIONAL, EXPLAIN) are open to
+ * every role — they carry no book data.
  */
 public final class PersonaScope {
 
@@ -16,20 +24,34 @@ public final class PersonaScope {
 
     public enum Role { RM, ANALYST, APPROVER, COMPLIANCE, PORTFOLIO_MGR, CRO, OPS, GUEST }
 
-    private static final Set<Intent> ALL = Set.of(
-            Intent.SUMMARY, Intent.RATING, Intent.CAPITAL, Intent.PRICING, Intent.SPREAD,
-            Intent.COVENANTS, Intent.DECISION, Intent.ECL, Intent.EWS, Intent.CONCENTRATION,
-            Intent.PORTFOLIO, Intent.KYC, Intent.SCREENING, Intent.UBO);
+    /** Every answerable topic — the CRO scope (excludes the guardrail outcomes). */
+    private static final Set<Intent> ALL;
+
+    static {
+        EnumSet<Intent> a = EnumSet.allOf(Intent.class);
+        a.remove(Intent.ACTION_BLOCKED);
+        a.remove(Intent.UNKNOWN);
+        ALL = Collections.unmodifiableSet(a);
+    }
 
     private static final Map<Role, Set<Intent>> SCOPE = Map.of(
-            Role.RM, Set.of(Intent.SUMMARY, Intent.PRICING, Intent.DECISION),
-            Role.ANALYST, Set.of(Intent.SUMMARY, Intent.SPREAD, Intent.RATING, Intent.CAPITAL, Intent.COVENANTS),
-            Role.APPROVER, Set.of(Intent.SUMMARY, Intent.RATING, Intent.CAPITAL, Intent.PRICING, Intent.DECISION, Intent.COVENANTS),
-            Role.COMPLIANCE, Set.of(Intent.SUMMARY, Intent.KYC, Intent.SCREENING, Intent.UBO),
-            Role.PORTFOLIO_MGR, Set.of(Intent.SUMMARY, Intent.PORTFOLIO, Intent.CONCENTRATION, Intent.ECL, Intent.EWS),
+            Role.RM, Set.of(Intent.SUMMARY, Intent.PRICING, Intent.DECISION,
+                    Intent.DEFINITIONAL, Intent.EXPLAIN),
+            Role.ANALYST, Set.of(Intent.SUMMARY, Intent.SPREAD, Intent.RATING, Intent.CAPITAL,
+                    Intent.COVENANTS, Intent.PEER_COMPARE, Intent.DEFINITIONAL, Intent.EXPLAIN),
+            Role.APPROVER, Set.of(Intent.SUMMARY, Intent.RATING, Intent.CAPITAL, Intent.PRICING,
+                    Intent.DECISION, Intent.COVENANTS, Intent.DEFINITIONAL, Intent.EXPLAIN),
+            Role.COMPLIANCE, Set.of(Intent.SUMMARY, Intent.KYC, Intent.SCREENING, Intent.UBO,
+                    Intent.EXPORTS, Intent.DEFINITIONAL, Intent.EXPLAIN),
+            Role.PORTFOLIO_MGR, Set.of(Intent.SUMMARY, Intent.PORTFOLIO, Intent.CONCENTRATION,
+                    Intent.ECL, Intent.EWS, Intent.PORTFOLIO_EXPOSURE, Intent.CONCENTRATION_DIM,
+                    Intent.COVENANT_BREACH_LIST, Intent.EWS_WATCHLIST, Intent.RAROC_VARIANCE,
+                    Intent.OVERRIDE_STATS, Intent.MIS_TAT, Intent.QUEUES, Intent.PEER_COMPARE,
+                    Intent.LIMITS, Intent.EXPORTS, Intent.DEFINITIONAL, Intent.EXPLAIN),
             Role.CRO, ALL,
-            Role.OPS, Set.of(Intent.SUMMARY, Intent.DECISION, Intent.PORTFOLIO),
-            Role.GUEST, Set.of(Intent.SUMMARY));
+            Role.OPS, Set.of(Intent.SUMMARY, Intent.DECISION, Intent.PORTFOLIO, Intent.QUEUES,
+                    Intent.MIS_TAT, Intent.DEFINITIONAL, Intent.EXPLAIN),
+            Role.GUEST, Set.of(Intent.SUMMARY, Intent.DEFINITIONAL, Intent.EXPLAIN));
 
     /** Maps a named actor (e.g. "credit.officer") to a role. */
     public static Role roleOf(String persona) {

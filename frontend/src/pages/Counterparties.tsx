@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { config, counterparty, fmt, initiation, masters, sourceIngest } from "../api";
+import { config, counterparty, documents, fmt, initiation, masters, profileSuggestions, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, CodeSelect, type Col, DataTable, DeterministicBadge, EmptyState, Field, GovFlow,
-  humanize, InfoDot, Modal, QuickCreate, Select, SimChip, statusTone, Tabs, Unchanged, useAsync,
+  AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, EntityPicker, type EntityPickerItem,
+  Field, GovFlow, humanize, InfoDot, Modal, MultiFileInput, type MultiFileStatus, QuickCreate, Select, SimChip,
+  statusTone, Tabs, Unchanged, useAsync, Workspace,
 } from "../ui";
 import { useCodes } from "../code-values";
 import { differsFromCreator } from "../authz";
@@ -83,6 +84,37 @@ function extractDirectors(s: any): { name: string; designation?: string; din?: s
     .map((d: any) => ({ name: String(d.name).trim(), designation: d.designation, din: d.din }));
 }
 
+/** Treat null / "" / an empty array as "not returned" so the first NON-empty value wins on merge. */
+function suggEmpty(v: any): boolean {
+  return v == null || v === "" || (Array.isArray(v) && v.length === 0);
+}
+
+/**
+ * Merge several advisory doc-extraction suggestions into one, FIRST-NON-EMPTY-WINS across files
+ * (both the top-level properties and the nested `fields` map are merged). The merged object is
+ * then fed through each screen's EXISTING single-suggestion apply logic, so the "never clobber a
+ * value the human already typed" rule in those handlers is preserved unchanged. `contentDerived`
+ * is true if ANY file yielded recognised content.
+ */
+function mergeSuggestions(suggestions: any[]): any {
+  const merged: any = { fields: {} };
+  const setIfEmpty = (obj: Record<string, any>, k: string, v: any) => {
+    if (suggEmpty(v)) return;
+    if (suggEmpty(obj[k])) obj[k] = v;
+  };
+  for (const s of suggestions) {
+    if (!s || typeof s !== "object") continue;
+    for (const [k, v] of Object.entries(s)) {
+      if (k === "fields") continue;
+      setIfEmpty(merged, k, v);
+    }
+    const f = s.fields && typeof s.fields === "object" ? s.fields : {};
+    for (const [k, v] of Object.entries(f)) setIfEmpty(merged.fields, k, v);
+    if (s.contentDerived) merged.contentDerived = true;
+  }
+  return merged;
+}
+
 /* ============================================================================
    Extended borrower profile — a deep KYB profile edited across seven tabs. The
    profile itself is a flat, all-optional BorrowerProfileData object; the backend
@@ -112,7 +144,6 @@ export const PROFILE_TAB_DEFS: { key: string; label: string }[] = [
   { key: "banking", label: "Banking & Credit" },
   { key: "compliance", label: "Compliance" },
 ];
-const PROFILE_TAB_KEYS = PROFILE_TAB_DEFS.map((t) => t.key);
 
 /**
  * The known profile field keys per tab — the single source of truth shared by (a) the
@@ -336,96 +367,76 @@ export default function Counterparties() {
   const [creating, setCreating] = useState(false);
   const [pulling, setPulling] = useState(false);
 
-  const cols: Col<any>[] = [
-    {
-      key: "legalName", header: "Name",
-      render: (c) => (
-        <>
-          {c.legalName}
-          {isProspect(c) && <> <Badge kind="warn">PROSPECT</Badge></>}
-          <br /><small className="prov">{c.reference}</small>
-        </>
-      ),
-      value: (c) => `${c.legalName ?? ""} ${c.reference ?? ""}`,
-    },
-    { key: "segment", header: "Segment" },
-    {
-      key: "cddTier", header: "CDD",
-      render: (c) => <Badge kind={c.cddTier === "ENHANCED" ? "warn" : "info"}>{c.cddTier}</Badge>,
-      value: (c) => c.cddTier ?? "",
-    },
-    {
-      key: "kycStatus", header: "KYC",
-      render: (c) => <Badge kind={statusTone(c.kycStatus)}>{c.kycStatus}</Badge>,
-      value: (c) => c.kycStatus ?? "",
-    },
-  ];
-
   const sectorOpts = sectors.map((s) => ({ value: s.code, label: s.label }));
   const countryOpts = countries.map((s) => ({ value: s.code, label: s.label }));
 
-  return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card title="Counterparties">
-          <DataTable
-            id="counterparties"
-            initialSort={{ key: "id", dir: "desc" }}
-            columns={cols}
-            rows={list.data || []}
-            rowKey={(c) => String(c.id)}
-            onRowClick={(c) => setSelId(c.id)}
-            toolbarRight={
-              <div className="btnrow">
-                <Button kind="subtle" onClick={async () => {
-                  try { const r = await counterparty.reKycSweep(undefined, actor); notify(`Re-KYC sweep: ${r.flagged} of ${r.scanned} flagged`); list.reload(); }
-                  catch (e: any) { notify(e.message, true); }
-                }}>Run re-KYC sweep</Button>
-                <Button kind="subtle" onClick={() => setPulling(true)}>Pull borrower from CRM</Button>
-                <QuickCreate
-                  buttonLabel="＋ Quick create"
-                  buttonKind="subtle"
-                  title="Quick-onboard a counterparty"
-                  sub="Fast path for a low-risk obligor. Use + New for the full form with risk flags."
-                  fields={[
-                    { name: "legalName", label: "Legal name", required: true, placeholder: "e.g. Meridian Steel Ltd" },
-                    { name: "segment", label: "Segment", type: "select", options: segments.map((s) => ({ value: s.code, label: s.label })) },
-                    { name: "jurisdiction", label: "Jurisdiction", type: "select", options: onboardingJurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
-                    { name: "sector", label: "Sector", type: "select", options: sectorOpts },
-                    { name: "country", label: "Country", type: "select", options: countryOpts },
-                  ]}
-                  submitLabel="Onboard"
-                  onSubmit={async (v) => {
-                    const cp = await counterparty.create({
-                      legalName: v.legalName.trim(), legalForm: "PRIVATE_LTD", registrationNo: "",
-                      jurisdiction: v.jurisdiction || "IN-RBI", segment: v.segment || "MID_CORPORATE",
-                      sector: v.sector || "MANUFACTURING", country: v.country || "IN",
-                      listedEntity: false, regulatedFi: false, pep: false, adverseMedia: false,
-                      highRiskJurisdiction: false, complexOwnership: false,
-                    }, actor);
-                    notify(`Onboarded ${cp.legalName} · CDD ${cp.cddTier}`);
-                    list.reload();
-                    setSelId(cp.id);
-                  }}
-                />
-                <Button kind="ghost" onClick={() => setCreating(true)}>+ New</Button>
-              </div>
-            }
-            empty={list.loading ? <div className="loading">Loading…</div> : <div className="muted">None yet — create one.</div>}
-          />
-        </Card>
-      </div>
+  // The searchable picker replaces the old left-half list: one row per counterparty, keyed by the
+  // numeric id (so the existing selId state + Detail(id) flow is unchanged); reference in meta.
+  const pickerItems: EntityPickerItem[] = (list.data || []).map((c: any) => ({
+    id: String(c.id),
+    label: c.legalName,
+    sublabel: [c.segment, isProspect(c) ? "PROSPECT" : c.kycStatus].filter(Boolean).join(" - "),
+    meta: c.reference,
+  }));
 
-      <div>
-        {selId ? <Detail id={selId} onChange={() => list.reload()} /> :
-          <Card>
-            <EmptyState
-              glyph="◴"
-              title="Select a counterparty to open its profile"
-              sub="Pick one from the list on the left or use + New to onboard a new obligor — KYC/KYB, CDD tiering, UBO graph and screening live inside."
-            />
-          </Card>}
-      </div>
+  return (
+    <Workspace
+      picker={
+        <EntityPicker
+          label="Counterparty"
+          ariaLabel="Counterparty"
+          placeholder="Search counterparties"
+          loading={list.loading}
+          items={pickerItems}
+          value={selId != null ? String(selId) : null}
+          onChange={(idStr) => setSelId(Number(idStr))}
+        />
+      }
+      actions={
+        <div className="btnrow">
+          <Button kind="subtle" onClick={async () => {
+            try { const r = await counterparty.reKycSweep(undefined, actor); notify(`Re-KYC sweep: ${r.flagged} of ${r.scanned} flagged`); list.reload(); }
+            catch (e: any) { notify(e.message, true); }
+          }}>Run re-KYC sweep</Button>
+          <Button kind="subtle" onClick={() => setPulling(true)}>Pull borrower from CRM</Button>
+          <QuickCreate
+            buttonLabel="＋ Quick create"
+            buttonKind="subtle"
+            title="Quick-onboard a counterparty"
+            sub="Fast path for a low-risk obligor. Use + New for the full form with risk flags."
+            fields={[
+              { name: "legalName", label: "Legal name", required: true, placeholder: "e.g. Meridian Steel Ltd" },
+              { name: "segment", label: "Segment", type: "select", options: segments.map((s) => ({ value: s.code, label: s.label })) },
+              { name: "jurisdiction", label: "Jurisdiction", type: "select", options: onboardingJurisdictions.map((j: any) => ({ value: j.code, label: j.code })) },
+              { name: "sector", label: "Sector", type: "select", options: sectorOpts },
+              { name: "country", label: "Country", type: "select", options: countryOpts },
+            ]}
+            submitLabel="Onboard"
+            onSubmit={async (v) => {
+              const cp = await counterparty.create({
+                legalName: v.legalName.trim(), legalForm: "PRIVATE_LTD", registrationNo: "",
+                jurisdiction: v.jurisdiction || "IN-RBI", segment: v.segment || "MID_CORPORATE",
+                sector: v.sector || "MANUFACTURING", country: v.country || "IN",
+                listedEntity: false, regulatedFi: false, pep: false, adverseMedia: false,
+                highRiskJurisdiction: false, complexOwnership: false,
+              }, actor);
+              notify(`Onboarded ${cp.legalName} · CDD ${cp.cddTier}`);
+              list.reload();
+              setSelId(cp.id);
+            }}
+          />
+          <Button kind="ghost" onClick={() => setCreating(true)}>New counterparty</Button>
+        </div>
+      }
+    >
+      {selId ? <Detail id={selId} onChange={() => list.reload()} /> :
+        <Card>
+          <EmptyState
+            glyph="◴"
+            title="Select a counterparty to open its profile"
+            sub="Pick one from the search above, or use New counterparty to onboard an obligor - KYC/KYB, CDD tiering, UBO graph and screening live inside."
+          />
+        </Card>}
 
       {creating && (
         <CreateForm
@@ -439,7 +450,7 @@ export default function Counterparties() {
           onDone={(id) => { list.reload(); if (id) setSelId(id); }}
         />
       )}
-    </div>
+    </Workspace>
   );
 
   // Full onboarding form — a CENTERED modal (fixes the old inline form that opened far down the
@@ -474,15 +485,20 @@ export default function Counterparties() {
     const [detected, setDetected] = useState<any | null>(null);
     const toggle = (k: string) => setFlags((prev) => ({ ...prev, [k]: !prev[k] }));
 
-    // AI EXTRACTS → HUMAN CONFIRMS: upload a trade licence / MOA / AOA; the deterministic parser
-    // returns SUGGESTED fields that PRE-FILL the form. Nothing is committed — the human edits and
-    // submits. We only overwrite a field the parser actually found, never a value already typed.
-    const handleExtract = async (file: File) => {
+    // AI EXTRACTS -> HUMAN CONFIRMS: upload one OR MORE trade licences / MOA / AOA; each is parsed
+    // (Promise.allSettled, so one bad file never fails the batch) and the suggestions are MERGED
+    // first-non-empty-wins across files. Nothing is committed - the human edits and submits. We only
+    // overwrite an identity field the merged parse actually returned, never a value already typed.
+    const handleExtractMulti = async (files: File[]) => {
+      if (!files.length) return;
       setExtracting(true);
       try {
-        const s = await counterparty.extractDoc(file, undefined, actor);
-        // Only overwrite an identity field the parser actually returned — never clobber a
-        // value the user already typed (extractField() also reads the `fields` map).
+        const results = await Promise.allSettled(files.map((file) => counterparty.extractDoc(file, undefined, actor)));
+        const ok = results
+          .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
+          .map((r) => r.value);
+        const failed = results.length - ok.length;
+        const s = mergeSuggestions(ok);
         setF((prev: any) => ({
           ...prev,
           legalName: extractField(s, "legalName") ?? prev.legalName,
@@ -491,10 +507,11 @@ export default function Counterparties() {
           gstin: extractField(s, "gstin") ?? prev.gstin,
         }));
         setDetected(s);
+        const n = ok.length;
         notify(
           s.contentDerived
-            ? "Fields pre-filled from the document — review & edit before onboarding"
-            : "No fields recognised in the document — enter the details manually",
+            ? `Fields pre-filled from ${n} document${n === 1 ? "" : "s"} - review & edit before onboarding${failed ? ` (${failed} could not be read)` : ""}`
+            : `No fields recognised - enter the details manually${failed ? ` (${failed} could not be read)` : ""}`,
           !s.contentDerived,
         );
       } catch (e: any) { notify(e.message, true); } finally { setExtracting(false); }
@@ -536,21 +553,18 @@ export default function Counterparties() {
                 <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="trade licence · MOA · AOA — advisory, editable, never auto-committed" />
               </div>
               <div className="sub" style={{ marginTop: 4 }}>
-                Upload a trade licence / MOA / AOA (PDF or text). The deterministic parser suggests
-                the legal name, CIN, registration no and GSTIN from the document's own text — you
-                still review, edit and submit.
+                Upload one or more trade licences / MOA / AOA (PDF or text). The deterministic parser
+                suggests the legal name, CIN, registration no and GSTIN from each document's own text,
+                merged first-non-empty-wins - you still review, edit and submit.
               </div>
             </div>
-            <label className="btn subtle" style={{ cursor: extracting ? "wait" : "pointer", whiteSpace: "nowrap" }}>
-              {extracting ? "Extracting…" : "⇪ Upload document"}
-              <input
-                type="file"
-                accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
-                style={{ display: "none" }}
-                disabled={extracting}
-                onChange={(e) => { const file = e.target.files?.[0]; if (file) handleExtract(file); e.currentTarget.value = ""; }}
-              />
-            </label>
+            <MultiFileInput
+              accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
+              disabled={extracting}
+              buttonLabel={extracting ? "Extracting..." : "Choose documents"}
+              ariaLabel="Autofill documents"
+              onChange={(files) => { if (files.length) handleExtractMulti(files); }}
+            />
           </div>
           {detected && (() => {
             // Everything below is advisory + NOT stored by the create form — the identity fields
@@ -799,6 +813,8 @@ export default function Counterparties() {
     const [uboNodes, setUboNodes] = useState<UboNode[]>(SAMPLE_UBO_NODES);
     const [uboEdges, setUboEdges] = useState<UboEdge[]>(SAMPLE_UBO_EDGES);
     const [tab, setTab] = useState("profile");
+    // Inner sub-nav within the "Borrower profile" top tab (the 7 config-governed sections).
+    const [profileTab, setProfileTab] = useState("constitution");
     // Editable local copy of BorrowerProfileData, seeded from the loaded view and
     // re-seeded on every reload (so a save picks up server-side normalisation).
     const [pform, setPform] = useState<any>(null);
@@ -966,19 +982,50 @@ export default function Counterparties() {
         return p;
       });
     };
-    const handleProfileExtract = async (file: File) => {
+    // Multi-file profile autofill: parse every selected KYB doc (Promise.allSettled), MERGE the
+    // suggestions first-non-empty-wins, then run the EXISTING single-suggestion applier - so the
+    // fill-if-empty "never clobber a typed value" rule and address/director mapping are unchanged.
+    const handleProfileExtractMulti = async (files: File[]) => {
+      if (!files.length) return;
       setExtractingProfile(true);
       try {
-        const s = await counterparty.extractDoc(file, undefined, actor);
+        const results = await Promise.allSettled(files.map((file) => counterparty.extractDoc(file, undefined, actor)));
+        const ok = results
+          .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
+          .map((r) => r.value);
+        const failed = results.length - ok.length;
+        const s = mergeSuggestions(ok);
         applyExtractionToProfile(s);
         setProfileDetected(s);
+        const n = ok.length;
         notify(
           s?.contentDerived
-            ? "Profile fields pre-filled from the document — review & Save to commit"
-            : "No fields recognised in the document — enter the details manually",
+            ? `Profile fields pre-filled from ${n} document${n === 1 ? "" : "s"} - review & Save to commit${failed ? ` (${failed} could not be read)` : ""}`
+            : `No fields recognised - enter the details manually${failed ? ` (${failed} could not be read)` : ""}`,
           !s?.contentDerived,
         );
       } catch (e: any) { notify(e.message, true); } finally { setExtractingProfile(false); }
+    };
+
+    // Human gate on an advisory prefill suggestion. Merges its fields into the editable profile
+    // (fill-if-empty, never clobbering a typed value), persists via the audited PUT /profile write,
+    // then records the human acceptance on the suggestion. Both the profile write and the accept
+    // are audited; the authoritative figure path is untouched (this only fills descriptive fields).
+    const applySuggestion = async (s: any) => {
+      const base = pform || {};
+      const merged: any = { ...base };
+      for (const [k, cell] of Object.entries(s?.fields || {})) {
+        const v = cell && typeof cell === "object" && !Array.isArray(cell) && "value" in (cell as any)
+          ? (cell as any).value : cell;
+        if (v == null || v === "") continue;
+        if (merged[k] == null || merged[k] === "" || (Array.isArray(merged[k]) && merged[k].length === 0)) merged[k] = v;
+      }
+      const v = await counterparty.saveProfile(id, merged, actor);
+      if (v?.profile) setPform(v.profile);
+      await profileSuggestions.apply(s.id, actor);
+      notify("Suggestion applied - profile updated");
+      profileAsync.reload();
+      onChange();
     };
 
     const saveProfile = async () => {
@@ -1007,7 +1054,9 @@ export default function Counterparties() {
     const blockingLabels: string[] = (completeness?.blockingTabs || []).map(labelForTab);
     const compByKey: Record<string, any> = {};
     for (const t of (completeness?.tabs || [])) compByKey[t.key] = t;
-    const currentProfileTabLabel = PROFILE_TAB_DEFS.find((d) => d.key === tab)?.label ?? "profile";
+    const currentProfileTabLabel = PROFILE_TAB_DEFS.find((d) => d.key === profileTab)?.label ?? "profile";
+    // A single amber dot on the "Borrower profile" top tab when any mandatory section is incomplete.
+    const anyProfileMandatoryOpen = (completeness?.tabs || []).some((t: any) => t.mandatory && !t.complete);
 
     const prospect = isProspect(c);
 
@@ -1022,13 +1071,13 @@ export default function Counterparties() {
             active={tab} onChange={setTab}
             tabs={[
               { key: "profile", label: "Profile & CDD" },
+              {
+                key: "borrower",
+                label: <>Borrower profile{anyProfileMandatoryOpen && <span style={{ color: "var(--warn)" }} aria-label="mandatory sections incomplete"> ●</span>}</>,
+              },
               { key: "screening", label: `Screening${(hits.data || []).length ? ` · ${hits.data!.length}` : ""}` },
               { key: "ubo", label: "UBO graph" },
               { key: "fetch", label: "Data fetch" },
-              ...PROFILE_TAB_DEFS.map((d) => ({
-                key: d.key,
-                label: <ProfileTabLabel base={d.label} t={compByKey[d.key]} />,
-              })),
             ]}
           />
 
@@ -1223,8 +1272,8 @@ export default function Counterparties() {
             </div>
           )}
 
-          {PROFILE_TAB_KEYS.includes(tab) && (
-            <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`}>
+          {tab === "borrower" && (
+            <div role="tabpanel" id="tabpanel-borrower" aria-labelledby="tab-borrower">
               <ProfileMeter completeness={completeness} />
               {/* AI EXTRACTS → HUMAN CONFIRMS: doc-intel autofill for the borrower profile. Advisory,
                   editable, nothing auto-committed — it only pre-fills the editable state; the human
@@ -1237,21 +1286,19 @@ export default function Counterparties() {
                       <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="KYB doc · advisory · editable · nothing auto-committed" />
                     </div>
                     <div className="sub" style={{ marginTop: 4 }}>
-                      Upload a KYB document (PDF or text). The parser suggests identity, constitution,
-                      contact and management fields — including the registered address (added as an
-                      address row) and directors (added as key persons). Review and Save to commit.
+                      Upload one or more KYB documents (PDF or text). The parser suggests identity,
+                      constitution, contact and management fields - including the registered address
+                      (added as an address row) and directors (added as key persons), merged
+                      first-non-empty-wins. Review and Save to commit.
                     </div>
                   </div>
-                  <label className="btn subtle" style={{ cursor: extractingProfile ? "wait" : "pointer", whiteSpace: "nowrap" }}>
-                    {extractingProfile ? "Extracting…" : "⇪ Upload document"}
-                    <input
-                      type="file"
-                      accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
-                      style={{ display: "none" }}
-                      disabled={extractingProfile}
-                      onChange={(e) => { const file = e.target.files?.[0]; if (file) handleProfileExtract(file); e.currentTarget.value = ""; }}
-                    />
-                  </label>
+                  <MultiFileInput
+                    accept=".pdf,.txt,.csv,.md,application/pdf,text/plain"
+                    disabled={extractingProfile}
+                    buttonLabel={extractingProfile ? "Extracting..." : "Choose documents"}
+                    ariaLabel="Autofill profile documents"
+                    onChange={(files) => { if (files.length) handleProfileExtractMulti(files); }}
+                  />
                 </div>
                 {profileDetected && (() => {
                   // Advisory chips for values with NO profile field to fill (e.g. PAN / LEI) — shown
@@ -1271,9 +1318,17 @@ export default function Counterparties() {
                   );
                 })()}
               </div>
+              <ProfileSuggestions reference={c.reference} onApply={applySuggestion} />
+              <Tabs
+                active={profileTab} onChange={setProfileTab}
+                tabs={PROFILE_TAB_DEFS.map((d) => ({
+                  key: d.key,
+                  label: <ProfileTabLabel base={d.label} t={compByKey[d.key]} />,
+                }))}
+              />
               {!pform ? <div className="loading" /> : (
-                <>
-                  {tab === "constitution" && (
+                <div role="tabpanel" id={`tabpanel-${profileTab}`} aria-labelledby={`tab-${profileTab}`}>
+                  {profileTab === "constitution" && (
                     <div className="grid cols-2">
                       {PF("constitution", "incorporationDate", "Incorporation date", dte("incorporationDate"))}
                       {PF("constitution", "commencementDate", "Commencement date", dte("commencementDate"))}
@@ -1296,7 +1351,7 @@ export default function Counterparties() {
                     </div>
                   )}
 
-                  {tab === "addresses" && (
+                  {profileTab === "addresses" && (
                     <>
                       <div className="grid cols-2">
                         {PF("addresses", "phone", "Phone", txt("phone"))}
@@ -1328,7 +1383,7 @@ export default function Counterparties() {
                     </>
                   )}
 
-                  {tab === "business" && (
+                  {profileTab === "business" && (
                     <div className="grid cols-2">
                       {PF("business", "industryCodeType", "Industry code type", txt("industryCodeType"), "e.g. NIC / SIC / NAICS")}
                       {PF("business", "industryCode", "Industry code", txt("industryCode"))}
@@ -1343,7 +1398,7 @@ export default function Counterparties() {
                     </div>
                   )}
 
-                  {tab === "management" && (
+                  {profileTab === "management" && (
                     <>
                       {!isHidden("management", "keyPersons") && (
                         <>
@@ -1378,7 +1433,7 @@ export default function Counterparties() {
                     </>
                   )}
 
-                  {tab === "ownership" && (
+                  {profileTab === "ownership" && (
                     <>
                       {!isHidden("ownership", "shareholding") && (
                         <>
@@ -1421,7 +1476,7 @@ export default function Counterparties() {
                     </>
                   )}
 
-                  {tab === "banking" && (
+                  {profileTab === "banking" && (
                     <>
                       <div className="grid cols-2">
                         {PF("banking", "bankingArrangement", "Banking arrangement", selField("bankingArrangement", BANKING_ARRANGEMENTS))}
@@ -1486,7 +1541,7 @@ export default function Counterparties() {
                     </>
                   )}
 
-                  {tab === "compliance" && (
+                  {profileTab === "compliance" && (
                     <>
                       <div className="grid cols-2">
                         {PF("compliance", "fatcaStatus", "FATCA status", txt("fatcaStatus"))}
@@ -1507,8 +1562,9 @@ export default function Counterparties() {
                     <Button onClick={saveProfile} busy={savingProfile}>Save {currentProfileTabLabel}</Button>
                     <span className="sub">Saves the full borrower profile · deterministic completeness, no AI in this path.</span>
                   </div>
-                </>
+                </div>
               )}
+              <DocumentsSection reference={c.reference} />
             </div>
           )}
         </Card>
@@ -1577,6 +1633,152 @@ export default function Counterparties() {
             catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
           }}>Save</button>
       </div>
+    );
+  }
+
+  // Advisory "Suggested from documents (AI)" panel — lists PENDING borrower-profile prefill
+  // suggestions routed from confirmed doc-intel extractions (KYC / constitution / UBO / bank /
+  // bureau / tax). A named human Applies (the audited human gate + profile write) or Dismisses each.
+  // Zero suggestions render nothing (quiet empty state). Governance: AI SUGGESTS -> HUMAN APPLIES;
+  // no authoritative figure is touched — this only prefills descriptive profile fields.
+  function ProfileSuggestions({ reference, onApply }: { reference: string; onApply: (s: any) => Promise<void> }) {
+    const sugg = useAsync<any[]>(() => profileSuggestions.list(reference), [reference]);
+    const [busyId, setBusyId] = useState<number | null>(null);
+    const items = sugg.data || [];
+    if (!sugg.loading && items.length === 0) return null;
+    const cellValue = (cell: any) =>
+      cell && typeof cell === "object" && !Array.isArray(cell) && "value" in cell ? cell.value : cell;
+    const cellConf = (cell: any) =>
+      cell && typeof cell === "object" && !Array.isArray(cell) && cell.confidence != null ? Number(cell.confidence) : null;
+    const apply = async (s: any) => {
+      setBusyId(s.id);
+      try { await onApply(s); sugg.reload(); }
+      catch (e: any) { notify(e.message, true); } finally { setBusyId(null); }
+    };
+    const dismiss = async (s: any) => {
+      setBusyId(s.id);
+      try { await profileSuggestions.dismiss(s.id, actor); notify("Suggestion dismissed"); sugg.reload(); }
+      catch (e: any) { notify(e.message, true); } finally { setBusyId(null); }
+    };
+    return (
+      <Card title="Suggested from documents (AI)"
+        sub="Advisory borrower-profile prefills from confirmed document extractions - a named human applies each."
+        right={<AiBadge />}>
+        <GovFlow ai="AI SUGGESTS" human="HUMAN APPLIES"
+          note="KYC / constitution / UBO / bank / bureau / tax docs - advisory, human-gated" />
+        {sugg.loading && <div className="loading" />}
+        <div className="grid" style={{ gap: 8, marginTop: 8 }}>
+          {items.map((s: any) => {
+            const cells = Object.entries(s.fields || {});
+            return (
+              <div key={s.id} className="card" style={{ margin: 0 }}>
+                <div className="flexbetween" style={{ alignItems: "flex-start" }}>
+                  <div className="sub">
+                    Source: {humanize(s.sourceType) || "Document"}{s.sourceRef ? ` - ${s.sourceRef}` : ""}{" "}
+                    <small className="prov">{fmt.dateTime(s.createdAt)}</small>
+                  </div>
+                  <span className="btnrow">
+                    <Button busy={busyId === s.id} onClick={() => apply(s)}>Apply</Button>
+                    <Button kind="subtle" busy={busyId === s.id} onClick={() => dismiss(s)}>Dismiss</Button>
+                  </span>
+                </div>
+                <div className="prov-chips" style={{ marginTop: 6 }}>
+                  {cells.length === 0
+                    ? <span className="muted">No fields.</span>
+                    : cells.map(([k, cell]) => {
+                        const v = String(cellValue(cell) ?? "");
+                        const conf = cellConf(cell);
+                        return (
+                          <span key={k} className="prov-chip" title={v}>
+                            {k}: {v.length > 40 ? v.slice(0, 40) + "..." : v}
+                            {conf != null && <small className="prov"> {Math.round(conf * 100)}%</small>}
+                          </span>
+                        );
+                      })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    );
+  }
+
+  // Post-record document store for the selected counterparty. Upload MULTIPLE files at once, each
+  // stored via the DMS multipart endpoint (subjectType COUNTERPARTY + subjectRef), looped with
+  // Promise.allSettled so one bad file cannot fail the batch — per-file status is surfaced. The
+  // stored StoredDocument rows are listed below (name / type / size / date / uploader).
+  function DocumentsSection({ reference }: { reference: string }) {
+    const docsAsync = useAsync<any[]>(() => documents.listForSubject("COUNTERPARTY", reference), [reference]);
+    const [files, setFiles] = useState<File[]>([]);
+    const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
+    const [busy, setBusy] = useState(false);
+    const rows = docsAsync.data || [];
+
+    const upload = async () => {
+      if (!files.length || busy) return;
+      setBusy(true);
+      setStatus(Object.fromEntries(files.map((f) => [f.name, "pending" as MultiFileStatus])));
+      const results = await Promise.allSettled(
+        files.map((f) => documents.storeForSubject("COUNTERPARTY", reference, f, actor)));
+      const next: Record<string, MultiFileStatus> = {};
+      let ok = 0, failed = 0;
+      results.forEach((r, i) => {
+        const name = files[i].name;
+        if (r.status === "fulfilled") { next[name] = "done"; ok += 1; } else { next[name] = "error"; failed += 1; }
+      });
+      setStatus(next);
+      setBusy(false);
+      notify(`${ok} document${ok === 1 ? "" : "s"} stored${failed ? `, ${failed} failed` : ""}`, ok === 0);
+      docsAsync.reload();
+    };
+
+    const sizeLabel = (n: number) =>
+      n == null ? "-"
+        : n < 1024 ? `${n} B`
+        : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB`
+        : `${(n / (1024 * 1024)).toFixed(1)} MB`;
+
+    return (
+      <Card title="Documents"
+        sub="Store KYC / constitution / financial documents against this counterparty (real DMS multipart upload)."
+        right={<Badge kind="info">{rows.length}</Badge>}>
+        <MultiFileInput
+          files={files}
+          status={status}
+          disabled={busy}
+          buttonLabel="Choose files"
+          ariaLabel="Counterparty documents"
+          onChange={(fs) => { setFiles(fs); setStatus({}); }}
+        />
+        <div className="btnrow" style={{ marginTop: 8 }}>
+          <Button onClick={upload} busy={busy} disabled={files.length === 0}>
+            Upload{files.length ? ` ${files.length}` : ""}
+          </Button>
+        </div>
+        <div style={{ marginTop: 12 }}>
+          {docsAsync.loading ? <div className="loading" /> : rows.length === 0 ? (
+            <div className="muted">No documents stored yet.</div>
+          ) : (
+            <div className="scroll-x">
+              <table>
+                <thead><tr><th>Name</th><th>Type</th><th className="num">Size</th><th>Stored</th><th>By</th></tr></thead>
+                <tbody>
+                  {rows.map((d: any) => (
+                    <tr key={d.id}>
+                      <td>{d.filename}</td>
+                      <td><small className="prov">{d.contentType || "-"}</small></td>
+                      <td className="num">{sizeLabel(d.sizeBytes)}</td>
+                      <td>{fmt.dateTime(d.createdAt)}</td>
+                      <td>{d.uploadedBy || "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Card>
     );
   }
 }

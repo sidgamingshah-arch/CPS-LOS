@@ -150,11 +150,10 @@ check("dpd at NPA cut -> SUB_STANDARD, SMA cleared (now NPA)",
 print("\n== 2. CRILC large-credit feed (idempotent, threshold-filtered) ==")
 ecl_at(small_ref, 61)          # small borrower into SMA but below threshold
 ecl_at(ref, 61)                # large borrower into SMA above threshold
-# Isolate this suite's CRILC batch under a run-unique as-of label so it doesn't collide with the
-# same-day batch that seed_demo_data (or any other suite) may already have frozen — CRILC is
-# idempotent per as-of, and a pre-existing today batch would not contain this run's borrower.
-crilc_asof = "e2e-rbi-" + ref
-st, b1 = call("POST", f"/portfolio/api/exports/crilc?asOf={crilc_asof}", actor="reg.reporter")
+# CRILC is deterministic: each call recomputes the current book and refreshes the day's batch in
+# place, so this run's just-booked large borrower is present even if seed_demo_data (or another
+# suite) already generated today's batch first.
+st, b1 = call("POST", "/portfolio/api/exports/crilc", actor="reg.reporter")
 b1 = must(st, b1, "crilc feed")
 check("CRILC batch generated to the CRILC destination", b1["destination"] == "CRILC" and b1["recordCount"] >= 1,
       f"{b1.get('destination')} n={b1.get('recordCount')}")
@@ -166,7 +165,7 @@ check("large borrower reported with classification + SMA bucket",
       str(big_line))
 small_present = any(r.get("borrowerRef") == small_ref or r.get("name") == "RBI SMALL Ltd" for r in recs)
 check("sub-threshold borrower excluded from CRILC", not small_present, f"small in feed={small_present}")
-st, b2 = call("POST", f"/portfolio/api/exports/crilc?asOf={crilc_asof}", actor="reg.reporter")
+st, b2 = call("POST", "/portfolio/api/exports/crilc", actor="reg.reporter")
 check("CRILC idempotent per as-of day (same batch id)", b2 and b2["id"] == b1["id"], f"{b1['id']} vs {b2.get('id')}")
 
 

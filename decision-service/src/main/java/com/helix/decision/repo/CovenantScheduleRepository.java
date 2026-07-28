@@ -15,4 +15,7 @@ public interface CovenantScheduleRepository extends JpaRepository<CovenantSchedu
     List<CovenantSchedule> findByCurrentDueDateBeforeAndStatusNot(LocalDate date, String status);
 
     List<CovenantSchedule> findByCurrentDueDateBetweenAndStatusNot(LocalDate from, LocalDate to, String status);
+
+    /** Book-wide breach/overdue list — the copilot's "which deals breach covenants?" scan. */
+    List<CovenantSchedule> findByStatusInOrderByCurrentDueDateAsc(List<String> statuses);
 }

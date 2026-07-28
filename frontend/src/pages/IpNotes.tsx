@@ -2,7 +2,7 @@ import { useState } from "react";
 import { counterparty, fmt, ipNotes } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync,
+  Badge, Button, Card, EmptyState, EntityPicker, EntityPickerItem, Field, HumanBadge, Modal, Select, Workspace, statusTone, useAsync,
 } from "../ui";
 
 /**
@@ -21,34 +21,43 @@ export default function IpNotes() {
   const { actor, notify } = useApp();
   const list = useAsync(() => ipNotes.list(), []);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
 
   const reload = () => { list.reload(); };
 
-  const columns: Col<any>[] = [
-    { key: "ipNoteRef", header: "Ref", render: (r) => <span className="mono">{r.ipNoteRef}</span> },
-    { key: "counterpartyName", header: "Prospect / Obligor" },
-    { key: "facilityType", header: "Facility" },
-    {
-      key: "proposedAmount", header: "Proposed", align: "right",
-      value: (r) => r.proposedAmount || 0,
-      render: (r) => <span className="mono">{fmt.moneyFull(r.proposedAmount, r.currency)}</span>,
-    },
-    { key: "raisedBy", header: "Raised by" },
-    {
-      key: "status", header: "Status",
-      render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge>,
-    },
-    { key: "applicationRef", header: "Application", render: (r) => r.applicationRef
-        ? <span className="mono">{r.applicationRef}</span> : <span className="muted">—</span> },
-    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
-  ];
+  const rows: any[] = list.data || [];
+  const items: EntityPickerItem[] = rows.map((r) => ({
+    id: r.ipNoteRef,
+    label: r.counterpartyName || r.ipNoteRef,
+    sublabel: `${r.ipNoteRef} · ${r.facilityType} · ${fmt.moneyFull(r.proposedAmount, r.currency)}`,
+    meta: r.status,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
+    <Workspace
+      picker={
+        <EntityPicker
+          items={items}
+          value={selected}
+          onChange={setSelected}
+          placeholder="Select an IP note"
+          label="IP note"
+          ariaLabel="Select an IP note"
+          loading={list.loading}
+        />
+      }
+      actions={
+        <>
+          <HumanBadge label="HUMAN DECISION RECORD" />
+          <Button onClick={() => setShowCreate(true)}>New IP note</Button>
+        </>
+      }
+    >
+      {selected ? (
+        <IpNoteDetail refId={selected} onChange={reload} />
+      ) : (
         <Card
           title="In-Principle Notes"
-          right={<HumanBadge label="HUMAN DECISION RECORD" />}
           sub="Sponsorship notes that precede the full application — routed for credit sign-off, then converted."
         >
           <div className="ipnote-note">
@@ -56,34 +65,24 @@ export default function IpNotes() {
             (approver ≠ raiser, authority-gated), and on approval <b>converts</b> into a real application.
             It never writes to a limit, exposure, rating or price.
           </div>
-          {(list.data || []).length === 0 ? (
-            <EmptyState glyph="◲" title="No IP notes yet" sub="Raise one with the form below." />
-          ) : (
-            <DataTable
-              id="ip-notes"
-              initialSort={{ key: "createdAt", dir: "desc" }}
-              columns={columns}
-              rows={list.data || []}
-              rowKey={(r) => r.ipNoteRef}
-              onRowClick={(r) => setSelected(r.ipNoteRef)}
-              initialPageSize={10}
-            />
-          )}
+          <EmptyState glyph="◳"
+            title={rows.length === 0 ? "No IP notes yet" : "Select an IP note"}
+            sub={rows.length === 0
+              ? "Raise one with New IP note above."
+              : "Pick an IP note from the picker above to open its workflow — submit, approve, reject, withdraw or convert."} />
         </Card>
-        <CreateIpNote actor={actor} notify={notify}
-          onDone={(ref) => { reload(); setSelected(ref); }} />
-      </div>
-      <div>
-        {selected ? (
-          <IpNoteDetail refId={selected} onChange={reload} />
-        ) : (
-          <Card>
-            <EmptyState glyph="◳" title="Select an IP note"
-              sub="Click a row to open its workflow — submit, approve, reject, withdraw or convert." />
-          </Card>
-        )}
-      </div>
-    </div>
+      )}
+
+      {showCreate && (
+        <Modal
+          title="Raise an IP note"
+          sub="Created as DRAFT under your name; submit to route it for credit sign-off."
+          onClose={() => setShowCreate(false)}>
+          <CreateIpNote actor={actor} notify={notify}
+            onDone={(ref) => { reload(); setSelected(ref); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </Workspace>
   );
 }
 
@@ -145,7 +144,7 @@ function CreateIpNote({ actor, notify, onDone }: {
   };
 
   return (
-    <Card title="Raise an IP note" sub="Created as DRAFT under your name; submit to route it for credit sign-off.">
+    <>
       <Field label="Counterparty" required
         hint="Pick the prospect / obligor — its id, reference, name, jurisdiction and segment are filled in automatically."
         error={err && !cpPick ? err : null}>
@@ -188,7 +187,7 @@ function CreateIpNote({ actor, notify, onDone }: {
           placeholder="Relationship / rationale supporting the in-principle ask" />
       </Field>
       <Button onClick={submit} busy={busy}>Create draft</Button>
-    </Card>
+    </>
   );
 }
 

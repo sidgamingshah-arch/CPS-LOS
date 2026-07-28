@@ -2,8 +2,8 @@ import { useState } from "react";
 import { bankingAsr, fmt, origination } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field,
-  GovFlow, HumanBadge, Select, Stat, statusTone, useAsync,
+  AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, EntityPicker, Field,
+  GovFlow, HumanBadge, Modal, Select, Stat, statusTone, useAsync, Workspace,
 } from "../ui";
 
 /**
@@ -35,66 +35,62 @@ export default function BankingAsr() {
   const { actor, notify } = useApp();
   const list = useAsync(() => bankingAsr.list(), []);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
 
   const reload = () => { list.reload(); };
 
-  const columns: Col<any>[] = [
-    { key: "asrRef", header: "Ref", render: (r) => <span className="mono">{r.asrRef}</span> },
-    { key: "applicationRef", header: "Application", render: (r) => <span className="mono">{r.applicationRef}</span> },
-    { key: "bankName", header: "Bank" },
-    {
-      key: "averageBankBalance", header: "Avg balance", align: "right",
-      value: (r) => r.averageBankBalance || 0,
-      render: (r) => <span className="mono">{fmt.money(r.averageBankBalance, r.currency)}</span>,
-    },
-    {
-      key: "avgUtilisationPct", header: "Avg util", align: "right",
-      value: (r) => r.avgUtilisationPct || 0,
-      render: (r) => <span className="mono">{fmt.pct(r.avgUtilisationPct)}</span>,
-    },
-    { key: "status", header: "Status", render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge> },
-    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
-  ];
+  const pickerItems = (list.data || []).map((r: any) => ({
+    id: r.asrRef as string,
+    label: (r.bankName || r.asrRef) as string,
+    sublabel: `${r.applicationRef} · ${r.status}`,
+    meta: r.asrRef as string,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card
-          title="Banking ASR"
-          right={<DeterministicBadge label="DETERMINISTIC METRICS" />}
-          sub="Account statement review — conduct metrics computed deterministically from the monthly lines."
-        >
-          <div className="asr-note">
-            An ASR captures a borrower's banking-arrangement monthly statements and computes account-conduct
-            metrics <b>deterministically</b> (no AI in the figure path). An optional advisory narrative summary
-            is human-confirmed. It never writes to a limit, exposure, rating or price.
-          </div>
-          {(list.data || []).length === 0 ? (
-            <EmptyState glyph="◲" title="No banking ASRs yet" sub="Capture one with the form below." />
-          ) : (
-            <DataTable
-              id="banking-asr"
-              columns={columns}
-              rows={list.data || []}
-              rowKey={(r) => r.asrRef}
-              onRowClick={(r) => setSelected(r.asrRef)}
-              initialPageSize={10}
-            />
-          )}
-        </Card>
-        <CreateAsr actor={actor} notify={notify} onDone={(ref) => { reload(); setSelected(ref); }} />
-      </div>
-      <div>
+    <>
+      <Workspace
+        picker={
+          <EntityPicker
+            items={pickerItems}
+            value={selected}
+            onChange={(id) => setSelected(id)}
+            placeholder="Search banking ASRs"
+            ariaLabel="Banking ASR"
+            loading={list.loading}
+          />
+        }
+        actions={
+          <>
+            <DeterministicBadge label="DETERMINISTIC METRICS" />
+            <Button kind="primary" onClick={() => setShowCreate(true)}>New ASR</Button>
+          </>
+        }
+      >
         {selected ? (
           <AsrDetail asrRef={selected} onChange={reload} />
         ) : (
-          <Card>
+          <Card title="Banking ASR"
+            sub="Account statement review — conduct metrics computed deterministically from the monthly lines.">
+            <div className="asr-note">
+              An ASR captures a borrower's banking-arrangement monthly statements and computes account-conduct
+              metrics <b>deterministically</b> (no AI in the figure path). An optional advisory narrative summary
+              is human-confirmed. It never writes to a limit, exposure, rating or price.
+            </div>
             <EmptyState glyph="◳" title="Select a banking ASR"
-              sub="Click a row to open its computed metrics, advisory summary and confirm gate." />
+              sub="Pick an ASR from the search bar above, or capture one with New ASR, to open its computed metrics, advisory summary and confirm gate." />
           </Card>
         )}
-      </div>
-    </div>
+      </Workspace>
+
+      {showCreate && (
+        <Modal wide title="Capture a banking ASR"
+          sub="Metrics are computed deterministically on save; you then confirm the review."
+          onClose={() => setShowCreate(false)}>
+          <CreateAsr actor={actor} notify={notify}
+            onDone={(ref) => { reload(); setSelected(ref); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -148,7 +144,7 @@ function CreateAsr({ actor, notify, onDone }: {
   };
 
   return (
-    <Card title="Capture a banking ASR" sub="Metrics are computed deterministically on save; you then confirm the review.">
+    <>
       <Field label="Application" required hint="Origination application the statements belong to"
         error={err && !applicationRef.trim() ? err : null}>
         <Select value={applicationRef} onChange={setApplicationRef} placeholder="— select an application —"
@@ -204,7 +200,7 @@ function CreateAsr({ actor, notify, onDone }: {
         ))}
       </div>
       <Button onClick={submit} busy={busy}>Compute ASR</Button>
-    </Card>
+    </>
   );
 }
 

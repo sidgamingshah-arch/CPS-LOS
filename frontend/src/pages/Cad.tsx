@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cad, fmt, mer, origination, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, EntityPicker, Field, Modal, statusTone, useAsync, Workspace } from "../ui";
 
 /**
  * CAD inbox + per-case workspace (PRD CAD module).
@@ -15,52 +15,57 @@ export default function Cad() {
   const [selected, setSelected] = useState<number | null>(null);
   const [opening, setOpening] = useState(false);
 
+  const cases = inbox.data || [];
+  const caseItems = cases.map((c: any) => ({
+    id: String(c.id),
+    label: c.applicationRef,
+    sublabel: `${c.counterpartyName || "—"} · ${c.cpType}`,
+    meta: c.status,
+  }));
+
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card title="CAD inbox"
-          right={<Button kind="ghost" onClick={() => setOpening((o) => !o)}>{opening ? "Close" : "+ Open case"}</Button>}
-          sub="Post-approval documentation. Open a case to start the checklist.">
-          {(inbox.data || []).length === 0 ? (
-            <EmptyState
-              glyph="◰"
-              title="No CAD cases yet"
-              sub="Open a case from an approved deal using +&nbsp;Open case to start its post-approval checklist."
-            />
-          ) : (
-            <table>
-              <thead><tr><th>Application</th><th>Counterparty</th><th>Type</th><th>Status</th></tr></thead>
-              <tbody>
-                {(inbox.data || []).map((c: any) => (
-                  <tr key={c.id} className="rowlink" onClick={() => setSelected(c.id)}>
-                    <td className="mono">{c.applicationRef}</td>
-                    <td>{c.counterpartyName || "—"}</td>
-                    <td>{c.cpType}</td>
-                    <td><Badge kind={statusTone(c.status)}>{c.status}</Badge></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    <Workspace
+      picker={
+        <EntityPicker
+          label="CAD inbox"
+          ariaLabel="CAD case"
+          placeholder="— select a case —"
+          items={caseItems}
+          value={selected != null ? String(selected) : null}
+          onChange={(id) => setSelected(Number(id))}
+          loading={inbox.loading}
+        />
+      }
+      actions={<Button kind="ghost" onClick={() => setOpening(true)}>+ Open case</Button>}
+    >
+      {selected != null ? (
+        <CaseDetail caseId={selected} onChange={inbox.reload} />
+      ) : cases.length === 0 ? (
+        <Card>
+          <EmptyState
+            glyph="◰"
+            title="No CAD cases yet"
+            sub="Open a case from an approved deal using +&nbsp;Open case to start its post-approval checklist."
+            action={<Button kind="ghost" onClick={() => setOpening(true)}>+ Open case</Button>}
+          />
         </Card>
-        {opening && (
+      ) : (
+        <Card>
+          <EmptyState
+            glyph="◧"
+            title="Select a case to open its checklist"
+            sub="Pick a case above to load its CAD checklist — comply, waive or raise a deviation per item, then complete and trigger the limit release."
+          />
+        </Card>
+      )}
+
+      {opening && (
+        <Modal title="Open new CAD case" onClose={() => setOpening(false)}>
           <OpenCase apps={apps.data || []} actor={actor} notify={notify}
             onDone={(id) => { setOpening(false); inbox.reload(); setSelected(id); }} />
-        )}
-      </div>
-      <div>
-        {selected ? <CaseDetail caseId={selected} onChange={inbox.reload} />
-          : (
-            <Card>
-              <EmptyState
-                glyph="◧"
-                title="Select a case to open its checklist"
-                sub="Click any row on the left to load its CAD checklist — comply, waive or raise a deviation per item, then complete and trigger the limit release."
-              />
-            </Card>
-          )}
-      </div>
-    </div>
+        </Modal>
+      )}
+    </Workspace>
   );
 }
 
@@ -77,7 +82,7 @@ function OpenCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string;
     } catch (e: any) { notify(e.message, true); }
   };
   return (
-    <Card title="Open new CAD case">
+    <>
       <Field label="Approved deal">
         <select value={ref} onChange={(e) => setRef(e.target.value)}>
           {approved.length === 0 ? <option>(no approved deals)</option>
@@ -85,7 +90,7 @@ function OpenCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string;
         </select>
       </Field>
       <Button onClick={submit} disabled={approved.length === 0}>Open case</Button>
-    </Card>
+    </>
   );
 }
 

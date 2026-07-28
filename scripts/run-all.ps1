@@ -3,7 +3,18 @@
 # stop-all.ps1 can clean up. Build the jars first: mvn -DskipTests package
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-if (-not $env:HELIX_DATA_DIR) { $env:HELIX_DATA_DIR = "$root\data" }
+# Where the per-service SQLite files live. An explicit HELIX_DATA_DIR always wins. Otherwise
+# default to <repo>\data - UNLESS the repo sits under a cloud-synced folder (OneDrive / Dropbox /
+# Google Drive), where the sync client continuously locks the .db files (slow boots, "database is
+# locked"). In that case fall back to a non-synced local path so startup is fast and reliable.
+if (-not $env:HELIX_DATA_DIR) {
+  if ($root -match 'OneDrive|Dropbox|Google Drive') {
+    $env:HELIX_DATA_DIR = Join-Path $env:LOCALAPPDATA "Helix\data"
+    Write-Host "  data dir -> $env:HELIX_DATA_DIR  (repo is under a cloud-synced folder; using a local, non-synced path to avoid SQLite locks)" -ForegroundColor Yellow
+  } else {
+    $env:HELIX_DATA_DIR = "$root\data"
+  }
+}
 New-Item -ItemType Directory -Force -Path $env:HELIX_DATA_DIR | Out-Null
 
 # config first; the others fall back gracefully if it lags
@@ -19,7 +30,7 @@ foreach ($svc in $order) {
   $port = $ports[$svc]
   $jar  = "$root\$svc\target\$svc.jar"
   if (-not (Test-Path $jar)) {
-    Write-Host "  !! $jar not found — run 'mvn -DskipTests package' first" -ForegroundColor Yellow
+    Write-Host "  !! $jar not found - run 'mvn -DskipTests package' first" -ForegroundColor Yellow
     continue
   }
   Write-Host "starting $svc on $port"
@@ -35,16 +46,16 @@ foreach ($svc in $order) {
   $p.Id | Set-Content "$env:TEMP\helix-$svc.pid"
 }
 
-Write-Host "All services launching. Waiting for health..."
+Write-Host "All services launching. Waiting for health (up to 180s each - cold JVM + slow disks are normal)..."
 foreach ($port in 8081,8082,8083,8084,8085,8086,8087,8088,8089,8080) {
   $up = $false
-  for ($i = 0; $i -lt 60; $i++) {
+  for ($i = 0; $i -lt 180; $i++) {
     try {
       Invoke-WebRequest -UseBasicParsing "http://localhost:$port/actuator/health" -TimeoutSec 2 | Out-Null
       $up = $true; break
     } catch { Start-Sleep -Seconds 1 }
   }
   if ($up) { Write-Host "  :$port UP" }
-  else     { Write-Host "  :$port DID NOT COME UP — see $env:TEMP\helix-*.log" -ForegroundColor Red }
+  else     { Write-Host "  :$port DID NOT COME UP - see $env:TEMP\helix-*.log" -ForegroundColor Red }
 }
 Write-Host "Helix is up. Gateway at http://localhost:8080"

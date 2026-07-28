@@ -10,4 +10,7 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
     Optional<CreditDecision> findFirstByApplicationReferenceOrderByCreatedAtDesc(String applicationReference);
 
     List<CreditDecision> findByApplicationReferenceOrderByCreatedAtDesc(String applicationReference);
+
+    /** Book-wide queue of decisions awaiting an approver / committee (the copilot's "pending approvals"). */
+    List<CreditDecision> findByStatusOrderByCreatedAtDesc(String status);
 }

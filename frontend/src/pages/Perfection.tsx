@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { fmt, masters, origination, perfection } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, EmptyState, Field, HumanBadge, Select, statusTone, useAsync } from "../ui";
+import { Badge, Button, Card, EmptyState, EntityPicker, Field, HumanBadge, Modal, Select, statusTone, useAsync, Workspace } from "../ui";
 
 /**
  * Mortgage / MOE security-perfection workspace.
@@ -18,43 +18,51 @@ export default function Perfection() {
   const [selected, setSelected] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
 
-  const cols: Col<any>[] = [
-    { key: "perfRef", header: "Case", render: (c) => <span className="mono">{c.perfRef}</span> },
-    { key: "subject", header: "Subject", value: (c) => `${c.subjectType} ${c.subjectRef}`,
-      render: (c) => <>{c.subjectType} · <span className="mono">{c.subjectRef}</span></> },
-    { key: "checklistKey", header: "Checklist" },
-    { key: "status", header: "Status", render: (c) => <Badge kind={statusTone(c.status)}>{c.status}</Badge> },
-  ];
+  const cases = inbox.data || [];
+  const caseItems = cases.map((c: any) => ({
+    id: c.perfRef,
+    label: `${c.subjectType} ${c.subjectRef}`,
+    sublabel: c.status,
+    meta: c.perfRef,
+  }));
 
   return (
-    <div className="grid cols-2">
-      <div className="grid">
-        <Card title="MOE perfection cases"
-          right={<Button kind="ghost" onClick={() => setOpening((o) => !o)}>{opening ? "Close" : "+ New case"}</Button>}
-          sub="Mortgage / MOE security perfection. Steps come from the PERFECTION_MOE checklist master.">
-          {(inbox.data || []).length === 0 ? (
-            <EmptyState glyph="◰" title="No perfection cases yet"
-              sub="Open a case with +&nbsp;New case to materialise the ordered MOE-perfection checklist." />
-          ) : (
-            <DataTable id="perfection.cases" columns={cols} rows={inbox.data || []}
-              rowKey={(c) => c.perfRef} onRowClick={(c) => setSelected(c.perfRef)} initialPageSize={10} />
-          )}
+    <Workspace
+      picker={
+        <EntityPicker
+          label="MOE perfection cases"
+          ariaLabel="Perfection case"
+          placeholder="— select a case —"
+          items={caseItems}
+          value={selected}
+          onChange={setSelected}
+          loading={inbox.loading}
+        />
+      }
+      actions={<Button kind="ghost" onClick={() => setOpening(true)}>+ New case</Button>}
+    >
+      {selected ? (
+        <CaseDetail perfRef={selected} onChange={inbox.reload} />
+      ) : cases.length === 0 ? (
+        <Card>
+          <EmptyState glyph="◰" title="No perfection cases yet"
+            sub="Open a case with +&nbsp;New case to materialise the ordered MOE-perfection checklist."
+            action={<Button kind="ghost" onClick={() => setOpening(true)}>+ New case</Button>} />
         </Card>
-        {opening && (
+      ) : (
+        <Card>
+          <EmptyState glyph="◧" title="Select a case to open its checklist"
+            sub="Pick a case above to load its ordered perfection steps — complete or waive per role, or raise a vendor RFQ." />
+        </Card>
+      )}
+
+      {opening && (
+        <Modal title="Open new perfection case" onClose={() => setOpening(false)}>
           <NewCase apps={apps.data || []} actor={actor} notify={notify}
             onDone={(ref) => { setOpening(false); inbox.reload(); setSelected(ref); }} />
-        )}
-      </div>
-      <div>
-        {selected ? <CaseDetail perfRef={selected} onChange={inbox.reload} />
-          : (
-            <Card>
-              <EmptyState glyph="◧" title="Select a case to open its checklist"
-                sub="Click any row to load its ordered perfection steps — complete or waive per role, or raise a vendor RFQ." />
-            </Card>
-          )}
-      </div>
-    </div>
+        </Modal>
+      )}
+    </Workspace>
   );
 }
 
@@ -72,7 +80,7 @@ function NewCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string; 
     } catch (e: any) { notify(e.message, true); }
   };
   return (
-    <Card title="Open new perfection case">
+    <>
       <Field label="Subject type">
         <select value={subjectType} onChange={(e) => setSubjectType(e.target.value)}>
           <option value="OBLIGOR">OBLIGOR</option>
@@ -88,7 +96,7 @@ function NewCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string; 
           options={apps.map((a) => ({ code: a.reference, label: `${a.reference} · ${a.counterpartyName}` }))} />
       </Field>
       <Button onClick={submit}>Open case</Button>
-    </Card>
+    </>
   );
 }
 

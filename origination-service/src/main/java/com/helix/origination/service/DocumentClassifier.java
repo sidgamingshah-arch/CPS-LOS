@@ -71,8 +71,34 @@ public class DocumentClassifier {
         if (contains(name, "facility", "sanction", "loan-agreement")) {
             return new Classification(DocumentType.FACILITY_DOC, 0.88);
         }
+        // Collateral-document kinds (route into CollateralIntelligenceService). Checked before the
+        // broad SECURITY_DOC keywords so a specifically-named collateral file gets its precise kind.
+        if (contains(name, "valuation", "valuer", "appraisal")) {
+            return new Classification(DocumentType.VALUATION_REPORT, 0.9);
+        }
+        if (contains(name, "title-deed", "title_deed", "sale-deed", "sale_deed", "khata", "conveyance")) {
+            return new Classification(DocumentType.TITLE_DEED, 0.89);
+        }
+        if (contains(name, "insurance", "policy-schedule", "policy_schedule")) {
+            return new Classification(DocumentType.INSURANCE_POLICY, 0.89);
+        }
+        if (contains(name, "vehicle-rc", "vehicle_rc", "rc-book", "rc_book", "registration-certificate")) {
+            return new Classification(DocumentType.VEHICLE_RC, 0.89);
+        }
+        if (contains(name, "bond-cert", "bond_cert", "debenture", "isin")) {
+            return new Classification(DocumentType.BOND_CERT, 0.88);
+        }
+        if (contains(name, "pg-deed", "pg_deed", "personal-guarantee", "personal_guarantee", "guarantor")) {
+            return new Classification(DocumentType.PG_DEED, 0.88);
+        }
         if (contains(name, "security", "charge", "mortgage", "pledge")) {
             return new Classification(DocumentType.SECURITY_DOC, 0.87);
+        }
+        if (contains(name, "ubo", "beneficial-owner", "beneficial_owner", "shareholding")) {
+            return new Classification(DocumentType.UBO, 0.86);
+        }
+        if (contains(name, "constitution")) {
+            return new Classification(DocumentType.CONSTITUTION, 0.86);
         }
         if (contains(name, "pan", "passport", "id", "kyc", "aadhaar")) {
             return new Classification(DocumentType.KYC_ID, 0.86);
@@ -103,13 +129,46 @@ public class DocumentClassifier {
                 "facility letter", "terms and conditions of the facility")) {
             return new Classification(DocumentType.FACILITY_DOC, 0.92);
         }
+        // Collateral-document kinds — matched before the broad SECURITY_DOC / MOA phrases so a
+        // valuation / title / insurance / vehicle / bond / personal-guarantee document routes to
+        // its precise kind (which CollateralIntelligenceService understands).
+        if (contains(t, "valuation report", "market value of the property", "distressed sale value",
+                "registered valuer", "fair market value")) {
+            return new Classification(DocumentType.VALUATION_REPORT, 0.92);
+        }
+        if (contains(t, "title deed", "sale deed", "conveyance deed", "registered owner", "khata")) {
+            return new Classification(DocumentType.TITLE_DEED, 0.9);
+        }
+        if (contains(t, "insurance policy", "sum insured", "policy holder", "policy schedule",
+                "insurer")) {
+            return new Classification(DocumentType.INSURANCE_POLICY, 0.9);
+        }
+        if (contains(t, "certificate of registration", "chassis number", "engine number",
+                "registration mark", "vehicle class")) {
+            return new Classification(DocumentType.VEHICLE_RC, 0.9);
+        }
+        if (contains(t, "isin", "face value", "coupon rate", "debenture", "date of maturity")) {
+            return new Classification(DocumentType.BOND_CERT, 0.9);
+        }
+        if (contains(t, "personal guarantee", "deed of personal guarantee", "personal guarantor",
+                "guarantor hereby")) {
+            return new Classification(DocumentType.PG_DEED, 0.9);
+        }
         if (contains(t, "deed of hypothecation", "mortgage deed", "charge over", "pledge agreement",
                 "security interest", "deed of guarantee")) {
             return new Classification(DocumentType.SECURITY_DOC, 0.9);
         }
+        if (contains(t, "ultimate beneficial owner", "beneficial ownership", "shareholding pattern",
+                "significant beneficial owner")) {
+            return new Classification(DocumentType.UBO, 0.9);
+        }
         if (contains(t, "memorandum of association", "articles of association",
                 "certificate of incorporation")) {
             return new Classification(DocumentType.MOA_AOA, 0.92);
+        }
+        if (contains(t, "partnership deed", "deed of partnership", "constitution of the",
+                "trust deed of")) {
+            return new Classification(DocumentType.CONSTITUTION, 0.88);
         }
         if (contains(t, "credit information report", "cibil", "experian", "credit score",
                 "bureau report")) {

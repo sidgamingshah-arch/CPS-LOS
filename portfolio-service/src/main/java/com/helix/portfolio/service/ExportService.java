@@ -139,29 +139,20 @@ public class ExportService {
     private static final List<String> STAGE_ORDER = List.of("STAGE_1", "STAGE_2", "STAGE_3");
 
     /**
-     * CRILC large-credit feed: one line per borrower/group whose aggregate exposure is at/above
-     * the jurisdiction's reporting threshold AND that sits in SMA or NPA. Idempotent per as-of day.
-     * Jurisdictions without a {@code crilc_exposure_threshold} (e.g. CBUAE) resolve an infinite
-     * threshold and never report — the feed is inert outside IN-RBI.
+     * CRILC large-credit feed: one line per borrower/group whose aggregate exposure is at/above the
+     * jurisdiction's reporting threshold AND that sits in SMA or NPA. DETERMINISTIC — the batch is a
+     * pure function of the CURRENT book for the as-of day: every call recomputes from the live
+     * exposures/ECL and refreshes the day's batch IN PLACE (stable id), so a borrower that becomes
+     * eligible after an earlier same-day call is never silently missed and the feed no longer depends
+     * on which caller generated it first. Records are emitted in a stable order (by borrower
+     * reference). The report-due notification fires once per as-of day (on first generation), not on
+     * subsequent refreshes. Jurisdictions without a {@code crilc_exposure_threshold} (e.g. CBUAE)
+     * resolve an infinite threshold and never report — the feed is inert outside IN-RBI.
      */
     @Transactional
     public ExportBatch generateCrilc(String actor) {
-        return generateCrilc(actor, null);
-    }
-
-    /**
-     * As {@link #generateCrilc(String)} but with an explicit as-of label (defaults to today when
-     * blank). The as-of is the batch's idempotency discriminator, so a caller that needs an isolated
-     * batch — a regulatory re-report for a specific reporting date, or a test that must not collide
-     * with another same-day generator — supplies its own value.
-     */
-    @Transactional
-    public ExportBatch generateCrilc(String actor, String asOfOverride) {
-        String asOf = (asOfOverride == null || asOfOverride.isBlank())
-                ? LocalDate.now().toString() : asOfOverride.trim();
+        String asOf = LocalDate.now().toString();
         String key = "CRILC:LARGE_CREDIT:" + asOf;
-        ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
-        if (existing != null) return existing;
 
         Map<String, List<ExposureRecord>> byBorrower = new LinkedHashMap<>();
         for (ExposureRecord e : exposures.findAll()) {
@@ -197,8 +188,27 @@ public class ExportService {
             recs.add(new CrilcBorrowerLine(en.getKey(), any.getCounterpartyName(), any.getJurisdiction(),
                     round2(aggregate), worstIrac, worstSma, maxDpd, any.getCurrency(), asOf));
         }
-        ExportBatch batch = persist(Export.Envelope.of(DownstreamSystem.CRILC, "LARGE_CREDIT", key, VERSION, recs),
-                asOf, actor);
+        // Stable ordering so the same book always yields byte-identical records.
+        recs.sort(java.util.Comparator.comparing(CrilcBorrowerLine::borrowerRef,
+                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+
+        Export.Envelope<CrilcBorrowerLine> env =
+                Export.Envelope.of(DownstreamSystem.CRILC, "LARGE_CREDIT", key, VERSION, recs);
+        ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
+        if (existing != null) {
+            // Deterministic refresh: rewrite the day's batch from the current book, in place (same
+            // id). No new report-due notification — that stays idempotent per as-of day.
+            existing.setRecordCount(env.recordCount());
+            existing.setEnvelope(mapper.convertValue(env, new TypeReference<Map<String, Object>>() {}));
+            existing.setGeneratedBy(actor);
+            ExportBatch saved = batches.save(existing);
+            audit.engine("EXPORT_REGENERATED", "ExportBatch", String.valueOf(saved.getId()),
+                    "CRILC LARGE_CREDIT feed refreshed — %d record(s)".formatted(env.recordCount()),
+                    Map.of("destination", "CRILC", "feedType", "LARGE_CREDIT",
+                            "records", env.recordCount(), "idempotencyKey", key));
+            return saved;
+        }
+        ExportBatch batch = persist(env, asOf, actor);
         if (!recs.isEmpty()) {
             try {
                 notifications.enqueue(new NotificationService.Enqueue("CRILC_REPORT_DUE", "CRILC_REPORT_DUE",

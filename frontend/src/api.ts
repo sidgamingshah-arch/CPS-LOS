@@ -11,8 +11,46 @@ export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 let authToken: string | null = null;
 export function setAuthToken(token: string | null) { authToken = token; }
 
-async function call<T>(path: string, method: Method, body?: unknown, actor = "demo.user"): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json", "X-Actor": actor };
+// Auth endpoints that must NOT trigger the generic 401 → reload-to-Login interceptor:
+//  - the login POST mints a token, so a 401 there is a bad-credentials message, not an
+//    expired session (reloading would throw away the error the user needs to see);
+//  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
+//    handled explicitly by App's boot check (clear session + render Login, no reload),
+//    which keeps the flow single-owner and loop-free.
+const AUTH_EXEMPT_PATHS = [
+  "/config/api/auth/login",
+  "/config/api/auth/me",
+  "/config/api/security/whoami",
+];
+const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
+
+// A restored/expired token that the gateway rejects (401) on a normal API call: drop the
+// persisted session and bounce to the Login gate. Guard on `authToken` presence so the
+// login request itself (no token yet) can never trigger a reload loop.
+function handleUnauthorized() {
+  try {
+    localStorage.setItem("helix.token", "");
+    localStorage.removeItem("helix.actor");
+    localStorage.removeItem("helix.roles");
+  } catch { /* ignore */ }
+  authToken = null;
+  try { window.location.reload(); } catch { /* non-browser env */ }
+}
+
+// Raise a request failure that also carries the HTTP status, so callers (e.g. App's boot
+// token check) can branch on 401 without string-matching. Message stays first-class, so
+// existing `catch (e) { e.message }` callers are unaffected.
+function fail(status: number, message: string): never {
+  const err = new Error(message) as Error & { status?: number };
+  err.status = status;
+  throw err;
+}
+
+async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
+  const hadToken = !!authToken;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  // No identity → send NO X-Actor (never fabricate a default principal); a real login sets it.
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, {
     method,
@@ -22,23 +60,25 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "de
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
-    const message = data?.message || res.statusText || "Request failed";
-    throw new Error(message);
+    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
+    fail(res.status, data?.message || res.statusText || "Request failed");
   }
   return data as T;
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
 // the multipart boundary itself. Forwards X-Actor + the bearer token exactly like call().
-async function postForm<T>(path: string, form: FormData, actor = "demo.user"): Promise<T> {
-  const headers: Record<string, string> = { "X-Actor": actor };
+async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
+  const hadToken = !!authToken;
+  const headers: Record<string, string> = {};
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
-    const message = data?.message || res.statusText || "Request failed";
-    throw new Error(message);
+    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
+    fail(res.status, data?.message || res.statusText || "Request failed");
   }
   return data as T;
 }
@@ -286,6 +326,45 @@ export const counterparty = {
   profile: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/profile`, "GET"),
   saveProfile: (id: number, data: any, actor: string) =>
     call<any>(`/counterparty/api/counterparties/${id}/profile`, "PUT", data, actor),
+};
+
+// ---- advisory borrower-profile prefill suggestions (routed from origination doc-intel) ----
+// A confirmed document extraction (KYC / constitution / UBO / bank / bureau / tax) routes its
+// parsed borrower-profile fields here as a PENDING, ADVISORY suggestion. The profile tab lists
+// these and a named human APPLIES or DISMISSES each — the apply is the audited human gate. The
+// authoritative profile write remains the counterparty's own PUT /profile submit. Nothing here
+// is a credit figure. `list` returns PENDING only unless `all` is set.
+export const profileSuggestions = {
+  list: (reference: string, all = false) =>
+    call<any[]>(
+      `/counterparty/api/counterparties/by-reference/${encodeURIComponent(reference)}/profile/suggestions${all ? "?all=true" : ""}`,
+      "GET",
+    ),
+  apply: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/profile/suggestions/${id}/apply`, "POST", undefined, actor),
+  dismiss: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/profile/suggestions/${id}/dismiss`, "POST", undefined, actor),
+};
+
+// ---- DMS document store (helix-common /api/documents, auto-exposed on every service) ----
+// A real multipart store + list-by-subject, reached here through the counterparty-service route.
+// `storeForSubject` uploads one real file (multipart field `file`) tagged with the subject; loop
+// it per file for a multi-upload with per-file error isolation. `listForSubject` reads the stored
+// StoredDocument metadata rows (filename / contentType / sizeBytes / createdAt / uploadedBy).
+export const documents = {
+  storeForSubject: (subjectType: string, subjectRef: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (subjectType) form.append("subjectType", subjectType);
+    if (subjectRef) form.append("subjectRef", subjectRef);
+    return postForm<any>("/counterparty/api/documents/multipart", form, actor);
+  },
+  listForSubject: (subjectType: string, subjectRef: string) => {
+    const q = new URLSearchParams();
+    if (subjectType) q.set("subjectType", subjectType);
+    if (subjectRef) q.set("subjectRef", subjectRef);
+    return call<any[]>(`/counterparty/api/documents?${q.toString()}`, "GET");
+  },
 };
 
 // ---- inbound source-system auto data fetch (credit bureau + CRM) ----
@@ -1637,8 +1716,10 @@ export const queries = {
 // window and invokes the browser's print-to-PDF ("Save as PDF"). These endpoints return
 // text/html (not JSON), so they use a raw text fetch that still forwards the auth token
 // and X-Actor (persisted as a *_RENDERED audit event server-side).
-async function fetchText(path: string, actor = "demo.user"): Promise<string> {
-  const headers: Record<string, string> = { "X-Actor": actor };
+async function fetchText(path: string, actor = ""): Promise<string> {
+  const headers: Record<string, string> = {};
+  // No identity → send NO X-Actor (never fabricate a default principal), consistent with call()/postForm().
+  if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "GET", headers });
   const text = await res.text();

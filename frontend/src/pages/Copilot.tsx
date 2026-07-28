@@ -6,12 +6,15 @@ export default function Copilot() {
     <div className="grid">
       {/* Governance banner — same pattern as Risk Lab / Pricing Lab */}
       <div className="gov-banner">
-        <h3>Ask anything. Credit Intel answers from your data — or refuses. <InfoDot text={<>
+        <h3>Ask anything — one deal or the whole book. Credit Intel answers from your data, or refuses. <InfoDot text={<>
           A persona-scoped, grounded-and-cited, <b>non-binding</b> conversational layer that fans out read-only across the
-          nine services. It refuses to fabricate, and refuses credit-consequential actions — routing them to the gated workflow.
+          services. It answers single-deal questions (name an HLX-… reference) <b>and cross-cutting / portfolio-wide</b> ones
+          (total exposure, concentration, EWS watchlist, RAROC variance, pending queues, TAT) — always least-privilege by role.
+          It refuses to fabricate, and refuses credit-consequential actions, routing them to the gated workflow.
         </>} /></h3>
         <div className="gb-chips">
-          <span className="gb-chip"><b>Persona-scoped</b> · 8 roles</span>
+          <span className="gb-chip"><b>Persona-scoped</b> · 8 roles, least-privilege</span>
+          <span className="gb-chip"><b>Deal + book-wide</b> · exposure · watchlist · RAROC · queues</span>
           <span className="gb-chip"><b>Grounded</b> · cites the service + endpoint</span>
           <span className="gb-chip"><b>Non-binding</b> · cannot approve / override / price / book</span>
           <span className="gb-chip"><b>Audited</b> · every Q&A as an AI event</span>

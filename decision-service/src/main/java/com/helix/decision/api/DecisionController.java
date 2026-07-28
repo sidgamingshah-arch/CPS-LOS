@@ -55,6 +55,12 @@ public class DecisionController {
         return decisions.decide(reference, req, actor);
     }
 
+    /** Book-wide queue of decisions awaiting approval (literal path; matched ahead of /{reference}). */
+    @GetMapping("/pending")
+    public List<CreditDecision> pending() {
+        return decisions.pending();
+    }
+
     @GetMapping("/{reference}")
     public CreditDecision latest(@PathVariable String reference) {
         return decisions.latest(reference);

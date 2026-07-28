@@ -2,6 +2,11 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+> **Pull-request policy (repo owner authorization, 2026-07-27):** Claude MAY open pull requests
+> for completed, regression-green work on its designated branch **without asking each time** — one
+> PR per delivered round, base `main`. A merged PR is finished; follow-up work opens a NEW PR
+> rather than reusing it.
+
 Helix is **governed AI for wholesale credit** — an AI-first wholesale loan origination & lifecycle
 platform. Java 25 / Spring Boot microservices (9 of them), SQLite-per-service, React + Vite + TS
 frontend behind a Spring Cloud Gateway. The product thesis is the spine of every design decision:

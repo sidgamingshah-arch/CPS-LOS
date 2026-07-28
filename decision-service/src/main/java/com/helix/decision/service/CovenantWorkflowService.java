@@ -161,6 +161,12 @@ public class CovenantWorkflowService {
         return updated;
     }
 
+    /** Book-wide list of covenant schedules currently in breach or overdue (remediation is human-decided). */
+    @Transactional(readOnly = true)
+    public List<CovenantSchedule> breaches() {
+        return schedules.findByStatusInOrderByCurrentDueDateAsc(List.of(BREACHED, OVERDUE));
+    }
+
     /** Surfaces schedules whose next due date is within {@code days} days from today. */
     @Transactional(readOnly = true)
     public List<CovenantSchedule> upcoming(int days) {

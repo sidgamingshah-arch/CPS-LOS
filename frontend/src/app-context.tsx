@@ -32,7 +32,9 @@ export interface AppCtx {
 }
 
 export const AppContext = createContext<AppCtx>({
-  actor: "demo.user",
+  // No default identity: a missing actor is NO actor (never a fabricated "demo.user").
+  // After a real login the provider supplies the logged-in username.
+  actor: "",
   roles: [],
   notify: () => {},
   nav: () => {},

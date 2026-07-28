@@ -63,6 +63,12 @@ public class CovenantWorkflowController {
         return workflow.upcoming(days);
     }
 
+    /** Book-wide covenant breaches / overdue tests — read-only; remediation stays human-gated. */
+    @GetMapping("/breaches")
+    public List<CovenantSchedule> breaches() {
+        return workflow.breaches();
+    }
+
     @PostMapping("/alerts/send")
     public Map<String, Object> alerts(@RequestParam(defaultValue = "30") int days,
                                       @RequestHeader(value = "X-Actor", defaultValue = "system") String actor) {

@@ -461,6 +461,30 @@ public class RiskService {
                 Math.round(rate * 1000.0) / 1000.0, rate > OVERRIDE_ALERT_THRESHOLD);
     }
 
+    /**
+     * Book-wide, in-pipeline deals whose latest RAROC price sits below the resolved hurdle — the
+     * concessions/escalations a portfolio view needs to surface. Read-only over the authoritative
+     * {@link PricingResult} rows (latest per application); no figure is mutated. Sorted by the widest
+     * gap first. Powers the copilot's "which deals are below hurdle?" answer.
+     */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> belowHurdle() {
+        // Latest-per-application-below-hurdle is resolved in SQL (widest gap first); no full-table
+        // load or in-memory dedup. The returned row shape is unchanged for its consumers (copilot +
+        // /api/risk/pricing/below-hurdle).
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (PricingResult p : pricingResults.findLatestBelowHurdle()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("applicationReference", p.getApplicationReference());
+            row.put("recommendedRate", p.getRecommendedRate());
+            row.put("raroc", p.getRaroc());
+            row.put("hurdleRaroc", p.getHurdleRaroc());
+            row.put("gap", Math.round((p.getHurdleRaroc() - p.getRaroc()) * 1_000_000.0) / 1_000_000.0);
+            out.add(row);
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------------ capital
 
     @Transactional
