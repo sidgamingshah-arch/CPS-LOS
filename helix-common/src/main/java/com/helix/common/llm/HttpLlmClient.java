@@ -3,11 +3,29 @@ package com.helix.common.llm;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -43,9 +61,38 @@ public class HttpLlmClient implements LlmClient {
         this.props = props;
         this.provider = props.normalisedProvider();
 
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         Duration timeout = Duration.ofMillis(props.getTimeoutMs() <= 0 ? 20_000L : props.getTimeoutMs());
-        factory.setConnectTimeout(timeout);
+
+        // DEV-ONLY insecure toggle relaxes the JDK HttpClient's hostname check, which is a JVM-global
+        // property. Set it SYMMETRICALLY from the current flag so turning insecure OFF (which rebuilds
+        // this client via the config signature) intends to restore verification, rather than leaving it
+        // disabled from an earlier insecure run. (The JDK caches this property after first TLS use, so a
+        // full flip may need a restart.) Certificate trust itself stays per-client via the SSLContext.
+        System.setProperty("jdk.internal.httpclient.disableHostnameVerification",
+                props.isInsecureSkipVerify() ? "true" : "false");
+
+        // Build the underlying java.net.http.HttpClient with the connect timeout and — when the bank
+        // configured runtime CA trust — a custom SSLContext, so a corporate/root CA that is NOT in the
+        // JVM truststore can be trusted WITHOUT truststore surgery or a restart. JdkClientHttpRequestFactory
+        // wraps it, applying the read timeout per request. No new dependency (java.net.http is JDK).
+        String trustMode = "default-jvm";
+        // Honour the JVM's default proxy selector (https.proxyHost / http.nonProxyHosts, …) so a
+        // corporate proxy is used exactly as it was under the previous HttpURLConnection factory —
+        // the JDK HttpClient does NOT pick up system proxies unless a selector is set explicitly.
+        HttpClient.Builder hcb = HttpClient.newBuilder()
+                .connectTimeout(timeout)
+                .proxy(java.net.ProxySelector.getDefault());
+        try {
+            SSLContext ssl = buildSslContext(props);   // null → keep the JVM default trust (unchanged)
+            if (ssl != null) {
+                hcb.sslContext(ssl);
+                trustMode = props.isInsecureSkipVerify() ? "INSECURE-skip-verify" : "custom-ca(+system)";
+            }
+        } catch (Exception e) {
+            // Never throw from TLS setup: fall back to default JVM trust so the client still constructs.
+            log.warn("LLM TLS trust setup failed ({}) — falling back to default JVM trust", e.toString());
+        }
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(hcb.build());
         factory.setReadTimeout(timeout);
 
         RestClient.Builder builder = RestClient.builder().requestFactory(factory);
@@ -54,10 +101,171 @@ public class HttpLlmClient implements LlmClient {
         }
         this.http = builder.build();
 
-        // Deliberately never logs the api-key — only whether one is present.
-        log.info("HttpLlmClient active: provider={} baseUrlConfigured={} apiKeyPresent={} defaultModelConfigured={} timeoutMs={}",
+        // Deliberately never logs the api-key or key material — only whether one is present + the trust mode.
+        log.info("HttpLlmClient active: provider={} baseUrlConfigured={} apiKeyPresent={} defaultModelConfigured={} timeoutMs={} tlsTrust={}",
                 provider, props.getBaseUrl() != null && !props.getBaseUrl().isBlank(),
-                props.hasApiKey(), props.getModel() != null && !props.getModel().isBlank(), props.getTimeoutMs());
+                props.hasApiKey(), props.getModel() != null && !props.getModel().isBlank(), props.getTimeoutMs(), trustMode);
+    }
+
+    // ---------------------------------------------------------------- TLS trust
+
+    /**
+     * Builds the {@link SSLContext} for the LLM endpoint from the runtime trust settings, or returns
+     * {@code null} to signal "use the JVM default trust" (the unchanged, byte-identical behaviour).
+     *
+     * <p>Priority:
+     * <ol>
+     *   <li>{@code insecureSkipVerify} → a trust-all TrustManager + disabled hostname verification.
+     *       <b>DEV-ONLY</b>; logged at WARN.</li>
+     *   <li>{@code caBundle} / {@code trustStore} → the system default CAs PLUS the supplied CA(s)
+     *       (additive, never a replacement).</li>
+     *   <li>otherwise → {@code null} (default JVM trust, unchanged).</li>
+     * </ol>
+     * Any error propagates to the caller, which logs a WARN and falls back to default trust.
+     */
+    private static SSLContext buildSslContext(LlmProperties props) throws Exception {
+        if (props.isInsecureSkipVerify()) {
+            log.warn("helix.llm.insecure-skip-verify=TRUE — LLM endpoint TLS certificate + hostname "
+                    + "verification are DISABLED (trust-all). DEV-ONLY; never use in production.");
+            // Hostname verification is relaxed via the JVM-global property set symmetrically in the
+            // constructor (the JDK HttpClient checks it independently of the TrustManager below).
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, new TrustManager[]{TRUST_ALL}, new SecureRandom());
+            return ctx;
+        }
+        if (!props.hasCustomTrust()) {
+            return null;   // default JVM trust — unchanged behaviour
+        }
+        KeyStore extra = KeyStore.getInstance(KeyStore.getDefaultType());
+        extra.load(null, null);
+        int added = 0;
+        added += loadCaBundle(extra, props.getCaBundle());
+        added += loadTrustStore(extra, props.getTrustStore(), props.getTrustStorePassword());
+        if (added == 0) {
+            log.warn("helix.llm CA-trust configured but no certificate could be loaded — using default JVM trust");
+            return null;
+        }
+        X509TrustManager custom = x509From(extra);
+        X509TrustManager system = x509From(null);   // system default CAs
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(null, new TrustManager[]{new CompositeTrustManager(system, custom)}, new SecureRandom());
+        log.info("LLM endpoint TLS trust extended with {} custom CA certificate(s) on top of the system default CAs", added);
+        return ctx;
+    }
+
+    /** Adds every X.509 cert from a PEM file path OR inline PEM text to {@code ks}. Returns the count added. */
+    private static int loadCaBundle(KeyStore ks, String caBundle) throws Exception {
+        if (caBundle == null || caBundle.isBlank()) {
+            return 0;
+        }
+        byte[] pem;
+        String trimmed = caBundle.strip();
+        if (trimmed.contains("-----BEGIN CERTIFICATE-----")) {
+            pem = trimmed.getBytes(StandardCharsets.UTF_8);   // inline PEM text
+        } else {
+            pem = Files.readAllBytes(Path.of(trimmed));       // path to a PEM file
+        }
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        int added = 0;
+        try (InputStream in = new ByteArrayInputStream(pem)) {
+            Collection<? extends Certificate> certs = cf.generateCertificates(in);
+            for (Certificate c : certs) {
+                ks.setCertificateEntry("helix-llm-ca-" + added, c);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    /** Adds every trusted cert from a JKS/PKCS12 truststore file to {@code ks}. Returns the count added. */
+    private static int loadTrustStore(KeyStore ks, String path, String password) throws Exception {
+        if (path == null || path.isBlank()) {
+            return 0;
+        }
+        char[] pw = (password == null || password.isEmpty()) ? null : password.toCharArray();
+        KeyStore src = null;
+        // Try PKCS12 first for .p12/.pfx, otherwise the platform default (JKS); fall back across both.
+        String lower = path.toLowerCase(Locale.ROOT);
+        String[] types = (lower.endsWith(".p12") || lower.endsWith(".pfx"))
+                ? new String[]{"PKCS12", KeyStore.getDefaultType()}
+                : new String[]{KeyStore.getDefaultType(), "PKCS12"};
+        Exception last = null;
+        for (String type : types) {
+            try (InputStream in = Files.newInputStream(Path.of(path))) {
+                KeyStore candidate = KeyStore.getInstance(type);
+                candidate.load(in, pw);
+                src = candidate;
+                break;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        if (src == null) {
+            throw last != null ? last : new CertificateException("could not load truststore " + path);
+        }
+        int added = 0;
+        for (String alias : java.util.Collections.list(src.aliases())) {
+            Certificate c = src.getCertificate(alias);
+            if (c != null) {
+                ks.setCertificateEntry("helix-llm-ts-" + alias, c);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    /** The single X509TrustManager from a TrustManagerFactory over {@code ks} (null = system default CAs). */
+    private static X509TrustManager x509From(KeyStore ks) throws Exception {
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(ks);
+        for (TrustManager tm : tmf.getTrustManagers()) {
+            if (tm instanceof X509TrustManager x) {
+                return x;
+            }
+        }
+        throw new CertificateException("no X509TrustManager available");
+    }
+
+    /** Trust-all manager for the DEV-ONLY {@code insecureSkipVerify} path. */
+    private static final X509TrustManager TRUST_ALL = new X509TrustManager() {
+        @Override public void checkClientTrusted(X509Certificate[] chain, String authType) { }
+        @Override public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+        @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+    };
+
+    /**
+     * Accepts a server chain when EITHER the system default CAs OR the supplied custom CA(s) trust it —
+     * so a corporate/root CA is added ON TOP of the JVM default trust, never replacing it.
+     */
+    private static final class CompositeTrustManager implements X509TrustManager {
+        private final X509TrustManager system;
+        private final X509TrustManager custom;
+
+        CompositeTrustManager(X509TrustManager system, X509TrustManager custom) {
+            this.system = system;
+            this.custom = custom;
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            try {
+                system.checkServerTrusted(chain, authType);
+            } catch (CertificateException systemFail) {
+                custom.checkServerTrusted(chain, authType);   // throws if the custom CA also rejects it
+            }
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            system.checkClientTrusted(chain, authType);
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            List<X509Certificate> all = new ArrayList<>(Arrays.asList(system.getAcceptedIssuers()));
+            all.addAll(Arrays.asList(custom.getAcceptedIssuers()));
+            return all.toArray(new X509Certificate[0]);
+        }
     }
 
     @Override

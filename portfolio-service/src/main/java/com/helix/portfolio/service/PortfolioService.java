@@ -107,7 +107,23 @@ public class PortfolioService {
 
     @Transactional(readOnly = true)
     public List<ExposureRecord> exposures() {
-        return exposures.findAll();
+        List<ExposureRecord> all = exposures.findAll();
+        // Attach the (transient) ECL stage so the dashboard can drill an IFRS-9 stage down to its
+        // exposures. Uses the SAME deterministic eclEngine.compute(e, pack) the summary uses, so the
+        // drill-down counts match the staging card. Pack resolved once per jurisdiction; best-effort
+        // (a compute failure leaves stage null and never fails the list).
+        java.util.Map<String, RulePackDto> packByJur = new java.util.HashMap<>();
+        for (ExposureRecord e : all) {
+            String jur = e.getJurisdiction() == null ? "" : e.getJurisdiction();
+            try {
+                RulePackDto pack = packByJur.computeIfAbsent(jur,
+                        k -> upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning()));
+                e.setStage(eclEngine.compute(e, pack).getStage());
+            } catch (Exception ex) {
+                e.setStage(null);
+            }
+        }
+        return all;
     }
 
     @Transactional(readOnly = true)

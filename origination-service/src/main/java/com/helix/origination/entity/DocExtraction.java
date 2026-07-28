@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
@@ -75,4 +76,23 @@ public class DocExtraction {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;
+
+    /**
+     * Advisory, per-run signal on the AI-enhancement layer of THIS extract call — NOT persisted
+     * ({@code @Transient}) and therefore backward-compatible (null on historical reads / older DBs).
+     * The deterministic parser is always authoritative and always runs; this only tells the UI whether
+     * the optional LLM enhancement was applied, unavailable, or off:
+     * <ul>
+     *   <li>{@code APPLIED} — the configured LLM returned usable text and drafted the fields.</li>
+     *   <li>{@code UNAVAILABLE} — a provider IS configured but the call failed (e.g. TLS not trusted,
+     *       timeout, unreachable); the deterministic fields were served instead.</li>
+     *   <li>{@code DISABLED} — no external provider configured (provider=none): deterministic path.</li>
+     * </ul>
+     */
+    @Transient
+    private String aiStatus;
+
+    /** Short, human-readable reason accompanying {@link #aiStatus} (e.g. "LLM unreachable"); nullable. */
+    @Transient
+    private String aiNote;
 }

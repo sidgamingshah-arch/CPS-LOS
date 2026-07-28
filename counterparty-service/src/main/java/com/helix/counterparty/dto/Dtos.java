@@ -1,5 +1,6 @@
 package com.helix.counterparty.dto;
 
+import com.helix.counterparty.entity.UboNode;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -109,6 +110,19 @@ public final class Dtos {
 
         public record EdgeInput(@NotBlank String parent, @NotBlank String child, double ownershipPct) {
         }
+    }
+
+    /**
+     * Combined UBO read model returned by {@code GET /{id}/ubo/graph}: the resolved
+     * {@link UboNode}s AND the persisted ownership {@link UboEdgeView}s, so the frontend can
+     * render the ownership tree on load. Pure read model — the {@code GET /{id}/ubo} endpoint
+     * that returns only the node list is preserved unchanged for back-compat.
+     */
+    public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges) {
+    }
+
+    /** A persisted directed ownership edge: {@code parentKey} owns {@code childKey} by {@code ownershipPct} (0..1). */
+    public record UboEdgeView(String parentKey, String childKey, double ownershipPct) {
     }
 
     public record DispositionRequest(@NotBlank String disposition, String note) {

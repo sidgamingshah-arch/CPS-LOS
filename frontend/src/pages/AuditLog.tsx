@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { audit, fmt, type AuditQuery } from "../api";
-import { AiBadge, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Field, HumanBadge, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, type Col, DataTable, DatePicker, DeterministicBadge, Field, HumanBadge, useAsync } from "../ui";
 
 // G8 — every service that includes helix-common auto-exposes /api/audit + /api/audit/subject.
 const SERVICES = ["config", "counterparty", "origination", "risk", "decision", "portfolio",
@@ -88,10 +88,10 @@ export default function AuditLog() {
             placeholder="e.g. Meridian Steel / APP-123" />
         </Field>
         <Field label="From">
-          <input type="date" value={fromInput} onChange={(e) => setFromInput(e.target.value)} onKeyDown={onEnter} />
+          <DatePicker value={fromInput} onChange={setFromInput} />
         </Field>
         <Field label="To">
-          <input type="date" value={toInput} onChange={(e) => setToInput(e.target.value)} onKeyDown={onEnter} />
+          <DatePicker value={toInput} onChange={setToInput} />
         </Field>
         <div className="btnrow">
           <Button onClick={apply}>Apply filters</Button>

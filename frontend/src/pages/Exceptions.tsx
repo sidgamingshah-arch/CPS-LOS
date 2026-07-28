@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { exceptions, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, HumanBadge, Stat, Toast, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, HumanBadge, Stat, Toast, useAsync } from "../ui";
 
 /**
  * Unified exception / tickler cockpit (U7).
@@ -162,7 +162,7 @@ export default function Exceptions() {
           <Field label="Subject ref"><input value={tSubject} onChange={(e) => setTSubject(e.target.value)} placeholder="deal / obligor ref" /></Field>
           <Field label="Title"><input value={tTitle} onChange={(e) => setTTitle(e.target.value)} placeholder="e.g. Chase stock statement" /></Field>
           <Field label="Owner (optional)"><input value={tOwner} onChange={(e) => setTOwner(e.target.value)} placeholder="assignee" /></Field>
-          <Field label="Due"><input type="date" value={tDue} onChange={(e) => setTDue(e.target.value)} /></Field>
+          <Field label="Due"><DatePicker value={tDue} onChange={setTDue} /></Field>
           <Field label="Priority">
             <select value={tPriority} onChange={(e) => setTPriority(e.target.value)}>
               <option value="HIGH">HIGH</option>

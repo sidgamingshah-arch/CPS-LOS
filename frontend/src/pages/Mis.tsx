@@ -19,6 +19,7 @@ function bandSummary(b: any) {
 }
 
 export default function Mis() {
+  const { nav } = useApp();
   const dash = useAsync(() => mis.dashboard(), []);
   const ecl = useAsync(() => mis.eclByStage(), []);
   const multi = useAsync(() => portfolio.concentrationMulti("IN-RBI"), []);
@@ -36,31 +37,32 @@ export default function Mis() {
   return (
     <div className="grid">
       <div className="grid cols-4">
-        <Stat label="Booked exposures" value={comp.exposureCount ?? "—"} />
-        <Stat label="Total EAD" value={comp.totalEad != null ? fmt.money(comp.totalEad) : "—"} />
+        <Stat label="Booked exposures" value={comp.exposureCount ?? "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+        <Stat label="Total EAD" value={comp.totalEad != null ? fmt.money(comp.totalEad) : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
         <Stat label="RAROC variance (avg)"
           value={variance.averageVariance != null ? (variance.averageVariance * 100).toFixed(2) + "%" : "—"}
           delta={variance.materialMisses ? variance.materialMisses + " material miss(es)" : "within tolerance"}
-          tone={variance.materialMisses ? "var(--bad)" : "var(--ok)"} />
-        <Stat label="Open EWS signals" value={watch.openCount ?? 0} />
+          tone={variance.materialMisses ? "var(--bad)" : "var(--ok)"}
+          onClick={() => document.getElementById("mis-raroc")?.scrollIntoView({ behavior: "smooth", block: "start" })} title="Jump to RAROC variance" />
+        <Stat label="Open EWS signals" value={watch.openCount ?? 0} onClick={() => nav("dashboard")} title="Open the portfolio dashboard (early-warning watchlist)" />
       </div>
 
       <div className="grid cols-2">
-        <Card title="Composition by segment" sub="Total EAD per segment.">
-          <DistTable id="mis-comp-segment" map={comp.bySegment} />
+        <Card title="Composition by segment" sub="Total EAD per segment — click to list.">
+          <DistTable id="mis-comp-segment" map={comp.bySegment} onPick={(k) => nav("exposures", `segment:${k}`)} />
         </Card>
         <Card title="Composition by final grade">
-          <DistTable id="mis-comp-grade" map={comp.byGrade} />
+          <DistTable id="mis-comp-grade" map={comp.byGrade} onPick={(k) => nav("exposures", `grade:${k}`)} />
         </Card>
         <Card title="By jurisdiction">
-          <DistTable id="mis-comp-jurisdiction" map={comp.byJurisdiction} />
+          <DistTable id="mis-comp-jurisdiction" map={comp.byJurisdiction} onPick={(k) => nav("exposures", `jurisdiction:${k}`)} />
         </Card>
         <Card title="By status">
-          <DistTable id="mis-comp-status" map={comp.byStatus} />
+          <DistTable id="mis-comp-status" map={comp.byStatus} onPick={(k) => nav("exposures", `status:${k}`)} />
         </Card>
       </div>
 
-      <Card title="RAROC variance (model fit)" sub="Material miss = |actual − projected| / projected > 25 %; alongside override-rate, this drives PRD §11 governance.">
+      <Card id="mis-raroc" title="RAROC variance (model fit)" sub="Material miss = |actual − projected| / projected > 25 %; alongside override-rate, this drives PRD §11 governance. Click a row for Customer-360.">
         {!variance.worstByVariance || variance.worstByVariance.length === 0 ? (
           <div className="muted">No actual-RAROC observations yet — book some deals and compute actuals on the workspace.</div>
         ) : (
@@ -69,7 +71,7 @@ export default function Mis() {
             <thead><tr><th>Deal</th><th>Period</th><th className="num">Projected</th><th className="num">Actual</th><th className="num">Δ</th><th>|Δ| / projected</th><th></th></tr></thead>
             <tbody>
               {variance.worstByVariance.map((r: any, i: number) => (
-                <tr key={i}>
+                <tr key={i} className="rowlink" onClick={() => r.reference && nav("customer360", r.reference)}>
                   <td className="mono">{r.reference}</td>
                   <td>{r.period}</td>
                   <td className="num">{fmt.pct(r.projectedRaroc, 2)}</td>
@@ -92,7 +94,7 @@ export default function Mis() {
               <thead><tr><th>Status</th><th className="num">Count</th><th className="num">Avg age (days)</th></tr></thead>
               <tbody>
                 {Object.keys(ageing.avgAgeDays).map((k) => (
-                  <tr key={k}><td><Badge>{k}</Badge></td>
+                  <tr key={k} className="rowlink" onClick={() => nav("exposures", `status:${k}`)}><td><Badge>{k}</Badge></td>
                     <td className="num">{(ageing.countByStatus || {})[k] || 0}</td>
                     <td className="num">{fmt.num(ageing.avgAgeDays[k], 1)}</td></tr>
                 ))}
@@ -170,7 +172,7 @@ export default function Mis() {
 
       <ConcentrationStressCard />
 
-      <Card title="ECL by stage × jurisdiction" sub="Reported provision per jurisdiction policy (max(ECL, IRAC) for IN-RBI; ECL only for AE-CBUAE).">
+      <Card title="ECL by stage × jurisdiction" sub="Reported provision per jurisdiction policy (max(ECL, IRAC) for IN-RBI; ECL only for AE-CBUAE). Click a row to list that jurisdiction's exposures.">
         {ecl.loading ? <div className="loading">Loading…</div> :
           !ecl.data?.byJurisdictionStage || Object.keys(ecl.data.byJurisdictionStage).length === 0 ? <div className="muted">No exposures booked.</div> : (
             <table>
@@ -180,7 +182,7 @@ export default function Mis() {
                   const s = stages as Record<string, number>;
                   const total = (s.STAGE_1 || 0) + (s.STAGE_2 || 0) + (s.STAGE_3 || 0);
                   return (
-                    <tr key={j}>
+                    <tr key={j} className="rowlink" onClick={() => nav("exposures", `jurisdiction:${j}`)}>
                       <td>{j}</td>
                       <td className="num">{fmt.money(s.STAGE_1 || 0, "")}</td>
                       <td className="num">{fmt.money(s.STAGE_2 || 0, "")}</td>
@@ -198,7 +200,7 @@ export default function Mis() {
 }
 
 type DistRow = { key: string; ead: number };
-function DistTable({ id, map }: { id: string; map: Record<string, number> | undefined }) {
+function DistTable({ id, map, onPick }: { id: string; map: Record<string, number> | undefined; onPick?: (key: string) => void }) {
   if (!map || Object.keys(map).length === 0) return <div className="muted">—</div>;
   const total = Object.values(map).reduce((a, b) => a + b, 0);
   const rows: DistRow[] = Object.entries(map).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ key: k, ead: v }));
@@ -216,7 +218,7 @@ function DistTable({ id, map }: { id: string; map: Record<string, number> | unde
       ),
     },
   ];
-  return <DataTable id={id} columns={cols} rows={rows} rowKey={(r) => r.key} />;
+  return <DataTable id={id} columns={cols} rows={rows} rowKey={(r) => r.key} onRowClick={onPick ? (r) => onPick(r.key) : undefined} />;
 }
 
 type CountRow = { key: string; count: number };

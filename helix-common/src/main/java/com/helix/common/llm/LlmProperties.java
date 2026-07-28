@@ -22,7 +22,9 @@ import java.util.Map;
  * <p>Scalar keys bind from environment variables via Spring relaxed binding
  * ({@code HELIX_LLM_PROVIDER}, {@code HELIX_LLM_BASE_URL}, {@code HELIX_LLM_API_KEY},
  * {@code HELIX_LLM_MODEL}, {@code HELIX_LLM_TIMEOUT_MS}, {@code HELIX_LLM_MAX_TOKENS},
- * {@code HELIX_LLM_TEMPERATURE}). Per-capability overrides ({@link #capabilityModels})
+ * {@code HELIX_LLM_TEMPERATURE}, and the runtime TLS-trust keys {@code HELIX_LLM_CA_BUNDLE},
+ * {@code HELIX_LLM_TRUST_STORE}, {@code HELIX_LLM_TRUST_STORE_PASSWORD},
+ * {@code HELIX_LLM_INSECURE_SKIP_VERIFY}). Per-capability overrides ({@link #capabilityModels})
  * are best set in {@code application.yml} / properties, e.g.
  * {@code helix.llm.capability-models.copilot}.</p>
  *
@@ -62,6 +64,32 @@ public class LlmProperties {
     private String azureApiVersion = "2024-02-15-preview";
 
     /**
+     * Runtime CA-trust for the LLM endpoint's TLS chain — so a corporate/root CA that is NOT in the
+     * JVM truststore can be trusted WITHOUT truststore surgery or a restart. Either a path to a PEM
+     * file OR the inline PEM text itself (one or more {@code -----BEGIN CERTIFICATE-----} blocks).
+     * When set, {@link HttpLlmClient} trusts the system default CAs PLUS this CA (additive, never a
+     * replacement). Blank (default) → default JVM trust, unchanged behaviour. Env: {@code HELIX_LLM_CA_BUNDLE}.
+     */
+    private String caBundle;
+
+    /**
+     * Alternative to {@link #caBundle}: path to a JKS or PKCS12 truststore whose trusted certs are
+     * added ON TOP of the system default CAs. Env: {@code HELIX_LLM_TRUST_STORE}.
+     */
+    private String trustStore;
+
+    /** Password for {@link #trustStore} (blank for a password-less store). Never logged. Env: {@code HELIX_LLM_TRUST_STORE_PASSWORD}. */
+    private String trustStorePassword;
+
+    /**
+     * <b>DEV-ONLY escape hatch — defaults to {@code false}.</b> When {@code true}, TLS certificate and
+     * hostname verification for the LLM endpoint are DISABLED (trust-all). This is insecure and must
+     * never be used in production; prefer {@link #caBundle} / {@link #trustStore}. Its use is logged
+     * (WARN) by {@link HttpLlmClient}. Env: {@code HELIX_LLM_INSECURE_SKIP_VERIFY}.
+     */
+    private boolean insecureSkipVerify = false;
+
+    /**
      * Per-capability model overrides. Keys are capability names used by the callers, e.g.
      * {@code copilot}, {@code doc-extract}, {@code commentary}, {@code screening-rationale},
      * {@code translation}. A missing key falls back to {@link #model}.
@@ -95,6 +123,11 @@ public class LlmProperties {
         return apiKey != null && !apiKey.isBlank();
     }
 
+    /** True when a custom CA bundle or truststore is configured (additive to the system default CAs). */
+    public boolean hasCustomTrust() {
+        return (caBundle != null && !caBundle.isBlank()) || (trustStore != null && !trustStore.isBlank());
+    }
+
     public String getProvider() { return provider; }
     public void setProvider(String provider) { this.provider = provider; }
     public String getBaseUrl() { return baseUrl; }
@@ -113,6 +146,14 @@ public class LlmProperties {
     public void setAnthropicVersion(String anthropicVersion) { this.anthropicVersion = anthropicVersion; }
     public String getAzureApiVersion() { return azureApiVersion; }
     public void setAzureApiVersion(String azureApiVersion) { this.azureApiVersion = azureApiVersion; }
+    public String getCaBundle() { return caBundle; }
+    public void setCaBundle(String caBundle) { this.caBundle = caBundle; }
+    public String getTrustStore() { return trustStore; }
+    public void setTrustStore(String trustStore) { this.trustStore = trustStore; }
+    public String getTrustStorePassword() { return trustStorePassword; }
+    public void setTrustStorePassword(String trustStorePassword) { this.trustStorePassword = trustStorePassword; }
+    public boolean isInsecureSkipVerify() { return insecureSkipVerify; }
+    public void setInsecureSkipVerify(boolean insecureSkipVerify) { this.insecureSkipVerify = insecureSkipVerify; }
     public Map<String, String> getCapabilityModels() { return capabilityModels; }
     public void setCapabilityModels(Map<String, String> capabilityModels) {
         this.capabilityModels = capabilityModels == null ? new LinkedHashMap<>() : capabilityModels;

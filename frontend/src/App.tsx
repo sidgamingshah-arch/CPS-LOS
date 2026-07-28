@@ -22,6 +22,7 @@ import AuditLog from "./pages/AuditLog";
 import Copilot from "./pages/Copilot";
 import Mis from "./pages/Mis";
 import Customer360 from "./pages/Customer360";
+import Exposures from "./pages/Exposures";
 import Cad from "./pages/Cad";
 import Perfection from "./pages/Perfection";
 import Monitoring from "./pages/Monitoring";
@@ -148,6 +149,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "globalcashflow", label: "Global Cash-flow" },
       { key: "exceptions", label: "Exceptions · Ticklers" },
       { key: "customer360", label: "Customer-360" },
+      { key: "exposures", label: "Exposures" },
       { key: "mis", label: "MIS · Reports" },
       { key: "reportbuilder", label: "Ad-hoc Reports" },
       { key: "workflowtracker", label: "Workflow Tracker" },
@@ -217,6 +219,7 @@ const CRUMB: Record<string, string> = {
   globalcashflow: "Global / combined cash-flow · relationship consolidated debt-service across obligor + guarantors + group members · deterministic combined DSCR + per-member contribution · member spreads untouched",
   exceptions: "Unified exception cockpit · read-only rollup of open covenant/MER/CAD/limit/EWS items (best-effort, never mutates a source) · manual ticklers with maker-checker resolve (resolver ≠ owner)",
   customer360: "Borrower 360 · profile · limits · triggers · financials · RAROC · provisioning",
+  exposures: "Booked exposures · filterable book list · drill in from any dashboard tile / composition / concentration · click a row for Customer-360",
   cockpit: "Approver decision cockpit · one read-first screen · rating · pricing · covenants · exposure · AI summary · sticky decision bar",
   risklab: "Advisory overlays · statistical RAG scoring · macro directional impact (non-binding)",
   risknotes: "Independent risk note · risk-function opinion record · draft → submit → review → approve · reassign / reject / reverse · rating of record never moves",
@@ -599,6 +602,7 @@ export default function App() {
             {view === "globalcashflow" && <GlobalCashflow />}
             {view === "exceptions" && <Exceptions />}
             {view === "customer360" && <Customer360 />}
+            {view === "exposures" && <Exposures />}
             {view === "risklab" && <RiskLab />}
             {view === "risknotes" && <RiskNotes />}
             {view === "projections" && <Projections />}
