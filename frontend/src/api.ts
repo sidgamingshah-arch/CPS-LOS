@@ -313,6 +313,10 @@ export const counterparty = {
   resolveUbo: (id: number, body: any, actor: string) =>
     call<any[]>(`/counterparty/api/counterparties/${id}/ubo`, "POST", body, actor),
   ubo: (id: number) => call<any[]>(`/counterparty/api/counterparties/${id}/ubo`, "GET"),
+  // Combined read model: nodes AND edges, so the ownership tree can render on load.
+  uboGraph: (id: number) =>
+    call<{ nodes: any[]; edges: { parentKey: string; childKey: string; ownershipPct: number }[] }>(
+      `/counterparty/api/counterparties/${id}/ubo/graph`, "GET"),
   ingestScreening: (id: number, envelope: any, actor: string) =>
     call<any>(`/counterparty/api/counterparties/${id}/ingest/screening`, "POST", envelope, actor),
   // lifecycle (D9): governed CLOSED transition + deterministic re-KYC sweep

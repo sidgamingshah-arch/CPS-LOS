@@ -85,4 +85,12 @@ public class ExposureRecord {
 
     @UpdateTimestamp
     private Instant updatedAt;
+
+    /**
+     * Latest computed ECL stage (STAGE_1/2/3) — NOT persisted. Populated best-effort by the list/read
+     * services (same deterministic {@code eclEngine.compute} the summary uses) so the portfolio
+     * dashboard can drill an IFRS-9 stage down to the exposures in it. Null when ECL can't be computed.
+     */
+    @jakarta.persistence.Transient
+    private String stage;
 }

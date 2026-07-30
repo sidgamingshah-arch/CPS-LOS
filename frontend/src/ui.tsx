@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useCodes } from "./code-values";
 
-export function Card({ title, sub, right, children }: {
+export function Card({ title, sub, right, children, id }: {
   title?: string; sub?: string; right?: React.ReactNode; children: React.ReactNode;
+  /** Optional DOM id — lets dashboard KPI tiles scroll to a specific card. */
+  id?: string;
 }) {
   return (
-    <div className="card">
+    <div className="card" id={id}>
       {(title || right) && (
         <div className="flexbetween">
           <div>{title && <h3>{title}</h3>}{sub && <div className="sub">{sub}</div>}</div>
@@ -17,9 +19,23 @@ export function Card({ title, sub, right, children }: {
   );
 }
 
-export function Stat({ label, value, delta, tone }: { label: string; value: React.ReactNode; delta?: string; tone?: string }) {
+export function Stat({ label, value, delta, tone, onClick, title }: {
+  label: string; value: React.ReactNode; delta?: string; tone?: string;
+  /** When set, the whole tile becomes a keyboard-accessible drill-down control. */
+  onClick?: () => void; title?: string;
+}) {
+  const clickable = !!onClick;
   return (
-    <div className="card stat">
+    <div
+      className={`card stat${clickable ? " stat-click" : ""}`}
+      title={title}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={clickable ? (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
+      } : undefined}
+    >
       <div className="label">{label}</div>
       <div className="value">{value}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
@@ -1295,6 +1311,166 @@ export function CodeSelect({
   return (
     <Select value={value} onChange={onChange} options={opts} placeholder={placeholder}
       autoSingle={autoSingle} disabled={disabled} ariaLabel={ariaLabel} id={id} className={className} />
+  );
+}
+
+/* ============================================================================
+   DatePicker — a dependency-free, keyboard-navigable calendar that replaces the
+   native <input type="date"> (whose popup is browser-dependent and often clumsy).
+   Contract mirrors Select so it drops straight into <Field>: value is an ISO
+   "YYYY-MM-DD" string (what every backend already consumes), onChange(v) with
+   v === "" meaning cleared. Supports min/max (ISO strings), a Today shortcut, and
+   full arrow-key / PageUp-Down / Enter / Esc navigation with proper ARIA roles.
+   ========================================================================== */
+
+const DP_WD = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const DP_MO = ["January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"];
+function dpPad2(n: number) { return n < 10 ? `0${n}` : `${n}`; }
+function dpToISO(y: number, m: number, d: number) { return `${y}-${dpPad2(m + 1)}-${dpPad2(d)}`; } // m is 0-based
+function dpParse(s?: string): { y: number; m: number; d: number } | null {
+  if (!s) return null;
+  const mt = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  return mt ? { y: +mt[1], m: +mt[2] - 1, d: +mt[3] } : null;
+}
+function dpFmt(s?: string): string {
+  const p = dpParse(s);
+  return p ? `${dpPad2(p.d)} ${DP_MO[p.m].slice(0, 3)} ${p.y}` : "";
+}
+function dpNormMonth(y: number, m: number): { y: number; m: number } {
+  const d = new Date(y, m, 1);
+  return { y: d.getFullYear(), m: d.getMonth() };
+}
+
+export function DatePicker({
+  value, onChange, disabled, ariaLabel, id, className, min, max, placeholder = "Select date",
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+  id?: string;
+  className?: string;
+  /** ISO YYYY-MM-DD bounds; days outside are disabled. */
+  min?: string;
+  max?: string;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const now = new Date();
+  const todayISO = dpToISO(now.getFullYear(), now.getMonth(), now.getDate());
+  const [view, setView] = useState(() => {
+    const p = dpParse(value);
+    return p ? { y: p.y, m: p.m } : { y: now.getFullYear(), m: now.getMonth() };
+  });
+  const [focusISO, setFocusISO] = useState<string>(dpParse(value) ? value : todayISO);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+
+  // Follow the value when it changes externally (form load / reset).
+  useEffect(() => { const p = dpParse(value); if (p) setView({ y: p.y, m: p.m }); }, [value]);
+
+  // Close on outside click.
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
+  // Keep DOM focus on the roving day when navigating by keyboard.
+  useEffect(() => {
+    if (!open || !gridRef.current) return;
+    const el = gridRef.current.querySelector<HTMLButtonElement>(`button[data-iso="${focusISO}"]`);
+    el?.focus();
+  }, [open, focusISO, view.y, view.m]);
+
+  const outOfRange = (iso: string) => (!!min && iso < min) || (!!max && iso > max);
+  const commit = (iso: string) => { if (outOfRange(iso)) return; onChange(iso); setOpen(false); };
+  const moveFocus = (deltaDays: number) => {
+    const p = dpParse(focusISO);
+    if (!p) return;
+    const d = new Date(p.y, p.m, p.d + deltaDays);
+    setFocusISO(dpToISO(d.getFullYear(), d.getMonth(), d.getDate()));
+    setView({ y: d.getFullYear(), m: d.getMonth() });
+  };
+  const onGridKey = (e: React.KeyboardEvent) => {
+    switch (e.key) {
+      case "ArrowLeft": e.preventDefault(); moveFocus(-1); break;
+      case "ArrowRight": e.preventDefault(); moveFocus(1); break;
+      case "ArrowUp": e.preventDefault(); moveFocus(-7); break;
+      case "ArrowDown": e.preventDefault(); moveFocus(7); break;
+      case "PageUp": e.preventDefault(); setView((v) => dpNormMonth(v.y, v.m - 1)); break;
+      case "PageDown": e.preventDefault(); setView((v) => dpNormMonth(v.y, v.m + 1)); break;
+      case "Enter": case " ": e.preventDefault(); commit(focusISO); break;
+      case "Escape": e.preventDefault(); setOpen(false); break;
+    }
+  };
+  const openPopup = () => {
+    if (disabled) return;
+    if (!open) {
+      const start = dpParse(value) ? value : todayISO;   // never focus a non-ISO value
+      setFocusISO(start);
+      const p = dpParse(start)!;   // start is a valid ISO by construction
+      setView({ y: p.y, m: p.m });
+    }
+    setOpen((o) => !o);
+  };
+
+  const dim = new Date(view.y, view.m + 1, 0).getDate();
+  const lead = new Date(view.y, view.m, 1).getDay();
+  const cells: (number | null)[] = [];
+  for (let i = 0; i < lead; i++) cells.push(null);
+  for (let d = 1; d <= dim; d++) cells.push(d);
+  while (cells.length % 7 !== 0) cells.push(null);
+
+  return (
+    <div className={`datepicker${className ? ` ${className}` : ""}`} ref={wrapRef}>
+      <button
+        type="button" id={id} className="dp-trigger" aria-label={ariaLabel}
+        aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={openPopup}
+      >
+        <span className={value ? "" : "dp-ph"}>{value ? dpFmt(value) : placeholder}</span>
+        <span className="dp-ico" aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div className="dp-pop" role="dialog" aria-label={ariaLabel || "Choose a date"}>
+          <div className="dp-head">
+            <button type="button" className="dp-nav" aria-label="Previous year" onClick={() => setView((v) => dpNormMonth(v.y - 1, v.m))}>«</button>
+            <button type="button" className="dp-nav" aria-label="Previous month" onClick={() => setView((v) => dpNormMonth(v.y, v.m - 1))}>‹</button>
+            <div className="dp-title" aria-live="polite">{DP_MO[view.m]} {view.y}</div>
+            <button type="button" className="dp-nav" aria-label="Next month" onClick={() => setView((v) => dpNormMonth(v.y, v.m + 1))}>›</button>
+            <button type="button" className="dp-nav" aria-label="Next year" onClick={() => setView((v) => dpNormMonth(v.y + 1, v.m))}>»</button>
+          </div>
+          <div className="dp-wd">{DP_WD.map((w) => <span key={w}>{w}</span>)}</div>
+          <div className="dp-grid" role="grid" ref={gridRef} onKeyDown={onGridKey}>
+            {cells.map((d, i) => {
+              if (d == null) return <span key={i} className="dp-empty" aria-hidden="true" />;
+              const iso = dpToISO(view.y, view.m, d);
+              const isSel = iso === value;
+              const isToday = iso === todayISO;
+              const isFocus = iso === focusISO;
+              const dis = outOfRange(iso);
+              return (
+                <button
+                  key={i} type="button" data-iso={iso} role="gridcell"
+                  aria-selected={isSel} aria-current={isToday ? "date" : undefined}
+                  tabIndex={isFocus ? 0 : -1} disabled={dis}
+                  className={`dp-day${isSel ? " sel" : ""}${isToday ? " today" : ""}`}
+                  onClick={() => commit(iso)}
+                >{d}</button>
+              );
+            })}
+          </div>
+          <div className="dp-foot">
+            <button type="button" className="dp-quick" disabled={outOfRange(todayISO)} onClick={() => commit(todayISO)}>Today</button>
+            {value && <button type="button" className="dp-quick dp-clear" onClick={() => { onChange(""); setOpen(false); }}>Clear</button>}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -12,6 +12,7 @@ import com.helix.counterparty.dto.Dtos.ExtractDocRequest;
 import com.helix.counterparty.dto.Dtos.HumanRationaleRequest;
 import com.helix.counterparty.dto.Dtos.HygieneResult;
 import com.helix.counterparty.dto.Dtos.ProfilePrefillRequest;
+import com.helix.counterparty.dto.Dtos.UboGraph;
 import com.helix.counterparty.dto.Dtos.UboStructureRequest;
 import com.helix.counterparty.dto.IngestDtos.RawScreeningPayload;
 import com.helix.counterparty.entity.Counterparty;
@@ -199,6 +200,16 @@ public class CounterpartyController {
     @GetMapping("/{id}/ubo")
     public List<UboNode> uboGraph(@PathVariable Long id) {
         return ubo.graph(id);
+    }
+
+    /**
+     * Combined UBO read model — nodes AND the persisted ownership edges — so the frontend can
+     * render the ownership tree on load. The node-only {@code GET /{id}/ubo} above is preserved
+     * unchanged for back-compat. Pure read; no audit stamp (matches the node-only GET).
+     */
+    @GetMapping("/{id}/ubo/graph")
+    public UboGraph uboGraphDetail(@PathVariable Long id) {
+        return ubo.graphDetail(id);
     }
 
     // ---- screening ----

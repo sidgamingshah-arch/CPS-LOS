@@ -4,6 +4,8 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.counterparty.dto.Dtos.UboEdgeView;
+import com.helix.counterparty.dto.Dtos.UboGraph;
 import com.helix.counterparty.dto.Dtos.UboStructureRequest;
 import com.helix.counterparty.entity.UboEdge;
 import com.helix.counterparty.entity.UboNode;
@@ -225,5 +227,19 @@ public class UboService {
     @Transactional(readOnly = true)
     public List<UboNode> graph(Long counterpartyId) {
         return nodes.findByCounterpartyId(counterpartyId);
+    }
+
+    /**
+     * Combined read model: the resolved nodes AND the persisted ownership edges, so the frontend
+     * can render the ownership tree on load. Pure read — the resolver, thresholds and
+     * effective-ownership maths are untouched; {@link #graph(Long)} stays as the node-only view.
+     */
+    @Transactional(readOnly = true)
+    public UboGraph graphDetail(Long counterpartyId) {
+        List<UboNode> nodeList = nodes.findByCounterpartyId(counterpartyId);
+        List<UboEdgeView> edgeList = edges.findByCounterpartyId(counterpartyId).stream()
+                .map(e -> new UboEdgeView(e.getParentKey(), e.getChildKey(), e.getOwnershipPct()))
+                .toList();
+        return new UboGraph(nodeList, edgeList);
     }
 }

@@ -115,6 +115,20 @@ public class LlmConfigClient {
         e.setTemperature(dbl(p.get("temperature"), boot.getTemperature()));
         e.setAnthropicVersion(str(p.get("anthropicVersion"), boot.getAnthropicVersion()));
         e.setAzureApiVersion(str(p.get("azureApiVersion"), boot.getAzureApiVersion()));
+        // Runtime TLS-trust keys — a corporate/root CA can be pointed at from the LLM_CONFIG master
+        // (no truststore surgery, no restart). caBundle = PEM path or inline PEM; trustStore = a JKS/
+        // PKCS12 path; insecureSkipVerify is the DEV-ONLY trust-all toggle (defaults false / boot value).
+        e.setCaBundle(str(p.get("caBundle"), boot.getCaBundle()));
+        e.setTrustStore(str(p.get("trustStore"), boot.getTrustStore()));
+        // trustStorePassword may be stored ENCRYPTED at rest (like apiKey); decrypt() is legacy-tolerant
+        // (returns a plaintext value verbatim), so a boot value or a hand-set plaintext master value works.
+        Object masterTsp = p.get("trustStorePassword");
+        if (masterTsp != null && !String.valueOf(masterTsp).isBlank()) {
+            e.setTrustStorePassword(EncryptedStringConverter.decrypt(String.valueOf(masterTsp)));
+        } else {
+            e.setTrustStorePassword(boot.getTrustStorePassword());
+        }
+        e.setInsecureSkipVerify(bool(p.get("insecureSkipVerify"), boot.isInsecureSkipVerify()));
         Object cm = p.get("capabilityModels");
         if (cm instanceof Map<?, ?> m) {
             Map<String, String> models = new LinkedHashMap<>();
@@ -142,5 +156,11 @@ public class LlmConfigClient {
 
     private static double dbl(Object o, double def) {
         return o instanceof Number n ? n.doubleValue() : def;
+    }
+
+    private static boolean bool(Object o, boolean def) {
+        if (o instanceof Boolean b) return b;
+        if (o instanceof String s && !s.isBlank()) return Boolean.parseBoolean(s.trim());
+        return def;
     }
 }

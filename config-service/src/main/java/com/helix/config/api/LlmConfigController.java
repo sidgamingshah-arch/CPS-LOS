@@ -33,7 +33,11 @@ public class LlmConfigController {
     // Non-secret, editable fields (apiKey handled separately, write-only).
     private static final List<String> FIELDS = List.of(
             "provider", "baseUrl", "model", "timeoutMs", "maxTokens", "temperature",
-            "anthropicVersion", "azureApiVersion", "capabilityModels");
+            "anthropicVersion", "azureApiVersion", "capabilityModels",
+            // Endpoint TLS trust (R6): let admins point the LLM client at a corporate CA at runtime
+            // instead of hand-editing the JVM truststore + restarting. trustStorePassword is handled
+            // separately (write-only, encrypted at rest like apiKey).
+            "caBundle", "trustStore", "insecureSkipVerify");
 
     private final MasterDataService masters;
     private final AuditService audit;
@@ -66,6 +70,12 @@ public class LlmConfigController {
         out.put("anthropicVersion", p.getOrDefault("anthropicVersion", "2023-06-01"));
         out.put("azureApiVersion", p.getOrDefault("azureApiVersion", "2024-02-15-preview"));
         out.put("capabilityModels", p.getOrDefault("capabilityModels", Map.of()));
+        // Endpoint TLS trust (R6) — non-secret fields returned as-is; the password is write-only.
+        out.put("caBundle", p.getOrDefault("caBundle", ""));
+        out.put("trustStore", p.getOrDefault("trustStore", ""));
+        out.put("insecureSkipVerify", p.getOrDefault("insecureSkipVerify", false));
+        Object tsp = p.get("trustStorePassword");
+        out.put("trustStorePasswordSet", tsp != null && !String.valueOf(tsp).isBlank());
         Object key = p.get("apiKey");
         out.put("apiKeySet", key != null && !String.valueOf(key).isBlank());
         return out;
@@ -91,6 +101,13 @@ public class LlmConfigController {
         if (apiKeyChanged) {
             next.put("apiKey", EncryptedStringConverter.encrypt(String.valueOf(newKey)));
         }
+        // trust-store password: same write-only, encrypted-at-rest treatment as apiKey (a blank keeps
+        // the stored one). LlmConfigClient.overlay decrypts it tolerantly on consumption.
+        Object newTsp = body.get("trustStorePassword");
+        boolean tspChanged = newTsp != null && !String.valueOf(newTsp).isBlank();
+        if (tspChanged) {
+            next.put("trustStorePassword", EncryptedStringConverter.encrypt(String.valueOf(newTsp)));
+        }
         // Intentional maker-checker exemption: LLM_CONFIG is an infrastructure toggle with no
         // credit consequence (it never touches an authoritative figure — provider none keeps every
         // capability deterministic), so it is written active in one step rather than through the
@@ -101,7 +118,10 @@ public class LlmConfigController {
         audit.human(actor, "LLM_CONFIG_UPDATED", "LlmConfig", KEY,
                 "Updated LLM configuration (provider %s)".formatted(provider),
                 Map.of("provider", provider, "model", String.valueOf(next.getOrDefault("model", "")),
-                        "apiKeyChanged", newKey != null && !String.valueOf(newKey).isBlank()));
+                        "apiKeyChanged", apiKeyChanged,
+                        // The dev-only insecure toggle is explicitly recorded whenever config is written.
+                        "insecureSkipVerify", next.getOrDefault("insecureSkipVerify", false),
+                        "trustStorePasswordChanged", tspChanged));
         return get();
     }
 }

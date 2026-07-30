@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { config, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Field, useAsync } from "../ui";
+import { Badge, Button, Card, DatePicker, Field, useAsync } from "../ui";
 import { JsonDiff, NumberInput, PayloadEditor, PayloadView, RationaleBox } from "../config-forms";
 
 const TYPES = [
@@ -192,7 +192,7 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
           <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. rbi_pricing_v2" />
         </Field>
         <Field label="Effective from" required>
-          <input type="date" value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} />
+          <DatePicker value={effectiveFrom} onChange={setEffectiveFrom} />
         </Field>
       </div>
 

@@ -1045,6 +1045,181 @@ public class MasterSeeder implements CommandLineRunner {
         // Sort direction — tiny, used by the report builder.
         codes("SORT_DIRECTION", "Sort direction",
                 v("DESC", "Descending"), v("ASC", "Ascending"));
+
+        // Constitution / legal form of the counterparty.
+        codes("LEGAL_FORM", "Legal form / constitution",
+                vd("PRIVATE_LTD", "Private Limited"),
+                v("PUBLIC_LTD", "Public Limited"),
+                v("LLP", "LLP"),
+                v("PARTNERSHIP", "Partnership"),
+                v("SOLE_PROPRIETOR", "Sole Proprietor"),
+                v("TRUST", "Trust"),
+                v("SOCIETY", "Society"),
+                v("HUF", "HUF"),
+                v("COOPERATIVE", "Cooperative"),
+                v("SECTION_8", "Section 8 Company"),
+                v("BRANCH_OFFICE", "Branch Office"),
+                v("GOVERNMENT", "Government"));
+        // Ownership type.
+        codes("OWNERSHIP_TYPE", "Ownership type",
+                vd("PRIVATE", "Private"),
+                v("PUBLIC", "Public"),
+                v("GOVERNMENT", "Government"),
+                v("FOREIGN", "Foreign"),
+                v("JOINT_VENTURE", "Joint Venture"),
+                v("PSU", "PSU"));
+        // Listing status.
+        codes("LISTING_STATUS", "Listing status",
+                vd("UNLISTED", "Unlisted"),
+                v("LISTED", "Listed"));
+        // Industry classification scheme.
+        codes("INDUSTRY_CODE_TYPE", "Industry code type",
+                vd("NIC", "NIC"),
+                v("SIC", "SIC"),
+                v("NAICS", "NAICS"),
+                v("ISIC", "ISIC"));
+        // FATCA classification.
+        codes("FATCA_STATUS", "FATCA status",
+                vd("NON_US", "Non-US"),
+                v("US_PERSON", "US Person"),
+                v("EXEMPT", "Exempt"),
+                v("NON_PARTICIPATING_FFI", "Non-participating FFI"),
+                v("PARTICIPATING_FFI", "Participating FFI"));
+        // CRS classification.
+        codes("CRS_STATUS", "CRS status",
+                vd("NON_REPORTABLE", "Non-reportable"),
+                v("REPORTABLE", "Reportable"),
+                v("EXEMPT", "Exempt"));
+        // Priority-sector lending category.
+        codes("PRIORITY_SECTOR_CATEGORY", "Priority-sector category",
+                vd("NON_PRIORITY", "Non-priority"),
+                v("AGRICULTURE", "Agriculture"),
+                v("MSME", "MSME"),
+                v("EXPORT_CREDIT", "Export credit"),
+                v("EDUCATION", "Education"),
+                v("HOUSING", "Housing"),
+                v("RENEWABLE_ENERGY", "Renewable energy"),
+                v("SOCIAL_INFRA", "Social infrastructure"));
+        // Address type.
+        codes("ADDRESS_TYPE", "Address type",
+                vd("REGISTERED", "Registered"),
+                v("CORPORATE", "Corporate"),
+                v("COMMUNICATION", "Communication"),
+                v("FACTORY", "Factory"),
+                v("BRANCH", "Branch"),
+                v("RESIDENTIAL", "Residential"));
+        // External rating outlook.
+        codes("RATING_OUTLOOK", "Rating outlook",
+                vd("STABLE", "Stable"),
+                v("POSITIVE", "Positive"),
+                v("NEGATIVE", "Negative"),
+                v("DEVELOPING", "Developing"),
+                v("RATING_WATCH", "Rating watch"));
+        // Person / individual role type.
+        codes("PERSON_TYPE", "Person type",
+                vd("DIRECTOR", "Director"),
+                v("PARTNER", "Partner"),
+                v("TRUSTEE", "Trustee"),
+                v("KARTA", "Karta"),
+                v("PROMOTER", "Promoter"),
+                v("AUTHORISED_SIGNATORY", "Authorised signatory"),
+                v("KEY_MANAGEMENT", "Key management personnel"),
+                v("BENEFICIAL_OWNER", "Beneficial owner"));
+        // Shareholding holder category.
+        codes("HOLDER_CATEGORY", "Holder category",
+                vd("PROMOTER", "Promoter"),
+                v("PROMOTER_GROUP", "Promoter group"),
+                v("PUBLIC", "Public"),
+                v("INSTITUTIONAL", "Institutional"),
+                v("FOREIGN", "Foreign"),
+                v("EMPLOYEE", "Employee"),
+                v("OTHER", "Other"));
+        // Inter-entity relationship type.
+        codes("RELATIONSHIP_TYPE", "Relationship type",
+                vd("SUBSIDIARY", "Subsidiary"),
+                v("HOLDING", "Holding"),
+                v("ASSOCIATE", "Associate"),
+                v("JOINT_VENTURE", "Joint venture"),
+                v("SISTER_CONCERN", "Sister concern"),
+                v("GROUP_COMPANY", "Group company"),
+                v("AFFILIATE", "Affiliate"));
+        // Banking arrangement.
+        codes("BANKING_ARRANGEMENT", "Banking arrangement",
+                vd("SOLE", "Sole banking"),
+                v("MULTIPLE", "Multiple banking"),
+                v("CONSORTIUM", "Consortium"),
+                v("JOINT_LENDING", "Joint lending"));
+        // Credit bureau.
+        codes("BUREAU_NAME", "Credit bureau",
+                vd("CIBIL", "CIBIL"),
+                v("EXPERIAN", "Experian"),
+                v("EQUIFAX", "Equifax"),
+                v("CRIF_HIGHMARK", "CRIF High Mark"));
+        // External rating agency.
+        codes("RATING_AGENCY", "Rating agency",
+                vd("CRISIL", "CRISIL"),
+                v("ICRA", "ICRA"),
+                v("CARE", "CARE"),
+                v("INDIA_RATINGS", "India Ratings"),
+                v("BRICKWORK", "Brickwork"),
+                v("S_AND_P", "S&P"),
+                v("MOODYS", "Moody's"),
+                v("FITCH", "Fitch"));
+        // Defaulter / stress classification.
+        codes("DEFAULTER_STATUS", "Defaulter status",
+                vd("NONE", "None"),
+                v("SMA_0", "SMA-0"),
+                v("SMA_1", "SMA-1"),
+                v("SMA_2", "SMA-2"),
+                v("NPA", "NPA"),
+                v("WILFUL_DEFAULTER", "Wilful defaulter"),
+                v("SUIT_FILED", "Suit filed"));
+        // MSME classification.
+        codes("MSME_CATEGORY", "MSME category",
+                vd("NOT_MSME", "Not MSME"),
+                v("MICRO", "Micro"),
+                v("SMALL", "Small"),
+                v("MEDIUM", "Medium"));
+        // Customer AML/KYC risk category.
+        codes("CUSTOMER_RISK_CATEGORY", "Customer risk category",
+                vd("LOW", "Low"),
+                v("MEDIUM", "Medium"),
+                v("HIGH", "High"));
+        // Currencies (ISO-4217).
+        codes("CURRENCY", "Currencies",
+                vd("INR", "Indian Rupee"),
+                v("USD", "US Dollar"),
+                v("EUR", "Euro"),
+                v("GBP", "Pound Sterling"),
+                v("JPY", "Japanese Yen"),
+                v("AED", "UAE Dirham"),
+                v("SGD", "Singapore Dollar"),
+                v("CHF", "Swiss Franc"),
+                v("AUD", "Australian Dollar"),
+                v("CAD", "Canadian Dollar"));
+        // Facility purpose.
+        codes("PURPOSE", "Facility purpose",
+                vd("WORKING_CAPITAL", "Working capital"),
+                v("TERM_LOAN_CAPEX", "Term loan / capex"),
+                v("PROJECT_FINANCE", "Project finance"),
+                v("TRADE_FINANCE", "Trade finance"),
+                v("ACQUISITION", "Acquisition"),
+                v("REFINANCE", "Refinance"),
+                v("GENERAL_CORPORATE", "General corporate"),
+                v("BRIDGE", "Bridge"),
+                v("LC_BG", "LC / BG"));
+        // Credit products.
+        codes("PRODUCT", "Credit products",
+                vd("CASH_CREDIT", "Cash credit"),
+                v("OVERDRAFT", "Overdraft"),
+                v("WCDL", "WCDL"),
+                v("TERM_LOAN", "Term loan"),
+                v("LETTER_OF_CREDIT", "Letter of credit"),
+                v("BANK_GUARANTEE", "Bank guarantee"),
+                v("BILL_DISCOUNTING", "Bill discounting"),
+                v("EXPORT_PACKING_CREDIT", "Export packing credit"),
+                v("BUYERS_CREDIT", "Buyer's credit"),
+                v("INVOICE_FINANCING", "Invoice financing"));
     }
 
     /** Seed one CODE_VALUE record per domain. {@code values} ARE the dropdown options
@@ -1063,6 +1238,12 @@ public class MasterSeeder implements CommandLineRunner {
 
     private Map<String, Object> v(String code, String label) {
         return map("code", code, "label", label);
+    }
+
+    /** Like {@link #v} but flags this value as the domain default ({@code default:true}) — the
+     *  CodeValue resolver surfaces it as {@code isDefault} so CodeSelect pre-selects it. */
+    private Map<String, Object> vd(String code, String label) {
+        return map("code", code, "label", label, "default", true);
     }
 
     private Map<String, Object> vs(String code, String label, double score) {

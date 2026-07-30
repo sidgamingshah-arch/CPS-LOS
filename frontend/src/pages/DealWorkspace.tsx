@@ -849,7 +849,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
               {Object.keys(PRODUCTS).map((c) => <option key={c}>{c}</option>)}
             </select>
           </Field>
-          <Field label="Product"><input value={s.productType} onChange={(e) => setS({ ...s, productType: e.target.value })} /></Field>
+          <Field label="Product"><CodeSelect domain="PRODUCT" value={s.productType} onChange={(v) => setS({ ...s, productType: v })} /></Field>
           <Field label="Amount"><input type="number" value={s.amount} onChange={(e) => setS({ ...s, amount: +e.target.value })} /></Field>
           <Field label="Interchangeable group (blank = hard cap)">
             <input value={s.interchangeableGroup || ""} onChange={(e) => setS({ ...s, interchangeableGroup: e.target.value })} placeholder="e.g. WC_FUNDED" />
@@ -886,7 +886,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           </Field>
           <Field label="Amount"><input type="number" value={v.amount} onChange={(e) => setV({ ...v, amount: +e.target.value })} /></Field>
           <Field label="Tenor (months)"><input type="number" value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: +e.target.value })} /></Field>
-          <Field label="Purpose"><input value={v.purpose} onChange={(e) => setV({ ...v, purpose: e.target.value })} /></Field>
+          <Field label="Purpose"><CodeSelect domain="PURPOSE" value={v.purpose} onChange={(val) => setV({ ...v, purpose: val })} /></Field>
         </div>
         <div className="btnrow">
           <Button onClick={() => run(() => origination.updateFacility(f.id, v, actor), "Facility updated").then(onDone)}>Save facility</Button>

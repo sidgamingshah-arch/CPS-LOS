@@ -1,9 +1,10 @@
+import { useMemo } from "react";
 import { portfolio, risk, mis, fmt } from "../api";
 import { useApp } from "../app-context";
 import { Badge, Button, Card, type Col, DataTable, DeterministicBadge, Stat, useAsync } from "../ui";
 
 export default function Dashboard() {
-  const { actor, notify } = useApp();
+  const { actor, notify, nav } = useApp();
   const summary = useAsync(() => portfolio.summary(), []);
   const conc = useAsync(() => portfolio.concentration("IN-RBI"), []);
   const watch = useAsync(() => portfolio.watchlist(), []);
@@ -13,10 +14,12 @@ export default function Dashboard() {
   const dash = useAsync(() => mis.dashboard(), []);
   const p360 = useAsync(() => mis.portfolio360(), []);
   const multi = useAsync(() => portfolio.concentrationMulti("IN-RBI"), []);
+  // Backs the single-name concentration drill-down (counterparty name -> a deal reference).
+  const expo = useAsync(() => portfolio.exposures(), []);
 
   const reloadAll = () => {
     summary.reload(); conc.reload(); watch.reload(); stress.reload(); overrides.reload();
-    dash.reload(); p360.reload(); multi.reload();
+    dash.reload(); p360.reload(); multi.reload(); expo.reload();
   };
 
   const scanAll = async () => {
@@ -36,6 +39,20 @@ export default function Dashboard() {
   };
 
   const s = summary.data;
+
+  // Drill helpers — every KPI tile / composition row / concentration line is now clickable.
+  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const nameToRef = useMemo(() => {
+    const m: Record<string, string> = {};
+    (expo.data ?? []).forEach((e: any) => {
+      if (e.counterpartyName && e.applicationReference && !m[e.counterpartyName]) m[e.counterpartyName] = e.applicationReference;
+    });
+    return m;
+  }, [expo.data]);
+  const drillName = (l: any) => {
+    const r = nameToRef[l.label] || nameToRef[l.key];
+    if (r) nav("customer360", r); else nav("exposures", `name:${l.label}`);
+  };
 
   // ---- derived KPIs from the one-shot MIS dashboard payload (all deterministic) ----
   const comp = dash.data?.composition || {};
@@ -88,10 +105,10 @@ export default function Dashboard() {
   return (
     <div className="grid">
       <div className="grid cols-4">
-        <Stat label="Booked exposures" value={s ? s.exposureCount : "—"} />
-        <Stat label="Total EAD" value={s ? fmt.money(s.totalEad) : "—"} />
-        <Stat label="Total RWA" value={s ? fmt.money(s.totalRwa) : "—"} />
-        <Stat label="Reported provision (ECL/IRAC)" value={s ? fmt.money(s.totalReportedProvision) : "—"} />
+        <Stat label="Booked exposures" value={s ? s.exposureCount : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+        <Stat label="Total EAD" value={s ? fmt.money(s.totalEad) : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+        <Stat label="Total RWA" value={s ? fmt.money(s.totalRwa) : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+        <Stat label="Reported provision (ECL/IRAC)" value={s ? fmt.money(s.totalReportedProvision) : "—"} onClick={() => scrollTo("dash-staging")} title="Jump to ECL staging" />
       </div>
 
       {/* Expanded credit-portfolio KPIs — deterministic MIS aggregations across the book. */}
@@ -100,17 +117,21 @@ export default function Dashboard() {
           value={variance.averageVariance != null ? fmt.pct(variance.averageVariance, 2) : "—"}
           delta={variance.averageVariance == null ? undefined
             : variance.materialMisses ? `${variance.materialMisses} material miss(es)` : "within tolerance"}
-          tone={variance.materialMisses ? "var(--bad)" : "var(--ok)"} />
+          tone={variance.materialMisses ? "var(--bad)" : "var(--ok)"}
+          onClick={() => scrollTo("dash-raroc")} title="Jump to RAROC variance" />
         <Stat label="Open EWS signals"
           value={wl.openCount ?? 0}
           delta={critical ? `${critical} severe/high` : "none critical"}
-          tone={critical ? "var(--bad)" : "var(--ok)"} />
+          tone={critical ? "var(--bad)" : "var(--ok)"}
+          onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
         <Stat label="Exposures on book"
           value={dash.data ? (comp.exposureCount ?? pipelineCount) : "—"}
-          delta={avgAge != null ? `${fmt.num(avgAge, 0)} avg days on book` : undefined} />
+          delta={avgAge != null ? `${fmt.num(avgAge, 0)} avg days on book` : undefined}
+          onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
         <Stat label="Portfolio spread"
           value={segmentCount ? `${segmentCount} segment${segmentCount === 1 ? "" : "s"}` : "—"}
-          delta={jurisdictionCount ? `${jurisdictionCount} jurisdiction${jurisdictionCount === 1 ? "" : "s"}` : undefined} />
+          delta={jurisdictionCount ? `${jurisdictionCount} jurisdiction${jurisdictionCount === 1 ? "" : "s"}` : undefined}
+          onClick={() => scrollTo("dash-composition")} title="Jump to book composition" />
       </div>
 
       <div className="btnrow">
@@ -121,13 +142,13 @@ export default function Dashboard() {
       </div>
 
       <div className="grid cols-2">
-        <Card title="IFRS 9 / Ind AS 109 staging" sub="Provision split by ECL stage (reported = per-jurisdiction policy).">
+        <Card id="dash-staging" title="IFRS 9 / Ind AS 109 staging" sub="Provision split by ECL stage (reported = per-jurisdiction policy). Click a stage to list its exposures.">
           {s && Object.keys(s.byStage || {}).length ? (
             <table>
               <thead><tr><th>Stage</th><th className="num">Exposures</th><th className="num">Provision</th></tr></thead>
               <tbody>
                 {Object.entries(s.byStage).map(([stage, n]: any) => (
-                  <tr key={stage}>
+                  <tr key={stage} className="rowlink" onClick={() => nav("exposures", `stage:${stage}`)}>
                     <td><Badge kind={stage === "STAGE_3" ? "bad" : stage === "STAGE_2" ? "warn" : "ok"}>{stage}</Badge></td>
                     <td className="num">{n as number}</td>
                     <td className="num">{fmt.money((s.provisionByStage || {})[stage] || 0)}</td>
@@ -138,7 +159,8 @@ export default function Dashboard() {
           ) : <div className="muted">No exposures booked yet. Approve a deal, then book it on the Deals tab.</div>}
         </Card>
 
-        <Card title="Model fit — rating override rate" sub="Override rate is a model-fit signal (PRD §11; alert &gt; 25%).">
+        <Card title="Model fit — rating override rate" sub="Override rate is a model-fit signal (PRD §11; alert &gt; 25%)."
+          right={<Button kind="subtle" onClick={() => nav("risklab")}>Risk Lab →</Button>}>
           {overrides.data ? (
             <>
               <div className="stat"><div className="value">{fmt.pct(overrides.data.overrideRate, 1)}</div>
@@ -153,16 +175,16 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      {/* Book composition — EAD share across segment / grade / jurisdiction. */}
-      <div className="grid cols-3">
-        <Card title="Composition by segment" sub="Total EAD per segment." right={<DeterministicBadge />}>
-          <DistTable map={comp.bySegment} />
+      {/* Book composition — EAD share across segment / grade / jurisdiction. Rows drill to the filtered list. */}
+      <div className="grid cols-3" id="dash-composition">
+        <Card title="Composition by segment" sub="Total EAD per segment — click to list." right={<DeterministicBadge />}>
+          <DistTable map={comp.bySegment} onPick={(k) => nav("exposures", `segment:${k}`)} />
         </Card>
-        <Card title="Composition by final grade" sub="Total EAD per internal grade.">
-          <DistTable map={comp.byGrade} />
+        <Card title="Composition by final grade" sub="Total EAD per internal grade — click to list.">
+          <DistTable map={comp.byGrade} onPick={(k) => nav("exposures", `grade:${k}`)} />
         </Card>
-        <Card title="Composition by jurisdiction" sub="Total EAD per regime.">
-          <DistTable map={comp.byJurisdiction} />
+        <Card title="Composition by jurisdiction" sub="Total EAD per regime — click to list.">
+          <DistTable map={comp.byJurisdiction} onPick={(k) => nav("exposures", `jurisdiction:${k}`)} />
         </Card>
       </div>
 
@@ -176,7 +198,7 @@ export default function Dashboard() {
                 <thead><tr><th>Status</th><th className="num">Count</th><th className="num">Avg age (days)</th></tr></thead>
                 <tbody>
                   {Object.keys(ages).map((k) => (
-                    <tr key={k}>
+                    <tr key={k} className="rowlink" onClick={() => nav("exposures", `status:${k}`)}>
                       <td><Badge>{k}</Badge></td>
                       <td className="num">{counts[k] || 0}</td>
                       <td className="num">{fmt.num(ages[k], 1)}</td>
@@ -188,14 +210,15 @@ export default function Dashboard() {
           )}
         </Card>
 
-        <Card title="RAROC variance — worst by |Δ|"
-          sub="Material miss = |actual − projected| / projected &gt; 25% (PRD §11 model governance).">
+        <Card id="dash-raroc" title="RAROC variance — worst by |Δ|"
+          sub="Material miss = |actual − projected| / projected &gt; 25% (PRD §11 model governance). Click a row for Customer-360.">
           <DataTable
             id="dashboard-raroc-variance"
             columns={varianceCols}
             rows={varianceRows}
             rowKey={(r) => r._k}
             initialPageSize={10}
+            onRowClick={(r) => r.reference && nav("customer360", r.reference)}
             empty={<div className="muted">No actual-RAROC observations yet — compute actuals on the workspace.</div>}
           />
         </Card>
@@ -208,10 +231,10 @@ export default function Dashboard() {
         ) : (
           <>
             <div className="grid cols-4" style={{ marginBottom: 6 }}>
-              <Stat label="Exposures" value={p360.data.exposureCount ?? "—"} />
-              <Stat label="Total EAD" value={p360.data.totalEad != null ? fmt.money(p360.data.totalEad) : "—"} />
-              <Stat label="Total RWA" value={p360.data.totalRwa != null ? fmt.money(p360.data.totalRwa) : "—"} />
-              <Stat label="Open signals" value={p360.data.openSignals ?? 0} />
+              <Stat label="Exposures" value={p360.data.exposureCount ?? "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+              <Stat label="Total EAD" value={p360.data.totalEad != null ? fmt.money(p360.data.totalEad) : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+              <Stat label="Total RWA" value={p360.data.totalRwa != null ? fmt.money(p360.data.totalRwa) : "—"} onClick={() => nav("exposures", "all")} title="Open the full exposure list" />
+              <Stat label="Open signals" value={p360.data.openSignals ?? 0} onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
             </div>
             <div className="grid cols-2">
               <div>
@@ -220,23 +243,23 @@ export default function Dashboard() {
               </div>
               <div>
                 <h4>Exposures by status</h4>
-                <CountTable map={p360.data.byStatus} />
+                <CountTable map={p360.data.byStatus} onPick={(k) => nav("exposures", `status:${k}`)} />
               </div>
             </div>
           </>
         )}
       </Card>
 
-      <Card title="Concentration vs limits" sub={conc.data ? `Total book ${fmt.money(conc.data.totalExposure)} · single-name & sector caps from the active limit pack` : ""}>
+      <Card title="Concentration vs limits" sub={conc.data ? `Total book ${fmt.money(conc.data.totalExposure)} · single-name & sector caps from the active limit pack · click a line to drill` : ""}>
         {conc.data ? (
           <>
             {conc.data.breaches?.length > 0 && (
               <div className="alert err">{conc.data.breaches.length} limit breach(es): {conc.data.breaches[0]}</div>
             )}
             <h4 style={{ marginTop: 6 }}>Single-name</h4>
-            <ConcTable lines={conc.data.singleName} />
+            <ConcTable lines={conc.data.singleName} onPick={drillName} />
             <h4 style={{ marginTop: 14 }}>By segment</h4>
-            <ConcTable lines={conc.data.segment} />
+            <ConcTable lines={conc.data.segment} onPick={(l) => nav("exposures", `segment:${l.key}`)} />
           </>
         ) : <div className="muted">No exposures yet.</div>}
       </Card>
@@ -244,7 +267,7 @@ export default function Dashboard() {
       {/* Multi-dimensional concentration — compact read-only summary; full drill-down lives on MIS. */}
       <Card title="Multi-dimensional concentration"
         sub={multi.data
-          ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the CONCENTRATION_LIMITS pack.`
+          ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the CONCENTRATION_LIMITS pack · click a dimension for the full view.`
           : ""}
         right={<DeterministicBadge />}>
         {multi.loading ? <div className="loading">Loading…</div> :
@@ -257,7 +280,7 @@ export default function Dashboard() {
                 </thead>
                 <tbody>
                   {multi.data.dimensions.map((d: any) => (
-                    <tr key={d.dimension}>
+                    <tr key={d.dimension} className="rowlink" onClick={() => nav("mis")}>
                       <td className="mono">{String(d.dimension).replace(/_x_/g, " × ")}</td>
                       <td><Badge kind={d.basis === "CAPITAL" ? "info" : ""}>{d.basis}</Badge></td>
                       <td className="num">{d.limitPct != null ? (d.limitPct * 100).toFixed(0) + "%" : "—"}</td>
@@ -274,13 +297,14 @@ export default function Dashboard() {
       </Card>
 
       <div className="grid cols-2">
-        <Card title="Early-warning watchlist" sub="Agentic EWS flags & ranks; humans classify and remediate (never auto-reclassified).">
+        <Card id="dash-watchlist" title="Early-warning watchlist" sub="Agentic EWS flags & ranks; humans classify and remediate (never auto-reclassified). Click a row for Customer-360.">
           <DataTable
             id="dashboard-watchlist"
             columns={watchCols}
             rows={watch.data ?? []}
             rowKey={(s) => String(s.id)}
             initialPageSize={10}
+            onRowClick={(sig) => sig.applicationReference && nav("customer360", sig.applicationReference)}
             empty={<div className="muted">No open signals. Run an EWS scan.</div>}
           />
         </Card>
@@ -308,7 +332,7 @@ export default function Dashboard() {
 }
 
 /** EAD share bars for a {key -> amount} distribution (lifted from the MIS screen). */
-function DistTable({ map }: { map: Record<string, number> | undefined }) {
+function DistTable({ map, onPick }: { map: Record<string, number> | undefined; onPick?: (key: string) => void }) {
   if (!map || Object.keys(map).length === 0) return <div className="muted">No exposures booked yet.</div>;
   const total = Object.values(map).reduce((a, b) => a + b, 0);
   const sorted = Object.entries(map).sort((a: any, b: any) => b[1] - a[1]);
@@ -318,7 +342,7 @@ function DistTable({ map }: { map: Record<string, number> | undefined }) {
         <thead><tr><th>Key</th><th className="num">EAD</th><th>Share</th></tr></thead>
         <tbody>
           {sorted.map(([k, v]) => (
-            <tr key={k}>
+            <tr key={k} className={onPick ? "rowlink" : undefined} onClick={onPick ? () => onPick(k) : undefined}>
               <td>{k}</td>
               <td className="num">{fmt.money(v as number)}</td>
               <td style={{ width: 160 }}>
@@ -334,13 +358,15 @@ function DistTable({ map }: { map: Record<string, number> | undefined }) {
 }
 
 /** Simple {key -> count} table for count distributions (e.g. exposures by status). */
-function CountTable({ map }: { map: Record<string, number> | undefined }) {
+function CountTable({ map, onPick }: { map: Record<string, number> | undefined; onPick?: (key: string) => void }) {
   if (!map || Object.keys(map).length === 0) return <div className="muted">No exposures booked yet.</div>;
   return (
     <table>
       <tbody>
         {Object.entries(map).sort((a: any, b: any) => b[1] - a[1]).map(([k, v]) => (
-          <tr key={k}><td><Badge>{k}</Badge></td><td className="num">{v as number}</td></tr>
+          <tr key={k} className={onPick ? "rowlink" : undefined} onClick={onPick ? () => onPick(k) : undefined}>
+            <td><Badge>{k}</Badge></td><td className="num">{v as number}</td>
+          </tr>
         ))}
       </tbody>
     </table>
@@ -356,14 +382,14 @@ function bandSummary(b: any) {
   return <Badge kind="ok">within</Badge>;
 }
 
-function ConcTable({ lines }: { lines: any[] }) {
+function ConcTable({ lines, onPick }: { lines: any[]; onPick?: (line: any) => void }) {
   if (!lines?.length) return <div className="muted">—</div>;
   return (
     <table>
       <thead><tr><th>Name</th><th className="num">Exposure</th><th className="num">Share</th><th>Utilisation</th></tr></thead>
       <tbody>
         {lines.map((l) => (
-          <tr key={l.key}>
+          <tr key={l.key} className={onPick ? "rowlink" : undefined} onClick={onPick ? () => onPick(l) : undefined}>
             <td>{l.label}</td>
             <td className="num">{fmt.money(l.exposure)}</td>
             <td className="num">{fmt.pct(l.share, 1)}</td>

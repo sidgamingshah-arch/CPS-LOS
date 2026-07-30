@@ -49,6 +49,10 @@ type DocExtraction = {
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
+  // Advisory, per-run signal on the optional AI enhancement (present only on the extract RESPONSE,
+  // not on historical GETs — the deterministic parser is always authoritative and always runs).
+  aiStatus?: "APPLIED" | "UNAVAILABLE" | "DISABLED";
+  aiNote?: string | null;
 };
 type NormaliseResponse = {
   target: string;
@@ -108,6 +112,9 @@ export default function DocIntel() {
     [selectedRef],
   );
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
+  // Advisory AI-enhancement state from the LAST extract call (the signal is only on the POST
+  // response, not the GET list). Drives a NON-BLOCKING chip when the LLM degrades or is off.
+  const [aiState, setAiState] = useState<{ status?: string; note?: string | null } | null>(null);
 
   // Upload form
   const [uploadFileName, setUploadFileName] = useState("");
@@ -147,6 +154,7 @@ export default function DocIntel() {
     setSelectedRef(ref);
     setSelectedDocId(null);
     setChecks(null);
+    setAiState(null);
   };
 
   const handleUpload = async () => {
@@ -206,7 +214,7 @@ export default function DocIntel() {
     }
     docs.reload();
     // Select the last successfully-uploaded document so its extracted text + extraction flow show at once.
-    if (lastOkId) { setSelectedDocId(lastOkId); setChecks(null); }
+    if (lastOkId) { setSelectedDocId(lastOkId); setChecks(null); setAiState(null); }
     setUploadingFile(false);
   };
 
@@ -214,7 +222,9 @@ export default function DocIntel() {
     if (!selectedDocId) return;
     setExtracting(true);
     try {
-      await docIntel.extract(selectedDocId, actor);
+      const res = (await docIntel.extract(selectedDocId, actor)) as DocExtraction;
+      // Capture the advisory AI-enhancement signal (deterministic fields are returned regardless).
+      setAiState({ status: res?.aiStatus, note: res?.aiNote });
       notify("Extraction complete — review the suggestion below");
       extractions.reload();
     } catch (e: any) {
@@ -385,7 +395,7 @@ export default function DocIntel() {
                   <tr
                     key={doc.id}
                     className={`rowlink${selectedDocId === doc.id ? " selected" : ""}`}
-                    onClick={() => { setSelectedDocId(doc.id); setChecks(null); }}
+                    onClick={() => { setSelectedDocId(doc.id); setChecks(null); setAiState(null); }}
                   >
                     <td>{doc.fileName}</td>
                     <td><span className="mono">{doc.declaredType}</span></td>
@@ -473,6 +483,20 @@ export default function DocIntel() {
             Extraction results are advisory. Figures do not enter the credit engines until an
             analyst manually confirms them in the financial spread and clicks "Confirm spread".
           </div>
+
+          {/* Non-blocking advisory chip: the deterministic parser always runs and is shown below.
+              This only reports the state of the OPTIONAL AI enhancement layer — never an error. */}
+          {aiState?.status === "UNAVAILABLE" && (
+            <div className="muted" style={{ marginBottom: 10, fontSize: 12 }}>
+              <Badge kind="warn">AI enhancement unavailable</Badge>{" "}
+              {aiState.note ? `${aiState.note}; ` : ""}showing deterministic extraction.
+            </div>
+          )}
+          {aiState?.status === "DISABLED" && (
+            <div className="prov" style={{ marginBottom: 10, fontSize: 11 }}>
+              AI off — deterministic extraction (no external model configured).
+            </div>
+          )}
 
           {extractions.loading && <div className="loading">Loading extractions…</div>}
           {!extractions.loading && (extractions.data || []).length === 0 && (

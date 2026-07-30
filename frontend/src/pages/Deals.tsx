@@ -98,7 +98,7 @@ export default function Deals() {
     const [cpId, setCpId] = useState<string>(cps[0]?.id?.toString() || "");
     const [f, setF] = useState<any>({
       facilityType: "TERM_LOAN", requestedAmount: 800000000, currency: "INR", tenorMonths: 60,
-      purpose: "Capacity expansion", collateralType: "PROPERTY", collateralValue: 600000000, secured: true,
+      purpose: "", collateralType: "PROPERTY", collateralValue: 600000000, secured: true,
     });
     // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
     // visibility/required, evaluated against the live form values. Empty policy ⇒ today's form.
@@ -135,7 +135,7 @@ export default function Deals() {
                      hint={policy.requestedAmount?.help} required={policy.requestedAmount?.required}>
                 <input type="number" value={f.requestedAmount} onChange={(e) => setF({ ...f, requestedAmount: +e.target.value })} />
               </Field>
-              <Field label="Currency"><input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })} /></Field>
+              <Field label="Currency"><CodeSelect domain="CURRENCY" value={f.currency} onChange={(v) => setF({ ...f, currency: v })} /></Field>
               <Field label="Tenor (months)"><input type="number" value={f.tenorMonths} onChange={(e) => setF({ ...f, tenorMonths: +e.target.value })} /></Field>
               <Field label="Collateral type">
                 <CodeSelect domain="COLLATERAL_TYPE" value={f.collateralType} autoSingle={false}
@@ -148,7 +148,7 @@ export default function Deals() {
                 </Field>
               )}
             </div>
-            <Field label="Purpose"><input value={f.purpose} onChange={(e) => setF({ ...f, purpose: e.target.value })} /></Field>
+            <Field label="Purpose"><CodeSelect domain="PURPOSE" value={f.purpose} onChange={(v) => setF({ ...f, purpose: v })} /></Field>
             <Button onClick={submit} busy={busy}>Create &amp; open workspace</Button>
           </>
         )}

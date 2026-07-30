@@ -121,11 +121,28 @@ public class DocIntelligenceService {
         // human confirm — it is NEVER auto-applied to the deterministic spread (confirm() records
         // review accountability only, see below). Provider 'none' (default) → the content parser
         // above (or the deterministic template), byte-identical to today for text-less documents.
-        LlmExtraction lx = llmExtract(type, doc.getFileName(), lang, fields, conf, docText, ref);
-        boolean llmDrafted = lx != null;
+        LlmExtractOutcome lo = llmExtract(type, doc.getFileName(), lang, fields, conf, docText, ref);
+        boolean llmDrafted = lo.extraction() != null;
         if (llmDrafted) {
-            fields = lx.fields();
-            model = lx.model();
+            fields = lo.extraction().fields();
+            model = lo.extraction().model();
+        }
+        // Backward-compatible ADVISORY signal for the UI so a silent LLM degrade is VISIBLE. The
+        // deterministic fields above are already computed and are NEVER changed by this: APPLIED when
+        // the LLM text was used, DISABLED when no provider is configured (provider=none), UNAVAILABLE
+        // when a provider IS configured but the call failed (e.g. TLS not trusted / timeout / down).
+        boolean aiEnabled = safeEnabled();
+        String aiStatus;
+        String aiNote;
+        if (!aiEnabled) {
+            aiStatus = "DISABLED";
+            aiNote = "LLM not configured";
+        } else if (llmDrafted) {
+            aiStatus = "APPLIED";
+            aiNote = null;
+        } else {
+            aiStatus = "UNAVAILABLE";
+            aiNote = aiUnavailableNote(lo.result());
         }
 
         DocExtraction e = new DocExtraction();
@@ -138,6 +155,10 @@ public class DocIntelligenceService {
         e.setStatus("SUGGESTED");
         e.setFields(fields);
         DocExtraction saved = extractions.save(e);
+        // Advisory-only, not persisted (@Transient) — carried on the extract RESPONSE so the UI can
+        // surface a degrade non-blockingly. Never affects the deterministic fields or the 200 response.
+        saved.setAiStatus(aiStatus);
+        saved.setAiNote(aiNote);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("documentId", docId);
@@ -145,6 +166,10 @@ public class DocIntelligenceService {
         detail.put("fields", fields.size());
         detail.put("advisory", true);
         detail.put("contentDerived", contentDerived);
+        detail.put("aiStatus", aiStatus);
+        if (aiNote != null) {
+            detail.put("aiNote", aiNote);
+        }
         if (contentDerived) {
             detail.put("extractionMethod", doc.getExtractionMethod());
         }
@@ -164,9 +189,9 @@ public class DocIntelligenceService {
      * when not configured / failed / empty so the caller keeps the deterministic template.
      * The result is only ever persisted as a SUGGESTED extraction (never auto-applied).
      */
-    private LlmExtraction llmExtract(String type, String fileName, String lang,
-                                     Map<String, Object> deterministic, double conf, String extractedText,
-                                     String subjectRef) {
+    private LlmExtractOutcome llmExtract(String type, String fileName, String lang,
+                                         Map<String, Object> deterministic, double conf, String extractedText,
+                                         String subjectRef) {
         String system = "You are an ADVISORY document-intelligence extractor for wholesale-credit "
                 + "documents. Extract the key fields from the document as a flat JSON object of "
                 + "field -> value. This is a SUGGESTION only: a named human will review and confirm it, and "
@@ -182,7 +207,8 @@ public class DocIntelligenceService {
         }
         LlmResult r = safeComplete(LlmRequest.of("doc-extract", system, user, subjectRef));
         if (!r.usable()) {
-            return null;
+            // Carry the (non-usable) result back so the caller can distinguish DISABLED from UNAVAILABLE.
+            return new LlmExtractOutcome(null, r);
         }
         Map<String, Object> parsed = parseJsonObject(r.text());
         Map<String, Object> out = new LinkedHashMap<>();
@@ -198,7 +224,36 @@ public class DocIntelligenceService {
         } else {
             out.put("ai_extraction", Map.of("value", r.text().strip(), "confidence", conf, "sourcePage", 0));
         }
-        return new LlmExtraction(out, r.model());
+        return new LlmExtractOutcome(new LlmExtraction(out, r.model()), r);
+    }
+
+    /** True when an external LLM provider is configured (provider != none). Fail-soft. */
+    private boolean safeEnabled() {
+        try {
+            return llm.enabled();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** A short, human-readable reason for an UNAVAILABLE LLM enhancement, derived from the failure. */
+    private static String aiUnavailableNote(LlmResult r) {
+        String err = r == null ? null : r.error();
+        if (err == null || err.isBlank()) {
+            return "LLM unreachable";
+        }
+        String low = err.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("certificate") || low.contains("pkix") || low.contains("ssl")
+                || low.contains("handshake") || low.contains("trust anchor") || low.contains("unable to find valid certification")) {
+            return "LLM endpoint TLS certificate not trusted";
+        }
+        if (low.contains("timeout") || low.contains("timed out")) {
+            return "LLM timed out";
+        }
+        if (low.contains("connect") || low.contains("unreachable") || low.contains("refused")) {
+            return "LLM unreachable";
+        }
+        return "LLM unavailable";
     }
 
     private Map<String, Object> parseJsonObject(String text) {
@@ -237,6 +292,15 @@ public class DocIntelligenceService {
 
     /** LLM-drafted extraction fields + the model that produced them. */
     private record LlmExtraction(Map<String, Object> fields, String model) {
+    }
+
+    /**
+     * The result of an optional LLM extraction attempt: the drafted {@link LlmExtraction} (null when
+     * the model was not configured / failed / returned nothing usable) plus the underlying
+     * {@link LlmResult}, so the caller can distinguish "not configured" (DISABLED) from "configured
+     * but the call failed" (UNAVAILABLE) and surface a short reason.
+     */
+    private record LlmExtractOutcome(LlmExtraction extraction, LlmResult result) {
     }
 
     // ---------------------------------------- advisory LLM hooks (normalise / translate / checks)

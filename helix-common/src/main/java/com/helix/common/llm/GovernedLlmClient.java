@@ -96,7 +96,14 @@ public class GovernedLlmClient implements LlmClient {
                 Double.toString(p.getTemperature()),
                 nz(p.getAnthropicVersion()),
                 nz(p.getAzureApiVersion()),
-                String.valueOf(p.getCapabilityModels()));
+                String.valueOf(p.getCapabilityModels()),
+                // Runtime TLS-trust keys — a change here must rebuild the client so the new trust
+                // takes effect live. caBundle (possibly a large inline PEM) and the truststore
+                // password are hashed to keep the signature compact and out of any log/secret leak.
+                Integer.toHexString(nz(p.getCaBundle()).hashCode()),
+                nz(p.getTrustStore()),
+                Integer.toHexString(nz(p.getTrustStorePassword()).hashCode()),
+                Boolean.toString(p.isInsecureSkipVerify()));
     }
 
     private static String nz(String s) {

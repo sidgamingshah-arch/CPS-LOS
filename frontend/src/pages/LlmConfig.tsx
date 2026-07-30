@@ -37,6 +37,11 @@ export default function LlmConfig() {
   const [capRows, setCapRows] = useState<CapRow[]>([]);
   const [apiKey, setApiKey] = useState("");
   const [apiKeySet, setApiKeySet] = useState(false);
+  // Runtime TLS trust for the endpoint's CA chain — no truststore surgery, no restart.
+  const [caBundle, setCaBundle] = useState("");
+  const [trustStore, setTrustStore] = useState("");
+  const [trustStorePassword, setTrustStorePassword] = useState("");
+  const [insecureSkipVerify, setInsecureSkipVerify] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Seed the editable form from the masked config once it loads (and after a save reload). The
@@ -56,6 +61,13 @@ export default function LlmConfig() {
     setCapRows(Object.entries(c.capabilityModels ?? {}).map(([k, v]) => ({ key: k, model: String(v) })));
     setApiKeySet(!!c.apiKeySet);
     setApiKey("");
+    // CA-trust fields are carried in the same LLM_CONFIG payload map. They may not be returned by the
+    // masked GET (server-side whitelist), so tolerate their absence — cast rather than widen the type.
+    const cx = c as any;
+    setCaBundle(cx.caBundle ?? "");
+    setTrustStore(cx.trustStore ?? "");
+    setInsecureSkipVerify(!!cx.insecureSkipVerify);
+    setTrustStorePassword("");
   }, [loaded.data]);
 
   const setCap = (i: number, patch: Partial<CapRow>) =>
@@ -78,12 +90,18 @@ export default function LlmConfig() {
         anthropicVersion: anthropicVersion.trim(),
         azureApiVersion: azureApiVersion.trim(),
         capabilityModels,
+        // Runtime CA-trust — threaded straight into the LLM_CONFIG payload map (no api.ts change).
+        caBundle: caBundle.trim(),
+        trustStore: trustStore.trim(),
+        insecureSkipVerify,
       };
       if (timeoutMs.trim() !== "") body.timeoutMs = Number(timeoutMs);
       if (maxTokens.trim() !== "") body.maxTokens = Number(maxTokens);
       if (temperature.trim() !== "") body.temperature = Number(temperature);
       // Only send apiKey when the admin actually typed one — blank keeps the stored key.
       if (apiKey.trim() !== "") body.apiKey = apiKey;
+      // trustStorePassword is a secret: only send when typed — blank keeps the stored value.
+      if (trustStorePassword.trim() !== "") body.trustStorePassword = trustStorePassword;
       await llm.saveConfig(body, actor);
       await llm.invalidateCaches();
       notify("LLM configuration saved");
@@ -209,6 +227,36 @@ export default function LlmConfig() {
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={apiKeySet ? "•••••••• (unchanged)" : "no key stored — paste one to set it"} />
             </Field>
+          </Card>
+
+          <Card
+            title="Endpoint TLS trust"
+            sub="If the LLM endpoint's TLS certificate chains to a corporate/root CA that is not in the JVM truststore, the handshake fails and AI enhancement silently degrades to deterministic output. Point Helix at that CA here — at runtime, no truststore surgery and no restart. Leave blank to use the default JVM trust."
+            right={<DeterministicBadge label={insecureSkipVerify ? "INSECURE (dev-only)" : caBundle.trim() || trustStore.trim() ? "CUSTOM CA (+system)" : "DEFAULT JVM TRUST"} />}
+          >
+            <div className="grid">
+              <Field label="CA bundle (PEM path or inline PEM)" hint="Path to a PEM file, or paste the PEM text (one or more -----BEGIN CERTIFICATE----- blocks). Trusted ON TOP of the system default CAs — never replaces them.">
+                <textarea rows={3} value={caBundle} onChange={(e) => setCaBundle(e.target.value)}
+                  placeholder="/etc/ssl/corp-root-ca.pem   —or—   -----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----" />
+              </Field>
+              <div className="grid cols-2">
+                <Field label="Truststore path (JKS / PKCS12)" hint="Alternative to a PEM bundle: a JKS or PKCS12 truststore whose certs are added on top of the system default CAs.">
+                  <input value={trustStore} onChange={(e) => setTrustStore(e.target.value)} placeholder="/etc/ssl/corp-truststore.p12" />
+                </Field>
+                <Field label="Truststore password (write-only)" hint="Password for the truststore above. Leave blank to keep the current value.">
+                  <input type="password" autoComplete="off" value={trustStorePassword}
+                    onChange={(e) => setTrustStorePassword(e.target.value)} placeholder="leave blank to keep current" />
+                </Field>
+              </div>
+              <Field label="Insecure: skip TLS verification (DEV-ONLY)" hint="DANGER: disables certificate + hostname verification for the LLM endpoint. Never use in production — prefer a CA bundle / truststore above. Its use is logged and audited server-side.">
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  <input type="checkbox" checked={insecureSkipVerify}
+                    onChange={(e) => setInsecureSkipVerify(e.target.checked)} />
+                  <span>Trust any certificate (dev only)</span>
+                  {insecureSkipVerify && <Badge kind="bad">INSECURE</Badge>}
+                </label>
+              </Field>
+            </div>
           </Card>
 
           <Card title="" sub="">

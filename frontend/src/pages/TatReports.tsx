@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { tatMis, fmt } from "../api";
 import {
-  Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Stat, useAsync,
+  Badge, Button, Card, Col, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, Stat, useAsync,
 } from "../ui";
 
 /**
@@ -112,8 +112,8 @@ export default function TatReports() {
           <Field label="Task type" hint="exact match; blank = all">
             <input value={taskType} onChange={(e) => setTaskType(e.target.value)} placeholder="e.g. REVIEW" />
           </Field>
-          <Field label="Created from"><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
-          <Field label="Created to"><input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+          <Field label="Created from"><DatePicker value={from} onChange={setFrom} /></Field>
+          <Field label="Created to"><DatePicker value={to} onChange={setTo} /></Field>
           <div className="btnrow" style={{ gap: 8 }}>
             <Button kind="primary" onClick={apply}>Apply</Button>
             <Button kind="subtle" onClick={clear}>Clear</Button>

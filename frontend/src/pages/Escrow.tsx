@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { escrow, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
+import { Badge, Button, Card, Col, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
 
 /**
  * Escrow monitoring — a record / monitoring surface (post-disbursement). Accounts host
@@ -210,7 +210,7 @@ export default function Escrow() {
           <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
             <Field label="Category"><input value={bCategory} onChange={(e) => setBCategory(e.target.value)} placeholder="e.g. MATERIALS" /></Field>
             <Field label="Budgeted amount"><input value={bAmount} onChange={(e) => setBAmount(e.target.value)} /></Field>
-            <Field label="Effective from"><input type="date" value={bEffective} onChange={(e) => setBEffective(e.target.value)} /></Field>
+            <Field label="Effective from"><DatePicker value={bEffective} onChange={setBEffective} /></Field>
             <Field label="Note"><input value={bNote} onChange={(e) => setBNote(e.target.value)} /></Field>
             <Button onClick={addBudget} busy={busy} disabled={!bCategory.trim() || !bAmount}>Save budget line</Button>
           </div>
@@ -231,7 +231,7 @@ export default function Escrow() {
               <Select value={tCategory} onChange={setTCategory} placeholder="— untagged —" autoSingle={false}
                 options={((view.data as any)?.activeBudgetLines ?? []).map((l: any) => ({ code: String(l.category), label: String(l.category) }))} />
             </Field>
-            <Field label="Value date"><input type="date" value={tValueDate} onChange={(e) => setTValueDate(e.target.value)} /></Field>
+            <Field label="Value date"><DatePicker value={tValueDate} onChange={setTValueDate} /></Field>
             <Field label="Memo"><input value={tMemo} onChange={(e) => setTMemo(e.target.value)} /></Field>
             <Button onClick={postTxn} busy={busy} disabled={!tAmount}>Post</Button>
           </div>

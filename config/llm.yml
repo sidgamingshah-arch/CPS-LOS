@@ -61,6 +61,33 @@ helix:
     max-tokens: ${HELIX_LLM_MAX_TOKENS:1024}
     temperature: ${HELIX_LLM_TEMPERATURE:0.2}
 
+    # -------------------------------------------------------------------------
+    # RUNTIME TLS TRUST for the endpoint above (corporate proxy / private CA)
+    # -------------------------------------------------------------------------
+    # If the endpoint's TLS certificate chains to a corporate/root CA that is
+    # NOT in the JVM truststore, the handshake fails. Because AI is fail-soft,
+    # extraction still returns deterministic fields (HTTP 200) — but the AI
+    # enhancement silently degrades. Instead of importing the CA into the JDK
+    # truststore and restarting, point Helix at the CA here (or from the LLM
+    # config admin screen) and the trust takes effect at runtime — the supplied
+    # CA is trusted ON TOP of the system default CAs, never replacing them.
+    #
+    # ca-bundle: a path to a PEM file OR the inline PEM text itself.
+    #   ca-bundle: /etc/ssl/corp-root-ca.pem
+    ca-bundle: ${HELIX_LLM_CA_BUNDLE:}
+    #
+    # trust-store / trust-store-password: alternatively, a JKS or PKCS12
+    # truststore whose certs are added on top of the system default CAs.
+    #   trust-store: /etc/ssl/corp-truststore.p12
+    trust-store: ${HELIX_LLM_TRUST_STORE:}
+    trust-store-password: ${HELIX_LLM_TRUST_STORE_PASSWORD:}
+    #
+    # insecure-skip-verify: DEV-ONLY escape hatch. When true, TLS certificate
+    # and hostname verification are DISABLED (trust-all). Insecure — never use
+    # in production; prefer ca-bundle / trust-store. Defaults to false; its use
+    # is logged (WARN) and audited. MUST stay false here.
+    insecure-skip-verify: ${HELIX_LLM_INSECURE_SKIP_VERIFY:false}
+
     # Optional per-capability model overrides (a missing key falls back to `model`).
     # Keys are the capability names used by the callers. Fill with your provider's
     # model identifiers, e.g.:
