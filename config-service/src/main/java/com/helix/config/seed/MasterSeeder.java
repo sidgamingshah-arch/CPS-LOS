@@ -1287,6 +1287,31 @@ public class MasterSeeder implements CommandLineRunner {
                 "extraRatios", java.util.List.of(
                         finRatio("ASSET_TURNOVER", "Asset turnover (x)", "REVENUE / TOTAL_ASSETS")),
                 "extractionMap", defaultExtractionMap()));
+
+        // CMA (Ind AS Schedule III working-capital) — RBI Credit Monitoring Arrangement chart.
+        // Scoped to the WORKING_CAPITAL segment so it is OPT-IN: it never overrides the default chart
+        // for a normal IN-RBI term deal (which would disturb every existing spread) — a working-capital
+        // assessment resolves it explicitly. Adds the Schedule-III current-asset/liability lines a CMA
+        // needs, the deterministic MPBF (Tandon Method I & II) + working-capital-gap derived lines, and
+        // CMA turnover ratios. Pure config-as-data — no engine branch (mirrors fin-mfg).
+        masters.seedActive("FINANCIAL_TEMPLATE", "cma-schedule3", null, map(
+                "templateKey", "cma-schedule3", "displayName", "CMA / Ind AS Schedule III (working capital)",
+                "selector", map("segment", "WORKING_CAPITAL"),
+                "extraInputLines", java.util.List.of(
+                        map("key", "INVENTORY", "label", "Inventory / stock (Sch III)"),
+                        map("key", "BOOK_DEBTORS", "label", "Sundry debtors / receivables"),
+                        map("key", "TRADE_CREDITORS", "label", "Sundry creditors / payables"),
+                        map("key", "BANK_BORROWING_WC", "label", "Existing WC bank borrowing"),
+                        map("key", "OTHER_CURRENT_LIABILITIES", "label", "Other current liabilities (excl. bank borrowing)")),
+                "extraDerivedLines", java.util.List.of(
+                        finDerived("WORKING_CAPITAL_GAP", "Working-capital gap", "CURRENT_ASSETS - OTHER_CURRENT_LIABILITIES"),
+                        finDerived("MPBF_METHOD_I", "MPBF (Tandon Method I)", "0.75 * (CURRENT_ASSETS - OTHER_CURRENT_LIABILITIES)"),
+                        finDerived("MPBF_METHOD_II", "MPBF (Tandon Method II)", "0.75 * CURRENT_ASSETS - OTHER_CURRENT_LIABILITIES")),
+                "extraRatios", java.util.List.of(
+                        finRatio("STOCK_TURNOVER", "Stock turnover (x)", "REVENUE / INVENTORY"),
+                        finRatio("DEBTOR_DAYS", "Debtor days", "BOOK_DEBTORS / REVENUE * 365"),
+                        finRatio("CREDITOR_DAYS", "Creditor days", "TRADE_CREDITORS / COGS * 365")),
+                "extractionMap", defaultExtractionMap()));
     }
 
     /**
