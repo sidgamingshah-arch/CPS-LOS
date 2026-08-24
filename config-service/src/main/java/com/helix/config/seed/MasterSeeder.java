@@ -911,6 +911,7 @@ public class MasterSeeder implements CommandLineRunner {
         // can spread NBFCs / manufacturers / SMEs without code changes. Resolved by the same
         // most-specific (jurisdiction,sector,segment) rule as scoring models.
         seedFinancialTemplates();
+        seedRegulatoryReturns();
         seedProjectionTemplates();
 
         // Default corporate rating model — jurisdiction/sector/segment all wildcard.
@@ -1261,6 +1262,102 @@ public class MasterSeeder implements CommandLineRunner {
 
     private Map<String, Object> vs(String code, String label, double score) {
         return map("code", code, "label", label, "score", score);
+    }
+
+    /**
+     * RBI regulatory-return templates as REPORT_DEFINITION masters (PRD: regulatory reporting).
+     * These are pure config-as-data over the existing deterministic ReportEngine — no new engine,
+     * no code branch, and every figure is a plain aggregation of the booked exposure book.
+     *
+     * <p>REPORT_DEFINITION masters are looked up BY KEY (ReportDefinitionClient), never resolved
+     * by selector, so adding definitions cannot displace an existing report the way a
+     * selector-bearing master can. A bank re-authors or adds returns through the master engine
+     * (maker-checker + SoD) without a release.</p>
+     *
+     * <p>Each payload IS a ReportDefinition: {title, dataset, dimensions, measures, filters,
+     * sort, limit}. `sort.by` must name a result column — a dimension or a measure alias.</p>
+     */
+    private void seedRegulatoryReturns() {
+        // Sectoral deployment of bank credit — exposure by sector.
+        masters.seedActive("REPORT_DEFINITION", "rbi-sectoral-credit", "IN-RBI", map(
+                "title", "RBI — Sectoral deployment of bank credit",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("sector"),
+                "measures", List.of(
+                        measure("ead", "SUM", "totalEad"),
+                        measure("*", "COUNT", "accounts")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("totalEad", "DESC"))));
+
+        // Large-exposures framework — borrower-wise aggregate exposure, largest first.
+        masters.seedActive("REPORT_DEFINITION", "rbi-large-exposures", "IN-RBI", map(
+                "title", "RBI — Large exposures (borrower-wise)",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("counterpartyName"),
+                "measures", List.of(
+                        measure("ead", "SUM", "aggregateExposure"),
+                        measure("rwa", "SUM", "totalRwa")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("aggregateExposure", "DESC"))));
+
+        // Rating-grade distribution — grade-wise exposure + average PD.
+        masters.seedActive("REPORT_DEFINITION", "rbi-rating-distribution", "IN-RBI", map(
+                "title", "RBI — Internal-rating grade distribution",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("finalGrade"),
+                "measures", List.of(
+                        measure("ead", "SUM", "totalEad"),
+                        measure("*", "COUNT", "accounts"),
+                        measure("pd", "AVG", "avgPd")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("finalGrade", "ASC"))));
+
+        // Structural-liquidity / ALM maturity profile — exposure by tenor bucket.
+        masters.seedActive("REPORT_DEFINITION", "rbi-maturity-profile", "IN-RBI", map(
+                "title", "RBI — Maturity profile of advances (ALM buckets)",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("tenorBucket"),
+                "measures", List.of(
+                        measure("ead", "SUM", "totalEad"),
+                        measure("*", "COUNT", "accounts")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("totalEad", "DESC"))));
+
+        // Overdue / DPD ageing by account status.
+        masters.seedActive("REPORT_DEFINITION", "rbi-overdue-ageing", "IN-RBI", map(
+                "title", "RBI — Overdue advances ageing",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("status"),
+                "measures", List.of(
+                        measure("ead", "SUM", "totalEad"),
+                        measure("*", "COUNT", "accounts"),
+                        measure("daysPastDue", "MAX", "maxDpd")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("totalEad", "DESC"))));
+
+        // Capital adequacy components — RWA + capital by segment.
+        masters.seedActive("REPORT_DEFINITION", "rbi-capital-adequacy", "IN-RBI", map(
+                "title", "RBI — Capital adequacy components by segment",
+                "dataset", "EXPOSURE_BOOK",
+                "dimensions", List.of("segment"),
+                "measures", List.of(
+                        measure("ead", "SUM", "totalEad"),
+                        measure("rwa", "SUM", "totalRwa"),
+                        measure("capitalRequired", "SUM", "totalCapital")),
+                "filters", List.of(filter("jurisdiction", "EQ", "IN-RBI")),
+                "sort", List.of(sort("totalRwa", "DESC"))));
+    }
+
+    private static Map<String, Object> measure(String field, String agg, String as) {
+        return map("field", field, "agg", agg, "as", as);
+    }
+
+    private static Map<String, Object> filter(String field, String op, Object value) {
+        return map("field", field, "op", op, "value", value);
+    }
+
+    private static Map<String, Object> sort(String by, String dir) {
+        return map("by", by, "dir", dir);
     }
 
     private void seedFinancialTemplates() {
