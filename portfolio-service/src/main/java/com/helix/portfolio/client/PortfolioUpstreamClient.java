@@ -318,6 +318,23 @@ public class PortfolioUpstreamClient {
         return out;
     }
 
+    /**
+     * FACILITY_MASTER classification keyed by facility type (TERM_LOAN → FUND_BASED,
+     * LETTER_OF_CREDIT → NON_FUND_BASED, …). Empty on failure so callers degrade to
+     * "unknown" rather than asserting a wrong fund/non-fund framing.
+     */
+    public Map<String, String> facilityClassifications() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> r : getList("config", "/api/masters/{t}", "FACILITY_MASTER")) {
+            Object key = r.get("recordKey");
+            if (key != null && r.get("payload") instanceof Map<?, ?> p) {
+                Object cls = p.get("classification");
+                if (cls != null) out.put(String.valueOf(key), String.valueOf(cls));
+            }
+        }
+        return out;
+    }
+
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> getList(String svc, String uri, Object... vars) {
         RestClient c = client(svc);

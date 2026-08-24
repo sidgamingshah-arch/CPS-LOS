@@ -12,8 +12,15 @@ public final class Dtos {
     }
 
     /** Borrowing-base / stock-statement submission for a working-capital drawing-power assessment. */
+    /**
+     * Borrowing base for a drawing-power assessment. {@code debtorsOver90Days} is the portion of
+     * book debts aged beyond the pack's ageing threshold — RBI DP norms make aged receivables
+     * INELIGIBLE, so that slice is excluded from the debtor base before the margin is applied.
+     * It is optional (absent → 0.0), which keeps every pre-existing borrowing base byte-identical.
+     */
     public record BorrowingBaseRequest(String facilityRef, double stock, double debtors, double creditors,
-                                       double sanctionedLimit, double outstanding, String currency) {
+                                       double sanctionedLimit, double outstanding, String currency,
+                                       double debtorsOver90Days) {
     }
 
     public record DispositionRequest(String status) {

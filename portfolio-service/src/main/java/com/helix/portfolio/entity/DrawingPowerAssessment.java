@@ -48,6 +48,17 @@ public class DrawingPowerAssessment {
     private double stockMarginPct;
     private double debtorMarginPct;
 
+    /** Portion of book debts aged beyond {@link #debtorAgeingDays} — ineligible under RBI DP norms. */
+    private double debtorsOver90Days;
+    /** Ageing threshold (days) applied to book debts; resolved from the PROVISIONING pack. */
+    private int debtorAgeingDays;
+    /** Debtor base actually carried into the margin calculation (debtors − aged, floored at 0). */
+    private double eligibleDebtors;
+
+    /** FUND_BASED / NON_FUND_BASED / UNKNOWN — resolved from the FACILITY_MASTER config master. */
+    @Column(length = 40)
+    private String facilityClassification;
+
     private double drawingPower;
     private double sanctionedLimit;
     private double outstanding;

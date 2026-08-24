@@ -115,6 +115,7 @@ age_bands = pp["irac_doubtful_age_bands"]
 unsecured_rate = float(pp["irac_doubtful_unsecured_rate"])
 stock_margin = float(pp["dp_stock_margin_pct"])
 debtor_margin = float(pp["dp_debtor_margin_pct"])
+dp_ageing_days = int(pp["dp_debtor_ageing_days"])
 threshold = float(pp["crilc_exposure_threshold"])
 check("SMA + CRILC + doubtful age-bands + restructure + DP keys all seeded",
       int(pp.get("sma_enabled", 0)) == 1 and threshold > 0 and bool(age_bands)
@@ -211,6 +212,57 @@ check("assessment is advisory", dp["advisory"] is True, str(dp.get("advisory")))
 st, exp_after = call("GET", f"/portfolio/api/portfolio/exposures/{ref}")
 check("advisory invariant: exposure EAD untouched by the DP assessment",
       abs(must(st, exp_after, "exposure after")["ead"] - ead_before) < 1.0, "ead moved")
+
+# RBI DP norm: book debts aged beyond the pack threshold are INELIGIBLE. Re-run the same
+# borrowing base with an aged slice declared and prove (a) the aged slice is excluded before
+# the debtor margin is applied, (b) the ageing threshold is the pack's (not hard-coded), and
+# (c) omitting the field leaves the earlier figure byte-identical (backward compatibility).
+check("DP ageing threshold sourced from the pack", dp_ageing_days == 90, str(dp_ageing_days))
+check("baseline DP records no aged exclusion when the field is omitted",
+      abs(float(dp.get("debtorsOver90Days", 0.0))) < 1.0 and abs(dp["eligibleDebtors"] - debtors) < 1.0,
+      f"aged={dp.get('debtorsOver90Days')} eligibleDebtors={dp.get('eligibleDebtors')}")
+aged = 20_000_000
+dp_aged_exp = round(stock * (1 - stock_margin) + (debtors - aged) * (1 - debtor_margin) - creditors, 2)
+st, dpa = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/drawing-power", {
+    "facilityRef": fac, "stock": stock, "debtors": debtors, "creditors": creditors,
+    "sanctionedLimit": 200_000_000, "outstanding": 120_000_000, "currency": "INR",
+    "debtorsOver90Days": aged}, actor="credit.ops")
+dpa = must(st, dpa, "drawing power with aged book debts")
+check("aged book debts are excluded from the debtor base before the margin",
+      abs(dpa["drawingPower"] - dp_aged_exp) < 1.0, f"{dpa.get('drawingPower')} vs {dp_aged_exp}")
+check("aged exclusion lowers DP by exactly aged x (1 - debtor margin)",
+      abs((dp["drawingPower"] - dpa["drawingPower"]) - aged * (1 - debtor_margin)) < 1.0,
+      f"delta={dp['drawingPower'] - dpa['drawingPower']} expected={aged * (1 - debtor_margin)}")
+check("assessment records the exclusion + pack ageing threshold",
+      abs(dpa["debtorsOver90Days"] - aged) < 1.0 and dpa["debtorAgeingDays"] == dp_ageing_days
+      and abs(dpa["eligibleDebtors"] - (debtors - aged)) < 1.0,
+      f"aged={dpa.get('debtorsOver90Days')} days={dpa.get('debtorAgeingDays')} eligible={dpa.get('eligibleDebtors')}")
+check("fund/non-fund classification resolved from the FACILITY_MASTER (WORKING_CAPITAL -> FUND_BASED)",
+      dpa.get("facilityClassification") == "FUND_BASED", str(dpa.get("facilityClassification")))
+check("aged-debtor exclusion stays advisory", dpa["advisory"] is True, str(dpa.get("advisory")))
+st, exp_after2 = call("GET", f"/portfolio/api/portfolio/exposures/{ref}")
+check("advisory invariant: exposure EAD untouched by the aged-debtor DP assessment",
+      abs(must(st, exp_after2, "exposure after aged DP")["ead"] - ead_before) < 1.0, "ead moved")
+
+# CMA / Ind AS Schedule III working-capital chart (config-as-data, no engine branch). It is pinned
+# to a dedicated `CMA` segment on purpose: ModelResolveService breaks an equal-specificity tie on
+# version and otherwise falls back to recordKey order, so a WORKING_CAPITAL-pinned CMA chart would
+# silently displace the CAM pack's `fin-working-capital` for every working-capital deal. Assert both
+# halves — the chart resolves where it should, and it does NOT capture the WORKING_CAPITAL slot.
+st, cma = call("GET", "/config/api/financial-templates/resolve?jurisdiction=IN-RBI&segment=CMA")
+cma_payload = must(st, cma, "resolve CMA chart")["payload"]
+cma_derived = [d.get("key") for d in cma_payload.get("extraDerivedLines", [])]
+cma_inputs = [d.get("key") for d in cma_payload.get("extraInputLines", [])]
+check("CMA / Schedule III chart resolves on its dedicated segment",
+      cma_payload.get("templateKey") == "cma-schedule3", str(cma_payload.get("templateKey")))
+check("CMA chart carries deterministic MPBF (Tandon I & II) + working-capital gap",
+      {"MPBF_METHOD_I", "MPBF_METHOD_II", "WORKING_CAPITAL_GAP"}.issubset(set(cma_derived)), str(cma_derived))
+check("CMA chart carries the Schedule III current-asset/liability lines",
+      {"INVENTORY", "BOOK_DEBTORS", "TRADE_CREDITORS"}.issubset(set(cma_inputs)), str(cma_inputs))
+st, wc = call("GET", "/config/api/financial-templates/resolve?jurisdiction=IN-RBI&segment=WORKING_CAPITAL")
+wc_key = must(st, wc, "resolve working-capital chart")["payload"].get("templateKey")
+check("CMA chart does not capture the WORKING_CAPITAL segment slot",
+      wc_key != "cma-schedule3", f"WORKING_CAPITAL resolved to {wc_key}")
 
 
 print("\n== 5. Restructure classification consequence (held at >= SUB_STANDARD) ==")

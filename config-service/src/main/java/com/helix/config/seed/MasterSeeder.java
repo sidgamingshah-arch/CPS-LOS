@@ -1289,14 +1289,20 @@ public class MasterSeeder implements CommandLineRunner {
                 "extractionMap", defaultExtractionMap()));
 
         // CMA (Ind AS Schedule III working-capital) — RBI Credit Monitoring Arrangement chart.
-        // Scoped to the WORKING_CAPITAL segment so it is OPT-IN: it never overrides the default chart
-        // for a normal IN-RBI term deal (which would disturb every existing spread) — a working-capital
-        // assessment resolves it explicitly. Adds the Schedule-III current-asset/liability lines a CMA
-        // needs, the deterministic MPBF (Tandon Method I & II) + working-capital-gap derived lines, and
-        // CMA turnover ratios. Pure config-as-data — no engine branch (mirrors fin-mfg).
+        // Adds the Schedule-III current-asset/liability lines a CMA needs, the deterministic MPBF
+        // (Tandon Method I & II) + working-capital-gap derived lines, and CMA turnover ratios.
+        // Pure config-as-data — no engine branch (mirrors fin-mfg).
+        //
+        // Selector NOTE (collision safety): this pins the dedicated `CMA` segment, NOT
+        // `WORKING_CAPITAL`. The CAM core-lending pack already owns segment=WORKING_CAPITAL with
+        // `fin-working-capital`, and ModelResolveService breaks an equal-specificity tie on version
+        // only — falling back to recordKey order, where "cma-schedule3" sorts BEFORE
+        // "fin-working-capital" and would silently displace it for every working-capital deal.
+        // Pinning `CMA` keeps this chart genuinely opt-in: it is resolved by a CMA assessment that
+        // asks for it (segment=CMA / templateKey=cma-schedule3) and never auto-wins another slot.
         masters.seedActive("FINANCIAL_TEMPLATE", "cma-schedule3", null, map(
                 "templateKey", "cma-schedule3", "displayName", "CMA / Ind AS Schedule III (working capital)",
-                "selector", map("segment", "WORKING_CAPITAL"),
+                "selector", map("segment", "CMA"),
                 "extraInputLines", java.util.List.of(
                         map("key", "INVENTORY", "label", "Inventory / stock (Sch III)"),
                         map("key", "BOOK_DEBTORS", "label", "Sundry debtors / receivables"),

@@ -275,7 +275,9 @@ public class RulePackSeeder implements CommandLineRunner {
                 // Working-capital drawing-power monitoring margins (advisory).
                 "drawing_power_enabled", 1,
                 "dp_stock_margin_pct", 0.25,
-                "dp_debtor_margin_pct", 0.40
+                "dp_debtor_margin_pct", 0.40,
+                // RBI DP norm: book debts aged beyond this many days are ineligible for drawing power.
+                "dp_debtor_ageing_days", 90
         );
     }
 
