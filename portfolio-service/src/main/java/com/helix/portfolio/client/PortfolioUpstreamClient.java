@@ -322,17 +322,49 @@ public class PortfolioUpstreamClient {
      * FACILITY_MASTER classification keyed by facility type (TERM_LOAN → FUND_BASED,
      * LETTER_OF_CREDIT → NON_FUND_BASED, …). Empty on failure so callers degrade to
      * "unknown" rather than asserting a wrong fund/non-fund framing.
+     *
+     * <p>{@code jurisdiction} restricts the map to records for that jurisdiction plus the
+     * jurisdiction-agnostic defaults, so a jurisdiction-scoped override cannot leak across
+     * regimes (records are keyed by facility TYPE, so a flat map would let one regime's
+     * override silently reclassify every other regime's deals). A jurisdiction-specific
+     * record wins over the shared default for the same type.</p>
      */
-    public Map<String, String> facilityClassifications() {
+    public Map<String, String> facilityClassifications(String jurisdiction) {
         Map<String, String> out = new java.util.LinkedHashMap<>();
         for (Map<String, Object> r : getList("config", "/api/masters/{t}", "FACILITY_MASTER")) {
             Object key = r.get("recordKey");
-            if (key != null && r.get("payload") instanceof Map<?, ?> p) {
-                Object cls = p.get("classification");
-                if (cls != null) out.put(String.valueOf(key), String.valueOf(cls));
-            }
+            if (key == null || !(r.get("payload") instanceof Map<?, ?> p)) continue;
+            Object cls = p.get("classification");
+            if (cls == null) continue;
+            Object recJur = r.get("jurisdiction");
+            String jur = recJur == null ? null : String.valueOf(recJur);
+            boolean shared = jur == null || jur.isBlank();
+            boolean mine = jurisdiction != null && jurisdiction.equalsIgnoreCase(jur);
+            if (!shared && !mine) continue;
+            // A jurisdiction-specific record overrides the shared default for the same type.
+            if (shared && out.containsKey(String.valueOf(key))) continue;
+            out.put(String.valueOf(key), String.valueOf(cls));
         }
         return out;
+    }
+
+    /**
+     * The facility-level {@code facilityType} for one facility of a deal, or null when the deal
+     * has no such facility (or origination is unreachable). Needed because
+     * {@code ExposureRecord.facilityType} is the APPLICATION-level headline type: on a
+     * multi-facility deal (a working-capital line plus an LC) it does not describe the facility
+     * a drawing-power assessment actually names.
+     */
+    public String facilityTypeFor(String applicationReference, String facilityRef) {
+        if (facilityRef == null || facilityRef.isBlank()) return null;
+        for (Map<String, Object> f : getList("origination", "/api/applications/{r}/facilities",
+                applicationReference)) {
+            if (facilityRef.equalsIgnoreCase(String.valueOf(f.get("reference")))) {
+                Object t = f.get("facilityType");
+                return t == null ? null : String.valueOf(t);
+            }
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")

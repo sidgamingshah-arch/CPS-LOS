@@ -239,6 +239,24 @@ check("assessment records the exclusion + pack ageing threshold",
       f"aged={dpa.get('debtorsOver90Days')} days={dpa.get('debtorAgeingDays')} eligible={dpa.get('eligibleDebtors')}")
 check("fund/non-fund classification resolved from the FACILITY_MASTER (WORKING_CAPITAL -> FUND_BASED)",
       dpa.get("facilityClassification") == "FUND_BASED", str(dpa.get("facilityClassification")))
+
+# The classification must describe the facility ACTUALLY assessed, not the deal's headline type.
+# Add a LETTER_OF_CREDIT facility to this WORKING_CAPITAL deal and assess THAT facility: resolving
+# from the application-level facilityType would wrongly stamp FUND_BASED and make the non-fund
+# caveat unreachable in the one case it exists for.
+st, lc = call("POST", f"/origination/api/applications/{ref}/facilities",
+              {"facilityType": "LETTER_OF_CREDIT", "amount": 25_000_000, "currency": "INR",
+               "tenorMonths": 12, "purpose": "import LC"}, actor="rm.user")
+lc = must(st, lc, "add LETTER_OF_CREDIT facility")
+st, dplc = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/drawing-power", {
+    "facilityRef": lc["reference"], "stock": stock, "debtors": debtors, "creditors": creditors,
+    "sanctionedLimit": 25_000_000, "outstanding": 10_000_000, "currency": "INR"}, actor="credit.ops")
+dplc = must(st, dplc, "drawing power on the LC facility")
+check("classification follows the ASSESSED facility, not the deal headline type",
+      dplc.get("facilityClassification") == "NON_FUND_BASED"
+      and dplc.get("facilityType") == "LETTER_OF_CREDIT",
+      f"{dplc.get('facilityType')} / {dplc.get('facilityClassification')} "
+      f"(deal headline is WORKING_CAPITAL -> FUND_BASED)")
 check("aged-debtor exclusion stays advisory", dpa["advisory"] is True, str(dpa.get("advisory")))
 st, exp_after2 = call("GET", f"/portfolio/api/portfolio/exposures/{ref}")
 check("advisory invariant: exposure EAD untouched by the aged-debtor DP assessment",

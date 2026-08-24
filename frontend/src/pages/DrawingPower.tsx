@@ -78,8 +78,10 @@ export default function DrawingPower() {
           </Field>
           <Field label="Stock"><input value={stock} onChange={(e) => setStock(e.target.value)} /></Field>
           <Field label="Debtors"><input value={debtors} onChange={(e) => setDebtors(e.target.value)} /></Field>
-          <Field label="of which aged (ineligible)" error={agedError}
-            hint="Book debts aged beyond the pack's threshold (typically >90 days). RBI DP norms make these ineligible — they drop out of the debtor base before the margin is applied.">
+          {/* Short hint by design: a long one becomes this field's flex base size inside the
+              horizontal btnrow and blows the input out to several times its siblings' width. */}
+          <Field label="of which aged (>90d)" error={agedError}
+            hint="Aged book debts are ineligible for DP.">
             <input inputMode="decimal" value={agedDebtors} onChange={(e) => setAgedDebtors(e.target.value)} />
           </Field>
           <Field label="Creditors"><input value={creditors} onChange={(e) => setCreditors(e.target.value)} /></Field>
@@ -95,6 +97,7 @@ export default function DrawingPower() {
           right={<div className="gov-chips">
             {result.facilityClassification && result.facilityClassification !== "UNKNOWN" && (
               <Badge kind={result.facilityClassification === "FUND_BASED" ? "info" : "warn"}>
+                {result.facilityType ? `${result.facilityType} · ` : ""}
                 {result.facilityClassification === "FUND_BASED" ? "FUND-BASED" : "NON-FUND-BASED"}
               </Badge>
             )}
@@ -102,8 +105,9 @@ export default function DrawingPower() {
           </div>}>
           {result.facilityClassification === "NON_FUND_BASED" && (
             <div className="alert info" style={{ marginBottom: 8 }}>
-              Drawing power is a fund-based working-capital measure. This facility is classified
-              NON-FUND-BASED in the FACILITY_MASTER — treat the assessment as indicative only.
+              Drawing power is a fund-based working-capital measure. The assessed facility
+              {result.facilityType ? ` (${result.facilityType})` : ""} is classified NON-FUND-BASED
+              in the FACILITY_MASTER — treat the assessment as indicative only.
             </div>
           )}
           <div className="statgrid">

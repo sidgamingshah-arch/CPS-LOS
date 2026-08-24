@@ -66,6 +66,15 @@ public class DrawingPowerAssessment {
     @ColumnDefault("0")
     private double eligibleDebtors;
 
+    /**
+     * The facility type that drove {@link #facilityClassification} — the assessed facility's own
+     * type, falling back to the deal-level type when the facility cannot be resolved. Recorded so
+     * the assessment is self-describing about WHICH type produced the fund/non-fund basis.
+     * Nullable (String), so it migrates onto an existing table without a default.
+     */
+    @Column(length = 60)
+    private String facilityType;
+
     /** FUND_BASED / NON_FUND_BASED / UNKNOWN — resolved from the FACILITY_MASTER config master. */
     @Column(length = 40)
     private String facilityClassification;

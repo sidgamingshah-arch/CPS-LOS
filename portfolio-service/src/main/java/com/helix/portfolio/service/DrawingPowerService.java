@@ -98,8 +98,21 @@ public class DrawingPowerService {
         // Fund/non-fund framing comes from the FACILITY_MASTER config master, not a code table.
         // Drawing power is a fund-based working-capital concept; an unknown type stays UNKNOWN
         // rather than being asserted as fund-based.
-        String classification = e.getFacilityType() == null ? "UNKNOWN"
-                : upstream.facilityClassifications().getOrDefault(e.getFacilityType(), "UNKNOWN");
+        //
+        // Resolve the type of the facility ACTUALLY being assessed. ExposureRecord.facilityType is
+        // the application-level headline type, so on a multi-facility deal (a working-capital line
+        // plus an LC) it describes a different facility than req.facilityRef() — which would stamp
+        // FUND_BASED on a letter of credit and make the NON_FUND_BASED caveat unreachable in
+        // exactly the case it exists for. Fall back to the deal-level type only when the facility
+        // cannot be resolved (origination unreachable, or a ref that is not a facility of the deal).
+        String facilityType = upstream.facilityTypeFor(reference, req.facilityRef());
+        if (facilityType == null || facilityType.isBlank()) {
+            facilityType = e.getFacilityType();
+        }
+        String classification = facilityType == null ? "UNKNOWN"
+                : upstream.facilityClassifications(e.getJurisdiction())
+                        .getOrDefault(facilityType, "UNKNOWN");
+        a.setFacilityType(facilityType);
         a.setFacilityClassification(classification);
         a.setDrawingPower(round2(dp));
         a.setSanctionedLimit(sanctioned);
@@ -119,6 +132,7 @@ public class DrawingPowerService {
         comp.put("debtorsEligible", round2(eligibleDebtors * (1 - debtorMargin)));
         comp.put("creditors", req.creditors());
         comp.put("eligibleDrawingPower", round2(eligible));
+        comp.put("facilityType", facilityType);
         comp.put("facilityClassification", classification);
         a.setComponents(comp);
         DrawingPowerAssessment saved = repo.save(a);
