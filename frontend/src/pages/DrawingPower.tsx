@@ -31,13 +31,25 @@ export default function DrawingPower() {
 
   const { data: history, reload } = useAsync(() => (ref ? portfolio.drawingPowerHistory(ref) : Promise.resolve([])), [ref]);
 
+  // A malformed aged-debtor entry must NOT coerce to 0: `+"5,00,00,000"` is NaN, and passing
+  // `NaN || 0` would silently reinstate the full-debtor balance — the very behaviour the aged
+  // exclusion exists to prevent — with nothing on screen to distinguish it from a genuine zero.
+  const agedNum = agedDebtors.trim() === "" ? 0 : Number(agedDebtors);
+  const debtorsNum = Number(debtors);
+  const agedError =
+    !Number.isFinite(agedNum) ? "Enter a plain number (no commas or spaces)."
+    : agedNum < 0 ? "Aged debtors cannot be negative."
+    : Number.isFinite(debtorsNum) && agedNum > debtorsNum
+      ? "Aged debtors cannot exceed total debtors."
+      : null;
+
   async function compute() {
     setBusy(true);
     try {
       const r = await portfolio.drawingPower(ref.trim(), {
         facilityRef: facilityRef.trim(), stock: +stock, debtors: +debtors, creditors: +creditors,
         sanctionedLimit: +sanctioned, outstanding: +outstanding, currency: "INR",
-        debtorsOver90Days: +agedDebtors || 0,
+        debtorsOver90Days: agedNum,
       }, "credit.ops");
       setResult(r);
       setToast({ text: r.capped ? "Drawing-power SHORTFALL flagged" : "Within drawing power" });
@@ -66,13 +78,15 @@ export default function DrawingPower() {
           </Field>
           <Field label="Stock"><input value={stock} onChange={(e) => setStock(e.target.value)} /></Field>
           <Field label="Debtors"><input value={debtors} onChange={(e) => setDebtors(e.target.value)} /></Field>
-          <Field label="of which aged (ineligible)" hint="Book debts aged beyond the pack's threshold (typically >90 days). RBI DP norms make these ineligible — they drop out of the debtor base before the margin is applied.">
-            <input value={agedDebtors} onChange={(e) => setAgedDebtors(e.target.value)} />
+          <Field label="of which aged (ineligible)" error={agedError}
+            hint="Book debts aged beyond the pack's threshold (typically >90 days). RBI DP norms make these ineligible — they drop out of the debtor base before the margin is applied.">
+            <input inputMode="decimal" value={agedDebtors} onChange={(e) => setAgedDebtors(e.target.value)} />
           </Field>
           <Field label="Creditors"><input value={creditors} onChange={(e) => setCreditors(e.target.value)} /></Field>
           <Field label="Sanctioned limit"><input value={sanctioned} onChange={(e) => setSanctioned(e.target.value)} /></Field>
           <Field label="Outstanding"><input value={outstanding} onChange={(e) => setOutstanding(e.target.value)} /></Field>
-          <Button onClick={compute} busy={busy} disabled={!ref.trim() || !facilityRef.trim()}>Compute</Button>
+          <Button onClick={compute} busy={busy}
+            disabled={!ref.trim() || !facilityRef.trim() || agedError !== null}>Compute</Button>
         </div>
       </Card>
 

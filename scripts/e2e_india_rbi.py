@@ -244,6 +244,15 @@ st, exp_after2 = call("GET", f"/portfolio/api/portfolio/exposures/{ref}")
 check("advisory invariant: exposure EAD untouched by the aged-debtor DP assessment",
       abs(must(st, exp_after2, "exposure after aged DP")["ead"] - ead_before) < 1.0, "ead moved")
 
+# A negative borrowing-base line must be REJECTED, not absorbed: negative creditors would ADD to
+# drawing power, so a sign-convention flip in a stock-statement feed would make a genuine
+# over-drawing report as "within DP".
+st, neg = call("POST", f"/portfolio/api/portfolio/exposures/{ref}/drawing-power", {
+    "facilityRef": fac, "stock": stock, "debtors": debtors, "creditors": -creditors,
+    "sanctionedLimit": 200_000_000, "outstanding": 120_000_000, "currency": "INR"}, actor="credit.ops")
+check("negative borrowing-base figures are rejected (400), never inflating DP",
+      st == 400 and "negative" in str(neg).lower(), f"{st} {neg}")
+
 # CMA / Ind AS Schedule III working-capital chart (config-as-data, no engine branch). It is pinned
 # to a dedicated `CMA` segment on purpose: ModelResolveService breaks an equal-specificity tie on
 # version and otherwise falls back to recordKey order, so a WORKING_CAPITAL-pinned CMA chart would

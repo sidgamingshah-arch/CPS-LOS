@@ -53,6 +53,21 @@ public class DrawingPowerService {
             throw ApiException.conflict(
                     "Drawing-power monitoring is not configured for jurisdiction " + e.getJurisdiction());
         }
+        // A borrowing-base line cannot be negative. Rejecting (rather than silently clamping) is
+        // deliberate: a sign-convention flip in a stock-statement feed would otherwise INFLATE
+        // drawing power — negative creditors add to DP — so a genuine over-drawing would report as
+        // "within DP". Bad data must surface, not be absorbed.
+        List<String> negatives = new java.util.ArrayList<>();
+        if (req.stock() < 0) negatives.add("stock");
+        if (req.debtors() < 0) negatives.add("debtors");
+        if (req.creditors() < 0) negatives.add("creditors");
+        if (req.debtorsOver90Days() < 0) negatives.add("debtorsOver90Days");
+        if (req.sanctionedLimit() < 0) negatives.add("sanctionedLimit");
+        if (req.outstanding() < 0) negatives.add("outstanding");
+        if (!negatives.isEmpty()) {
+            throw ApiException.badRequest(
+                    "Borrowing-base figures cannot be negative: " + String.join(", ", negatives));
+        }
         double stockMargin = pack.number("dp_stock_margin_pct", 0.25);
         double debtorMargin = pack.number("dp_debtor_margin_pct", 0.40);
         // RBI DP norm: book debts aged beyond the threshold are INELIGIBLE — they drop out of the
