@@ -46,7 +46,20 @@ public class MasterSeeder implements CommandLineRunner {
                         map("field", "gstin", "type", "CHECKSUM", "param", "GSTIN", "severity", "ERROR"),
                         map("field", "lei", "type", "CHECKSUM", "param", "LEI", "severity", "ERROR"),
                         map("field", "cin", "type", "REGEX",
-                                "param", "^[UL][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$", "severity", "ERROR"))));
+                                "param", "^[UL][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$", "severity", "ERROR"),
+                        // India-Stack KYB identifiers. Format rules are REQUIRED here, not optional:
+                        // ExternalCheckService only reports VERIFIED for an identifier that has a rule
+                        // (otherwise the fail-open validator would return no violations and the check
+                        // would assert VERIFIED against an unvalidated value).
+                        // Udyam (MSME) registration — UDYAM-XX-00-0000000.
+                        map("field", "udyamRegistration", "type", "REGEX",
+                                "param", "^UDYAM-[A-Z]{2}-[0-9]{2}-[0-9]{7}$", "severity", "ERROR"),
+                        // TAN — 4 letters, 5 digits, 1 letter (e.g. MUMA12345B).
+                        map("field", "tan", "type", "REGEX",
+                                "param", "^[A-Z]{4}[0-9]{5}[A-Z]$", "severity", "ERROR"),
+                        // Importer-Exporter Code — 10 alphanumerics (PAN-based since 2021).
+                        map("field", "iec", "type", "REGEX",
+                                "param", "^[A-Z0-9]{10}$", "severity", "ERROR"))));
         // FIELD_POLICY — config-driven dynamic screen behaviour (FieldPolicyService in
         // helix-common). recordKey = a business-form key; payload.fields carry per-field
         // label/help overrides + conditional visibility (visibleWhen) / conditional-required

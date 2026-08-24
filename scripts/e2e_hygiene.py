@@ -123,8 +123,9 @@ print("== 1. VALIDATION_PARAMETER master seeded ==")
 st, vp = call("GET", "/config/api/masters/VALIDATION_PARAMETER")
 rec = next((r for r in (vp or []) if r.get("recordKey") == "COUNTERPARTY_IDENTIFIERS"), None)
 check("COUNTERPARTY_IDENTIFIERS domain seeded", st == 200 and rec is not None, f"{st} {vp}")
-check("4 identifier rules (pan/gstin/lei/cin)",
-      rec is not None and sorted(r["field"] for r in rec["payload"]["rules"]) == ["cin", "gstin", "lei", "pan"],
+check("core identifier rules present (pan/gstin/lei/cin)",
+      rec is not None
+      and {"cin", "gstin", "lei", "pan"}.issubset({r["field"] for r in rec["payload"]["rules"]}),
       str(rec and rec.get("payload")))
 
 print("== 2. malformed identifiers blocked at create (400, aggregated) ==")
@@ -206,6 +207,69 @@ st, lv = call("POST", f"/counterparty/api/initiation/prospects/{plain['id']}/che
               {"entityType": "OBLIGOR", "checkType": "LEI_VERIFY"}, actor="compliance.officer")
 check("LEI_VERIFY -> NOT_AVAILABLE when the LEI is not captured",
       st == 200 and lv["status"] == "NOT_AVAILABLE" and lv["sourceSystem"] == "GLEIF", f"{st} {lv}")
+
+print("== 6b. India-Stack KYB verification (Udyam / TAN / IEC) ==")
+# The COUNTERPARTY_IDENTIFIERS domain must actually DECLARE a rule for each new identifier.
+# This is the precondition for the verify facade reporting VERIFIED at all: ConfigValidator is
+# fail-open, so a missing rule yields no violations, and the facade deliberately reports
+# NOT_AVAILABLE (never VERIFIED) rather than passing an unchecked value.
+rule_fields = {r.get("field") for r in ((rec or {}).get("payload") or {}).get("rules", [])}
+check("India-Stack identifier format rules seeded (udyam / tan / iec)",
+      {"udyamRegistration", "tan", "iec"}.issubset(rule_fields), str(sorted(rule_fields)))
+
+# Full-object profile PUT (constitution tab writes these onto the counterparty).
+st, _ = call("PUT", f"/counterparty/api/counterparties/{cp_full['id']}/profile",
+             {"incorporationDate": "2015-06-01", "ownershipType": "PRIVATE",
+              "customerRiskCategory": "MEDIUM", "udyamRegistration": "UDYAM-MH-26-1234567",
+              "tan": "MUMA12345B", "iec": "AAACT1234E"}, actor="rm.user")
+check("India-Stack identifiers accepted at capture when well-formed", st == 200, f"{st}")
+for ctype, src, label in (("UDYAM_VERIFY", "Udyam-Portal", "Udyam"),
+                          ("TAN_VERIFY", "NSDL-TAN", "TAN"),
+                          ("IEC_VERIFY", "DGFT", "IEC")):
+    st, v = call("POST", f"/counterparty/api/initiation/prospects/{cp_full['id']}/checks/fetch",
+                 {"entityType": "OBLIGOR", "checkType": ctype}, actor="compliance.officer")
+    check(f"{ctype} -> VERIFIED at {src} for a format-valid {label}",
+          st == 200 and v["status"] == "VERIFIED" and v["sourceSystem"] == src
+          and v["result"].get("formatValid") is True, f"{st} {v}")
+
+# NOT_AVAILABLE when the identifier was never captured (the `plain` obligor has no profile ids).
+st, uv = call("POST", f"/counterparty/api/initiation/prospects/{plain['id']}/checks/fetch",
+              {"entityType": "OBLIGOR", "checkType": "UDYAM_VERIFY"}, actor="compliance.officer")
+check("UDYAM_VERIFY -> NOT_AVAILABLE when the Udyam registration is not captured",
+      st == 200 and uv["status"] == "NOT_AVAILABLE" and uv["sourceSystem"] == "Udyam-Portal", f"{st} {uv}")
+
+# A malformed Udyam must FAIL the registry check, not silently pass. Uses its OWN fixture:
+# a captured-but-malformed identifier drives hygiene RED, which would contaminate the AMBER
+# and GREEN obligors asserted in sections 7-8.
+st, badcp = call("POST", "/counterparty/api/counterparties", cp_body(f"Hygiene BadUdyam {RUN} Ltd"))
+badcp = must(st, badcp, "counterparty for the malformed-Udyam case")
+st, badu = call("PUT", f"/counterparty/api/counterparties/{badcp['id']}/profile",
+                {"incorporationDate": "2016-04-01", "ownershipType": "PRIVATE",
+                 "customerRiskCategory": "MEDIUM", "udyamRegistration": "UDYAM-1-2-3"},
+                actor="rm.user")
+if st == 200:
+    st, bv = call("POST", f"/counterparty/api/initiation/prospects/{badcp['id']}/checks/fetch",
+                  {"entityType": "OBLIGOR", "checkType": "UDYAM_VERIFY"}, actor="compliance.officer")
+    check("UDYAM_VERIFY -> FAILED for a malformed Udyam registration",
+          st == 200 and bv["status"] == "FAILED" and bv["result"].get("formatValid") is False,
+          f"{st} {bv}")
+    # A captured-but-malformed conditional identifier drives hygiene RED...
+    st, bh = call("GET", f"/counterparty/api/counterparties/{badcp['id']}/hygiene")
+    bstates = {c["key"]: c["state"] for c in (bh or {}).get("checks", [])}
+    check("captured-but-malformed Udyam drives hygiene RED",
+          st == 200 and bh.get("status") == "RED"
+          and bstates.get("identifier.udyamRegistration") == "MALFORMED", f"{st} {bh}")
+else:
+    # Capture-time validation rejected it outright — an equally valid (stricter) governance outcome.
+    check("malformed Udyam registration rejected at capture (400)", st == 400, f"{st} {badu}")
+
+# ...while an ABSENT conditional identifier is NOT a hygiene gap: an ordinary corporate holds no
+# Udyam/IEC, so these must never appear as MISSING (which would mark every obligor AMBER).
+st, ph = call("GET", f"/counterparty/api/counterparties/{plain['id']}/hygiene")
+pkeys = {c["key"] for c in (ph or {}).get("checks", [])}
+check("absent India-Stack identifiers are not reported as hygiene gaps",
+      st == 200 and not ({"identifier.udyamRegistration", "identifier.tan", "identifier.iec"} & pkeys),
+      str(sorted(pkeys)))
 
 print("== 7. hygiene GREEN — valid ids + screening cleared + KYC verified ==")
 st, hits = call("POST", f"/counterparty/api/counterparties/{cp_full['id']}/screening/run",

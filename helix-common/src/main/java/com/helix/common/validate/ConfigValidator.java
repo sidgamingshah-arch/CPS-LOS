@@ -104,6 +104,34 @@ public class ConfigValidator {
         return failures;
     }
 
+    /**
+     * True when the domain actually declares a rule for {@code field}. Callers that treat
+     * "no violations" as proof of validity MUST gate on this first: {@link #evaluate} is
+     * fail-open, so it returns an empty list both when a rule exists and passes AND when no
+     * rule is configured (or config-service has never been reachable). Asserting VERIFIED on
+     * that empty result would be a vacuous pass — a governance defect, not a convenience.
+     */
+    public boolean hasRuleFor(String domainKey, String field) {
+        List<Map<String, Object>> recs = records();
+        if (recs == null || field == null || field.isBlank()) {
+            return false;
+        }
+        for (Map<String, Object> rec : recs) {
+            if (!domainKey.equals(rec.get("recordKey"))) {
+                continue;
+            }
+            if (rec.get("payload") instanceof Map<?, ?> payload
+                    && payload.get("rules") instanceof List<?> rules) {
+                for (Object r : rules) {
+                    if (r instanceof Map<?, ?> rule && field.equals(str(rule.get("field")))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private void applyRule(Map<?, ?> rule, Map<String, Object> fields, List<RuleFailure> failures) {
         String field = str(rule.get("field"));
         String type = str(rule.get("type")).toUpperCase();

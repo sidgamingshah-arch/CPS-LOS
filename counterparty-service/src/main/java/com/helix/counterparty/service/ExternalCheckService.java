@@ -24,16 +24,22 @@ import java.util.Map;
 @Service
 public class ExternalCheckService {
 
-    private static final Map<String, String> SOURCE = Map.of(
-            "SCREENING_INTERNAL", "Internal-Screening",
-            "SCREENING_EXTERNAL", "WorldCheck",
-            "CREDIT_BUREAU", "CIBIL",
-            "KYC_AML", "KYC-Hub",
-            "EXTERNAL_RATING", "S&P",
-            "PAN_VERIFY", "NSDL-PAN",
-            "CIN_VERIFY", "MCA21",
-            "LEI_VERIFY", "GLEIF",
-            "GSTIN_VERIFY", "GSTN");
+    // Map.ofEntries (not Map.of) — Map.of caps at 10 pairs and the India-Stack additions
+    // take this past that limit.
+    private static final Map<String, String> SOURCE = Map.ofEntries(
+            Map.entry("SCREENING_INTERNAL", "Internal-Screening"),
+            Map.entry("SCREENING_EXTERNAL", "WorldCheck"),
+            Map.entry("CREDIT_BUREAU", "CIBIL"),
+            Map.entry("KYC_AML", "KYC-Hub"),
+            Map.entry("EXTERNAL_RATING", "S&P"),
+            Map.entry("PAN_VERIFY", "NSDL-PAN"),
+            Map.entry("CIN_VERIFY", "MCA21"),
+            Map.entry("LEI_VERIFY", "GLEIF"),
+            Map.entry("GSTIN_VERIFY", "GSTN"),
+            // India-Stack KYB registries.
+            Map.entry("UDYAM_VERIFY", "Udyam-Portal"),
+            Map.entry("TAN_VERIFY", "NSDL-TAN"),
+            Map.entry("IEC_VERIFY", "DGFT"));
 
     private final ExternalCheckRepository checks;
     private final CounterpartyRepository counterparties;
@@ -123,17 +129,40 @@ public class ExternalCheckService {
             // Statutory identifier verifications at their registries (NSDL/MCA21/GLEIF/GSTN):
             // VERIFIED when the captured identifier is format-valid per the
             // VALIDATION_PARAMETER master, FAILED when malformed, NOT_AVAILABLE when absent.
-            case "PAN_VERIFY", "CIN_VERIFY", "LEI_VERIFY", "GSTIN_VERIFY" -> {
-                String field = c.getCheckType().substring(0, c.getCheckType().indexOf("_VERIFY")).toLowerCase();
+            case "PAN_VERIFY", "CIN_VERIFY", "LEI_VERIFY", "GSTIN_VERIFY",
+                 "UDYAM_VERIFY", "TAN_VERIFY", "IEC_VERIFY" -> {
+                // The canonical validator field name is mapped explicitly, NOT derived from the
+                // check-type prefix: the Udyam field is `udyamRegistration`, so a derived "udyam"
+                // would silently match no rule and verify nothing.
+                String field = switch (c.getCheckType()) {
+                    case "PAN_VERIFY" -> "pan";
+                    case "CIN_VERIFY" -> "cin";
+                    case "LEI_VERIFY" -> "lei";
+                    case "GSTIN_VERIFY" -> "gstin";
+                    case "UDYAM_VERIFY" -> "udyamRegistration";
+                    case "TAN_VERIFY" -> "tan";
+                    default -> "iec";
+                };
                 String value = switch (field) {
                     case "pan" -> cp.getPan();
                     case "cin" -> cp.getCin();
                     case "lei" -> cp.getLei();
-                    default -> cp.getGstin();
+                    case "gstin" -> cp.getGstin();
+                    case "udyamRegistration" -> cp.getUdyamRegistration();
+                    case "tan" -> cp.getTan();
+                    default -> cp.getIec();
                 };
                 if (value == null || value.isBlank()) {
                     status = "NOT_AVAILABLE";
                     result = Map.of("identifier", field, "reason", "not captured on the counterparty");
+                } else if (!validator.hasRuleFor(CounterpartyService.IDENTIFIER_VALIDATION_DOMAIN, field)) {
+                    // Governance: never assert VERIFIED off an empty violation list. ConfigValidator
+                    // is fail-open, so "no violations" also means "no rule configured" or "config
+                    // unreachable" — claiming VERIFIED there is a vacuous pass on an unchecked value.
+                    status = "NOT_AVAILABLE";
+                    result = Map.of("identifier", field, "value", value, "formatValid", false,
+                            "reason", "no format rule configured for this identifier in the "
+                                    + CounterpartyService.IDENTIFIER_VALIDATION_DOMAIN + " master");
                 } else {
                     boolean formatValid = validator
                             .evaluate(CounterpartyService.IDENTIFIER_VALIDATION_DOMAIN, Map.of(field, value))
