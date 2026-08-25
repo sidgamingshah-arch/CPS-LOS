@@ -70,7 +70,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Model repository / components / model-level PD & scale / standardized scale / external-agency scale | ◑ (`RATING_PD_MAP`, `LGD_MAP`, `EXTERNAL_RATING_AGENCY` masters; front-end model builder roadmap) |
 | Guided dynamic questionnaire, AI auto-fill (ETB), AI rationale & explainability, risk-entity manual reference | ○ |
 | Modifiers (parent/government/guarantee support), credit-policy notch up/down, validity period, auto review trigger on expiry, exception handling | ◑ |
-| Reports: Company Rating, Rating Trail, Transition Matrix, Comparison, Benchmarks | ○ (data present; report renderers roadmap) |
+| Reports: Company Rating, Rating Trail, Transition Matrix, Comparison, Benchmarks | ◑ (Rating Trail `GET /api/risk/{ref}/rating/trail` + Risk Lab panel; ladder-ordered Transition Matrix endpoint + screen; model-vs-final Comparison + Benchmarks as seeded `REPORT_DEFINITION`s. **Company Rating** document renderer is the one outstanding item) |
 
 ---
 
@@ -98,7 +98,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Auto status from financial spreading | ✅ (driven by latest spread ratios from origination) |
 | Alerts to RMs (configurable horizon) | ✅ (`alerts/send?days=`) |
 | Freeze accounts / freeze disbursement triggers to limit mgmt | ✅ (`LIMIT_FREEZE_TRIGGER` audit event) |
-| GenAI extraction from compliance certs / CP free-text | ○ |
+| GenAI extraction from compliance certs / CP free-text | ✅ (`CovenantIntelligenceService` — covenant defs/thresholds parsed from CP free text, human-confirm materialises the covenant; compliance-certificate assessment with taxonomy-mismatch + deterministic-recompute disagreement detection) |
 
 ---
 
@@ -135,7 +135,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 |---|---|
 | Collateral first-class (type, value, haircut, perfection status/date, owner), facility–collateral linking, charge %/type, effective coverage | ✅ |
 | Collateral hierarchy master (Group/Sub-group/Type/Sub-type), charge-nature, charge/valuation agencies | ✅ (`COLLATERAL_MASTER` hierarchy + agency masters) |
-| Independent collateral journey, multi-borrower allocation, GenAI/email auto-capture, climate risk, marketable-securities valuation feeds, pre/post-disbursement monitoring, cash-margin for derivatives, 360 reports & triggers | ○ |
+| Independent collateral journey, multi-borrower allocation, GenAI/email auto-capture, climate risk, marketable-securities valuation feeds, pre/post-disbursement monitoring, cash-margin for derivatives, 360 reports & triggers | ◑ (marketable-securities **valuation feeds shipped**: `MARKET_DATA` connector on the canonical ingest contract driving revaluation through the existing PENDING → human-apply gate. The rest of the row — independent journey, multi-borrower allocation, climate risk, cash-margin for derivatives, 360 triggers — is not built) |
 
 ---
 
