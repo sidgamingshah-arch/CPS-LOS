@@ -61,6 +61,7 @@ import WorkflowTracker from "./pages/WorkflowTracker";
 import Casework from "./pages/Casework";
 import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
+import RatingTransitions from "./pages/RatingTransitions";
 import ModelBuilder from "./pages/ModelBuilder";
 import Projections from "./pages/Projections";
 import Committee from "./pages/Committee";
@@ -152,6 +153,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "exposures", label: "Exposures" },
       { key: "mis", label: "MIS · Reports" },
       { key: "reportbuilder", label: "Ad-hoc Reports" },
+      { key: "ratingtransitions", label: "Rating Transitions" },
       { key: "workflowtracker", label: "Workflow Tracker" },
       { key: "casework", label: "Delegation · Casework" },
       { key: "tatreports", label: "TAT · MIS Reports" },
@@ -226,6 +228,7 @@ const CRUMB: Record<string, string> = {
   projections: "Multi-year proforma · driver assumptions · projected DSCR · sensitivity (advisory)",
   mis: "Composition · RAROC variance · ECL · ageing · watchlist",
   reportbuilder: "Self-service · whitelisted datasets · maker-checker on saved defs · deterministic figures",
+  ratingtransitions: "Rating transition matrix · origination → current over booked exposures (not period-over-period) · AAA..D ladder-ordered axes · deterministic, read-only",
   workflowtracker: "Lifecycle from WORKFLOW_DEFINITION pack · humanGate / autonomy guard · SLA",
   casework: "Delegation & casework · inbox + team roll-up · queues + claim · reassign / send-back / complete / withdraw · round-robin & OOO delegation · per-task TAT timeline · server-enforced SoD",
   tatreports: "TAT / MIS over the case & query layer · cycle time · SLA breach · rework · throughput · deterministic",
@@ -608,6 +611,7 @@ export default function App() {
             {view === "projections" && <Projections />}
             {view === "mis" && <Mis />}
             {view === "reportbuilder" && <ReportBuilder />}
+            {view === "ratingtransitions" && <RatingTransitions />}
             {view === "workflowtracker" && <WorkflowTracker />}
             {view === "casework" && <Casework />}
             {view === "tatreports" && <TatReports />}
