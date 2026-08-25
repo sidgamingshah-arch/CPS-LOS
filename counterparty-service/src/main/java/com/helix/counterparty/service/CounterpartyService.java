@@ -375,7 +375,10 @@ public class CounterpartyService {
         return value == null || value.isBlank() ? null : value.trim().toUpperCase();
     }
 
-    /** The identifier fields the COUNTERPARTY_IDENTIFIERS validation domain covers, keyed by rule field name. */
+    /**
+     * CORE statutory identifiers — the ones whose ABSENCE is itself a hygiene gap (AMBER).
+     * Keyed by COUNTERPARTY_IDENTIFIERS rule field name.
+     */
     static Map<String, Object> identifierValues(Counterparty cp) {
         Map<String, Object> ids = new LinkedHashMap<>();
         ids.put("pan", cp.getPan());
@@ -386,12 +389,34 @@ public class CounterpartyService {
     }
 
     /**
+     * CONDITIONALLY-APPLICABLE India-Stack identifiers. These are format-validated whenever
+     * they are captured, but their absence is NOT a hygiene gap: Udyam applies only to MSMEs,
+     * IEC only to importers/exporters, TAN only to tax deductors. Keeping them out of
+     * {@link #identifierValues} is deliberate — folding them in would mark every ordinary
+     * corporate AMBER for "missing" identifiers it is not required to hold.
+     */
+    static Map<String, Object> conditionalIdentifierValues(Counterparty cp) {
+        Map<String, Object> ids = new LinkedHashMap<>();
+        ids.put("udyamRegistration", cp.getUdyamRegistration());
+        ids.put("tan", cp.getTan());
+        ids.put("iec", cp.getIec());
+        return ids;
+    }
+
+    /** Every identifier the validation domain covers — core + conditionally applicable. */
+    static Map<String, Object> allIdentifierValues(Counterparty cp) {
+        Map<String, Object> ids = identifierValues(cp);
+        ids.putAll(conditionalIdentifierValues(cp));
+        return ids;
+    }
+
+    /**
      * Format-validate the supplied identifiers against the VALIDATION_PARAMETER master
      * (400 aggregating every failure). Absent identifiers skip; WARN-severity findings
      * are logged, never blocking. Shared by counterparty create and prospect create.
      */
     static void validateIdentifiers(Counterparty cp, ConfigValidator validator) {
-        List<String> warnings = validator.validate(IDENTIFIER_VALIDATION_DOMAIN, identifierValues(cp));
+        List<String> warnings = validator.validate(IDENTIFIER_VALIDATION_DOMAIN, allIdentifierValues(cp));
         if (!warnings.isEmpty()) {
             log.warn("Identifier validation warnings for {}: {}", cp.getLegalName(), warnings);
         }
@@ -412,7 +437,10 @@ public class CounterpartyService {
 
         // 1) statutory identifiers — format/checksum per the VALIDATION_PARAMETER master.
         Map<String, Object> ids = identifierValues(cp);
-        Set<String> malformed = validator.evaluate(IDENTIFIER_VALIDATION_DOMAIN, ids).stream()
+        // Malformed-ness is evaluated over EVERY identifier (core + India-Stack) so a captured
+        // but malformed Udyam/TAN/IEC still drives RED.
+        Set<String> malformed = validator.evaluate(IDENTIFIER_VALIDATION_DOMAIN, allIdentifierValues(cp))
+                .stream()
                 .map(ConfigValidator.RuleFailure::field)
                 .collect(Collectors.toSet());
         for (Map.Entry<String, Object> e : ids.entrySet()) {
@@ -421,6 +449,22 @@ public class CounterpartyService {
                 checkList.add(new HygieneCheck("identifier." + e.getKey(), "MISSING", "not captured"));
                 amber = true;
             } else if (malformed.contains(e.getKey())) {
+                checkList.add(new HygieneCheck("identifier." + e.getKey(), "MALFORMED",
+                        value + " fails format/checksum validation"));
+                red = true;
+            } else {
+                checkList.add(new HygieneCheck("identifier." + e.getKey(), "VALID", value));
+            }
+        }
+        // Conditionally-applicable identifiers: reported only when CAPTURED. Absence is not a
+        // hygiene gap (an ordinary corporate holds no Udyam), so these never drive AMBER —
+        // but a captured malformed value is still RED.
+        for (Map.Entry<String, Object> e : conditionalIdentifierValues(cp).entrySet()) {
+            String value = e.getValue() == null ? "" : String.valueOf(e.getValue());
+            if (value.isBlank()) {
+                continue;
+            }
+            if (malformed.contains(e.getKey())) {
                 checkList.add(new HygieneCheck("identifier." + e.getKey(), "MALFORMED",
                         value + " fails format/checksum validation"));
                 red = true;

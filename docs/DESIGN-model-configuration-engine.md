@@ -54,8 +54,18 @@ engine → maker-checker, versioning, SoD, audit for free). Payload shape:
 **Resolution by sector/segment**: the generic master resolves by `jurisdiction`
 only, so a thin **`GET /config/api/models/resolve?jurisdiction=&sector=&segment=`**
 endpoint scans active `MODEL_DEFINITION` records and picks the most-specific
-selector match (exact > sector-only > segment-only > default), falling back to a
-default model.
+selector match, falling back to a default model. Specificity is the NUMBER of pinned
+selector fields, so a `{sector, segment}` selector always beats any single-field one.
+Within one specificity level the tie is broken by documented field precedence —
+**segment > sector > jurisdiction** — and then by highest version; a residual tie logs a
+warning naming every tied candidate rather than resolving silently.
+
+> Precedence matters because an equal-specificity tie used to fall out of `recordKey`
+> alphabetical order. With `{segment:SME}` and `{sector:MANUFACTURING}` both scoring 1, an
+> SME manufacturer silently resolved `corporate-rating-mfg-v1` instead of `sme-rating-v1` —
+> a different scorecard, so a different score, grade and price. Segment wins because it is
+> the deliberate deal-level choice (it selects the CAM format), whereas sector is an
+> attribute of the borrower.
 
 ### 2.2 Question types
 `INPUT` (text) · `NUMBER` · `DROPDOWN` (static options or `optionsFromMaster`) ·

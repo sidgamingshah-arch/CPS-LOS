@@ -518,6 +518,11 @@ export const risk = {
     segment?: string; jurisdiction?: string; scoreBand?: string;
   }) => call<{ matchedRuleId: string; requireApproval: boolean; requiredAuthority: string | null }>(
     "/risk/api/risk/scoring-approval/simulate", "POST", body),
+  // ---- [C1b] appended: rating trail (read-only rating history for the Risk Lab trail panel).
+  // Backed by risk-service GET /api/risk/{ref}/rating/trail (delivered by unit C1a). Callers must
+  // tolerate a 404/500 while that endpoint is absent — see RiskLab's RatingTrail panel.
+  ratingTrail: (ref: string) => call<any>(`/risk/api/risk/${ref}/rating/trail`, "GET"),
+  // ---- [C1b] end
 };
 
 // ---- independent risk note (risk-function opinion record; advisory, own lifecycle) ----
@@ -1451,6 +1456,49 @@ export const reports = {
   runSaved: (key: string, actor: string) =>
     call<ReportResult>(`/portfolio/api/reports/${key}/run`, "GET", undefined, actor),
 };
+
+// ---- [C1b] appended: deterministic rating-transition matrix (bespoke report, not the ad-hoc
+// builder — the generic engine has no pivot, no ladder ordering and no row-normalised measure).
+// Semantics: ORIGINATION -> CURRENT over booked exposures; NOT period-over-period.
+export type TransitionCell = {
+  fromGrade: string; toGrade: string; notches: number; count: number;
+  exposure: number; rate: number; exposureRate: number;
+};
+export type TransitionRow = {
+  fromGrade: string; cells: TransitionCell[]; totalCount: number; totalExposure: number;
+  upgradedCount: number; stableCount: number; downgradedCount: number; stableRate: number;
+};
+export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
+export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
+export type RatingTransitionMatrix = {
+  basis: string; basisLabel: string; population: string; note: string;
+  jurisdiction: string | null; segment: string | null;
+  grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
+  scannedCount: number; scannedExposure: number;
+  totalCount: number; totalExposure: number; stableShare: number;
+  notchSummary: {
+    upgradedCount: number; stableCount: number; downgradedCount: number;
+    upgradedExposure: number; stableExposure: number; downgradedExposure: number;
+    upgradeRate: number; stableRate: number; downgradeRate: number;
+    averageNotchMovement: number; maxDowngradeNotches: number; maxUpgradeNotches: number;
+  };
+  notableMigrations: TransitionCell[];
+  excluded: TransitionExcluded[]; excludedCount: number; excludedExposure: number;
+  deterministic: boolean; computedAt: string;
+};
+export const ratingTransitions = {
+  // A named actor is REQUIRED (the run is stamped into the audit trail) and must hold a
+  // report-run role — same governance as reports.run.
+  matrix: (actor: string, q?: { jurisdiction?: string; segment?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q?.segment) p.set("segment", q.segment);
+    const qs = p.toString();
+    return call<RatingTransitionMatrix>(
+      "/portfolio/api/rating-transitions" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+};
+// ---- [C1b] end
 
 // ---- financial projections (multi-year proforma; deterministic, advisory) ----
 export const projections = {

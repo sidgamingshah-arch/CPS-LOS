@@ -1,14 +1,18 @@
 package com.helix.config.seed;
 
+import com.helix.common.audit.AuditService;
 import com.helix.config.entity.JurisdictionProfile;
 import com.helix.config.entity.RulePack;
 import com.helix.config.repo.JurisdictionProfileRepository;
 import com.helix.config.repo.RulePackRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,19 +25,68 @@ import java.util.Map;
 @Component
 public class RulePackSeeder implements CommandLineRunner {
 
+    private static final Logger log = LoggerFactory.getLogger(RulePackSeeder.class);
+
     private final JurisdictionProfileRepository profiles;
     private final RulePackRepository rulePacks;
+    private final AuditService audit;
 
-    public RulePackSeeder(JurisdictionProfileRepository profiles, RulePackRepository rulePacks) {
+    /**
+     * True when profiles already existed when this run began — i.e. this is a RELEASE ROLL-OUT
+     * into a live installation rather than a first-install bootstrap. Only decides whether a
+     * delivered profile/pack is stamped on the audit trail: a live installation must be able to
+     * explain where a fully signed-off pack it never authored came from, whereas stamping the
+     * bootstrap would only add hundreds of rows that tell nobody anything. It must NEVER gate the
+     * seeding itself — that is exactly what the old global bail-out did.
+     */
+    private boolean rollout;
+
+    /**
+     * Per (jurisdiction, type) version line: was the line EMPTY when this run first touched it?
+     * A release ships several codes onto one line (IN-RBI WORKFLOW_DEFINITION ships one pack per
+     * segment), so "empty right now" is wrong after the first of them is inserted — the question
+     * is whether the line existed before this run started. A bootstrap line is written exactly as
+     * a fresh install writes it; an already-governed line receives the delivery as an unsigned
+     * draft instead (see {@link #pack}).
+     */
+    private final Map<String, Boolean> bootstrapLine = new HashMap<>();
+
+    public RulePackSeeder(JurisdictionProfileRepository profiles, RulePackRepository rulePacks,
+                          AuditService audit) {
         this.profiles = profiles;
         this.rulePacks = rulePacks;
+        this.audit = audit;
     }
 
+    /**
+     * Runs on EVERY startup, seeding each shipped profile and pack ABSENT-ONLY. There is
+     * deliberately NO global "any profile already exists -> bail out" short-circuit: such a guard
+     * made every profile/pack shipped in a release fresh-install-only, so a regime or a pack type
+     * added in a later release would never reach an already-running deployment — which breaks the
+     * config-as-data thesis (a new regime is overlay DATA, so that data has to be deliverable).
+     *
+     * <p>Per-record seeding is ABSENT-ONLY, never overwrite. Re-writing a pack that already
+     * exists would silently clobber the bank's own dual-signed authoring: a governed rule pack
+     * changes only through the version-bump + dual-sign-off path
+     * ({@code ConfigService.createDraft} then {@code signOff}), never through a restart.
+     * Absent-only also respects a DELIBERATE deactivation — a pack the bank superseded still HAS
+     * a row, so it is skipped rather than resurrected as ACTIVE.</p>
+     *
+     * <p><b>Limitation (deliberate).</b> This adds missing profiles/packs; it does not reconcile
+     * an existing pack's PAYLOAD. A new KEY added to an already-seeded pack (e.g. a new
+     * provisioning parameter on the IN-RBI PROVISIONING pack) therefore still does not reach an
+     * existing deployment. Consumers keep a conservative built-in fallback for every key they
+     * read, and the regression asserts that fallback equals the seeded value — which is what
+     * makes the residual gap safe. Silently rewriting a bank's authored payload on restart would
+     * be the wrong fix.</p>
+     */
     @Override
     public void run(String... args) {
-        if (profiles.count() > 0) {
-            return;
-        }
+        // Read ONCE, before any seeding: a populated store means this run is a release roll-out
+        // into a live installation, so anything delivered is stamped on the audit trail. This is
+        // a reporting input only — it must never short-circuit the seeding again.
+        rollout = profiles.count() > 0;
+        bootstrapLine.clear();
         seedRbi();
         seedCbuae();
     }
@@ -41,25 +94,7 @@ public class RulePackSeeder implements CommandLineRunner {
     // ------------------------------------------------------------------ IN-RBI
 
     private void seedRbi() {
-        JurisdictionProfile in = new JurisdictionProfile();
-        in.setCode("IN-RBI");
-        in.setName("India — Reserve Bank of India (SA Directions 2026 / IRAC)");
-        in.setEffectiveFrom(LocalDate.of(2027, 4, 1));
-        in.setCapitalApproach("SA");
-        in.setCapitalRuleset("rbi_sa_directions_2026");
-        in.setEcraMapping("rbi_ecra_2026");
-        in.setOdrAdjustment("rbi_odr_band");
-        in.setDueDiligenceRequired(true);
-        in.setSaccrEnabled(true);
-        in.setCvaApproach("BA-CVA");
-        in.setProvisioningFrameworks(List.of("ind_as_109", "irac"));
-        in.setReportedProvisionPolicy("max(ecl,irac)");
-        in.setSicrRules("ind_as_109_sicr_v2");
-        in.setExposureLimits("rbi_large_exposure_framework");
-        in.setKycCddRules("rbi_kyc_md_tiers");
-        in.setReportingPack("rbi_returns_2027");
-        in.setDataResidency("in-region-only");
-        profiles.save(in);
+        seedProfile("IN-RBI", this::inProfile);
 
         pack("rbi_sa_directions_2026", "CAPITAL_SA", "IN-RBI", capitalSa(0.0, 1.0));
         pack("rbi_ecra_2026", "ECRA_MAPPING", "IN-RBI", ecraMapping());
@@ -82,6 +117,69 @@ public class RulePackSeeder implements CommandLineRunner {
     // --------------------------------------------------------------- AE-CBUAE
 
     private void seedCbuae() {
+        seedProfile("AE-CBUAE", this::aeProfile);
+
+        // Same engine, different numbers — overlay, not release.
+        pack("cbuae_sa_basel3", "CAPITAL_SA", "AE-CBUAE", capitalSa(0.0, 1.0));
+        pack("cbuae_ecra", "ECRA_MAPPING", "AE-CBUAE", ecraMapping());
+        pack("cbuae_rating_pd", "RATING_PD_MAP", "AE-CBUAE", ratingPdMap());
+        pack("cbuae_scorecard", "SCORECARD", "AE-CBUAE", scorecard());
+        pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
+        pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
+        pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
+        pack("cbuae_group_grade", "GROUP_GRADE", "AE-CBUAE", groupGrade());
+        pack("cbuae_aml_tiers", "CDD_TIERS", "AE-CBUAE", cddTiers());
+        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25));
+        pack("cbuae_concentration_limits", "CONCENTRATION_LIMITS", "AE-CBUAE", concentrationLimits(0.25, 0.25, 0.18));
+        pack("cbuae_pricing", "PRICING", "AE-CBUAE", pricing(0.135, 0.045, 0.011));
+        pack("workflow_mid_corp_cbuae_v1", "WORKFLOW_DEFINITION", "AE-CBUAE",
+                workflowMidCorporate("MID_CORPORATE", false));
+    }
+
+    /**
+     * Creates one shipped jurisdiction profile ABSENT-ONLY — an existing row is the bank's own
+     * (possibly re-authored) record and is never overwritten, while a MISSING profile is a regime
+     * this release ships and this deployment has not received yet, so it is created on startup.
+     * Wrapped like {@link #pack}: seeding now runs on every startup and a {@code CommandLineRunner}
+     * exception aborts {@code SpringApplication}, so a failure here must not stop an
+     * already-working config-service from booting.
+     */
+    private void seedProfile(String code, Runnable create) {
+        try {
+            if (!profiles.existsById(code)) {
+                create.run();
+            }
+        } catch (RuntimeException e) {
+            log.error("Could not seed shipped jurisdiction profile {} — leaving it absent", code, e);
+        }
+    }
+
+    /** The IN-RBI jurisdiction profile as shipped; called only when the row is absent. */
+    private void inProfile() {
+        JurisdictionProfile in = new JurisdictionProfile();
+        in.setCode("IN-RBI");
+        in.setName("India — Reserve Bank of India (SA Directions 2026 / IRAC)");
+        in.setEffectiveFrom(LocalDate.of(2027, 4, 1));
+        in.setCapitalApproach("SA");
+        in.setCapitalRuleset("rbi_sa_directions_2026");
+        in.setEcraMapping("rbi_ecra_2026");
+        in.setOdrAdjustment("rbi_odr_band");
+        in.setDueDiligenceRequired(true);
+        in.setSaccrEnabled(true);
+        in.setCvaApproach("BA-CVA");
+        in.setProvisioningFrameworks(List.of("ind_as_109", "irac"));
+        in.setReportedProvisionPolicy("max(ecl,irac)");
+        in.setSicrRules("ind_as_109_sicr_v2");
+        in.setExposureLimits("rbi_large_exposure_framework");
+        in.setKycCddRules("rbi_kyc_md_tiers");
+        in.setReportingPack("rbi_returns_2027");
+        in.setDataResidency("in-region-only");
+        profiles.save(in);
+        auditProfile(in);
+    }
+
+    /** The AE-CBUAE jurisdiction profile as shipped; called only when the row is absent. */
+    private void aeProfile() {
         JurisdictionProfile ae = new JurisdictionProfile();
         ae.setCode("AE-CBUAE");
         ae.setName("UAE — Central Bank of the UAE (Basel III)");
@@ -101,22 +199,21 @@ public class RulePackSeeder implements CommandLineRunner {
         ae.setReportingPack("cbuae_returns");
         ae.setDataResidency("in-region-only");
         profiles.save(ae);
+        auditProfile(ae);
+    }
 
-        // Same engine, different numbers — overlay, not release.
-        pack("cbuae_sa_basel3", "CAPITAL_SA", "AE-CBUAE", capitalSa(0.0, 1.0));
-        pack("cbuae_ecra", "ECRA_MAPPING", "AE-CBUAE", ecraMapping());
-        pack("cbuae_rating_pd", "RATING_PD_MAP", "AE-CBUAE", ratingPdMap());
-        pack("cbuae_scorecard", "SCORECARD", "AE-CBUAE", scorecard());
-        pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
-        pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
-        pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
-        pack("cbuae_group_grade", "GROUP_GRADE", "AE-CBUAE", groupGrade());
-        pack("cbuae_aml_tiers", "CDD_TIERS", "AE-CBUAE", cddTiers());
-        pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25));
-        pack("cbuae_concentration_limits", "CONCENTRATION_LIMITS", "AE-CBUAE", concentrationLimits(0.25, 0.25, 0.18));
-        pack("cbuae_pricing", "PRICING", "AE-CBUAE", pricing(0.135, 0.045, 0.011));
-        pack("workflow_mid_corp_cbuae_v1", "WORKFLOW_DEFINITION", "AE-CBUAE",
-                workflowMidCorporate("MID_CORPORATE", false));
+    /**
+     * A regime delivered into a live installation is auditable too — SYSTEM actor, append-only.
+     * Silent on a first-install bootstrap (see {@link #rollout}).
+     */
+    private void auditProfile(JurisdictionProfile profile) {
+        if (!rollout) {
+            return;
+        }
+        audit.engine("JURISDICTION_PROFILE_SEEDED", "JurisdictionProfile", profile.getCode(),
+                "Seeded shipped jurisdiction profile %s (%s)".formatted(profile.getCode(), profile.getName()),
+                Map.of("code", profile.getCode(), "capitalApproach", profile.getCapitalApproach(),
+                        "effectiveFrom", String.valueOf(profile.getEffectiveFrom())));
     }
 
     // ------------------------------------------------------------ pack content
@@ -275,7 +372,9 @@ public class RulePackSeeder implements CommandLineRunner {
                 // Working-capital drawing-power monitoring margins (advisory).
                 "drawing_power_enabled", 1,
                 "dp_stock_margin_pct", 0.25,
-                "dp_debtor_margin_pct", 0.40
+                "dp_debtor_margin_pct", 0.40,
+                // RBI DP norm: book debts aged beyond this many days are ineligible for drawing power.
+                "dp_debtor_ageing_days", 90
         );
     }
 
@@ -524,22 +623,85 @@ public class RulePackSeeder implements CommandLineRunner {
 
     // --------------------------------------------------------------- helpers
 
+    /**
+     * Seeds a shipped pack ABSENT-ONLY, and never lets one bad pack stop the service booting.
+     *
+     * <p><b>Identity</b> is the pack {@code code} within its (jurisdiction, type) version line — a
+     * line legitimately holds several codes (IN-RBI WORKFLOW_DEFINITION ships one pack per
+     * segment), so presence must be checked per code, not per line, or the second shipped code of a
+     * type would never be seeded. ANY existing row for the code (active or superseded) means the
+     * pack has already been delivered to this database, so it is left exactly as the bank left
+     * it.</p>
+     *
+     * <p><b>How a pack is written depends on whether its line is a bootstrap line</b> (empty when
+     * this run started) <b>or one the bank is already governing:</b></p>
+     * <ul>
+     *   <li><b>Bootstrap line</b> — written exactly as a fresh install writes it: v1, ACTIVE,
+     *       pre-signed by both control functions. A fresh install is therefore byte-identical to
+     *       the previous behaviour, and a brand-new line (a new regime, or a new pack type this
+     *       release introduces) is immediately effective, which is what makes the new feature
+     *       work at all.</li>
+     *   <li><b>Already-governed line</b> — the release is PROPOSING a pack onto a line a human
+     *       has already dual-signed into force, so it is written as {@code max(version)+1},
+     *       {@code active=false}, UNSIGNED. It lands in the checker's draft queue
+     *       ({@code GET /api/rulepacks/drafts}) and takes effect only through the normal governed
+     *       dual sign-off. Writing it ACTIVE instead would either silently replace the bank's
+     *       effective pack (at max+1) or leave two ACTIVE rows tied on the same version (at v1),
+     *       where {@code ConfigService.activePack}'s {@code findFirst()} would pick
+     *       nondeterministically — a restart must never decide which rule pack governs a bank's
+     *       figures.</li>
+     * </ul>
+     */
     private void pack(String code, String type, String jurisdiction, Map<String, Object> payload) {
-        RulePack p = new RulePack();
-        p.setCode(code);
-        p.setType(type);
-        p.setJurisdiction(jurisdiction);
-        p.setVersion(1);
-        p.setEffectiveFrom(LocalDate.of(2026, 1, 1));
-        p.setActive(true);
-        p.setPayload(payload);
-        p.setCreatedBy("seed");   // G6: seeded packs authored by 'seed' (distinct from every signer)
-        // Seed data ships pre-approved by both control functions.
-        p.setPolicySignedOffBy("seed.policy.officer");
-        p.setPolicySignedOffAt(Instant.now());
-        p.setModelRiskSignedOffBy("seed.model.risk");
-        p.setModelRiskSignedOffAt(Instant.now());
-        rulePacks.save(p);
+        try {
+            List<RulePack> line = rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(jurisdiction, type);
+            if (line.stream().anyMatch(existing -> code.equals(existing.getCode()))) {
+                return;   // already delivered to this database — leave it exactly as it is
+            }
+            // "Was this line empty when the run started?" — remembered per line, because the next
+            // shipped code for the same line would otherwise see the row we just inserted.
+            boolean bootstrap = bootstrapLine.computeIfAbsent(jurisdiction + "|" + type, k -> line.isEmpty());
+            int version = bootstrap ? 1
+                    : line.stream().mapToInt(RulePack::getVersion).max().orElse(0) + 1;
+
+            RulePack p = new RulePack();
+            p.setCode(code);
+            p.setType(type);
+            p.setJurisdiction(jurisdiction);
+            p.setVersion(version);
+            p.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+            p.setActive(bootstrap);
+            p.setPayload(payload);
+            p.setCreatedBy("seed");   // G6: seeded packs authored by 'seed' (distinct from every signer)
+            if (bootstrap) {
+                // Seed data ships pre-approved by both control functions.
+                p.setPolicySignedOffBy("seed.policy.officer");
+                p.setPolicySignedOffAt(Instant.now());
+                p.setModelRiskSignedOffBy("seed.model.risk");
+                p.setModelRiskSignedOffAt(Instant.now());
+            }
+            RulePack saved = rulePacks.save(p);
+            if (rollout) {
+                // Delivered into a live installation: a pack row appeared that no human authored,
+                // so the append-only trail must record where it came from (SYSTEM actor — a
+                // shipped pack is not a human sign-off). Mirrors the RULEPACK_DRAFTED /
+                // RULEPACK_ACTIVATED events on the governed authoring path.
+                audit.engine("RULEPACK_SEEDED", "RulePack", String.valueOf(saved.getId()),
+                        "Seeded shipped pack %s (%s/%s) v%d as %s".formatted(code, jurisdiction, type,
+                                saved.getVersion(), bootstrap ? "ACTIVE (new line)" : "an UNSIGNED DRAFT"),
+                        Map.of("code", code, "type", type, "jurisdiction", jurisdiction,
+                                "version", saved.getVersion(), "active", saved.isActive(),
+                                "effectiveFrom", String.valueOf(saved.getEffectiveFrom()),
+                                "awaitingDualSignOff", !bootstrap));
+            }
+        } catch (RuntimeException e) {
+            // Seeding now runs on EVERY startup and a CommandLineRunner exception aborts
+            // SpringApplication, so one unseedable pack would stop an already-working
+            // config-service from booting and push every other service onto its conservative
+            // built-in fallback packs. Log loudly, leave the pack absent, carry on.
+            log.error("Could not seed shipped rule pack {} ({}/{}) — leaving it absent",
+                    code, jurisdiction, type, e);
+        }
     }
 
     private static Map<String, Object> map(Object... kv) {

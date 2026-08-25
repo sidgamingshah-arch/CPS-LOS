@@ -3,9 +3,9 @@
  *
  * Three read-only panels, honestly framed:
  *   1. Inbound connectors  — the canonical ingestion contract (com.helix.common.ingest):
- *      Credit Bureau / CRM / Sanctions-Screening / Core-Banking. Activity is sourced
- *      from the append-only audit trail (counterparty + portfolio services), never a
- *      bespoke connector-status store.
+ *      Credit Bureau / CRM / Sanctions-Screening / Core-Banking / Market-Data. Activity is
+ *      sourced from the append-only audit trail (counterparty + portfolio + origination
+ *      services), never a bespoke connector-status store.
  *   2. Outbound feeds      — the symmetric export contract (com.helix.common.export):
  *      ERM / Finance-GL / CPR / CRILC idempotent batches, reusing the exports client.
  *   3. Event / activity     — the immutable audit stream filtered to SYSTEM + ingest +
@@ -57,7 +57,7 @@ type Connector = {
   blurb: string;
 };
 
-// The four reference adapters that sit behind the canonical ingestion contract. Each is
+// The reference adapters that sit behind the canonical ingestion contract. Each is
 // tied to an eventType family stamped on the append-only trail when a feed is ingested.
 const CONNECTORS: Connector[] = [
   {
@@ -76,10 +76,14 @@ const CONNECTORS: Connector[] = [
     key: "cbs", kind: "Core Banking (CBS)", svc: "portfolio", match: /CORE_BANKING/,
     blurb: "Value-dated conduct & drawn-balance feed from the servicing system.",
   },
+  {
+    key: "marketdata", kind: "Market Data", svc: "origination", match: /MARKET_DATA/,
+    blurb: "Instrument quotes revalue bound collateral — deterministic; the human apply-gate still writes the value.",
+  },
 ];
 
 // SYSTEM + ingest + export event families for the activity stream.
-const EVENT_FAMILY = /INGEST|BUREAU|CRM|SCREENING|CORE_BANKING|EXPORT/;
+const EVENT_FAMILY = /INGEST|BUREAU|CRM|SCREENING|CORE_BANKING|MARKET_DATA|EXPORT/;
 
 // A connector is "healthy" (green) if it has ingest activity within this window.
 const RECENT_DAYS = 30;
@@ -112,16 +116,22 @@ function destBadgeKind(dest: string): string {
 export default function IntegrationHub() {
   const { actor, notify } = useApp();
 
-  // Inbound + activity: the append-only audit trail on the two services that own the
-  // ingestion contract. Best-effort — a service being down degrades to an empty panel,
-  // never a hard error across the whole hub.
+  // Inbound + activity: the append-only audit trail on the services that own the ingestion
+  // contract. Best-effort — a service being down degrades to an empty panel, never a hard
+  // error across the whole hub. origination is the chattiest service in the platform, so it
+  // is fetched with a SERVER-SIDE eventType filter: only its MARKET_DATA connector activity
+  // belongs here, and an unfiltered fetch would push those rows out of the recent window.
   const activity = useAsync<AuditEvt[]>(async () => {
-    const svcs = ["counterparty", "portfolio"];
-    const results = await Promise.allSettled(svcs.map((s) => audit.recent(s)));
+    const svcs: { svc: string; eventType?: string }[] = [
+      { svc: "counterparty" }, { svc: "portfolio" }, { svc: "origination", eventType: "MARKET_DATA" },
+    ];
+    const results = await Promise.allSettled(
+      svcs.map((s) => audit.recent(s.svc, s.eventType ? { eventType: s.eventType } : undefined)),
+    );
     const all: AuditEvt[] = [];
     results.forEach((r, i) => {
       if (r.status === "fulfilled" && Array.isArray(r.value)) {
-        for (const e of r.value as AuditEvt[]) all.push({ ...e, _endpoint: svcs[i] });
+        for (const e of r.value as AuditEvt[]) all.push({ ...e, _endpoint: svcs[i].svc });
       }
     });
     return all;
@@ -158,6 +168,7 @@ export default function IntegrationHub() {
   const recordsExported = batchList.reduce((s, b) => s + (b.recordCount || 0), 0);
 
   // Event / activity stream: SYSTEM actor OR an ingest/export event family, newest first.
+  // (origination is already narrowed to MARKET_DATA at the fetch, so no extra scoping here.)
   const streamRows = useMemo(
     () =>
       events

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -165,6 +166,90 @@ public class MasterDataService {
         return repo.save(m);
     }
 
+    /**
+     * Seeds a shipped record ONLY when nothing exists yet on its (type, key, jurisdiction)
+     * line. This is how a release delivers NEW config to an ALREADY-RUNNING deployment: the
+     * platform seeder calls this for every record it ships on every startup, so a record added
+     * in a later release appears on the next restart while everything already in the database
+     * is left exactly as the bank left it.
+     *
+     * <p><b>Why absent-only and not overwrite.</b> {@link #seedActive} unconditionally creates a
+     * new ACTIVE version, so calling it on every startup would silently clobber a bank's own
+     * maker-checker-approved edits on every restart — the config would revert to shipped defaults
+     * behind the operator's back. Absent-only also correctly respects a DELIBERATE deactivation:
+     * an INACTIVE record still HAS a version on that line, so it is skipped rather than
+     * resurrected. Rewriting an existing record is the governed path's job (submit → approve, or
+     * a rule-pack version bump), never the seeder's.</p>
+     *
+     * <p><b>What counts as "already delivered".</b> A version that reached ACTIVE at some point —
+     * i.e. an ACTIVE or a superseded/deactivated INACTIVE row. A line holding only PENDING or
+     * REJECTED rows is NOT delivered: those are an operator's own draft or a rejected proposal for
+     * a key the vendor had not shipped yet, and treating them as delivered would permanently block
+     * the shipped record (every later restart would skip it and consumers would 404 forever). The
+     * shipped record is therefore seeded as the next version on that line, leaving the operator's
+     * pending/rejected rows untouched in the history. Consequence, accepted deliberately: if that
+     * still-PENDING draft is approved later, {@link #approve} supersedes the delivered version and
+     * the operator's payload becomes ACTIVE at a LOWER version number. That is the right way round
+     * — a named checker's approval of that key outranks a shipped default — and the alternative
+     * (PENDING counts as delivered) would let one forgotten draft block a shipped record for
+     * good.</p>
+     *
+     * <p><b>Known limitation (deliberate).</b> Absent-only adds missing RECORDS; it does not
+     * reconcile an existing record's PAYLOAD. A new key added to an already-seeded record's
+     * payload therefore still does not reach an existing deployment — consumers must keep a
+     * conservative built-in fallback for such keys (and the regression asserts fallback ==
+     * seeded value). Silently rewriting a bank's authored payload on restart would be the wrong
+     * fix; that is what the governed version-bump path is for.</p>
+     *
+     * @return the newest already-delivered version on that line when the record is already present
+     *         (the caller ignores it), otherwise the freshly seeded ACTIVE record.
+     */
+    @Transactional
+    public MasterRecord seedIfAbsent(String masterType, String recordKey, String jurisdiction,
+                                     Map<String, Object> payload) {
+        return seedIfAbsent(masterType, recordKey, jurisdiction, payload, false);
+    }
+
+    /**
+     * As {@link #seedIfAbsent(String, String, String, Map)}, with control over whether the
+     * delivery is stamped on the audit trail.
+     *
+     * @param auditDelivery when true and the record is actually created, stamp a SYSTEM
+     *        {@code MASTER_SEEDED} event. The platform seeder passes true only when the store was
+     *        ALREADY populated before the run — i.e. this record is being delivered into a LIVE
+     *        installation, where approved config appearing out of nowhere would otherwise be
+     *        unexplainable (every other write on this entity is audited). A first-install
+     *        bootstrap passes false, so a fresh install's audit trail is unchanged: hundreds of
+     *        bootstrap rows would only dilute the trail without telling anyone anything.
+     */
+    @Transactional
+    public MasterRecord seedIfAbsent(String masterType, String recordKey, String jurisdiction,
+                                     Map<String, Object> payload, boolean auditDelivery) {
+        String type = masterType.toUpperCase();
+        String jur = normaliseJurisdiction(jurisdiction);
+        // versionsFor is the presence check; "delivered" = a row that reached ACTIVE at some point
+        // (ACTIVE now, or INACTIVE because a later version superseded it / an operator deactivated
+        // it). PENDING / REJECTED rows are deliberately NOT presence — see the javadoc.
+        List<MasterRecord> delivered = versionsFor(type, recordKey, jur).stream()
+                .filter(m -> ACTIVE.equals(m.getStatus()) || INACTIVE.equals(m.getStatus()))
+                .toList();
+        if (!delivered.isEmpty()) {
+            return delivered.stream().max(Comparator.comparingInt(MasterRecord::getVersion)).orElse(null);
+        }
+        MasterRecord seeded = seedActive(type, recordKey, jur, payload);
+        if (auditDelivery) {
+            // Delivered into a live installation: the row is ACTIVE config that no human
+            // submitted, so the append-only trail must say where it came from. SYSTEM actor
+            // (audit.engine) — a shipped record is not a human maker-checker action.
+            audit.engine("MASTER_SEEDED", "Master:" + type, recordKey,
+                    "Seeded shipped master %s/%s v%d%s".formatted(type, recordKey, seeded.getVersion(),
+                            jur == null ? "" : " for " + jur),
+                    Map.of("masterType", type, "recordKey", recordKey,
+                            "jurisdiction", jur == null ? "" : jur, "version", seeded.getVersion()));
+        }
+        return seeded;
+    }
+
     @Transactional(readOnly = true)
     public List<MasterRecord> listActive(String masterType) {
         return repo.findByMasterTypeAndStatusOrderByRecordKeyAsc(masterType.toUpperCase(), ACTIVE);
@@ -222,6 +307,14 @@ public class MasterDataService {
         return repo.findById(id).orElseThrow(() -> ApiException.notFound("No master record: " + id));
     }
 
+    /**
+     * True when the store holds ANY master record at all — i.e. "this is not a first install".
+     * Deliberately NOT a seeding gate: gating the platform seeder on this made every shipped
+     * record fresh-install-only, so a master added in a later release never reached a running
+     * deployment. Seeding is per-record and absent-only via {@link #seedIfAbsent} — do not
+     * reintroduce a global bail-out here. The seeder now reads this once, purely to decide
+     * whether a delivered record is stamped on the audit trail as a release roll-out.
+     */
     @Transactional(readOnly = true)
     public boolean hasAny() {
         return repo.count() > 0;

@@ -1,12 +1,14 @@
 package com.helix.portfolio.reports;
 
 import com.helix.common.web.ApiException;
+import com.helix.portfolio.client.PortfolioUpstreamClient;
 import com.helix.portfolio.entity.EwsSignal;
 import com.helix.portfolio.entity.ExposureRecord;
 import com.helix.portfolio.entity.RarocTracking;
 import com.helix.portfolio.repo.EwsSignalRepository;
 import com.helix.portfolio.repo.ExposureRecordRepository;
 import com.helix.portfolio.repo.RarocTrackingRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -24,16 +26,27 @@ import java.util.Set;
 @Component
 public class DatasetRegistry {
 
+    /**
+     * The ONE sentinel a null dimension value maps to, across every dataset. Grouping on a raw null
+     * works in the engine but renders as a blank cell and cannot be selected with EQ/IN, so a null
+     * is always surfaced as this explicit bucket — and it is a single constant so a filter written
+     * against it behaves identically on every dataset.
+     */
+    private static final String UNSPECIFIED = "(unknown)";
+
     private final ExposureRecordRepository exposures;
     private final RarocTrackingRepository raroc;
     private final EwsSignalRepository signals;
+    /** Upstream reader for the one cross-service dataset (RATING_BOOK, from risk-service). */
+    private final PortfolioUpstreamClient risk;
     private final Map<String, DatasetSpec> specs = new LinkedHashMap<>();
 
     public DatasetRegistry(ExposureRecordRepository exposures, RarocTrackingRepository raroc,
-                           EwsSignalRepository signals) {
+                           EwsSignalRepository signals, PortfolioUpstreamClient risk) {
         this.exposures = exposures;
         this.raroc = raroc;
         this.signals = signals;
+        this.risk = risk;
         register();
     }
 
@@ -59,6 +72,7 @@ public class DatasetRegistry {
                         FieldSpec.dim("sector", FieldSpec.Type.STRING),
                         FieldSpec.dim("facilityType", FieldSpec.Type.STRING),
                         FieldSpec.dim("finalGrade", FieldSpec.Type.STRING),
+                        FieldSpec.dim("originationGrade", FieldSpec.Type.STRING),
                         FieldSpec.dim("status", FieldSpec.Type.STRING),
                         FieldSpec.dim("currency", FieldSpec.Type.STRING),
                         FieldSpec.dim("tenorBucket", FieldSpec.Type.STRING),
@@ -79,6 +93,11 @@ public class DatasetRegistry {
                         row.put("sector", e.getSector());
                         row.put("facilityType", e.getFacilityType());
                         row.put("finalGrade", e.getFinalGrade());
+                        // originationGrade is the immutable grade at FIRST booking, so
+                        // (originationGrade -> finalGrade) is a rating-migration view with no code
+                        // change — a report definition is enough. It is nullable on rows booked
+                        // before the column existed, so a null maps to the shared UNSPECIFIED bucket.
+                        row.put("originationGrade", text(e.getOriginationGrade()));
                         row.put("status", e.getStatus());
                         row.put("currency", e.getCurrency());
                         row.put("tenorMonths", e.getTenorMonths());
@@ -118,6 +137,65 @@ public class DatasetRegistry {
                     return out;
                 }));
 
+        // RATING_BOOK is the only CROSS-SERVICE dataset: the model-grade vs final-grade override
+        // analysis needs both grades, and only the risk-side Rating carries modelGrade (the booked
+        // ExposureRecord keeps finalGrade + originationGrade). risk-service exposes the LATEST
+        // rating per deal at /api/risk/ratings/book, so each deal is counted once.
+        //
+        // The fetch deliberately uses getListOrThrow, NOT the fail-soft getList: a figure-bearing
+        // report must never render an empty table that is indistinguishable from "no ratings
+        // exist". An upstream outage surfaces as 502 BAD_GATEWAY on the run.
+        specs.put("RATING_BOOK", DatasetSpec.of(
+                "RATING_BOOK", "Latest rating per deal (model grade vs final grade)",
+                List.of(
+                        FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
+                        FieldSpec.dim("segment", FieldSpec.Type.STRING),
+                        FieldSpec.dim("modelGrade", FieldSpec.Type.STRING),
+                        FieldSpec.dim("finalGrade", FieldSpec.Type.STRING),
+                        FieldSpec.dim("overridden", FieldSpec.Type.STRING),
+                        FieldSpec.dim("escalated", FieldSpec.Type.STRING),
+                        FieldSpec.dim("confirmed", FieldSpec.Type.STRING),
+                        FieldSpec.dim("reasonCode", FieldSpec.Type.STRING),
+                        FieldSpec.dim("overriddenBy", FieldSpec.Type.STRING),
+                        FieldSpec.dimAndMetric("overrideNotches", FieldSpec.Type.INT),
+                        FieldSpec.metric("modelScore", FieldSpec.Type.NUMBER),
+                        FieldSpec.metric("pd", FieldSpec.Type.NUMBER),
+                        FieldSpec.metric("lgd", FieldSpec.Type.NUMBER),
+                        FieldSpec.metric("ead", FieldSpec.Type.NUMBER)),
+                () -> {
+                    List<Map<String, Object>> upstream;
+                    try {
+                        upstream = risk.getListOrThrow("risk", "/api/risk/ratings/book");
+                    } catch (RuntimeException e) {
+                        throw new ApiException(HttpStatus.BAD_GATEWAY,
+                                "RATING_BOOK is unavailable — risk-service could not be read ("
+                                        + e.getMessage() + "). Refusing to report zero ratings.");
+                    }
+                    List<Map<String, Object>> out = new java.util.ArrayList<>(upstream.size());
+                    for (Map<String, Object> r : upstream) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("applicationReference", text(r.get("applicationReference")));
+                        row.put("segment", text(r.get("segment")));
+                        row.put("modelGrade", text(r.get("modelGrade")));
+                        row.put("finalGrade", text(r.get("finalGrade")));
+                        row.put("overridden", text(r.get("overridden")));
+                        row.put("escalated", text(r.get("escalated")));
+                        row.put("confirmed", text(r.get("confirmed")));
+                        // reasonCode / overriddenBy are null unless the grade was overridden — the
+                        // shared UNSPECIFIED sentinel again, so the dimension groups and filters
+                        // cleanly instead of yielding a blank cell.
+                        row.put("reasonCode", text(r.get("reasonCode")));
+                        row.put("overriddenBy", text(r.get("overriddenBy")));
+                        row.put("overrideNotches", integer(r.get("overrideNotches")));
+                        row.put("modelScore", number(r.get("modelScore")));
+                        row.put("pd", number(r.get("pd")));
+                        row.put("lgd", number(r.get("lgd")));
+                        row.put("ead", number(r.get("ead")));
+                        out.add(row);
+                    }
+                    return out;
+                }));
+
         specs.put("EWS_SIGNALS", DatasetSpec.of(
                 "EWS_SIGNALS", "Early-warning signals",
                 List.of(
@@ -137,8 +215,38 @@ public class DatasetRegistry {
                 }));
     }
 
+    /** Dimension value: a null / blank becomes the shared grouping-safe {@link #UNSPECIFIED} bucket. */
+    private static String text(Object v) {
+        if (v == null) {
+            return UNSPECIFIED;
+        }
+        String s = String.valueOf(v);
+        return s.isBlank() ? UNSPECIFIED : s;
+    }
+
+    /** INT dimension/metric from an upstream JSON field — kept an Integer so it renders as "1", not "1.0". */
+    private static Integer integer(Object v) {
+        Double d = number(v);
+        return d == null ? null : (int) Math.round(d);
+    }
+
+    /** Measure value from an upstream JSON field; a non-numeric / absent value contributes nothing. */
+    private static Double number(Object v) {
+        if (v instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (v == null) {
+            return null;
+        }
+        try {
+            return Double.valueOf(String.valueOf(v));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     private static String bucketTenor(Integer months) {
-        if (months == null) return "(unknown)";
+        if (months == null) return UNSPECIFIED;
         if (months <= 12) return "0-12";
         if (months <= 36) return "13-36";
         if (months <= 60) return "37-60";

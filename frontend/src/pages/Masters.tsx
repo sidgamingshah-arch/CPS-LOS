@@ -53,6 +53,7 @@ const TYPES: { key: string; label: string }[] = [
   { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost" },
   { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure" },
   { key: "CODE_VALUE", label: "Code values (dropdown domains)" },
+  { key: "REPORT_DEFINITION", label: "Saved report definitions (ad-hoc reports)" },
 ];
 
 /**

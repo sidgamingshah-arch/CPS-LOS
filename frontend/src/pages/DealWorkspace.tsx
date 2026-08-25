@@ -1349,7 +1349,14 @@ function CollateralIntelBlock({ reference, cols, onChange }: { reference: string
                   <td><Badge kind={r.confirmStatus === "APPLIED" ? "ok" : r.confirmStatus === "REJECTED" ? "bad" : "warn"}>{r.confirmStatus}</Badge></td>
                   <td>{r.confirmStatus === "PENDING" && (
                     <div className="btnrow">
+                      {/* Applying a revaluation writes the AUTHORITATIVE collateral value, so it is
+                          SoD-gated server-side: the named human who captured it cannot apply it.
+                          Disable rather than let the click 403, and say who must act instead. */}
                       <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
+                        disabled={r.triggeredBy === actor}
+                        title={r.triggeredBy === actor
+                          ? `Separation of duties: ${r.triggeredBy} captured this revaluation, so a different named human must apply it. Switch actor to review.`
+                          : "Apply to the live collateral value"}
                         onClick={() => go(async () => { await origination.colReviewRevaluation(r.id, { apply: true, note: "confirmed" }, actor); revaluations.reload(); onChange(); }, "Applied to live collateral")}>Apply</button>
                       <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
                         onClick={() => go(async () => { await origination.colReviewRevaluation(r.id, { apply: false, note: "rejected" }, actor); revaluations.reload(); }, "Rejected")}>Reject</button>

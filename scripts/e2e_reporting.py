@@ -300,5 +300,62 @@ check("MIS totalEad unchanged after several ad-hoc runs",
       f"{mis['totalEad']} -> {mis2['totalEad']}")
 
 
+print("== 9. RBI regulatory-return templates (seeded REPORT_DEFINITION masters) ==")
+# The returns are pure config-as-data over the SAME deterministic engine — no new engine and no
+# code branch. REPORT_DEFINITION masters are looked up by KEY (never resolved by selector), so
+# seeding them cannot displace an existing report.
+st, defs = call("GET", "/config/api/masters/REPORT_DEFINITION")
+defs = must(st, defs, "REPORT_DEFINITION masters")
+seeded = {d.get("recordKey") for d in defs if d.get("status") == "ACTIVE"}
+RETURNS = ["rbi-sectoral-credit", "rbi-large-exposures", "rbi-rating-distribution",
+           "rbi-maturity-profile", "rbi-overdue-ageing", "rbi-capital-adequacy"]
+check("all six RBI return templates seeded as ACTIVE masters",
+      set(RETURNS).issubset(seeded), str(sorted(seeded)))
+
+# Every return must EXECUTE by key and, because each aggregates the same IN-RBI book, the
+# per-bucket totalEad must reconcile to one identical book total. That is the real proof the
+# templates are consistent and deterministic rather than merely well-formed.
+in_rbi_total = None
+for key in RETURNS:
+    st, r = call("GET", f"/portfolio/api/reports/{key}/run", actor="credit.officer")
+    r = must(st, r, f"run {key}")
+    check(f"  {key} executes and returns rows", r["returnedRows"] > 0, f"{r.get('returnedRows')}")
+    cols = [c["key"] for c in r["columns"]]
+    if "totalEad" in cols:
+        idx = cols.index("totalEad")
+        total = sum(row[idx] for row in r["rows"])
+        if in_rbi_total is None:
+            in_rbi_total = total
+        else:
+            check(f"  {key} totalEad reconciles to the same IN-RBI book total",
+                  abs(total - in_rbi_total) < 0.5, f"{total} vs {in_rbi_total}")
+
+# Cross-check that book total against the authoritative fixed MIS view, restricted to IN-RBI.
+st, ad_j = call("POST", "/portfolio/api/reports/run", {
+    "dataset": "EXPOSURE_BOOK",
+    "dimensions": ["jurisdiction"],
+    "measures": [{"field": "ead", "agg": "SUM", "as": "ead"}]},
+    actor="credit.officer")
+ad_j = must(st, ad_j, "ad-hoc by jurisdiction")
+by_jur = {row[0]: row[1] for row in ad_j["rows"]}
+check("RBI returns reconcile to the IN-RBI slice of the book",
+      in_rbi_total is not None and abs(in_rbi_total - by_jur.get("IN-RBI", -1)) < 0.5,
+      f"returns={in_rbi_total} book={by_jur.get('IN-RBI')}")
+# Scoping is a property of the CONFIG, not of the current fixture book (which happens to be
+# all IN-RBI): assert every return declares the IN-RBI jurisdiction filter, so the same template
+# stays jurisdiction-scoped once a CBUAE book exists alongside it.
+unscoped = [d.get("recordKey") for d in defs
+            if d.get("recordKey") in RETURNS
+            and not any(f.get("field") == "jurisdiction" and f.get("value") == "IN-RBI"
+                        for f in (d.get("payload") or {}).get("filters", []))]
+check("every RBI return declares the IN-RBI jurisdiction filter", not unscoped, str(unscoped))
+
+# A saved return is read-only: running it must not move the authoritative book.
+st, mis3 = call("GET", "/portfolio/api/mis/composition")
+mis3 = must(st, mis3, "mis composition after returns")
+check("running the regulatory returns left the authoritative MIS total UNCHANGED",
+      abs(mis3["totalEad"] - mis["totalEad"]) < 0.5, f"{mis['totalEad']} -> {mis3['totalEad']}")
+
+
 print(f"\n== ad-hoc reporting e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)

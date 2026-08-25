@@ -42,11 +42,37 @@ public final class CollateralIntelDtos {
             double newMarketValue,
             double drawnExposure,
             String effectiveDate,
-            String trigger,            // VALUATION_UPDATE | FX_REVAL | EXPOSURE_INCREASE | PERIODIC
-            Double ltvThreshold,       // optional override; defaults to 0.80
+            String trigger,            // VALUATION_UPDATE | FX_REVAL | EXPOSURE_INCREASE | PERIODIC | MARKET_DATA
+            Double ltvThreshold,       // optional override; otherwise resolved from COLLATERAL_MASTER
             String note) {
     }
 
     public record ReviewRequest(boolean apply, String note) {
+    }
+
+    /**
+     * Binds a collateral holding to a market instrument so an inbound MARKET_DATA observation can
+     * be matched to it. A named-human act (audited); it writes no figure — {@code quantity} only
+     * says how a PER-UNIT quote is scaled, and the market value itself still moves solely through
+     * the revalue -> human-apply gate.
+     */
+    public record BindInstrumentRequest(
+            @NotBlank String instrumentRef,
+            Double quantity) {
+    }
+
+    /**
+     * Provenance of a FEED-DRIVEN revaluation — stamped onto the {@code CollateralRevaluation} row
+     * so the origin of the figure is auditable. {@code null} for a human-captured revaluation.
+     */
+    public record RevaluationProvenance(
+            String instrumentRef,
+            String sourceSystem,
+            String sourceVendor,
+            String sourceReference,
+            String payloadVersion,
+            java.time.LocalDate observationAsOf,
+            Double observedUnitValue,
+            String observedUnit) {
     }
 }

@@ -4,7 +4,7 @@
  * rating produced by the risk engine.
  */
 import { useState } from "react";
-import { origination, risk, models, peers, fmt } from "../api";
+import { origination, risk, models, peers, audit, fmt } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
@@ -131,6 +131,19 @@ export default function RiskLab() {
     [ref],
   );
 
+  // Rating trail (append-only rating history). Two sources, in preference order:
+  //   1. risk-service GET /api/risk/{ref}/rating/trail — the purpose-built endpoint (delivered by
+  //      a sibling unit; may not exist in a given build);
+  //   2. the universal append-only audit trail for the deal (helix-common /api/audit/subject),
+  //      filtered to the RATING_* events — always present, so the panel is useful today.
+  // Fetched LAZILY (only while the trail tab is open) so no other Risk Lab visit pays for a
+  // request, and wrapped in a result envelope so a failure is an in-panel notice, never a
+  // page-level error.
+  const trailAsync = useAsync<{ ok: boolean; source?: TrailSource; data?: any; error?: string } | null>(
+    () => (ref && tab === "trail" ? loadRatingTrail(ref) : Promise.resolve(null)),
+    [ref, tab],
+  );
+
   // RAG busy state
   const [ragBusy, setRagBusy] = useState(false);
   const [approveBusy, setApproveBusy] = useState(false);
@@ -145,6 +158,7 @@ export default function RiskLab() {
     macroAsync.reload();
     modelAsync.reload();
     approvalAsync.reload();
+    trailAsync.reload();
   };
 
   // Human approval gate: confirming the score (the confirming actor must hold ≥ the routed
@@ -348,6 +362,7 @@ export default function RiskLab() {
         <Tabs
           tabs={[
             { key: "rating", label: "Rating & scorecard" },
+            { key: "trail", label: "Rating trail" },
             { key: "rag", label: "Governance (RAG)" },
             { key: "capital", label: "Capital" },
             { key: "macro", label: "Macro" },
@@ -409,6 +424,19 @@ export default function RiskLab() {
                 </>
               )}
             </Card>
+          </div>
+        )}
+
+        {/* ── Rating trail — the append-only rating history (was missing entirely) ── */}
+        {tab === "trail" && (
+          <div role="tabpanel" id="tabpanel-trail" aria-labelledby="tab-trail" className="grid">
+            <RatingTrailCard
+              dealTitle={dealTitle}
+              loading={trailAsync.loading}
+              result={trailAsync.data}
+              onReload={() => trailAsync.reload()}
+            />
+
           </div>
         )}
 
@@ -762,6 +790,305 @@ export default function RiskLab() {
       </>
       )}
     </div>
+  );
+}
+
+/**
+ * Rating trail — the append-only history of the authoritative rating for one deal: when, what
+ * happened, the from→to grade, the notch movement, the reason and the named actor. Risk Lab had
+ * no rating-history surface at all before this panel.
+ *
+ * TWO sources, in preference order:
+ *   1. risk-service {@code GET /api/risk/{ref}/rating/trail} — the purpose-built endpoint. It is
+ *      delivered by a sibling unit and may be absent in a given build, so the rendering is
+ *      deliberately DEFENSIVE: it accepts a bare array or an object wrapping one under
+ *      entries/trail/events/history and tolerates alternative field names and extra fields.
+ *   2. the universal append-only audit trail ({@code GET /api/audit/subject} on risk-service,
+ *      auto-exposed by helix-common) filtered to the deal's RATING_* events. Always available, so
+ *      the panel is useful with or without (1).
+ *
+ * Read-only surface: it displays history and never writes or moves a figure.
+ *
+ * NOTCH DIRECTION is DERIVED, never taken on trust. Two traps make every stored notch field
+ * unusable as the movement:
+ *   - the two services sign notches OPPOSITELY (risk-service {@code Rating.overrideNotches} is
+ *     {@code index(from) - index(to)}, i.e. POSITIVE = UPGRADE; portfolio-service
+ *     {@code GradeLadder.downgradeNotches} is the reverse); and
+ *   - risk-service measures an override against the MODEL grade, which {@code overrideRating}
+ *     never updates — so on a second override {@code model_grade}/{@code override_notches} is
+ *     model-relative, NOT the movement from the previous grade of record.
+ * So the movement is computed on the local ladder from the grade of record BEFORE the event to
+ * the grade after it (for the audit-derived trail, the "before" is chained off the preceding
+ * entry). Where a direction cannot be established we show an undirected magnitude rather than
+ * inventing an arrow: rendering a credit-consequential figure upside-down here is not acceptable.
+ */
+type TrailSource = "RATING_TRAIL" | "AUDIT_TRAIL";
+
+type TrailEntry = {
+  at?: string; event?: string; fromGrade?: string; toGrade?: string;
+  /** Signed, POSITIVE = DOWNGRADE (this component's single convention). */
+  notchesDown?: number;
+  /** Unsigned fallback when the direction cannot be established. */
+  notchMagnitude?: number;
+  reason?: string; actor?: string; actorType?: string;
+};
+
+/** The master ladder, best→worst — mirrors risk-service MasterScale.GRADES. */
+const TRAIL_LADDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"];
+
+/** HTTP statuses that mean "the route isn't deployed" — the only ones that fall back silently. */
+const ROUTE_ABSENT = [404, 405, 501];
+
+async function loadRatingTrail(ref: string):
+    Promise<{ ok: boolean; source?: TrailSource; data?: any; error?: string }> {
+  try {
+    const rows = normaliseTrail(await risk.ratingTrail(ref));
+    if (rows.length > 0) return { ok: true, source: "RATING_TRAIL", data: rows };
+    // Reached the endpoint but it has nothing yet — the audit trail may still have history.
+  } catch (e: any) {
+    // A genuine failure of a DEPLOYED trail endpoint must NOT be masked by the fallback:
+    // only an absent route (or a transport error with no status) degrades quietly.
+    const status = e?.status;
+    if (status !== undefined && !ROUTE_ABSENT.includes(status)) {
+      return { ok: false, error: `rating-trail endpoint failed (HTTP ${status}): ${e?.message}` };
+    }
+  }
+  try {
+    const events = await audit.subject("risk", "Application", ref);
+    return { ok: true, source: "AUDIT_TRAIL", data: trailFromAudit(events) };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || "unavailable" };
+  }
+}
+
+function firstOf(row: any, keys: string[]): any {
+  for (const k of keys) {
+    const v = row?.[k];
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return undefined;
+}
+
+function asText(v: any): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return undefined;
+}
+
+function asNumber(v: any): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  return undefined;
+}
+
+/**
+ * Resolve the notch movement into this component's convention (positive = DOWNGRADE).
+ *
+ * ONLY the two grades decide it — they are unambiguous on the local ladder. Every stored notch
+ * field is deliberately refused as a direction: risk-service's `overrideNotches` is signed the
+ * other way round AND measured against the never-updated MODEL grade, so on a second override it
+ * is not the movement at all. Such a field survives only as an UNDIRECTED magnitude, never as an
+ * arrow.
+ */
+function resolveNotches(row: any, fromGrade?: string, toGrade?: string):
+    { notchesDown?: number; notchMagnitude?: number } {
+  const fi = fromGrade ? TRAIL_LADDER.indexOf(fromGrade.toUpperCase()) : -1;
+  const ti = toGrade ? TRAIL_LADDER.indexOf(toGrade.toUpperCase()) : -1;
+  if (fi >= 0 && ti >= 0) return { notchesDown: ti - fi };
+  const magnitude = asNumber(firstOf(row,
+    ["notches", "notchesDown", "notchChange", "notchDelta", "notchMovement", "overrideNotches"]));
+  return magnitude === undefined ? {} : { notchMagnitude: Math.abs(magnitude) };
+}
+
+/** Pull a trail list out of whatever envelope the purpose-built endpoint returns. */
+function normaliseTrail(payload: any): TrailEntry[] {
+  const raw: any[] = Array.isArray(payload) ? payload
+    : Array.isArray(payload?.entries) ? payload.entries
+    : Array.isArray(payload?.trail) ? payload.trail
+    : Array.isArray(payload?.events) ? payload.events
+    : Array.isArray(payload?.history) ? payload.history
+    : [];
+  const rows: TrailEntry[] = raw
+    .filter((r) => r && typeof r === "object")
+    .map((r) => {
+      // Deliberately NOT `modelGrade`: risk-service never updates it, so it is the scorecard
+      // grade, not the grade of record this event moved away from.
+      const fromGrade = asText(firstOf(r,
+        ["fromGrade", "from", "previousGrade", "priorGrade", "oldGrade"]));
+      const toGrade = asText(firstOf(r, ["toGrade", "to", "newGrade", "grade", "finalGrade"]));
+      return {
+        at: asText(firstOf(r,
+          ["at", "occurredAt", "when", "timestamp", "createdAt", "recordedAt", "effectiveAt"])),
+        event: asText(firstOf(r, ["event", "eventType", "type", "action", "stage"])),
+        fromGrade,
+        toGrade,
+        ...resolveNotches(r, fromGrade, toGrade),
+        reason: asText(firstOf(r, ["reason", "reasonCode", "rationale", "note", "summary", "comment"])),
+        actor: asText(firstOf(r, ["actor", "actorName", "by", "user", "recordedBy"])),
+        actorType: asText(firstOf(r, ["actorType", "actorKind"])),
+      };
+    });
+  return timeOrder(rows);
+}
+
+/**
+ * Map the deal's append-only audit events onto the same trail shape. Only the rating events are
+ * kept, and the resulting grade of record is read from the detail map the writer actually stamps
+ * (RiskService: RATING_PROPOSED → grade, RATING_OVERRIDDEN → final_grade, RATING_CONFIRMED →
+ * final_grade).
+ *
+ * The from-grade is CHAINED off the preceding entry's grade of record — never read from the
+ * event. `model_grade`/`override_notches` are stamped relative to the scorecard's model grade,
+ * which an override never updates, so on a deal overridden twice they would report the wrong
+ * movement (e.g. "A → B, 3 notches" for what was really AAA → B, 5 notches).
+ */
+function trailFromAudit(events: any[]): TrailEntry[] {
+  const rows: TrailEntry[] = timeOrder((events ?? [])
+    .filter((e) => e && typeof e === "object" && String(e.eventType ?? "").startsWith("RATING_"))
+    .map((e) => {
+      const d = (e.detail ?? {}) as Record<string, any>;
+      return {
+        at: asText(e.occurredAt),
+        event: asText(e.eventType),
+        toGrade: asText(firstOf(d, ["final_grade", "grade", "to_grade"])),
+        reason: asText(firstOf(d, ["reason_code", "required_authority"])) ?? asText(e.summary),
+        actor: asText(e.actor),
+        actorType: asText(e.actorType),
+      };
+    }));
+  let previous: string | undefined;
+  for (const r of rows) {
+    r.fromGrade = previous;
+    Object.assign(r, resolveNotches({}, previous, r.toGrade));
+    if (r.toGrade) previous = r.toGrade;
+  }
+  return rows;
+}
+
+/** Oldest-first when every row carries a parseable timestamp; otherwise trust the source order. */
+function timeOrder(rows: TrailEntry[]): TrailEntry[] {
+  const stamps = rows.map((r) => (r.at ? Date.parse(r.at) : NaN));
+  if (rows.length > 1 && stamps.every((t) => Number.isFinite(t))) {
+    return rows
+      .map((r, i) => ({ r, t: stamps[i], i }))
+      .sort((x, y) => (x.t - y.t) || (x.i - y.i))
+      .map((x) => x.r);
+  }
+  return rows;
+}
+
+/** Renders the movement. An arrow is shown ONLY when the direction is established. */
+function notchTag(r: TrailEntry) {
+  if (r.notchesDown !== undefined) {
+    if (r.notchesDown === 0) return <span className="muted">—</span>;
+    if (r.notchesDown < 0) return <Badge kind="ok">{`↑ ${-r.notchesDown}`}</Badge>;
+    return <Badge kind={r.notchesDown >= 3 ? "bad" : "warn"}>{`↓ ${r.notchesDown}`}</Badge>;
+  }
+  if (r.notchMagnitude !== undefined && r.notchMagnitude !== 0) {
+    return (
+      <span title="Direction not derivable from this record">
+        <Badge>{`${r.notchMagnitude}`}</Badge>
+      </span>
+    );
+  }
+  return <span className="muted">—</span>;
+}
+
+function RatingTrailCard({ dealTitle, loading, result, onReload }: {
+  dealTitle: string;
+  loading: boolean;
+  result: { ok: boolean; source?: TrailSource; data?: any; error?: string } | null;
+  onReload: () => void;
+}) {
+  const rows: TrailEntry[] = result?.ok && Array.isArray(result.data) ? result.data : [];
+  return (
+    <Card
+      title="Rating trail"
+      sub={dealTitle}
+      right={
+        <div className="gov-chips">
+          <DeterministicBadge label="APPEND-ONLY HISTORY" />
+          {result?.source === "AUDIT_TRAIL" && <Badge>from the audit trail</Badge>}
+          <InfoDot
+            title="Rating trail"
+            text="Time-ordered history of the authoritative rating for this deal — every proposal, override and confirmation, with the from→to grade, notch movement, reason and named actor. Sourced from the rating-trail endpoint where available, otherwise from the deal's append-only audit trail. A read-only view; nothing here changes a figure."
+          />
+        </div>
+      }
+    >
+      {loading && <div className="loading">Loading rating trail…</div>}
+
+      {!loading && result && !result.ok && (
+        <EmptyState
+          glyph="◷"
+          title="Rating trail not available"
+          sub={`Neither the rating-trail endpoint nor the audit trail answered (${result.error}). The authoritative rating above is unaffected — this panel is a read-only view.`}
+          action={<Button kind="subtle" onClick={onReload}>Retry</Button>}
+        />
+      )}
+
+      {!loading && result?.ok && rows.length === 0 && (
+        <EmptyState
+          glyph="◷"
+          title="No rating history yet"
+          sub="Rate the deal (and record any override / confirmation) — each step appears here in time order."
+        />
+      )}
+
+      {!loading && result?.ok && rows.length > 0 && (
+        <>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Event</th>
+                  <th>Grade</th>
+                  <th className="num">Notches</th>
+                  <th>Reason</th>
+                  <th>Actor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={`${r.at ?? "?"}-${r.event ?? "?"}-${i}`}>
+                    <td className="mono">{r.at ? fmt.dateTime(r.at) : <span className="muted">—</span>}</td>
+                    <td>{r.event ? <Badge kind="info">{r.event}</Badge> : <span className="muted">—</span>}</td>
+                    <td>
+                      {r.fromGrade || r.toGrade ? (
+                        <span className="inline" style={{ gap: 6, alignItems: "center" }}>
+                          {r.fromGrade ? <GradeBadge grade={r.fromGrade} /> : <span className="muted">—</span>}
+                          <span className="muted">→</span>
+                          {r.toGrade ? <GradeBadge grade={r.toGrade} /> : <span className="muted">—</span>}
+                        </span>
+                      ) : <span className="muted">—</span>}
+                    </td>
+                    <td className="num">{notchTag(r)}</td>
+                    <td>{r.reason ?? <span className="muted">—</span>}</td>
+                    <td>
+                      <span className="mono">{r.actor ?? "—"}</span>
+                      {r.actorType && <span className="muted" style={{ marginLeft: 6, fontSize: 11 }}>{r.actorType}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+            {rows.length} trail entr{rows.length === 1 ? "y" : "ies"}, oldest first
+            {result.source === "AUDIT_TRAIL"
+              ? " (from the deal's append-only audit trail; each row's from-grade is the grade of record"
+                + " carried by the preceding entry)"
+              : ""}.
+            A downgrade shows as ↓ and an upgrade as ↑, computed on the AAA..D ladder from the
+            from→to grades; a record that does not establish a direction shows an undirected
+            magnitude. Read-only view — the authoritative grade of record is set only by the
+            rating / override / confirm path.
+          </div>
+        </>
+      )}
+    </Card>
   );
 }
 
