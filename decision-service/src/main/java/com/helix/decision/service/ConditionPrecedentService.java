@@ -360,7 +360,25 @@ public class ConditionPrecedentService {
                         cp.getRejectedReason() == null ? cp.getDescription() : cp.getRejectedReason()));
             }
         }
-        boolean canDrawdown = mandatoryOpen == 0;
+        // FAIL CLOSED on an UNSEEDED register. `mandatoryOpen == 0` is also trivially true when no
+        // CP rows exist at all, which turned a missing CP_MASTER template into drawdown
+        // authorisation: CP_MASTER is keyed LC / BG / OVERDRAFT / PROJECT_FINANCE / TERM_LOAN /
+        // WORKING_CAPITAL, while the FACILITY_TYPE code list offers LETTER_OF_CREDIT /
+        // BANK_GUARANTEE / CASH_CREDIT / REVOLVING_CREDIT / PROJECT_LOAN / GUARANTEE / TRADE_LINE.
+        // Only 2 of the 9 offered types resolved a template, so the other 7 seeded ZERO conditions
+        // and then passed this gate — a control bypass, not a cosmetic gap. An empty register now
+        // blocks and says why; a register that WAS seeded and legitimately carries no mandatory
+        // condition still authorises (mandatoryTotal == 0 with rows present is a real answer,
+        // an empty register is the absence of one).
+        boolean seeded = !all.isEmpty();
+        boolean canDrawdown = seeded && mandatoryOpen == 0;
+        if (!seeded) {
+            blockers.add(new CpBlocker("CP_REGISTER_NOT_SEEDED",
+                    "Condition-precedent register not seeded",
+                    "No conditions precedent exist for this facility, so the pre-disbursement gate "
+                    + "cannot be evidenced. Seed the register from the CP_MASTER template for this "
+                    + "facility type before authorising drawdown."));
+        }
         return new CpGateResult(facilityRef, canDrawdown, mandatoryOpen, mandatoryTotal, blockers);
     }
 }

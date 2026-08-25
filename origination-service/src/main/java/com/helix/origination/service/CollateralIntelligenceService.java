@@ -349,13 +349,16 @@ public class CollateralIntelligenceService {
         LoanApplication app = applications.findById(c.getApplicationId())
                 .orElseThrow(() -> ApiException.notFound("No application for collateral"));
         boolean feedDriven = provenance != null;
-        if (!feedDriven) {
-            // Same governed gate extract() applies: the alert narrative below is an AI drafter.
-            // A feed-driven revaluation is deterministic end to end and drafts nothing, so it is
-            // not gated on an AI capability.
-            governance.enforce(com.helix.common.governance.AiCapability.COLLATERAL_INTEL,
-                    app.getJurisdiction());
-        }
+        // The AI capability gates the NARRATIVE DRAFTER further down, not this deterministic
+        // revaluation. Hard-enforcing it here 403'd the whole human path with collateral-intel
+        // disabled, and because e2e_deal_edit proves marketValue is editable ONLY through the
+        // revalue -> human-apply gate, an AI-off bank was left with NO route to change a
+        // collateral value at all — while the deterministic feed could still move it. That
+        // inverts the governance promise: turning AI off must remove AI, not remove human
+        // control. The LTV maths, severity ladder and PENDING row are deterministic and always
+        // available; only the drafted narrative is withheld when the capability is off.
+        boolean narrativeAllowed = !feedDriven && governance.isEnabled(
+                com.helix.common.governance.AiCapability.COLLATERAL_INTEL, app.getJurisdiction());
         if (req.newMarketValue() <= 0) {
             // A complete wipeout isn't a revaluation; it's a write-off and must take a
             // different path. Refusing here keeps the LTV math + audit summary coherent.
@@ -421,7 +424,7 @@ public class CollateralIntelligenceService {
                 .formatted(collateralId, prev, newMv, ltvBefore, ltvAfter, threshold, severity);
         boolean llmDrafted = false;
         String llmModel = null;
-        if (!feedDriven) {
+        if (narrativeAllowed) {
             LlmResult lr = llmRevalNarrative(collateralId, prev, newMv, drawn, ltvBefore, ltvAfter,
                     threshold, severity, breached, app.getReference());
             if (lr.usable()) {
