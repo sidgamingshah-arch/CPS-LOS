@@ -244,6 +244,24 @@ public class RulePackSeeder implements CommandLineRunner {
                 "ccf_undrawn_commitment", 0.40,
                 "ccf_trade_contingent", 0.20,
                 "ccf_direct_credit_substitute", 1.00,
+                // Facility type -> which CCF key applies. Authored here rather than hard-coded in
+                // CapitalEngine, because this is a supervisory determination per product.
+                //
+                // The mapping is deliberately CONSERVATIVE where the product name is ambiguous.
+                // LETTER_OF_CREDIT is the case that matters: a DOCUMENTARY/commercial LC is a
+                // trade-related contingent item (20%), but a STANDBY LC is a direct credit
+                // substitute (100%), and the facility-type name alone does not distinguish them.
+                // It therefore maps to the 100% key. A bank that issues documentary LCs books them
+                // as TRADE_LINE (20%) or re-authors this map for its own products; the effect of
+                // getting it wrong in the other direction is UNDER-stating capital, which is why
+                // the default is the higher figure. This preserves the previous effective CCF for
+                // every facility type — no capital number moves with this mapping in place.
+                "ccf_by_facility_type", map(
+                        "REVOLVING_CREDIT", "ccf_undrawn_commitment",
+                        "TRADE_LINE", "ccf_trade_contingent",
+                        "GUARANTEE", "ccf_direct_credit_substitute",
+                        "BANK_GUARANTEE", "ccf_direct_credit_substitute",
+                        "LETTER_OF_CREDIT", "ccf_direct_credit_substitute"),
                 "crm_collateral_haircuts", map(
                         "CASH", 0.00,
                         "GOVT_SECURITIES", 0.02,

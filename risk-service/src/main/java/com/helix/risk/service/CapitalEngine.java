@@ -346,7 +346,36 @@ public class CapitalEngine {
         return "WEAK";
     }
 
+    /**
+     * Credit-conversion factor for one facility type.
+     *
+     * <p>The facility-type → CCF-key mapping is CONFIG, not code: a pack may declare
+     * {@code ccf_by_facility_type} as {facilityType → ccf-key}, e.g.
+     * {@code {"LETTER_OF_CREDIT": "ccf_trade_contingent"}}. The referenced key is then read from
+     * the same pack, so the NUMBER always comes from the rule pack either way. This exists because
+     * the mapping is a regulatory determination that differs by regime and by product, and it was
+     * previously hard-coded in a switch — contradicting "regime-specific values live in rule packs".</p>
+     *
+     * <p><b>Deliberately unchanged defaults.</b> Without a pack mapping, behaviour is exactly as
+     * before: only REVOLVING_CREDIT / GUARANTEE / TRADE_LINE are recognised and everything else
+     * takes 1.0. In particular LETTER_OF_CREDIT and BANK_GUARANTEE — the names deals actually
+     * carry — still take the conservative 1.0. That is NOT an oversight and must not be "fixed"
+     * by guessing: a documentary letter of credit is a trade-related contingent item (20% CCF),
+     * while a standby letter of credit is a direct credit substitute (100%). The name alone does
+     * not say which, and mapping it to 20% blindly would UNDERSTATE capital. A bank resolves the
+     * ambiguity by authoring {@code ccf_by_facility_type} for its own products.</p>
+     */
+    @SuppressWarnings("unchecked")
     private double ccf(String facilityType, RulePackDto capPack) {
+        Object declared = capPack.payload() == null ? null : capPack.payload().get("ccf_by_facility_type");
+        if (declared instanceof Map<?, ?> byType) {
+            Object key = byType.get(facilityType);
+            if (key != null && !String.valueOf(key).isBlank()) {
+                // The mapping names a CCF key; the value still comes from the pack. An unknown key
+                // falls back to the conservative 1.0 rather than silently reading 0.
+                return capPack.number(String.valueOf(key), 1.0);
+            }
+        }
         return switch (facilityType) {
             case "REVOLVING_CREDIT" -> capPack.number("ccf_undrawn_commitment", 0.4);
             case "GUARANTEE" -> capPack.number("ccf_direct_credit_substitute", 1.0);

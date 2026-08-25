@@ -1134,9 +1134,37 @@ def run():
 
     print("\n== 4. Synthesise the PREVIOUS schema over the populated data ==")
     stop_stack()
-    dropped = downgrade_schema()
 
-    if not dropped:
+    # ---------------------------------------------------------------- Stage B is RETIRED
+    # Stage B synthesised the previous schema by DROPPING columns and then asserted that
+    # `ddl-auto=update` re-added them. That capability is now deliberately GONE: Flyway owns the
+    # schema and every service runs `ddl-auto: none`, so Hibernate issues no DDL at all and
+    # nothing would re-add a dropped column. Running Stage B here would fail for the wrong
+    # reason — reporting the intended design as a regression.
+    #
+    # Stage A above is unchanged and still valuable: it proves the CURRENT build applies over a
+    # POPULATED database with no DDL failure and with reads AND writes still working, which is
+    # exactly the upgrade smoke test that was missing when the R7 bug shipped.
+    #
+    # The behaviour Stage B used to approximate — "a schema change applies safely over live
+    # rows, and an UNSAFE one is refused loudly" — is now asserted directly, and far more
+    # sharply, by scripts/e2e_flyway_migration.py: it applies a real NOT NULL-with-default
+    # migration over live rows, then proves a NOT NULL-without-default migration ABORTS STARTUP
+    # instead of being logged at WARN and ignored. Run that harness for the migration contract.
+    STAGE_B_RETIRED = True
+    if STAGE_B_RETIRED:
+        print("\n== 5. Stage B RETIRED — superseded by scripts/e2e_flyway_migration.py ==")
+        note("Flyway now owns the schema (ddl-auto: none), so Hibernate no longer re-adds a "
+             "dropped column and the drop/re-add probe no longer describes the system.")
+        note("the migration contract is asserted by scripts/e2e_flyway_migration.py, which "
+             "proves a bad migration ABORTS STARTUP rather than booting 'healthy' then 500ing.")
+        dropped = None
+    else:
+        dropped = downgrade_schema()
+
+    if STAGE_B_RETIRED:
+        pass
+    elif not dropped:
         print("\n== 5. Stage B SKIPPED — no probe table could be downgraded ==")
         note("the FAIL above states which table and why; Stage B is the reproduction "
              "of the shipped bug and cannot run without a downgradable probe")
