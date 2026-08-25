@@ -287,6 +287,13 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("FACILITY_MASTER", "PROJECT_LOAN", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
         seedShipped("FACILITY_MASTER", "GUARANTEE", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
         seedShipped("FACILITY_MASTER", "TRADE_LINE", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        // Product names that appear as a facility/sublimit type in practice but are absent from the
+        // CODE_VALUE FACILITY_TYPE list. Without these, a limit node or exposure carrying them
+        // classifies UNKNOWN. Both are funded: bill discounting purchases receivables, and
+        // PROJECT_FINANCE is a synonym for PROJECT_LOAN (the duplication is a naming inconsistency
+        // worth collapsing separately — classifying both is strictly better than leaving one blind).
+        seedShipped("FACILITY_MASTER", "BILL_DISCOUNTING", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        seedShipped("FACILITY_MASTER", "PROJECT_FINANCE", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
 
         // ---- Collateral master (hierarchy + valuation + risk weight) ----
         seedShipped("COLLATERAL_MASTER", "CASH", null, hier("TANGIBLE", "FINANCIAL", "MARKETABLE_SECURITIES", "CASH_DEPOSIT", 0.0, "MARK_TO_MARKET"));
