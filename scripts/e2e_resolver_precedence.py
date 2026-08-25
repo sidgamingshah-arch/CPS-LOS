@@ -30,6 +30,8 @@ Proves, through the gateway:
      here is the observable contract: non-fatal + stable + version-ordered.
 """
 import json
+import random
+import string
 import sys
 import urllib.error
 import urllib.request
@@ -38,7 +40,12 @@ GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
 
 # Suite-owned selector values — deliberately unique so no other suite's resolution moves.
-PROBE_SEG = "A1_RESOLVER_PROBE"
+# Run-unique so the suite is genuinely idempotent against a PERSISTENT ./data. The probe
+# block asserts a {segment}-only record wins BEFORE publishing a {segment,sector} record on
+# the same segment; with a fixed segment value the two-field record left behind by an earlier
+# run satisfies that later query first and defeats the earlier assertion. Matching the
+# run-unique fixture convention in scripts/e2e_hygiene.py.
+PROBE_SEG = "A1_RESOLVER_PROBE_" + "".join(random.choices(string.ascii_uppercase, k=5))
 PROBE_SECTOR = "A1_RESOLVER_SECTOR"
 VER_SEG = "A1_RESOLVER_VERSION"
 TIE_SEG = "A1_RESOLVER_TIE"
