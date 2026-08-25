@@ -278,6 +278,15 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("FACILITY_MASTER", "CASH_CREDIT", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
         seedShipped("FACILITY_MASTER", "LETTER_OF_CREDIT", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
         seedShipped("FACILITY_MASTER", "BANK_GUARANTEE", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        // The CODE_VALUE FACILITY_TYPE list offers nine types; these four had no FACILITY_MASTER
+        // record, so every consumer that resolves fund/non-fund by facility type classified them
+        // UNKNOWN — including the drawing-power basis and the limit tree. Classifications here are
+        // definitional, not policy: a guarantee and a trade line are contingent (non-funded)
+        // obligations, a revolving credit line and a project loan are funded.
+        seedShipped("FACILITY_MASTER", "REVOLVING_CREDIT", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        seedShipped("FACILITY_MASTER", "PROJECT_LOAN", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        seedShipped("FACILITY_MASTER", "GUARANTEE", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        seedShipped("FACILITY_MASTER", "TRADE_LINE", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
 
         // ---- Collateral master (hierarchy + valuation + risk weight) ----
         seedShipped("COLLATERAL_MASTER", "CASH", null, hier("TANGIBLE", "FINANCIAL", "MARKETABLE_SECURITIES", "CASH_DEPOSIT", 0.0, "MARK_TO_MARKET"));
@@ -378,6 +387,49 @@ public class MasterSeeder implements CommandLineRunner {
                 map("code", "CP-DSRA",    "title", "DSRA / TRA funded",                "mandatory", true,  "description", "Debt-service reserve / trust-and-retention account funded per facility doc."),
                 map("code", "CP-MILES",   "title", "Milestone certification",          "mandatory", true,  "description", "LIE / lender's engineer certifies the milestone for the tranche being drawn."),
                 map("code", "CP-INS",     "title", "Construction & operating insurance", "mandatory", true,  "description", "CAR/EAR + operating insurance with lender as loss-payee."))));
+
+        // CP_MASTER keyed by the facility types the platform actually OFFERS.
+        // ConditionPrecedentService.pickPack matches recordKey to the deal's facilityType exactly,
+        // and CP_MASTER previously carried "LC" / "BG" / "OVERDRAFT" / "PROJECT_FINANCE" — names
+        // absent from the CODE_VALUE FACILITY_TYPE list. Seven of the nine offered types therefore
+        // resolved NO template and seeded ZERO conditions. That used to clear the pre-disbursement
+        // gate outright (canDrawdown = mandatoryOpen == 0 is trivially true on an empty register);
+        // the gate now fails closed, which is correct but leaves those facilities unable to draw at
+        // all until a template exists. These records close that. The legacy keys are left in place
+        // so a deployment already referencing them is unaffected.
+        seedShipped("CP_MASTER", "LETTER_OF_CREDIT", null, map("items", List.of(
+                map("code", "CP-AGR",     "title", "Executed LC agreement",            "mandatory", true),
+                map("code", "CP-MAR",     "title", "LC margin lodged",                 "mandatory", true),
+                map("code", "CP-TRADE",   "title", "Underlying trade documents",       "mandatory", true,  "description", "Proforma invoice / contract / import licence on record."),
+                map("code", "CP-MAC",     "title", "No material adverse change",       "mandatory", true))));
+        seedShipped("CP_MASTER", "BANK_GUARANTEE", null, map("items", List.of(
+                map("code", "CP-CG",      "title", "Counter-guarantee + indemnity",    "mandatory", true,  "description", "Borrower counter-guarantee + indemnity executed before issuance."),
+                map("code", "CP-MAR",     "title", "Cash margin lodged",               "mandatory", true,  "description", "Cash margin per sanction terms lodged in lien-marked account."),
+                map("code", "CP-DRAFT",   "title", "BG draft text approved",           "mandatory", true,  "description", "Beneficiary BG text reviewed and approved by Legal."))));
+        seedShipped("CP_MASTER", "GUARANTEE", null, map("items", List.of(
+                map("code", "CP-CG",      "title", "Counter-guarantee + indemnity",    "mandatory", true),
+                map("code", "CP-MAR",     "title", "Cash margin lodged",               "mandatory", true),
+                map("code", "CP-DRAFT",   "title", "Guarantee text approved by Legal", "mandatory", true))));
+        seedShipped("CP_MASTER", "TRADE_LINE", null, map("items", List.of(
+                map("code", "CP-AGR",     "title", "Executed trade-finance agreement", "mandatory", true),
+                map("code", "CP-TRADE",   "title", "Underlying trade documents",       "mandatory", true,  "description", "Invoice / bill of lading / contract evidencing the underlying trade."),
+                map("code", "CP-MAR",     "title", "Margin lodged per sanction",       "mandatory", true),
+                map("code", "CP-MAC",     "title", "No material adverse change",       "mandatory", true))));
+        seedShipped("CP_MASTER", "CASH_CREDIT", null, map("items", List.of(
+                map("code", "CP-FA",      "title", "Executed cash-credit agreement",   "mandatory", true),
+                map("code", "CP-SEC",     "title", "Hypothecation of current assets",  "mandatory", true,  "description", "Charge over book debts + inventory perfected before the account is enabled for drawing."),
+                map("code", "CP-STK",     "title", "Stock statement template signed",  "mandatory", true,  "description", "Borrower acknowledges the monthly stock/debtor statement obligation."),
+                map("code", "CP-MAC",     "title", "No material adverse change",       "mandatory", true))));
+        seedShipped("CP_MASTER", "REVOLVING_CREDIT", null, map("items", List.of(
+                map("code", "CP-FA",      "title", "Executed facility agreement",      "mandatory", true),
+                map("code", "CP-DPN",     "title", "Demand promissory note",           "mandatory", true),
+                map("code", "CP-MAC",     "title", "No material adverse change",       "mandatory", true))));
+        seedShipped("CP_MASTER", "PROJECT_LOAN", null, map("items", List.of(
+                map("code", "CP-CTA",     "title", "Common Terms Agreement executed",  "mandatory", true),
+                map("code", "CP-EQ",      "title", "Sponsor equity tied up",           "mandatory", true,  "description", "Sponsor equity contribution evidenced (bank statement / share allotment)."),
+                map("code", "CP-PERMITS", "title", "All required statutory permits",   "mandatory", true,  "description", "Environmental, land and regulatory approvals on file."),
+                map("code", "CP-DSRA",    "title", "DSRA / TRA funded",                "mandatory", true),
+                map("code", "CP-MILES",   "title", "Milestone certification",          "mandatory", true,  "description", "Lender's engineer certifies the milestone for the tranche being drawn."))));
 
         // ---- CP_MASTER jurisdiction overrides ----
         // Layered ON TOP of the default-keyed records above. The ConditionPrecedentService

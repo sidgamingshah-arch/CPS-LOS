@@ -71,8 +71,11 @@ public final class DefaultRulePacks {
 
     private static Map<String, Object> capitalSa() {
         Map<String, Object> m = new LinkedHashMap<>();
+// BANK 0.40 to MATCH the seeded CAPITAL_SA pack. It read 0.5 here, so a config-service
+        // outage silently produced a 25% higher bank RWA than a healthy run — a fresh install
+        // and a degraded one computed different capital for the same exposure.
         m.put("unrated_risk_weights", Map.of(
-                "SOVEREIGN", 0.0, "BANK", 0.5, "CORPORATE", 1.0, "SME_CORPORATE", 0.85,
+                "SOVEREIGN", 0.0, "BANK", 0.40, "CORPORATE", 1.0, "SME_CORPORATE", 0.85,
                 "SPECIALISED_LENDING", 1.0, "EQUITY", 2.5, "OTHER", 1.0));
         m.put("below_investment_grade_corporate_rw", 1.5);
         m.put("slotting_risk_weights", Map.of(

@@ -5,8 +5,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,7 +30,17 @@ public class FinancialTemplateClient {
     private final RestClient config;
 
     public FinancialTemplateClient(@Value("${helix.config-service.base-url}") String baseUrl) {
-        this.config = RestClient.builder().baseUrl(baseUrl).build();
+        // Explicit timeouts matter here more than on most clients: this resolve now also happens
+        // inside overrideCell's WRITE transaction (to recompute template-derived lines), and that
+        // transaction holds the service's SINGLE SQLite connection. Without a timeout, an
+        // unresponsive config-service would stall the connection for the JDK default (effectively
+        // forever), blocking every other writer in the service rather than failing one request.
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
+        factory.setReadTimeout(Duration.ofSeconds(5));
+        this.config = RestClient.builder()
+                .requestFactory(factory)
+                .baseUrl(baseUrl)
+                .build();
     }
 
     public record Line(String key, String label) { }
