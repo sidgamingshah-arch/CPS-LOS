@@ -95,10 +95,27 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 
 ## Conventions and footguns
 
-- **SQLite per service** in `$HELIX_DATA_DIR` (default `./data`), Hibernate `ddl-auto=update`,
-  dialect `org.hibernate.community.dialect.SQLiteDialect`, **Hikari pool size 1** (SQLite is
+- **SQLite per service** in `$HELIX_DATA_DIR` (default `./data`), dialect
+  `org.hibernate.community.dialect.SQLiteDialect`, **Hikari pool size 1** (SQLite is
   single-writer). The audit `AuditService` therefore **joins the caller's transaction** —
   do NOT use `@Transactional(REQUIRES_NEW)`, it deadlocks the one-connection pool.
+- **Flyway owns the schema; Hibernate runs `ddl-auto: none` and issues NO DDL.** Migrations live
+  in `<service>/src/main/resources/db/migration/` as `V<n>__<name>.sql`, with `V1__baseline_schema.sql`
+  generated from the pre-Flyway entity-derived schema. **Changing an entity is only half a change —
+  you MUST add a migration for it**, or the column will not exist at runtime.
+  - A **new NOT NULL column MUST carry a DDL default** (`ADD COLUMN x float DEFAULT 0 NOT NULL`).
+    SQLite refuses `ADD COLUMN ... NOT NULL` with no default on a table that already holds rows.
+    Prefer a nullable column when there is no truthful default.
+  - An existing deployment has the V1 schema but no history table; `baseline-on-migrate` stamps it
+    at V1 **without executing V1** and then applies V2+. A fresh database runs V1 normally.
+  - `ddl-auto: validate` is NOT usable here: the SQLite dialect CREATES an identity primary key as
+    `integer` (only exactly `INTEGER PRIMARY KEY` is a rowid alias, which autoincrement needs) while
+    Hibernate's own validator demands `bigint` for a `Long id`, so validation rejects the dialect's
+    own DDL. Schema/entity drift is caught instead by helix-common's `SchemaSelfCheck`, which probes
+    every mapped entity at startup and reports a missing column loudly.
+  - Migration safety is asserted by `scripts/e2e_flyway_migration.py` (standalone): a
+    NOT NULL-with-default migration applies over live rows, and a NOT NULL-without-default
+    migration **aborts startup** rather than booting "healthy" and 500ing at runtime.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.
