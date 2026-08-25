@@ -52,6 +52,22 @@ public class Collateral {
 
     private String valuationSource;
 
+    /**
+     * Optional market-instrument identifier (ISIN / ticker / commodity code) that binds this
+     * holding to an inbound MARKET_DATA observation. NULLABLE by design: a nullable String can
+     * be added by {@code ddl-auto=update} to an already-populated SQLite table, where a NOT NULL
+     * column with no default would be refused. Unbound collateral is simply never matched by a
+     * feed (the ingestion surfaces that as a warning rather than dropping the observation).
+     */
+    @Column(length = 60)
+    private String instrumentRef;
+
+    /**
+     * Units held of {@link #instrumentRef}, when the feed quotes a PER-UNIT price. Nullable —
+     * with no quantity on file the observation is taken as the TOTAL market value of the holding.
+     */
+    private Double instrumentQuantity;
+
     /** Supervisory haircut as a fraction (0..1); used by the capital projection. */
     @Column(nullable = false)
     private double haircut;

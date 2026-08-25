@@ -1,5 +1,6 @@
 package com.helix.origination.api;
 
+import com.helix.origination.dto.CollateralIntelDtos.BindInstrumentRequest;
 import com.helix.origination.dto.CollateralIntelDtos.ConfirmCollateralExtractionRequest;
 import com.helix.origination.dto.CollateralIntelDtos.ExtractCollateralRequest;
 import com.helix.origination.dto.CollateralIntelDtos.ReviewRequest;
@@ -61,6 +62,19 @@ public class CollateralIntelController {
                                        @RequestBody(required = false) ReviewRequest req,
                                        @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
         return intel.reject(id, req == null ? null : req.note(), actor);
+    }
+
+    // ---- market-instrument binding (matches an inbound MARKET_DATA observation to a holding) ----
+
+    /**
+     * Bind a holding to a market instrument (ISIN / ticker / commodity code) so the inbound
+     * MARKET_DATA feed can match it. Deterministic + human-audited; writes no figure.
+     */
+    @PostMapping("/collaterals/{collateralId}/instrument")
+    public Collateral bindInstrument(@PathVariable Long collateralId,
+                                     @Valid @RequestBody BindInstrumentRequest req,
+                                     @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
+        return intel.bindInstrument(collateralId, req.instrumentRef(), req.quantity(), actor);
     }
 
     // ---- revaluation + LTV alerts ----

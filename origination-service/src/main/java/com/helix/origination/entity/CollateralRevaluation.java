@@ -46,7 +46,7 @@ public class CollateralRevaluation {
     private double ltvAfter;
 
     @Column(nullable = false, length = 30)
-    private String trigger;             // VALUATION_UPDATE | FX_REVAL | EXPOSURE_INCREASE | PERIODIC
+    private String trigger;             // VALUATION_UPDATE | FX_REVAL | EXPOSURE_INCREASE | PERIODIC | MARKET_DATA
 
     private LocalDate effectiveDate;
 
@@ -64,6 +64,38 @@ public class CollateralRevaluation {
 
     private String reviewedBy;
     private Instant reviewedAt;
+
+    // ---- provenance of a FEED-DRIVEN revaluation (all nullable; null for a human capture) ----
+    // Every column here is a nullable String / wrapper / date so ddl-auto=update can add it to an
+    // already-populated SQLite table (a NOT NULL column with no default would be refused).
+
+    /** Market instrument the observation was quoted for (ISIN / ticker / commodity code). */
+    @Column(length = 60)
+    private String instrumentRef;
+
+    /** Canonical {@code SourceSystem} name, e.g. MARKET_DATA. */
+    @Column(length = 40)
+    private String sourceSystem;
+
+    /** Vendor that supplied the observation ("simulated-market-data" in simulated mode). */
+    @Column(length = 80)
+    private String sourceVendor;
+
+    /** Vendor-side reference — the ingestion idempotency key, so the figure traces to its payload. */
+    @Column(length = 200)
+    private String sourceReference;
+
+    @Column(length = 20)
+    private String sourcePayloadVersion;
+
+    /** As-of date of the observation (distinct from the effective date of the revaluation). */
+    private LocalDate observationAsOf;
+
+    /** Raw quoted value before any quantity multiplication, for the figure -> source trace. */
+    private Double observedUnitValue;
+
+    @Column(length = 20)
+    private String observedUnit;
 
     @CreationTimestamp
     @Column(updatable = false)

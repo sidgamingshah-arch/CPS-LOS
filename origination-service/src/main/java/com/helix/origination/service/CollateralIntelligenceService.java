@@ -7,7 +7,9 @@ import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
 import com.helix.common.web.ApiException;
+import com.helix.origination.client.OriginationMasterClient;
 import com.helix.origination.dto.CollateralIntelDtos.ConfirmCollateralExtractionRequest;
+import com.helix.origination.dto.CollateralIntelDtos.RevaluationProvenance;
 import com.helix.origination.dto.CollateralIntelDtos.RevalueRequest;
 import com.helix.origination.dto.Dtos.AddCollateralRequest;
 import com.helix.origination.entity.Collateral;
@@ -64,8 +66,6 @@ public class CollateralIntelligenceService {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private static final double DEFAULT_LTV_THRESHOLD = 0.80;
-
     // ------ per-type mandatory-field templates (PRD §5 "mandatory vs optional") ------
     private static final Map<String, List<String>> MANDATORY = Map.of(
             "VALUATION_REPORT", List.of("marketValue", "valuationDate", "valuerName", "addressLine"),
@@ -98,6 +98,8 @@ public class CollateralIntelligenceService {
     private final DocumentRepository documents;
     private final OriginationService origination;
     private final AuditService audit;
+    /** Config-service master reader — the LTV alert threshold is regime data, not a code constant. */
+    private final OriginationMasterClient masters;
     private final com.helix.common.governance.AiGovernanceClient governance;
     /** Governed LLM SPI (default {@code none} → deterministic fallback everywhere). */
     private final LlmClient llm;
@@ -110,6 +112,7 @@ public class CollateralIntelligenceService {
                                          DocumentRepository documents,
                                          OriginationService origination,
                                          AuditService audit,
+                                         OriginationMasterClient masters,
                                          com.helix.common.governance.AiGovernanceClient governance,
                                          LlmClient llm) {
         this.extractions = extractions;
@@ -120,6 +123,7 @@ public class CollateralIntelligenceService {
         this.documents = documents;
         this.origination = origination;
         this.audit = audit;
+        this.masters = masters;
         this.governance = governance;
         this.llm = llm;
     }
@@ -318,19 +322,51 @@ public class CollateralIntelligenceService {
 
     // ================================================================ 2. revaluation + LTV alerts
 
+    /**
+     * Human-captured revaluation. The alert narrative is AI-drafted when a model is configured,
+     * so the {@code collateral-intel} capability gate applies here exactly as it does to
+     * {@link #extract}: with the capability off there is no advisory narrative to produce.
+     */
     @Transactional
     public CollateralRevaluation revalue(Long collateralId, RevalueRequest req, String actor) {
+        return revalue(collateralId, req, actor, null);
+    }
+
+    /**
+     * Revaluation core, shared by the human path and the inbound MARKET_DATA feed.
+     *
+     * <p>When {@code provenance} is non-null the revaluation is FEED-DRIVEN: the figure came from
+     * a deterministic source-system observation, so no advisory narrative is drafted, no AI
+     * capability gate applies and the trail is stamped {@code audit.engine} (SYSTEM) rather than
+     * {@code audit.ai}. Either way the row lands {@code PENDING} and {@link #review} stays the
+     * SOLE writer of {@code Collateral.marketValue}.
+     */
+    @Transactional
+    public CollateralRevaluation revalue(Long collateralId, RevalueRequest req, String actor,
+                                         RevaluationProvenance provenance) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
         LoanApplication app = applications.findById(c.getApplicationId())
                 .orElseThrow(() -> ApiException.notFound("No application for collateral"));
+        boolean feedDriven = provenance != null;
+        if (!feedDriven) {
+            // Same governed gate extract() applies: the alert narrative below is an AI drafter.
+            // A feed-driven revaluation is deterministic end to end and drafts nothing, so it is
+            // not gated on an AI capability.
+            governance.enforce(com.helix.common.governance.AiCapability.COLLATERAL_INTEL,
+                    app.getJurisdiction());
+        }
         if (req.newMarketValue() <= 0) {
             // A complete wipeout isn't a revaluation; it's a write-off and must take a
             // different path. Refusing here keeps the LTV math + audit summary coherent.
             throw ApiException.badRequest(
                     "newMarketValue must be positive — route a full write-off through the collateral release path");
         }
-        double threshold = req.ltvThreshold() == null ? DEFAULT_LTV_THRESHOLD : req.ltvThreshold();
+        // Regime-specific value: resolved from the COLLATERAL_MASTER (config-service), never a
+        // code constant. An explicit per-request override still wins; a config outage degrades to
+        // the conservative built-in 0.80.
+        double threshold = req.ltvThreshold() != null ? req.ltvThreshold()
+                : masters.ltvThreshold(c.getCollateralType(), app.getJurisdiction());
 
         double prev = c.getMarketValue();
         double newMv = req.newMarketValue();
@@ -363,21 +399,36 @@ public class CollateralIntelligenceService {
         r.setAlertSeverity(severity);
         r.setNote(req.note());
         r.setTriggeredBy(actor);
+        if (feedDriven) {
+            // Stamp the source of the figure onto the row so the origin is auditable from the
+            // revaluation itself, not just the ingest event.
+            r.setInstrumentRef(provenance.instrumentRef());
+            r.setSourceSystem(provenance.sourceSystem());
+            r.setSourceVendor(provenance.sourceVendor());
+            r.setSourceReference(provenance.sourceReference());
+            r.setSourcePayloadVersion(provenance.payloadVersion());
+            r.setObservationAsOf(provenance.observationAsOf());
+            r.setObservedUnitValue(provenance.observedUnitValue());
+            r.setObservedUnit(provenance.observedUnit());
+        }
         CollateralRevaluation saved = revaluations.save(r);
         // Advisory alert narrative. The LTV math, the breach TRIGGER (severity / breached) and the
         // human apply-gate in review() are all deterministic and unchanged; when an external model is
         // configured it only redrafts the human-readable alert narrative (the audit summary), grounded
         // in the figures above. Provider 'none' (default) or an unusable reply → the deterministic summary.
+        // A FEED-DRIVEN revaluation drafts nothing: it stays fully deterministic.
         String summary = "Collateral #%d revalued %.0f -> %.0f (LTV %.2f -> %.2f, threshold %.2f, %s)"
                 .formatted(collateralId, prev, newMv, ltvBefore, ltvAfter, threshold, severity);
         boolean llmDrafted = false;
         String llmModel = null;
-        LlmResult lr = llmRevalNarrative(collateralId, prev, newMv, drawn, ltvBefore, ltvAfter,
-                threshold, severity, breached, app.getReference());
-        if (lr.usable()) {
-            summary = lr.text().strip();
-            llmDrafted = true;
-            llmModel = lr.model();
+        if (!feedDriven) {
+            LlmResult lr = llmRevalNarrative(collateralId, prev, newMv, drawn, ltvBefore, ltvAfter,
+                    threshold, severity, breached, app.getReference());
+            if (lr.usable()) {
+                summary = lr.text().strip();
+                llmDrafted = true;
+                llmModel = lr.model();
+            }
         }
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("collateralId", collateralId);
@@ -390,17 +441,134 @@ public class CollateralIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("collateral-monitor", "COLLATERAL_REVALUED", "Application", app.getReference(), summary, detail);
+        if (feedDriven) {
+            detail.put("trigger", saved.getTrigger());
+            detail.put("instrumentRef", provenance.instrumentRef());
+            detail.put("sourceSystem", provenance.sourceSystem());
+            detail.put("sourceVendor", provenance.sourceVendor());
+            detail.put("sourceReference", provenance.sourceReference());
+            detail.put("observationAsOf", String.valueOf(provenance.observationAsOf()));
+            detail.put("ingestedBy", actor);
+            // DETERMINISTIC source-system figure, not an AI output -> SYSTEM/engine on the trail.
+            audit.engine("COLLATERAL_REVALUED", "Application", app.getReference(), summary, detail);
+        } else {
+            audit.ai("collateral-monitor", "COLLATERAL_REVALUED", "Application", app.getReference(),
+                    summary, detail);
+        }
         return saved;
     }
 
-    /** Human gate: apply the revaluation to the live collateral row (or reject it). */
+    /**
+     * Revalues a holding from a canonical MARKET_DATA observation, routed through the SAME
+     * {@link #revalue} path a human uses so the LTV maths, the severity ladder and the PENDING →
+     * human-apply gate are identical. The feed NEVER writes {@code Collateral.marketValue}.
+     *
+     * <p>The observation is read as a PER-UNIT price when the holding carries an
+     * {@code instrumentQuantity}, otherwise as the TOTAL market value of the holding. Drawn
+     * exposure is derived deterministically from the deal (the linked facility's amount, or the
+     * sum across the application's facilities for pooled collateral) — a market-data feed carries
+     * no exposure of its own and nothing may be invented.
+     */
+    @Transactional
+    public CollateralRevaluation revalueFromMarketData(Collateral c, double observedValue, LocalDate asOf,
+                                                       RevaluationProvenance provenance, String actor) {
+        Double qty = c.getInstrumentQuantity();
+        double newMv = qty == null ? observedValue : observedValue * qty;
+        String note = "MARKET_DATA %s @ %s: %s%s; exposure = sanctioned-amount proxy".formatted(
+                provenance.instrumentRef(), asOf,
+                qty == null ? "quote taken as total market value" : "quote x %s units".formatted(qty),
+                provenance.sourceVendor() == null ? "" : " (vendor " + provenance.sourceVendor() + ")");
+        RevalueRequest req = new RevalueRequest(newMv, drawnExposureFor(c), asOf == null ? null : asOf.toString(),
+                "MARKET_DATA", null, note);
+        return revalue(c.getId(), req, actor, provenance);
+    }
+
+    /**
+     * Deterministic drawn-exposure proxy for a collateral: the linked facility's SANCTIONED amount,
+     * or the sum of the application's facilities when the collateral is pooled (the conservative
+     * view). A market-data feed carries no exposure of its own and nothing may be invented, so the
+     * sanctioned amount stands in for drawn — which is conservative (an undrawn facility yields a
+     * higher LTV than reality, so the alert errs towards escalation, never towards silence). The
+     * revaluation note records that the figure is a sanctioned-amount proxy.
+     */
+    private double drawnExposureFor(Collateral c) {
+        if (c.getFacilityId() != null) {
+            return facilities.findById(c.getFacilityId()).map(ProposedFacility::getAmount).orElse(0.0);
+        }
+        double total = 0;
+        for (ProposedFacility f : facilities.findByApplicationIdOrderByOrdinalAsc(c.getApplicationId())) {
+            total += f.getAmount();
+        }
+        return total;
+    }
+
+    /**
+     * Binds a holding to a market instrument so an inbound MARKET_DATA observation can be matched
+     * to it. A named-human act; it writes NO figure — the market value still moves only through
+     * the revalue → human-apply gate.
+     */
+    @Transactional
+    public Collateral bindInstrument(Long collateralId, String instrumentRef, Double quantity, String actor) {
+        Collateral c = collaterals.findById(collateralId)
+                .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
+        String normalised = MarketDataConnector.normaliseInstrument(instrumentRef);
+        if (normalised == null || normalised.isBlank()) {
+            throw ApiException.badRequest("instrumentRef is required");
+        }
+        if (quantity != null && quantity <= 0) {
+            throw ApiException.badRequest("quantity must be positive when supplied");
+        }
+        c.setInstrumentRef(normalised);
+        // An omitted quantity PRESERVES the one on file. Clearing it silently (e.g. on a re-bind
+        // that only fixes a typo in the ISIN) would make the next per-unit quote be read as the
+        // holding's TOTAL value — collapsing an 85m holding to 85 and raising a false BREACH.
+        if (quantity != null) {
+            c.setInstrumentQuantity(quantity);
+        }
+        Collateral saved = collaterals.save(c);
+        Double effectiveQty = saved.getInstrumentQuantity();
+        LoanApplication app = applications.findById(c.getApplicationId()).orElse(null);
+        audit.human(actor, "COLLATERAL_INSTRUMENT_BOUND", "Application",
+                app == null ? String.valueOf(c.getApplicationId()) : app.getReference(),
+                "Collateral #%d bound to market instrument %s%s".formatted(collateralId, normalised,
+                        effectiveQty == null ? " (quote read as total value)"
+                                : " x %s units".formatted(effectiveQty)),
+                Map.of("collateralId", collateralId, "instrumentRef", normalised,
+                        "instrumentQuantity", String.valueOf(effectiveQty)));
+        return saved;
+    }
+
+    /**
+     * Human gate: apply the revaluation to the live collateral row (or reject it). This is the SOLE
+     * writer of {@code Collateral.marketValue} — for a human-captured AND a feed-driven revaluation
+     * alike — so it is SoD-guarded: the actor who captured the revaluation (or ingested the feed)
+     * may not also apply it.
+     */
     @Transactional
     public CollateralRevaluation review(Long revaluationId, boolean apply, String note, String actor) {
         CollateralRevaluation r = revaluations.findById(revaluationId)
                 .orElseThrow(() -> ApiException.notFound("No revaluation: " + revaluationId));
         if (!"PENDING".equals(r.getConfirmStatus())) {
             throw ApiException.conflict("Revaluation already " + r.getConfirmStatus());
+        }
+        // Maker-checker: applying writes an authoritative figure, so the capturer cannot be the
+        // applier. Rejecting one's own advisory row writes nothing and stays permitted.
+        if (apply && actor != null && actor.equalsIgnoreCase(r.getTriggeredBy())) {
+            throw ApiException.forbiddenAutonomy("Segregation of duties: " + actor
+                    + " captured revaluation #" + revaluationId
+                    + " and may not also apply it — a different named human must review it");
+        }
+        if (apply) {
+            // Staleness guard. A daily feed accumulates several PENDING rows per holding; applying
+            // an OLDER one after a NEWER one has already landed would silently regress the live
+            // market value + valuation date to a stale quote. Reject it instead of writing backwards.
+            for (CollateralRevaluation other : revaluations.findByCollateralIdOrderByIdDesc(r.getCollateralId())) {
+                if (other.getId() > r.getId() && "APPLIED".equals(other.getConfirmStatus())) {
+                    throw ApiException.conflict("Revaluation #" + revaluationId + " is superseded by #"
+                            + other.getId() + ", which is already applied — reject it instead of "
+                            + "writing an older market value back onto the collateral");
+                }
+            }
         }
         r.setReviewedBy(actor);
         r.setReviewedAt(Instant.now());
