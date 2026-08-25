@@ -1349,7 +1349,7 @@ public class MasterSeeder implements CommandLineRunner {
      */
     private void seedRegulatoryReturns() {
         // Sectoral deployment of bank credit — exposure by sector.
-        masters.seedActive("REPORT_DEFINITION", "rbi-sectoral-credit", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-sectoral-credit", "IN-RBI", map(
                 "title", "RBI — Sectoral deployment of bank credit",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("sector"),
@@ -1360,7 +1360,7 @@ public class MasterSeeder implements CommandLineRunner {
                 "sort", List.of(sort("totalEad", "DESC"))));
 
         // Large-exposures framework — borrower-wise aggregate exposure, largest first.
-        masters.seedActive("REPORT_DEFINITION", "rbi-large-exposures", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-large-exposures", "IN-RBI", map(
                 "title", "RBI — Large exposures (borrower-wise)",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("counterpartyName"),
@@ -1371,7 +1371,7 @@ public class MasterSeeder implements CommandLineRunner {
                 "sort", List.of(sort("aggregateExposure", "DESC"))));
 
         // Rating-grade distribution — grade-wise exposure + average PD.
-        masters.seedActive("REPORT_DEFINITION", "rbi-rating-distribution", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-rating-distribution", "IN-RBI", map(
                 "title", "RBI — Internal-rating grade distribution",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("finalGrade"),
@@ -1383,7 +1383,7 @@ public class MasterSeeder implements CommandLineRunner {
                 "sort", List.of(sort("finalGrade", "ASC"))));
 
         // Structural-liquidity / ALM maturity profile — exposure by tenor bucket.
-        masters.seedActive("REPORT_DEFINITION", "rbi-maturity-profile", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-maturity-profile", "IN-RBI", map(
                 "title", "RBI — Maturity profile of advances (ALM buckets)",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("tenorBucket"),
@@ -1394,7 +1394,7 @@ public class MasterSeeder implements CommandLineRunner {
                 "sort", List.of(sort("totalEad", "DESC"))));
 
         // Overdue / DPD ageing by account status.
-        masters.seedActive("REPORT_DEFINITION", "rbi-overdue-ageing", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-overdue-ageing", "IN-RBI", map(
                 "title", "RBI — Overdue advances ageing",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("status"),
@@ -1406,7 +1406,7 @@ public class MasterSeeder implements CommandLineRunner {
                 "sort", List.of(sort("totalEad", "DESC"))));
 
         // Capital adequacy components — RWA + capital by segment.
-        masters.seedActive("REPORT_DEFINITION", "rbi-capital-adequacy", "IN-RBI", map(
+        seedShipped("REPORT_DEFINITION", "rbi-capital-adequacy", "IN-RBI", map(
                 "title", "RBI — Capital adequacy components by segment",
                 "dataset", "EXPOSURE_BOOK",
                 "dimensions", List.of("segment"),
@@ -1480,7 +1480,7 @@ public class MasterSeeder implements CommandLineRunner {
         // "fin-working-capital" and would silently displace it for every working-capital deal.
         // Pinning `CMA` keeps this chart genuinely opt-in: it is resolved by a CMA assessment that
         // asks for it (segment=CMA / templateKey=cma-schedule3) and never auto-wins another slot.
-        masters.seedActive("FINANCIAL_TEMPLATE", "cma-schedule3", null, map(
+        seedShipped("FINANCIAL_TEMPLATE", "cma-schedule3", null, map(
                 "templateKey", "cma-schedule3", "displayName", "CMA / Ind AS Schedule III (working capital)",
                 "selector", map("segment", "CMA"),
                 "extraInputLines", java.util.List.of(
