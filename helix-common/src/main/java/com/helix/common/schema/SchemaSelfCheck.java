@@ -443,12 +443,20 @@ public class SchemaSelfCheck {
                 .append("================================================================================\n")
                 .append("  !!  HELIX SCHEMA SELF-CHECK FAILED — ").append(serviceName)
                 .append(" [").append(health.status()).append("]  !!\n")
-                .append("================================================================================\n")
-                .append("  ").append(health.failureCount()).append(" of ").append(health.entitiesMapped())
-                .append(" mapped entities CANNOT BE READ (").append(health.entitiesProbed())
-                .append(" probed). This service is UP but BROKEN:\n")
-                .append("  every request touching the entities below will fail at runtime.\n")
-                .append("--------------------------------------------------------------------------------\n");
+                .append("================================================================================\n");
+        if (health.failureCount() > 0) {
+            banner.append("  ").append(health.failureCount()).append(" of ").append(health.entitiesMapped())
+                    .append(" mapped entities CANNOT BE READ (").append(health.entitiesProbed())
+                    .append(" probed). This service is UP but BROKEN:\n")
+                    .append("  every request touching the entities below will fail at runtime.\n");
+        } else {
+            // PARTIAL: nothing is known to be broken, but the sweep did not finish, so the
+            // unprobed remainder is UNKNOWN and must not be reported as healthy.
+            banner.append("  Only ").append(health.entitiesProbed()).append(" of ")
+                    .append(health.entitiesMapped()).append(" mapped entities were checked. The rest is ")
+                    .append("UNVERIFIED —\n  this service may be UP but BROKEN.\n");
+        }
+        banner.append("--------------------------------------------------------------------------------\n");
         for (SchemaHealth.EntityProbeFailure f : health.failures()) {
             banner.append("  * ").append(f.entity())
                     .append(f.table() == null ? "" : " (table " + f.table() + ")")
