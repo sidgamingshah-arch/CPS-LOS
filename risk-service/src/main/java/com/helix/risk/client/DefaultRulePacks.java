@@ -2,7 +2,11 @@ package com.helix.risk.client;
 
 import com.helix.risk.dto.RulePackDto;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 
@@ -11,6 +15,8 @@ import java.util.Map;
  * Marked version 0 so consumers can see a fallback was used in the audit trace.
  */
 public final class DefaultRulePacks {
+
+    private static final Logger log = LoggerFactory.getLogger(DefaultRulePacks.class);
 
     private DefaultRulePacks() {
     }
@@ -21,7 +27,10 @@ public final class DefaultRulePacks {
             case "ECRA_MAPPING" -> ecra();
             case "RATING_PD_MAP" -> pdMap();
             case "LGD_MAP" -> lgdMap();
-            case "PRICING" -> pricing();
+            // PRICING carries REGIME-SPECIFIC money: cost of funds differs by ~300bp between the
+            // two seeded regimes. A single global fallback priced every jurisdiction on Indian
+            // funding costs the moment config-service became unreachable.
+            case "PRICING" -> pricing(jurisdiction);
             case "SCORECARD" -> scorecard();
             default -> Map.of();
         };
@@ -124,11 +133,43 @@ public final class DefaultRulePacks {
         return m;
     }
 
-    private static Map<String, Object> pricing() {
+    /**
+     * Pricing fallback for ONE regime, mirroring that regime's seeded PRICING pack.
+     *
+     * <p>These are the numbers a deal is priced on when config-service is unreachable, and they are
+     * NOT regime-neutral: IN-RBI funds at 7.5% and AE-CBUAE at 4.5%. A single shared fallback
+     * (previously the IN-RBI figures) therefore mispriced every non-Indian deal by ~300bp during an
+     * outage — silently, because a fallback is by design not an error.</p>
+     *
+     * <p>An UNRECOGNISED jurisdiction gets the most CONSERVATIVE combination across known regimes —
+     * highest hurdle, highest cost of funds, highest opex, widest minimum spread — so an unknown
+     * regime can only ever be priced too high, never too cheap, and the choice is logged. Adding a
+     * regime here is not optional: shipping a new jurisdiction's PRICING pack without its fallback
+     * leaves that regime on the conservative branch.</p>
+     */
+    private static Map<String, Object> pricing(String jurisdiction) {
+        String jur = jurisdiction == null ? "" : jurisdiction.trim().toUpperCase(Locale.ROOT);
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("hurdle_raroc", 0.15);
-        m.put("cost_of_funds", 0.075);
-        m.put("opex_rate", 0.010);
+        switch (jur) {
+            case "IN-RBI" -> {
+                m.put("hurdle_raroc", 0.15);
+                m.put("cost_of_funds", 0.075);
+                m.put("opex_rate", 0.010);
+            }
+            case "AE-CBUAE" -> {
+                m.put("hurdle_raroc", 0.135);
+                m.put("cost_of_funds", 0.045);
+                m.put("opex_rate", 0.011);
+            }
+            default -> {
+                log.warn("No pricing fallback is defined for jurisdiction '{}'. Falling back to the "
+                        + "most CONSERVATIVE figures across known regimes so the deal cannot be "
+                        + "under-priced; add this regime to DefaultRulePacks.pricing(..).", jurisdiction);
+                m.put("hurdle_raroc", 0.15);
+                m.put("cost_of_funds", 0.075);
+                m.put("opex_rate", 0.011);
+            }
+        }
         m.put("target_capital_ratio", 0.12);
         m.put("min_spread", 0.005);
         return m;

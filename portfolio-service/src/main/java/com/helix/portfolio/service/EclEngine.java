@@ -5,6 +5,8 @@ import com.helix.common.model.Enums.IracClass;
 import com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto;
 import com.helix.portfolio.entity.EclResult;
 import com.helix.portfolio.entity.ExposureRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -19,6 +21,8 @@ import java.util.TreeMap;
  */
 @Component
 public class EclEngine {
+
+    private static final Logger log = LoggerFactory.getLogger(EclEngine.class);
 
     private static final List<String> SICR_GRADES = List.of("CCC", "CC", "C");
 
@@ -49,6 +53,21 @@ public class EclEngine {
         IracClass iracClass = iracClass(dpd, e.getFinalGrade(), iracDisabled, iracSubstandardDpd, iracDoubtfulDpd);
 
         // ---- RBI restructure classification floor (IN-RBI only; hold=0 or no context => inert) ----
+        // A pack that PREDATES this key reads 0 and the floor goes quietly inert — under-provisioning
+        // a restructured account. Absent-only seeding deliberately does not rewrite an existing
+        // pack's payload, so a live IN-RBI installation upgraded from before the key was introduced
+        // lands exactly here. Distinguish "deliberately disabled" (key present, value 0) from
+        // "never authored" (key absent) and say so for the latter: an IRAC-enabled regime is an
+        // RBI-style one, and on those the floor is a supervisory rule, not an option.
+        if (!iracDisabled && (pack.payload() == null
+                || !pack.payload().containsKey("restructure_npa_hold_months"))) {
+            log.warn("Provisioning pack {} v{} enables IRAC but does not declare "
+                    + "restructure_npa_hold_months, so the RBI restructure classification floor is "
+                    + "INERT for this exposure. A restructured account will be provisioned without "
+                    + "the floor. Author the key (IN-RBI ships 12) via the governed pack-version "
+                    + "path, or set it to 0 explicitly to confirm the regime has no floor.",
+                    pack.code(), pack.version());
+        }
         int holdMonths = (int) pack.number("restructure_npa_hold_months", 0);
         boolean restructureFloorApplied = false;
         if (holdMonths > 0 && !iracDisabled && restructure != null && restructure.restructured()

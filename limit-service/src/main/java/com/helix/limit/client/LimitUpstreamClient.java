@@ -63,6 +63,38 @@ public class LimitUpstreamClient {
         }
     }
 
+    /**
+     * FACILITY_MASTER classification (FUND_BASED / NON_FUND_BASED) keyed by facility type.
+     *
+     * <p>Read from config rather than a local table on purpose: limit-service already carries a
+     * hard-coded REVOLVING set for {@code isRevolving}, and adding a SECOND local copy of facility
+     * knowledge is how the two drift apart. The config master is the single source of truth that
+     * risk-service and origination-service already resolve against.</p>
+     *
+     * <p>Empty on any failure, so a node's classification is left null (unknown) exactly as it was
+     * before this call existed — a config outage must not block building a limit tree.</p>
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, String> facilityClassifications() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        try {
+            List<Map<String, Object>> rows = config.get().uri("/api/masters/{t}", "FACILITY_MASTER")
+                    .retrieve().body(List.class);
+            if (rows != null) {
+                for (Map<String, Object> r : rows) {
+                    Object key = r.get("recordKey");
+                    if (key == null || !(r.get("payload") instanceof Map<?, ?> pl)) continue;
+                    Object cls = pl.get("classification");
+                    if (cls != null) out.put(String.valueOf(key), String.valueOf(cls));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("config FACILITY_MASTER unavailable ({}); limit nodes keep an unknown "
+                    + "fund/non-fund classification", e.getMessage());
+        }
+        return out;
+    }
+
     /** Exposure-norm percentages + capital base from the active rule pack (with fallback). */
     @SuppressWarnings("unchecked")
     public Map<String, Object> exposureNorms(String jurisdiction) {

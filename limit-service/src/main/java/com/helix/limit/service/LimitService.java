@@ -177,9 +177,15 @@ public class LimitService {
         root.setRootId(root.getId());
         root = nodes.save(root);
 
+        // Fund/non-fund per facility type, from the FACILITY_MASTER config master. This field was
+        // previously always null, so a non-fund-based leg (an LC or a guarantee) was
+        // indistinguishable from a funded one in the limit tree — which matters because the field
+        // exists precisely to drive exposure norms. Resolved ONCE per tree build, not per node.
+        Map<String, String> classifications = upstream.facilityClassifications();
         int fOrd = 0;
         for (FacilityDto f : facilities) {
-            LimitNode fac = child(root, fOrd++, f.facilityType(), f.facilityType(), null,
+            LimitNode fac = child(root, fOrd++, f.facilityType(), f.facilityType(),
+                    classifications.get(f.facilityType()),
                     isRevolving(f.facilityType()), f.amount(), f.currency(), f.tenorMonths(), null, false, null);
             // Carry the upstream facility reference so disbursement-service can match
             // a draw to the correct limit node (multiple facilities of the same type
@@ -188,7 +194,8 @@ public class LimitService {
             nodes.save(fac);
             int sOrd = 0;
             for (var s : f.sublimits() == null ? List.<LimitUpstreamClient.SublimitDto>of() : f.sublimits()) {
-                child(fac, sOrd++, s.code(), s.productType(), null, isRevolving(s.productType()),
+                child(fac, sOrd++, s.code(), s.productType(),
+                        classifications.get(s.productType()), isRevolving(s.productType()),
                         s.amount(), s.currency(), s.tenorMonths(), null, s.fungible(), s.interchangeableGroup());
             }
         }

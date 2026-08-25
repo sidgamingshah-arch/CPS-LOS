@@ -17,6 +17,8 @@ import com.helix.portfolio.entity.ExposureRecord;
 import com.helix.portfolio.repo.EclResultRepository;
 import com.helix.portfolio.repo.EwsSignalRepository;
 import com.helix.portfolio.repo.ExposureRecordRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +35,8 @@ import java.util.TreeMap;
  */
 @Service
 public class PortfolioService {
+
+    private static final Logger log = LoggerFactory.getLogger(PortfolioService.class);
 
     private final ExposureRecordRepository exposures;
     private final EclResultRepository eclResults;
@@ -117,7 +121,7 @@ public class PortfolioService {
             String jur = e.getJurisdiction() == null ? "" : e.getJurisdiction();
             try {
                 RulePackDto pack = packByJur.computeIfAbsent(jur,
-                        k -> upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning()));
+                        k -> upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction())));
                 e.setStage(eclEngine.compute(e, pack).getStage());
             } catch (Exception ex) {
                 e.setStage(null);
@@ -137,7 +141,7 @@ public class PortfolioService {
     @Transactional
     public EclResult computeEcl(String reference, String actor) {
         ExposureRecord e = exposure(reference);
-        RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning());
+        RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
         PortfolioUpstreamClient.RestructureContextDto rc = upstream.restructureContext(reference);
         EclResult result = eclEngine.compute(e, pack,
                 new EclEngine.RestructureContext(rc.restructured(), rc.restructuredAt()));
@@ -169,7 +173,7 @@ public class PortfolioService {
         for (ExposureRecord e : all) {
             totalEad += e.getEad();
             totalRwa += e.getRwa();
-            RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning());
+            RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
             EclResult ecl = eclEngine.compute(e, pack);
             totalProvision += ecl.getReportedProvision();
             byStage.merge(ecl.getStage(), 1L, Long::sum);
@@ -333,11 +337,41 @@ public class PortfolioService {
 
     // --------------------------------------------------------------- fallbacks
 
-    private RulePackDto fallbackProvisioning() {
-        return new RulePackDto("fallback_provisioning", 0, Map.of(
-                "sicr_dpd_stage2", 30, "sicr_dpd_stage3", 90, "ecl_macro_overlay", 1.10,
-                "irac_provision_rates", Map.of("STANDARD", 0.004, "SUB_STANDARD", 0.15, "DOUBTFUL", 0.40, "LOSS", 1.0),
-                "reported_provision_policy", "max(ecl,irac)"));
+    /**
+     * Provisioning fallback for ONE regime, used when config-service is unreachable.
+     *
+     * <p>This was a single global payload that omitted every IN-RBI-specific key, so during an
+     * outage an Indian deal silently lost its restructure classification floor
+     * ({@code restructure_npa_hold_months} read 0 = inert) — under-provisioning a restructured
+     * account, which is the DANGEROUS direction for a provisioning fallback to fail in. The RBI
+     * keys are regime-specific, so the fallback has to be too: their ABSENCE for AE-CBUAE is
+     * correct (IFRS 9 has no such floor), while their absence for IN-RBI is a silent softening of
+     * a supervisory rule.</p>
+     *
+     * <p>An unrecognised jurisdiction gets the RBI-style floor as well: over-provisioning an
+     * unknown regime is recoverable, under-provisioning is not.</p>
+     */
+    private RulePackDto fallbackProvisioning(String jurisdiction) {
+        String jur = jurisdiction == null ? "" : jurisdiction.trim().toUpperCase(java.util.Locale.ROOT);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("sicr_dpd_stage2", 30);
+        p.put("sicr_dpd_stage3", 90);
+        p.put("ecl_macro_overlay", 1.10);
+        p.put("irac_provision_rates",
+                Map.of("STANDARD", 0.004, "SUB_STANDARD", 0.15, "DOUBTFUL", 0.40, "LOSS", 1.0));
+        p.put("reported_provision_policy", "max(ecl,irac)");
+        if (!"AE-CBUAE".equals(jur)) {
+            // IN-RBI, and any regime we do not recognise: keep the restructure floor.
+            p.put("restructure_npa_hold_months", 12);
+            p.put("restructure_classification_floor", "SUB_STANDARD");
+            if (!"IN-RBI".equals(jur)) {
+                log.warn("No provisioning fallback is defined for jurisdiction '{}'; applying the "
+                        + "RBI-style restructure floor because under-provisioning an unknown regime "
+                        + "is the unsafe direction. Add this regime to fallbackProvisioning(..).",
+                        jurisdiction);
+            }
+        }
+        return new RulePackDto("fallback_provisioning", 0, p);
     }
 
     private RulePackDto fallbackLimits() {
