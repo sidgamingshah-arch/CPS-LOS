@@ -586,13 +586,23 @@ public class OriginationService {
                 cells.save(cell);
             }
             // Template extra derived lines — formulas over the canonical inputs + derived
-            // (+ any template extra input lines that arrived in this period's data).
+            // (+ any template extra input lines that arrived in this period's data). Evaluated in
+            // DEPENDENCY order (not declaration order) so a derived line that references another
+            // derived line declared below it still sees a real value instead of silently 0.
             Map<String, Double> all = new LinkedHashMap<>(values);
             all.putAll(derived);
+            Map<String, Double> extra = evaluateTemplateDerived(tmpl, all, reference, true);
+            // Cells are persisted in DECLARATION order (the analyst's chart layout); values come
+            // from the dependency-ordered evaluation above. Taking each key out of the map as it
+            // is written means one cell per taxonomy key even if the template declares a key
+            // twice or collides with a canonical line — a mis-authored template can no longer
+            // put two cells on one key. (config-service now rejects such a template at submit;
+            // this is the belt-and-braces for one seeded before that gate existed.)
             for (var d : tmpl.extraDerived()) {
                 if (d.key() == null || d.formula() == null) continue;
-                double v = com.helix.common.formula.FormulaEvaluator.eval(d.formula(), all);
-                all.put(d.key(), v);
+                Double computed = extra.remove(d.key());
+                if (computed == null) continue;
+                double v = computed;
                 SpreadCell cell = new SpreadCell();
                 cell.setPeriodId(savedPeriod.getId());
                 cell.setApplicationId(app.getId());
@@ -960,22 +970,56 @@ public class OriginationService {
         cell.setValue(req.value());        // effective value used downstream
         cells.save(cell);
 
-        recomputeDerived(cell.getPeriodId());
+        LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
+        // True when a derived cell could not be re-derived (template gone / unresolvable /
+        // broken formula): the grid can no longer be proven consistent with its inputs, so the
+        // confirm gate is cleared exactly as a material change clears it.
+        boolean derivedIncomplete = recomputeDerived(cell.getPeriodId(), app);
 
-        if (material) {
+        if (material || derivedIncomplete) {
             // Material change invalidates prior confirmation — re-confirmation required (PRD §4 HITL gate).
-            LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
             app.setSpreadConfirmed(false);
             applications.save(app);
         }
         audit.human(actor, "SPREAD_CELL_OVERRIDDEN", "SpreadCell", String.valueOf(cellId),
                 "%s overridden %.2f -> %.2f%s".formatted(cell.getTaxonomyKey(), extracted, req.value(),
-                        material ? " (MATERIAL — re-confirmation required)" : ""),
-                Map.of("taxonomyKey", cell.getTaxonomyKey(), "material", material, "from", extracted, "to", req.value()));
+                        material ? " (MATERIAL — re-confirmation required)"
+                                : derivedIncomplete ? " (derived refresh incomplete — re-confirmation required)"
+                                : ""),
+                Map.of("taxonomyKey", cell.getTaxonomyKey(), "material", material, "from", extracted,
+                        "to", req.value(), "derivedRefreshIncomplete", derivedIncomplete));
         return toView(cell);
     }
 
-    private void recomputeDerived(Long periodId) {
+    /**
+     * Re-derives EVERY computed cell of a period after an input cell was overridden — the
+     * canonical derived lines AND the resolved FINANCIAL_TEMPLATE's extra derived lines.
+     * <p>The template lines used to be skipped entirely (only {@code CanonicalTaxonomy.deriveAll}
+     * was recomputed), so after an analyst overrode {@code COGS} a persisted
+     * {@code INVENTORY_DAYS} kept its pre-override value and that STALE deterministic figure
+     * went on flowing into {@link #creditInputs} → rating → pricing. It is recomputed here in
+     * dependency order, exactly as {@link #spread} computes it.
+     * <p>The template is resolved ONLY when the period actually carries a non-canonical derived
+     * cell — a canonical-chart deal (the common case) makes no cross-service call at all from
+     * inside this write transaction, so overriding a cell on such a deal stays exactly as cheap
+     * as it was.
+     * <p>Not every derived cell can always be refreshed: the resolved template may no longer
+     * declare the line (a governed template edit landed after the spread), no template may
+     * resolve at all (config-service unreachable), or the template's formula may itself be
+     * broken. None of those may block the analyst's correction — and none may leave a figure
+     * that quietly no longer matches its inputs and still counts as CONFIRMED. So the cell is
+     * left exactly as it was (nothing is deleted: no computed line disappears from a live,
+     * possibly already-rated grid) and the method returns {@code true}, on which the caller
+     * clears the spread's confirmation. Since rating/capital/pricing are hard-gated on a
+     * confirmed spread, an unverifiable figure cannot reach them until a human re-confirms.
+     * <p>Deliberately NOT done here: materialising a derived line the template has newly
+     * GAINED since the spread. Adding a line is a chart-shape change, which is the spread's
+     * job ({@link #spread} builds the grid); an override only keeps the existing grid honest.
+     *
+     * @return true when at least one derived cell could not be refreshed (confirmation must be
+     *         invalidated), false on a clean full refresh
+     */
+    private boolean recomputeDerived(Long periodId, LoanApplication app) {
         List<SpreadCell> periodCells = cells.findByPeriodId(periodId);
         Map<String, Double> values = new LinkedHashMap<>();
         for (SpreadCell c : periodCells) {
@@ -983,11 +1027,155 @@ public class OriginationService {
                 values.put(c.getTaxonomyKey(), c.getValue());
             }
         }
-        Map<String, Double> derived = CanonicalTaxonomy.deriveAll(values);
+        Map<String, Double> recomputed = new LinkedHashMap<>(CanonicalTaxonomy.deriveAll(values));
+        boolean hasTemplateDerived = periodCells.stream()
+                .anyMatch(c -> c.isDerived() && !recomputed.containsKey(c.getTaxonomyKey()));
+        String templateKey = null;
+        if (hasTemplateDerived) {
+            var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
+            templateKey = tmpl.templateKey();
+            Map<String, Double> base = new LinkedHashMap<>(values);
+            base.putAll(recomputed);
+            recomputed.putAll(evaluateTemplateDerived(tmpl, base, app.getReference(), false));
+        }
+
+        boolean unrefreshed = false;
         for (SpreadCell c : periodCells) {
-            if (c.isDerived() && derived.containsKey(c.getTaxonomyKey())) {
-                c.setValue(derived.get(c.getTaxonomyKey()));
+            if (!c.isDerived()) continue;
+            Double v = recomputed.get(c.getTaxonomyKey());
+            if (v != null) {
+                c.setValue(v);
                 cells.save(c);
+                continue;
+            }
+            unrefreshed = true;
+            log.warn("Derived line '{}' on {} could not be recomputed against FINANCIAL_TEMPLATE {} "
+                            + "(line no longer declared, template unresolvable, or its formula is "
+                            + "invalid) — the value is left untouched and the spread's confirmation is "
+                            + "cleared, so it cannot reach rating/pricing unverified",
+                    c.getTaxonomyKey(), app.getReference(),
+                    templateKey == null ? "(not resolved)" : templateKey);
+        }
+        return unrefreshed;
+    }
+
+    /**
+     * Evaluates a resolved FINANCIAL_TEMPLATE's extra derived lines over {@code base} and returns
+     * {key → value}. {@code base} is never mutated.
+     * <p>Evaluation follows DEPENDENCY order ({@code FormulaGraph}), not declaration order: a
+     * derived line may reference another derived line of the same template, and under declaration
+     * order a forward reference resolved to 0 silently (the evaluator's unknown-identifier
+     * convention) — a wrong deterministic figure with no error anywhere. A template that is
+     * already hand-ordered correctly gets the identical order, so its figures are unchanged.
+     * <p>A key that collides with an entered/canonical line is skipped (never overwrites the
+     * authoritative value). {@code failOnBadFormula} decides what a formula the evaluator
+     * refuses does: the SPREAD path passes true so building a grid against a broken template
+     * fails loudly, naming the template and the line, instead of the anonymous "Missing ')'"
+     * the raw evaluator throws; the OVERRIDE path passes false so a defect in the master can
+     * never block an analyst's correction — the line is skipped, and the caller clears the
+     * spread's confirmation because it could not be proven fresh.
+     */
+    private Map<String, Double> evaluateTemplateDerived(
+            com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl,
+            Map<String, Double> base, String reference, boolean failOnBadFormula) {
+        Map<String, String> formulas = new LinkedHashMap<>();
+        for (var d : tmpl.extraDerived()) {
+            if (d.key() == null || d.formula() == null) continue;
+            if (base.containsKey(d.key())) {
+                log.warn("Template {} derived line '{}' collides with a canonical/entered line on {} — "
+                                + "keeping the authoritative value, ignoring the template line",
+                        tmpl.templateKey(), d.key(), reference);
+                continue;
+            }
+            formulas.putIfAbsent(d.key(), d.formula());
+        }
+        if (formulas.isEmpty()) return new LinkedHashMap<>();
+
+        // Dependency edges come from the parse-only pass. If ANY formula does not analyse
+        // cleanly, its identifier set is incomplete, so an ordering derived from it could be
+        // wrong in a way that silently resolves a reference to 0 — the exact defect being fixed.
+        // In that case fall back to declaration order (today's behaviour) and let the eval below
+        // report the real problem. Such a template is rejected at authoring time anyway.
+        Map<String, Set<String>> deps = new LinkedHashMap<>();
+        boolean analysable = true;
+        for (var e : formulas.entrySet()) {
+            var analysis = com.helix.common.formula.FormulaEvaluator.analyse(e.getValue());
+            if (!analysis.ok()) {
+                log.warn("Template {} derived line '{}' does not parse ({}) on {} — falling back to "
+                        + "declaration order", tmpl.templateKey(), e.getKey(), analysis.error(), reference);
+                analysable = false;
+                break;
+            }
+            Set<String> refs = new java.util.LinkedHashSet<>(analysis.identifiers());
+            refs.retainAll(formulas.keySet());
+            deps.put(e.getKey(), refs);
+        }
+        List<String> evaluationOrder;
+        if (!analysable) {
+            evaluationOrder = new ArrayList<>(formulas.keySet());
+        } else {
+            var order = com.helix.common.formula.FormulaGraph.order(deps);
+            evaluationOrder = new ArrayList<>(order.ordered());
+            if (!order.acyclic()) {
+                // Rejected at authoring time; a legacy/seeded template could still carry a cycle.
+                // Fall back to declaration order for the cyclic subset — deterministic, and no
+                // worse than the pre-topological behaviour.
+                log.warn("Template {} derived lines {} form a dependency cycle — evaluating them in "
+                        + "declaration order on {}", tmpl.templateKey(), order.cyclic(), reference);
+                evaluationOrder.addAll(order.cyclic());
+            }
+        }
+
+        Map<String, Double> vars = new LinkedHashMap<>(base);
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (String key : evaluationOrder) {
+            String formula = formulas.get(key);
+            double v;
+            try {
+                v = com.helix.common.formula.FormulaEvaluator.eval(formula, vars);
+            } catch (RuntimeException ex) {
+                if (failOnBadFormula) {
+                    throw ApiException.badRequest(
+                            ("FINANCIAL_TEMPLATE '%s' derived line '%s' has an invalid formula \"%s\" (%s) — "
+                            + "fix the template master; %s cannot be spread against it")
+                                    .formatted(tmpl.templateKey(), key, formula, ex.getMessage(), reference));
+                }
+                log.warn("Template {} derived line '{}' has an invalid formula \"{}\" ({}) — skipped on {}",
+                        tmpl.templateKey(), key, formula, ex.getMessage(), reference);
+                continue;
+            }
+            vars.put(key, v);
+            out.put(key, v);
+        }
+        return out;
+    }
+
+    /**
+     * Merges the resolved template's extra ratios into the standard ratio set. The standard set
+     * always wins (a template can augment, never redefine, the credit ratio language) — a
+     * collision is logged rather than left invisible, and config-service now rejects one at
+     * authoring time. An unparseable formula fails naming the template and the ratio key.
+     */
+    private void mergeTemplateRatios(com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl,
+                                     Map<String, Double> values, Map<String, Double> ratios, String reference) {
+        for (var r : tmpl.extraRatios()) {
+            if (r.key() == null || r.formula() == null) continue;
+            if (ratios.containsKey(r.key())) {
+                // Documented precedence, not an anomaly, and this runs per period on every
+                // analysis/credit-inputs read — debug level keeps a legacy colliding template
+                // from flooding the log. The authoring gate is where a collision gets loud.
+                log.debug("Template {} ratio '{}' collides with the standard ratio set on {} — the "
+                        + "standard ratio stands, the template formula is ignored",
+                        tmpl.templateKey(), r.key(), reference);
+                continue;
+            }
+            try {
+                ratios.put(r.key(), com.helix.common.formula.FormulaEvaluator.evalRounded(r.formula(), values));
+            } catch (RuntimeException ex) {
+                throw ApiException.badRequest(
+                        ("FINANCIAL_TEMPLATE '%s' ratio '%s' has an invalid formula \"%s\" (%s) — fix the "
+                        + "template master; %s cannot be analysed against it")
+                                .formatted(tmpl.templateKey(), r.key(), r.formula(), ex.getMessage(), reference));
             }
         }
     }
@@ -1053,10 +1241,7 @@ public class OriginationService {
             // Ratios: the standard set (unchanged) MERGED with the template's extra ratios
             // (formula-driven over this period's values). Standard keys are never overwritten.
             Map<String, Double> ratios = Ratios.compute(values);
-            for (var r : tmpl.extraRatios()) {
-                if (r.key() == null || r.formula() == null || ratios.containsKey(r.key())) continue;
-                ratios.put(r.key(), com.helix.common.formula.FormulaEvaluator.evalRounded(r.formula(), values));
-            }
+            mergeTemplateRatios(tmpl, values, ratios, reference);
             double rate = p.getFxToPresentation() == null ? 1.0 : p.getFxToPresentation();
             Map<String, Double> presentationValues = normalise(values, rate);
             normalisedByOrdinal.put(p.getOrdinal(), presentationValues);
@@ -1100,10 +1285,7 @@ public class OriginationService {
         // (e.g. the scoring-model engine's RATIO:* parameter source) can reference them too.
         Map<String, Double> ratios = Ratios.compute(latest);
         var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
-        for (var r : tmpl.extraRatios()) {
-            if (r.key() == null || r.formula() == null || ratios.containsKey(r.key())) continue;
-            ratios.put(r.key(), com.helix.common.formula.FormulaEvaluator.evalRounded(r.formula(), latest));
-        }
+        mergeTemplateRatios(tmpl, latest, ratios, reference);
         // Additive: the full facility list + collateral cover (the deal envelope's building blocks)
         // so risk-service can capitalise & price PER FACILITY. Ordered by facility ordinal so index 0
         // is the primary; every existing consumer that reads only the scalar fields is unaffected.

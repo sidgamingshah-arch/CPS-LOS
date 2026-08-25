@@ -2,6 +2,7 @@ package com.helix.config.api;
 
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.MasterDataService;
+import com.helix.config.service.TemplateFormulaValidator;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,10 +23,15 @@ import java.util.Map;
 @RequestMapping("/api/masters")
 public class MasterController {
 
-    private final MasterDataService masters;
+    /** Status a maker-submitted record sits in until a checker acts (MasterDataService). */
+    private static final String PENDING_APPROVAL = "PENDING_APPROVAL";
 
-    public MasterController(MasterDataService masters) {
+    private final MasterDataService masters;
+    private final TemplateFormulaValidator formulas;
+
+    public MasterController(MasterDataService masters, TemplateFormulaValidator formulas) {
         this.masters = masters;
+        this.formulas = formulas;
     }
 
     @GetMapping("/{type}")
@@ -65,18 +71,42 @@ public class MasterController {
         String comment = rat == null ? null : String.valueOf(rat);
         @SuppressWarnings("unchecked")
         Map<String, Object> payload = body.get("payload") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
+        // Payload gate BEFORE the record is versioned: a formula-carrying master
+        // (FINANCIAL_TEMPLATE / PROJECTION_TEMPLATE) whose formulas would silently resolve to 0
+        // is rejected 400 here, naming the line key — never persisted, never approved, never
+        // able to move a deterministic figure. A no-op for every other master type.
+        formulas.validate(type, key, payload);
         return masters.submit(type, key, jur, payload, actor, comment);
     }
 
     @PostMapping("/{type}/bulk")
     public List<MasterRecord> bulk(@PathVariable String type, @RequestBody List<Map<String, Object>> rows,
                                    @RequestHeader(value = "X-Actor", defaultValue = "master.maker") String actor) {
+        // Same gate on the spreadsheet path — every row is validated up-front so the whole
+        // bulk fails before a single audit event is written for it.
+        for (Map<String, Object> row : rows) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = row.get("payload") instanceof Map<?, ?> p
+                    ? (Map<String, Object>) p : Map.of();
+            formulas.validate(type, String.valueOf(row.get("recordKey")), payload);
+        }
         return masters.bulkSubmit(type, rows, actor);
     }
 
     @PostMapping("/records/{id}/approve")
     public MasterRecord approve(@PathVariable Long id, @RequestParam(required = false) String comment,
                                 @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
+        // The checker's gate too, not only the maker's: a formula-carrying record that was
+        // already sitting in the pending queue (submitted before this validation existed, or by
+        // a path that bypassed it) must not be approvable into ACTIVE with a formula that would
+        // silently resolve to 0 on the deterministic figure path. A no-op for every other type.
+        // Applied only to a record that is genuinely approvable, so the service's own
+        // not-pending (409) and maker≠checker (403) answers still take precedence.
+        MasterRecord record = masters.get(id);
+        if (PENDING_APPROVAL.equals(record.getStatus())
+                && (actor == null || !actor.equalsIgnoreCase(record.getMaker()))) {
+            formulas.validate(record.getMasterType(), record.getRecordKey(), record.getPayload());
+        }
         return masters.approve(id, actor, comment);
     }
 
