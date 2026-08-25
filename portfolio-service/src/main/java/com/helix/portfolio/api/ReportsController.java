@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -32,6 +33,12 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/reports")
 public class ReportsController {
+
+    /** The engine's supported catalogue, published to the builder UI and checked on the define path. */
+    private static final List<String> AGGREGATIONS = List.of("SUM", "COUNT", "AVG", "MIN", "MAX");
+    private static final List<String> STRING_OPS = List.of("EQ", "NE", "IN", "NOT_IN");
+    private static final List<String> NUMBER_OPS =
+            List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "BETWEEN", "IN");
 
     private final ReportEngine engine;
     private final DatasetRegistry registry;
@@ -66,9 +73,9 @@ public class ReportsController {
                 fields.add(entry);
             }
             ds.put("fields", fields);
-            ds.put("aggregations", List.of("SUM", "COUNT", "AVG", "MIN", "MAX"));
-            ds.put("stringOps", List.of("EQ", "NE", "IN", "NOT_IN"));
-            ds.put("numberOps", List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "BETWEEN", "IN"));
+            ds.put("aggregations", AGGREGATIONS);
+            ds.put("stringOps", STRING_OPS);
+            ds.put("numberOps", NUMBER_OPS);
             out.add(ds);
         }
         return out;
@@ -89,6 +96,109 @@ public class ReportsController {
         if (roles != null) roles.require(actor, ProtectedAction.REPORT_RUN);
         ReportDefinition def = definitions.load(reportKey);
         return engine.run(def, actor);
+    }
+
+    /**
+     * The DEFINE path: author-time check of a report-definition draft against the dataset
+     * whitelist, before it is submitted as a {@code REPORT_DEFINITION} master (maker-checker).
+     * Read-only and NON-executing — it touches no book row and stamps no audit event.
+     *
+     * <p>Gated by {@link ProtectedAction#REPORT_DEFINE} in the same style as the
+     * {@link ProtectedAction#REPORT_RUN} guard on {@code /run}: running a report and AUTHORING one
+     * are different privileges (a credit officer may read the book; shaping the definitions the
+     * bank reports on belongs to ops/risk). {@code ReportEngine} re-validates authoritatively at
+     * execution time, so this lint can only ever refuse a draft — it never widens the whitelist.</p>
+     */
+    @PostMapping("/definitions/validate")
+    public Map<String, Object> validateDefinition(@RequestBody ReportDefinition def,
+                                                  @RequestHeader(value = "X-Actor", required = false) String actor) {
+        requireActor(actor);
+        if (roles != null) roles.require(actor, ProtectedAction.REPORT_DEFINE);
+        if (def == null) throw ApiException.badRequest("Report definition is required");
+        DatasetSpec ds = registry.require(def.dataset());
+
+        List<String> resultColumns = new ArrayList<>();
+        for (String d : def.dimensions() == null ? List.<String>of() : def.dimensions()) {
+            FieldSpec f = ds.fields().get(d);
+            if (f == null || !f.dimension()) {
+                throw ApiException.badRequest("'" + d + "' is not a dimension of " + ds.key());
+            }
+            resultColumns.add(d);
+        }
+        // ReportEngine substitutes COUNT(*) as "count" when no measure is declared — mirror that
+        // here, or the lint would report the wrong result columns (and refuse a legal sort on them).
+        List<ReportDefinition.Measure> measures =
+                def.measures() == null || def.measures().isEmpty()
+                        ? List.of(new ReportDefinition.Measure("*", "COUNT", "count"))
+                        : def.measures();
+        for (ReportDefinition.Measure m : measures) {
+            String agg = m.agg() == null ? "" : m.agg().toUpperCase(Locale.ROOT);
+            if (!AGGREGATIONS.contains(agg)) {
+                throw ApiException.badRequest("Aggregation '" + m.agg() + "' is not supported");
+            }
+            boolean countStar = "COUNT".equals(agg) && (m.field() == null || "*".equals(m.field()));
+            if (!countStar) {
+                FieldSpec f = ds.fields().get(m.field());
+                if (f == null) {
+                    throw ApiException.badRequest("Measure field '" + m.field() + "' unknown in " + ds.key());
+                }
+                if (!"COUNT".equals(agg) && (!f.measure()
+                        || f.type() == FieldSpec.Type.STRING || f.type() == FieldSpec.Type.ENUM)) {
+                    throw ApiException.badRequest("Cannot " + agg + " field '" + m.field() + "'");
+                }
+            }
+            if (m.as() == null || m.as().isBlank()) {
+                throw ApiException.badRequest("Every measure needs an 'as' alias");
+            }
+            resultColumns.add(m.as());
+        }
+        for (ReportDefinition.Filter f : def.filters() == null ? List.<ReportDefinition.Filter>of() : def.filters()) {
+            FieldSpec spec = ds.fields().get(f.field());
+            if (spec == null) {
+                throw ApiException.badRequest("Filter field '" + f.field() + "' unknown in " + ds.key());
+            }
+            boolean numeric = spec.type() == FieldSpec.Type.NUMBER || spec.type() == FieldSpec.Type.INT;
+            List<String> allowed = numeric ? NUMBER_OPS : STRING_OPS;
+            String op = f.op() == null ? "" : f.op().toUpperCase(Locale.ROOT);
+            if (!allowed.contains(op)) {
+                throw ApiException.badRequest("Operator '" + f.op() + "' is not allowed on "
+                        + spec.type() + " field " + f.field());
+            }
+            // The value SHAPE is what the engine throws on at run time; catching it here is the
+            // whole point of an author-time lint (a scalar under IN would activate as a master and
+            // then 400 on every run).
+            boolean listValue = f.value() instanceof List<?>;
+            if ("BETWEEN".equals(op)) {
+                if (!(f.value() instanceof List<?> bounds) || bounds.size() != 2) {
+                    throw ApiException.badRequest("BETWEEN on '" + f.field()
+                            + "' expects a 2-element list [low, high]");
+                }
+            } else if ("IN".equals(op) || "NOT_IN".equals(op)) {
+                if (!listValue) {
+                    throw ApiException.badRequest(op + " on '" + f.field() + "' expects a list");
+                }
+            } else if (listValue) {
+                throw ApiException.badRequest("Operator " + op + " on '" + f.field()
+                        + "' expects a single value, not a list");
+            }
+        }
+        for (ReportDefinition.SortClause s : def.sort() == null ? List.<ReportDefinition.SortClause>of() : def.sort()) {
+            if (!resultColumns.contains(s.by())) {
+                throw ApiException.badRequest("Cannot sort by '" + s.by()
+                        + "' — sort must name a RESULT column (a dimension or a measure alias): "
+                        + resultColumns);
+            }
+        }
+        if (def.limit() != null && def.limit() < 0) {
+            throw ApiException.badRequest("limit must be >= 0");
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("valid", true);
+        out.put("dataset", ds.key());
+        out.put("resultColumns", resultColumns);
+        out.put("actor", actor);
+        return out;
     }
 
     private void requireActor(String actor) {

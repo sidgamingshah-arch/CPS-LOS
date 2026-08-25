@@ -9,5 +9,8 @@ import java.util.Optional;
 public interface RatingRepository extends JpaRepository<Rating, Long> {
     Optional<Rating> findFirstByApplicationReferenceOrderByCreatedAtDesc(String applicationReference);
 
+    /** Every accumulated scoring run for one application, oldest first — the rating trail. */
+    List<Rating> findByApplicationReferenceOrderByCreatedAtAsc(String applicationReference);
+
     List<Rating> findBySegment(String segment);
 }
