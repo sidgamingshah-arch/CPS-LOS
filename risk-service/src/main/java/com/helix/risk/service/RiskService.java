@@ -85,6 +85,12 @@ public class RiskService {
     private final ModelDefinitionClient modelDefinitions;
 
     /**
+     * Writer of the append-only {@code rating_history} rows. Joins THIS service's transaction, so a
+     * grade movement and its history row commit together (see {@link RatingHistoryService}).
+     */
+    private final RatingHistoryService ratingHistory;
+
+    /**
      * Configurable, parameter-routed scoring-approval policy engine. Optional (fails open to the
      * flat CREDIT_OFFICER gate when the bean/property is absent) so the deterministic figure path
      * never depends on it.
@@ -108,6 +114,7 @@ public class RiskService {
                        RatingRepository ratings, CapitalResultRepository capitalResults,
                        PricingResultRepository pricingResults, ActorDirectory roles, AuditService audit,
                        ModelInstanceRepository modelInstances, ModelDefinitionClient modelDefinitions,
+                       RatingHistoryService ratingHistory,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
                        ScoringApprovalPolicyClient scoringApprovalPolicy,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -127,6 +134,7 @@ public class RiskService {
         this.audit = audit;
         this.modelInstances = modelInstances;
         this.modelDefinitions = modelDefinitions;
+        this.ratingHistory = ratingHistory;
         this.scoringApprovalPolicy = scoringApprovalPolicy;
         this.taskClient = taskClient;
     }
@@ -171,8 +179,19 @@ public class RiskService {
         }
         breakdown.put("gradeSource", gradeSource);           // provenance: SCORECARD | MODEL_OF_RECORD
 
+        // The grade of record BEFORE this run — read before the new row is inserted, so a re-score
+        // records a real movement rather than a null. Ordered (createdAt desc, id desc): the
+        // creation timestamp is stored truncated, so the identity id is the only remaining sequence
+        // between two runs inside the same second (the same currency rule RatingTrailService uses).
+        String priorGradeOfRecord = ratings
+                .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
+                .map(Rating::getFinalGrade).orElse(null);
+
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
+        // The obligor is already in hand on the credit-inputs snapshot — stamping it here is what
+        // makes rating history obligor-keyed without a fan-out through origination-service.
+        rating.setCounterpartyRef(in.counterpartyRef());
         rating.setSegment(in.segment());
         rating.setModelScore(score);
         rating.setModelGrade(grade);
@@ -193,6 +212,8 @@ public class RiskService {
                         .formatted(gradeSource.equals("MODEL_OF_RECORD") ? "Rating model of record" : "Scorecard",
                                 grade, score, pd * 100),
                 Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource));
+        // Append-only history row for the movement (same transaction as the rating row above).
+        ratingHistory.recordProposed(saved, priorGradeOfRecord, in.jurisdiction());
         raiseRatingApprovalTask(saved, "Score proposed: grade " + grade, actor);
         return saved;
     }
@@ -229,42 +250,72 @@ public class RiskService {
         // the request-body role remains only an advisory claim, not a grant.
         int limit = resolveNotchLimit(actor);
 
-        int signedNotches = MasterScale.notches(rating.getModelGrade(), proposed); // + = upgrade
-        int magnitude = Math.abs(signedNotches);
-        if (magnitude == 0) {
+        // ---- two DIFFERENT notch figures, deliberately ----
+        //
+        // (1) The AUTHORITY figure is measured against the MODEL grade and stays that way. The
+        //     per-role ceiling caps how far a human may pull the grade of record AWAY FROM THE
+        //     MODEL, not the size of one step: otherwise an ANALYST capped at 1 notch could walk a
+        //     deal five notches down in five requests. `deviationFromModel` is that magnitude.
+        // (2) The MOVEMENT figure is measured against the grade of record immediately BEFORE this
+        //     override, in the canonical convention (positive = DOWNGRADE — MasterScale
+        //     .downgradeNotches, identical to portfolio-service GradeLadder). That is the honest
+        //     answer to "how far did this human move the grade?" on a second override, where the
+        //     legacy model-relative field cannot be.
+        String priorGradeOfRecord = rating.getFinalGrade();
+        @SuppressWarnings("deprecation")
+        int legacySignedNotches = MasterScale.notches(rating.getModelGrade(), proposed); // + = UPGRADE (legacy sign)
+        int deviationFromModel = Math.abs(legacySignedNotches);
+        int notchMovement = MasterScale.downgradeNotches(priorGradeOfRecord, proposed); // + = DOWNGRADE
+        if (deviationFromModel == 0) {
             throw ApiException.badRequest("Proposed grade equals the model grade — nothing to override");
         }
-        if (magnitude > limit) {
+        if (deviationFromModel > limit) {
             throw ApiException.forbiddenAutonomy(
-                    "Actor '%s' may override at most %d notch(es); %d-notch %s override must be escalated to a higher authority"
-                            .formatted(actor, limit, magnitude, signedNotches > 0 ? "upgrade" : "downgrade"));
+                    "Actor '%s' may override at most %d notch(es) away from the model grade; a %d-notch %s override must be escalated to a higher authority"
+                            .formatted(actor, limit, deviationFromModel,
+                                    legacySignedNotches > 0 ? "upgrade" : "downgrade"));
         }
 
         String jurisdiction = jurisdictionOf(reference);
         RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
         rating.setFinalGrade(proposed);
         rating.setOverridden(true);
-        rating.setOverrideNotches(signedNotches);
+        rating.setOverrideNotches(legacySignedNotches);
+        rating.setOverrideNotchMovement(notchMovement);
         rating.setReasonCode(req.reasonCode());
         rating.setOverrideNote(req.note());
         rating.setOverriddenBy(actor);
-        rating.setEscalated(magnitude >= 2);
+        // Escalation flag is unchanged: a >= 2-notch DEVIATION from the model grade, the same
+        // magnitude the authority gate uses.
+        rating.setEscalated(deviationFromModel >= 2);
         rating.setPd(pdPack.number(proposed, rating.getPd()));
         rating.setConfirmed(false);   // override re-opens the confirmation gate
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
         // Jurisdiction via jurisdictionOf(...); segment is the rating's own persisted value.
+        // The policy's `overrideNotchesGte` predicate is |deviation from the model| — a "deep
+        // override" is a deep DEVIATION, so the routing figure matches the authority figure above.
         applyScoringApproval(rating, new Params(rating.getEad(), proposed, scoreBand(rating.getModelScore()),
-                signedNotches, true, rating.getSegment(), jurisdiction));
+                legacySignedNotches, true, rating.getSegment(), jurisdiction));
         Rating saved = ratings.save(rating);
 
         audit.human(actor, "RATING_OVERRIDDEN", "Application", reference,
-                "Override %s -> %s (%+d notch) reason %s".formatted(
-                        rating.getModelGrade(), proposed, signedNotches, req.reasonCode()),
+                "Override %s -> %s (%+d notch from the grade of record) reason %s".formatted(
+                        priorGradeOfRecord, proposed, notchMovement, req.reasonCode()),
                 Map.of("model_grade", rating.getModelGrade(), "final_grade", proposed,
-                        "override_notches", signedNotches, "reason_code", req.reasonCode(),
+                        // LEGACY key, legacy sign (+ = upgrade), model-relative — kept so existing
+                        // readers of the audit trail are byte-compatible.
+                        "override_notches", legacySignedNotches,
+                        // CANONICAL movement: from the grade of record, + = DOWNGRADE.
+                        "prior_grade", priorGradeOfRecord,
+                        "notch_movement", notchMovement,
+                        "reason_code", req.reasonCode(),
                         "approver_id", actor, "escalated", saved.isEscalated()));
-        raiseRatingApprovalTask(saved, "Override to " + proposed + " (" + signedNotches + " notch)", actor);
+        // Append-only history row: the first override stays recoverable after the second one
+        // overwrites the mutable rating row.
+        ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor,
+                req.reasonCode(), req.note());
+        raiseRatingApprovalTask(saved, "Override to " + proposed + " (" + notchMovement + " notch)", actor);
         return saved;
     }
 
@@ -305,6 +356,9 @@ public class RiskService {
                         "required_authority", requiredAuthorityLabel(rating),
                         "approval_status", rating.getApprovalStatus() == null ? "NOT_REQUIRED" : rating.getApprovalStatus()));
         Rating saved = ratings.save(rating);
+        // Append-only history row. A confirm moves no grade (notchMovement 0) but IS a transition of
+        // the authoritative rating — recording it is what makes the gate visible in the history.
+        ratingHistory.recordConfirmed(saved, actor);
         // Best-effort completion of the mirrored RATING_APPROVAL work-item (resolved by dedupeKey).
         if (taskClient != null) {
             taskClient.complete("RATING:" + reference, "Score approved by " + actor, actor);
@@ -327,8 +381,17 @@ public class RiskService {
         m.put("approvalStatus", r.getApprovalStatus() == null ? "NOT_REQUIRED" : r.getApprovalStatus());
         m.put("confirmed", r.isConfirmed());
         m.put("overridden", r.isOverridden());
-        m.put("overrideNotches", r.getOverrideNotches());
+        // LEGACY (model-relative, + = upgrade) — kept for existing readers; see Rating.overrideNotches.
+        m.put("overrideNotches", legacyOverrideNotches(r));
+        // CANONICAL movement from the grade of record (+ = DOWNGRADE, GradeLadder convention).
+        m.put("overrideNotchMovement", r.getOverrideNotchMovement());
         return m;
+    }
+
+    /** Reads the deprecated legacy notch field in one place, so the warning is suppressed once. */
+    @SuppressWarnings("deprecation")
+    private static int legacyOverrideNotches(Rating r) {
+        return r.getOverrideNotches();
     }
 
     /**

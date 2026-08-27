@@ -1471,8 +1471,16 @@ export type TransitionRow = {
 export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
 export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
 export type RatingTransitionMatrix = {
+  /**
+   * ORIGINATION_TO_CURRENT (booked exposure rows, undated) or PERIOD_OVER_PERIOD (risk-service's
+   * append-only rating history over a dated window). The two have DIFFERENT populations and
+   * different exposure figures — always read `basis` before quoting a cell, and never compare the
+   * two grids cell for cell. `windowOpen`/`windowClose` are the RESOLVED inclusive bounds actually
+   * applied (ISO-8601 instants), set only on the period basis.
+   */
   basis: string; basisLabel: string; population: string; note: string;
   jurisdiction: string | null; segment: string | null;
+  windowOpen: string | null; windowClose: string | null;
   grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
   scannedCount: number; scannedExposure: number;
   totalCount: number; totalExposure: number; stableShare: number;
@@ -1496,6 +1504,20 @@ export const ratingTransitions = {
     const qs = p.toString();
     return call<RatingTransitionMatrix>(
       "/portfolio/api/rating-transitions" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+  /**
+   * The GENUINE period-over-period migration matrix, over risk-service's append-only rating
+   * history. A separate route because it is a separate basis: a different population (the rated
+   * book, not the booked exposure book) and a different exposure figure. `from`/`to` are both
+   * required and inclusive — a yyyy-MM-dd date (widened to that whole UTC day) or a full ISO-8601
+   * instant for a sub-day boundary. The response echoes the bounds it applied.
+   */
+  period: (actor: string, from: string, to: string, q?: { jurisdiction?: string; segment?: string }) => {
+    const p = new URLSearchParams({ fromDate: from, toDate: to });
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q?.segment) p.set("segment", q.segment);
+    return call<RatingTransitionMatrix>(
+      `/portfolio/api/rating-transitions/period?${p.toString()}`, "GET", undefined, actor);
   },
 };
 // ---- [C1b] end
@@ -1622,6 +1644,30 @@ export const fmt = {
     v == null ? "—" : new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(v) + (ccy ? " " + ccy : ""),
   pct: (v: number, dp = 2) => (v == null ? "—" : (v * 100).toFixed(dp) + "%"),
   num: (v: number, dp = 2) => (v == null ? "—" : v.toFixed(dp)),
+  /**
+   * A rating override's notch movement, rendered with an EXPLICIT direction.
+   *
+   * Reads `overrideNotchMovement` — the corrected figure: the ladder distance from the grade of
+   * record IMMEDIATELY BEFORE the override to the grade it set, in the canonical cross-service
+   * convention (positive = DOWNGRADE, matching risk-service MasterScale.downgradeNotches and
+   * portfolio-service GradeLadder).
+   *
+   * The legacy `overrideNotches` is deliberately NOT used as a direction: it is signed the other
+   * way round (positive = UPGRADE) and measured against the never-updated model grade, so on a
+   * second override it is not the movement at all. It survives here only as an UNDIRECTED
+   * magnitude, for a rating row written before the corrected field existed.
+   */
+  notchMovement: (rating: { overrideNotchMovement?: number; overrideNotches?: number } | null | undefined) => {
+    const m = rating?.overrideNotchMovement;
+    if (typeof m === "number" && Number.isFinite(m)) {
+      if (m === 0) return "0 notch";
+      return `${m > 0 ? "↓" : "↑"}${Math.abs(m)} notch`;
+    }
+    const legacy = rating?.overrideNotches;
+    return typeof legacy === "number" && Number.isFinite(legacy)
+      ? `${Math.abs(legacy)} notch`   // magnitude only — the legacy sign is not a direction
+      : "—";
+  },
   /** Date-only, unambiguous "12 Mar 2026" (locale-stable; accepts ISO strings/epoch/Date). */
   date: (v: string | number | Date | null | undefined) => {
     if (v == null || v === "") return "—";
