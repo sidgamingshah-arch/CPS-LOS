@@ -1,5 +1,6 @@
 package com.helix.config.seed;
 
+import com.helix.config.service.FacilityTypeRegistry;
 import com.helix.config.service.MasterDataService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -294,6 +295,37 @@ public class MasterSeeder implements CommandLineRunner {
         // worth collapsing separately — classifying both is strictly better than leaving one blind).
         seedShipped("FACILITY_MASTER", "BILL_DISCOUNTING", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
         seedShipped("FACILITY_MASTER", "PROJECT_FINANCE", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        // R9-A — the last three names that sat in a facilityType position with no classification.
+        // OVERDRAFT is a CANONICAL product here, deliberately NOT an alias of CASH_CREDIT: their CP
+        // templates differ substantively (OD: lien on the counter-security; CC: hypothecation of
+        // current assets + the monthly stock-statement obligation that drives drawing power) and
+        // FTP_CURVE gives OD a 6-month DEMAND behavioural life against WC/CC's 12-month REVOLVING
+        // one, so collapsing them would erase either the drawing-power mechanics or a pricing
+        // input. The triple below is definitional (an OD is a funded, revolving, short-term line)
+        // and is the same payload e2e_smoke's maker-checker fixture submits for this key.
+        seedShipped("FACILITY_MASTER", "OVERDRAFT", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        // LC / BG are DECLARED ALIASES of LETTER_OF_CREDIT / BANK_GUARANTEE (see
+        // FacilityTypeRegistry), but they still need a row: CP_MASTER and FTP_CURVE.behavioural key
+        // these short names, and the consumers that resolve fund/non-fund (limit-service,
+        // portfolio drawing power) read FACILITY_MASTER by exact record key and cannot see an alias
+        // map — so without a row a facility typed "LC" classifies UNKNOWN. Each carries its
+        // canonical target's EXACT triple, which is what makes them pure synonyms: collapsing an
+        // alias onto its canonical form can never move a figure.
+        seedShipped("FACILITY_MASTER", "LC", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        seedShipped("FACILITY_MASTER", "BG", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+
+        // ---- FACILITY_TYPE_REGISTRY — the ONE canonical facility-type vocabulary ----
+        // Facility types ran under three incompatible vocabularies (the offered CODE_VALUE list,
+        // product names that only appear in data, and eight CAM_* memo-FORMAT identifiers), and
+        // each one shipped its own defect before anyone saw they were the same defect. This record
+        // is the authoritative list: which codes are canonical, which are aliases that collapse
+        // onto them, and which values are explicitly NOT facility types. It is config, so a bank
+        // can add its own product names through maker-checker; FacilityTypeRegistry joins it to
+        // FACILITY_MASTER / CP_MASTER / CODE_VALUE and reports the reconciliation at
+        // GET /api/facility-types (and in the boot log). The payload IS the resolver's built-in
+        // fallback constant, so a fresh install and an upgraded deployment cannot disagree.
+        seedShipped(FacilityTypeRegistry.MASTER_TYPE, FacilityTypeRegistry.RECORD_KEY, null,
+                FacilityTypeRegistry.SHIPPED_PAYLOAD);
 
         // ---- Collateral master (hierarchy + valuation + risk weight) ----
         seedShipped("COLLATERAL_MASTER", "CASH", null, hier("TANGIBLE", "FINANCIAL", "MARKETABLE_SECURITIES", "CASH_DEPOSIT", 0.0, "MARK_TO_MARKET"));
@@ -437,6 +469,17 @@ public class MasterSeeder implements CommandLineRunner {
                 map("code", "CP-PERMITS", "title", "All required statutory permits",   "mandatory", true,  "description", "Environmental, land and regulatory approvals on file."),
                 map("code", "CP-DSRA",    "title", "DSRA / TRA funded",                "mandatory", true),
                 map("code", "CP-MILES",   "title", "Milestone certification",          "mandatory", true,  "description", "Lender's engineer certifies the milestone for the tranche being drawn."))));
+        // R9-A — BILL_DISCOUNTING was the one canonical facility type with NO CP template. It is a
+        // real product (a WC sublimit uses it, and FACILITY_MASTER classifies it), so a facility of
+        // that type seeded ZERO conditions precedent — and now that the gate fails closed on an
+        // empty register, such a facility could never be drawn at all. The conditions are the
+        // definitional ones for discounting receivables.
+        seedShipped("CP_MASTER", "BILL_DISCOUNTING", null, map("items", List.of(
+                map("code", "CP-FA",      "title", "Executed bill-discounting agreement", "mandatory", true),
+                map("code", "CP-TRADE",   "title", "Accepted bills / invoices on record", "mandatory", true,  "description", "Drawee-accepted bills or invoices with proof of dispatch, evidencing the underlying trade."),
+                map("code", "CP-ASSGN",   "title", "Assignment of receivables",           "mandatory", true,  "description", "Charge / assignment over the discounted receivables perfected in the bank's favour."),
+                map("code", "CP-DRAWEE",  "title", "Drawee-wise sub-limits recorded",     "mandatory", true,  "description", "Per-drawee concentration sub-limits recorded before the first discounting."),
+                map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
 
         // ---- CP_MASTER jurisdiction overrides ----
         // Layered ON TOP of the default-keyed records above. The ConditionPrecedentService
@@ -1081,14 +1124,23 @@ public class MasterSeeder implements CommandLineRunner {
                 vs("CREDIT_OFFICER", "Credit officer", 2),
                 vs("CREDIT_COMMITTEE", "Credit committee", 99),
                 vs("CRO", "Chief risk officer", 99));
-        // Facility types — kept aligned with FACILITY_MASTER record keys.
+        // Facility types — this dropdown offers exactly the CANONICAL vocabulary
+        // (FacilityTypeRegistry.SHIPPED_PAYLOAD "canonical"), which is also the set of
+        // FACILITY_MASTER / CP_MASTER record keys. OVERDRAFT and BILL_DISCOUNTING are added here
+        // because both already appear in real facility/sublimit data (and in the FTP curve's
+        // behavioural map) while no dropdown could produce them — a list that cannot express the
+        // values the data holds is what let three vocabularies drift apart in the first place.
+        // Aliases (PROJECT_FINANCE / LC / BG) are deliberately NOT offered: the dropdown should
+        // only ever produce canonical names.
         codes("FACILITY_TYPE", "Facility types",
                 v("TERM_LOAN", "Term loan"),
                 v("WORKING_CAPITAL", "Working capital"),
                 v("CASH_CREDIT", "Cash credit"),
+                v("OVERDRAFT", "Overdraft"),
                 v("LETTER_OF_CREDIT", "Letter of credit"),
                 v("BANK_GUARANTEE", "Bank guarantee"),
                 v("REVOLVING_CREDIT", "Revolving credit"),
+                v("BILL_DISCOUNTING", "Bill discounting"),
                 v("PROJECT_LOAN", "Project loan"),
                 v("GUARANTEE", "Guarantee"),
                 v("TRADE_LINE", "Trade line"));
