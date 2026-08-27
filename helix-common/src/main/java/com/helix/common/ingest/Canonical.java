@@ -21,9 +21,18 @@ public final class Canonical {
                                double totalOutstanding, Integer oldestAccountMonths, Provenance provenance) {
     }
 
-    /** Corporate registry record (MCA / UAE registry). */
+    /**
+     * Corporate registry record (MCA / UAE registry).
+     *
+     * <p>{@code registrationAuthority} is the issuing registry office the record was filed with
+     * ("Registrar of Companies, Mumbai") and {@code placeOfIncorporation} the city/state of the
+     * registered office — both are distinct, separately-returned registry attributes, and both are
+     * what the borrower profile means by those field names. They are deliberately NOT derived from
+     * {@code registeredAddress} (a postal address) or from the vendor id.</p>
+     */
     public record RegistryRecord(String legalName, String registrationNo, String legalForm,
-                                 LocalDate incorporationDate, String status, String registeredAddress,
+                                 LocalDate incorporationDate, String status, String registrationAuthority,
+                                 String placeOfIncorporation, String registeredAddress,
                                  String country, List<Director> directors, List<OwnershipEdge> ownership,
                                  Provenance provenance) {
         public record Director(String name, String role) {
@@ -35,9 +44,14 @@ public final class Canonical {
         }
     }
 
-    /** GST / tax filing summary. */
-    public record GstRecord(String gstin, double annualTurnover, String filingStatus,
-                            String lastReturnPeriod, Provenance provenance) {
+    /**
+     * GST / tax filing summary. {@code legalName} is the registered trade name and
+     * {@code registrationDate} the date the registration took effect — both are the fields a
+     * real tax-authority lookup returns alongside the filing hygiene, and both are what the
+     * borrower-profile auto-populate path can legitimately evidence from a tax registration.
+     */
+    public record GstRecord(String gstin, String legalName, double annualTurnover, String filingStatus,
+                            String lastReturnPeriod, LocalDate registrationDate, Provenance provenance) {
     }
 
     /** Sanctions / PEP / adverse-media screening result. */
@@ -62,6 +76,42 @@ public final class Canonical {
     /** A single market-data observation (for SA-CCR/CVA inputs, peer/macro). */
     public record MarketDataPoint(String instrument, LocalDate asOf, double value, String unit,
                                   Provenance provenance) {
+    }
+
+    /**
+     * A news / adverse-media pull for a subject: zero or more stories. Each item is an ADVISORY
+     * SIGNAL ONLY — it raises something for a named human to review and never becomes, clears or
+     * reopens a {@link ScreeningResult.Hit}. Screening hits carry real dispositions and gate CDD
+     * sign-off, so the two lanes stay strictly separate.
+     *
+     * <p>{@code relevance} is the VENDOR's own 0..1 score, clamped into range (0.5 when the vendor
+     * supplies none). It orders the review queue and is never a credit figure. {@code category} and
+     * {@code sentiment} are the aggregator's own labels where it supplies them; where it does not,
+     * a deterministic keyword classifier fills them in — a fixed word list, no model anywhere in
+     * this path. The classifier never touches {@code relevance}.</p>
+     */
+    public record NewsFeed(String subjectName, List<Item> items, Provenance provenance) {
+        public record Item(String headline, String summary, String url, String publisher,
+                           LocalDate publishedOn, String category, String sentiment, double relevance) {
+        }
+    }
+
+    /**
+     * A document fetched FROM a source system (registry certificate, tax return, bureau report),
+     * destined for the platform's single governed DMS lane ({@code com.helix.common.dms}) with its
+     * provenance attached. A fetched document is EVIDENCE, never a decision.
+     */
+    public record FetchedDocument(String subjectRef, String docType, String filename,
+                                  String contentType, byte[] content, Provenance provenance) {
+    }
+
+    /**
+     * One source-evidenced borrower-profile field: the EXACT borrower-profile field key, the value
+     * as the source renders it (string form — coerced on accept), and a short evidence note naming
+     * the source attribute it came from. ADVISORY until a named human accepts it — an unaccepted
+     * sourced field is never the authoritative profile value.
+     */
+    public record SourcedField(String fieldKey, String value, String evidence, Provenance provenance) {
     }
 
     /** Inbound CRM account/relationship profile (relationship-master back-fill for an obligor). */

@@ -2151,3 +2151,128 @@ export const ratingExplain = {
     call<any>(`/risk/api/risk/rating/references/${id}/withdraw`, "POST", { reason }, actor),
 };
 // ---- [R9-F] end ----
+// ---- [R9-H] advanced collateral journey ---------------------------------------------------
+// Obligor-level holdings (a collateral that exists outside any single deal), multi-borrower /
+// multi-deal allocation under a server-enforced over-allocation cap, climate attributes
+// (advisory -> human-confirmed, SoD), cash margin for derivatives with its own lien/mark
+// treatment, and the ADVISORY pre/post-disbursement monitoring register + collateral 360.
+//
+// Nothing here moves Collateral.marketValue on an existing holding: that figure still moves only
+// through origination.colRevalue -> origination.colReviewRevaluation (the human apply-gate).
+export const collateralJourney = {
+  // holdings
+  createHolding: (body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings`, "POST", body, actor),
+  holdings: (counterpartyRef: string) =>
+    call<any[]>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/holdings`, "GET"),
+  holding: (collateralId: number) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}`, "GET"),
+  deleteHolding: (collateralId: number, actor: string) =>
+    call<void>(`/origination/api/collateral-journey/holdings/${collateralId}`, "DELETE", undefined, actor),
+  // allocation across borrowers / deals — the cap is enforced server-side
+  allocate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/allocations`, "POST", body, actor),
+  allocations: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/allocations`, "GET"),
+  reallocate: (allocationId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/allocations/${allocationId}`, "PATCH", body, actor),
+  releaseAllocation: (allocationId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/allocations/${allocationId}/release`, "POST", body, actor),
+  // The haircut sets the allocation cap, so it has its own endpoint that re-checks the live
+  // allocations — the descriptive PATCH refuses it on an obligor-level holding.
+  changeHaircut: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/haircut`, "PATCH", body, actor),
+  // Revaluations raised against ONE holding. The application-scoped listing cannot show an
+  // obligor-level holding's rows, so a PENDING movement would otherwise be invisible.
+  holdingRevaluations: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/revaluations`, "GET"),
+  // climate risk: advisory capture -> confirm by a DIFFERENT named human
+  captureClimate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/climate`, "POST", body, actor),
+  confirmClimate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/climate/confirm`, "POST", body, actor),
+  // insurance cover (feeds the INSURANCE_EXPIRY trigger)
+  captureInsurance: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/insurance`, "POST", body, actor),
+  // cash margin for derivatives
+  lodgeCashMargin: (body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins`, "POST", body, actor),
+  cashMargin: (marginId: number) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}`, "GET"),
+  markMargin: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/mark`, "POST", body, actor),
+  deleteCashMargin: (marginId: number, actor: string) =>
+    call<void>(`/origination/api/collateral-journey/cash-margins/${marginId}`, "DELETE", undefined, actor),
+  markLien: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/lien`, "POST", body, actor),
+  releaseLien: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/lien/release`, "POST", body, actor),
+  // monitoring (advisory, SYSTEM-stamped; thresholds come from the COLLATERAL_MASTER)
+  scanObligor: (counterpartyRef: string, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/monitoring/scan`, "POST", undefined, actor),
+  scanApplication: (ref: string, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/applications/${encodeURIComponent(ref)}/monitoring/scan`, "POST", undefined, actor),
+  scanHolding: (collateralId: number, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/monitoring/scan`, "POST", undefined, actor),
+  holdingTriggers: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/monitoring`, "GET"),
+  obligorTriggers: (counterpartyRef: string) =>
+    call<any[]>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/monitoring`, "GET"),
+  acknowledgeTrigger: (itemId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/monitoring/${itemId}/acknowledge`, "POST", body, actor),
+  closeTrigger: (itemId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/monitoring/${itemId}/close`, "POST", body, actor),
+  // Drops origination's TTL-cached master listings so a freshly re-authored COLLATERAL_MASTER
+  // threshold moves the trigger on the next scan rather than up to a minute later.
+  refreshConfig: (actor: string) =>
+    call<any>(`/origination/api/collateral-journey/config/refresh`, "POST", undefined, actor),
+  // collateral 360 for one obligor
+  obligor360: (counterpartyRef: string) =>
+    call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/360`, "GET"),
+};
+// ---- end [R9-H] --------------------------------------------------------------------------
+// ---- [R9-K] source-system auto-populate · inbound DMS · news / adverse-media feed ----
+// All three ride the canonical ingestion contract (Envelope → validate/map → idempotency guard)
+// with PUSH (an external caller POSTs a raw vendor payload) and PULL (Helix fetches out). PULL is
+// SIMULATED by default — no `helix.<feed>.base-url` configured means no external egress and a
+// provenance vendor marked `simulated-…`.
+//
+// Governance: an ingested value is ADVISORY with per-field provenance and is NOT the authoritative
+// borrower-profile value. `run` / `pullRegistry` / `pullGst` / `deriveBureau` write ZERO profile
+// fields (the run echoes `profileFieldsWritten: 0`); only `acceptField` — a named human's act —
+// writes one, and only for the field accepted. `reviewNews` dispositions an advisory signal and
+// touches nothing else: no screening hit is created or resolved, no rating/grade/KYC state moves.
+export const sourceFeeds = {
+  // auto-populate the borrower profile
+  run: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate`, "POST", undefined, actor),
+  pullRegistry: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/registry/pull`, "POST", undefined, actor),
+  pullGst: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/gst/pull`, "POST", undefined, actor),
+  deriveBureau: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate/bureau`, "POST", undefined, actor),
+  fields: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/autopopulate/fields${all ? "?all=true" : ""}`, "GET"),
+  populatableFields: () =>
+    call<string[]>("/counterparty/api/counterparties/autopopulate/populatable-fields", "GET"),
+  acceptField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/accept`, "POST", { note }, actor),
+  rejectField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/reject`, "POST", { note }, actor),
+  // inbound DMS — the bytes land in the existing governed document store, with provenance
+  pullDocument: (id: number, docType: string, actor: string) =>
+    call<any>(
+      `/counterparty/api/counterparties/${id}/ingest/document/pull?docType=${encodeURIComponent(docType)}`,
+      "POST", undefined, actor),
+  sourceDocuments: (id: number) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/source-documents`, "GET"),
+  // news / adverse media — advisory signals, never screening
+  pullNews: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/news/pull`, "POST", undefined, actor),
+  news: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/news${all ? "?all=true" : ""}`, "GET"),
+  reviewNews: (signalId: number, disposition: string, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/news/${signalId}/review`, "POST", { disposition, note }, actor),
+};
+// ---- [/R9-K] ----
