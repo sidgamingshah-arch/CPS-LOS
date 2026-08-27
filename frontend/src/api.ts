@@ -1867,3 +1867,139 @@ export const printing = {
     `/decision/api/decisions/${encodeURIComponent(ref)}/credit-proposal/print?format=${format}`,
     actor, notify),
 };
+
+// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
+// Additive: the existing `docs` client (generate / clause surgery / confirm) is untouched. These
+// endpoints add the ordered, append-only version chain over the SAME generated documents, plus the
+// stage↔EMAIL_TEMPLATE binding surface. Figures returned here are DETERMINISTIC — each version
+// carries a field ledger reconciling every substituted value to its source of record.
+export type DocVersionFieldLedger = Record<string, unknown>;
+
+export type DocVersion = {
+  id: number;
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  version: number;
+  title: string;
+  format: string;
+  html: string;
+  contentSha256: string;
+  sizeBytes: number;
+  storedDocumentId?: number | null;
+  sourceDocumentId?: number | null;
+  sourceStatus: string;
+  clauseOrder?: string[];
+  variables?: Record<string, unknown>;
+  prepopulatedFields?: DocVersionFieldLedger;
+  fieldSources?: Record<string, string>;
+  changeSummary?: string;
+  changedFields?: string[];
+  current: boolean;
+  supersededByVersion?: number | null;
+  supersededAt?: string | null;
+  supersededBy?: string | null;
+  supersedeReason?: string | null;
+  supersededLockConfirmedBy?: string | null;
+  generatedBy?: string;
+  generatedAt?: string;
+};
+
+export type DocVersionChain = {
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  title: string;
+  versionCount: number;
+  currentVersion: number;
+  currentVersionId?: number | null;
+  currentSourceDocumentId?: number | null;
+  currentSourceStatus?: string | null;
+  locked: boolean;
+  lockedBy?: string | null;
+  lockedAt?: string | null;
+  lastGeneratedAt?: string | null;
+  lastGeneratedBy?: string | null;
+};
+
+export type DocVersionView = {
+  version: DocVersion;
+  bytesIntact: boolean;
+  sha256Stored: string;
+  sha256Recomputed?: string | null;
+};
+
+export type DocVersionCommit = {
+  version: DocVersion;
+  document: any;
+  chain: DocVersionChain;
+  supersededLockedVersion: boolean;
+};
+
+export type StageBindingView = {
+  stage: string;
+  templateKey?: string | null;
+  jurisdiction?: string | null;
+  bindingSource: "STAGE_BINDING" | "STAGE_KEY" | "NONE";
+  subject?: string | null;
+};
+
+export type DocStageEvent = {
+  id: number;
+  applicationReference: string;
+  stage: string;
+  previousStage?: string | null;
+  templateKey?: string | null;
+  bindingSource: string;
+  notificationId?: number | null;
+  notificationStatus?: string | null;
+  notificationTransport?: string | null;
+  renderedSubject?: string | null;
+  failureReason?: string | null;
+  note?: string | null;
+  vars?: Record<string, unknown>;
+  actor: string;
+  createdAt?: string;
+};
+
+export const docVersions = {
+  /** Generate a pre-populated document and append it as the next version of its chain. */
+  generate: (
+    ref: string,
+    body: { templateKey: string; variables?: Record<string, unknown>; supersedeReason?: string },
+    actor: string,
+  ) => call<DocVersionCommit>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/generate`, "POST", body, actor),
+  chains: (ref: string) => call<DocVersionChain[]>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/chains`, "GET"),
+  chain: (chainRef: string) => call<DocVersionChain>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}`, "GET"),
+  versions: (chainRef: string) => call<DocVersion[]>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions`, "GET"),
+  version: (chainRef: string, version: number) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}`, "GET"),
+  current: (chainRef: string) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/current`, "GET"),
+  /** Download one immutable version's stored snapshot from the governed DMS. */
+  download: (
+    chainRef: string,
+    version: number,
+    actor: string,
+    notify?: (m: string, err?: boolean) => void,
+  ) => printing.downloadFile(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}/download`,
+    actor, notify),
+};
+
+export const docStages = {
+  stages: () => call<string[]>("/decision/api/doc-stages/stages", "GET"),
+  bindings: (jurisdiction?: string) => call<StageBindingView[]>(
+    `/decision/api/doc-stages/bindings${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`,
+    "GET"),
+  transition: (ref: string, body: { stage: string; note?: string }, actor: string) =>
+    call<DocStageEvent>(
+      `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}/transition`, "POST", body, actor),
+  history: (ref: string) => call<DocStageEvent[]>(
+    `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}`, "GET"),
+};
+// ---- [R9-G] end ----

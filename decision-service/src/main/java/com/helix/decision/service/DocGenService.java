@@ -89,8 +89,45 @@ public class DocGenService {
     // --------------------------------------------------- generate
 
     @Transactional
-    @SuppressWarnings("unchecked")
     public GeneratedDocument generate(String reference, String templateKey, Map<String, Object> variables, String actor) {
+        return generateInternal(reference, templateKey, variables, null, actor);
+    }
+
+    /**
+     * The canonical {@code DOC_TEMPLATE_MASTER} recordKey for a caller-supplied key (template
+     * lookup is case-insensitive), or null when no such template exists. Used by the version-chain
+     * service so {@code facility_agreement} and {@code FACILITY_AGREEMENT} append to ONE chain
+     * instead of silently forking two.
+     */
+    @Transactional(readOnly = true)
+    public String canonicalTemplateKey(String templateKey) {
+        MasterRecordDto m = findTemplate(templateKey);
+        return m == null ? null : m.recordKey();
+    }
+
+    /**
+     * PRE-POPULATED generation (R9-G): the same template assembly, plus the deal's own
+     * deterministic data woven in — facilities and sublimits, collateral and its perfection state,
+     * covenants, conditions precedent, the approved DoA authority and named approver, and the
+     * authoritative rating / pricing figures — followed by a figure-provenance appendix that names
+     * the source of record for every substituted value.
+     *
+     * <p>The pack supplies FIGURES only; it never drafts prose. Any AI-drafted clause text keeps
+     * its existing advisory badge, {@code audit.ai} stamp and human-confirm gate, and can neither
+     * supply nor alter one of these figures. Passing {@code pack == null} is exactly
+     * {@link #generate}, so every existing caller is byte-identical.</p>
+     */
+    @Transactional
+    public GeneratedDocument generatePrepopulated(String reference, String templateKey,
+                                                  Map<String, Object> variables,
+                                                  DealDataPackService.DataPack pack, String actor) {
+        return generateInternal(reference, templateKey, variables, pack, actor);
+    }
+
+    @SuppressWarnings("unchecked")
+    private GeneratedDocument generateInternal(String reference, String templateKey,
+                                               Map<String, Object> variables,
+                                               DealDataPackService.DataPack pack, String actor) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs;
         try { rs = upstream.riskSummary(reference); } catch (Exception e) { rs = null; }
@@ -99,6 +136,12 @@ public class DocGenService {
 
         Map<String, Object> vars = new LinkedHashMap<>();
         if (variables != null) vars.putAll(variables);
+        // Deterministic pre-population takes precedence over the generic envelope defaults below
+        // (it carries the same figures plus the approval / covenant / CP context), but never over an
+        // explicit caller-supplied variable.
+        if (pack != null) {
+            for (Map.Entry<String, Object> e : pack.vars().entrySet()) vars.putIfAbsent(e.getKey(), e.getValue());
+        }
         vars.putIfAbsent("borrower", env.counterpartyName());
         vars.putIfAbsent("jurisdiction", env.jurisdiction());
         vars.putIfAbsent("amount", env.totalProposedAmount());
@@ -128,6 +171,17 @@ public class DocGenService {
             // Template clauses are system-authored trusted HTML (see renderTemplateClause).
             clauses.put(key, clauseRow(humanise(key), body, "template:" + templateKey, true));
         }
+        // Pre-populated schedules append AFTER the template clauses; a clauseRef the template
+        // already defines is left alone (the template wins on its own ground).
+        if (pack != null) {
+            for (Map.Entry<String, String> e : pack.scheduleClauses().entrySet()) {
+                if (clauses.containsKey(e.getKey())) continue;
+                order.add(e.getKey());
+                clauses.put(e.getKey(), clauseRow(
+                        pack.scheduleTitles().getOrDefault(e.getKey(), humanise(e.getKey())),
+                        e.getValue(), "prepopulated:source-of-record", true));
+            }
+        }
 
         GeneratedDocument d = new GeneratedDocument();
         d.setApplicationReference(reference);
@@ -143,10 +197,18 @@ public class DocGenService {
         d.setHtml(renderHtml(d));
         GeneratedDocument saved = docs.save(d);
 
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("templateKey", templateKey);
+        detail.put("clauses", order.size());
+        detail.put("advisory", true);
+        if (pack != null) {
+            detail.put("prepopulated", true);
+            detail.put("prepopulatedFields", pack.fields().size());
+        }
         audit.ai("doc-generator", "DOCUMENT_GENERATED", "Application", reference,
                 "Generated %s from template %s (%d clauses) — DRAFT, human-confirm required"
                         .formatted(d.getTitle(), templateKey, order.size()),
-                Map.of("templateKey", templateKey, "clauses", order.size(), "advisory", true));
+                detail);
         return saved;
     }
 

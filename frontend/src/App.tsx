@@ -250,6 +250,23 @@ const CRUMB: Record<string, string> = {
   workspace: "Deal workspace — AI-executed, human-gated",
 };
 
+// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
+// Registered by mutation rather than by editing the literals above, so this unit's screen is one
+// contiguous additive block (NAV / SCREENS are derived eagerly from NAV_GROUPS, hence all three are
+// extended together). ESM hoists the import, so declaring it here is equivalent to a top import.
+import DocVersions from "./pages/DocVersions";
+
+const R9G_DOCVERSIONS: NavItem = { key: "docversions", label: "Doc Versions · Stages" };
+const R9G_SECTION = "Assess & Decide";
+NAV_GROUPS.find((g) => g.title === R9G_SECTION)?.items.push(R9G_DOCVERSIONS);
+NAV.push(R9G_DOCVERSIONS);
+SCREENS.push({ section: R9G_SECTION, key: R9G_DOCVERSIONS.key, label: R9G_DOCVERSIONS.label });
+CRUMB[R9G_DOCVERSIONS.key] =
+  "Pre-populated document generation (figures quoted from the source of record) · ordered "
+  + "append-only DMS version chain (immutable, SHA-256 verified, confirm-lock supersede is governed) "
+  + "· per-stage EMAIL_TEMPLATE bindings as master data";
+// ---- [R9-G] end ----
+
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
   try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; }
@@ -629,6 +646,8 @@ export default function App() {
             {view === "audit" && <AuditLog />}
             {view === "cockpit" && <DecisionCockpit />}
             {view === "workspace" && ref && <DealWorkspace reference={ref} />}
+            {/* ---- [R9-G] pre-populated doc versions · DMS version chain · stage templates ---- */}
+            {view === "docversions" && <DocVersions />}
           </div>
         </main>
       </div>
