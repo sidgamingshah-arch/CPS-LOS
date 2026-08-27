@@ -30,8 +30,16 @@ import java.util.Set;
  *   <li><b>Structure</b> — unbalanced parentheses / trailing tokens / an empty formula, caught
  *       here instead of 400-ing every {@code POST /spread} and {@code GET /analysis} for
  *       every deal that resolves the template.</li>
+ *   <li><b>Function calls</b> — the evaluator's function set is closed
+ *       ({@link FormulaEvaluator#FUNCTION_SIGNATURES}). An unknown function name, a wrong
+ *       argument count, a missing comma / closing paren in an argument list and a chained
+ *       comparison are all structural errors reported by
+ *       {@link FormulaEvaluator#analyse(String)}, so they are refused at maker-submit rather
+ *       than blowing up {@code POST /spread} for every deal that resolves the template.</li>
  *   <li><b>Unknown identifiers</b> — every reference must resolve inside the template's legal
- *       namespace (see the two {@code validate*} methods for what that is per type).</li>
+ *       namespace (see the two {@code validate*} methods for what that is per type). A function
+ *       name written WITHOUT its parentheses ({@code "MIN"}) reads as an identifier, so it is
+ *       reported with the signature it should have used.</li>
  *   <li><b>Cycles / forward references</b> — via {@link FormulaGraph} (Kahn).</li>
  *   <li><b>Key collisions</b> — a derived key equal to a canonical chart key silently created a
  *       DUPLICATE spread cell; a ratio key equal to a standard ratio was SILENTLY DROPPED.
@@ -321,6 +329,9 @@ public class TemplateFormulaValidator {
     /**
      * Parses one formula and resolves its identifiers against {@code namespace}. Returns the
      * referenced identifiers (empty when the formula did not parse).
+     * <p>{@code analyse} reports every structural problem the grammar can have — including a
+     * call to a function that does not exist and a call with the wrong number of arguments —
+     * so a bad function call is refused HERE, at authoring time, rather than at spread time.
      */
     private Set<String> check(String path, Entry e, Set<String> namespace, List<String> errors) {
         FormulaEvaluator.Analysis a = FormulaEvaluator.analyse(e.formula());
@@ -329,10 +340,16 @@ public class TemplateFormulaValidator {
             return Set.of();
         }
         for (String id : a.identifiers()) {
-            if (!namespace.contains(id)) {
+            if (namespace.contains(id)) continue;
+            String asFunction = FormulaEvaluator.functionSignature(id);
+            if (asFunction != null) {
+                errors.add(path + "['" + e.key() + "'] references '" + id + "' as a line, but '"
+                        + id + "' is a FUNCTION — call it as " + asFunction);
+            } else {
                 errors.add(path + "['" + e.key() + "'] references unknown identifier '" + id
                         + "' — it would silently evaluate to 0. Legal references: "
-                        + sample(namespace));
+                        + sample(namespace) + ". Functions: "
+                        + String.join(", ", FormulaEvaluator.FUNCTION_SIGNATURES));
             }
         }
         return a.identifiers();

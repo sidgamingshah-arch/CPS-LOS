@@ -8,7 +8,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -49,6 +52,83 @@ public class NotificationTemplateResolver {
         Object body = p.get("body");
         return Optional.of(new Template(subject == null ? "" : String.valueOf(subject),
                 body == null ? "" : String.valueOf(body)));
+    }
+
+    /**
+     * Per-STAGE template binding (R9-G). An {@code EMAIL_TEMPLATE} record binds itself to one or
+     * more lifecycle stages purely as DATA — its payload carries {@code stage: "SANCTIONED"} or
+     * {@code stages: ["SANCTIONED","DISBURSED"]}. There is no code branch per stage and no new
+     * master type: an administrator binds a template to a stage through the ordinary
+     * maker-checker master edit, and the binding takes effect at the next cache refresh.
+     *
+     * <p>Resolution is most-specific-wins, exactly like {@link #template}: a record whose
+     * {@code jurisdiction} equals the caller's beats a jurisdiction-agnostic default. Among equally
+     * specific candidates the lowest {@code recordKey} wins so the answer is deterministic rather
+     * than an accident of master ordering. Empty when nothing is bound — the caller then falls back
+     * to the ordinary {@link #template} lookup / raw fallback body and never throws.</p>
+     */
+    public Optional<StageBinding> templateForStage(String stage, String jurisdiction) {
+        if (stage == null || stage.isBlank()) return Optional.empty();
+        List<StageBinding> all = stageBindings();
+        StageBinding override = null;
+        StageBinding def = null;
+        for (StageBinding b : all) {
+            if (!stage.equalsIgnoreCase(b.stage())) continue;
+            boolean jurMatch = jurisdiction != null && !jurisdiction.isBlank()
+                    && jurisdiction.equals(b.jurisdiction());
+            if (jurMatch) {
+                if (override == null || b.templateKey().compareTo(override.templateKey()) < 0) override = b;
+            } else if (b.jurisdiction() == null || b.jurisdiction().isBlank()) {
+                if (def == null || b.templateKey().compareTo(def.templateKey()) < 0) def = b;
+            }
+        }
+        return Optional.ofNullable(override != null ? override : def);
+    }
+
+    /**
+     * Every declared stage↔template binding across the {@code EMAIL_TEMPLATE} master, in a stable
+     * (stage, templateKey) order. Feeds the stage-binding administration screen. Never throws; an
+     * unreachable config-service yields an empty list (served stale where a snapshot exists).
+     */
+    public List<StageBinding> stageBindings() {
+        List<Map<String, Object>> recs = records("EMAIL_TEMPLATE", () -> templates, s -> templates = s);
+        if (recs == null) return List.of();
+        List<StageBinding> out = new ArrayList<>();
+        for (Map<String, Object> r : recs) {
+            Object payload = r.get("payload");
+            if (!(payload instanceof Map<?, ?> p)) continue;
+            Object key = r.get("recordKey");
+            if (key == null) continue;
+            Object jur = r.get("jurisdiction");
+            String jurStr = jur == null ? null : String.valueOf(jur);
+            Object subject = p.get("subject");
+            Object body = p.get("body");
+            for (String stage : declaredStages(p)) {
+                out.add(new StageBinding(stage, String.valueOf(key), jurStr,
+                        subject == null ? "" : String.valueOf(subject),
+                        body == null ? "" : String.valueOf(body)));
+            }
+        }
+        out.sort(Comparator.comparing(StageBinding::stage).thenComparing(StageBinding::templateKey));
+        return List.copyOf(out);
+    }
+
+    /** The stage names a template payload declares via {@code stage} and/or {@code stages}. */
+    private static List<String> declaredStages(Map<?, ?> payload) {
+        List<String> stages = new ArrayList<>();
+        Object single = payload.get("stage");
+        if (single != null && !String.valueOf(single).isBlank()) {
+            stages.add(String.valueOf(single).trim().toUpperCase(Locale.ROOT));
+        }
+        Object many = payload.get("stages");
+        if (many instanceof List<?> l) {
+            for (Object o : l) {
+                if (o == null || String.valueOf(o).isBlank()) continue;
+                String s = String.valueOf(o).trim().toUpperCase(Locale.ROOT);
+                if (!stages.contains(s)) stages.add(s);
+            }
+        }
+        return stages;
     }
 
     /** Recipient roles for an event from the NOTIFICATION_ROUTE master (recordKey = eventType), or empty. */
@@ -140,6 +220,13 @@ public class NotificationTemplateResolver {
     }
 
     public record Template(String subject, String body) { }
+
+    /**
+     * One stage↔template binding declared by an {@code EMAIL_TEMPLATE} master record's payload
+     * ({@code stage} / {@code stages}). {@code jurisdiction} is null for the shared default.
+     */
+    public record StageBinding(String stage, String templateKey, String jurisdiction,
+                               String subject, String body) { }
 
     /** Auto-reminder cadence/cap for an event ({@code reminderEveryHours} 0 = every sweep). */
     public record ReminderPolicy(int reminderEveryHours, int maxReminders) { }

@@ -1471,8 +1471,16 @@ export type TransitionRow = {
 export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
 export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
 export type RatingTransitionMatrix = {
+  /**
+   * ORIGINATION_TO_CURRENT (booked exposure rows, undated) or PERIOD_OVER_PERIOD (risk-service's
+   * append-only rating history over a dated window). The two have DIFFERENT populations and
+   * different exposure figures — always read `basis` before quoting a cell, and never compare the
+   * two grids cell for cell. `windowOpen`/`windowClose` are the RESOLVED inclusive bounds actually
+   * applied (ISO-8601 instants), set only on the period basis.
+   */
   basis: string; basisLabel: string; population: string; note: string;
   jurisdiction: string | null; segment: string | null;
+  windowOpen: string | null; windowClose: string | null;
   grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
   scannedCount: number; scannedExposure: number;
   totalCount: number; totalExposure: number; stableShare: number;
@@ -1496,6 +1504,20 @@ export const ratingTransitions = {
     const qs = p.toString();
     return call<RatingTransitionMatrix>(
       "/portfolio/api/rating-transitions" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+  /**
+   * The GENUINE period-over-period migration matrix, over risk-service's append-only rating
+   * history. A separate route because it is a separate basis: a different population (the rated
+   * book, not the booked exposure book) and a different exposure figure. `from`/`to` are both
+   * required and inclusive — a yyyy-MM-dd date (widened to that whole UTC day) or a full ISO-8601
+   * instant for a sub-day boundary. The response echoes the bounds it applied.
+   */
+  period: (actor: string, from: string, to: string, q?: { jurisdiction?: string; segment?: string }) => {
+    const p = new URLSearchParams({ fromDate: from, toDate: to });
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q?.segment) p.set("segment", q.segment);
+    return call<RatingTransitionMatrix>(
+      `/portfolio/api/rating-transitions/period?${p.toString()}`, "GET", undefined, actor);
   },
 };
 // ---- [C1b] end
@@ -1622,6 +1644,30 @@ export const fmt = {
     v == null ? "—" : new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(v) + (ccy ? " " + ccy : ""),
   pct: (v: number, dp = 2) => (v == null ? "—" : (v * 100).toFixed(dp) + "%"),
   num: (v: number, dp = 2) => (v == null ? "—" : v.toFixed(dp)),
+  /**
+   * A rating override's notch movement, rendered with an EXPLICIT direction.
+   *
+   * Reads `overrideNotchMovement` — the corrected figure: the ladder distance from the grade of
+   * record IMMEDIATELY BEFORE the override to the grade it set, in the canonical cross-service
+   * convention (positive = DOWNGRADE, matching risk-service MasterScale.downgradeNotches and
+   * portfolio-service GradeLadder).
+   *
+   * The legacy `overrideNotches` is deliberately NOT used as a direction: it is signed the other
+   * way round (positive = UPGRADE) and measured against the never-updated model grade, so on a
+   * second override it is not the movement at all. It survives here only as an UNDIRECTED
+   * magnitude, for a rating row written before the corrected field existed.
+   */
+  notchMovement: (rating: { overrideNotchMovement?: number; overrideNotches?: number } | null | undefined) => {
+    const m = rating?.overrideNotchMovement;
+    if (typeof m === "number" && Number.isFinite(m)) {
+      if (m === 0) return "0 notch";
+      return `${m > 0 ? "↓" : "↑"}${Math.abs(m)} notch`;
+    }
+    const legacy = rating?.overrideNotches;
+    return typeof legacy === "number" && Number.isFinite(legacy)
+      ? `${Math.abs(legacy)} notch`   // magnitude only — the legacy sign is not a direction
+      : "—";
+  },
   /** Date-only, unambiguous "12 Mar 2026" (locale-stable; accepts ISO strings/epoch/Date). */
   date: (v: string | number | Date | null | undefined) => {
     if (v == null || v === "") return "—";
@@ -1867,3 +1913,444 @@ export const printing = {
     `/decision/api/decisions/${encodeURIComponent(ref)}/credit-proposal/print?format=${format}`,
     actor, notify),
 };
+
+// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
+// Additive: the existing `docs` client (generate / clause surgery / confirm) is untouched. These
+// endpoints add the ordered, append-only version chain over the SAME generated documents, plus the
+// stage↔EMAIL_TEMPLATE binding surface. Figures returned here are DETERMINISTIC — each version
+// carries a field ledger reconciling every substituted value to its source of record.
+export type DocVersionFieldLedger = Record<string, unknown>;
+
+export type DocVersion = {
+  id: number;
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  version: number;
+  title: string;
+  format: string;
+  html: string;
+  contentSha256: string;
+  sizeBytes: number;
+  storedDocumentId?: number | null;
+  sourceDocumentId?: number | null;
+  sourceStatus: string;
+  clauseOrder?: string[];
+  variables?: Record<string, unknown>;
+  prepopulatedFields?: DocVersionFieldLedger;
+  fieldSources?: Record<string, string>;
+  changeSummary?: string;
+  changedFields?: string[];
+  current: boolean;
+  supersededByVersion?: number | null;
+  supersededAt?: string | null;
+  supersededBy?: string | null;
+  supersedeReason?: string | null;
+  supersededLockConfirmedBy?: string | null;
+  generatedBy?: string;
+  generatedAt?: string;
+};
+
+export type DocVersionChain = {
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  title: string;
+  versionCount: number;
+  currentVersion: number;
+  currentVersionId?: number | null;
+  currentSourceDocumentId?: number | null;
+  currentSourceStatus?: string | null;
+  locked: boolean;
+  lockedBy?: string | null;
+  lockedAt?: string | null;
+  lastGeneratedAt?: string | null;
+  lastGeneratedBy?: string | null;
+};
+
+export type DocVersionView = {
+  version: DocVersion;
+  bytesIntact: boolean;
+  sha256Stored: string;
+  sha256Recomputed?: string | null;
+};
+
+export type DocVersionCommit = {
+  version: DocVersion;
+  document: any;
+  chain: DocVersionChain;
+  supersededLockedVersion: boolean;
+};
+
+export type StageBindingView = {
+  stage: string;
+  templateKey?: string | null;
+  jurisdiction?: string | null;
+  bindingSource: "STAGE_BINDING" | "STAGE_KEY" | "NONE";
+  subject?: string | null;
+};
+
+export type DocStageEvent = {
+  id: number;
+  applicationReference: string;
+  stage: string;
+  previousStage?: string | null;
+  templateKey?: string | null;
+  bindingSource: string;
+  notificationId?: number | null;
+  notificationStatus?: string | null;
+  notificationTransport?: string | null;
+  renderedSubject?: string | null;
+  failureReason?: string | null;
+  note?: string | null;
+  vars?: Record<string, unknown>;
+  actor: string;
+  createdAt?: string;
+};
+
+export const docVersions = {
+  /** Generate a pre-populated document and append it as the next version of its chain. */
+  generate: (
+    ref: string,
+    body: { templateKey: string; variables?: Record<string, unknown>; supersedeReason?: string },
+    actor: string,
+  ) => call<DocVersionCommit>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/generate`, "POST", body, actor),
+  chains: (ref: string) => call<DocVersionChain[]>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/chains`, "GET"),
+  chain: (chainRef: string) => call<DocVersionChain>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}`, "GET"),
+  versions: (chainRef: string) => call<DocVersion[]>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions`, "GET"),
+  version: (chainRef: string, version: number) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}`, "GET"),
+  current: (chainRef: string) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/current`, "GET"),
+  /** Download one immutable version's stored snapshot from the governed DMS. */
+  download: (
+    chainRef: string,
+    version: number,
+    actor: string,
+    notify?: (m: string, err?: boolean) => void,
+  ) => printing.downloadFile(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}/download`,
+    actor, notify),
+};
+
+export const docStages = {
+  stages: () => call<string[]>("/decision/api/doc-stages/stages", "GET"),
+  bindings: (jurisdiction?: string) => call<StageBindingView[]>(
+    `/decision/api/doc-stages/bindings${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`,
+    "GET"),
+  transition: (ref: string, body: { stage: string; note?: string }, actor: string) =>
+    call<DocStageEvent>(
+      `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}/transition`, "POST", body, actor),
+  history: (ref: string) => call<DocStageEvent[]>(
+    `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}`, "GET"),
+};
+// ---- [R9-G] end ----
+// ---- [R9-E] saved-report runner + Formula Builder (FINANCIAL_TEMPLATE authoring) ----
+// Both screens read the generic master engine, which is untyped (`masters.list` -> any[]).
+// These wrappers give the screens ONE shape to read instead of `any` at every use site; they
+// add no endpoint and change no payload.
+
+/** A governed master record exactly as the generic engine returns it. */
+export type MasterRecordRow<P = any> = {
+  id: number; masterType: string; recordKey: string; jurisdiction?: string | null;
+  version: number; status: string; maker?: string | null; checker?: string | null;
+  payload: P; comment?: string | null; createdAt?: string; approvedAt?: string;
+};
+
+/**
+ * A saved REPORT_DEFINITION. Its `recordKey` IS the key the engine executes
+ * (`GET /portfolio/api/reports/{key}/run`), and the payload is a ReportDefinition verbatim —
+ * so a saved run and the equivalent inline run go through the same deterministic engine and
+ * must return the same figures.
+ */
+export type SavedReport = MasterRecordRow<ReportDefinition & { title?: string }>;
+
+export const savedReports = {
+  /**
+   * Every ACTIVE saved definition, ordered by key. PENDING_APPROVAL drafts are deliberately
+   * excluded: the runner may only execute what a checker has approved (and the engine's own
+   * by-key lookup refuses a non-ACTIVE record anyway).
+   */
+  active: async (): Promise<SavedReport[]> => {
+    const all = (await masters.list("REPORT_DEFINITION")) as SavedReport[];
+    return (all || [])
+      .filter((r) => r.status === "ACTIVE")
+      .sort((a, b) => a.recordKey.localeCompare(b.recordKey));
+  },
+  /**
+   * Run a saved definition BY KEY — same engine, same figures as the inline preview.
+   *
+   * The key is percent-encoded HERE because `reports.runSaved` interpolates it into the path
+   * raw, and `MasterController` puts no character restriction on `recordKey`: a definition keyed
+   * `q1/rating dist` would otherwise resolve to a different path and 404 even though the picker
+   * lists it. Encoding at the call site keeps the pre-existing `reports` object untouched (this
+   * unit only appends to api.ts); hardening `reports.runSaved` itself would cover any future
+   * caller and is the better long-term home for it.
+   */
+  run: (key: string, actor: string) => reports.runSaved(encodeURIComponent(key), actor),
+};
+
+/** An extra INPUT line of a FINANCIAL_TEMPLATE (entered by the analyst, never computed). */
+export type TemplateInputLine = { key: string; label: string };
+/** An extra DERIVED line or RATIO of a FINANCIAL_TEMPLATE (computed from a formula). */
+export type TemplateFormulaLine = { key: string; label: string; formula: string };
+
+/**
+ * A FINANCIAL_TEMPLATE payload. The index signature is load-bearing: the Formula Builder
+ * edits this object in place, so every key it does not model (`extractionMap`, anything a
+ * later round adds) round-trips to the server untouched.
+ */
+export type FinancialTemplatePayload = {
+  templateKey: string;
+  displayName?: string;
+  selector?: { jurisdiction?: string; sector?: string; segment?: string };
+  extraInputLines?: TemplateInputLine[];
+  extraDerivedLines?: TemplateFormulaLine[];
+  extraRatios?: TemplateFormulaLine[];
+  extractionMap?: Record<string, string>;
+  [key: string]: unknown;
+};
+export type FinancialTemplateRecord = MasterRecordRow<FinancialTemplatePayload>;
+
+export const financialTemplates = {
+  active: () => masters.list("FINANCIAL_TEMPLATE") as Promise<FinancialTemplateRecord[]>,
+  /** The FINANCIAL_TEMPLATE slice of the shared maker-checker queue. */
+  pending: async (): Promise<FinancialTemplateRecord[]> => {
+    const all = (await masters.pending()) as FinancialTemplateRecord[];
+    return (all || []).filter((r) => r.masterType === "FINANCIAL_TEMPLATE");
+  },
+  /** Maker-submit. config-service validates every formula before the draft is queued. */
+  submit: (
+    body: { recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string },
+    actor: string,
+  ) => masters.submit("FINANCIAL_TEMPLATE", body, actor) as Promise<FinancialTemplateRecord>,
+  approve: (id: number, actor: string) => masters.approve(id, actor) as Promise<FinancialTemplateRecord>,
+  reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
+};
+// ---- [R9-E] end
+// ---- [R9-F] Guided rating questionnaire · ETB auto-fill · rating explainability ----
+// Appended as one contiguous block so a parallel unit's additions here merge trivially.
+
+/** One answer to submit. itemIndex/itemFieldKey only for ITERATIVE questions. */
+export type QuestionnaireAnswer = {
+  questionKey: string;
+  itemIndex?: number | null;
+  itemFieldKey?: string | null;
+  value: string;
+};
+
+/**
+ * The guided dynamic questionnaire over the deal's resolved MODEL_DEFINITION.
+ * `view` / `answerStep` / `confirm` carry NO AI gate — they are fully usable with every
+ * AI capability switched off. Only `autofill` is governed (403 when `model-scoring` is
+ * disabled), and its suggestions are advisory until `confirmSuggestion` is called.
+ */
+export const questionnaire = {
+  view: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire`, "GET"),
+  answerStep: (ref: string, sectionKey: string, answers: QuestionnaireAnswer[], actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/steps/${encodeURIComponent(sectionKey)}`,
+              "POST", { answers }, actor),
+  confirm: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/confirm`, "POST", undefined, actor),
+  // ---- advisory ETB auto-fill (governed) + the human gate ----
+  autofill: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/autofill`, "POST", undefined, actor),
+  suggestions: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions`, "GET"),
+  confirmSuggestion: (ref: string, id: number, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/confirm`,
+              "POST", undefined, actor),
+  rejectSuggestion: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/reject`,
+              "POST", { reason }, actor),
+  confirmAllSuggestions: (ref: string, ids: number[] | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/confirm`,
+              "POST", { ids: ids ?? [] }, actor),
+};
+
+/**
+ * Rating explainability. `explain` is a pure read whose every figure is recomputed from
+ * the rating's persisted scoreBreakdown — deterministic, never narrated. `narrative` adds
+ * advisory prose on top (audit.ai; aiDrafted=false when no model is configured).
+ * The reference endpoints record a risk-entity manual reference as audited data.
+ */
+export const ratingExplain = {
+  explain: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain`, "GET"),
+  narrative: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain/narrative`, "POST", undefined, actor),
+  references: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "GET"),
+  referenceTypes: () => call<string[]>("/risk/api/risk/rating/references/types", "GET"),
+  recordReference: (
+    ref: string,
+    body: {
+      referenceType: string; referenceLabel?: string; referenceValue: string;
+      referenceSource?: string; referenceAsOf?: string; justification: string;
+    },
+    actor: string,
+  ) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "POST", body, actor),
+  withdrawReference: (id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/rating/references/${id}/withdraw`, "POST", { reason }, actor),
+};
+// ---- [R9-F] end ----
+// ---- [R9-K] source-system auto-populate · inbound DMS · news / adverse-media feed ----
+// All three ride the canonical ingestion contract (Envelope → validate/map → idempotency guard)
+// with PUSH (an external caller POSTs a raw vendor payload) and PULL (Helix fetches out). PULL is
+// SIMULATED by default — no `helix.<feed>.base-url` configured means no external egress and a
+// provenance vendor marked `simulated-…`.
+//
+// Governance: an ingested value is ADVISORY with per-field provenance and is NOT the authoritative
+// borrower-profile value. `run` / `pullRegistry` / `pullGst` / `deriveBureau` write ZERO profile
+// fields (the run echoes `profileFieldsWritten: 0`); only `acceptField` — a named human's act —
+// writes one, and only for the field accepted. `reviewNews` dispositions an advisory signal and
+// touches nothing else: no screening hit is created or resolved, no rating/grade/KYC state moves.
+export const sourceFeeds = {
+  // auto-populate the borrower profile
+  run: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate`, "POST", undefined, actor),
+  pullRegistry: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/registry/pull`, "POST", undefined, actor),
+  pullGst: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/gst/pull`, "POST", undefined, actor),
+  deriveBureau: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate/bureau`, "POST", undefined, actor),
+  fields: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/autopopulate/fields${all ? "?all=true" : ""}`, "GET"),
+  populatableFields: () =>
+    call<string[]>("/counterparty/api/counterparties/autopopulate/populatable-fields", "GET"),
+  acceptField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/accept`, "POST", { note }, actor),
+  rejectField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/reject`, "POST", { note }, actor),
+  // inbound DMS — the bytes land in the existing governed document store, with provenance
+  pullDocument: (id: number, docType: string, actor: string) =>
+    call<any>(
+      `/counterparty/api/counterparties/${id}/ingest/document/pull?docType=${encodeURIComponent(docType)}`,
+      "POST", undefined, actor),
+  sourceDocuments: (id: number) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/source-documents`, "GET"),
+  // news / adverse media — advisory signals, never screening
+  pullNews: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/news/pull`, "POST", undefined, actor),
+  news: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/news${all ? "?all=true" : ""}`, "GET"),
+  reviewNews: (signalId: number, disposition: string, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/news/${signalId}/review`, "POST", { disposition, note }, actor),
+};
+// ---- [/R9-K] ----
+// ---- [R9-J] ICR country review — multi-FI tagged, simultaneous renewal ----
+// A country's institutional-credit-risk review across every FI tagged to it by the FI_ICR deal
+// structure tag AND its counterparty country of record, plus the ONE governed action that renews
+// those lines together with a per-FI outcome. Every figure is quoted from limit-service /
+// risk-service; the commentary is advisory and human-confirmed.
+export const icrCountryReview = {
+  countries: () => call<any[]>("/decision/api/icr/countries", "GET"),
+  list: (country?: string) =>
+    call<any[]>(`/decision/api/icr/reviews${country ? `?country=${encodeURIComponent(country)}` : ""}`, "GET"),
+  get: (reviewRef: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}`, "GET"),
+  create: (body: { country: string; jurisdiction?: string; currency?: string; asOf?: string }, actor: string) =>
+    call<any>("/decision/api/icr/reviews", "POST", body, actor),
+  draftCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary`, "POST", undefined, actor),
+  confirmCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary/confirm`, "POST", undefined, actor),
+  propose: (reviewRef: string, body: { lines: any[]; note?: string }, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/propose`, "POST", body, actor),
+  decide: (reviewRef: string, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/decide`, "POST", { note }, actor),
+};
+// ---- [R9-J] end ----
+// ---- [R9-D] appended: Company Rating report (the per-obligor rating DOCUMENT) ----
+// Backed by risk-service GET /api/risk/{ref}/company-rating. Read-only ASSEMBLY: every figure is
+// quoted verbatim from an authoritative row, so the grade/PD/LGD/EAD reconcile field-for-field with
+// risk.rating(ref). A named actor is REQUIRED (the run is stamped into the audit trail) and must
+// hold a report-run role — same governance as reports.run / ratingTransitions.matrix.
+//
+// Sections carry their OWN status so a degraded upstream is visible rather than rendering as absent
+// data: AVAILABLE | NOT_APPLICABLE (the source is healthy but has nothing for this subject, e.g. the
+// deal is not booked so there is no Customer-360) | UNAVAILABLE (the source could not be read). A
+// non-AVAILABLE section's payload field is ALWAYS null — `history` included, which is null rather
+// than [] when it could not be read — so `payload != null` is exactly equivalent to
+// `status === "AVAILABLE"` and an outage can never be mistaken for an empty result.
+export type CompanyRatingSectionStatus = "AVAILABLE" | "NOT_APPLICABLE" | "UNAVAILABLE";
+export type CompanyRatingSection = {
+  key: string; label: string; status: CompanyRatingSectionStatus;
+  source: string; detail: string | null;
+};
+export type CompanyRatingObligor = {
+  counterpartyRef: string | null; counterpartyName: string | null; jurisdiction: string | null;
+  segment: string | null; sector: string | null; facilityType: string | null;
+  requestedAmount: number; currency: string | null; tenorMonths: number;
+  secured: boolean; collateralType: string | null; collateralValue: number; spreadConfirmed: boolean;
+};
+export type CompanyRatingGrade = {
+  modelGrade: string; finalGrade: string; modelScore: number; pd: number; lgd: number; ead: number;
+  gradeSource: string | null; pdSource: string | null; lgdSource: string | null;
+  scorecardSource: string | null; philosophy: string | null; investmentGrade: boolean;
+  ratedAt: string | null; scoringRuns: number;
+};
+export type CompanyRatingFactor = {
+  factor: string; value: number; score: number; weight: number;
+  contribution: number; recomputedContribution: number; contributionShare: number;
+};
+export type CompanyRatingScorecard = {
+  factors: CompanyRatingFactor[]; weightTotal: number; contributionTotal: number;
+  totalScore: number; contributionVariance: number; internallyConsistent: boolean;
+  quantitativeSource: Record<string, any>;
+};
+export type CompanyRatingProvenance = {
+  overridden: boolean; overrideNotches: number; reasonCode: string | null; overrideNote: string | null;
+  overriddenBy: string | null; escalated: boolean; approvalRequired: boolean | null;
+  requiredAuthority: string | null; approvalStatus: string; confirmed: boolean;
+  confirmedBy: string | null; confirmedAt: string | null;
+};
+export type CompanyRatingCapital = {
+  jurisdiction: string | null; exposureClass: string | null; ead: number;
+  baseRiskWeight: number; appliedRiskWeight: number; rwa: number; capitalRequired: number;
+  capitalRatio: number; rwaDensity: number; collateralHaircut: number;
+  securedPortion: number; unsecuredPortion: number;
+  capitalPack: string | null; ecraPack: string | null; computedAt: string | null;
+};
+export type CompanyRatingPricing = {
+  recommendedRate: number; raroc: number; hurdleRaroc: number; belowHurdle: boolean;
+  expectedLoss: number; capitalCharge: number; costOfFundsAmount: number; opexAmount: number;
+  ead: number; computedAt: string | null;
+};
+export type CompanyRatingPeerMetric = {
+  metric: string; label: string; p25: number; p50: number; p75: number; mean: number;
+  count: number; subjectValue: number | null; subjectPercentile: number | null;
+};
+export type CompanyRatingPeers = {
+  basis: string | null; segment: string | null; sector: string | null; cohortSize: number;
+  metrics: CompanyRatingPeerMetric[]; note: string | null;
+};
+export type CompanyRatingMovement = {
+  at: string | null; event: string; source: string; fromGrade: string | null; toGrade: string | null;
+  notches: number | null; reasonCode: string | null; actor: string | null; actorType: string | null;
+  pd: number | null; score: number | null; note: string | null;
+};
+export type CompanyRatingReport = {
+  applicationReference: string; generatedAt: string; generatedBy: string;
+  deterministic: boolean; aiInvolved: boolean; basis: string;
+  obligor: CompanyRatingObligor | null;
+  rating: CompanyRatingGrade;
+  scorecard: CompanyRatingScorecard | null;
+  provenance: CompanyRatingProvenance;
+  capital: CompanyRatingCapital | null;
+  pricing: CompanyRatingPricing | null;
+  peers: CompanyRatingPeers | null;
+  obligorRollup: Record<string, any> | null;
+  history: CompanyRatingMovement[] | null;
+  sections: CompanyRatingSection[];
+};
+export const companyRating = {
+  get: (ref: string, actor: string) =>
+    call<CompanyRatingReport>(
+      `/risk/api/risk/${encodeURIComponent(ref)}/company-rating`, "GET", undefined, actor),
+};
+// ---- [R9-D] end

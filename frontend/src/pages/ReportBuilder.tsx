@@ -10,12 +10,24 @@
  * The drag-and-drop is purely a nicer way to assemble the SAME query object the
  * backend already accepts (see buildDefinition) — the report run/save payloads
  * are unchanged.
+ *
+ * The SAVED-REPORT RUNNER closes the other half of the loop: an approved
+ * REPORT_DEFINITION is executed BY KEY (`GET /portfolio/api/reports/{key}/run`),
+ * which loads the governed master server-side rather than trusting a definition
+ * posted from the browser. The seeded RBI returns and the rating reports are real
+ * saved definitions, so this is the regulatory-return runner too. "Load into
+ * builder" copies an approved definition into the zones so it can be inspected or
+ * used as the starting point for a new one — a load never runs and never mutates
+ * the saved master.
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { masters, reports, ReportDefinition, ReportResult } from "../api";
+import {
+  masters, reports, savedReports, ReportDefinition, ReportResult, SavedReport,
+} from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GovFlow, InfoDot, Select, useAsync,
+  Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge,
+  InfoDot, Select, useAsync,
 } from "../ui";
 
 type FieldMeta = { name: string; type: string; dimension: boolean; measure: boolean };
@@ -74,8 +86,15 @@ export default function ReportBuilder() {
   const [sortDir, setSortDir] = useState<"ASC" | "DESC">("DESC");
   const [limit, setLimit] = useState<number>(100);
   const [result, setResult] = useState<ReportResult | null>(null);
+  // What produced `result` — so the Result card can never mislabel a saved run as a preview.
+  const [resultSource, setResultSource] = useState<string>("");
   const [running, setRunning] = useState(false);
   const [recordKey, setRecordKey] = useState("");
+
+  // ---- saved-report runner (ACTIVE REPORT_DEFINITION masters, executed by key) ----
+  const saved = useAsync(() => savedReports.active(), []);
+  const [savedKey, setSavedKey] = useState<string>("");
+  const [runningSaved, setRunningSaved] = useState(false);
 
   // ---- drag-and-drop state ----
   // dragRef is the authoritative payload read on drop; the two states drive the
@@ -117,6 +136,7 @@ export default function ReportBuilder() {
       setRunning(true);
       const r = await reports.run(buildDefinition(), actor);
       setResult(r);
+      setResultSource(`inline preview · ${title || "untitled"}`);
     } catch (e: any) {
       notify(e.message || "Run failed", true);
     } finally { setRunning(false); }
@@ -131,7 +151,63 @@ export default function ReportBuilder() {
         payload: buildDefinition(),
       }, actor);
       notify(`Saved as REPORT_DEFINITION/${key} (PENDING_APPROVAL · id ${m.id})`);
+      saved.reload();   // it appears in the runner once a checker approves it
     } catch (e: any) { notify(e.message || "Save failed", true); }
+  }
+
+  const savedRec: SavedReport | null = useMemo(
+    () => (saved.data || []).find((r) => r.recordKey === savedKey) || null,
+    [saved.data, savedKey],
+  );
+
+  /**
+   * Execute the picked definition BY KEY. The definition is loaded from the governed master
+   * SERVER-SIDE, so what runs is the approved version of record — not whatever this browser
+   * happens to be holding.
+   */
+  async function runSaved() {
+    if (!savedKey) { notify("Pick a saved report first", true); return; }
+    try {
+      setRunningSaved(true);
+      const r = await savedReports.run(savedKey, actor);
+      setResult(r);
+      setResultSource(`saved definition · ${savedKey}${savedRec ? ` · v${savedRec.version}` : ""}`);
+    } catch (e: any) {
+      notify(e.message || "Saved report failed", true);
+    } finally { setRunningSaved(false); }
+  }
+
+  /**
+   * Copy a saved definition into the builder zones. Read-only with respect to the master —
+   * editing here and saving under the SAME record key submits a new version through
+   * maker-checker like any other edit.
+   */
+  function loadSavedIntoBuilder() {
+    const rec = savedRec;
+    if (!rec) { notify("Pick a saved report first", true); return; }
+    const def = rec.payload || ({} as ReportDefinition);
+    if (def.dataset && !(dsList || []).some((d: any) => d.key === def.dataset)) {
+      notify(`Dataset "${def.dataset}" is no longer registered — load it with care`, true);
+    }
+    setDatasetKey(def.dataset || "");
+    setTitle(def.title || rec.recordKey);
+    setDimensions([...(def.dimensions || [])]);
+    setMeasures(
+      (def.measures || []).length > 0
+        ? (def.measures || []).map((m) => ({ field: m.field, agg: m.agg, as: m.as }))
+        : [{ field: "*", agg: "COUNT", as: "count" }],
+    );
+    setFilters((def.filters || []).map((f) => ({
+      field: f.field,
+      op: f.op,
+      // Reverse of parseFilterValue: a list/tuple value round-trips as the CSV the editor takes.
+      value: Array.isArray(f.value) ? f.value.join(", ") : String(f.value ?? ""),
+    })));
+    setSortBy(def.sort?.[0]?.by || "");
+    setSortDir((def.sort?.[0]?.dir as "ASC" | "DESC") || "DESC");
+    setLimit(typeof def.limit === "number" ? def.limit : 100);
+    setRecordKey(rec.recordKey);
+    notify(`Loaded ${rec.recordKey} (v${rec.version}) into the builder — nothing has run`);
   }
 
   // ---- zone mutations (shared by drag and the keyboard "add" buttons) ----
@@ -242,13 +318,73 @@ export default function ReportBuilder() {
         </span>
       </div>
 
+      <Card
+        title="Saved reports"
+        sub="Approved REPORT_DEFINITION masters, executed BY KEY — the server loads the governed definition, so what runs is the version of record. Includes the seeded RBI regulatory returns and the rating reports."
+        right={<HumanBadge label="APPROVED DEFINITIONS ONLY" />}
+      >
+        {saved.loading
+          ? <div className="loading">Loading saved definitions…</div>
+          : (saved.data || []).length === 0
+            ? (
+              <EmptyState
+                title="No approved definitions yet"
+                sub="Build one below and Save it — it appears here once a checker approves it (SoD: approver ≠ maker)."
+              />
+            )
+            : (
+              <>
+                <div className="btnrow" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <Select
+                    className="select"
+                    value={savedKey}
+                    onChange={setSavedKey}
+                    placeholder="— pick a saved report —"
+                    options={(saved.data || []).map((r) => ({
+                      code: r.recordKey,
+                      label: `${r.recordKey} — ${r.payload?.title || "(untitled)"}`,
+                    }))}
+                  />
+                  <Button kind="primary" busy={runningSaved} onClick={runSaved}>Run saved report</Button>
+                  <Button kind="subtle" onClick={loadSavedIntoBuilder}>Load into builder</Button>
+                  <Badge>{(saved.data || []).length} active</Badge>
+                </div>
+                {savedRec && (
+                  <div className="prov" style={{ marginTop: 8 }}>
+                    <b>{savedRec.payload?.title || savedRec.recordKey}</b>{" "}
+                    <span className="muted">
+                      v{savedRec.version}
+                      {savedRec.jurisdiction ? ` · ${savedRec.jurisdiction}` : ""}
+                      {savedRec.maker ? ` · maker ${savedRec.maker}` : ""}
+                      {savedRec.checker ? ` · checker ${savedRec.checker}` : ""}
+                    </span>
+                    <div className="mono" style={{ fontSize: 11, marginTop: 4 }}>
+                      {savedRec.payload?.dataset || "—"}
+                      {" · rows: "}{(savedRec.payload?.dimensions || []).join(", ") || "(none)"}
+                      {" · measures: "}
+                      {(savedRec.payload?.measures || []).map((m) => `${m.agg}(${m.field}) as ${m.as}`).join(", ") || "(count)"}
+                      {(savedRec.payload?.filters || []).length > 0 && (
+                        <>
+                          {" · where: "}
+                          {(savedRec.payload?.filters || [])
+                            .map((f) => `${f.field} ${f.op} ${Array.isArray(f.value) ? f.value.join("|") : f.value}`)
+                            .join(" AND ")}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+      </Card>
+
       <Card title="Builder" sub="Drag fields into the zones (or use the ＋ buttons). Live preview reruns on each Run; nothing is persisted until you Save.">
         <div className="grid cols-2">
           <Field label="Dataset">
             <Select className="select" value={datasetKey} onChange={(v) => {
               setDatasetKey(v);
               setDimensions([]); setMeasures([{ field: "*", agg: "COUNT", as: "deals" }]);
-              setFilters([]); setSortBy(""); setResult(null);
+              setFilters([]); setSortBy(""); setResult(null); setResultSource("");
             }}
               options={(dsList || []).map((d: any) => ({ code: d.key, label: d.label }))} />
           </Field>
@@ -470,7 +606,8 @@ export default function ReportBuilder() {
       </Card>
 
       {result && (
-        <Card title="Result" sub={`${result.returnedRows} of ${result.scannedRows} rows · deterministic — read-only.`}
+        <Card title="Result"
+          sub={`${resultSource ? `${resultSource} · ` : ""}${result.returnedRows} of ${result.scannedRows} rows · deterministic — read-only.`}
           right={<DeterministicBadge label="DETERMINISTIC" />}>
           {result.rows.length === 0
             ? <EmptyState title="No rows" sub="Filters returned an empty set." />

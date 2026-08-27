@@ -29,12 +29,15 @@ public class NotificationController {
     private final NotificationService notifications;
     private final AuditService audit;
     private final ObjectProvider<QueryService> queries;
+    private final ObjectProvider<NotificationTemplateResolver> templates;
 
     public NotificationController(NotificationService notifications, AuditService audit,
-                                  ObjectProvider<QueryService> queries) {
+                                  ObjectProvider<QueryService> queries,
+                                  ObjectProvider<NotificationTemplateResolver> templates) {
         this.notifications = notifications;
         this.audit = audit;
         this.queries = queries;
+        this.templates = templates;
     }
 
     @GetMapping
@@ -90,6 +93,30 @@ public class NotificationController {
                                @RequestBody(required = false) ActionRequest req,
                                @RequestHeader(value = "X-Actor", defaultValue = "external") String actor) {
         return notifications.recordAction(token, req == null ? null : req.comment(), actor);
+    }
+
+    // -------- per-STAGE template bindings (R9-G); read-only projection of the EMAIL_TEMPLATE master
+
+    /**
+     * Every stage↔template binding declared by the {@code EMAIL_TEMPLATE} master (payload
+     * {@code stage} / {@code stages}), in stable (stage, templateKey) order. Read-only; feeds the
+     * stage-binding administration screen. Empty list when no resolver bean exists or nothing is
+     * bound — never an error.
+     */
+    @GetMapping("/stage-bindings")
+    public List<NotificationTemplateResolver.StageBinding> stageBindings() {
+        NotificationTemplateResolver r = templates.getIfAvailable();
+        return r == null ? List.of() : r.stageBindings();
+    }
+
+    /**
+     * Drops the cached EMAIL_TEMPLATE / NOTIFICATION_ROUTE snapshot so a just-approved master edit
+     * (new template, or a new stage binding on an existing one) applies immediately rather than
+     * after the TTL. Mirrors {@code POST /api/governance/ai/cache/invalidate}.
+     */
+    @PostMapping("/template-cache/invalidate")
+    public Map<String, Object> invalidateTemplateCache() {
+        return Map.of("invalidated", notifications.invalidateTemplateCache());
     }
 
     /**

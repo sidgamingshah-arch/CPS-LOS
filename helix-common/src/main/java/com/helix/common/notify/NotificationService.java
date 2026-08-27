@@ -19,6 +19,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +110,51 @@ public class NotificationService {
     @Transactional
     public Notification enqueue(Enqueue cmd, String actor) {
         return enqueue(cmd, actor, null);
+    }
+
+    /**
+     * Fail-soft enqueue: the shared form of the {@code safeNotify} wrapper every caller writes by
+     * hand. Returns empty instead of propagating, so a notification cannot fail the business
+     * operation that triggered it.
+     *
+     * <p><b>Exactly what this does and does not guarantee.</b> The failure mode that actually
+     * happens in production — the transport cannot deliver — never reaches here: {@link
+     * #dispatchAndRecord} catches it and the row is persisted {@code FAILED}, so the caller's
+     * transaction commits with the failure recorded. This wrapper additionally absorbs
+     * PRE-PERSISTENCE failures (template resolution, token rendering, recipient routing), which is
+     * the case the {@code Optional.empty()} return exists for.</p>
+     *
+     * <p>It deliberately does NOT promise to rescue a failure at the persistence layer. This method
+     * joins the caller's transaction — SQLite is single-writer, so {@code REQUIRES_NEW} would
+     * deadlock the one-connection pool — and per the JPA contract an {@code EntityManager} must be
+     * discarded once it has thrown, so a failed {@code repo.save} leaves the transaction
+     * rollback-only and the caller's own commit will fail. That is the honest outcome: better than
+     * committing business rows through a broken session. Callers should describe their guarantee in
+     * those terms rather than as "any notification failure is survivable".</p>
+     */
+    @Transactional
+    public Optional<Notification> enqueueFailSoft(Enqueue cmd, String actor) {
+        try {
+            return Optional.ofNullable(enqueue(cmd, actor, null));
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({}) — business operation unaffected",
+                    cmd == null ? "(null)" : cmd.eventType(), e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Drops the cached {@code EMAIL_TEMPLATE} / {@code NOTIFICATION_ROUTE} snapshot so a
+     * just-approved master edit (a new template, or a new stage binding on an existing one) takes
+     * effect immediately instead of after the TTL. Mirrors
+     * {@code POST /api/governance/ai/cache/invalidate}. Never throws; a no-op where no resolver
+     * bean exists (config-service base-url unset).
+     */
+    public boolean invalidateTemplateCache() {
+        NotificationTemplateResolver r = resolver.getIfAvailable();
+        if (r == null) return false;
+        r.invalidate();
+        return true;
     }
 
     /**

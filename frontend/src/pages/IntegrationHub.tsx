@@ -3,9 +3,10 @@
  *
  * Three read-only panels, honestly framed:
  *   1. Inbound connectors  — the canonical ingestion contract (com.helix.common.ingest):
- *      Credit Bureau / CRM / Sanctions-Screening / Core-Banking / Market-Data. Activity is
- *      sourced from the append-only audit trail (counterparty + portfolio + origination
- *      services), never a bespoke connector-status store.
+ *      Credit Bureau / CRM / Sanctions-Screening / Core-Banking / Market-Data / Corporate
+ *      Registry / GST-Tax / Source-DMS / News-Adverse-Media. Activity is sourced from the
+ *      append-only audit trail (counterparty + portfolio + origination services), never a
+ *      bespoke connector-status store.
  *   2. Outbound feeds      — the symmetric export contract (com.helix.common.export):
  *      ERM / Finance-GL / CPR / CRILC idempotent batches, reusing the exports client.
  *   3. Event / activity     — the immutable audit stream filtered to SYSTEM + ingest +
@@ -80,10 +81,30 @@ const CONNECTORS: Connector[] = [
     key: "marketdata", kind: "Market Data", svc: "origination", match: /MARKET_DATA/,
     blurb: "Instrument quotes revalue bound collateral — deterministic; the human apply-gate still writes the value.",
   },
+  // ---- [R9-K] source-system auto-populate · inbound DMS · news feed ----
+  {
+    key: "registry", kind: "Corporate Registry", svc: "counterparty", match: /REGISTRY_INGESTED|AUTOPOPULATE/,
+    blurb: "Company-master pull that auto-populates borrower-profile fields — advisory with per-field provenance; a named human accepts before anything reaches the profile.",
+  },
+  {
+    key: "gsttax", kind: "GST / Tax Registration", svc: "counterparty", match: /GST_INGESTED/,
+    blurb: "Tax-registration lookup — evidences the commencement date and tax residency; turnover is kept as provenance, never turned into a figure.",
+  },
+  {
+    key: "sourcedms", kind: "Source DMS (inbound)", svc: "counterparty", match: /SOURCE_DOCUMENT/,
+    blurb: "Documents fetched from source systems land in the SAME governed DMS as human uploads, with provenance — evidence only.",
+  },
+  {
+    key: "news", kind: "News / Adverse Media", svc: "counterparty", match: /NEWS_/,
+    blurb: "Advisory signals raised for named-human review. Strictly separate from screening: never creates, clears or reopens a hit.",
+  },
+  // ---- [/R9-K] ----
 ];
 
 // SYSTEM + ingest + export event families for the activity stream.
-const EVENT_FAMILY = /INGEST|BUREAU|CRM|SCREENING|CORE_BANKING|MARKET_DATA|EXPORT/;
+// [R9-K] adds REGISTRY / GST / NEWS / SOURCE_DOCUMENT / AUTOPOPULATE to the stream.
+const EVENT_FAMILY =
+  /INGEST|BUREAU|CRM|SCREENING|CORE_BANKING|MARKET_DATA|EXPORT|REGISTRY|GST|NEWS|SOURCE_DOCUMENT|AUTOPOPULATE/;
 
 // A connector is "healthy" (green) if it has ingest activity within this window.
 const RECENT_DAYS = 30;

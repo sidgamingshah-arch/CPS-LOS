@@ -209,7 +209,7 @@ export default function DecisionCockpit() {
                     {rating.overridden && (
                       <>
                         <div className="k">Override</div>
-                        <div className="v">{rating.overrideNotches > 0 ? "+" : ""}{rating.overrideNotches} notch · {rating.reasonCode}</div>
+                        <div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div>
                       </>
                     )}
                   </div>

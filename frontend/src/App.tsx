@@ -62,7 +62,13 @@ import Casework from "./pages/Casework";
 import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
 import RatingTransitions from "./pages/RatingTransitions";
+// ---- [R9-D] Company Rating report (per-obligor rating document) ----
+import CompanyRating from "./pages/CompanyRating";
+// ---- [R9-D] end ----
 import ModelBuilder from "./pages/ModelBuilder";
+// ---- [R9-E] visual Formula Builder (FINANCIAL_TEMPLATE formula authoring) ----
+import FormulaBuilder from "./pages/FormulaBuilder";
+// ---- [R9-E] end
 import Projections from "./pages/Projections";
 import Committee from "./pages/Committee";
 import Coi from "./pages/Coi";
@@ -73,8 +79,17 @@ import Annexures from "./pages/Annexures";
 import IpNotes from "./pages/IpNotes";
 import BankingAsr from "./pages/BankingAsr";
 import PostureChip from "./pages/PostureChip";
+// ---- [R9-K] source-system auto-populate · inbound DMS · news feed ----
+import SourceFeeds from "./pages/SourceFeeds";
+// ---- [/R9-K] ----
+// ---- [R9-J] ICR country review (multi-FI tagged, simultaneous renewal) ----
+import IcrCountryReview from "./pages/IcrCountryReview";
+// ---- [R9-J] end ----
 import NotificationBell from "./notification-center";
 import { prefetchAllCodes } from "./code-values";
+// ---- [R9-F] guided rating questionnaire ----
+import RatingQuestionnaire from "./pages/RatingQuestionnaire";
+// ---- [R9-F] end ----
 
 /**
  * Navigation grouped by the credit-lifecycle spine (counterparty → origination →
@@ -109,6 +124,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "spreading", label: "Financial Spreading" },
       { key: "bankingasr", label: "Banking ASR" },
       { key: "docintel", label: "Doc Intelligence" },
+      // ---- [R9-K] ----
+      { key: "sourcefeeds", label: "Source Feeds" },
+      // ---- [/R9-K] ----
     ],
   },
   {
@@ -138,6 +156,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "limits", label: "Limits" },
       { key: "disbursement", label: "Disbursement · CPs" },
       { key: "drawingpower", label: "Drawing Power" },
+      // ---- [R9-J] ----
+      { key: "icrcountry", label: "Country ICR Review" },
+      // ---- [R9-J] end ----
     ],
   },
   {
@@ -154,6 +175,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "mis", label: "MIS · Reports" },
       { key: "reportbuilder", label: "Ad-hoc Reports" },
       { key: "ratingtransitions", label: "Rating Transitions" },
+      // ---- [R9-D] the fifth rating report: the per-obligor rating document ----
+      { key: "companyrating", label: "Company Rating" },
+      // ---- [R9-D] end ----
       { key: "workflowtracker", label: "Workflow Tracker" },
       { key: "casework", label: "Delegation · Casework" },
       { key: "tatreports", label: "TAT · MIS Reports" },
@@ -167,6 +191,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "masters", label: "Master Data" },
       { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
       { key: "modelbuilder", label: "Model Builder" },
+      // ---- [R9-E] ----
+      { key: "formulabuilder", label: "Formula Builder" },
+      // ---- [R9-E] end
       { key: "approvalrules", label: "Approval Rules" },
       { key: "integrationhub", label: "Integration Hub" },
       { key: "governance", label: "AI Governance" },
@@ -177,6 +204,14 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
 ];
+
+// ---- [R9-F] guided rating questionnaire — registered by APPENDING to the owning group
+// rather than editing the literal above, so parallel additions here merge without conflict.
+// Deliberately NOT added to AI_BY_NAV: the questionnaire is a HUMAN surface that must stay
+// reachable with every AI capability switched off (only its auto-fill panel is AI-gated).
+NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
+  .push({ key: "ratingquestionnaire", label: "Rating Questionnaire" });
+// ---- [R9-F] end ----
 
 /** Flat key→label lookup derived from the groups (topbar title). */
 const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
@@ -229,6 +264,9 @@ const CRUMB: Record<string, string> = {
   mis: "Composition · RAROC variance · ECL · ageing · watchlist",
   reportbuilder: "Self-service · whitelisted datasets · maker-checker on saved defs · deterministic figures",
   ratingtransitions: "Rating transition matrix · origination → current over booked exposures (not period-over-period) · AAA..D ladder-ordered axes · deterministic, read-only",
+  // ---- [R9-D] ----
+  companyrating: "Company Rating document · grade with PD/LGD/EAD · scorecard factors · override & approval provenance · capital · pricing · peers · grade history · ASSEMBLED, never recomputed · print/PDF",
+  // ---- [R9-D] end ----
   workflowtracker: "Lifecycle from WORKFLOW_DEFINITION pack · humanGate / autonomy guard · SLA",
   casework: "Delegation & casework · inbox + team roll-up · queues + claim · reassign / send-back / complete / withdraw · round-robin & OOO delegation · per-task TAT timeline · server-enforced SoD",
   tatreports: "TAT / MIS over the case & query layer · cycle time · SLA breach · rework · throughput · deterministic",
@@ -238,6 +276,9 @@ const CRUMB: Record<string, string> = {
   masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
   borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
+  // ---- [R9-E] ----
+  formulabuilder: "Visual FINANCIAL_TEMPLATE authoring · extra input/derived lines + ratios · references inserted from the resolved chart · MIN/MAX/ABS/ROUND/IF + ^ + comparisons · live validation mirroring the server's authoring gate · dry run against a real deal's period (never persisted) · maker-checker",
+  // ---- [R9-E] end
   integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
   governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
   llmconfig: "Governed LLM chokepoint · provider / model / limits / per-capability overrides · API key write-only (never returned) · provider none = fully deterministic · save invalidates every service cache",
@@ -248,7 +289,35 @@ const CRUMB: Record<string, string> = {
   notifications: "Outbound notification outbox · EMAIL_TEMPLATE-rendered · SYSTEM · idempotent",
   audit: "Immutable, examiner-ready trail",
   workspace: "Deal workspace — AI-executed, human-gated",
+  // ---- [R9-K] ----
+  sourcefeeds: "Source-system auto-populate · registry / GST-tax / bureau → advisory profile fields with per-field provenance · human accept is the only authoritative write · source documents into the governed DMS · news / adverse-media signals (never screening)",
+  // ---- [/R9-K] ----
+  // ---- [R9-J] ----
+  icrcountry: "Country ICR review · FIs tagged by the FI_ICR structure tag ∧ counterparty country · deterministic quoted line/utilisation/rating/expiry · simultaneous renewal with a per-FI outcome · maker-checker + combined-band escalation · PARTIAL when one FI is blocked",
+  // ---- [R9-J] end ----
 };
+
+// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
+// Registered by mutation rather than by editing the literals above, so this unit's screen is one
+// contiguous additive block (NAV / SCREENS are derived eagerly from NAV_GROUPS, hence all three are
+// extended together). ESM hoists the import, so declaring it here is equivalent to a top import.
+import DocVersions from "./pages/DocVersions";
+
+const R9G_DOCVERSIONS: NavItem = { key: "docversions", label: "Doc Versions · Stages" };
+const R9G_SECTION = "Assess & Decide";
+NAV_GROUPS.find((g) => g.title === R9G_SECTION)?.items.push(R9G_DOCVERSIONS);
+NAV.push(R9G_DOCVERSIONS);
+SCREENS.push({ section: R9G_SECTION, key: R9G_DOCVERSIONS.key, label: R9G_DOCVERSIONS.label });
+CRUMB[R9G_DOCVERSIONS.key] =
+  "Pre-populated document generation (figures quoted from the source of record) · ordered "
+  + "append-only DMS version chain (immutable, SHA-256 verified, confirm-lock supersede is governed) "
+  + "· per-stage EMAIL_TEMPLATE bindings as master data";
+// ---- [R9-G] end ----
+// ---- [R9-F] guided rating questionnaire — crumb appended, not edited into the map above ----
+CRUMB["ratingquestionnaire"] = "Guided dynamic questionnaire · steps + questions + rules from the "
+  + "MODEL_DEFINITION master · resumable, server-enforced constraints · advisory ETB auto-fill with "
+  + "provenance (AI suggests → human confirms) · rating of record never moves";
+// ---- [R9-F] end ----
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
@@ -596,6 +665,9 @@ export default function App() {
             {view === "coi" && <Coi />}
             {view === "notings" && <Notings />}
             {view === "drawingpower" && <DrawingPower />}
+            {/* ---- [R9-J] ---- */}
+            {view === "icrcountry" && <IcrCountryReview />}
+            {/* ---- [R9-J] end ---- */}
             {view === "notifications" && <Notifications />}
             {view === "pricinglab" && <PricingLab />}
             {view === "monitoring" && <Monitoring />}
@@ -612,6 +684,9 @@ export default function App() {
             {view === "mis" && <Mis />}
             {view === "reportbuilder" && <ReportBuilder />}
             {view === "ratingtransitions" && <RatingTransitions />}
+            {/* ---- [R9-D] ---- */}
+            {view === "companyrating" && <CompanyRating />}
+            {/* ---- [R9-D] end ---- */}
             {view === "workflowtracker" && <WorkflowTracker />}
             {view === "casework" && <Casework />}
             {view === "tatreports" && <TatReports />}
@@ -625,10 +700,21 @@ export default function App() {
             {view === "masters" && <Masters />}
             {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
             {view === "modelbuilder" && <ModelBuilder />}
+            {/* ---- [R9-E] ---- */}
+            {view === "formulabuilder" && <FormulaBuilder />}
+            {/* ---- [R9-E] end ---- */}
             {view === "approvalrules" && <ApprovalRules />}
             {view === "audit" && <AuditLog />}
             {view === "cockpit" && <DecisionCockpit />}
             {view === "workspace" && ref && <DealWorkspace reference={ref} />}
+            {/* ---- [R9-G] pre-populated doc versions · DMS version chain · stage templates ---- */}
+            {view === "docversions" && <DocVersions />}
+            {/* ---- [R9-F] ---- */}
+            {view === "ratingquestionnaire" && <RatingQuestionnaire />}
+            {/* ---- [R9-F] end ---- */}
+            {/* ---- [R9-K] ---- */}
+            {view === "sourcefeeds" && <SourceFeeds />}
+            {/* ---- [/R9-K] ---- */}
           </div>
         </main>
       </div>

@@ -110,6 +110,16 @@ public class DocumentController {
         return documents.metadata(id);
     }
 
+    /**
+     * Integrity verification — recomputes the SHA-256 of the stored bytes and compares it to the
+     * digest captured at store time. Read-only observation (no audit event, nothing mutated); this
+     * is what lets an examiner prove an immutable artifact still holds the bytes that were written.
+     */
+    @GetMapping("/{id}/verify")
+    public DocumentStoreService.Verification verify(@PathVariable Long id) {
+        return documents.verify(id);
+    }
+
     @GetMapping
     public List<StoredDocument> list(@RequestParam(required = false) String subjectRef,
                                      @RequestParam(required = false) String subjectType) {

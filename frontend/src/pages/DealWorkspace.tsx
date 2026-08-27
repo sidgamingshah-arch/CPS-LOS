@@ -341,7 +341,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
                 <div className="k">PD</div><div className="v">{fmt.pct(rating.pd, 2)}</div>
                 <div className="k">LGD</div><div className="v">{fmt.pct(rating.lgd, 0)}</div>
                 <div className="k">EAD</div><div className="v">{fmt.money(rating.ead, "")}</div>
-                {rating.overridden && <><div className="k">Override</div><div className="v">{rating.overrideNotches > 0 ? "+" : ""}{rating.overrideNotches} notch · {rating.reasonCode}</div></>}
+                {rating.overridden && <><div className="k">Override</div><div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div></>}
               </div>
               <div className="gate" style={{ marginTop: 10 }}>HITL gate: analyst proposes, approver confirms. Every override feeds the model-monitoring override-rate signal.</div>
               <div className="btnrow">

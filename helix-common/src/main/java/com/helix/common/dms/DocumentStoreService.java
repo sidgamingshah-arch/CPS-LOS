@@ -91,6 +91,44 @@ public class DocumentStoreService {
         return new Download(doc, content);
     }
 
+    /**
+     * Reads the bytes back WITHOUT stamping a {@code DOCUMENT_RETRIEVED} audit event. For
+     * in-process composition only — a caller that is already stamping its own governed event
+     * (e.g. serving one immutable version out of a document version chain) would otherwise
+     * double-audit the same read. Every externally-reachable download still goes through
+     * {@link #retrieve(Long, String)}.
+     */
+    @Transactional(readOnly = true)
+    public Download retrieveInternal(Long id) {
+        StoredDocument doc = repo.findById(id)
+                .orElseThrow(() -> ApiException.notFound("No document: " + id));
+        return new Download(doc, store.get(doc.getStorageKey()));
+    }
+
+    /**
+     * Integrity check: re-reads the stored bytes and recomputes their SHA-256 against the digest
+     * captured at store time. This is what makes an append-only artifact chain provable — an
+     * immutable version can be shown to still hold exactly the bytes that were written. Read-only
+     * and audit-free (a verification is an observation, not a retrieval).
+     */
+    @Transactional(readOnly = true)
+    public Verification verify(Long id) {
+        StoredDocument doc = repo.findById(id)
+                .orElseThrow(() -> ApiException.notFound("No document: " + id));
+        byte[] content = store.get(doc.getStorageKey());
+        String actual = content == null ? null : sha256Hex(content);
+        long size = content == null ? 0L : content.length;
+        boolean intact = doc.getSha256() != null && doc.getSha256().equals(actual) && size == doc.getSizeBytes();
+        return new Verification(doc.getId(), doc.getFilename(), doc.getStorageBackend(),
+                doc.getSha256(), actual, doc.getSizeBytes(), size, intact);
+    }
+
+    /** Outcome of an integrity verification: expected vs recomputed digest / size. */
+    public record Verification(Long id, String filename, String backend,
+                               String sha256Expected, String sha256Actual,
+                               long sizeBytesExpected, long sizeBytesActual, boolean intact) {
+    }
+
     @Transactional(readOnly = true)
     public StoredDocument metadata(Long id) {
         return repo.findById(id).orElseThrow(() -> ApiException.notFound("No document: " + id));
