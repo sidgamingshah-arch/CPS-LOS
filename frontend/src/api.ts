@@ -2086,3 +2086,68 @@ export const financialTemplates = {
   reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
 };
 // ---- [R9-E] end
+// ---- [R9-F] Guided rating questionnaire · ETB auto-fill · rating explainability ----
+// Appended as one contiguous block so a parallel unit's additions here merge trivially.
+
+/** One answer to submit. itemIndex/itemFieldKey only for ITERATIVE questions. */
+export type QuestionnaireAnswer = {
+  questionKey: string;
+  itemIndex?: number | null;
+  itemFieldKey?: string | null;
+  value: string;
+};
+
+/**
+ * The guided dynamic questionnaire over the deal's resolved MODEL_DEFINITION.
+ * `view` / `answerStep` / `confirm` carry NO AI gate — they are fully usable with every
+ * AI capability switched off. Only `autofill` is governed (403 when `model-scoring` is
+ * disabled), and its suggestions are advisory until `confirmSuggestion` is called.
+ */
+export const questionnaire = {
+  view: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire`, "GET"),
+  answerStep: (ref: string, sectionKey: string, answers: QuestionnaireAnswer[], actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/steps/${encodeURIComponent(sectionKey)}`,
+              "POST", { answers }, actor),
+  confirm: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/confirm`, "POST", undefined, actor),
+  // ---- advisory ETB auto-fill (governed) + the human gate ----
+  autofill: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/autofill`, "POST", undefined, actor),
+  suggestions: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions`, "GET"),
+  confirmSuggestion: (ref: string, id: number, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/confirm`,
+              "POST", undefined, actor),
+  rejectSuggestion: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/reject`,
+              "POST", { reason }, actor),
+  confirmAllSuggestions: (ref: string, ids: number[] | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/confirm`,
+              "POST", { ids: ids ?? [] }, actor),
+};
+
+/**
+ * Rating explainability. `explain` is a pure read whose every figure is recomputed from
+ * the rating's persisted scoreBreakdown — deterministic, never narrated. `narrative` adds
+ * advisory prose on top (audit.ai; aiDrafted=false when no model is configured).
+ * The reference endpoints record a risk-entity manual reference as audited data.
+ */
+export const ratingExplain = {
+  explain: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain`, "GET"),
+  narrative: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain/narrative`, "POST", undefined, actor),
+  references: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "GET"),
+  referenceTypes: () => call<string[]>("/risk/api/risk/rating/references/types", "GET"),
+  recordReference: (
+    ref: string,
+    body: {
+      referenceType: string; referenceLabel?: string; referenceValue: string;
+      referenceSource?: string; referenceAsOf?: string; justification: string;
+    },
+    actor: string,
+  ) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "POST", body, actor),
+  withdrawReference: (id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/rating/references/${id}/withdraw`, "POST", { reason }, actor),
+};
+// ---- [R9-F] end ----

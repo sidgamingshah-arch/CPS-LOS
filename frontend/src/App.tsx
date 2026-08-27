@@ -78,6 +78,9 @@ import BankingAsr from "./pages/BankingAsr";
 import PostureChip from "./pages/PostureChip";
 import NotificationBell from "./notification-center";
 import { prefetchAllCodes } from "./code-values";
+// ---- [R9-F] guided rating questionnaire ----
+import RatingQuestionnaire from "./pages/RatingQuestionnaire";
+// ---- [R9-F] end ----
 
 /**
  * Navigation grouped by the credit-lifecycle spine (counterparty → origination →
@@ -184,6 +187,14 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+// ---- [R9-F] guided rating questionnaire — registered by APPENDING to the owning group
+// rather than editing the literal above, so parallel additions here merge without conflict.
+// Deliberately NOT added to AI_BY_NAV: the questionnaire is a HUMAN surface that must stay
+// reachable with every AI capability switched off (only its auto-fill panel is AI-gated).
+NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
+  .push({ key: "ratingquestionnaire", label: "Rating Questionnaire" });
+// ---- [R9-F] end ----
+
 /** Flat key→label lookup derived from the groups (topbar title). */
 const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
@@ -275,6 +286,11 @@ CRUMB[R9G_DOCVERSIONS.key] =
   + "append-only DMS version chain (immutable, SHA-256 verified, confirm-lock supersede is governed) "
   + "· per-stage EMAIL_TEMPLATE bindings as master data";
 // ---- [R9-G] end ----
+// ---- [R9-F] guided rating questionnaire — crumb appended, not edited into the map above ----
+CRUMB["ratingquestionnaire"] = "Guided dynamic questionnaire · steps + questions + rules from the "
+  + "MODEL_DEFINITION master · resumable, server-enforced constraints · advisory ETB auto-fill with "
+  + "provenance (AI suggests → human confirms) · rating of record never moves";
+// ---- [R9-F] end ----
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
@@ -660,6 +676,9 @@ export default function App() {
             {view === "workspace" && ref && <DealWorkspace reference={ref} />}
             {/* ---- [R9-G] pre-populated doc versions · DMS version chain · stage templates ---- */}
             {view === "docversions" && <DocVersions />}
+            {/* ---- [R9-F] ---- */}
+            {view === "ratingquestionnaire" && <RatingQuestionnaire />}
+            {/* ---- [R9-F] end ---- */}
           </div>
         </main>
       </div>

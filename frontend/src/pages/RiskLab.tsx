@@ -9,6 +9,9 @@ import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
+// ---- [R9-F] rating explainability + risk-entity manual reference (own tab below) ----
+import { RatingExplainPanel } from "./RatingExplain";
+// ---- [R9-F] end ----
 import { useCodes } from "../code-values";
 import { authorityLabel, canRole } from "../authz";
 
@@ -363,6 +366,9 @@ export default function RiskLab() {
           tabs={[
             { key: "rating", label: "Rating & scorecard" },
             { key: "trail", label: "Rating trail" },
+            /* ---- [R9-F] ---- */
+            { key: "explain", label: "Explainability" },
+            /* ---- [R9-F] end ---- */
             { key: "rag", label: "Governance (RAG)" },
             { key: "capital", label: "Capital" },
             { key: "macro", label: "Macro" },
@@ -439,6 +445,16 @@ export default function RiskLab() {
 
           </div>
         )}
+
+        {/* ---- [R9-F] Explainability — deterministic per-factor contributions, band-boundary
+             drivers, distance to the next grade, an advisory narrative beside the unchanged
+             grade, and the risk-entity manual reference. ---- */}
+        {tab === "explain" && (
+          <div role="tabpanel" id="tabpanel-explain" aria-labelledby="tab-explain" className="grid">
+            <RatingExplainPanel reference={ref} dealTitle={dealTitle} />
+          </div>
+        )}
+        {/* ---- [R9-F] end ---- */}
 
         {/* ── Governance (RAG) — the signature AI-advisory ↔ authoritative-unchanged split + RAG assessment ── */}
         {tab === "rag" && (
