@@ -124,9 +124,6 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "spreading", label: "Financial Spreading" },
       { key: "bankingasr", label: "Banking ASR" },
       { key: "docintel", label: "Doc Intelligence" },
-      // ---- [R9-H] advanced collateral journey ----
-      { key: "collateraljourney", label: "Collateral Journey" },
-      // ---- end [R9-H] ----
       // ---- [R9-K] ----
       { key: "sourcefeeds", label: "Source Feeds" },
       // ---- [/R9-K] ----
@@ -292,9 +289,6 @@ const CRUMB: Record<string, string> = {
   notifications: "Outbound notification outbox · EMAIL_TEMPLATE-rendered · SYSTEM · idempotent",
   audit: "Immutable, examiner-ready trail",
   workspace: "Deal workspace — AI-executed, human-gated",
-  // ---- [R9-H] advanced collateral journey ----
-  collateraljourney: "Obligor-level collateral held outside any single deal · multi-borrower allocation capped server-side at the asset's effective value · climate bands (advisory → second-human confirm) · cash margin for derivatives with its own lien/mark · advisory pre/post-disbursement triggers from COLLATERAL_MASTER thresholds · market value still only via the revaluation apply-gate",
-  // ---- end [R9-H] ----
   // ---- [R9-K] ----
   sourcefeeds: "Source-system auto-populate · registry / GST-tax / bureau → advisory profile fields with per-field provenance · human accept is the only authoritative write · source documents into the governed DMS · news / adverse-media signals (never screening)",
   // ---- [/R9-K] ----
@@ -718,9 +712,6 @@ export default function App() {
             {/* ---- [R9-F] ---- */}
             {view === "ratingquestionnaire" && <RatingQuestionnaire />}
             {/* ---- [R9-F] end ---- */}
-            {/* ---- [R9-H] advanced collateral journey ---- */}
-            {view === "collateraljourney" && <CollateralJourney />}
-            {/* ---- end [R9-H] ---- */}
             {/* ---- [R9-K] ---- */}
             {view === "sourcefeeds" && <SourceFeeds />}
             {/* ---- [/R9-K] ---- */}
