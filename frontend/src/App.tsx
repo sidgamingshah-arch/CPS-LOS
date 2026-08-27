@@ -62,6 +62,9 @@ import Casework from "./pages/Casework";
 import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
 import RatingTransitions from "./pages/RatingTransitions";
+// ---- [R9-D] Company Rating report (per-obligor rating document) ----
+import CompanyRating from "./pages/CompanyRating";
+// ---- [R9-D] end ----
 import ModelBuilder from "./pages/ModelBuilder";
 // ---- [R9-E] visual Formula Builder (FINANCIAL_TEMPLATE formula authoring) ----
 import FormulaBuilder from "./pages/FormulaBuilder";
@@ -175,6 +178,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "mis", label: "MIS · Reports" },
       { key: "reportbuilder", label: "Ad-hoc Reports" },
       { key: "ratingtransitions", label: "Rating Transitions" },
+      // ---- [R9-D] the fifth rating report: the per-obligor rating document ----
+      { key: "companyrating", label: "Company Rating" },
+      // ---- [R9-D] end ----
       { key: "workflowtracker", label: "Workflow Tracker" },
       { key: "casework", label: "Delegation · Casework" },
       { key: "tatreports", label: "TAT · MIS Reports" },
@@ -261,6 +267,9 @@ const CRUMB: Record<string, string> = {
   mis: "Composition · RAROC variance · ECL · ageing · watchlist",
   reportbuilder: "Self-service · whitelisted datasets · maker-checker on saved defs · deterministic figures",
   ratingtransitions: "Rating transition matrix · origination → current over booked exposures (not period-over-period) · AAA..D ladder-ordered axes · deterministic, read-only",
+  // ---- [R9-D] ----
+  companyrating: "Company Rating document · grade with PD/LGD/EAD · scorecard factors · override & approval provenance · capital · pricing · peers · grade history · ASSEMBLED, never recomputed · print/PDF",
+  // ---- [R9-D] end ----
   workflowtracker: "Lifecycle from WORKFLOW_DEFINITION pack · humanGate / autonomy guard · SLA",
   casework: "Delegation & casework · inbox + team roll-up · queues + claim · reassign / send-back / complete / withdraw · round-robin & OOO delegation · per-task TAT timeline · server-enforced SoD",
   tatreports: "TAT / MIS over the case & query layer · cycle time · SLA breach · rework · throughput · deterministic",
@@ -681,6 +690,9 @@ export default function App() {
             {view === "mis" && <Mis />}
             {view === "reportbuilder" && <ReportBuilder />}
             {view === "ratingtransitions" && <RatingTransitions />}
+            {/* ---- [R9-D] ---- */}
+            {view === "companyrating" && <CompanyRating />}
+            {/* ---- [R9-D] end ---- */}
             {view === "workflowtracker" && <WorkflowTracker />}
             {view === "casework" && <Casework />}
             {view === "tatreports" && <TatReports />}

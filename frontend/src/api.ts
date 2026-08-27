@@ -2345,3 +2345,92 @@ export const icrCountryReview = {
     call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/decide`, "POST", { note }, actor),
 };
 // ---- [R9-J] end ----
+// ---- [R9-D] appended: Company Rating report (the per-obligor rating DOCUMENT) ----
+// Backed by risk-service GET /api/risk/{ref}/company-rating. Read-only ASSEMBLY: every figure is
+// quoted verbatim from an authoritative row, so the grade/PD/LGD/EAD reconcile field-for-field with
+// risk.rating(ref). A named actor is REQUIRED (the run is stamped into the audit trail) and must
+// hold a report-run role — same governance as reports.run / ratingTransitions.matrix.
+//
+// Sections carry their OWN status so a degraded upstream is visible rather than rendering as absent
+// data: AVAILABLE | NOT_APPLICABLE (the source is healthy but has nothing for this subject, e.g. the
+// deal is not booked so there is no Customer-360) | UNAVAILABLE (the source could not be read). A
+// non-AVAILABLE section's payload field is ALWAYS null — `history` included, which is null rather
+// than [] when it could not be read — so `payload != null` is exactly equivalent to
+// `status === "AVAILABLE"` and an outage can never be mistaken for an empty result.
+export type CompanyRatingSectionStatus = "AVAILABLE" | "NOT_APPLICABLE" | "UNAVAILABLE";
+export type CompanyRatingSection = {
+  key: string; label: string; status: CompanyRatingSectionStatus;
+  source: string; detail: string | null;
+};
+export type CompanyRatingObligor = {
+  counterpartyRef: string | null; counterpartyName: string | null; jurisdiction: string | null;
+  segment: string | null; sector: string | null; facilityType: string | null;
+  requestedAmount: number; currency: string | null; tenorMonths: number;
+  secured: boolean; collateralType: string | null; collateralValue: number; spreadConfirmed: boolean;
+};
+export type CompanyRatingGrade = {
+  modelGrade: string; finalGrade: string; modelScore: number; pd: number; lgd: number; ead: number;
+  gradeSource: string | null; pdSource: string | null; lgdSource: string | null;
+  scorecardSource: string | null; philosophy: string | null; investmentGrade: boolean;
+  ratedAt: string | null; scoringRuns: number;
+};
+export type CompanyRatingFactor = {
+  factor: string; value: number; score: number; weight: number;
+  contribution: number; recomputedContribution: number; contributionShare: number;
+};
+export type CompanyRatingScorecard = {
+  factors: CompanyRatingFactor[]; weightTotal: number; contributionTotal: number;
+  totalScore: number; contributionVariance: number; internallyConsistent: boolean;
+  quantitativeSource: Record<string, any>;
+};
+export type CompanyRatingProvenance = {
+  overridden: boolean; overrideNotches: number; reasonCode: string | null; overrideNote: string | null;
+  overriddenBy: string | null; escalated: boolean; approvalRequired: boolean | null;
+  requiredAuthority: string | null; approvalStatus: string; confirmed: boolean;
+  confirmedBy: string | null; confirmedAt: string | null;
+};
+export type CompanyRatingCapital = {
+  jurisdiction: string | null; exposureClass: string | null; ead: number;
+  baseRiskWeight: number; appliedRiskWeight: number; rwa: number; capitalRequired: number;
+  capitalRatio: number; rwaDensity: number; collateralHaircut: number;
+  securedPortion: number; unsecuredPortion: number;
+  capitalPack: string | null; ecraPack: string | null; computedAt: string | null;
+};
+export type CompanyRatingPricing = {
+  recommendedRate: number; raroc: number; hurdleRaroc: number; belowHurdle: boolean;
+  expectedLoss: number; capitalCharge: number; costOfFundsAmount: number; opexAmount: number;
+  ead: number; computedAt: string | null;
+};
+export type CompanyRatingPeerMetric = {
+  metric: string; label: string; p25: number; p50: number; p75: number; mean: number;
+  count: number; subjectValue: number | null; subjectPercentile: number | null;
+};
+export type CompanyRatingPeers = {
+  basis: string | null; segment: string | null; sector: string | null; cohortSize: number;
+  metrics: CompanyRatingPeerMetric[]; note: string | null;
+};
+export type CompanyRatingMovement = {
+  at: string | null; event: string; source: string; fromGrade: string | null; toGrade: string | null;
+  notches: number | null; reasonCode: string | null; actor: string | null; actorType: string | null;
+  pd: number | null; score: number | null; note: string | null;
+};
+export type CompanyRatingReport = {
+  applicationReference: string; generatedAt: string; generatedBy: string;
+  deterministic: boolean; aiInvolved: boolean; basis: string;
+  obligor: CompanyRatingObligor | null;
+  rating: CompanyRatingGrade;
+  scorecard: CompanyRatingScorecard | null;
+  provenance: CompanyRatingProvenance;
+  capital: CompanyRatingCapital | null;
+  pricing: CompanyRatingPricing | null;
+  peers: CompanyRatingPeers | null;
+  obligorRollup: Record<string, any> | null;
+  history: CompanyRatingMovement[] | null;
+  sections: CompanyRatingSection[];
+};
+export const companyRating = {
+  get: (ref: string, actor: string) =>
+    call<CompanyRatingReport>(
+      `/risk/api/risk/${encodeURIComponent(ref)}/company-rating`, "GET", undefined, actor),
+};
+// ---- [R9-D] end
