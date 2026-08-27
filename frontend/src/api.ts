@@ -2276,3 +2276,26 @@ export const sourceFeeds = {
     call<any>(`/counterparty/api/counterparties/news/${signalId}/review`, "POST", { disposition, note }, actor),
 };
 // ---- [/R9-K] ----
+// ---- [R9-J] ICR country review — multi-FI tagged, simultaneous renewal ----
+// A country's institutional-credit-risk review across every FI tagged to it by the FI_ICR deal
+// structure tag AND its counterparty country of record, plus the ONE governed action that renews
+// those lines together with a per-FI outcome. Every figure is quoted from limit-service /
+// risk-service; the commentary is advisory and human-confirmed.
+export const icrCountryReview = {
+  countries: () => call<any[]>("/decision/api/icr/countries", "GET"),
+  list: (country?: string) =>
+    call<any[]>(`/decision/api/icr/reviews${country ? `?country=${encodeURIComponent(country)}` : ""}`, "GET"),
+  get: (reviewRef: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}`, "GET"),
+  create: (body: { country: string; jurisdiction?: string; currency?: string; asOf?: string }, actor: string) =>
+    call<any>("/decision/api/icr/reviews", "POST", body, actor),
+  draftCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary`, "POST", undefined, actor),
+  confirmCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary/confirm`, "POST", undefined, actor),
+  propose: (reviewRef: string, body: { lines: any[]; note?: string }, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/propose`, "POST", body, actor),
+  decide: (reviewRef: string, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/decide`, "POST", { note }, actor),
+};
+// ---- [R9-J] end ----

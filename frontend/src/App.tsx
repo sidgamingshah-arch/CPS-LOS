@@ -79,6 +79,9 @@ import PostureChip from "./pages/PostureChip";
 // ---- [R9-K] source-system auto-populate · inbound DMS · news feed ----
 import SourceFeeds from "./pages/SourceFeeds";
 // ---- [/R9-K] ----
+// ---- [R9-J] ICR country review (multi-FI tagged, simultaneous renewal) ----
+import IcrCountryReview from "./pages/IcrCountryReview";
+// ---- [R9-J] end ----
 import NotificationBell from "./notification-center";
 import { prefetchAllCodes } from "./code-values";
 // ---- [R9-F] guided rating questionnaire ----
@@ -153,6 +156,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "limits", label: "Limits" },
       { key: "disbursement", label: "Disbursement · CPs" },
       { key: "drawingpower", label: "Drawing Power" },
+      // ---- [R9-J] ----
+      { key: "icrcountry", label: "Country ICR Review" },
+      // ---- [R9-J] end ----
     ],
   },
   {
@@ -283,6 +289,9 @@ const CRUMB: Record<string, string> = {
   // ---- [R9-K] ----
   sourcefeeds: "Source-system auto-populate · registry / GST-tax / bureau → advisory profile fields with per-field provenance · human accept is the only authoritative write · source documents into the governed DMS · news / adverse-media signals (never screening)",
   // ---- [/R9-K] ----
+  // ---- [R9-J] ----
+  icrcountry: "Country ICR review · FIs tagged by the FI_ICR structure tag ∧ counterparty country · deterministic quoted line/utilisation/rating/expiry · simultaneous renewal with a per-FI outcome · maker-checker + combined-band escalation · PARTIAL when one FI is blocked",
+  // ---- [R9-J] end ----
 };
 
 // ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
@@ -653,6 +662,9 @@ export default function App() {
             {view === "coi" && <Coi />}
             {view === "notings" && <Notings />}
             {view === "drawingpower" && <DrawingPower />}
+            {/* ---- [R9-J] ---- */}
+            {view === "icrcountry" && <IcrCountryReview />}
+            {/* ---- [R9-J] end ---- */}
             {view === "notifications" && <Notifications />}
             {view === "pricinglab" && <PricingLab />}
             {view === "monitoring" && <Monitoring />}
