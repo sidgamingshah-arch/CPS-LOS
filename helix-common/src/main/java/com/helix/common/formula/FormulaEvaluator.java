@@ -1,18 +1,66 @@
 package com.helix.common.formula;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * A tiny, safe arithmetic evaluator for configurable financial formulas —
  * {@code "REVENUE - COGS"}, {@code "INVENTORY / COGS * 365"},
- * {@code "(EBITDA - CAPEX) / DEBT_SERVICE"}. Supports {@code + - * /}, parentheses,
- * unary minus, decimal literals, and variable references (a canonical line / driver
- * key resolved from the supplied map; an unknown or null reference is 0). Division
- * by ~0 yields 0 rather than NaN/Infinity, matching the platform's {@code safeDiv}
- * convention. No identifiers beyond the variable map are reachable — this is NOT a
- * general expression language, so it can be driven by maker-checker config safely.
+ * {@code "(EBITDA - CAPEX) / DEBT_SERVICE"}, {@code "MIN(MPBF_METHOD_I, MPBF_METHOD_II)"},
+ * {@code "IF(DEBT_SERVICE > 0, CFO / DEBT_SERVICE, 0)"}. Division by ~0 yields 0 rather than
+ * NaN/Infinity, matching the platform's {@code safeDiv} convention. No identifiers beyond the
+ * variable map and the closed function set below are reachable — this is NOT a general
+ * expression language, so it can be driven by maker-checker config safely.
+ *
+ * <h2>Grammar</h2>
+ * <pre>
+ *   formula        := comparison
+ *   comparison     := additive ( ('&lt;' | '&lt;=' | '&gt;' | '&gt;=' | '=' | '==' | '!=' | '&lt;&gt;') additive )?
+ *   additive       := multiplicative ( ('+' | '-') multiplicative )*
+ *   multiplicative := unary ( ('*' | '/') unary )*
+ *   unary          := ('-' | '+') unary | power
+ *   power          := primary ( '^' unary )?
+ *   primary        := '(' formula ')' | number | function '(' args ')' | identifier
+ *   args           := formula (',' formula)*
+ *   function       := MIN | MAX | ABS | ROUND | IF          (case-insensitive)
+ * </pre>
+ * An identifier is a canonical line / driver key resolved from the supplied map; an unknown or
+ * null reference is 0. Precedence, lowest first: comparison, {@code + -}, {@code * /}, unary
+ * sign, {@code ^} (right-associative, so {@code 2^3^2 = 2^(3^2)} and {@code -2^2 = -(2^2)}).
+ * A comparison is NON-associative — {@code A < B < C} is rejected rather than silently
+ * parsed as {@code (A < B) < C}; parenthesise if that is genuinely what you mean.
+ *
+ * <h2>Function semantics</h2>
+ * <ul>
+ *   <li>{@code MIN(a, b, …)} / {@code MAX(a, b, …)} — 2 to {@value #MAX_ARGS} arguments.</li>
+ *   <li>{@code ABS(x)} — exactly 1.</li>
+ *   <li>{@code ROUND(x)} / {@code ROUND(x, dp)} — half-up to {@code dp} (default 0) decimal
+ *       places, clamped to 0..{@value #MAX_ROUND_DP}, using the SAME rounding the platform's
+ *       {@link #evalRounded} applies ({@code Math.round}, ties toward +∞).</li>
+ *   <li>{@code IF(cond, a, b)} — {@code cond} is true when it is non-zero (a comparison yields
+ *       exactly 1 or 0). IF does NOT short-circuit: both branches are evaluated, which is safe
+ *       here (no side effects, and division is already safe) and is what lets
+ *       {@link #analyse(String)} report the identifiers of BOTH branches.</li>
+ *   <li>{@code ^} and every function return 0 rather than NaN/Infinity when the result is not
+ *       finite (e.g. {@code (-8) ^ 0.5}), consistently with {@code safeDiv}.</li>
+ * </ul>
+ * Comparisons use an epsilon of {@value #EPS} so {@code ==} on computed doubles is usable:
+ * {@code a == b} is {@code |a-b| <= EPS}, and {@code <} / {@code >} are strict outside it.
+ *
+ * <h2>Deliberately absent (this is not a spreadsheet)</h2>
+ * No cell / range / cross-sheet references (no {@code A1}, {@code $B$2}, {@code SUM(A1:A10)}),
+ * no array formulas, no Excel error values ({@code #DIV/0!} would contradict {@code safeDiv}),
+ * no text values or string functions, no lookup / indirection ({@code VLOOKUP}, {@code INDEX},
+ * {@code OFFSET}, {@code INDIRECT} — an indirect reference would make a formula's identifier set
+ * undecidable at authoring time, which is precisely what {@link #analyse(String)} exists to
+ * decide), no volatile functions ({@code TODAY}, {@code RAND}), and no boolean {@code AND} /
+ * {@code OR} / {@code NOT} operators. The function set is closed on purpose: it is reachable
+ * from maker-checker config, so every addition has to be safe, total and side-effect free.
+ *
  * <p>Because an unknown reference resolves to 0 at RUNTIME (a deliberate, conservative
  * convention: a spread never explodes because one line is absent for a period), a
  * typo'd key would otherwise produce a silently wrong deterministic figure. That is
@@ -30,7 +78,78 @@ public final class FormulaEvaluator {
      */
     private static final int MAX_ANALYSE_DEPTH = 64;
 
+    /** Upper bound on a variadic function's argument count (bounds a hostile payload too). */
+    public static final int MAX_ARGS = 8;
+
+    /** {@code ROUND}'s decimal-place argument is clamped to 0..this. */
+    public static final int MAX_ROUND_DP = 9;
+
+    /** Tolerance used by {@code safeDiv}, the comparison operators and {@code IF}'s truthiness. */
+    private static final double EPS = 1e-9;
+
+    /** Beyond this magnitude {@code ROUND} is a no-op — a double has no fractional part left. */
+    private static final double ROUND_LIMIT = 9.0e15;
+
+    private static final double[] POW10 = {
+            1d, 10d, 100d, 1_000d, 10_000d, 100_000d,
+            1_000_000d, 10_000_000d, 100_000_000d, 1_000_000_000d};
+
+    /** The closed function set, in the order the error messages list it. */
+    private enum Func {
+        ABS(1, 1, "ABS(x)"),
+        IF(3, 3, "IF(cond, a, b)"),
+        MAX(2, MAX_ARGS, "MAX(a, b, …)"),
+        MIN(2, MAX_ARGS, "MIN(a, b, …)"),
+        ROUND(1, 2, "ROUND(x[, dp])");
+
+        final int minArgs;
+        final int maxArgs;
+        final String signature;
+
+        Func(int minArgs, int maxArgs, String signature) {
+            this.minArgs = minArgs;
+            this.maxArgs = maxArgs;
+            this.signature = signature;
+        }
+
+        String arity() {
+            return minArgs == maxArgs
+                    ? "exactly " + minArgs + (minArgs == 1 ? " argument" : " arguments")
+                    : minArgs + " to " + maxArgs + " arguments";
+        }
+    }
+
+    /**
+     * Supported function names, uppercase, alphabetical — safe to show an author. Derived from
+     * {@link Func} so the catalogue an error message quotes can never drift from the grammar.
+     */
+    public static final List<String> FUNCTION_NAMES =
+            java.util.Arrays.stream(Func.values()).map(Enum::name).toList();
+
+    /** Supported function signatures, alphabetical — safe to show an author. */
+    public static final List<String> FUNCTION_SIGNATURES =
+            java.util.Arrays.stream(Func.values()).map(f -> f.signature).toList();
+
     private FormulaEvaluator() { }
+
+    /**
+     * The signature of the function {@code name} refers to (case-insensitively), or null when it
+     * is not a function. Lets an authoring gate say "that is a function, call it as {@code IF(cond,
+     * a, b)}" instead of listing the chart back at the author, without duplicating the catalogue.
+     */
+    public static String functionSignature(String name) {
+        if (name == null) return null;
+        Func f = func(name);
+        return f == null ? null : f.signature;
+    }
+
+    private static Func func(String name) {
+        try {
+            return Func.valueOf(name.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException notAFunction) {
+            return null;
+        }
+    }
 
     public static double eval(String expr, Map<String, Double> vars) {
         if (expr == null || expr.isBlank()) return 0.0;
@@ -48,7 +167,7 @@ public final class FormulaEvaluator {
      * The outcome of a parse-only check. {@code error} is null when the formula is
      * structurally sound; {@code identifiers} are the distinct variable references it
      * makes, in first-appearance order and unmodifiable (empty when the formula failed to
-     * parse mid-way or references nothing but literals).
+     * parse mid-way or references nothing but literals). Function names are NOT identifiers.
      */
     public record Analysis(String error, Set<String> identifiers) {
 
@@ -60,10 +179,10 @@ public final class FormulaEvaluator {
     /**
      * Parses {@code expr} WITHOUT committing to any variable values and reports what the
      * authoring gate needs: the first structural error (unbalanced parentheses, an
-     * unexpected trailing token, an empty formula, a malformed number) and the set of
-     * identifiers referenced. Purely additive — it walks the same grammar as {@link #eval},
-     * so a formula that analyses cleanly is one {@code eval} accepts, and {@code eval}'s own
-     * behaviour is untouched.
+     * unexpected trailing token, an empty formula, a malformed number, an unknown function, a
+     * wrong argument count, a chained comparison) and the set of identifiers referenced.
+     * Purely additive — it walks the same grammar as {@link #eval}, so a formula that analyses
+     * cleanly is one {@code eval} accepts, and {@code eval}'s own behaviour is untouched.
      * <p>One deliberate asymmetry: analysis additionally rejects nesting deeper than
      * {@link #MAX_ANALYSE_DEPTH} (a stack guard on untrusted config payloads), which
      * {@code eval} does not enforce. Nothing in the platform's formulas comes close, but it
@@ -122,52 +241,119 @@ public final class FormulaEvaluator {
             return v;
         }
 
-        // expr := term (('+'|'-') term)*
+        // expr := comparison
         private double expr() {
-            double v = term();
+            return comparison();
+        }
+
+        /**
+         * comparison := additive (relop additive)? — NON-associative. A second relational
+         * operator is rejected rather than folded into {@code (a<b)<c}, which is the classic
+         * source of a silently wrong condition.
+         */
+        private double comparison() {
+            double left = additive();
+            skipWs();
+            String op = relOp();
+            if (op == null) return left;
+            pos += op.length();
+            double right = additive();
+            skipWs();
+            String chained = relOp();
+            if (chained != null) {
+                throw new IllegalArgumentException("chains comparison operators ('" + op + "' then '"
+                        + chained + "') — parenthesise the first comparison if that is intended: " + s);
+            }
+            return compare(left, op, right) ? 1.0 : 0.0;
+        }
+
+        /** The relational operator at the cursor, WITHOUT consuming it, or null. */
+        private String relOp() {
+            char c = peek();
+            char n = pos + 1 < s.length() ? s.charAt(pos + 1) : '\0';
+            return switch (c) {
+                case '<' -> n == '=' ? "<=" : (n == '>' ? "<>" : "<");
+                case '>' -> n == '=' ? ">=" : ">";
+                case '=' -> n == '=' ? "==" : "=";
+                case '!' -> n == '=' ? "!=" : null;
+                default -> null;
+            };
+        }
+
+        private boolean compare(double a, String op, double b) {
+            boolean eq = Math.abs(a - b) <= EPS;
+            return switch (op) {
+                case "<" -> !eq && a < b;
+                case "<=" -> eq || a < b;
+                case ">" -> !eq && a > b;
+                case ">=" -> eq || a > b;
+                case "=", "==" -> eq;
+                default -> !eq;      // "!=" / "<>"
+            };
+        }
+
+        // additive := multiplicative (('+'|'-') multiplicative)*
+        private double additive() {
+            double v = multiplicative();
             while (true) {
                 skipWs();
-                if (peek() == '+') { pos++; v += term(); }
-                else if (peek() == '-') { pos++; v -= term(); }
+                if (peek() == '+') { pos++; v += multiplicative(); }
+                else if (peek() == '-') { pos++; v -= multiplicative(); }
                 else break;
             }
             return v;
         }
 
-        // term := factor (('*'|'/') factor)*
-        private double term() {
-            double v = factor();
+        // multiplicative := unary (('*'|'/') unary)*
+        private double multiplicative() {
+            double v = unary();
             while (true) {
                 skipWs();
                 char c = peek();
-                if (c == '*') { pos++; v *= factor(); }
+                if (c == '*') { pos++; v *= unary(); }
                 else if (c == '/') {
                     pos++;
-                    double d = factor();
-                    v = Math.abs(d) < 1e-9 ? 0.0 : v / d;   // safe division
+                    double d = unary();
+                    v = Math.abs(d) < EPS ? 0.0 : v / d;   // safe division
                 } else break;
             }
             return v;
         }
 
-        // factor := '-' factor | '(' expr ')' | number | identifier
-        private double factor() {
+        /**
+         * unary := ('-'|'+') unary | power. The depth guard lives here: every operand of every
+         * nesting level passes through exactly once, as it did through {@code factor()} before.
+         */
+        private double unary() {
             if (++depth > maxDepth) {
                 depth--;
                 throw new IllegalArgumentException("nests deeper than " + maxDepth + " levels: " + s);
             }
             try {
-                return factorBody();
+                skipWs();
+                char c = peek();
+                if (c == '-') { pos++; return -unary(); }
+                if (c == '+') { pos++; return unary(); }
+                return power();
             } finally {
                 depth--;
             }
         }
 
-        private double factorBody() {
+        // power := primary ('^' unary)? — right-associative, binds tighter than unary sign.
+        private double power() {
+            double base = primary();
+            skipWs();
+            if (peek() != '^') return base;
+            pos++;
+            double exponent = unary();
+            return finite(Math.pow(base, exponent));
+        }
+
+        // primary := '(' expr ')' | number | function '(' args ')' | identifier
+        private double primary() {
             skipWs();
             char c = peek();
-            if (c == '-') { pos++; return -factor(); }
-            if (c == '+') { pos++; return factor(); }
             if (c == '(') {
                 pos++;
                 double v = expr();
@@ -177,7 +363,7 @@ public final class FormulaEvaluator {
                 return v;
             }
             if (Character.isDigit(c) || c == '.') return number();
-            if (Character.isLetter(c) || c == '_') return identifier();
+            if (Character.isLetter(c) || c == '_') return nameRef();
             throw new IllegalArgumentException("Unexpected '" + c + "' in formula: " + s);
         }
 
@@ -187,16 +373,97 @@ public final class FormulaEvaluator {
             return Double.parseDouble(s.substring(start, pos));
         }
 
-        private double identifier() {
+        /**
+         * A name is a FUNCTION CALL when the next non-blank character is {@code '('}, and a
+         * variable reference otherwise. {@code NAME(} was a hard parse error before the function
+         * set existed, so this branch can only ever accept formulas that used to be rejected —
+         * every previously-valid formula still takes the variable path, unchanged.
+         */
+        private double nameRef() {
             int start = pos;
             while (pos < s.length()
                     && (Character.isLetterOrDigit(s.charAt(pos)) || s.charAt(pos) == '_')) {
                 pos++;
             }
             String id = s.substring(start, pos);
+            int afterName = pos;
+            skipWs();
+            if (peek() == '(') {
+                Func f = func(id);
+                if (f == null) {
+                    throw new IllegalArgumentException("calls unknown function '" + id + "' — the "
+                            + "supported set is " + FUNCTION_SIGNATURES
+                            + " (a line reference must not be followed by '('): " + s);
+                }
+                pos++;   // consume '('
+                return apply(f, arguments(f, id));
+            }
+            pos = afterName;   // trailing blanks belong to the caller, exactly as before
             if (collect != null) collect.add(id);
             Double v = vars.get(id);
             return v == null ? 0.0 : v;
+        }
+
+        /** Reads {@code arg (',' arg)* ')'} — the opening paren is already consumed. */
+        private List<Double> arguments(Func f, String name) {
+            List<Double> args = new ArrayList<>(4);
+            skipWs();
+            if (peek() == ')') {
+                pos++;
+            } else {
+                while (true) {
+                    args.add(expr());
+                    if (args.size() > f.maxArgs) throw arity(f, name, args.size());
+                    skipWs();
+                    char c = peek();
+                    if (c == ',') { pos++; continue; }
+                    if (c == ')') { pos++; break; }
+                    throw new IllegalArgumentException("expects ',' or ')' after argument "
+                            + args.size() + " of " + name + "(…) in formula: " + s);
+                }
+            }
+            if (args.size() < f.minArgs || args.size() > f.maxArgs) throw arity(f, name, args.size());
+            return args;
+        }
+
+        private IllegalArgumentException arity(Func f, String name, int got) {
+            return new IllegalArgumentException("calls " + f.signature + " with " + got
+                    + " argument" + (got == 1 ? "" : "s") + " — " + f.name() + " takes " + f.arity()
+                    + ": " + s);
+        }
+
+        private double apply(Func f, List<Double> a) {
+            return switch (f) {
+                case ABS -> Math.abs(a.get(0));
+                case IF -> Math.abs(a.get(0)) > EPS ? a.get(1) : a.get(2);
+                case MAX -> {
+                    double m = a.get(0);
+                    for (int i = 1; i < a.size(); i++) m = Math.max(m, a.get(i));
+                    yield m;
+                }
+                case MIN -> {
+                    double m = a.get(0);
+                    for (int i = 1; i < a.size(); i++) m = Math.min(m, a.get(i));
+                    yield m;
+                }
+                case ROUND -> round(a.get(0), a.size() > 1 ? a.get(1) : 0.0);
+            };
+        }
+
+        /** Half-up rounding to a clamped decimal-place count; a no-op where it cannot matter. */
+        private double round(double x, double dpRaw) {
+            if (!Double.isFinite(x)) return 0.0;
+            long asked = Double.isFinite(dpRaw) ? Math.round(dpRaw) : 0L;
+            int dp = (int) Math.max(0, Math.min(MAX_ROUND_DP, asked));
+            double scale = POW10[dp];
+            double scaled = x * scale;
+            if (!Double.isFinite(scaled) || Math.abs(scaled) >= ROUND_LIMIT) return x;
+            return Math.round(scaled) / scale;
+        }
+
+        /** The {@code safeDiv} convention applied to a non-finite result. */
+        private double finite(double v) {
+            return Double.isFinite(v) ? v : 0.0;
         }
 
         private char peek() { return pos < s.length() ? s.charAt(pos) : '\0'; }

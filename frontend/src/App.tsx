@@ -63,6 +63,9 @@ import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
 import RatingTransitions from "./pages/RatingTransitions";
 import ModelBuilder from "./pages/ModelBuilder";
+// ---- [R9-E] visual Formula Builder (FINANCIAL_TEMPLATE formula authoring) ----
+import FormulaBuilder from "./pages/FormulaBuilder";
+// ---- [R9-E] end
 import Projections from "./pages/Projections";
 import Committee from "./pages/Committee";
 import Coi from "./pages/Coi";
@@ -167,6 +170,9 @@ const NAV_GROUPS: NavGroup[] = [
       { key: "masters", label: "Master Data" },
       { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
       { key: "modelbuilder", label: "Model Builder" },
+      // ---- [R9-E] ----
+      { key: "formulabuilder", label: "Formula Builder" },
+      // ---- [R9-E] end
       { key: "approvalrules", label: "Approval Rules" },
       { key: "integrationhub", label: "Integration Hub" },
       { key: "governance", label: "AI Governance" },
@@ -238,6 +244,9 @@ const CRUMB: Record<string, string> = {
   masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
   borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
+  // ---- [R9-E] ----
+  formulabuilder: "Visual FINANCIAL_TEMPLATE authoring · extra input/derived lines + ratios · references inserted from the resolved chart · MIN/MAX/ABS/ROUND/IF + ^ + comparisons · live validation mirroring the server's authoring gate · dry run against a real deal's period (never persisted) · maker-checker",
+  // ---- [R9-E] end
   integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
   governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
   llmconfig: "Governed LLM chokepoint · provider / model / limits / per-capability overrides · API key write-only (never returned) · provider none = fully deterministic · save invalidates every service cache",
@@ -642,6 +651,9 @@ export default function App() {
             {view === "masters" && <Masters />}
             {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
             {view === "modelbuilder" && <ModelBuilder />}
+            {/* ---- [R9-E] ---- */}
+            {view === "formulabuilder" && <FormulaBuilder />}
+            {/* ---- [R9-E] end ---- */}
             {view === "approvalrules" && <ApprovalRules />}
             {view === "audit" && <AuditLog />}
             {view === "cockpit" && <DecisionCockpit />}

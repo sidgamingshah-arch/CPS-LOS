@@ -2003,3 +2003,86 @@ export const docStages = {
     `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}`, "GET"),
 };
 // ---- [R9-G] end ----
+// ---- [R9-E] saved-report runner + Formula Builder (FINANCIAL_TEMPLATE authoring) ----
+// Both screens read the generic master engine, which is untyped (`masters.list` -> any[]).
+// These wrappers give the screens ONE shape to read instead of `any` at every use site; they
+// add no endpoint and change no payload.
+
+/** A governed master record exactly as the generic engine returns it. */
+export type MasterRecordRow<P = any> = {
+  id: number; masterType: string; recordKey: string; jurisdiction?: string | null;
+  version: number; status: string; maker?: string | null; checker?: string | null;
+  payload: P; comment?: string | null; createdAt?: string; approvedAt?: string;
+};
+
+/**
+ * A saved REPORT_DEFINITION. Its `recordKey` IS the key the engine executes
+ * (`GET /portfolio/api/reports/{key}/run`), and the payload is a ReportDefinition verbatim —
+ * so a saved run and the equivalent inline run go through the same deterministic engine and
+ * must return the same figures.
+ */
+export type SavedReport = MasterRecordRow<ReportDefinition & { title?: string }>;
+
+export const savedReports = {
+  /**
+   * Every ACTIVE saved definition, ordered by key. PENDING_APPROVAL drafts are deliberately
+   * excluded: the runner may only execute what a checker has approved (and the engine's own
+   * by-key lookup refuses a non-ACTIVE record anyway).
+   */
+  active: async (): Promise<SavedReport[]> => {
+    const all = (await masters.list("REPORT_DEFINITION")) as SavedReport[];
+    return (all || [])
+      .filter((r) => r.status === "ACTIVE")
+      .sort((a, b) => a.recordKey.localeCompare(b.recordKey));
+  },
+  /**
+   * Run a saved definition BY KEY — same engine, same figures as the inline preview.
+   *
+   * The key is percent-encoded HERE because `reports.runSaved` interpolates it into the path
+   * raw, and `MasterController` puts no character restriction on `recordKey`: a definition keyed
+   * `q1/rating dist` would otherwise resolve to a different path and 404 even though the picker
+   * lists it. Encoding at the call site keeps the pre-existing `reports` object untouched (this
+   * unit only appends to api.ts); hardening `reports.runSaved` itself would cover any future
+   * caller and is the better long-term home for it.
+   */
+  run: (key: string, actor: string) => reports.runSaved(encodeURIComponent(key), actor),
+};
+
+/** An extra INPUT line of a FINANCIAL_TEMPLATE (entered by the analyst, never computed). */
+export type TemplateInputLine = { key: string; label: string };
+/** An extra DERIVED line or RATIO of a FINANCIAL_TEMPLATE (computed from a formula). */
+export type TemplateFormulaLine = { key: string; label: string; formula: string };
+
+/**
+ * A FINANCIAL_TEMPLATE payload. The index signature is load-bearing: the Formula Builder
+ * edits this object in place, so every key it does not model (`extractionMap`, anything a
+ * later round adds) round-trips to the server untouched.
+ */
+export type FinancialTemplatePayload = {
+  templateKey: string;
+  displayName?: string;
+  selector?: { jurisdiction?: string; sector?: string; segment?: string };
+  extraInputLines?: TemplateInputLine[];
+  extraDerivedLines?: TemplateFormulaLine[];
+  extraRatios?: TemplateFormulaLine[];
+  extractionMap?: Record<string, string>;
+  [key: string]: unknown;
+};
+export type FinancialTemplateRecord = MasterRecordRow<FinancialTemplatePayload>;
+
+export const financialTemplates = {
+  active: () => masters.list("FINANCIAL_TEMPLATE") as Promise<FinancialTemplateRecord[]>,
+  /** The FINANCIAL_TEMPLATE slice of the shared maker-checker queue. */
+  pending: async (): Promise<FinancialTemplateRecord[]> => {
+    const all = (await masters.pending()) as FinancialTemplateRecord[];
+    return (all || []).filter((r) => r.masterType === "FINANCIAL_TEMPLATE");
+  },
+  /** Maker-submit. config-service validates every formula before the draft is queued. */
+  submit: (
+    body: { recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string },
+    actor: string,
+  ) => masters.submit("FINANCIAL_TEMPLATE", body, actor) as Promise<FinancialTemplateRecord>,
+  approve: (id: number, actor: string) => masters.approve(id, actor) as Promise<FinancialTemplateRecord>,
+  reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
+};
+// ---- [R9-E] end
