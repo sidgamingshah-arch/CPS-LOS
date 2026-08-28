@@ -12,4 +12,14 @@ public interface CollateralRepository extends JpaRepository<Collateral, Long> {
 
     /** Holdings bound to a market instrument — the match key for a MARKET_DATA observation. */
     List<Collateral> findByInstrumentRef(String instrumentRef);
+
+    /** Every holding anchored to an obligor — deal-scoped and obligor-level alike. */
+    List<Collateral> findByCounterpartyRefOrderByIdAsc(String counterpartyRef);
+
+    /**
+     * OBLIGOR-LEVEL holdings only (no owning application). Deliberately separate from
+     * {@link #findByCounterpartyRefOrderByIdAsc} so a deal read can never pick up an
+     * independently-held asset by accident.
+     */
+    List<Collateral> findByCounterpartyRefAndApplicationIdIsNullOrderByIdAsc(String counterpartyRef);
 }
