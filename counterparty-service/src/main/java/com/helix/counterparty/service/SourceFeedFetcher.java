@@ -218,15 +218,15 @@ public class SourceFeedFetcher {
         return new RawNewsPayload(name, List.of(
                 new RawNewsPayload.RawStory(
                         "%s faces a regulator review over disclosure lapses".formatted(name),
-                        "A simulated wire story: the regulator has asked %s for further disclosure on a "
+                        ("A simulated wire story: the regulator has asked %s for further disclosure on a "
                                 + "prior-period filing. Advisory signal only — no screening hit, rating or "
-                                + "KYC state is created or changed by this item.".formatted(name),
+                                + "KYC state is created or changed by this item.").formatted(name),
                         "https://news.simulated.example/%d/regulatory".formatted(token),
                         "Simulated Business Wire", recent.toString(), null, null, 0.72),
                 new RawNewsPayload.RawStory(
                         "%s commissions a new production line".formatted(name),
-                        "A simulated wire story: %s has commissioned additional capacity at its main "
-                                + "plant.".formatted(name),
+                        ("A simulated wire story: %s has commissioned additional capacity at its main "
+                                + "plant.").formatted(name),
                         "https://news.simulated.example/%d/capacity".formatted(token),
                         "Simulated Business Wire", recent.minusDays(2).toString(), null, null, 0.30)));
     }
