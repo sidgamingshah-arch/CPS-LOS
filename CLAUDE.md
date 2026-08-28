@@ -113,9 +113,32 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     Hibernate's own validator demands `bigint` for a `Long id`, so validation rejects the dialect's
     own DDL. Schema/entity drift is caught instead by helix-common's `SchemaSelfCheck`, which probes
     every mapped entity at startup and reports a missing column loudly.
-  - Migration safety is asserted by `scripts/e2e_flyway_migration.py` (standalone): a
-    NOT NULL-with-default migration applies over live rows, and a NOT NULL-without-default
-    migration **aborts startup** rather than booting "healthy" and 500ing at runtime.
+  - **RELAXING a NOT NULL, or changing a column's type, needs a table REBUILD** — SQLite has no
+    `ALTER TABLE ... ALTER COLUMN`. The pattern is create-copy-drop-rename: create `<table>_<tag>`
+    with the corrected shape, `INSERT INTO ... SELECT` **naming every column explicitly** (a
+    positional `SELECT *` silently mis-maps the moment the shapes differ), `DROP TABLE`, then
+    `RENAME TO`. Two things are easy to lose and neither is caught by a fresh-stack run:
+    **every index goes with the dropped table** and must be re-created in the same migration, and
+    the **id/rowid high-water mark** only survives because the ids are copied verbatim (no
+    `AUTOINCREMENT` is used anywhere, so the next rowid is `max(rowid)+1`). Quote any column whose
+    name is a keyword (`"trigger"`) throughout the rebuild.
+  - **Migration numbering: claim your version by SERVICE, not by repo.** Two parallel units both
+    picked `risk-service/V2` once; Flyway treats a duplicate version in one service as a **hard
+    startup failure**, so each was individually correct and jointly fatal — a defect that exists
+    only in the merge. Before adding a migration, `ls <service>/src/main/resources/db/migration/`
+    and take the next free integer. If work is happening in parallel and you cannot see the other
+    branches, take a **dotted** version instead (`V2.10`, `V2.11`) or a high reserved block
+    (`V90+`) — Flyway orders them correctly and collisions become near-impossible. Renumbering
+    later is safe **only** while the migration has not been applied anywhere.
+  - Migration safety is asserted by two standalone harnesses, one per shape:
+    `scripts/e2e_flyway_migration.py` covers **ADD COLUMN** (a NOT NULL-with-default migration
+    applies over live rows, and a NOT NULL-without-default migration **aborts startup** rather than
+    booting "healthy" and 500ing at runtime); `scripts/e2e_rebuild_migration.py` covers the
+    **table REBUILD** (a database built at V1 and *populated first* keeps every column of every row
+    byte-identical with its id, the backfill derives values rather than inventing them, the indexes
+    come back, and the relaxed column works through the live API). **A fresh-stack regression
+    cannot see either failure** — it applies migrations to empty tables — so a migration that
+    touches an existing table is not verified until one of these has run against rows.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.

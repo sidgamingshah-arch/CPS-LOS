@@ -135,7 +135,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 |---|---|
 | Collateral first-class (type, value, haircut, perfection status/date, owner), facility–collateral linking, charge %/type, effective coverage | ✅ |
 | Collateral hierarchy master (Group/Sub-group/Type/Sub-type), charge-nature, charge/valuation agencies | ✅ (`COLLATERAL_MASTER` hierarchy + agency masters) |
-| Independent collateral journey, multi-borrower allocation, GenAI/email auto-capture, climate risk, marketable-securities valuation feeds, pre/post-disbursement monitoring, cash-margin for derivatives, 360 reports & triggers | ◑ (marketable-securities **valuation feeds shipped**: `MARKET_DATA` connector on the canonical ingest contract driving revaluation through the existing PENDING → human-apply gate. The rest of the row — independent journey, multi-borrower allocation, climate risk, cash-margin for derivatives, 360 triggers — is not built) |
+| Independent collateral journey, multi-borrower allocation, GenAI/email auto-capture, climate risk, marketable-securities valuation feeds, pre/post-disbursement monitoring, cash-margin for derivatives, 360 reports & triggers | ◑ (**shipped**: obligor-level holdings that exist outside any deal and stay invisible to every deal envelope until a human allocates them; multi-borrower/multi-deal allocation capped server-side at the asset's effective value; climate risk with mandatory provenance, advisory until a second human confirms and re-invalidated by a re-capture; cash margin as its own shape with lien mark/release under SoD both ways; config-driven pre/post-disbursement monitoring triggers that raise a visible item and move no figure — unconfigured means SKIPPED, never a built-in default; obligor 360; and the `MARKET_DATA` connector driving revaluation through the PENDING → human-apply gate, which remains the SOLE writer of `marketValue`. **Not built**: GenAI/email auto-capture of collateral) |
 
 ---
 
@@ -195,11 +195,13 @@ deterministic report engine, and formula authoring ships as a validator + bounde
   `safeDiv → 0` convention), and no lookup/indirection — `VLOOKUP`/`INDIRECT` would make a
   formula's identifier set undecidable at authoring time, which is precisely what the
   authoring-time validator exists to decide. That boundary is a design decision, not a shortfall.
-- **The advanced collateral journey** (independent obligor-level holdings, multi-borrower
-  allocation, climate risk, cash-margin for derivatives, pre/post-disbursement monitoring and
-  360 triggers) is built but **withheld** pending a defect in its own e2e; the marketable-
-  securities valuation feed from that row has shipped. Withholding it rather than shipping
-  code whose suite does not pass is the same standard applied to every other unit.
+- **Collateral auto-capture from GenAI/e-mail** is the one part of the collateral row not built.
+  Document-driven extraction exists (`/api/collateral-intel` is type-aware per
+  PROPERTY/VEHICLE/INSURANCE/TITLE/BOND/PG with a missing-mandatory list); what is absent is an
+  inbound **e-mail** channel feeding it. The seam is the canonical connector contract, so it is
+  additive. The rest of the advanced journey — obligor-level holdings, multi-borrower allocation,
+  climate risk, cash margin for derivatives, pre/post-disbursement monitoring and the obligor 360
+  — has shipped.
 
 Everything else sits on an existing seam (master engine, workflow definitions, connector
 ingestion/export, audit) and is additive without core change. Every AI/ML output is advisory, human-gated, and provably never alters
