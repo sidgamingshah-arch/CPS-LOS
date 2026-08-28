@@ -44,7 +44,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Automated data cleanup (drafts > configurable months), Inactivity Threshold | `POST /auto-cleanup` driven by `DRAFT_CLEANUP` + `INACTIVITY_THRESHOLD` masters | ✅ |
 | Relending to closed obligors, Segment reclassification | Lifecycle status (DRAFT/ACTIVE/DROPPED/DISCARDED/CLOSED) supports reactivation; segment field reclassifiable | ◑ |
 | External Rating management (multiple issuer ratings, fetch from providers) | `EXTERNAL_RATING` check + `EXTERNAL_RATING_AGENCY` master | ◑ |
-| Auto-populate from internal/external systems, DMS integration, news feed | Connector + check façade seams; DMS/news are integration points | ○ |
+| Auto-populate from internal/external systems, DMS integration, news feed | Registry / GST-tax / bureau attributes map onto advisory `SourcedProfileField` rows with per-field provenance; a named human's accept is the only writer of a profile column, and the ingest path never calls `counterparties.save()` so a pending suggestion is invisible to the KYC gate by construction. Fetched documents land in the existing helix-common DMS (same index, backend, SHA-256, `DOCUMENT_STORED` event as a human upload). News/adverse-media arrive as advisory `NewsSignal` items in a lane structurally outside screening — they cannot create or resolve a screening hit, nor move a rating, grade or KYC state. Simulated by default, no egress | ✅ |
 
 ---
 
@@ -68,9 +68,9 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Notch-limited override (per-role max notch), reason codes, override-rate model-fit signal | ✅ |
 | Proposed vs accepted rating, confirmation gate, history | ✅ (proposed/confirmed; query-based discrepancy is impl) |
 | Model repository / components / model-level PD & scale / standardized scale / external-agency scale | ◑ (`RATING_PD_MAP`, `LGD_MAP`, `EXTERNAL_RATING_AGENCY` masters; front-end model builder roadmap) |
-| Guided dynamic questionnaire, AI auto-fill (ETB), AI rationale & explainability, risk-entity manual reference | ○ |
+| Guided dynamic questionnaire, AI auto-fill (ETB), AI rationale & explainability, risk-entity manual reference | ✅ (stepped flow driven entirely by the resolved `MODEL_DEFINITION` — re-authoring moves the questions while answers survive; ETB auto-fill proposes only what it can evidence, each row carrying confidence + provenance, and suggestions live in a table nothing reads when scoring so an unconfirmed one **cannot** reach the composite; explainability recomputes every figure from the persisted `scoreBreakdown` and withholds band arithmetic when the grading pack is unobtainable rather than regrading on the wrong ladder; the questionnaire stays fully usable with the AI capability disabled) |
 | Modifiers (parent/government/guarantee support), credit-policy notch up/down, validity period, auto review trigger on expiry, exception handling | ◑ |
-| Reports: Company Rating, Rating Trail, Transition Matrix, Comparison, Benchmarks | ◑ (Rating Trail `GET /api/risk/{ref}/rating/trail` + Risk Lab panel; ladder-ordered Transition Matrix endpoint + screen; model-vs-final Comparison + Benchmarks as seeded `REPORT_DEFINITION`s. **Company Rating** document renderer is the one outstanding item) |
+| Reports: Company Rating, Rating Trail, Transition Matrix, Comparison, Benchmarks | ✅ (Rating Trail `GET /api/risk/{ref}/rating/trail` + Risk Lab panel; ladder-ordered Transition Matrix endpoint + screen; model-vs-final Comparison + Benchmarks as seeded `REPORT_DEFINITION`s. **Company Rating** report delivered in R9 as a deterministic assembly — it quotes the grade/PD/EAD and scorecard factors from their sources of record rather than recomputing, and surfaces a degraded upstream section as explicitly unavailable rather than as absent data) |
 
 ---
 
@@ -124,7 +124,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Waiver/Deviation workflow (sequential 2-level, maker-checker with SoD) | ✅ (`items/{id}/deviation`, `deviations/{id}/decision`; raiser≠approver, L1≠L2) |
 | Completion gate + limit-release checklist + feed to limit management | ✅ (`cases/{id}/complete`, `cases/{id}/limit-release` → LIMIT_RELEASE_TRIGGER) |
 | MER tracking workflow (deferred docs / conditions subsequent / recurring renewals — insurance · valuation · annual review), reminders + escalation sweep, maker-checker clearance, DMS feed | ✅ (`/api/mer`: `generate/from-cad`, `submit`→DMS_FEED, `verify` [verifier≠submitter], `waive` [≠owner], `sweep`→OVERDUE/ESCALATED, `reminders/send`, recurring roll-forward; React **Monitoring · MER**) |
-| Pre-populated doc/TnC generation, DMS versioning, email templates per stage | ◑ / ○ (EMAIL_TEMPLATE master + audit events; doc-gen is a further build) |
+| Pre-populated doc/TnC generation, DMS versioning, email templates per stage | ✅ (documents arrive filled from the deal's deterministic data — obligor, facilities/sublimits, collateral + perfection, covenants, CPs, DoA authority + named approver, authoritative rating/pricing/capital — with a field ledger recording each value beside its source path so a substituted figure is checkable against its owner; regenerations append to one immutable, byte-verifiable chain, and regenerating after a confirm-lock **supersedes** through a governed transition, 409 without a reason and 403 when the confirmer tries to unwind their own sign-off; `EMAIL_TEMPLATE` records bind to lifecycle stages as pure master payload) |
 | GenAI (template selection, casual→legal language, clause add/remove, translation, signature verification, doc checks) | ✅ (`/api/doc-intel` casual→legal & legal→plain normalisation, translation, advisory checks; `/api/docs` template-driven document generation from `DOC_TEMPLATE_MASTER` + `TNC_MASTER` with **clause add / remove / edit**, grounded variable interpolation, human-confirm gate (locks the document from further clause surgery), withdrawal. React **Doc Generation** + **Doc Intelligence** pages.) |
 
 ---
@@ -153,7 +153,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Facility hierarchy master, fungibility defined at each level | ✅ (`FACILITY_MASTER` + per-node `fungible`) |
 | Country & department limits with non-fungible departments rolling up to country cap; cash-margin captured per FI tx | ✅ (`/limits/country`, `/limits/department`, `/limits/country/{country}` view) |
 | FI standalone transaction workflow (submit → approve/exception-approved → utilises obligor line; rejection captured) | ✅ (`/limits/fi/transactions`, `/limits/fi/transactions/{id}/decision`, pending inbox) |
-| ICR country review (multi-FI tagged, simultaneous renewal) | ○ |
+| ICR country review (multi-FI tagged, simultaneous renewal) | ✅ (tagging reuses two existing human-maintained signals — the FI_ICR deal-structure tag AND the FI's country — rather than inventing a parallel tag that would create a second truth; authority is routed per line AND for the combined exposure, floored at the highest single-line band so a bulk renewal cannot pass under a lower authority than any of its parts; deal and line status are re-read at decision time, so a line frozen since the review snapshot cannot be rolled forward; documented PARTIAL semantics — a caller-level gate refuses the whole action, while one FI failing its own gate is recorded BLOCKED with its reason while siblings proceed) |
 | EOD batch: FX refresh + currency revaluation (sanctioned mark-to-market with per-node delta) + utilisation reconciliation (leaf-vs-ledger and parent-vs-children variance detection); immutable run history queryable by id | ✅ (`/api/limits/eod/fx`, `/api/limits/eod/fx/refresh`, `/api/limits/eod/run`, `/api/limits/eod/runs`, `/api/limits/eod/runs/{id}`; React **EOD batch** panel on the Limits page) |
 
 ---
@@ -184,11 +184,25 @@ concession-approval sub-workflow → DoA decision → CAD documentation → docu
 generation (clause-surgery, human-confirm gate) → AI narrative commentary → MER
 monitoring → limit tree & product-processor APIs → portfolio ECL/EWS/Customer-360 →
 downstream ERM/Finance-GL/CPR export feeds — with specialised deal structures
-(group/joint/dual-obligor/syndication/FI-ICR/renewal-copy). The few remaining ○ items
-(full SpreadJS formula authoring, regulatory-report templates) are intentionally
-**not stubbed as if complete** — each sits on an existing seam (master engine,
-workflow definitions, connector ingestion/export, audit) and is additive without
-core change. Every AI/ML output is advisory, human-gated, and provably never alters
+(group/joint/dual-obligor/syndication/FI-ICR/renewal-copy). No table row is roadmap-only
+any more: regulatory-report templates ship as seeded `REPORT_DEFINITION` masters over the
+deterministic report engine, and formula authoring ships as a validator + bounded grammar
++ visual builder. What remains is stated as a bound rather than a gap, and is intentionally
+**not stubbed as if complete**:
+
+- **Formula authoring is deliberately not Excel/SpreadJS parity.** No A1/range or cross-sheet
+  references, no array formulas, no Excel error values (`#DIV/0!` contradicts the platform's
+  `safeDiv → 0` convention), and no lookup/indirection — `VLOOKUP`/`INDIRECT` would make a
+  formula's identifier set undecidable at authoring time, which is precisely what the
+  authoring-time validator exists to decide. That boundary is a design decision, not a shortfall.
+- **The advanced collateral journey** (independent obligor-level holdings, multi-borrower
+  allocation, climate risk, cash-margin for derivatives, pre/post-disbursement monitoring and
+  360 triggers) is built but **withheld** pending a defect in its own e2e; the marketable-
+  securities valuation feed from that row has shipped. Withholding it rather than shipping
+  code whose suite does not pass is the same standard applied to every other unit.
+
+Everything else sits on an existing seam (master engine, workflow definitions, connector
+ingestion/export, audit) and is additive without core change. Every AI/ML output is advisory, human-gated, and provably never alters
 a credit-consequential figure.
 This is a reference platform demonstrating the patterns, not a production deployment
 of every bank-specific feature.
