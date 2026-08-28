@@ -693,7 +693,18 @@ public class CollateralJourneyService {
         return saved;
     }
 
-    /** Releases the lien — the margin stops being enforceable cover. */
+    /**
+     * Releases the lien — the margin stops being enforceable cover.
+     *
+     * <p><b>SoD: the releaser may not be the actor who marked the lien.</b> Marking is a sign-off
+     * that the cash is enforceable; releasing withdraws it, un-perfects the holding, and is the
+     * precondition for {@link #deleteCashMargin} removing the record entirely. Without this check a
+     * single actor could mark a lien, release it and delete the evidence that the bank ever held
+     * enforceable cover — with only an audit trail, and no second human, standing in the way. This
+     * mirrors the rule one step earlier (the marker may not be the lodger) and the platform's
+     * standing treatment of an unwind: whoever signed something off does not get to reverse their
+     * own sign-off alone.
+     */
     @Transactional
     public CollateralCashMargin releaseLien(Long marginId, String note, String actor) {
         CollateralCashMargin m = margins.findById(marginId)
@@ -701,6 +712,12 @@ public class CollateralJourneyService {
         if (!"LIEN_MARKED".equals(m.getLienStatus())) {
             throw ApiException.conflict("Cash margin #" + marginId + " lien is " + m.getLienStatus()
                     + " — only a marked lien can be released");
+        }
+        if (actor != null && actor.equalsIgnoreCase(m.getLienMarkedBy())) {
+            throw ApiException.forbiddenAutonomy("Segregation of duties: " + actor
+                    + " marked the lien over cash margin #" + marginId
+                    + " and may not also release it — releasing withdraws enforceable cover and"
+                    + " opens the record to deletion, so it needs a second named human");
         }
         m.setLienStatus("RELEASED");
         m.setLienReleasedBy(actor);

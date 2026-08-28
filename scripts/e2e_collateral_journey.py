@@ -970,8 +970,31 @@ check("the haircut change did NOT move the market value (it is not a valuation)"
 st, del_marked = call("DELETE", f"/origination/api/collateral-journey/cash-margins/{mid}",
                       actor="treasury.ops")
 check("a margin whose lien is still MARKED cannot be deleted (409)", st == 409, f"{st} {del_marked}")
-must(*call("POST", f"/origination/api/collateral-journey/cash-margins/{mid}/lien/release",
-           {"note": "derivative closed out"}, actor="loan.ops"), "release the lien")
+
+# Releasing the lien withdraws enforceable cover, un-perfects the holding, AND is the precondition
+# for deleting the record. Without SoD here one actor could mark a lien, release it and delete the
+# evidence the bank ever held cover — so the marker does not get to reverse their own sign-off.
+st, self_release = call("POST", f"/origination/api/collateral-journey/cash-margins/{mid}/lien/release",
+                        {"note": "same actor"}, actor="loan.ops")
+check("SoD — the actor who MARKED the lien may not also release it (403)",
+      st == 403, f"{st} {self_release}")
+mv_still = must(*call("GET", f"/origination/api/collateral-journey/cash-margins/{mid}"),
+                "margin view after the refused release")
+check("the refused release left the lien MARKED and the holding still PERFECTED",
+      mv_still["lienStatus"] == "LIEN_MARKED"
+      and (holding_view(mcid) or {})["perfectionStatus"] == "PERFECTED",
+      f"{mv_still.get('lienStatus')} / {(holding_view(mcid) or {}).get('perfectionStatus')}")
+
+released = must(*call("POST", f"/origination/api/collateral-journey/cash-margins/{mid}/lien/release",
+                      {"note": "derivative closed out"}, actor="treasury.ops"),
+                "release the lien")
+check("a THIRD named human releases the lien, which un-perfects the holding (HUMAN-stamped)",
+      released["lienStatus"] == "RELEASED" and released["lienReleasedBy"] == "treasury.ops"
+      and (holding_view(mcid) or {})["perfectionStatus"] == "NOT_PERFECTED"
+      and any(e.get("eventType") == "CASH_MARGIN_LIEN_RELEASED" and e.get("actorType") == "HUMAN"
+              for e in audit_for("Collateral", mcid)), str(released))
+check("releasing the lien moved NO figure — the lodged cash is still 12,000,000",
+      abs((holding_mv(mcid) or 0) - 12_000_000) < 1, str(holding_mv(mcid)))
 st, del_margin = call("DELETE", f"/origination/api/collateral-journey/cash-margins/{mid}",
                       actor="treasury.ops")
 check("with the lien released the margin detail deletes", st == 200, f"{st} {del_margin}")
