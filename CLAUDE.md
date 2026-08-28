@@ -32,6 +32,20 @@ docker compose up --build               # full stack (UI :5173, gateway :8080)
 ```
 
 Build a single service: `mvn -q -pl <service> -am package -DskipTests` (e.g. `-pl limit-service`).
+
+**A change confined to `helix-common/` needs `clean`.** `mvn -DskipTests package` will NOT put it into
+the running services: each service's own sources are unchanged, so `spring-boot:repackage` treats its
+fat jar as up to date and keeps the helix-common it embedded on a previous build. The build reports
+success, the stack boots, and every service quietly runs the OLD shared library — which, since
+helix-common owns audit, notify, ingest, export, governance, RBAC, workflow, formula and taxonomy,
+can invalidate a whole regression run without a single error message. Use
+`mvn -DskipTests clean package` whenever the diff touches `helix-common/`. To check what is actually
+deployed:
+
+```bash
+unzip -p <svc>/target/<svc>.jar BOOT-INF/lib/helix-common-0.1.0.jar > /tmp/hc.jar
+unzip -p /tmp/hc.jar com/helix/common/<pkg>/<Class>.class | javap -p /dev/stdin | grep <yourMethod>
+```
 Run one in isolation: `SERVER_PORT=8088 java -jar limit-service/target/limit-service.jar`.
 
 E2E tests are a single Python driver — there's no JUnit test runner today. To narrow it,

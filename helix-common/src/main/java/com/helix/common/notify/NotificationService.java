@@ -427,18 +427,46 @@ public class NotificationService {
     }
 
     @Transactional(readOnly = true)
+    /**
+     * Lists the outbox, filtered by any COMBINATION of status / eventType / subjectRef.
+     *
+     * <p>The filters are <b>conjunctive</b>: every supplied one is applied. They used to be
+     * mutually exclusive — the first non-blank parameter won and the others were silently discarded
+     * — so {@code ?eventType=X&subjectRef=Y} answered with every X regardless of subject. A caller
+     * cannot tell a filter was ignored, which is the dangerous part: the notification centre would
+     * show another borrower's rows under a subject filter, and a test asserting "one row for this
+     * subject" passes alone and fails the moment anything else in the system emits the same event.
+     *
+     * <p>The most selective available filter drives the query so the bounded recent-window scan is
+     * a last resort: an {@code eventType} (or {@code status}) query is unbounded, and only a
+     * subjectRef-ONLY request falls back to the most recent 200 rows.
+     */
     public List<Notification> list(String status, String eventType, String subjectRef) {
-        if (status != null && !status.isBlank()) return repo.findByStatusOrderByIdDesc(status.toUpperCase());
-        if (eventType != null && !eventType.isBlank()) return repo.findByEventTypeOrderByIdDesc(eventType);
-        if (subjectRef != null && !subjectRef.isBlank()) {
-            // subjectRef filter needs a type; fall back to scanning the recent window for the ref
-            List<Notification> out = new ArrayList<>();
-            for (Notification n : repo.findTop200ByOrderByIdDesc()) {
-                if (subjectRef.equals(n.getSubjectRef())) out.add(n);
-            }
-            return out;
+        String st = blankToNull(status);
+        String ev = blankToNull(eventType);
+        String ref = blankToNull(subjectRef);
+        List<Notification> base;
+        if (ev != null) {
+            base = repo.findByEventTypeOrderByIdDesc(ev);
+        } else if (st != null) {
+            base = repo.findByStatusOrderByIdDesc(st.toUpperCase());
+        } else {
+            base = repo.findTop200ByOrderByIdDesc();
         }
-        return repo.findTop200ByOrderByIdDesc();
+        if (st == null && ref == null) {
+            return base;
+        }
+        List<Notification> out = new ArrayList<>();
+        for (Notification n : base) {
+            if (st != null && !st.equalsIgnoreCase(n.getStatus())) continue;
+            if (ref != null && !ref.equals(n.getSubjectRef())) continue;
+            out.add(n);
+        }
+        return out;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
     }
 
     @Transactional(readOnly = true)

@@ -15,6 +15,9 @@ import com.helix.decision.entity.Deviation;
 import com.helix.decision.repo.CadCaseRepository;
 import com.helix.decision.repo.ChecklistItemRepository;
 import com.helix.decision.repo.DeviationRepository;
+import com.helix.common.notify.NotificationService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,10 +56,13 @@ public class CadService {
      * failure is swallowed by the client and never reaches this transaction.
      */
     private final com.helix.common.workflow.TaskClient taskClient;
+    private final NotificationService notifications;
+
+    private static final Logger log = LoggerFactory.getLogger(CadService.class);
 
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
-                      PerfectionService perfection,
+                      PerfectionService perfection, NotificationService notifications,
                       @org.springframework.beans.factory.annotation.Autowired(required = false)
                       com.helix.common.workflow.TaskClient taskClient) {
         this.cases = cases;
@@ -66,7 +72,21 @@ public class CadService {
         this.limits = limits;
         this.audit = audit;
         this.perfection = perfection;
+        this.notifications = notifications;
         this.taskClient = taskClient;
+    }
+
+    /**
+     * Fail-soft enqueue: a CAD alert must never fail the CAD transition that raised it. The failure
+     * that actually happens in production — the transport cannot deliver — does not even reach here:
+     * the row is persisted FAILED and the caller's transaction still commits.
+     */
+    private void safeNotify(NotificationService.Enqueue cmd, String actor) {
+        try {
+            notifications.enqueue(cmd, actor);
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({})", cmd.eventType(), e.getMessage());
+        }
     }
 
     /** Opens a CAD case and suggests the checklist from the CHECKLIST_MASTER. */
@@ -150,6 +170,19 @@ public class CadService {
         audit.human(actor, "CAD_DEVIATION_RAISED", "CadCase", String.valueOf(item.getCadCaseId()),
                 "%s on '%s': %s".formatted(d.getType(), item.getDescription(), req.reason()),
                 Map.of("type", d.getType()));
+        // A raised deviation cannot clear itself: it needs two approvals, and neither may be the
+        // raiser. Telling the approvers is therefore part of the control, not a courtesy — an audit
+        // line alone leaves the case sitting in DEVIATION until somebody happens to look.
+        safeNotify(new NotificationService.Enqueue("CAD_DEVIATION_RAISED", "CAD_DEVIATION_RAISED",
+                "CadCase", String.valueOf(item.getCadCaseId()),
+                "cad-deviation:" + saved.getId(), null,
+                Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                        "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                        "item", item.getDescription() == null ? "" : item.getDescription(),
+                        "type", d.getType(),
+                        "reason", req.reason() == null ? "" : req.reason(),
+                        "raisedBy", actor == null ? "" : actor),
+                null), actor);
         // Best-effort case-management mirror: a deviation/waiver approval task on the CAD
         // deviations queue. Advisory task tracking only — the CadCase / Deviation above is
         // authoritative and unchanged by this call.
@@ -238,6 +271,14 @@ public class CadService {
         cases.save(c);
         audit.human(actor, "CAD_LIMIT_RELEASE", "Application", c.getApplicationRef(),
                 "Limit-release checklist complete", Map.of("lienMarked", req.lienMarked()));
+        // Informational to downstream ops: limits are now live and disbursement can proceed.
+        safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
+                "Application", c.getApplicationRef(),
+                "cad-limit-release:" + c.getApplicationRef(), null,
+                Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                        "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                        "lienMarked", String.valueOf(req.lienMarked())),
+                null), actor);
         // REAL feed to limit-service: release (activate) the application's limit nodes so
         // disbursement can proceed. Governance SIDE-EFFECT of the already-committed CAD
         // release — a limit-service outage or a not-yet-built tree must never roll it back.

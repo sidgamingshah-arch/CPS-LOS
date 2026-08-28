@@ -180,10 +180,11 @@ public class CovenantWorkflowService {
     public int sendUpcomingAlerts(int days, String actor) {
         List<CovenantSchedule> due = upcoming(days);
         for (CovenantSchedule s : due) {
-            audit.engine("NOTIFICATION_SENT", "Application", s.getApplicationReference(),
-                    "EMAIL_TEMPLATE COVENANT_DUE: %s due %s".formatted(s.getMetric(), s.getCurrentDueDate()),
-                    Map.of("template", "COVENANT_DUE", "metric", s.getMetric(),
-                            "dueDate", s.getCurrentDueDate().toString()));
+            // No NOTIFICATION_SENT claim here. The enqueue below records the truth on the trail —
+            // NOTIFICATION_ENQUEUED, then NOTIFICATION_DISPATCHED with the actual outcome, FAILED
+            // included. A hand-written "sent" line beside it can never be wrong, so on a delivery
+            // failure the trail would carry both "sent" and "failed" for one event and an auditor
+            // reading the first would conclude it went out.
             safeNotify(new NotificationService.Enqueue("COVENANT_DUE", "COVENANT_DUE",
                     "Application", s.getApplicationReference(),
                     "schedule:" + s.getId() + ":due:" + s.getCurrentDueDate(), null,

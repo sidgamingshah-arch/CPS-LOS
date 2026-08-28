@@ -1,6 +1,7 @@
 package com.helix.counterparty.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.notify.NotificationService;
 import com.helix.common.util.References;
 import com.helix.common.web.ApiException;
 import com.helix.counterparty.dto.InitiationDtos.AssignOwnershipRequest;
@@ -11,6 +12,8 @@ import com.helix.counterparty.entity.OwnershipAssignment;
 import com.helix.counterparty.repo.CounterpartyGroupRepository;
 import com.helix.counterparty.repo.CounterpartyRepository;
 import com.helix.counterparty.repo.OwnershipAssignmentRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,17 +29,39 @@ import java.util.Map;
 @Service
 public class RelationshipService {
 
+    private static final Logger log = LoggerFactory.getLogger(RelationshipService.class);
+
     private final CounterpartyRepository counterparties;
     private final CounterpartyGroupRepository groups;
     private final OwnershipAssignmentRepository assignments;
     private final AuditService audit;
+    private final NotificationService notifications;
 
     public RelationshipService(CounterpartyRepository counterparties, CounterpartyGroupRepository groups,
-                               OwnershipAssignmentRepository assignments, AuditService audit) {
+                               OwnershipAssignmentRepository assignments, AuditService audit,
+                               NotificationService notifications) {
         this.counterparties = counterparties;
         this.groups = groups;
         this.assignments = assignments;
         this.audit = audit;
+        this.notifications = notifications;
+    }
+
+    /**
+     * Fail-soft enqueue: a notification must never fail the ownership transition that triggered it.
+     * The failure that actually happens in production — the transport cannot deliver — does not even
+     * reach here: the row is persisted FAILED and the caller's transaction still commits.
+     */
+    private void safeNotify(NotificationService.Enqueue cmd, String actor) {
+        try {
+            notifications.enqueue(cmd, actor);
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({})", cmd.eventType(), e.getMessage());
+        }
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s;
     }
 
     // ----------------------------------------------------------- ownership
@@ -57,10 +82,17 @@ public class RelationshipService {
         audit.human(actor, "OWNERSHIP_REQUESTED", "Counterparty", cp.getReference(),
                 "%s ownership %s -> %s (pending acceptance)".formatted(a.getMode(), a.getFromRm(), a.getToRm()),
                 Map.of("mode", a.getMode(), "toRm", a.getToRm()));
-        // Notification to existing RM / stakeholders (template-driven, logged).
-        audit.engine("NOTIFICATION_SENT", "Counterparty", cp.getReference(),
-                "EMAIL_TEMPLATE OWNERSHIP_CLAIM -> %s".formatted(cp.getRmId()),
-                Map.of("template", "OWNERSHIP_CLAIM"));
+        // A REAL notification through the governed path: EMAIL_TEMPLATE for the content,
+        // NOTIFICATION_ROUTE for the recipients, the transport router for delivery. This previously
+        // stamped an audit line merely NAMING the template and enqueued nothing, so the receiving RM
+        // was never actually told a transfer was waiting on their acceptance — which is the only
+        // thing that moves this assignment out of PENDING.
+        safeNotify(new NotificationService.Enqueue("OWNERSHIP_CLAIM", "OWNERSHIP_CLAIM",
+                "Counterparty", cp.getReference(),
+                "ownership-claim:" + cp.getReference() + ":" + saved.getId(), cp.getJurisdiction(),
+                Map.of("borrower", nz(cp.getLegalName()), "reference", cp.getReference(),
+                        "newRm", nz(a.getToRm()), "oldRm", nz(a.getFromRm()), "mode", a.getMode()),
+                null), actor);
         return saved;
     }
 
@@ -82,8 +114,11 @@ public class RelationshipService {
             counterparties.save(cp);
             audit.human(actor, "OWNERSHIP_ACCEPTED", "Counterparty", cp.getReference(),
                     "Ownership reassigned to %s".formatted(a.getToRm()), Map.of("newRm", a.getToRm()));
-            audit.engine("NOTIFICATION_SENT", "Counterparty", cp.getReference(),
-                    "EMAIL_TEMPLATE OWNERSHIP_CHANGE -> %s".formatted(a.getToRm()), Map.of("template", "OWNERSHIP_CHANGE"));
+            safeNotify(new NotificationService.Enqueue("OWNERSHIP_CHANGE", "OWNERSHIP_CHANGE",
+                    "Counterparty", cp.getReference(),
+                    "ownership-change:" + cp.getReference() + ":" + a.getId(), cp.getJurisdiction(),
+                    Map.of("borrower", nz(cp.getLegalName()), "reference", cp.getReference(),
+                            "newRm", nz(a.getToRm()), "oldRm", nz(a.getFromRm())), null), actor);
         } else {
             a.setStatus("REJECTED");
             audit.human(actor, "OWNERSHIP_REJECTED", "Counterparty", String.valueOf(a.getCounterpartyId()),

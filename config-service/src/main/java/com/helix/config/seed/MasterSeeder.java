@@ -260,6 +260,17 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("EMAIL_TEMPLATE", "REKYC_DUE", null, map(
                 "subject", "Re-KYC due for {{borrower}}",
                 "body", "{{borrower}} ({{reference}}, CDD {{cddTier}}) is due for re-KYC as of {{dueDate}}. RM {{rm}}."));
+        // CAD alerts. A raised deviation is the one that needs a HUMAN to act — it cannot clear
+        // itself, and its two approval levels are held by different named people — so it is the
+        // event most worth routing. The limit release is informational to downstream ops.
+        seedShipped("EMAIL_TEMPLATE", "CAD_DEVIATION_RAISED", null, map(
+                "subject", "CAD deviation raised on {{borrower}}",
+                "body", "Deviation on '{{item}}' ({{reference}}) raised by {{raisedBy}}: {{reason}}. "
+                        + "Two approval levels are required and neither may be the raiser."));
+        seedShipped("EMAIL_TEMPLATE", "CAD_LIMIT_RELEASE", null, map(
+                "subject", "Limits released for {{borrower}}",
+                "body", "CAD {{reference}} is complete; the limit release trigger has fired for "
+                        + "{{borrower}} ({{facilityCount}} facility/ies)."));
 
         // G5-notify: recipient-role routing per event (recordKey = eventType). Absent -> no routing.
         seedShipped("NOTIFICATION_ROUTE", "COVENANT_DUE", null, map("roles", List.of("RM", "CREDIT_OFFICER")));
@@ -272,6 +283,19 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("NOTIFICATION_ROUTE", "CRILC_REPORT_DUE", null, map("roles", List.of("REGULATORY_REPORTING")));
         seedShipped("NOTIFICATION_ROUTE", "EWS_BREACH", null, map("roles", List.of("RM", "CREDIT_OFFICER")));
         seedShipped("NOTIFICATION_ROUTE", "REKYC_DUE", null, map("roles", List.of("RM", "COMPLIANCE")));
+        // These three EMAIL_TEMPLATEs were authored but had no route and no enqueue, so the
+        // lifecycle events they describe only ever stamped an audit line NAMING the template they
+        // would have used. Routing them is what makes them reachable.
+        seedShipped("NOTIFICATION_ROUTE", "OWNERSHIP_CLAIM", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "OWNERSHIP_CHANGE", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "OBLIGOR_APPROVED", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_DEVIATION_RAISED", null,
+                map("roles", List.of("CAD_OPS", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_LIMIT_RELEASE", null,
+                map("roles", List.of("CAD_OPS", "LOAN_OPS")));
 
         // ---- Facility master (classification / type / category) ----
         seedShipped("FACILITY_MASTER", "TERM_LOAN", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
