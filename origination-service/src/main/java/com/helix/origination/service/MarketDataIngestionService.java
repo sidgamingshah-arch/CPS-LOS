@@ -110,8 +110,12 @@ public class MarketDataIngestionService {
         List<String> references = new ArrayList<>();
         int skippedTerminal = 0;
         for (Collateral c : matched) {
-            String status = applications.findById(c.getApplicationId())
-                    .map(LoanApplication::getStatus).orElse(null);
+            // An OBLIGOR-LEVEL holding has no owning deal (applicationId null since V2), so there
+            // is no deal status to be terminal — and findById(null) is an error in Spring Data, so
+            // it must not reach the lookup. Such a holding is always in scope for a quote.
+            String status = c.getApplicationId() == null ? null
+                    : applications.findById(c.getApplicationId())
+                            .map(LoanApplication::getStatus).orElse(null);
             if (status != null && TERMINAL_STATUSES.contains(status.toUpperCase(Locale.ROOT))) {
                 skippedTerminal++;
                 warnings.add("collateral #%d skipped — its deal is %s (terminal)".formatted(c.getId(), status));
@@ -122,7 +126,9 @@ public class MarketDataIngestionService {
                     point.asOf(), point.value(), point.unit());
             CollateralRevaluation r = intel.revalueFromMarketData(c, point.value(), point.asOf(), rp, actor);
             revaluationIds.add(r.getId());
-            if (!references.contains(r.getApplicationReference())) {
+            // Null for an obligor-level holding — nothing to name in the deal list, and adding a
+            // null would put a bare "null" in the audit detail.
+            if (r.getApplicationReference() != null && !references.contains(r.getApplicationReference())) {
                 references.add(r.getApplicationReference());
             }
             if (c.getInstrumentQuantity() == null) {

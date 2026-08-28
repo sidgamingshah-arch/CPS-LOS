@@ -36,7 +36,14 @@ public class CollateralRevaluation {
     @Column(nullable = false)
     private Long collateralId;
 
-    @Column(nullable = false, length = 30)
+    /**
+     * Deal the revalued holding belongs to. NULL for an OBLIGOR-LEVEL holding, which has no
+     * application reference to stamp (V2 relaxed the V1 NOT NULL). Stamping a synthetic reference
+     * instead would corrupt the meaning of the column and of every
+     * {@code findByApplicationReference…} read, so the null is deliberate: read
+     * {@link #getCollateralId()} to resolve the subject in that case.
+     */
+    @Column(length = 30)
     private String applicationReference;
 
     private double previousMarketValue;
