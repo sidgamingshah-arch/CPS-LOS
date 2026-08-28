@@ -235,11 +235,6 @@ public class OriginationService {
             Collateral c = new Collateral();
             c.setApplicationId(saved.getId());
             c.setFacilityId(primary.getId());
-            // Obligor anchor: purely derived from the deal (never invented) so obligor-scoped
-            // collateral reads — the 360 and the obligor monitoring scan — see deal-scoped assets
-            // as well as independently-held ones. Writes no figure.
-            c.setCounterpartyRef(saved.getCounterpartyRef());
-            c.setCounterpartyName(saved.getCounterpartyName());
             c.setCollateralType(req.collateralType().toUpperCase());
             c.setDescription("Primary collateral · " + req.collateralType());
             c.setMarketValue(req.collateralValue());
@@ -1570,10 +1565,6 @@ public class OriginationService {
         Collateral c = new Collateral();
         c.setApplicationId(app.getId());
         c.setFacilityId(req.facilityId());
-        // Derived from the deal, as above: the obligor anchor makes deal-scoped collateral visible
-        // to the obligor-scoped collateral reads. Not a figure, and not part of the deal structure.
-        c.setCounterpartyRef(app.getCounterpartyRef());
-        c.setCounterpartyName(app.getCounterpartyName());
         c.setCollateralType(req.collateralType().toUpperCase());
         c.setDescription(req.description());
         c.setMarketValue(req.marketValue());
@@ -1621,27 +1612,7 @@ public class OriginationService {
     public Collateral updateCollateral(Long collateralId, UpdateCollateralRequest req, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
-        assertCollateralStructureEditable(c);
-        if (c.getApplicationId() == null) {
-            // An obligor-level holding has no deal to gate this edit, so the two fields that are
-            // not merely descriptive for such a holding are refused here rather than silently
-            // applied. HAIRCUT sets the allocation cap (effectiveValue = market x (1 - haircut));
-            // raising it from this ungated path would retroactively push live allocations past the
-            // cover with no re-check. FACILITY is meaningless on a holding that belongs to no deal
-            // — a facility earmark lives on the allocation, which knows which deal it is for.
-            if (req.haircut() != null && Math.abs(req.haircut() - c.getHaircut()) > 1e-9) {
-                throw ApiException.badRequest("Collateral #" + collateralId + " is an obligor-level "
-                        + "holding: its haircut sets the allocation cap, so change it via "
-                        + "PATCH /api/collateral-journey/holdings/" + collateralId
-                        + "/haircut, which re-checks the live allocations first");
-            }
-            if (req.facilityId() != null && req.facilityId() > 0) {
-                throw ApiException.badRequest("Collateral #" + collateralId + " is an obligor-level "
-                        + "holding and belongs to no deal, so it cannot be earmarked to a facility. "
-                        + "Allocate it to a facility via POST /api/collateral-journey/holdings/"
-                        + collateralId + "/allocations with a facilityId instead");
-            }
-        }
+        assertStructureEditable(c.getApplicationId());
         if (req.collateralType() != null && !req.collateralType().isBlank()) {
             c.setCollateralType(req.collateralType().toUpperCase());
         }
@@ -1671,33 +1642,12 @@ public class OriginationService {
         return saved;
     }
 
-    /**
-     * The structure-frozen gate as it applies to a COLLATERAL. A deal-scoped holding is gated on
-     * its deal's status exactly as before. An OBLIGOR-LEVEL holding is not part of any deal's
-     * structure of record, so there is no deal to freeze it — and {@code findById(null)} would
-     * throw before the gate could even be evaluated. Editing such a holding is governed by the
-     * collateral-journey paths (and its market value still only by the revaluation apply-gate).
-     */
-    private void assertCollateralStructureEditable(Collateral c) {
-        if (c.getApplicationId() != null) {
-            assertStructureEditable(c.getApplicationId());
-        }
-    }
-
     /** Delete a collateral (pre-sanction only) — parity with facility / sublimit delete. */
     @Transactional
     public void removeCollateral(Long collateralId, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
-        if (c.getApplicationId() == null) {
-            // An obligor-level holding may be allocated to several deals; deleting it from the
-            // deal-structure path would orphan those slices silently. The journey delete checks
-            // them first, so route there rather than widening this path's responsibility.
-            throw ApiException.badRequest("Collateral #" + collateralId + " is an obligor-level holding "
-                    + "— delete it via DELETE /api/collateral-journey/holdings/" + collateralId
-                    + ", which refuses while allocations are still live");
-        }
-        assertCollateralStructureEditable(c);
+        assertStructureEditable(c.getApplicationId());
         collaterals.delete(c);
         audit.human(actor, "COLLATERAL_REMOVED", "Collateral", String.valueOf(collateralId),
                 "Removed %s collateral".formatted(c.getCollateralType()),

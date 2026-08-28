@@ -13,13 +13,11 @@ import com.helix.origination.dto.CollateralIntelDtos.RevaluationProvenance;
 import com.helix.origination.dto.CollateralIntelDtos.RevalueRequest;
 import com.helix.origination.dto.Dtos.AddCollateralRequest;
 import com.helix.origination.entity.Collateral;
-import com.helix.origination.entity.CollateralAllocation;
 import com.helix.origination.entity.CollateralExtraction;
 import com.helix.origination.entity.CollateralRevaluation;
 import com.helix.origination.entity.Document;
 import com.helix.origination.entity.LoanApplication;
 import com.helix.origination.entity.ProposedFacility;
-import com.helix.origination.repo.CollateralAllocationRepository;
 import com.helix.origination.repo.CollateralExtractionRepository;
 import com.helix.origination.repo.CollateralRepository;
 import com.helix.origination.repo.CollateralRevaluationRepository;
@@ -95,8 +93,6 @@ public class CollateralIntelligenceService {
     private final CollateralExtractionRepository extractions;
     private final CollateralRevaluationRepository revaluations;
     private final CollateralRepository collaterals;
-    /** Exposure behind an OBLIGOR-LEVEL holding = the ACTIVE slices allocated from it. */
-    private final CollateralAllocationRepository allocations;
     private final ProposedFacilityRepository facilities;
     private final LoanApplicationRepository applications;
     private final DocumentRepository documents;
@@ -111,7 +107,6 @@ public class CollateralIntelligenceService {
     public CollateralIntelligenceService(CollateralExtractionRepository extractions,
                                          CollateralRevaluationRepository revaluations,
                                          CollateralRepository collaterals,
-                                         CollateralAllocationRepository allocations,
                                          ProposedFacilityRepository facilities,
                                          LoanApplicationRepository applications,
                                          DocumentRepository documents,
@@ -123,7 +118,6 @@ public class CollateralIntelligenceService {
         this.extractions = extractions;
         this.revaluations = revaluations;
         this.collaterals = collaterals;
-        this.allocations = allocations;
         this.facilities = facilities;
         this.applications = applications;
         this.documents = documents;
@@ -352,14 +346,8 @@ public class CollateralIntelligenceService {
                                          RevaluationProvenance provenance) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
-        // An OBLIGOR-LEVEL holding has no owning application (applicationId is null since V2), so
-        // there is nothing to look up and nothing to fail on: the jurisdiction comes off the
-        // holding itself and the row is stamped with a null applicationReference. A deal-scoped
-        // holding takes exactly the path it always did.
-        LoanApplication app = c.getApplicationId() == null ? null
-                : applications.findById(c.getApplicationId())
-                        .orElseThrow(() -> ApiException.notFound("No application for collateral"));
-        String jurisdiction = app != null ? app.getJurisdiction() : c.getJurisdiction();
+        LoanApplication app = applications.findById(c.getApplicationId())
+                .orElseThrow(() -> ApiException.notFound("No application for collateral"));
         boolean feedDriven = provenance != null;
         // The AI capability gates the NARRATIVE DRAFTER further down, not this deterministic
         // revaluation. Hard-enforcing it here 403'd the whole human path with collateral-intel
@@ -370,7 +358,7 @@ public class CollateralIntelligenceService {
         // control. The LTV maths, severity ladder and PENDING row are deterministic and always
         // available; only the drafted narrative is withheld when the capability is off.
         boolean narrativeAllowed = !feedDriven && governance.isEnabled(
-                com.helix.common.governance.AiCapability.COLLATERAL_INTEL, jurisdiction);
+                com.helix.common.governance.AiCapability.COLLATERAL_INTEL, app.getJurisdiction());
         if (req.newMarketValue() <= 0) {
             // A complete wipeout isn't a revaluation; it's a write-off and must take a
             // different path. Refusing here keeps the LTV math + audit summary coherent.
@@ -381,7 +369,7 @@ public class CollateralIntelligenceService {
         // code constant. An explicit per-request override still wins; a config outage degrades to
         // the conservative built-in 0.80.
         double threshold = req.ltvThreshold() != null ? req.ltvThreshold()
-                : masters.ltvThreshold(c.getCollateralType(), jurisdiction);
+                : masters.ltvThreshold(c.getCollateralType(), app.getJurisdiction());
 
         double prev = c.getMarketValue();
         double newMv = req.newMarketValue();
@@ -389,7 +377,7 @@ public class CollateralIntelligenceService {
         double ltvBefore = prev <= 0 ? 0.0 : drawn / prev;
         double ltvAfter = drawn / newMv;
         boolean breached = ltvAfter > threshold;
-        String severity = ltvSeverity(ltvAfter, threshold);
+        String severity = !breached ? "INFO" : ltvAfter > threshold * 1.10 ? "BREACH" : "WARN";
 
         LocalDate effective;
         try {
@@ -401,7 +389,7 @@ public class CollateralIntelligenceService {
 
         CollateralRevaluation r = new CollateralRevaluation();
         r.setCollateralId(collateralId);
-        r.setApplicationReference(app == null ? null : app.getReference());
+        r.setApplicationReference(app.getReference());
         r.setPreviousMarketValue(prev);
         r.setNewMarketValue(newMv);
         r.setDrawnExposure(drawn);
@@ -437,15 +425,8 @@ public class CollateralIntelligenceService {
         boolean llmDrafted = false;
         String llmModel = null;
         if (narrativeAllowed) {
-            // An OBLIGOR-LEVEL holding has no application, so app is null here. The narrative is
-            // advisory prose about the holding, not about a deal, so name the holding's own subject
-            // rather than dereferencing a deal that does not exist. (This NPE'd once the independent
-            // collateral journey made applicationId optional.)
-            String subjectRef = app != null ? app.getReference()
-                    : c.getCounterpartyRef() != null ? c.getCounterpartyRef()
-                    : "holding #" + collateralId;
             LlmResult lr = llmRevalNarrative(collateralId, prev, newMv, drawn, ltvBefore, ltvAfter,
-                    threshold, severity, breached, subjectRef);
+                    threshold, severity, breached, app.getReference());
             if (lr.usable()) {
                 summary = lr.text().strip();
                 llmDrafted = true;
@@ -472,10 +453,10 @@ public class CollateralIntelligenceService {
             detail.put("observationAsOf", String.valueOf(provenance.observationAsOf()));
             detail.put("ingestedBy", actor);
             // DETERMINISTIC source-system figure, not an AI output -> SYSTEM/engine on the trail.
-            audit.engine("COLLATERAL_REVALUED", subjectType(app), subjectId(app, collateralId), summary, detail);
+            audit.engine("COLLATERAL_REVALUED", "Application", app.getReference(), summary, detail);
         } else {
-            audit.ai("collateral-monitor", "COLLATERAL_REVALUED", subjectType(app),
-                    subjectId(app, collateralId), summary, detail);
+            audit.ai("collateral-monitor", "COLLATERAL_REVALUED", "Application", app.getReference(),
+                    summary, detail);
         }
         return saved;
     }
@@ -500,7 +481,7 @@ public class CollateralIntelligenceService {
                 provenance.instrumentRef(), asOf,
                 qty == null ? "quote taken as total market value" : "quote x %s units".formatted(qty),
                 provenance.sourceVendor() == null ? "" : " (vendor " + provenance.sourceVendor() + ")");
-        RevalueRequest req = new RevalueRequest(newMv, exposureFor(c), asOf == null ? null : asOf.toString(),
+        RevalueRequest req = new RevalueRequest(newMv, drawnExposureFor(c), asOf == null ? null : asOf.toString(),
                 "MARKET_DATA", null, note);
         return revalue(c.getId(), req, actor, provenance);
     }
@@ -512,20 +493,8 @@ public class CollateralIntelligenceService {
      * sanctioned amount stands in for drawn — which is conservative (an undrawn facility yields a
      * higher LTV than reality, so the alert errs towards escalation, never towards silence). The
      * revaluation note records that the figure is a sanctioned-amount proxy.
-     *
-     * <p>An OBLIGOR-LEVEL holding has no facilities of its own, so its exposure is the sum of the
-     * ACTIVE slices a human allocated from it — the only exposure such an asset actually stands
-     * behind. Shared with the monitoring scan's LTV check so a feed-driven revaluation and a
-     * monitoring trigger can never disagree about the exposure of the same holding.
      */
-    public double exposureFor(Collateral c) {
-        if (c.getApplicationId() == null) {
-            double allocated = 0;
-            for (CollateralAllocation a : allocations.findByCollateralIdAndStatus(c.getId(), "ACTIVE")) {
-                allocated += a.getAllocatedAmount();
-            }
-            return allocated;
-        }
+    private double drawnExposureFor(Collateral c) {
         if (c.getFacilityId() != null) {
             return facilities.findById(c.getFacilityId()).map(ProposedFacility::getAmount).orElse(0.0);
         }
@@ -534,28 +503,6 @@ public class CollateralIntelligenceService {
             total += f.getAmount();
         }
         return total;
-    }
-
-    /**
-     * The shipped LTV severity ladder, extracted so the revaluation path and the monitoring
-     * scan's LTV_DRIFT trigger can never drift apart: at or under the threshold is INFO, more
-     * than a tenth past it is a BREACH, in between is a WARN. Behaviour-identical to the inline
-     * expression it replaced.
-     */
-    public static String ltvSeverity(double ltv, double threshold) {
-        if (ltv <= threshold) {
-            return "INFO";
-        }
-        return ltv > threshold * 1.10 ? "BREACH" : "WARN";
-    }
-
-    /** Audit subject type for a holding: its deal when it has one, else the holding itself. */
-    private static String subjectType(LoanApplication app) {
-        return app == null ? "Collateral" : "Application";
-    }
-
-    private static String subjectId(LoanApplication app, Long collateralId) {
-        return app == null ? String.valueOf(collateralId) : app.getReference();
     }
 
     /**
@@ -583,16 +530,9 @@ public class CollateralIntelligenceService {
         }
         Collateral saved = collaterals.save(c);
         Double effectiveQty = saved.getInstrumentQuantity();
-        // findById(null) is an error in Spring Data, so an obligor-level holding (no owning
-        // application) must not reach the lookup at all — it is audited against the holding.
-        // A DEAL-SCOPED holding keeps its previous subject exactly, including the fallback to the
-        // raw application id when the application row cannot be read.
-        boolean obligorLevel = c.getApplicationId() == null;
-        LoanApplication app = obligorLevel ? null
-                : applications.findById(c.getApplicationId()).orElse(null);
-        audit.human(actor, "COLLATERAL_INSTRUMENT_BOUND", obligorLevel ? "Collateral" : "Application",
-                obligorLevel ? String.valueOf(collateralId)
-                        : (app == null ? String.valueOf(c.getApplicationId()) : app.getReference()),
+        LoanApplication app = applications.findById(c.getApplicationId()).orElse(null);
+        audit.human(actor, "COLLATERAL_INSTRUMENT_BOUND", "Application",
+                app == null ? String.valueOf(c.getApplicationId()) : app.getReference(),
                 "Collateral #%d bound to market instrument %s%s".formatted(collateralId, normalised,
                         effectiveQty == null ? " (quote read as total value)"
                                 : " x %s units".formatted(effectiveQty)),
@@ -635,12 +575,6 @@ public class CollateralIntelligenceService {
         }
         r.setReviewedBy(actor);
         r.setReviewedAt(Instant.now());
-        // Subject of the apply/reject event. A deal-scoped revaluation keeps its Application
-        // subject verbatim; an obligor-level one has no application reference to file under and is
-        // audited against the holding, so the trail is never stamped with a null subject id.
-        boolean dealScoped = r.getApplicationReference() != null;
-        String subjectType = dealScoped ? "Application" : "Collateral";
-        String subjectId = dealScoped ? r.getApplicationReference() : String.valueOf(r.getCollateralId());
         if (apply) {
             Collateral c = collaterals.findById(r.getCollateralId())
                     .orElseThrow(() -> ApiException.notFound("No collateral"));
@@ -648,13 +582,13 @@ public class CollateralIntelligenceService {
             c.setValuationDate(r.getEffectiveDate());
             collaterals.save(c);
             r.setConfirmStatus("APPLIED");
-            audit.human(actor, "COLLATERAL_REVALUATION_APPLIED", subjectType, subjectId,
+            audit.human(actor, "COLLATERAL_REVALUATION_APPLIED", "Application", r.getApplicationReference(),
                     "Applied new MV %.0f to collateral #%d (LTV %.2f)"
                             .formatted(r.getNewMarketValue(), r.getCollateralId(), r.getLtvAfter()),
                     Map.of("revaluationId", revaluationId, "newMarketValue", r.getNewMarketValue()));
         } else {
             r.setConfirmStatus("REJECTED");
-            audit.human(actor, "COLLATERAL_REVALUATION_REJECTED", subjectType, subjectId,
+            audit.human(actor, "COLLATERAL_REVALUATION_REJECTED", "Application", r.getApplicationReference(),
                     "Rejected revaluation #" + revaluationId, Map.of("revaluationId", revaluationId, "note", String.valueOf(note)));
         }
         return revaluations.save(r);

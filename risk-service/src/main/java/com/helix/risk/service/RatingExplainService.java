@@ -215,9 +215,9 @@ public class RatingExplainService {
         }
         String prose = res.text().strip();
         audit.ai("rating-explain", "RATING_EXPLANATION_NARRATED", "Application", reference,
-                ("AI drafted an advisory narrative over the deterministic rating explanation "
+                "AI drafted an advisory narrative over the deterministic rating explanation "
                         + "(grade %s, score %.2f) — prose only; every figure is the deterministic one"
-                        ).formatted(ex.finalGrade(), ex.authoritativeScore()),
+                        .formatted(ex.finalGrade(), ex.authoritativeScore()),
                 Map.of("llmModel", String.valueOf(res.model()), "advisory", true,
                         "authoritativeGrade", String.valueOf(ex.finalGrade()),
                         "authoritativeScore", ex.authoritativeScore()));

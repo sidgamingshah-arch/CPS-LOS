@@ -90,9 +90,6 @@ import { prefetchAllCodes } from "./code-values";
 // ---- [R9-F] guided rating questionnaire ----
 import RatingQuestionnaire from "./pages/RatingQuestionnaire";
 // ---- [R9-F] end ----
-// ---- [R9-H] advanced collateral journey ----
-import CollateralJourney from "./pages/CollateralJourney";
-// ---- end [R9-H] ----
 
 /**
  * Navigation grouped by the credit-lifecycle spine (counterparty → origination →
@@ -130,9 +127,6 @@ const NAV_GROUPS: NavGroup[] = [
       // ---- [R9-K] ----
       { key: "sourcefeeds", label: "Source Feeds" },
       // ---- [/R9-K] ----
-      // ---- [R9-H] advanced collateral journey ----
-      { key: "collateraljourney", label: "Collateral Journey" },
-      // ---- end [R9-H] ----
     ],
   },
   {
@@ -301,9 +295,6 @@ const CRUMB: Record<string, string> = {
   // ---- [R9-J] ----
   icrcountry: "Country ICR review · FIs tagged by the FI_ICR structure tag ∧ counterparty country · deterministic quoted line/utilisation/rating/expiry · simultaneous renewal with a per-FI outcome · maker-checker + combined-band escalation · PARTIAL when one FI is blocked",
   // ---- [R9-J] end ----
-  // ---- [R9-H] advanced collateral journey ----
-  collateraljourney: "Obligor-level collateral held outside any single deal · multi-borrower allocation capped server-side at the asset's effective value · climate bands (advisory → second-human confirm) · cash margin for derivatives with its own lien/mark · advisory pre/post-disbursement triggers from COLLATERAL_MASTER thresholds · market value still only via the revaluation apply-gate",
-  // ---- end [R9-H] ----
 };
 
 // ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
@@ -724,9 +715,6 @@ export default function App() {
             {/* ---- [R9-K] ---- */}
             {view === "sourcefeeds" && <SourceFeeds />}
             {/* ---- [/R9-K] ---- */}
-            {/* ---- [R9-H] advanced collateral journey ---- */}
-            {view === "collateraljourney" && <CollateralJourney />}
-            {/* ---- end [R9-H] ---- */}
           </div>
         </main>
       </div>

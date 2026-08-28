@@ -19,23 +19,11 @@ import java.time.LocalDate;
  * Collateral / security as a first-class entity (PRD §7 Collateral). Multiple
  * items per application, each independently valued and perfected. The supervisory
  * haircut and perfection status feed CRM in the capital projection (PRD §6).
- *
- * <p><b>Two shapes of holding.</b> A DEAL-SCOPED collateral carries an
- * {@link #applicationId} and belongs wholly to that deal — the historical shape, and the only
- * one the deal envelope / capital projection ever reads. An OBLIGOR-LEVEL holding carries a
- * {@link #counterpartyRef} and NO application: the asset exists before, and independently of,
- * any single deal, and is attached to deals through the separate
- * {@link CollateralAllocation} register (which caps the sum of the allocations at the asset's
- * {@link #effectiveValue()}). Nothing about the deal-scoped path changed when
- * {@code applicationId} became nullable: the deal reads are still
- * {@code findByApplicationId}, so an obligor-level holding is invisible to them until a human
- * allocates it, and the authoritative cover/capital figures are untouched.
  */
 @Entity
 @Table(name = "collaterals", indexes = {
         @Index(name = "idx_collateral_app", columnList = "applicationId"),
-        @Index(name = "idx_collateral_facility", columnList = "facilityId"),
-        @Index(name = "idx_collateral_cp", columnList = "counterpartyRef")
+        @Index(name = "idx_collateral_facility", columnList = "facilityId")
 })
 @Getter
 @Setter
@@ -45,40 +33,11 @@ public class Collateral {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /**
-     * Owning application for a DEAL-SCOPED collateral. NULL for an obligor-level holding — an
-     * asset held against the obligor rather than one deal (V2 migration relaxed the V1 NOT NULL
-     * by rebuilding the table, which SQLite requires). Every consumer that reads collateral for
-     * a deal filters on this column, so a null here means "not part of any deal's structure"
-     * rather than "unknown deal".
-     */
+    @Column(nullable = false)
     private Long applicationId;
 
     /** Facility-specific collateral if set; otherwise pools to the application. */
     private Long facilityId;
-
-    /**
-     * Obligor this asset belongs to. Mandatory for an obligor-level holding (it is the only
-     * anchor such a holding has); optional, and normally null, on a deal-scoped row whose obligor
-     * is already implied by the application.
-     */
-    @Column(length = 40)
-    private String counterpartyRef;
-
-    @Column(length = 255)
-    private String counterpartyName;
-
-    /**
-     * Regime the holding is governed by. A deal-scoped collateral inherits its application's
-     * jurisdiction; an obligor-level holding carries its own, because there is no deal to read it
-     * from and every threshold resolution (LTV, monitoring ages) is jurisdiction-scoped.
-     */
-    @Column(length = 20)
-    private String jurisdiction;
-
-    /** Currency the market value is expressed in; informational (no FX conversion happens here). */
-    @Column(length = 5)
-    private String currency;
 
     @Column(nullable = false, length = 40)
     private String collateralType;     // CASH, PROPERTY, RECEIVABLES, EQUITY_LISTED, GOVT_SECURITIES, …
@@ -124,61 +83,6 @@ public class Collateral {
 
     private LocalDate perfectionDate;
 
-    // ---------------------------------------------------------------- insurance cover
-    // Captured through the collateral-journey insurance endpoint (a named-human act) and read by
-    // the monitoring scan's INSURANCE_EXPIRY check. All nullable: an asset need not be insured.
-
-    @Column(length = 80)
-    private String insurancePolicyRef;
-
-    @Column(length = 160)
-    private String insurerName;
-
-    private LocalDate insuranceExpiry;
-
-    // ---------------------------------------------------------------- climate risk (advisory)
-    // Physical / transition risk bands for the asset. NON-AUTHORITATIVE until a second named
-    // human confirms them ({@link #climateConfirmedBy} set) — the band values themselves come
-    // from the governed CODE_VALUE band sets, not from a code constant, and the source of the
-    // assessment is recorded so a reported band always traces back to who said it and when.
-    // Nothing here feeds a figure: no haircut, no market value, no capital input.
-
-    @Column(length = 40)
-    private String climatePhysicalBand;
-
-    @Column(length = 40)
-    private String climateTransitionBand;
-
-    /** Dominant hazard behind the physical band (FLOOD / CYCLONE / HEAT_STRESS / …), free text. */
-    @Column(length = 120)
-    private String climateHazard;
-
-    /** Provenance of the assessment — vendor report id, model name, or the surveyor who assessed. */
-    @Column(length = 200)
-    private String climateSource;
-
-    /**
-     * Which governed band set(s) actually VALIDATED this capture ({@code CODE_VALUE} domain names,
-     * comma-joined when both did), or {@code UNCONFIGURED} when neither band was validated because
-     * no band set is authored — so a reader can always tell a governed band from an unvalidated
-     * free-text one, including when only one of the two sets exists.
-     */
-    @Column(length = 160)
-    private String climateBandDomain;
-
-    private LocalDate climateAsOf;
-
-    @Column(length = 120)
-    private String climateCapturedBy;
-
-    private Instant climateCapturedAt;
-
-    /** Set only by the human confirm gate; while null the climate attributes stay advisory. */
-    @Column(length = 120)
-    private String climateConfirmedBy;
-
-    private Instant climateConfirmedAt;
-
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;
@@ -189,20 +93,5 @@ public class Collateral {
     /** Effective coverage after the haircut. */
     public double effectiveValue() {
         return marketValue * (1 - haircut);
-    }
-
-    /** True when this asset is held against the obligor rather than inside one deal's structure. */
-    public boolean obligorLevel() {
-        return applicationId == null;
-    }
-
-    /**
-     * True when climate attributes exist but no human has confirmed them yet. Keyed on EITHER band
-     * being present, because a transition-band-only assessment is a valid capture — testing only
-     * the physical band reported such a holding as confirmed while nobody had confirmed anything.
-     */
-    public boolean climateAdvisory() {
-        return (climatePhysicalBand != null || climateTransitionBand != null)
-                && climateConfirmedBy == null;
     }
 }

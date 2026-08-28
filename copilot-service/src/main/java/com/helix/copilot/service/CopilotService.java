@@ -830,8 +830,8 @@ public class CopilotService {
     }
 
     private Composed needRefWide(String topic, String bookAlt) {
-        return Composed.of(("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
-                + "angle, ask e.g. \"%s\".").formatted(topic, bookAlt), false, List.of());
+        return Composed.of("%s is a single-deal view — name a deal reference (e.g. HLX-2026-XXXXXX). For a book-wide "
+                + "angle, ask e.g. \"%s\".".formatted(topic, bookAlt), false, List.of());
     }
 
     private Composed notFound(String ref) {
