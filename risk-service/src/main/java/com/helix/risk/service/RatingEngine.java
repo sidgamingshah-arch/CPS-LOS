@@ -211,7 +211,15 @@ public class RatingEngine {
         return oriented * 100.0;
     }
 
-    private double lgd(CreditInputsDto in, RulePackDto lgdPack) {
+    /**
+     * LGD from the {@code LGD_MAP} pack, keyed by the security position the inputs describe.
+     *
+     * <p>Visibility widened (R10-E) so the standalone RAROC workflow can derive LGD through THIS
+     * method instead of re-implementing the key resolution — a second copy of a deterministic
+     * figure is the defect the platform's conventions exist to prevent. The arithmetic and the
+     * pack keys are untouched, and it needs no application: it reads only the credit inputs.
+     */
+    public static double lgd(CreditInputsDto in, RulePackDto lgdPack) {
         String key;
         if (in.secured() && in.collateralValue() >= in.requestedAmount() && in.requestedAmount() > 0) {
             key = "FULLY_COLLATERALISED";
@@ -228,7 +236,12 @@ public class RatingEngine {
         return in.requestedAmount();
     }
 
-    private double defaultPd(String grade) {
+    /**
+     * The built-in PD fallback used when the {@code RATING_PD_MAP} pack carries no entry for a
+     * grade. Visibility widened (R10-E) so the standalone RAROC workflow takes the SAME fallback
+     * table the deal's rating path takes, rather than a second copy of it.
+     */
+    public static double defaultPd(String grade) {
         return switch (grade) {
             case "AAA" -> 0.0003;
             case "AA" -> 0.0005;
