@@ -48,9 +48,17 @@ public class RelationshipService {
     }
 
     /**
-     * Fail-soft enqueue: a notification must never fail the ownership transition that triggered it.
-     * The failure that actually happens in production — the transport cannot deliver — does not even
-     * reach here: the row is persisted FAILED and the caller's transaction still commits.
+     * Fail-soft enqueue for the failure that actually happens in production: the transport cannot
+     * deliver. That never reaches this catch — the row is persisted FAILED and the caller's
+     * transaction still commits.
+     *
+     * <p><b>What this does NOT guarantee.</b> {@code enqueue} runs in the CALLER's transaction
+     * (propagation REQUIRED — {@code REQUIRES_NEW} is unusable here, it deadlocks the one-connection
+     * SQLite pool). So if the enqueue fails at the PERSISTENCE layer, the shared transaction is
+     * already marked rollback-only and swallowing the exception here does not save the business
+     * operation: the caller still fails at commit. Catching is therefore worth doing — it absorbs
+     * template/routing/serialisation faults, which are the plausible ones — but it is not the
+     * blanket "a notification can never fail the business op" this comment used to claim.
      */
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
         try {

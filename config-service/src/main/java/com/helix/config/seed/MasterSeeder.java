@@ -221,14 +221,19 @@ public class MasterSeeder implements CommandLineRunner {
 
         // ---- Notification templates ----
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CLAIM", null, map(
-                "subject", "Ownership claim on {{borrower}}",
-                "body", "{{newRm}} has claimed ownership of {{borrower}}. Prior RM: {{oldRm}}."));
+                "subject", "Ownership transfer pending on {{borrower}}",
+                // Wording must hold for BOTH modes: ASSIGN is a push by the outgoing RM, CLAIM is a
+                // pull by the incoming one. "has claimed" was only ever true of the latter.
+                "body", "Ownership of {{borrower}} is set to move from {{oldRm}} to {{newRm}} "
+                        + "({{mode}}). It stays PENDING until {{newRm}} accepts."));
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CHANGE", null, map(
                 "subject", "Ownership changed for {{borrower}}",
                 "body", "Ownership of {{borrower}} reassigned to {{newRm}}."));
         seedShipped("EMAIL_TEMPLATE", "OBLIGOR_APPROVED", null, map(
                 "subject", "Obligor {{borrower}} created",
-                "body", "Obligor {{borrower}} has been created. RM {{rm}}, Group RM {{groupRm}}."));
+                // No group RM here: the only thing in hand is the group's primary key, and a mail
+                // reading "Group RM 42" is worse than one that does not mention it.
+                "body", "Obligor {{borrower}} ({{reference}}) is now ACTIVE. RM {{rm}}."));
         seedShipped("EMAIL_TEMPLATE", "COVENANT_DUE", null, map(
                 "subject", "Covenant due for {{borrower}}",
                 "body", "Covenant {{metric}} test is due on {{dueDate}}."));
@@ -269,8 +274,16 @@ public class MasterSeeder implements CommandLineRunner {
                         + "Two approval levels are required and neither may be the raiser."));
         seedShipped("EMAIL_TEMPLATE", "CAD_LIMIT_RELEASE", null, map(
                 "subject", "Limits released for {{borrower}}",
-                "body", "CAD {{reference}} is complete; the limit release trigger has fired for "
-                        + "{{borrower}} ({{facilityCount}} facility/ies)."));
+                "body", "CAD {{reference}} is complete and the limit release has been applied for "
+                        + "{{borrower}} ({{facilityCount}} limit node(s)). Disbursement can proceed."));
+        // The failure counterpart. A limit-service outage leaves the CAD released but the limits NOT
+        // active, and ops must be told THAT rather than the success text — a separate event key is
+        // what makes it impossible for one mail to claim the other outcome.
+        seedShipped("EMAIL_TEMPLATE", "CAD_LIMIT_RELEASE_RETRY", null, map(
+                "subject", "ACTION: limits NOT active for {{borrower}}",
+                "body", "CAD {{reference}} (case {{caseId}}) is released, but limit-service could not "
+                        + "be reached, so the limits are NOT yet active and disbursement must not "
+                        + "proceed. Retry the limit release."));
 
         // G5-notify: recipient-role routing per event (recordKey = eventType). Absent -> no routing.
         seedShipped("NOTIFICATION_ROUTE", "COVENANT_DUE", null, map("roles", List.of("RM", "CREDIT_OFFICER")));
@@ -296,6 +309,8 @@ public class MasterSeeder implements CommandLineRunner {
                 map("roles", List.of("CAD_OPS", "CREDIT_OFFICER")));
         seedShipped("NOTIFICATION_ROUTE", "CAD_LIMIT_RELEASE", null,
                 map("roles", List.of("CAD_OPS", "LOAN_OPS")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_LIMIT_RELEASE_RETRY", null,
+                map("roles", List.of("CAD_OPS", "LOAN_OPS", "CREDIT_OFFICER")));
 
         // ---- Facility master (classification / type / category) ----
         seedShipped("FACILITY_MASTER", "TERM_LOAN", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));

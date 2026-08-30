@@ -81,9 +81,14 @@ public class InitiationService {
     }
 
     /**
-     * Fail-soft enqueue: a notification must never fail the approval that triggered it. The failure
-     * that actually happens in production — the transport cannot deliver — does not even reach here:
-     * the row is persisted FAILED and the caller's transaction still commits.
+     * Fail-soft enqueue for the failure that actually happens in production: the transport cannot
+     * deliver. That never reaches this catch — the row is persisted FAILED and the caller's
+     * transaction still commits.
+     *
+     * <p><b>Not a blanket guarantee.</b> {@code enqueue} runs in the CALLER's transaction
+     * (propagation REQUIRED; {@code REQUIRES_NEW} deadlocks the one-connection SQLite pool), so a
+     * PERSISTENCE-layer failure has already marked the transaction rollback-only and this catch
+     * cannot save the approval — it absorbs template/routing faults, not that.
      */
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
         try {
@@ -349,7 +354,6 @@ public class InitiationService {
                 Map.of("borrower", saved.getLegalName() == null ? "" : saved.getLegalName(),
                         "reference", saved.getReference(),
                         "rm", String.valueOf(saved.getRmId()),
-                        "groupRm", saved.getGroupId() == null ? "" : String.valueOf(saved.getGroupId()),
                         "externalId", String.valueOf(saved.getExternalId())),
                 null), actor);
         return saved;

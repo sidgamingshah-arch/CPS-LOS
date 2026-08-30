@@ -77,9 +77,14 @@ public class CadService {
     }
 
     /**
-     * Fail-soft enqueue: a CAD alert must never fail the CAD transition that raised it. The failure
-     * that actually happens in production — the transport cannot deliver — does not even reach here:
-     * the row is persisted FAILED and the caller's transaction still commits.
+     * Fail-soft enqueue for the failure that actually happens in production: the transport cannot
+     * deliver. That never reaches this catch — the row is persisted FAILED and the caller's
+     * transaction still commits.
+     *
+     * <p><b>Not a blanket guarantee.</b> {@code enqueue} runs in the CALLER's transaction
+     * (propagation REQUIRED; {@code REQUIRES_NEW} deadlocks the one-connection SQLite pool), so a
+     * PERSISTENCE-layer failure has already marked the transaction rollback-only and this catch
+     * cannot save the CAD transition — it absorbs template/routing faults, not that.
      */
     private void safeNotify(NotificationService.Enqueue cmd, String actor) {
         try {
@@ -271,25 +276,54 @@ public class CadService {
         cases.save(c);
         audit.human(actor, "CAD_LIMIT_RELEASE", "Application", c.getApplicationRef(),
                 "Limit-release checklist complete", Map.of("lienMarked", req.lienMarked()));
-        // Informational to downstream ops: limits are now live and disbursement can proceed.
-        safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
-                "Application", c.getApplicationRef(),
-                "cad-limit-release:" + c.getApplicationRef(), null,
-                Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
-                        "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
-                        "lienMarked", String.valueOf(req.lienMarked())),
-                null), actor);
         // REAL feed to limit-service: release (activate) the application's limit nodes so
         // disbursement can proceed. Governance SIDE-EFFECT of the already-committed CAD
         // release — a limit-service outage or a not-yet-built tree must never roll it back.
         LimitClient.AppStatusResultDto released =
                 limits.releaseApplication(c.getApplicationRef(), "CAD limit release", actor);
-        if (released.affectedCount() < 0) {
+        // THE NOTIFICATION IS SENT AFTER THIS CALL, AND SAYS WHAT ACTUALLY HAPPENED.
+        //
+        // It used to be enqueued BEFORE the release, with the fixed text "the limit release trigger
+        // has fired ... disbursement can proceed". On a limit-service outage that mail went out while
+        // the very next branch stamped LIMIT_RELEASE_SKIPPED ("limits NOT released") — ops were told
+        // the opposite of the trail, and because the case is already LIMIT_RELEASED the retry then
+        // 409s on the COMPLETED guard above. That is the same defect class this notification work
+        // set out to remove (an assertion of something that did not happen), just relocated from the
+        // audit trail into the outbox, where a human actually acts on it.
+        //
+        // So: success notifies CAD_LIMIT_RELEASE with the real node count; failure notifies a
+        // DISTINCT event asking for the retry. Neither can claim the other's outcome. The dedupe key
+        // carries the CASE id, not just the application: cpType=RENEWAL means several CAD cases per
+        // application are expected, and keying on the application alone silently suppressed the
+        // second case's mail entirely.
+        boolean limitsActive = released.affectedCount() >= 0;
+        if (!limitsActive) {
             audit.engine("LIMIT_RELEASE_SKIPPED", "Application", c.getApplicationRef(),
                     "limit-service unavailable; limits NOT released for %s (CAD stands, retry release)"
                             .formatted(c.getApplicationRef()),
                     Map.of("applicationRef", c.getApplicationRef(), "outcome", "SKIPPED"));
+            safeNotify(new NotificationService.Enqueue(
+                    "CAD_LIMIT_RELEASE_RETRY", "CAD_LIMIT_RELEASE_RETRY",
+                    "Application", c.getApplicationRef(),
+                    "cad-limit-release-retry:" + caseId, null,
+                    Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                            "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                            "caseId", String.valueOf(caseId)),
+                    null), actor);
         } else {
+            safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
+                    "Application", c.getApplicationRef(),
+                    "cad-limit-release:" + caseId, null,
+                    Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                            "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                            "lienMarked", String.valueOf(req.lienMarked()),
+                            // Supplied because the shipped template consumes it. A declared-but-absent
+                            // token renders as empty text ("( facility/ies)") and no `{{` guard can
+                            // catch it, because the token IS consumed — it just has nothing to say.
+                            "facilityCount", String.valueOf(released.totalNodes())),
+                    null), actor);
+        }
+        if (limitsActive) {
             audit.engine("LIMIT_RELEASE_TRIGGER", "Application", c.getApplicationRef(),
                     "CAD released %d/%d limit node(s) for %s -> limit-service".formatted(
                             released.affectedCount(), released.totalNodes(), c.getApplicationRef()),
