@@ -91,6 +91,16 @@ public class RiskService {
     private final RatingHistoryService ratingHistory;
 
     /**
+     * Confirmed rating-MODIFIER rows (R10-A). Held here for ONE reason: an override sets the grade
+     * of record absolutely, so it subsumes every modifier that preceded it — the rows have to be
+     * marked SUPERSEDED and {@code Rating.modifierNotches} reset, or the cumulative modifier
+     * accounting keeps reserving headroom for uplifts that no longer affect any figure. The
+     * repository, not RatingModifierService, is injected deliberately: the service depends on THIS
+     * bean, and injecting it back would be a cycle.
+     */
+    private final com.helix.risk.repo.RatingModifierRepository ratingModifiers;
+
+    /**
      * Configurable, parameter-routed scoring-approval policy engine. Optional (fails open to the
      * flat CREDIT_OFFICER gate when the bean/property is absent) so the deterministic figure path
      * never depends on it.
@@ -115,6 +125,7 @@ public class RiskService {
                        PricingResultRepository pricingResults, ActorDirectory roles, AuditService audit,
                        ModelInstanceRepository modelInstances, ModelDefinitionClient modelDefinitions,
                        RatingHistoryService ratingHistory,
+                       com.helix.risk.repo.RatingModifierRepository ratingModifiers,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
                        ScoringApprovalPolicyClient scoringApprovalPolicy,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -135,6 +146,7 @@ public class RiskService {
         this.modelInstances = modelInstances;
         this.modelDefinitions = modelDefinitions;
         this.ratingHistory = ratingHistory;
+        this.ratingModifiers = ratingModifiers;
         this.scoringApprovalPolicy = scoringApprovalPolicy;
         this.taskClient = taskClient;
     }
@@ -285,11 +297,21 @@ public class RiskService {
         rating.setReasonCode(req.reasonCode());
         rating.setOverrideNote(req.note());
         rating.setOverriddenBy(actor);
+        // R10-A: the last human to move the grade of record by ANY path (override or a confirmed
+        // rating modifier). The rating-confirm maker-checker rule reads this, so a modifier cannot
+        // be used to reach a grade its own mover then signs off.
+        rating.setGradeMovedBy(actor);
         // Escalation flag is unchanged: a >= 2-notch DEVIATION from the model grade, the same
         // magnitude the authority gate uses.
         rating.setEscalated(deviationFromModel >= 2);
         rating.setPd(pdPack.number(proposed, rating.getPd()));
         rating.setConfirmed(false);   // override re-opens the confirmation gate
+        // An override sets the grade of record ABSOLUTELY, so every modifier confirmed against the
+        // previous grade is subsumed by it: the rows are marked SUPERSEDED and the cumulative
+        // counter is cleared, or the modifier engine would keep reserving cumulative headroom for
+        // an uplift that no longer affects any figure (and the screen would report notches the
+        // grade does not carry).
+        supersedeConfirmedModifiers(rating, actor, proposed);
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
         // Jurisdiction via jurisdictionOf(...); segment is the rating's own persisted value.
@@ -340,6 +362,14 @@ public class RiskService {
         if (rating.getOverriddenBy() != null && actor.equalsIgnoreCase(rating.getOverriddenBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Confirmer '" + actor + "' cannot confirm a rating they themselves overrode — maker must differ from checker");
+        }
+        // R10-A: the same rule for a grade moved by a CONFIRMED RATING MODIFIER. A modifier is not
+        // an override (it sets none of the override metadata), so `overriddenBy` above cannot see
+        // it — but the accountability rule is identical: nobody signs off a grade of record they
+        // themselves moved, whichever path moved it.
+        if (rating.getGradeMovedBy() != null && actor.equalsIgnoreCase(rating.getGradeMovedBy())) {
+            throw ApiException.forbiddenAutonomy(
+                    "Confirmer '" + actor + "' last moved this grade of record themselves — maker must differ from checker");
         }
         rating.setConfirmed(true);
         rating.setConfirmedBy(actor);
@@ -513,6 +543,114 @@ public class RiskService {
         Map<String, Integer> merged = new java.util.HashMap<>(NOTCH_LIMITS);
         merged.putAll(configured);
         return merged;
+    }
+
+    // ------------------------------------------- rating-modifier hooks (R10-A)
+    // Three narrow hooks so the rating-MODIFIER path REUSES the mechanics that already move a grade
+    // of record, instead of growing a second, subtly-different copy of them.
+
+    /**
+     * The actor's maximum notch authority — the SAME ceiling {@link #overrideRating} enforces,
+     * resolved from the OVERRIDE_ROLE master via the actor's ACTOR_ROLE roles. Exposed so a
+     * confirmed rating MODIFIER cannot become a way around it. Note the unit the caller must
+     * compare against: the ceiling caps the DEVIATION OF THE GRADE OF RECORD FROM THE MODEL GRADE,
+     * not the size of one step — otherwise a series of 1-notch modifiers would walk a deal as far as
+     * it liked past an authority nobody holds.
+     */
+    @Transactional(readOnly = true)
+    public int notchAuthorityLimit(String actor) {
+        return resolveNotchLimit(actor);
+    }
+
+    /**
+     * The DEVIATION magnitude an actor's notch authority is measured against: |notches between the
+     * rating's model grade and {@code candidateGrade}|, in the same model-relative magnitude
+     * {@link #overrideRating} uses for its ceiling check. Exposed so the modifier path asks the
+     * question in exactly the same unit rather than re-deriving it.
+     */
+    @SuppressWarnings("deprecation")
+    public int deviationFromModelGrade(Rating rating, String candidateGrade) {
+        return Math.abs(MasterScale.notches(rating.getModelGrade(), candidateGrade));
+    }
+
+    /**
+     * Applies a NON-OVERRIDE movement of the grade of record — today: a CONFIRMED rating modifier —
+     * with byte-identical mechanics to {@link #overrideRating}: the grade of record is set, the PD is
+     * remapped through the jurisdiction's RATING_PD_MAP pack, the confirmation gate re-opens, the
+     * SCORING_APPROVAL_POLICY is re-routed against the resulting MODEL-RELATIVE deviation (so the
+     * shipped {@code deep-override -> CRO} tier fires for a deep modifier exactly as it does for a
+     * deep override), the routed RATING_APPROVAL work-item is raised, and an append-only
+     * {@link com.helix.risk.entity.RatingHistory} OVERRIDDEN row records the movement with its named
+     * human — which is what puts it on the rating trail.
+     *
+     * <p>Deliberately does NOT touch {@code modelGrade}, {@code modelScore}, LGD, EAD, or any
+     * override metadata ({@code overridden} / {@code overrideNotches} /
+     * {@code overrideNotchMovement} / {@code reasonCode} / {@code overriddenBy}): a modifier is not
+     * an override and must not be reported as one. {@code gradeMovedBy} IS stamped, because the
+     * confirm-gate maker-checker rule is the same for both paths.</p>
+     *
+     * @return the saved rating
+     */
+    @Transactional
+    public Rating applyGradeOfRecordMovement(Rating rating, String newGrade, String jurisdiction,
+                                             String actor, String reasonCode, String note,
+                                             String taskReason) {
+        String grade = newGrade == null ? "" : newGrade.toUpperCase();
+        if (!MasterScale.GRADES.contains(grade)) {
+            throw ApiException.badRequest("Unknown grade: " + newGrade);
+        }
+        String priorGradeOfRecord = rating.getFinalGrade();
+        RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
+        rating.setFinalGrade(grade);
+        rating.setPd(pdPack.number(grade, rating.getPd()));
+        rating.setGradeMovedBy(actor);
+        rating.setConfirmed(false);   // a moved grade must be re-approved, exactly as after an override
+        // Routing figure = the model-relative deviation in the LEGACY sign the policy predicate
+        // speaks (+ = upgrade), identical to what overrideRating passes; `overridden` is true
+        // because the grade of record no longer is the model's, which is what the predicate means.
+        applyScoringApproval(rating, new Params(rating.getEad(), grade, scoreBand(rating.getModelScore()),
+                legacyDeviationSigned(rating.getModelGrade(), grade), true,
+                rating.getSegment(), jurisdiction));
+        Rating saved = ratings.save(rating);
+        // Append-only history row — the modifier movement is recoverable from the schema, not just
+        // from a narrative audit event, and the rating trail is built over exactly this table.
+        ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor, reasonCode, note);
+        raiseRatingApprovalTask(saved, taskReason, actor);
+        return saved;
+    }
+
+    /** The legacy, model-relative signed deviation the SCORING_APPROVAL_POLICY predicate speaks. */
+    @SuppressWarnings("deprecation")
+    private static int legacyDeviationSigned(String modelGrade, String grade) {
+        return MasterScale.notches(modelGrade, grade);
+    }
+
+    /**
+     * Marks every CONFIRMED modifier on this rating row SUPERSEDED and clears the cumulative
+     * counter, because the override about to be applied sets the grade of record absolutely.
+     * Best-effort by design: it must never fail an override (the more authoritative of the two
+     * actions), so a repository problem is logged and the override proceeds.
+     */
+    private void supersedeConfirmedModifiers(Rating rating, String actor, String proposedGrade) {
+        if (rating.getId() == null) {
+            return;   // a rating that was never persisted carries no modifiers
+        }
+        try {
+            List<com.helix.risk.entity.RatingModifier> confirmed = ratingModifiers
+                    .findByRatingIdAndStatusOrderByIdAsc(rating.getId(),
+                            com.helix.risk.entity.RatingModifier.CONFIRMED);
+            for (com.helix.risk.entity.RatingModifier m : confirmed) {
+                m.setStatus(com.helix.risk.entity.RatingModifier.SUPERSEDED);
+                m.setSupersededAt(Instant.now());
+                m.setSupersededReason("Override to %s by %s set the grade of record absolutely"
+                        .formatted(proposedGrade, actor));
+                ratingModifiers.save(m);
+            }
+            rating.setModifierNotches(null);
+        } catch (RuntimeException e) {
+            log.warn("Could not supersede confirmed rating modifiers on rating {} ({})",
+                    rating.getId(), e.getMessage());
+        }
     }
 
     @Transactional(readOnly = true)

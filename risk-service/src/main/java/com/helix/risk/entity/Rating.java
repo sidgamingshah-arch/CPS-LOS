@@ -111,6 +111,33 @@ public class Rating {
     private String overriddenBy;
     private boolean escalated;
 
+    // ---- rating modifiers (R10-A): support uplift + credit-policy notch ----
+
+    /**
+     * Cumulative signed notch adjustment that CONFIRMED rating modifiers (parent / government /
+     * guarantee support, credit-policy notch) have applied to {@link #finalGrade}, in the canonical
+     * convention ({@link com.helix.risk.service.MasterScale#downgradeNotches} —
+     * <b>positive = DOWNGRADE</b>, negative = uplift). Null means no modifier has been confirmed on
+     * this row; it is also RESET to null by a later override, which sets the grade of record
+     * absolutely and therefore subsumes (and supersedes) every modifier that preceded it.
+     *
+     * <p>Denormalised for the read path only — the {@code rating_modifiers} rows are the record, and
+     * each carries its own deterministic inputs and policy version. {@link #modelGrade} is NEVER
+     * touched by a modifier.</p>
+     */
+    private Integer modifierNotches;
+
+    /**
+     * The LAST named human to move the grade of record by ANY path — an override
+     * ({@code overriddenBy}) or a confirmed rating modifier. {@link #overriddenBy} alone could not
+     * carry the modifier path: a modifier is not an override (it must not set the override
+     * metadata, the escalation flag or the legacy notch field), yet the maker-checker rule on the
+     * rating confirm is the same either way — nobody signs off a grade they themselves moved.
+     * Null when only the engine has ever set the grade of record.
+     */
+    @Column(length = 120)
+    private String gradeMovedBy;
+
     // ---- confirmation gate ----
     private boolean confirmed;
     private String confirmedBy;
