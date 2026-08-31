@@ -99,21 +99,13 @@ public class FxRatesClient {
     }
 
     /**
-     * Cross-rate for the P&amp;L {@code from -> to} for the period ending {@code asOf}, read from the
-     * {@code averageRateToInr} the dated {@code FX_RATE} master expresses. A statement translation
-     * puts P&amp;L lines at the PERIOD AVERAGE rate and closing balances at the closing rate; this
-     * reads the average leg only where the master actually states one.
+     * The dated closing and period-average cross-rates; either may be null (no stated point).
      *
-     * <p>Returns {@code null} whenever either leg has no stated average — the master expressing
-     * only a closing rate is the common case, and the caller then applies the CLOSING rate to the
-     * P&amp;L too and RECORDS that it did ({@code CLOSING_FALLBACK}). What it must never do is
-     * invent an average, or quietly present a closing translation as an average one.
+     * <p>A null {@code average} is the COMMON case, not an error: the {@code FX_RATE} master
+     * usually states only a closing rate. The caller then applies the CLOSING rate to the P&amp;L
+     * too and RECORDS that it did ({@code CLOSING_FALLBACK}). What it must never do is invent an
+     * average, or quietly present a closing translation as an average one.
      */
-    public Double averageCrossRateAsOf(String from, String to, LocalDate asOf) {
-        return datedRates(from, to, asOf).average();
-    }
-
-    /** The dated closing and period-average cross-rates; either may be null (no stated point). */
     public record DatedRates(Double closing, Double average) {
         static final DatedRates NONE = new DatedRates(null, null);
     }

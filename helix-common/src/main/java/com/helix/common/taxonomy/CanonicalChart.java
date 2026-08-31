@@ -327,7 +327,15 @@ public final class CanonicalChart {
         Map<String, Double> out = new LinkedHashMap<>();
         for (var e : values.entrySet()) {
             Double v = e.getValue();
-            out.put(e.getKey(), v != null && isFlow(e.getKey()) ? money(v * factor) : v);
+            // Written as a statement, not a conditional expression: `cond ? money(...) : v` mixes a
+            // primitive double with a Double, which promotes the WHOLE expression to double and so
+            // unboxes `v` on the null branch — an NPE on exactly the explicitly-null line that
+            // g() above is careful to read as 0. An absent-or-null line stays absent-or-null here.
+            if (v != null && isFlow(e.getKey())) {
+                out.put(e.getKey(), money(v * factor));
+            } else {
+                out.put(e.getKey(), v);
+            }
         }
         return out;
     }

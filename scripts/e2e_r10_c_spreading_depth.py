@@ -463,6 +463,27 @@ st, bad = call("POST", f"/origination/api/applications/{ref_m}/spread", {
 check("an implausible period length (48 months) is rejected, not annualised by 0.25",
       st == 400 and "month" in json.dumps(bad or {}), f"{st} {bad}")
 
+print("\n== 3h. An UPLOADED line may not claim a key the engine COMPUTES ==")
+# The write path persists a cell per entered key and then a cell per derived key, so an entered
+# "EBITDA" would leave TWO cells on one taxonomy key and the read paths would each take whichever
+# the repository returned first. The cash-flow statement widens that surface by eight keys
+# (CFO_INDIRECT / CAPEX / CFI / CFF / …), so the collision is refused rather than documented.
+for bad_key in ("EBITDA", "DEBT_SERVICE", "CFO_INDIRECT", "CAPEX"):
+    vals = statement()
+    vals[bad_key] = 1.0e9
+    st, err3 = call("POST", f"/origination/api/applications/{ref_m}/spread",
+                    {"periods": [period("DUP", vals, periodEnd="2024-03-31")]}, actor="analyst.user")
+    check(f"an entered '{bad_key}' is rejected — the engine computes it",
+          st == 400 and bad_key in json.dumps(err3 or {}), f"{st} {err3}")
+# CFO is an INPUT line (the REPORTED cash-flow-from-operations figure), not a computed one, so it
+# must still be accepted — the guard keys off what the engine computes, not off what sounds derived.
+st, ok_cfo = call("POST", f"/origination/api/applications/{ref_m}/spread",
+                  {"periods": [period("CFOOK", statement(), periodEnd="2024-03-31")]},
+                  actor="analyst.user")
+check("the reported CFO input line is still accepted (it is entered, not computed)",
+      st == 200 and any(c["taxonomyKey"] == "CFO" and c["derived"] is False
+                        for c in per_label(ok_cfo, "CFOOK")["lines"]), f"{st}")
+
 
 # ================================================================ 4. FX translation
 print("\n== 4. FX translation — closing rate for stocks, average rate for flows ==")

@@ -524,6 +524,26 @@ public class OriginationService {
             }
         }
 
+        // An UPLOADED line may not claim a key the engine COMPUTES. The write loop below persists a
+        // cell per entered key and then a cell per derived key, so a period that entered "EBITDA"
+        // (or, now, "CAPEX") would carry TWO cells on that taxonomy key: the read paths take
+        // whichever the repository happens to return first, so the grid, the ratio set and the
+        // rating feed could each be reading a different one of the two. That hazard predates this
+        // change; the cash-flow statement widens it by eight keys, which is reason enough to close
+        // it rather than document it. Rejected BEFORE anything is written, and the message names
+        // the key so the fix is obvious (enter the INPUTS; the engine computes the rest).
+        for (var p : req.periods()) {
+            for (String key : p.lines().keySet()) {
+                if (CanonicalTaxonomy.isDerived(key)) {
+                    throw ApiException.badRequest(
+                            ("Period %s supplies '%s', which the engine COMPUTES from the entered "
+                            + "lines — an uploaded value for it would create a second, competing "
+                            + "cell on the same taxonomy key. Remove it and supply the inputs it is "
+                            + "derived from.").formatted(p.label(), key));
+                }
+            }
+        }
+
         // The raw entered line values of EVERY period, in request order (index 0 = latest), read
         // before the write loop: the indirect-method cash-flow statement of period i is a movement
         // against period i+1's balance sheet, which the loop has not reached yet.
@@ -1316,8 +1336,16 @@ public class OriginationService {
     /**
      * Whole months spanned by {@code [start, end]} INCLUSIVE of both ends, so 2024-04-01..2024-09-30
      * is 6 and 2023-04-01..2024-03-31 is 12. Null when either date is missing or unparseable, or
-     * when the span is not positive — the caller then falls back to a full year rather than to a
-     * number derived from a date it could not read.
+     * when the span is not positive.
+     *
+     * <p>A null is NOT a licence to assume a full year, and the caller must not treat it as one:
+     * it is only reached once a {@code periodStart} HAS been supplied, so it means "the caller
+     * stated a span and it could not be read". Defaulting there is the exact defect the spread
+     * path is hardened against — a mistyped stub date would record FULL_YEAR / factor 1.0, leave
+     * the flows un-annualised, and send leverage roughly twice as bad as reality to the grade with
+     * nothing anywhere saying the date was unread. {@link #spread} therefore rejects it (400).
+     * A period that states NO span at all never gets here and IS treated as a full year, which is
+     * what every period spread before the length was captured was implicitly assumed to be.
      */
     private static Integer monthsBetween(String startIso, String endIso) {
         java.time.LocalDate start = parsePeriodEnd(startIso);
@@ -1350,7 +1378,16 @@ public class OriginationService {
         Map<String, String> formulas = new LinkedHashMap<>();
         for (var d : tmpl.extraDerived()) {
             if (d.key() == null || d.formula() == null) continue;
-            if (base.containsKey(d.key())) {
+            // A template line is ignored when its key is ALREADY TAKEN — either because this
+            // period carries a value for it, or because the key belongs to the canonical chart at
+            // all. The second test is what makes the answer a property of the KEY rather than of
+            // the period: a CASH-FLOW key is absent on the oldest period of every spread, so
+            // `base.containsKey` alone would ignore a colliding template CAPEX on the periods that
+            // have a statement and COMPUTE it on the one that does not — one declared line meaning
+            // two different things down one grid, with only a log line to say so. config-service
+            // rejects such a template at submit; this is the belt-and-braces for one that was
+            // seeded before the gate existed, and it now behaves identically on every period.
+            if (base.containsKey(d.key()) || CanonicalTaxonomy.isCanonicalLine(d.key())) {
                 log.warn("Template {} derived line '{}' collides with a canonical/entered line on {} — "
                                 + "keeping the authoritative value, ignoring the template line",
                         tmpl.templateKey(), d.key(), reference);

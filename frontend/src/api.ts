@@ -2434,3 +2434,18 @@ export const collateralJourney = {
     call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/360`, "GET"),
 };
 // ---- end [R9-H] --------------------------------------------------------------------------
+
+// ---- [R10-C] spreading depth: the downloadable financial spread ------------------------------
+// The export is served as an attachment (Content-Disposition) and the gateway wants the bearer
+// token, so a plain <a href> cannot fetch it — this reuses `printing.downloadFile`, the proven
+// blob-download path, which forwards Authorization + X-Actor and honours the server-supplied
+// filename. The CSV prints the ANALYSIS API's own figures (reported · annualised · presentation
+// side by side, with both FX rates and the annualisation factor on every row); nothing is
+// recomputed for the download, so the spreadsheet a committee marks up cannot disagree with the
+// screen. The GET is audited server-side as SPREAD_EXPORT_GENERATED.
+export const spreadExport = {
+  path: (ref: string) => `/origination/api/applications/${encodeURIComponent(ref)}/spread/export`,
+  download: (ref: string, actor: string, notify?: (m: string, err?: boolean) => void) =>
+    printing.downloadFile(spreadExport.path(ref), actor, notify),
+};
+// ---- end [R10-C] -----------------------------------------------------------------------------

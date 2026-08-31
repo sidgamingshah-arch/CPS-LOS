@@ -51,6 +51,17 @@ public final class CanonicalTaxonomy {
         return CanonicalChart.isCashFlow(key);
     }
 
+    /**
+     * True when the key belongs to the canonical chart at all — input, derived, OR a line of the
+     * cash-flow statement. Note the difference from {@link #isDerived}: this is the RESERVED
+     * NAMESPACE, so it answers "may a template or an uploaded line claim this key?", which must be
+     * a property of the KEY alone and never of whether a particular period happens to carry a cell
+     * for it (a cash-flow line is absent on the oldest period of every spread).
+     */
+    public static boolean isCanonicalLine(String key) {
+        return CanonicalChart.isCanonicalLine(key);
+    }
+
     /** True for a line that measures a RATE over the period (annualisation may scale it). */
     public static boolean isFlow(String key) {
         return CanonicalChart.isFlow(key);
