@@ -497,9 +497,44 @@ public class OriginationService {
         com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl =
                 financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
 
+        // Request order is MOST-RECENT-FIRST (index 0 = latest); it always was, and it drove the
+        // presentation-currency default and the trend direction. The cash-flow statement now makes
+        // it load-bearing for a deterministic credit figure: it differences period i's balance sheet
+        // against period i+1's, so an oldest-first submission would persist a fully SIGN-INVERTED
+        // statement — and because the balance-sheet identity holds in either direction, the built-in
+        // CF_UNEXPLAINED tie check would report the inverted statement as perfectly clean. So where
+        // the periods state their dates, the order is CHECKED rather than trusted.
+        for (int i = 0; i + 1 < req.periods().size(); i++) {
+            java.time.LocalDate newer = parsePeriodEnd(req.periods().get(i).periodEnd());
+            java.time.LocalDate older = parsePeriodEnd(req.periods().get(i + 1).periodEnd());
+            if (newer != null && older != null && !newer.isAfter(older)) {
+                throw ApiException.badRequest(
+                        ("Periods must be supplied MOST RECENT FIRST, but %s (period-end %s) is not "
+                        + "later than %s (period-end %s). Reverse the list — the order decides which "
+                        + "period is the latest for rating and which balance sheet the cash-flow "
+                        + "statement differences against.")
+                        .formatted(req.periods().get(i).label(), newer,
+                                req.periods().get(i + 1).label(), older));
+            }
+        }
+
+        // The raw entered line values of EVERY period, in request order (index 0 = latest), read
+        // before the write loop: the indirect-method cash-flow statement of period i is a movement
+        // against period i+1's balance sheet, which the loop has not reached yet.
+        List<Map<String, Double>> enteredByIndex = new ArrayList<>();
+        for (var p : req.periods()) {
+            Map<String, Double> v = new LinkedHashMap<>();
+            p.lines().forEach((k, in) -> v.put(k, in.value()));
+            enteredByIndex.add(v);
+        }
+
         int ordinal = 0;
         int lineCount = 0;
-        for (var p : req.periods()) {
+        int annualisedCount = 0;
+        int cashFlowPeriods = 0;
+        Map<String, Object> annualisationDetail = new LinkedHashMap<>();
+        for (int idx = 0; idx < req.periods().size(); idx++) {
+            var p = req.periods().get(idx);
             String nativeCcy = p.currency() == null ? null : p.currency().toUpperCase();
             // Resolve the native->presentation rate, in priority order:
             //   1. explicit analyst rate (SUPPLIED)
@@ -508,6 +543,15 @@ public class OriginationService {
             //   4. the current spot table (CURRENT_SPOT)
             // If a foreign period has no resolvable rate we FAIL the spread rather
             // than silently treating it as 1.0 — the currency-consistency guard.
+            // BOTH dated rates (closing for stocks, period-average for the P&L) come from ONE read
+            // of the FX_RATE master — this runs inside a write transaction holding the service's
+            // single SQLite connection, so the round-trip is worth saving.
+            java.time.LocalDate periodEndDate = parsePeriodEnd(p.periodEnd());
+            com.helix.origination.client.FxRatesClient.DatedRates datedFx =
+                    (fx == null || periodEndDate == null)
+                            ? new com.helix.origination.client.FxRatesClient.DatedRates(null, null)
+                            : fx.datedRates(nativeCcy, presentationCurrency, periodEndDate);
+
             Double fxToPres;
             String fxSource;
             if (p.fxToPresentation() != null) {
@@ -520,11 +564,7 @@ public class OriginationService {
                 fxToPres = 1.0;
                 fxSource = "SAME_CURRENCY";
             } else {
-                Double dated = null;
-                java.time.LocalDate asOf = parsePeriodEnd(p.periodEnd());
-                if (fx != null && asOf != null) {
-                    dated = fx.crossRateAsOf(nativeCcy, presentationCurrency, asOf);
-                }
+                Double dated = datedFx.closing();
                 if (dated != null) {
                     fxToPres = dated;
                     fxSource = "DATED_MASTER";
@@ -544,6 +584,86 @@ public class OriginationService {
                 }
             }
 
+            // ---- the FLOW rate. A statement translation puts P&L lines at the PERIOD AVERAGE rate
+            // and closing balances at the closing rate. Priority:
+            //   1. explicit analyst average (SUPPLIED)
+            //   2. 1.0 when currencies match (SAME_CURRENCY)
+            //   3. the analyst's own CLOSING rate, when they supplied one and no average
+            //      (CLOSING_FALLBACK) — an analyst who overrides the rate is overriding the pair,
+            //      and pairing their closing rate with the master's average would restate the P&L
+            //      and the balance sheet on two unrelated bases. Their number wins for both legs.
+            //   4. the average the dated FX_RATE master states as at the period-end (AVERAGE_MASTER)
+            //   5. the CLOSING rate resolved above, recorded as such (CLOSING_FALLBACK)
+            // Neither fallback invents a rate — each is a rate that was actually resolved, applied
+            // to flows and labelled honestly. The absent-rate case still fails loudly above: there
+            // is no path by which a foreign period is translated at an assumed 1.0.
+            Double fxFlow;
+            String fxFlowSource;
+            if (p.fxAverageRate() != null) {
+                if (p.fxAverageRate() <= 0) {
+                    throw ApiException.badRequest("fxAverageRate must be positive for period " + p.label());
+                }
+                fxFlow = p.fxAverageRate();
+                fxFlowSource = "SUPPLIED";
+            } else if (nativeCcy != null && nativeCcy.equalsIgnoreCase(presentationCurrency)) {
+                fxFlow = 1.0;
+                fxFlowSource = "SAME_CURRENCY";
+            } else if (p.fxToPresentation() != null) {
+                fxFlow = fxToPres;
+                fxFlowSource = "CLOSING_FALLBACK";
+            } else {
+                Double avg = datedFx.average();
+                if (avg != null) {
+                    fxFlow = avg;
+                    fxFlowSource = "AVERAGE_MASTER";
+                } else {
+                    fxFlow = fxToPres;
+                    fxFlowSource = "CLOSING_FALLBACK";
+                }
+            }
+
+            // ---- period length -> annualisation factor. DERIVED from the period wherever the
+            // period says what it is: an explicit month count wins, else the start..end span, else
+            // a full year (which is what every period spread before this was implicitly assumed
+            // to be). The factor scales FLOW lines only; balance-sheet stocks are period-end
+            // balances and are already annual.
+            //
+            // A SUPPLIED-BUT-UNUSABLE span is rejected, never quietly defaulted. A caller who typed
+            // "01/04/2024" for a six-month stub would otherwise get a spread that affirmatively
+            // records FULL_YEAR / factor 1.0, un-annualised flows, and leverage roughly twice as
+            // bad as reality reaching the grade — with nothing anywhere saying the date was unread.
+            Integer months = p.periodMonths();
+            String annBasis;
+            if (months != null) {
+                annBasis = "SUPPLIED_MONTHS";
+            } else if (p.periodStart() != null && !p.periodStart().isBlank()) {
+                months = monthsBetween(p.periodStart(), p.periodEnd());
+                if (months == null) {
+                    throw ApiException.badRequest(
+                            ("Period %s supplies periodStart '%s' with periodEnd '%s', but the span "
+                            + "cannot be read as whole months (both must be ISO dates, e.g. "
+                            + "2024-04-01, and the end must fall after the start). Supply "
+                            + "periodMonths instead, or fix the dates — the period length drives "
+                            + "annualisation, so guessing at it would move a credit ratio.")
+                            .formatted(p.label(), p.periodStart(),
+                                    p.periodEnd() == null ? "" : p.periodEnd()));
+                }
+                annBasis = "DERIVED_FROM_DATES";
+            } else {
+                months = 12;
+                annBasis = "FULL_YEAR";
+            }
+            if (months < 1 || months > 36) {
+                throw ApiException.badRequest(
+                        ("Period %s spans %d month(s) — a reporting period must be 1..36 months "
+                        + "(check periodStart/periodEnd or periodMonths)").formatted(p.label(), months));
+            }
+            double annFactor = CanonicalTaxonomy.annualisationFactor(months);
+            if (annFactor != 1.0) {
+                annualisedCount++;
+                annualisationDetail.put(p.label(), annFactor);
+            }
+
             FinancialPeriod period = new FinancialPeriod();
             period.setApplicationId(app.getId());
             period.setLabel(p.label());
@@ -552,7 +672,14 @@ public class OriginationService {
             period.setPresentationCurrency(presentationCurrency);
             period.setFxToPresentation(fxToPres);
             period.setFxRateSource(fxSource);
+            period.setFxFlowRate(fxFlow);
+            period.setFxFlowRateSource(fxFlowSource);
             period.setPeriodEnd(p.periodEnd());
+            period.setPeriodStart(p.periodStart());
+            period.setPeriodMonths(months);
+            period.setStubPeriod(months < 12);
+            period.setAnnualisationFactor(annFactor);
+            period.setAnnualisationBasis(annBasis);
             period.setOrdinal(ordinal++);
             FinancialPeriod savedPeriod = periods.save(period);
 
@@ -577,7 +704,31 @@ public class OriginationService {
                 lineCount++;
             }
             // Derived lines are computed deterministically and itemised, never silently merged.
-            Map<String, Double> derived = CanonicalTaxonomy.deriveAll(values);
+            Map<String, Double> derived = new LinkedHashMap<>(CanonicalTaxonomy.deriveAll(values));
+            // ...then the indirect-method cash-flow statement, which is a MOVEMENT against the
+            // prior period's balance sheet. Two things stop it being derived, and in both cases the
+            // period simply carries no cash-flow lines rather than a fabricated movement:
+            //   * no prior period in this spread (nothing to difference), and
+            //   * the prior period is in a DIFFERENT native currency — differencing two balance
+            //     sheets denominated in different units produces a number that means nothing.
+            String priorCcy = idx + 1 < req.periods().size()
+                    ? req.periods().get(idx + 1).currency() : null;
+            boolean comparableCcy = priorCcy != null && nativeCcy != null
+                    && nativeCcy.equalsIgnoreCase(priorCcy.toUpperCase(Locale.ROOT));
+            if (comparableCcy) {
+                Map<String, Double> current = new LinkedHashMap<>(values);
+                current.putAll(derived);          // PAT is needed by the derivation
+                Map<String, Double> cashFlow =
+                        CanonicalTaxonomy.deriveCashFlow(current, enteredByIndex.get(idx + 1));
+                if (!cashFlow.isEmpty()) {
+                    derived.putAll(cashFlow);
+                    cashFlowPeriods++;
+                }
+            } else if (priorCcy != null) {
+                log.info("Period {} on {} has a prior period in {} (this period is {}) — no cash-flow "
+                        + "statement is derived: a movement across two currencies is meaningless",
+                        p.label(), reference, priorCcy, nativeCcy);
+            }
             for (var d : derived.entrySet()) {
                 SpreadCell cell = new SpreadCell();
                 cell.setPeriodId(savedPeriod.getId());
@@ -649,6 +800,11 @@ public class OriginationService {
         detail.put("sourceLines", lineCount);
         detail.put("presentationCurrency", presentationCurrency == null ? "" : presentationCurrency);
         detail.put("multiCurrency", multiCurrency);
+        detail.put("cashFlowPeriods", cashFlowPeriods);
+        detail.put("annualisedPeriods", annualisedCount);
+        if (!annualisationDetail.isEmpty()) {
+            detail.put("annualisation", annualisationDetail);
+        }
         if (llmDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
@@ -657,9 +813,14 @@ public class OriginationService {
             }
         }
         audit.ai("financial-spreading", "SPREAD_GENERATED", "Application", reference,
-                "Spread %d period(s), %d source lines into the canonical chart%s".formatted(
+                "Spread %d period(s), %d source lines into the canonical chart%s%s%s".formatted(
                         req.periods().size(), lineCount,
-                        multiCurrency ? " (normalised to " + presentationCurrency + ")" : ""),
+                        multiCurrency ? " (normalised to " + presentationCurrency + ")" : "",
+                        cashFlowPeriods > 0
+                                ? "; cash-flow statement derived for " + cashFlowPeriods + " period(s)" : "",
+                        annualisedCount > 0
+                                ? "; " + annualisedCount + " part-year period(s) annualised " + annualisationDetail
+                                : ""),
                 detail);
         SpreadAnalysis result = analysis(reference);
         recordSpreadVersion(app, reference, req, result, actor);
@@ -770,7 +931,12 @@ public class OriginationService {
         String note = req != null && req.note() != null ? req.note()
                 : "Draft pre-filled from confirmed extraction #" + ext.getId();
 
-        SpreadRequest.PeriodInput period = new SpreadRequest.PeriodInput(label, gaap, ccy, null, null, lines);
+        // No FX average, no period span and no month count: the extraction states none of them, and
+        // asserting a period length nobody read off the document would be a fabricated figure. The
+        // DRAFT therefore spreads as a full year, and the analyst sets the real span (which
+        // re-annualises the flows) before confirming.
+        SpreadRequest.PeriodInput period = new SpreadRequest.PeriodInput(
+                label, gaap, ccy, null, null, null, null, null, lines);
         SpreadRequest spreadReq = new SpreadRequest(List.of(period), null, "DOC_INTEL", note);
 
         // Reuse the authoritative spread builder: it persists the cells, records the version
@@ -980,6 +1146,11 @@ public class OriginationService {
         // broken formula): the grid can no longer be proven consistent with its inputs, so the
         // confirm gate is cleared exactly as a material change clears it.
         boolean derivedIncomplete = recomputeDerived(cell.getPeriodId(), app);
+        // The overridden period is ALSO the prior period of the one above it, whose cash-flow
+        // statement is a movement against these balances. Refresh that period too, or its
+        // CFO/CFI/CFF would keep differencing the pre-override balance sheet — the same stale
+        // deterministic figure the template-line refresh above exists to prevent.
+        derivedIncomplete |= recomputeSucceedingPeriod(cell.getPeriodId(), app);
 
         if (material || derivedIncomplete) {
             // Material change invalidates prior confirmation — re-confirmation required (PRD §4 HITL gate).
@@ -1033,8 +1204,27 @@ public class OriginationService {
             }
         }
         Map<String, Double> recomputed = new LinkedHashMap<>(CanonicalTaxonomy.deriveAll(values));
+        // The cash-flow statement re-derives against the prior period's (unchanged) balance sheet.
+        // Its lines are only refreshed when they are actually on this grid; a period that never had
+        // a cash-flow statement does not gain one from an override (adding a line is the spread's
+        // job, not an override's), and the prior period is re-read so a currency change or a
+        // deletion is noticed instead of assumed.
+        boolean hasCashFlowCells = periodCells.stream()
+                .anyMatch(c -> c.isDerived() && CanonicalTaxonomy.isCashFlow(c.getTaxonomyKey()));
+        if (hasCashFlowCells) {
+            Map<String, Double> current = new LinkedHashMap<>(values);
+            current.putAll(recomputed);
+            recomputed.putAll(CanonicalTaxonomy.deriveCashFlow(current, priorPeriodInputs(periodId, app)));
+        }
+        // A derived cell that is neither a canonical line nor a cash-flow line must be a template
+        // line. Excluding the cash-flow keys explicitly matters: when the prior period is gone or
+        // has changed currency, deriveCashFlow returns nothing, and treating those cells as
+        // template lines would make a needless cross-service template call from inside this write
+        // transaction and then log each of them as a FINANCIAL_TEMPLATE defect it has nothing to do
+        // with. The confirmation still gets cleared below — with an accurate reason.
         boolean hasTemplateDerived = periodCells.stream()
-                .anyMatch(c -> c.isDerived() && !recomputed.containsKey(c.getTaxonomyKey()));
+                .anyMatch(c -> c.isDerived() && !recomputed.containsKey(c.getTaxonomyKey())
+                        && !CanonicalTaxonomy.isCashFlow(c.getTaxonomyKey()));
         String templateKey = null;
         if (hasTemplateDerived) {
             var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
@@ -1054,6 +1244,15 @@ public class OriginationService {
                 continue;
             }
             unrefreshed = true;
+            if (CanonicalTaxonomy.isCashFlow(c.getTaxonomyKey())) {
+                log.warn("Cash-flow line '{}' on {} could not be recomputed — the prior period it is "
+                                + "a movement against is gone or no longer shares this period's "
+                                + "currency. The value is left untouched and the spread's "
+                                + "confirmation is cleared, so it cannot reach rating/pricing "
+                                + "unverified; re-spreading rebuilds the statement.",
+                        c.getTaxonomyKey(), app.getReference());
+                continue;
+            }
             log.warn("Derived line '{}' on {} could not be recomputed against FINANCIAL_TEMPLATE {} "
                             + "(line no longer declared, template unresolvable, or its formula is "
                             + "invalid) — the value is left untouched and the spread's confirmation is "
@@ -1062,6 +1261,65 @@ public class OriginationService {
                     templateKey == null ? "(not resolved)" : templateKey);
         }
         return unrefreshed;
+    }
+
+    /**
+     * The ENTERED (non-derived) lines of the period immediately OLDER than {@code periodId} — the
+     * prior balance sheet the indirect-method cash-flow statement differences against. Returns an
+     * empty map when there is no older period, or when it is denominated in a different currency
+     * (a movement across two currencies is meaningless), which makes
+     * {@link CanonicalTaxonomy#deriveCashFlow} return nothing rather than a fabricated movement.
+     */
+    private Map<String, Double> priorPeriodInputs(Long periodId, LoanApplication app) {
+        FinancialPeriod self = periods.findById(periodId).orElse(null);
+        if (self == null) return Map.of();
+        FinancialPeriod prior = null;
+        for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
+            if (p.getOrdinal() == self.getOrdinal() + 1) { prior = p; break; }
+        }
+        if (prior == null || !sameCurrency(self, prior)) return Map.of();
+        Map<String, Double> v = new LinkedHashMap<>();
+        for (SpreadCell c : cells.findByPeriodId(prior.getId())) {
+            if (!c.isDerived()) v.put(c.getTaxonomyKey(), c.getValue());
+        }
+        return v;
+    }
+
+    /**
+     * Re-derives the period immediately NEWER than {@code periodId} (ordinal - 1), whose cash-flow
+     * statement is a movement against {@code periodId}'s balance sheet. No-op when there is no
+     * newer period. Returns whatever {@link #recomputeDerived} reports so an unrefreshable line
+     * there clears the confirmation just the same.
+     */
+    private boolean recomputeSucceedingPeriod(Long periodId, LoanApplication app) {
+        FinancialPeriod self = periods.findById(periodId).orElse(null);
+        if (self == null || self.getOrdinal() == 0) return false;
+        for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
+            if (p.getOrdinal() == self.getOrdinal() - 1) {
+                return recomputeDerived(p.getId(), app);
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameCurrency(FinancialPeriod a, FinancialPeriod b) {
+        return a.getCurrency() != null && b.getCurrency() != null
+                && a.getCurrency().equalsIgnoreCase(b.getCurrency());
+    }
+
+    /**
+     * Whole months spanned by {@code [start, end]} INCLUSIVE of both ends, so 2024-04-01..2024-09-30
+     * is 6 and 2023-04-01..2024-03-31 is 12. Null when either date is missing or unparseable, or
+     * when the span is not positive — the caller then falls back to a full year rather than to a
+     * number derived from a date it could not read.
+     */
+    private static Integer monthsBetween(String startIso, String endIso) {
+        java.time.LocalDate start = parsePeriodEnd(startIso);
+        java.time.LocalDate end = parsePeriodEnd(endIso);
+        if (start == null || end == null || !end.isAfter(start)) return null;
+        long months = java.time.temporal.ChronoUnit.MONTHS.between(start, end.plusDays(1));
+        if (months <= 0 || months > Integer.MAX_VALUE) return null;
+        return (int) months;
     }
 
     /**
@@ -1227,45 +1485,71 @@ public class OriginationService {
 
         var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
 
+        Map<String, Double> annualisation = new LinkedHashMap<>();
+        // The LATEST period's native, annualised figures — what the benchmark flags are judged on.
+        Map<String, Double> latestAnnualised = null;
         for (FinancialPeriod p : ps) {
             List<SpreadCell> periodCells = cells.findByPeriodId(p.getId());
             Map<String, Double> values = new LinkedHashMap<>();
+            Map<String, Double> entered = new LinkedHashMap<>();
             List<CellView> views = new ArrayList<>();
-            // Order: canonical input, canonical derived, then any template extra input/derived lines.
+            // Order: canonical input, canonical derived, the cash-flow statement, then any template
+            // extra input/derived lines. A cash-flow line is absent on a period with no prior
+            // period, and the ordered read simply skips a key that has no cell.
             List<String> ordered = new ArrayList<>(CanonicalTaxonomy.INPUT_LINES);
             ordered.addAll(CanonicalTaxonomy.DERIVED_LINES);
+            ordered.addAll(CanonicalTaxonomy.CASH_FLOW_LINES);
             for (var l : tmpl.extraInputs()) ordered.add(l.key());
             for (var d : tmpl.extraDerived()) ordered.add(d.key());
             for (String key : ordered) {
                 periodCells.stream().filter(c -> c.getTaxonomyKey().equals(key)).findFirst()
                         .ifPresent(c -> {
                             values.put(c.getTaxonomyKey(), c.getValue());
+                            if (!c.isDerived()) entered.put(c.getTaxonomyKey(), c.getValue());
                             views.add(toView(c));
                         });
             }
+            // ANNUALISE BEFORE RATIOS. On a full-year period this is the identity and `values`
+            // itself comes back, so every existing spread's ratio set is byte-identical.
+            Map<String, Double> annualised = annualise(values, entered, p, tmpl, reference);
             // Ratios: the standard set (unchanged) MERGED with the template's extra ratios
-            // (formula-driven over this period's values). Standard keys are never overwritten.
-            Map<String, Double> ratios = Ratios.compute(values);
-            mergeTemplateRatios(tmpl, values, ratios, reference);
-            double rate = p.getFxToPresentation() == null ? 1.0 : p.getFxToPresentation();
-            Map<String, Double> presentationValues = normalise(values, rate);
-            normalisedByOrdinal.put(p.getOrdinal(), presentationValues);
+            // (formula-driven over this period's ANNUALISED values). Standard keys are never
+            // overwritten.
+            Map<String, Double> ratios = Ratios.compute(annualised);
+            mergeTemplateRatios(tmpl, annualised, ratios, reference);
+            // Trends compare periods, so they read the ANNUALISED + currency-normalised figures:
+            // a 6-month stub against a full year would otherwise read as a 50% collapse in revenue.
+            normalisedByOrdinal.put(p.getOrdinal(), normalise(annualised, p));
+            if (p.getOrdinal() == 0) latestAnnualised = annualised;
             if (p.getPresentationCurrency() != null) presentationCurrency = p.getPresentationCurrency();
+            double factor = p.effectiveAnnualisationFactor();
+            if (factor != 1.0) annualisation.put(p.getLabel(), factor);
             periodViews.add(new PeriodAnalysis(p.getId(), p.getLabel(), p.getGaap(), p.getCurrency(),
                     views, ratios,
-                    p.getPresentationCurrency(), p.getFxToPresentation(), presentationValues,
-                    p.getPeriodEnd(), p.getFxRateSource()));
+                    // presentationValues restate the statement AS REPORTED (not annualised), so the
+                    // grid a reader compares against the source document stays the document's own
+                    // figures, just in the presentation currency.
+                    p.getPresentationCurrency(), p.getFxToPresentation(), normalise(values, p),
+                    p.getPeriodEnd(), p.getFxRateSource(),
+                    p.getFxFlowRate(), p.getFxFlowRateSource(),
+                    p.getPeriodStart(), p.getPeriodMonths(), p.isStubPeriod(),
+                    p.getAnnualisationFactor(), p.getAnnualisationBasis(), annualised));
         }
 
         // Trends on presentation-normalised values (the currency-consistency fix).
         Map<String, Double> trends = trends(normalisedByOrdinal);
-        // Benchmark flags read ratios (unit-free), so native vs normalised is irrelevant.
-        List<String> flags = benchmarkFlags(normalisedByOrdinal.get(0));
+        // Benchmark flags recompute ratios, so they must read a map in ONE unit. That used to be
+        // true of the normalised map because a single FX rate was applied to every line; now that
+        // the P&L takes the period-average rate and the balance sheet the closing rate, a mixed
+        // ratio like debt/EBITDA computed over the normalised map is out by closing/average. They
+        // read the LATEST period's native annualised figures instead — one currency, and the same
+        // figures the reported ratios and the rating feed are computed from.
+        List<String> flags = benchmarkFlags(latestAnnualised);
         boolean currencyConsistent = ps.stream()
                 .map(FinancialPeriod::getCurrency).filter(java.util.Objects::nonNull)
                 .distinct().count() <= 1;
         return new SpreadAnalysis(reference, app.isSpreadConfirmed(), periodViews, trends, flags,
-                presentationCurrency, currencyConsistent, tmpl.templateKey());
+                presentationCurrency, currencyConsistent, tmpl.templateKey(), annualisation);
     }
 
     @Transactional(readOnly = true)
@@ -1275,21 +1559,30 @@ public class OriginationService {
         Map<String, Double> latest = new LinkedHashMap<>();
         // Normalised per period so cross-period trends are currency-consistent.
         Map<Integer, Map<String, Double>> normalisedByOrdinal = new LinkedHashMap<>();
+        var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
+        FinancialPeriod latestPeriod = null;
         for (FinancialPeriod p : ps) {
             Map<String, Double> values = new LinkedHashMap<>();
+            Map<String, Double> entered = new LinkedHashMap<>();
             for (SpreadCell c : cells.findByPeriodId(p.getId())) {
                 values.put(c.getTaxonomyKey(), c.getValue());
+                if (!c.isDerived()) entered.put(c.getTaxonomyKey(), c.getValue());
             }
-            double rate = p.getFxToPresentation() == null ? 1.0 : p.getFxToPresentation();
-            normalisedByOrdinal.put(p.getOrdinal(), normalise(values, rate));
+            // THE figure path. A part-year period's flows are put on an annual footing BEFORE the
+            // ratios that feed rating, capital and pricing are computed — raw stub flows would make
+            // leverage and coverage lie by exactly the fraction of the year missing. Balance-sheet
+            // stocks are period-end balances and are passed through untouched. Full-year period →
+            // the identity, so every existing deal's grade and price are unchanged.
+            Map<String, Double> annualised = annualise(values, entered, p, tmpl, reference);
+            normalisedByOrdinal.put(p.getOrdinal(), normalise(annualised, p));
             if (p.getOrdinal() == 0) {
-                latest = values;   // latest stays in its native currency for the authoritative path
+                latest = annualised;   // native currency for the authoritative path, annual footing
+                latestPeriod = p;
             }
         }
         // Standard ratios + the resolved template's extra ratios, so downstream consumers
         // (e.g. the scoring-model engine's RATIO:* parameter source) can reference them too.
         Map<String, Double> ratios = Ratios.compute(latest);
-        var tmpl = financialTemplates.resolve(app.getJurisdiction(), app.getSector(), app.getSegment());
         mergeTemplateRatios(tmpl, latest, ratios, reference);
         // Additive: the full facility list + collateral cover (the deal envelope's building blocks)
         // so risk-service can capitalise & price PER FACILITY. Ordered by facility ordinal so index 0
@@ -1310,7 +1603,9 @@ public class OriginationService {
                 app.getRequestedAmount(), app.getCurrency(), app.getTenorMonths(), app.getCollateralType(),
                 app.getCollateralValue(), app.isSecured(), app.isSpreadConfirmed(),
                 latest, ratios, trends(normalisedByOrdinal),
-                facilityInputs, collateralInputs);
+                facilityInputs, collateralInputs,
+                latestPeriod == null ? null : latestPeriod.getPeriodMonths(),
+                latestPeriod == null ? null : latestPeriod.getAnnualisationFactor());
     }
 
     private static java.time.LocalDate parsePeriodEnd(String iso) {
@@ -1318,12 +1613,78 @@ public class OriginationService {
         try { return java.time.LocalDate.parse(iso.trim()); } catch (Exception e) { return null; }
     }
 
-    /** Restate every monetary line into the presentation currency (value * fxToPresentation). */
-    private Map<String, Double> normalise(Map<String, Double> values, double fxToPresentation) {
-        if (fxToPresentation == 1.0) return values;
+    /**
+     * Restates a period's lines onto an ANNUAL footing, in the same order and with exactly the
+     * same key set as {@code values}, so no consumer sees a line appear or disappear.
+     *
+     * <p>The order matters and is not the same as "multiply the grid by the factor":
+     * <ol>
+     *   <li>ENTERED flow lines are scaled ({@code REVENUE} of a 6-month period doubles); entered
+     *       balance-sheet stocks are not (a closing debt balance is already an annual figure).</li>
+     *   <li>The single-period derived lines are RE-DERIVED from those annualised inputs rather than
+     *       scaled. {@code DEBT_SERVICE = INTEREST_EXPENSE + CURRENT_PORTION_LTD} mixes a flow with
+     *       a stock, so scaling the total would double-count the stock leg and understate DSCR.</li>
+     *   <li>The cash-flow-statement lines ARE scaled: every one of them is a movement over the
+     *       period, and re-deriving them here is impossible (the prior balance sheet is not in
+     *       this map).</li>
+     *   <li>Template extra derived lines are re-evaluated over the annualised base, so a governed
+     *       chart's own computed lines are as annual as the canonical ones. A broken template
+     *       formula is tolerated here (this is a read path) and the reported figure stands.</li>
+     *   <li>Anything left — a template extra INPUT line, whose flow/stock nature is declared
+     *       nowhere — is copied verbatim. Guessing would fabricate a figure.</li>
+     * </ol>
+     *
+     * <p>Factor 1.0 returns {@code values} itself, which is what makes every full-year spread in
+     * the platform byte-identical to before annualisation existed.
+     */
+    private Map<String, Double> annualise(Map<String, Double> values, Map<String, Double> entered,
+                                          FinancialPeriod p,
+                                          com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl,
+                                          String reference) {
+        double factor = p.effectiveAnnualisationFactor();
+        if (factor == 1.0) return values;
+
+        Map<String, Double> base = new LinkedHashMap<>(CanonicalTaxonomy.annualiseFlows(entered, factor));
+        base.putAll(CanonicalTaxonomy.deriveAll(base));
+        // Cash-flow lines: scale the persisted (as-reported) movement.
+        for (String key : CanonicalTaxonomy.CASH_FLOW_LINES) {
+            Double v = values.get(key);
+            if (v != null) base.put(key, Math.round(v * factor * 100.0) / 100.0);
+        }
+        base.putAll(evaluateTemplateDerived(tmpl, base, reference, false));
+
         Map<String, Double> out = new LinkedHashMap<>();
         for (var e : values.entrySet()) {
-            out.put(e.getKey(), Math.round(e.getValue() * fxToPresentation * 100.0) / 100.0);
+            Double annual = base.get(e.getKey());
+            // 2 dp on a restated figure: it is money, it is printed in the CSV export, and it must
+            // round-trip identically between the API, the export and any recomputation of it.
+            out.put(e.getKey(), annual == null ? e.getValue() : Math.round(annual * 100.0) / 100.0);
+        }
+        return out;
+    }
+
+    /**
+     * Restates every monetary line into the presentation currency, applying the period's FLOW rate
+     * to P&amp;L / cash-flow lines and its CLOSING rate to balance-sheet stocks — the statement
+     * translation convention. The two rates are equal unless the FX_RATE master states a period
+     * average (or the analyst supplied one), in which case {@code fxFlowRateSource} says so.
+     * A line the canonical chart does not classify takes the closing rate, the conservative choice
+     * for an unknown line, and one that is byte-identical whenever the rates agree.
+     */
+    private Map<String, Double> normalise(Map<String, Double> values, FinancialPeriod p) {
+        return normalise(values, p.effectiveStockRate(), p.effectiveFlowRate());
+    }
+
+    private Map<String, Double> normalise(Map<String, Double> values, double stockRate, double flowRate) {
+        if (stockRate == 1.0 && flowRate == 1.0) return values;
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (var e : values.entrySet()) {
+            // Only the P&L takes the average rate. Everything else — balance-sheet stocks, the
+            // cash-flow statement, DEBT_SERVICE (a flow plus a stock) and any unclassified template
+            // line — takes the closing rate, which is what keeps the translated cash-flow statement
+            // reconciling to the movement in the translated CASH balance instead of needing a plug.
+            double rate = CanonicalTaxonomy.isAverageRateTranslated(e.getKey()) ? flowRate : stockRate;
+            out.put(e.getKey(), Math.round(e.getValue() * rate * 100.0) / 100.0);
         }
         return out;
     }

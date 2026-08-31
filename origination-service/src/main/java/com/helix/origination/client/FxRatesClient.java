@@ -95,20 +95,60 @@ public class FxRatesClient {
      * the date, so the caller can fall back to the current spot rate.
      */
     public Double crossRateAsOf(String from, String to, LocalDate asOf) {
-        if (from == null || to == null || asOf == null) return null;
+        return datedRates(from, to, asOf).closing();
+    }
+
+    /**
+     * Cross-rate for the P&amp;L {@code from -> to} for the period ending {@code asOf}, read from the
+     * {@code averageRateToInr} the dated {@code FX_RATE} master expresses. A statement translation
+     * puts P&amp;L lines at the PERIOD AVERAGE rate and closing balances at the closing rate; this
+     * reads the average leg only where the master actually states one.
+     *
+     * <p>Returns {@code null} whenever either leg has no stated average — the master expressing
+     * only a closing rate is the common case, and the caller then applies the CLOSING rate to the
+     * P&amp;L too and RECORDS that it did ({@code CLOSING_FALLBACK}). What it must never do is
+     * invent an average, or quietly present a closing translation as an average one.
+     */
+    public Double averageCrossRateAsOf(String from, String to, LocalDate asOf) {
+        return datedRates(from, to, asOf).average();
+    }
+
+    /** The dated closing and period-average cross-rates; either may be null (no stated point). */
+    public record DatedRates(Double closing, Double average) {
+        static final DatedRates NONE = new DatedRates(null, null);
+    }
+
+    /**
+     * BOTH dated cross-rates from a SINGLE read of the {@code FX_RATE} master. The spread needs the
+     * closing rate for balance-sheet stocks and the average rate for the P&amp;L, and it resolves
+     * them for the same period in the same breath — from inside a write transaction holding the one
+     * SQLite connection this service has. Fetching the master once per period rather than once per
+     * rate halves the round-trips.
+     */
+    public DatedRates datedRates(String from, String to, LocalDate asOf) {
+        if (from == null || to == null || asOf == null) return DatedRates.NONE;
         String f = from.toUpperCase(Locale.ROOT);
         String t = to.toUpperCase(Locale.ROOT);
-        if (f.equals(t)) return 1.0;
+        if (f.equals(t)) return new DatedRates(1.0, 1.0);
         List<MasterRow> rows = fxRateMasters();
-        if (rows == null) return null;
-        Double rFrom = rateToInrAsOf(rows, f, asOf);
-        Double rTo = rateToInrAsOf(rows, t, asOf);
+        if (rows == null) return DatedRates.NONE;
+        return new DatedRates(cross(rows, f, t, asOf, "rateToInr"),
+                cross(rows, f, t, asOf, "averageRateToInr"));
+    }
+
+    /** One cross-rate from the named payload field; null when either leg has no such dated point. */
+    private Double cross(List<MasterRow> rows, String from, String to, LocalDate asOf, String field) {
+        Double rFrom = rateToInrAsOf(rows, from, asOf, field);
+        Double rTo = rateToInrAsOf(rows, to, asOf, field);
         if (rFrom == null || rTo == null || rTo == 0.0) return null;
         return rFrom / rTo;
     }
 
-    /** INR-base rate for a currency at a date (latest dated point on/before asOf). INR itself = 1.0. */
-    private Double rateToInrAsOf(List<MasterRow> rows, String currency, LocalDate asOf) {
+    /**
+     * INR-base rate for a currency at a date (latest dated point on/before asOf), read from the
+     * named payload field. INR itself is the base, so it is 1.0 for every field.
+     */
+    private Double rateToInrAsOf(List<MasterRow> rows, String currency, LocalDate asOf, String field) {
         if ("INR".equals(currency)) return 1.0;
         Double best = null;
         LocalDate bestDate = null;
@@ -118,9 +158,10 @@ public class FxRatesClient {
             if (ccy == null || !currency.equalsIgnoreCase(String.valueOf(ccy))) continue;
             LocalDate d = parseDate(r.payload().get("asOf"));
             if (d == null || d.isAfter(asOf)) continue;          // only points up to the period-end
+            Object rate = r.payload().get(field);
+            if (!(rate instanceof Number n)) continue;           // this point does not state the field
             if (bestDate == null || d.isAfter(bestDate)) {        // the most recent such point
-                Object rate = r.payload().get("rateToInr");
-                if (rate instanceof Number n) { best = n.doubleValue(); bestDate = d; }
+                best = n.doubleValue(); bestDate = d;
             }
         }
         return best;

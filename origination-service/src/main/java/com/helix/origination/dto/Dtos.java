@@ -61,6 +61,20 @@ public final class Dtos {
                  *  native->presentation rate is taken AS AT this date from the dated
                  *  FX_RATE master rather than today's spot. */
                 String periodEnd,
+                /** Optional analyst-supplied PERIOD-AVERAGE rate (native -> presentation) for
+                 *  FLOW lines (P&L, cash flow). When omitted the average stated by the dated
+                 *  FX_RATE master is used, and failing that the closing rate is applied to flows
+                 *  too and recorded as CLOSING_FALLBACK. */
+                Double fxAverageRate,
+                /** Optional ISO period-start date (e.g. 2024-04-01). With {@link #periodEnd} it
+                 *  DERIVES the period length, so a part-year period annualises without the caller
+                 *  having to assert a month count. */
+                String periodStart,
+                /** Optional explicit period length in months (12 = full year). Wins over the
+                 *  start/end span when both are supplied. Flow lines are annualised by
+                 *  12/periodMonths BEFORE the ratio set is computed; balance-sheet stocks are
+                 *  never scaled. */
+                Integer periodMonths,
                 @NotNull Map<String, LineInput> lines) {
         }
 
@@ -178,9 +192,27 @@ public final class Dtos {
                                   *  unit-free so they are identical in either currency. */
                                  String presentationCurrency, Double fxToPresentation,
                                  Map<String, Double> presentationValues,
-                                 /** Period-end date and where the FX rate came from
+                                 /** Period-end date and where the CLOSING (stock) FX rate came from
                                   *  (SUPPLIED | DATED_MASTER | CURRENT_SPOT | SAME_CURRENCY). */
-                                 String periodEnd, String fxRateSource) {
+                                 String periodEnd, String fxRateSource,
+                                 /** The rate applied to FLOW lines (P&L / cash flow) and where it came
+                                  *  from (SUPPLIED | AVERAGE_MASTER | CLOSING_FALLBACK | SAME_CURRENCY).
+                                  *  Equal to fxToPresentation when the master states no average. */
+                                 Double fxFlowRate, String fxFlowRateSource,
+                                 /** Period span and length. periodMonths is null on a period spread
+                                  *  before period length was captured — treated as a full year. */
+                                 String periodStart, Integer periodMonths, boolean stub,
+                                 /** The factor applied to FLOW lines before the ratios above were
+                                  *  computed (12/periodMonths; 1.0 for a full year) and how it was
+                                  *  arrived at (FULL_YEAR | SUPPLIED_MONTHS | DERIVED_FROM_DATES). */
+                                 Double annualisationFactor, String annualisationBasis,
+                                 /** The lines RESTATED onto an annual footing — flows scaled by the
+                                  *  factor, balance-sheet stocks left exactly as reported, derived
+                                  *  lines re-derived from the annualised inputs. This is the map the
+                                  *  ratio set was computed on, and (for the latest period) the map
+                                  *  that reaches rating and pricing. Identical to the reported lines
+                                  *  on a full-year period. */
+                                 Map<String, Double> annualisedValues) {
     }
 
     public record SpreadAnalysis(String applicationReference, boolean spreadConfirmed,
@@ -191,7 +223,12 @@ public final class Dtos {
                                   *  computed on the normalised (presentation-currency) values. */
                                  String presentationCurrency, boolean currencyConsistent,
                                  /** The resolved FINANCIAL_TEMPLATE (chart-of-accounts augmentation) key. */
-                                 String financialTemplate) {
+                                 String financialTemplate,
+                                 /** Period label -> annualisation factor, for the periods whose flow
+                                  *  lines were restated onto an annual footing (factor != 1.0). Empty
+                                  *  when every period is a full year. The deal-level answer to "why
+                                  *  does this ratio not match the statement?". */
+                                 Map<String, Double> annualisation) {
     }
 
     /** One row of the append-only spread version timeline (metadata only, no snapshot payload). */
@@ -218,7 +255,13 @@ public final class Dtos {
                                // Additive: the full proposed-facility list + collateral cover so risk-service
                                // can capitalise & price PER FACILITY (2+ facilities) and aggregate. Single /
                                // absent → risk keeps the single requestedAmount path (byte-identical).
-                               List<CreditFacility> facilities, List<CreditCollateral> collaterals) {
+                               List<CreditFacility> facilities, List<CreditCollateral> collaterals,
+                               // Additive provenance for the figures above: the latest period's length and
+                               // the factor its FLOW lines were annualised by before the ratios were
+                               // computed. 12 / 1.0 (or null on a legacy period) means the figures are the
+                               // statement's own. Anything else says the flows in latestFinancials are a
+                               // restated annual run-rate, not what the statement printed.
+                               Integer latestPeriodMonths, Double latestAnnualisationFactor) {
     }
 
     /** One proposed facility in the credit-inputs snapshot (ref/type/amount + linkage id). */
