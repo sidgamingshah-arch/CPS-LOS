@@ -73,7 +73,12 @@ CREATE TABLE raroc_cases (
     capital_trace          varchar(8000),
     pricing_breakdown      varchar(8000),
     pricing_detail         varchar(16000),
+    -- Three separate note columns on purpose: the pricer's own note, the attaching human's note and
+    -- the withdrawal reason are written by three different actors at three different transitions.
+    -- One shared column would let each transition erase the previous actor's rationale.
     notes                  varchar(1000),
+    attach_note            varchar(1000),
+    withdraw_reason        varchar(1000),
     created_by             varchar(120) not null,
     priced_by              varchar(120),
     attached_by            varchar(120),

@@ -58,6 +58,33 @@ function num(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** "" for a null/undefined field, so a loaded case never puts "null" in an input box. */
+const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+
+/**
+ * Load a case row INTO the form. Without this the form and the selected case drift apart, and a
+ * "Re-quote" would merge the form's (unrelated) values over the case's captured inputs and
+ * silently rewrite the quote.
+ */
+function formFromRow(r: RarocCaseRow): Form {
+  return {
+    counterpartyName: s(r.counterpartyName), counterpartyRef: s(r.counterpartyRef),
+    jurisdiction: s(r.jurisdiction), segment: s(r.segment), sector: s(r.sector),
+    facilityType: s(r.facilityType), requestedAmount: s(r.requestedAmount),
+    currency: s(r.currency), tenorMonths: s(r.tenorMonths),
+    collateralType: s(r.collateralType), collateralValue: s(r.collateralValue),
+    secured: r.secured ? "yes" : "no",
+    repaymentProfile: s(r.repaymentProfile), moratoriumMonths: s(r.moratoriumMonths),
+    limitReference: s(r.limitReference), limitHeadroom: s(r.limitHeadroom),
+    guarantorName: s(r.guarantorName), guaranteeAmount: s(r.guaranteeAmount),
+    groupReference: s(r.groupReference), groupName: s(r.groupName),
+    assumedGrade: s(r.assumedGrade), ratingSource: s(r.ratingSource),
+    assumedDscr: s(r.assumedDscr),
+    dueDiligenceDone: r.dueDiligenceDone ? "yes" : "no",
+    notes: s(r.notes),
+  };
+}
+
 export default function RarocCase() {
   const { actor, notify } = useApp();
   const apps = useAsync(() => origination.list().catch(() => [] as any[]), []);
@@ -68,6 +95,8 @@ export default function RarocCase() {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<RarocCaseRow | null>(null);
   const [attachRef, setAttachRef] = useState("");
+  const [attachNote, setAttachNote] = useState("");
+  const [withdrawReason, setWithdrawReason] = useState("");
   const [showTrace, setShowTrace] = useState(false);
 
   const set = (k: keyof Form, v: string) => setForm((f) => ({ ...f, [k]: v }));
@@ -83,51 +112,85 @@ export default function RarocCase() {
   const moratoriumErr = num(form.moratoriumMonths) === null ? "Enter a plain number."
     : (num(form.moratoriumMonths) as number) > (num(form.tenorMonths) ?? 0)
       ? "Moratorium cannot exceed the tenor." : null;
-  const formInvalid = !!(amountErr || tenorErr || collateralErr || moratoriumErr);
+  // These three are figure- or record-affecting and must NOT be silently dropped on a typo.
+  // A bad assumedDscr in particular changes the supervisory slot (and therefore the risk weight)
+  // for specialised lending, so it gets a hard error rather than a quiet omission.
+  const nonNeg = (raw: string, label: string) =>
+    num(raw) === null ? "Enter a plain number."
+      : (num(raw) as number) < 0 ? `${label} cannot be negative.` : null;
+  const dscrErr = nonNeg(form.assumedDscr, "DSCR");
+  const headroomErr = nonNeg(form.limitHeadroom, "Headroom");
+  const guaranteeErr = nonNeg(form.guaranteeAmount, "Guarantee");
+  const formInvalid = !!(amountErr || tenorErr || collateralErr || moratoriumErr
+    || dscrErr || headroomErr || guaranteeErr);
 
+  /**
+   * The form as an inputs payload. Empty strings are sent as "" (not omitted) for the optional
+   * descriptive fields, because the server reads ABSENT as "keep" and BLANK as "clear" — so
+   * clearing a collateral type or guarantor on a re-quote actually clears it.
+   */
   function inputsFromForm(): RarocCaseInputs {
     return {
-      counterpartyRef: form.counterpartyRef.trim() || undefined,
-      counterpartyName: form.counterpartyName.trim() || undefined,
-      jurisdiction: form.jurisdiction || undefined,
-      segment: form.segment || undefined,
-      sector: form.sector.trim() || undefined,
-      facilityType: form.facilityType || undefined,
+      counterpartyRef: form.counterpartyRef.trim(),
+      counterpartyName: form.counterpartyName.trim(),
+      jurisdiction: form.jurisdiction,
+      segment: form.segment,
+      sector: form.sector.trim(),
+      facilityType: form.facilityType,
       requestedAmount: num(form.requestedAmount) ?? undefined,
-      currency: form.currency || undefined,
+      currency: form.currency,
       tenorMonths: num(form.tenorMonths) ?? undefined,
-      collateralType: form.collateralType || undefined,
+      collateralType: form.collateralType,
       collateralValue: num(form.collateralValue) ?? undefined,
       secured: form.secured === "yes",
-      repaymentProfile: form.repaymentProfile || undefined,
+      repaymentProfile: form.repaymentProfile,
       moratoriumMonths: num(form.moratoriumMonths) ?? undefined,
-      limitReference: form.limitReference.trim() || undefined,
+      limitReference: form.limitReference.trim(),
       limitHeadroom: num(form.limitHeadroom) ?? undefined,
-      guarantorName: form.guarantorName.trim() || undefined,
+      guarantorName: form.guarantorName.trim(),
       guaranteeAmount: num(form.guaranteeAmount) ?? undefined,
-      groupReference: form.groupReference.trim() || undefined,
-      groupName: form.groupName.trim() || undefined,
-      assumedGrade: form.assumedGrade || undefined,
+      groupReference: form.groupReference.trim(),
+      groupName: form.groupName.trim(),
+      assumedGrade: form.assumedGrade,
       ratingSource: (form.ratingSource || "ASSUMED") as RarocCaseInputs["ratingSource"],
       assumedDscr: num(form.assumedDscr) ?? undefined,
       dueDiligenceDone: form.dueDiligenceDone === "yes",
-      notes: form.notes.trim() || undefined,
+      notes: form.notes.trim(),
     };
   }
 
-  /** Open the case, then price it — two governed calls (human open → deterministic price). */
+  /** Adopt a server row as the selected case AND as the form, so the two never drift apart. */
+  function adopt(r: RarocCaseRow) {
+    setSelected(r);
+    setForm(formFromRow(r));
+    setAttachRef(r.applicationReference ?? "");
+  }
+
+  /**
+   * Open the case, then price it — two governed calls (human open → deterministic price).
+   *
+   * The two paths are kept STRICTLY separate. Sending a seed reference AND a full inputs payload
+   * would let the form's values overwrite everything the seed just copied (including the deal's
+   * rating of record), leaving a case stamped "seeded from APP-x" whose figures came from the form.
+   * So: seeding sends ONLY the seed reference, and the seeded row is then loaded into the form for
+   * the pricer to adjust and re-quote deliberately.
+   */
   async function openAndPrice() {
+    const seeding = !!seedRef.trim();
     setBusy(true);
     try {
       const opened = await rarocCases.open(
-        { seedFromApplicationReference: seedRef.trim() || undefined, inputs: inputsFromForm() },
+        seeding
+          ? { seedFromApplicationReference: seedRef.trim() }
+          : { inputs: inputsFromForm() },
         actor,
       );
       const priced = await rarocCases.price(opened.caseRef, actor);
-      setSelected(priced);
-      setAttachRef(priced.applicationReference ?? "");
+      adopt(priced);
       list.reload();
-      notify(`RAROC case ${priced.caseRef} priced deterministically`);
+      notify(seeding
+        ? `RAROC case ${priced.caseRef} seeded from ${seedRef.trim()} and priced — adjust and re-quote if needed`
+        : `RAROC case ${priced.caseRef} priced deterministically`);
     } catch (e: any) {
       notify(e?.message ?? "Could not price the case", true);
     } finally {
@@ -142,7 +205,7 @@ export default function RarocCase() {
     try {
       await rarocCases.updateInputs(selected.caseRef, inputsFromForm(), actor);
       const priced = await rarocCases.price(selected.caseRef, actor);
-      setSelected(priced);
+      adopt(priced);
       list.reload();
       notify(`RAROC case ${priced.caseRef} re-priced`);
     } catch (e: any) {
@@ -156,8 +219,9 @@ export default function RarocCase() {
     if (!selected) return;
     setBusy(true);
     try {
-      const r = await rarocCases.attach(selected.caseRef, { applicationReference: attachRef.trim() }, actor);
-      setSelected(r);
+      const r = await rarocCases.attach(selected.caseRef,
+        { applicationReference: attachRef.trim(), note: attachNote.trim() || undefined }, actor);
+      adopt(r);
       list.reload();
       notify(`${r.caseRef} attached to ${r.applicationReference} — deal figures unchanged`);
     } catch (e: any) {
@@ -167,16 +231,37 @@ export default function RarocCase() {
     }
   }
 
+  async function withdraw() {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const r = await rarocCases.withdraw(selected.caseRef, withdrawReason.trim(), actor);
+      adopt(r);
+      setWithdrawReason("");
+      list.reload();
+      notify(`${r.caseRef} withdrawn`);
+    } catch (e: any) {
+      notify(e?.message ?? "Could not withdraw the case", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Load a case from the list into BOTH the detail panes and the form (see `adopt`). */
   async function openCase(caseRef: string) {
     try {
-      const r = await rarocCases.get(caseRef);
-      setSelected(r);
-      setAttachRef(r.applicationReference ?? "");
+      adopt(await rarocCases.get(caseRef));
+      setSeedRef("");   // an existing case is no longer "seed a new one from a deal"
     } catch (e: any) {
       notify(e?.message ?? "Could not load the case", true);
     }
   }
 
+  // Seeding and typing inputs are mutually exclusive (see `openAndPrice`).
+  const seeding = !!seedRef.trim();
+  // A DRAFT case has NO price: its figure columns are zeroed (on open, and again by the server
+  // whenever the inputs change). Rendering them as a price would show "0.00% · MEETS HURDLE".
+  const isPriced = !!selected && selected.status !== "DRAFT";
   const detail = selected?.pricingDetail ?? null;
   const prov = detail?.provenance ?? null;
   const captured = detail?.capturedInputs ?? null;
@@ -308,8 +393,8 @@ export default function RarocCase() {
             <Select value={form.ratingSource} onChange={(v) => set("ratingSource", v)}
               autoSingle={false} options={RATING_SOURCES} />
           </Field>
-          <Field label="Assumed DSCR"
-            hint="Read only for supervisory slotting (specialised lending).">
+          <Field label="Assumed DSCR" error={dscrErr}
+            hint="Drives supervisory slotting (specialised lending).">
             <input inputMode="decimal" value={form.assumedDscr}
               onChange={(e) => set("assumedDscr", e.target.value)} />
           </Field>
@@ -318,8 +403,9 @@ export default function RarocCase() {
               autoSingle={false}
               options={[{ code: "no", label: "No (uplift applies)" }, { code: "yes", label: "Yes" }]} />
           </Field>
-          <Button onClick={openAndPrice} busy={busy} disabled={busy || formInvalid || !actor}>
-            Open &amp; price
+          <Button onClick={openAndPrice} busy={busy}
+            disabled={busy || !actor || (!seeding && formInvalid)}>
+            {seeding ? "Seed from deal & price" : "Open & price"}
           </Button>
           {selected && selected.status !== "ATTACHED" && selected.status !== "WITHDRAWN" && (
             <Button kind="ghost" onClick={requote} busy={busy} disabled={busy || formInvalid || !actor}>
@@ -327,9 +413,29 @@ export default function RarocCase() {
             </Button>
           )}
         </div>
+        {seeding && (
+          <div className="alert info" style={{ marginTop: 8 }}>
+            Seeding from <b className="mono">{seedRef}</b>: the deal's terms and its rating of record
+            are copied verbatim, so the form below is <b>not</b> sent — nothing here can overwrite
+            the seeded values or the provenance. The seeded case loads into the form afterwards, so
+            you can adjust it and re-quote deliberately. Clear the deal selector to price a fully
+            standalone case from these inputs instead.
+          </div>
+        )}
       </Card>
 
-      {selected && (
+      {selected && !isPriced && (
+        <Card title={`${selected.caseRef} · not priced`}
+          sub="Inputs captured; no price has been struck on them yet."
+          right={<div className="gov-chips"><Badge kind="warn">DRAFT</Badge></div>}>
+          <EmptyState glyph="◴" title="No deterministic price yet"
+            sub={"This case is a DRAFT — its figure columns are empty, so nothing is shown as a price. "
+              + "Re-quote (or price) it to strike one. A case is also returned to DRAFT whenever its "
+              + "inputs change, so a figure can never sit beside inputs it was not computed from."} />
+        </Card>
+      )}
+
+      {selected && isPriced && (
         <Card
           title={`Deterministic price · ${selected.caseRef}`}
           sub={`${selected.currency} ${fmt.moneyFull(selected.requestedAmount, "")} ${selected.facilityType} · ${selected.tenorMonths}m · grade ${selected.assumedGrade} (${selected.ratingSource})`}
@@ -437,7 +543,7 @@ export default function RarocCase() {
           )}
 
           <div className="btnrow" style={{ marginTop: 10 }}>
-            <Button kind="ghost" onClick={() => setShowTrace((s) => !s)}>
+            <Button kind="ghost" onClick={() => setShowTrace((open) => !open)}>
               {showTrace ? "Hide" : "Show"} engine trace
             </Button>
           </div>
@@ -450,8 +556,8 @@ export default function RarocCase() {
       )}
 
       {selected && (
-        <Card title="Attach to a deal"
-          sub="Carrying a quote into a real deal is a named-human transition. It links the case only — the deal's rating, capital and pricing of record are never rewritten."
+        <Card title="Close the case"
+          sub="Carrying a quote into a real deal — or closing a lost one — is a named-human transition. Attaching links the case only; the deal's rating, capital and pricing of record are never rewritten."
           right={<div className="gov-chips">
             <HumanBadge label="HUMAN-GATED" />
             <Unchanged label="DEAL FIGURES PRESERVED" />
@@ -460,26 +566,49 @@ export default function RarocCase() {
             <div className="alert ok">
               {selected.caseRef} attached to <b className="mono">{selected.applicationReference}</b>{" "}
               by <b>{selected.attachedBy}</b>. The deal's own rating / capital / pricing of record
-              were not written to.
+              were not written to. An attached quote is a record — it cannot be re-priced,
+              re-quoted or withdrawn.
+              {selected.attachNote && <> Note: “{selected.attachNote}”</>}
+            </div>
+          ) : selected.status === "WITHDRAWN" ? (
+            <div className="alert info">
+              {selected.caseRef} was withdrawn: “{selected.withdrawReason}”. The row and its trail
+              are kept; the pricer's own note is untouched.
             </div>
           ) : (
-            <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-              <Field label="Deal">
-                <Select value={attachRef} onChange={setAttachRef} placeholder="— select deal —"
-                  autoSingle={false}
-                  options={(apps.data ?? []).map((a: any) => ({
-                    code: String(a.reference),
-                    label: `${a.reference} · ${a.counterpartyName ?? ""}`,
-                  }))} />
-              </Field>
-              <Button onClick={attach} busy={busy}
-                disabled={busy || !attachRef.trim() || !actor || selected.status !== "PRICED"}>
-                Attach {selected.caseRef}
-              </Button>
-              {selected.status === "DRAFT" && (
-                <span className="sub">Price the case before attaching it.</span>
-              )}
-            </div>
+            <>
+              <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+                <Field label="Deal">
+                  <Select value={attachRef} onChange={setAttachRef} placeholder="— select deal —"
+                    autoSingle={false}
+                    options={(apps.data ?? []).map((a: any) => ({
+                      code: String(a.reference),
+                      label: `${a.reference} · ${a.counterpartyName ?? ""}`,
+                    }))} />
+                </Field>
+                <Field label="Attach note" hint="Recorded separately from the pricer's own note.">
+                  <input value={attachNote} onChange={(e) => setAttachNote(e.target.value)} />
+                </Field>
+                <Button onClick={attach} busy={busy}
+                  disabled={busy || !attachRef.trim() || !actor || selected.status !== "PRICED"}>
+                  Attach {selected.caseRef}
+                </Button>
+                {selected.status === "DRAFT" && (
+                  <span className="sub">Price the case before attaching it.</span>
+                )}
+              </div>
+              <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
+                <Field label="Withdraw reason" required
+                  hint="A lost or abandoned quote is closed, never deleted.">
+                  <input value={withdrawReason} onChange={(e) => setWithdrawReason(e.target.value)}
+                    placeholder="Why is this quote closed?" />
+                </Field>
+                <Button kind="ghost" onClick={withdraw} busy={busy}
+                  disabled={busy || !withdrawReason.trim() || !actor}>
+                  Withdraw {selected.caseRef}
+                </Button>
+              </div>
+            </>
           )}
         </Card>
       )}

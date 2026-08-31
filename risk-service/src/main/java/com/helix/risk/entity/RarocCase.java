@@ -267,8 +267,20 @@ public class RarocCase {
     @Column(length = 16000)
     private Map<String, Object> pricingDetail;
 
+    /** The pricer's own note about the quote. Only the pricer writes it. */
     @Column(length = 1000)
     private String notes;
+
+    /**
+     * The attaching human's note. Deliberately its OWN column: overloading {@link #notes} would let
+     * the attach transition erase the rationale the pricer captured.
+     */
+    @Column(length = 1000)
+    private String attachNote;
+
+    /** The mandatory reason a case was withdrawn — again its own column, never overwriting notes. */
+    @Column(length = 1000)
+    private String withdrawReason;
 
     // ---- accountability ----
 

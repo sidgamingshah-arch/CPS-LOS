@@ -2520,7 +2520,10 @@ export type RarocCaseRow = {
   capitalTrace?: Record<string, any> | null;
   pricingBreakdown?: Record<string, any> | null;
   pricingDetail?: Record<string, any> | null;
+  /** The pricer's own note. Three separate columns so no transition erases another's rationale. */
   notes?: string | null;
+  attachNote?: string | null;
+  withdrawReason?: string | null;
   createdBy: string;
   pricedBy?: string | null;
   attachedBy?: string | null;

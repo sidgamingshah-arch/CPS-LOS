@@ -26,19 +26,30 @@ standalone case: a risk-adjusted-return quote for a prospective transaction that
      figures). A standalone case never creates or moves a booked application's authoritative
      figures.
 
-  E. GOVERNANCE — opening / re-quoting / attaching are HUMAN-stamped (actorType HUMAN, named
-     actor); pricing is SYSTEM-stamped (deterministic engine). Attaching sets the case's
-     applicationReference and records that no authoritative figure was touched.
+  E. GOVERNANCE — opening / re-quoting / attaching / withdrawing are HUMAN-stamped (actorType
+     HUMAN, named actor); pricing is SYSTEM-stamped (deterministic engine) while still recording the
+     named human who ran it. No AI event is ever stamped on a case. Attaching sets the case's
+     applicationReference and records that no authoritative figure was touched. Re-quoting returns
+     the case to DRAFT and CLEARS the stale figures, so a price can never sit beside inputs it was
+     not computed from — and an unpriced case cannot be attached. The pricer's note, the attacher's
+     note and the withdrawal reason live in three separate columns, so no transition erases another
+     actor's rationale.
 
-  F. GUARDS — an unknown grade, a non-positive amount/tenor, a secured case with no collateral, a
-     moratorium longer than the tenor, attaching a DRAFT case, re-pricing / re-quoting an ATTACHED
-     case, an unknown case and an unknown seed deal are all refused with the right status.
+  F. GUARDS — an unknown grade, a non-positive amount/tenor, a secured case with no collateral, an
+     unknown repayment profile, a moratorium longer than the tenor, a blank mandatory field,
+     attaching a DRAFT case, re-pricing / re-quoting / withdrawing an ATTACHED case, an unknown
+     case, an unknown seed deal, a withdrawal with no reason and an UNIDENTIFIED writer are all
+     refused with the right status. An explicitly BLANK optional field clears it while an ABSENT
+     one is kept — "keep" and "no longer applies" are different intentions.
 
   CLOSING INVARIANTS — the real deal's rating grade/PD, capital RWA/capitalRequired and the whole
   PricingResult are re-read at the very end and asserted byte-identical to the snapshot taken
   before any RAROC case existed.
 
-This suite is NOT registered in run_regression — run it standalone against the gateway.
+Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh). It is NOT yet
+listed in scripts/run_regression.py's SUITES — that file is shared across the round's units, so the
+registration is left to the coordinator; sections D and E are exactly the "authoritative figures of
+record unchanged" invariant that belongs in the automated contract.
 """
 import json
 import sys
@@ -49,6 +60,7 @@ GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
 
 PRICER = "pricing.pat"
+PRICER_NOTE = "Client wants a 6m grace; competitor quoted 8.1%"
 ATTACHER = "credit.officer"
 
 
@@ -65,9 +77,9 @@ def call(method, path, body=None, actor="rm.user"):
     except urllib.error.HTTPError as e:
         txt = e.read().decode()
         try:
-            return e.code, json.loads(txt) if txt else None
+            return e.code, (json.loads(txt) if txt else None)
         except Exception:
-            return e.code, txt
+            return e.code, {"raw": txt}
 
 
 def check(name, cond, detail=""):
@@ -174,7 +186,7 @@ def case_inputs(grade, **over):
         "assumedDscr": 0,
         # Mirrors the deal's confirmed spread, which is the deal path's due-diligence-evidence proxy.
         "dueDiligenceDone": True,
-        "notes": "Prospective transaction — no deal yet",
+        "notes": PRICER_NOTE,
     }
     body.update(over)
     return body
@@ -429,6 +441,11 @@ check("attaching moves the case to ATTACHED and records the named human",
       attached["status"] == "ATTACHED" and attached["attachedBy"] == ATTACHER
       and attached["attachedAt"] is not None,
       f"{attached['status']} / {attached['attachedBy']}")
+check("the attacher's note lands in its OWN column and the PRICER's note survives verbatim",
+      attached["attachNote"] == "Quote carried into the deal" and attached["notes"] == PRICER_NOTE,
+      f"attachNote={attached.get('attachNote')!r} notes={attached.get('notes')!r}")
+check("pricing records the named human who ran the engine (deterministic figure, accountable run)",
+      attached["pricedBy"] == PRICER, str(attached.get("pricedBy")))
 ev_b = audit_for(CASE_B)
 att = [e for e in ev_b if e["eventType"] == "RAROC_CASE_ATTACHED"]
 check("attaching is HUMAN-stamped with the attaching actor",
@@ -494,20 +511,59 @@ st, b = call("PUT", f"/risk/api/raroc-cases/{CASE_B}/inputs", {"inputs": {"reque
              actor=PRICER)
 check("re-quoting an ATTACHED case -> 409", st == 409, f"{st} {b}")
 
+st, b = call("POST", f"/risk/api/raroc-cases/{CASE_B}/withdraw", {"reason": "changed my mind"},
+             actor=PRICER)
+check("withdrawing an ATTACHED case -> 409 (the attached quote is a record)", st == 409, f"{st} {b}")
+
 st, b = call("POST", "/risk/api/raroc-cases", {"inputs": case_inputs("BBB")}, actor=None)
 check("an UNIDENTIFIED writer cannot open a case (403 actor gate / 401 auth gate)",
       st in (401, 403), f"{st} {b}")
+st, b = call("POST", f"/risk/api/raroc-cases/{draft['caseRef']}/price", actor=None)
+check("an UNIDENTIFIED writer cannot price a case either — a deterministic figure is still a "
+      "write and carries a named actor (403 / 401)", st in (401, 403), f"{st} {b}")
+
+# BLANK vs ABSENT on a re-quote: absent keeps, blank clears. Both matter — a case row that keeps
+# showing collateral the quote no longer has misdescribes the quote.
+st, cleared = call("PUT", f"/risk/api/raroc-cases/{draft['caseRef']}/inputs",
+                   {"inputs": {"secured": False, "collateralValue": 0, "collateralType": "",
+                               "guarantorName": ""}}, actor=PRICER)
+cleared = must(st, cleared, "clear optional fields")
+check("an explicitly BLANK optional field CLEARS it (collateral / guarantor dropped on re-quote)",
+      cleared["collateralType"] is None and cleared["guarantorName"] is None
+      and cleared["secured"] is False, json.dumps(
+          {k: cleared.get(k) for k in ("collateralType", "guarantorName", "secured")}))
+check("an ABSENT field is left alone by the same call (merge, not overwrite)",
+      cleared["groupReference"] == "GRP-RAROC" and cleared["facilityType"] == FACILITY_TYPE
+      and cleared["assumedGrade"] == "BBB",
+      json.dumps({k: cleared.get(k) for k in ("groupReference", "facilityType", "assumedGrade")}))
+st, b = call("PUT", f"/risk/api/raroc-cases/{draft['caseRef']}/inputs",
+             {"inputs": {"jurisdiction": ""}}, actor=PRICER)
+check("clearing a MANDATORY field is refused outright (400), never silently retained",
+      st == 400, f"{st} {b}")
 
 st, wd = call("POST", f"/risk/api/raroc-cases/{draft['caseRef']}/withdraw",
               {"reason": "Client went elsewhere"}, actor=PRICER)
 wd = must(st, wd, "withdraw")
-check("withdrawing is HUMAN-stamped and keeps the row", wd["status"] == "WITHDRAWN"
-      and wd["notes"] == "Client went elsewhere", f"{wd['status']} / {wd.get('notes')}")
+check("withdrawing is HUMAN-stamped, keeps the row, and writes its OWN reason column",
+      wd["status"] == "WITHDRAWN" and wd["withdrawReason"] == "Client went elsewhere"
+      and wd["notes"] == PRICER_NOTE,
+      f"{wd['status']} / reason={wd.get('withdrawReason')!r} / notes={wd.get('notes')!r}")
 st, b = call("POST", f"/risk/api/raroc-cases/{draft['caseRef']}/withdraw", {"reason": "again"},
              actor=PRICER)
 check("withdrawing twice -> 409", st == 409, f"{st} {b}")
+st, b = call("POST", f"/risk/api/raroc-cases/{draft['caseRef']}/withdraw", {}, actor=PRICER)
+check("withdrawing with no reason -> 409 on an already-withdrawn case (status checked first)",
+      st == 409, f"{st} {b}")
 st, b = call("POST", f"/risk/api/raroc-cases/{draft['caseRef']}/price", actor=PRICER)
 check("pricing a WITHDRAWN case -> 409", st == 409, f"{st} {b}")
+st, b = call("PUT", f"/risk/api/raroc-cases/{draft['caseRef']}/inputs",
+             {"inputs": {"requestedAmount": 1}}, actor=PRICER)
+check("re-quoting a WITHDRAWN case -> 409", st == 409, f"{st} {b}")
+
+st, noreason = call("POST", "/risk/api/raroc-cases", {"inputs": case_inputs("BBB")}, actor=PRICER)
+noreason = must(st, noreason, "open case for reason guard")
+st, b = call("POST", f"/risk/api/raroc-cases/{noreason['caseRef']}/withdraw", {}, actor=PRICER)
+check("withdrawing with no reason -> 400 (a closed quote must say why)", st == 400, f"{st} {b}")
 
 # ================================================================ CLOSING INVARIANTS
 print("\n== CLOSING INVARIANTS — the deal of record never moved ==")

@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * The <b>standalone RAROC workflow</b> (R10-E). Everything RAROC used to be reachable only through
@@ -189,6 +190,10 @@ public class RarocCaseService {
      */
     @Transactional
     public RarocCase price(String caseRef, String actor) {
+        // The FIGURE is deterministic (stamped audit.engine below), but running the engine is still
+        // a WRITE to the case row, and every write in this platform carries a named actor. Mirrors
+        // RiskService.price(reference, actor), which likewise takes an actor and stamps engine.
+        requireActor(actor, "price a RAROC case");
         RarocCase c = require(caseRef);
         // Only an open quote is priceable. An ATTACHED case's figures are the ones a named human
         // carried into a deal, and a WITHDRAWN case is closed — neither may be silently re-struck.
@@ -251,7 +256,7 @@ public class RarocCaseService {
         c.setCapitalTrace(capital.getTrace());
         c.setPricingBreakdown(priced.getBreakdown());
         c.setPricingDetail(detailOf(c, capital, priced, ftp, pricingPack, pdPack, lgdPack, capPack, ecraPack));
-        c.setPricedBy(actor == null || actor.isBlank() ? "engine" : actor);
+        c.setPricedBy(actor);
         c.setPricedAt(Instant.now());
         if (c.getStatus() == Status.DRAFT) {
             c.setStatus(Status.PRICED);
@@ -287,6 +292,12 @@ public class RarocCaseService {
      * Attach / convert a priced case to a real deal — a named-human transition. The deal is
      * verified through a fail-loud read (404 unknown deal / 502 origination down) and only the
      * CASE row changes: the deal's own rating, capital and pricing of record are untouched.
+     *
+     * <p><b>No maker-checker here, deliberately.</b> Segregation of duties exists in this platform
+     * where one human's action becomes authoritative for the bank. Attaching writes nothing
+     * authoritative — it links a quote to a deal for context — and a pricer carrying their own
+     * quote into the deal they are working is the normal, accountable case. The named attacher and
+     * the input-vs-deal comparison are both recorded so the judgement is reviewable.
      */
     @Transactional
     public RarocCase attach(String caseRef, AttachRarocCaseRequest req, String actor) {
@@ -320,9 +331,8 @@ public class RarocCaseService {
         c.setStatus(Status.ATTACHED);
         c.setAttachedBy(actor);
         c.setAttachedAt(Instant.now());
-        if (req != null && trim(req.note()) != null) {
-            c.setNotes(trim(req.note()));
-        }
+        // The attaching human's note lands in its OWN column — never over the pricer's `notes`.
+        c.setAttachNote(req == null ? null : trim(req.note()));
         RarocCase saved = cases.save(c);
 
         audit.human(actor, "RAROC_CASE_ATTACHED", "RarocCase", saved.getCaseRef(),
@@ -350,12 +360,20 @@ public class RarocCaseService {
         if (c.getStatus() == Status.WITHDRAWN) {
             throw ApiException.conflict("RAROC case " + caseRef + " is already WITHDRAWN");
         }
+        // Same reasoning as price / updateInputs: an ATTACHED case is the record of what a named
+        // human carried into a deal. Withdrawing it would leave applicationReference / attachedBy /
+        // attachedAt populated on a "withdrawn" row and destroy that record.
+        if (c.getStatus() == Status.ATTACHED) {
+            throw ApiException.conflict("RAROC case " + caseRef + " is attached to "
+                    + c.getApplicationReference() + " — an attached quote is a record and cannot be withdrawn");
+        }
         String reason = trim(req == null ? null : req.reason());
         if (reason == null) {
             throw ApiException.badRequest("A reason is required to withdraw a RAROC case");
         }
         c.setStatus(Status.WITHDRAWN);
-        c.setNotes(reason);
+        // Its own column — the pricer's `notes` survives the withdrawal.
+        c.setWithdrawReason(reason);
         RarocCase saved = cases.save(c);
         audit.human(actor, "RAROC_CASE_WITHDRAWN", "RarocCase", saved.getCaseRef(),
                 "RAROC case %s withdrawn: %s".formatted(saved.getCaseRef(), reason),
@@ -437,36 +455,58 @@ public class RarocCaseService {
         c.setAssumedDscr(in.ratio("DSCR"));
     }
 
-    /** Merge the supplied inputs; a null/blank field keeps the seeded (or existing) value. */
+    /**
+     * Merge the supplied inputs onto the case.
+     *
+     * <p>The rule distinguishes ABSENT from BLANK, because "keep what is there" and "this no longer
+     * applies" are different intentions and collapsing them makes the case row misdescribe the
+     * quote. A {@code null} field is ABSENT — the seeded / existing value stands (this is what makes
+     * the from-CP path work with a partial override). A field that IS present but blank is a
+     * deliberate CLEAR: re-quoting a secured case as unsecured must be able to drop the collateral
+     * type, or the "captured for the record" panel keeps showing cover that no longer exists.
+     * Clearing a MANDATORY field is allowed here and then rejected by {@link #validate} with a 400 —
+     * an explicit refusal, never a silently-retained stale value.
+     *
+     * <p>{@code ratingSource} is the one exception: the column cannot be null, so a blank means keep.
+     */
     private void applyInputs(RarocCase c, RarocCaseInputs in) {
         if (in == null) {
             return;
         }
-        if (trim(in.counterpartyRef()) != null) c.setCounterpartyRef(trim(in.counterpartyRef()));
-        if (trim(in.counterpartyName()) != null) c.setCounterpartyName(trim(in.counterpartyName()));
-        if (trim(in.jurisdiction()) != null) c.setJurisdiction(trim(in.jurisdiction()));
-        if (trim(in.segment()) != null) c.setSegment(upper(in.segment()));
-        if (trim(in.sector()) != null) c.setSector(upper(in.sector()));
-        if (trim(in.facilityType()) != null) c.setFacilityType(upper(in.facilityType()));
+        apply(in.counterpartyRef(), c::setCounterpartyRef, false);
+        apply(in.counterpartyName(), c::setCounterpartyName, false);
+        apply(in.jurisdiction(), c::setJurisdiction, false);
+        apply(in.segment(), c::setSegment, true);
+        apply(in.sector(), c::setSector, true);
+        apply(in.facilityType(), c::setFacilityType, true);
         if (in.requestedAmount() != null) c.setRequestedAmount(in.requestedAmount());
-        if (trim(in.currency()) != null) c.setCurrency(upper(in.currency()));
+        apply(in.currency(), c::setCurrency, true);
         if (in.tenorMonths() != null) c.setTenorMonths(in.tenorMonths());
-        if (trim(in.collateralType()) != null) c.setCollateralType(upper(in.collateralType()));
+        apply(in.collateralType(), c::setCollateralType, true);
         if (in.collateralValue() != null) c.setCollateralValue(in.collateralValue());
         if (in.secured() != null) c.setSecured(in.secured());
-        if (trim(in.repaymentProfile()) != null) c.setRepaymentProfile(upper(in.repaymentProfile()));
+        apply(in.repaymentProfile(), c::setRepaymentProfile, true);
         if (in.moratoriumMonths() != null) c.setMoratoriumMonths(in.moratoriumMonths());
-        if (trim(in.limitReference()) != null) c.setLimitReference(trim(in.limitReference()));
+        apply(in.limitReference(), c::setLimitReference, false);
         if (in.limitHeadroom() != null) c.setLimitHeadroom(in.limitHeadroom());
-        if (trim(in.guarantorName()) != null) c.setGuarantorName(trim(in.guarantorName()));
+        apply(in.guarantorName(), c::setGuarantorName, false);
         if (in.guaranteeAmount() != null) c.setGuaranteeAmount(in.guaranteeAmount());
-        if (trim(in.groupReference()) != null) c.setGroupReference(trim(in.groupReference()));
-        if (trim(in.groupName()) != null) c.setGroupName(trim(in.groupName()));
-        if (trim(in.assumedGrade()) != null) c.setAssumedGrade(upper(in.assumedGrade()));
+        apply(in.groupReference(), c::setGroupReference, false);
+        apply(in.groupName(), c::setGroupName, false);
+        apply(in.assumedGrade(), c::setAssumedGrade, true);
+        // Enum column, not nullable: a blank keeps the current source rather than clearing it.
         if (trim(in.ratingSource()) != null) c.setRatingSource(parseRatingSource(in.ratingSource()));
         if (in.assumedDscr() != null) c.setAssumedDscr(in.assumedDscr());
         if (in.dueDiligenceDone() != null) c.setDueDiligenceDone(in.dueDiligenceDone());
-        if (trim(in.notes()) != null) c.setNotes(trim(in.notes()));
+        apply(in.notes(), c::setNotes, false);
+    }
+
+    /** null → absent (keep); present → set the trimmed value, which may be null (clear). */
+    private static void apply(String raw, Consumer<String> setter, boolean toUpper) {
+        if (raw == null) {
+            return;
+        }
+        setter.accept(toUpper ? upper(raw) : trim(raw));
     }
 
     /**
