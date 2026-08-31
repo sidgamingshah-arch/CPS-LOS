@@ -106,7 +106,12 @@ public class RatingModifierPolicyClient {
             }
             String key = str(rec.get("recordKey"), "");
             String jur = str(rec.get("jurisdiction"), "").trim();
-            boolean jurMatch = jurisdiction != null && !jurisdiction.isBlank() && jurisdiction.equals(jur);
+            // Case-INSENSITIVE on both axes, matching the sibling RatingValidityPolicyClient. A
+            // case-sensitive jurisdiction test would silently drop an "in-rbi"-cased regime overlay
+            // onto the LOOSER default line — a stricter regime quietly not applying is the worst
+            // possible failure mode for a record that bounds a movement of the grade of record.
+            boolean jurMatch = jurisdiction != null && !jurisdiction.isBlank()
+                    && jurisdiction.trim().equalsIgnoreCase(jur);
             boolean segMatch = segment != null && !segment.isBlank() && segment.equalsIgnoreCase(key);
             boolean defKey = DEFAULT_KEY.equalsIgnoreCase(key);
             if (segMatch && jurMatch && segJur == null) segJur = rec;

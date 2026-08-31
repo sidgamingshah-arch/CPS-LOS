@@ -218,6 +218,15 @@ const NAV_GROUPS: NavGroup[] = [
 NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
   .push({ key: "ratingquestionnaire", label: "Rating Questionnaire" });
 // ---- [R9-F] end ----
+// ---- [R10-A] rating modifiers — appended to the owning group rather than edited into the
+// literal above, so parallel additions merge cleanly. Registered BEFORE NAV / SCREENS are derived
+// from NAV_GROUPS, so all three pick it up.
+// Deliberately NOT added to AI_BY_NAV: the notch is DETERMINISTIC (computed from the
+// RATING_MODIFIER_POLICY master + the deal's own captured data) and HUMAN-CONFIRMED. Gating it on an
+// AI capability would misdescribe it and hide a governance surface when AI is switched off.
+NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
+  .push({ key: "ratingmodifiers", label: "Rating Modifiers" });
+// ---- [R10-A] end ----
 
 /** Flat key→label lookup derived from the groups (topbar title). */
 const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
@@ -327,6 +336,14 @@ CRUMB["ratingquestionnaire"] = "Guided dynamic questionnaire · steps + question
   + "MODEL_DEFINITION master · resumable, server-enforced constraints · advisory ETB auto-fill with "
   + "provenance (AI suggests → human confirms) · rating of record never moves";
 // ---- [R9-F] end ----
+// ---- [R10-A] rating modifiers — crumb + page import appended, not edited into the maps above ----
+import RatingModifiers from "./pages/RatingModifiers";
+
+CRUMB["ratingmodifiers"] = "Parent / government / guarantee support uplift + credit-policy notch · "
+  + "every cap, coverage threshold and notch from the RATING_MODIFIER_POLICY master (no figure in "
+  + "code) · propose moves NOTHING · a different named human confirms, within the same per-actor "
+  + "notch authority an override needs · model grade never touched";
+// ---- [R10-A] end ----
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
@@ -727,6 +744,9 @@ export default function App() {
             {/* ---- [R9-H] advanced collateral journey ---- */}
             {view === "collateraljourney" && <CollateralJourney />}
             {/* ---- end [R9-H] ---- */}
+            {/* ---- [R10-A] rating modifiers (deterministic + human-confirmed) ---- */}
+            {view === "ratingmodifiers" && <RatingModifiers />}
+            {/* ---- [R10-A] end ---- */}
           </div>
         </main>
       </div>

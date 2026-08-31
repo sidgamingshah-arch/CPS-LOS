@@ -32,8 +32,26 @@ const signed = (n: any) => (typeof n === "number" ? (n > 0 ? `+${n}` : `${n}`) :
 const movement = (n: number) =>
   n === 0 ? "no movement" : n < 0 ? `${Math.abs(n)}-notch UPGRADE` : `${n}-notch DOWNGRADE`;
 
+/**
+ * `Rating.overrideNotches` carries the platform's LEGACY, INVERTED sign (positive = UPGRADE,
+ * measured from the MODEL grade) — the opposite of the canonical convention `movement` above speaks.
+ * Rendering it through `signed`/`movement` beside a canonical figure would read as exactly the wrong
+ * direction, so it is spelled out in words instead of shown as a bare signed number.
+ */
+const overrideText = (legacyNotches: number) =>
+  legacyNotches === 0
+    ? "override (no deviation from the model grade)"
+    : `override ${Math.abs(legacyNotches)} notch(es) ${legacyNotches > 0 ? "BETTER" : "WORSE"} than the model grade`;
+
+/** CONFIRMED is applied; REJECTED never was; PROPOSED and SUPERSEDED both want attention. */
 const statusTone = (s: string) =>
   s === "CONFIRMED" ? "ok" : s === "REJECTED" ? "bad" : "warn";
+
+/** The superseded row's own explanation, so a reader is not left guessing why it stopped mattering. */
+const supersedeHint = (m: RatingModifierRow) =>
+  m.status === "SUPERSEDED"
+    ? m.supersededReason || "A later override set the grade of record absolutely."
+    : null;
 
 export default function RatingModifiers() {
   const { actor, notify, ref: ctxRef } = useApp();
@@ -146,7 +164,7 @@ export default function RatingModifiers() {
                   <div className="prov">
                     modifier notches applied: <b>{signed(rating.modifierNotches ?? 0)}</b>
                     {" "}({movement(rating.modifierNotches ?? 0)})
-                    {rating.overridden ? ` · override ${signed(rating.overrideNotches)}` : ""}
+                    {rating.overridden ? ` · ${overrideText(rating.overrideNotches)}` : ""}
                   </div>
                 </div>
               </div>
@@ -272,7 +290,13 @@ export default function RatingModifiers() {
                           </td>
                           <td>
                             <GradeBadge grade={m.gradeBefore} /> → <GradeBadge grade={m.gradeAfter} />
-                            {m.status !== "CONFIRMED" ? <Unchanged label="NOT APPLIED" /> : null}
+                            {/* A SUPERSEDED row DID move the grade once — a later override then set
+                                the grade of record absolutely. Tagging it "NOT APPLIED" would
+                                contradict the rating history that records the movement it made. */}
+                            {m.status === "PROPOSED" || m.status === "REJECTED"
+                              ? <Unchanged label="NOT APPLIED" /> : null}
+                            {m.status === "SUPERSEDED"
+                              ? <Badge kind="warn">NO LONGER APPLIED</Badge> : null}
                           </td>
                           <td className="prov">
                             {pct(m.pdBefore)}{m.pdAfter != null ? ` → ${pct(m.pdAfter)}` : ""}
@@ -308,6 +332,12 @@ export default function RatingModifiers() {
                                 Deterministic inputs the notch was computed from, and the policy record
                                 that bounded it — model grade at propose <b>{m.modelGradeAtPropose}</b>.
                               </div>
+                              {supersedeHint(m) && (
+                                <div className="prov" style={{ marginBottom: 4 }}>
+                                  <b>Superseded:</b> {supersedeHint(m)} The movement it made is still on
+                                  the rating history; it no longer affects any figure.
+                                </div>
+                              )}
                               <pre className="mono" style={{ whiteSpace: "pre-wrap", margin: 0 }}>
                                 {JSON.stringify(m.inputs ?? {}, null, 2)}
                               </pre>

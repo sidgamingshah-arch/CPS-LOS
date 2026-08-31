@@ -195,9 +195,18 @@ public class RiskService {
         // records a real movement rather than a null. Ordered (createdAt desc, id desc): the
         // creation timestamp is stored truncated, so the identity id is the only remaining sequence
         // between two runs inside the same second (the same currency rule RatingTrailService uses).
-        String priorGradeOfRecord = ratings
-                .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
-                .map(Rating::getFinalGrade).orElse(null);
+        Rating priorRow = ratings
+                .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
+        String priorGradeOfRecord = priorRow == null ? null : priorRow.getFinalGrade();
+        // R10-A: a re-score sets the grade of record from the model again, so every modifier
+        // CONFIRMED against the PREVIOUS row is subsumed by it — exactly as an override subsumes
+        // them. Without this the old rows keep reading CONFIRMED on the deal's modifier board while
+        // the grade they moved no longer exists. Nothing is deleted; the rows go SUPERSEDED with the
+        // reason recorded, and the movement each made stays on the append-only rating history.
+        if (priorRow != null && supersedeConfirmedModifiers(priorRow,
+                "Re-score by %s produced a new rating of record for %s".formatted(actor, reference)) > 0) {
+            ratings.save(priorRow);
+        }
 
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
@@ -311,7 +320,8 @@ public class RiskService {
         // counter is cleared, or the modifier engine would keep reserving cumulative headroom for
         // an uplift that no longer affects any figure (and the screen would report notches the
         // grade does not carry).
-        supersedeConfirmedModifiers(rating, actor, proposed);
+        supersedeConfirmedModifiers(rating,
+                "Override to %s by %s set the grade of record absolutely".formatted(proposed, actor));
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
         // Jurisdiction via jurisdictionOf(...); segment is the rating's own persisted value.
@@ -627,30 +637,35 @@ public class RiskService {
 
     /**
      * Marks every CONFIRMED modifier on this rating row SUPERSEDED and clears the cumulative
-     * counter, because the override about to be applied sets the grade of record absolutely.
-     * Best-effort by design: it must never fail an override (the more authoritative of the two
-     * actions), so a repository problem is logged and the override proceeds.
+     * counter, because the movement about to be applied sets the grade of record absolutely.
+     *
+     * <p>Deliberately NOT wrapped in a "best-effort" catch. It runs INSIDE the caller's transaction
+     * (SQLite, Hikari pool of 1 — a nested transaction deadlocks), so a failing
+     * {@code ratingModifiers.save} has already marked that transaction rollback-only: swallowing the
+     * exception would not keep the override alive, it would only replace a clear failure with an
+     * {@code UnexpectedRollbackException} at commit. And a movement whose modifier accounting could
+     * not be updated MUST fail — the alternative is a grade of record carrying cumulative uplift
+     * notches that no longer describe it.</p>
      */
-    private void supersedeConfirmedModifiers(Rating rating, String actor, String proposedGrade) {
+    private int supersedeConfirmedModifiers(Rating rating, String reason) {
         if (rating.getId() == null) {
-            return;   // a rating that was never persisted carries no modifiers
+            return 0;   // a rating that was never persisted carries no modifiers
         }
-        try {
-            List<com.helix.risk.entity.RatingModifier> confirmed = ratingModifiers
-                    .findByRatingIdAndStatusOrderByIdAsc(rating.getId(),
-                            com.helix.risk.entity.RatingModifier.CONFIRMED);
-            for (com.helix.risk.entity.RatingModifier m : confirmed) {
-                m.setStatus(com.helix.risk.entity.RatingModifier.SUPERSEDED);
-                m.setSupersededAt(Instant.now());
-                m.setSupersededReason("Override to %s by %s set the grade of record absolutely"
-                        .formatted(proposedGrade, actor));
-                ratingModifiers.save(m);
-            }
+        List<com.helix.risk.entity.RatingModifier> confirmed = ratingModifiers
+                .findByRatingIdAndStatusOrderByIdAsc(rating.getId(),
+                        com.helix.risk.entity.RatingModifier.CONFIRMED);
+        for (com.helix.risk.entity.RatingModifier m : confirmed) {
+            m.setStatus(com.helix.risk.entity.RatingModifier.SUPERSEDED);
+            m.setSupersededAt(Instant.now());
+            m.setSupersededReason(reason);
+            ratingModifiers.save(m);
+        }
+        if (!confirmed.isEmpty()) {
+            // Only clear the counter when there was something to clear: a rating row that never
+            // carried a modifier must not be rewritten by every subsequent scoring run.
             rating.setModifierNotches(null);
-        } catch (RuntimeException e) {
-            log.warn("Could not supersede confirmed rating modifiers on rating {} ({})",
-                    rating.getId(), e.getMessage());
         }
+        return confirmed.size();
     }
 
     @Transactional(readOnly = true)
@@ -853,8 +868,20 @@ public class RiskService {
     // ------------------------------------------------------------------ queries
 
     @Transactional(readOnly = true)
+    /**
+     * THE current rating row for an application — the single "which row is current" rule every path
+     * in this service shares (rate / override / confirm / capital / pricing / rating modifiers).
+     *
+     * <p>Ordered {@code (createdAt DESC, id DESC)}: {@code @CreationTimestamp} is stored truncated by
+     * SQLite, so two scoring runs inside one second share a timestamp and the identity id is the only
+     * remaining sequence. Without the tie-break two callers could each pick a DIFFERENT row of the
+     * same tie — and then a confirmed rating-modifier movement, or the maker-checker gate reading
+     * {@code gradeMovedBy}, would act on a row nothing else reads. Same currency rule as
+     * {@code RatingTrailService.ROW_ORDER}, which is what makes the trail's authoritative snapshot
+     * and this method agree.</p>
+     */
     public Rating latestRating(String reference) {
-        return ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        return ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference + " — rate the deal first"));
     }
 

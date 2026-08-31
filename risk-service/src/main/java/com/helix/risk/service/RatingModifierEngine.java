@@ -9,7 +9,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,6 +42,8 @@ public class RatingModifierEngine {
     static final String PARENT_ANCHORED = "PARENT_ANCHORED";
     static final String WORST_OF = "WORST_OF";
     static final String EXPOSURE_WEIGHTED_NOTCH = "EXPOSURE_WEIGHTED_NOTCH";
+    /** The complete parent/group-grade method vocabulary. A policy naming anything else is refused. */
+    static final Set<String> METHODS = Set.of(PARENT_ANCHORED, WORST_OF, EXPOSURE_WEIGHTED_NOTCH);
 
     /** The parent/group grade the uplift anchors on, read from risk-service's own rating of record. */
     public record ParentRating(String applicationReference, String finalGrade, String modelGrade,
@@ -129,16 +130,17 @@ public class RatingModifierEngine {
             throw ApiException.conflict("Parent " + parent.applicationReference() + " has grade '"
                     + parent.finalGrade() + "', which is not on the master scale");
         }
-        if (bool(p.get("requireParentRatingConfirmed"), false) && !parent.confirmed()) {
+        if (gate(p.get("requireParentRatingConfirmed"), "parentSupport.requireParentRatingConfirmed")
+                && !parent.confirmed()) {
             throw ApiException.conflict("Policy requires the parent's rating to be CONFIRMED before it "
                     + "can anchor an uplift; " + parent.applicationReference() + " is not confirmed");
         }
-        String minParentGrade = normaliseGrade(str(p.get("minParentGrade"), null));
+        String minParentGrade = policyGrade(p.get("minParentGrade"), "parentSupport.minParentGrade");
         if (minParentGrade != null && MasterScale.downgradeNotches(minParentGrade, parentGrade) > 0) {
             throw ApiException.conflict("Parent grade " + parentGrade + " is weaker than the policy "
                     + "minimum " + minParentGrade + " — it lends no support");
         }
-        if (bool(p.get("requireGroupStructure"), false)) {
+        if (gate(p.get("requireGroupStructure"), "parentSupport.requireGroupStructure")) {
             List<String> allowed = strings(p.get("groupStructureTypes"));
             String st = ctx.structure() == null ? null : ctx.structure().structureType();
             boolean ok = ctx.structure() != null && ctx.structure().present() && st != null
@@ -150,7 +152,18 @@ public class RatingModifierEngine {
             }
         }
 
-        String method = str(p.get("method"), PARENT_ANCHORED).toUpperCase(Locale.ROOT);
+        String method = str(p.get("method"), PARENT_ANCHORED).trim().toUpperCase(Locale.ROOT);
+        if (!METHODS.contains(method)) {
+            // Falling through to PARENT_ANCHORED while persisting the raw value would make the
+            // movement non-replayable: the row would claim a method the engine did not use.
+            // NB the outer parentheses: `.formatted` binds TIGHTER than `+`, so without them only
+            // the trailing literal would be formatted and the rest would ship raw %s placeholders.
+            throw ApiException.conflict(("The %s policy in force (%s v%d) names parentSupport.method "
+                    + "'%s', which is not one of %s — a grade of record must not move on a method the "
+                    + "engine cannot honour").formatted(
+                    ctx.policy().masterType(), ctx.policy().recordKey(), ctx.policy().version(),
+                    str(p.get("method"), ""), METHODS));
+        }
         int supportNotches = (int) num(p.get("supportNotches"), 0);
         String rounding = str(p.get("rounding"), "HALF_UP_WORSE").toUpperCase(Locale.ROOT);
         int obligorIdx = MasterScale.index(before);
@@ -237,18 +250,33 @@ public class RatingModifierEngine {
         }
         DealStructure ds = ctx.structure();
         List<Participant> eligible = ds == null ? List.of() : available(ds.withRole(roles), ctx);
-        List<Participant> sovereigns = eligible.stream()
-                .filter(g -> matchesAny(g.name(), patterns) || matchesAny(g.externalRef(), patterns))
-                .toList();
+        // WHICH pattern recognised WHICH participant is recorded, not merely that one did: a
+        // sovereign uplift on a typed name is exactly the place a reviewer needs to see the evidence.
+        Map<String, String> sovereignMatch = new LinkedHashMap<>();
+        List<Participant> sovereigns = new ArrayList<>();
+        for (Participant g : eligible) {
+            String hit = matchedPattern(g.name(), patterns);
+            if (hit == null) {
+                hit = matchedPattern(g.externalRef(), patterns);
+            }
+            if (hit != null) {
+                sovereigns.add(g);
+                sovereignMatch.put(partyKey(g), hit);
+            }
+        }
 
         // Liability weights: the government section's own if it authors them, else the shared
         // guarantee ladder's — a sovereign guarantee is scored on the same weighted-cover mechanics.
         Map<String, Object> weightSection = mapOf(p, "liabilityWeights").isEmpty()
                 ? ctx.policy().section("guaranteeSupport") : p;
-        Cover cover = sovereigns.isEmpty()
-                ? new Cover(0, 0, mapOf(weightSection, "liabilityWeights"))
-                : weightedCover(sovereigns, ctx, weightSection);
-        Threshold matched = sovereigns.isEmpty() || cover.coverage() <= 0
+        // The COVERAGE limb needs an exposure basis; the PUBLIC-SECTOR limb does not. So a deal with
+        // no EAD must skip the coverage arithmetic (which refuses a zero basis, correctly) rather than
+        // have that refusal swallow a public-sector uplift that never depended on it.
+        boolean measurable = !sovereigns.isEmpty() && ctx.exposureBase() > 0;
+        Cover cover = measurable
+                ? weightedCover(sovereigns, ctx, weightSection)
+                : new Cover(0, 0, mapOf(weightSection, "liabilityWeights"));
+        Threshold matched = cover.coverage() <= 0
                 ? null : matchThreshold(p.get("coverageThresholds"), cover.coverage());
         int coverageNotches = matched == null ? 0 : matched.notches();
 
@@ -256,23 +284,31 @@ public class RatingModifierEngine {
         int publicSectorNotches = publicSector ? (int) num(p.get("publicSectorNotches"), 0) : 0;
         int notches = Math.max(coverageNotches, publicSectorNotches);
 
-        inputs.put("governmentSupport", Map.of(
-                "sovereignGuarantors", sovereigns.stream().map(RatingModifierEngine::participantDetail).toList(),
-                "sovereignPatterns", patterns,
-                "weightedCover", round2(cover.weighted()),
-                "exposureBase", round2(ctx.exposureBase()),
-                "coverageRatio", round4(cover.coverage()),
-                "matchedThreshold", matched == null ? "" : matched.describe(),
-                "coverageNotches", coverageNotches,
-                "publicSector", publicSector,
-                "publicSectorNotches", publicSectorNotches,
-                "sector", ctx.sector() == null ? "" : ctx.sector()));
+        // A LinkedHashMap, not Map.of: this section carries more than ten entries (Map.of tops out at
+        // ten pairs) and the authored order is what makes the review pane readable.
+        Map<String, Object> govInputs = new LinkedHashMap<>();
+        govInputs.put("sovereignGuarantors",
+                sovereigns.stream().map(RatingModifierEngine::participantDetail).toList());
+        govInputs.put("sovereignPatterns", patterns);
+        govInputs.put("matchedSovereignPatterns", Map.copyOf(sovereignMatch));
+        govInputs.put("weightedCover", round2(cover.weighted()));
+        govInputs.put("exposureBase", round2(ctx.exposureBase()));
+        govInputs.put("coverageRatio", round4(cover.coverage()));
+        govInputs.put("matchedThreshold", matched == null ? "" : matched.describe());
+        govInputs.put("coverageMeasurable", measurable);
+        govInputs.put("coverageNotches", coverageNotches);
+        govInputs.put("publicSector", publicSector);
+        govInputs.put("publicSectorNotches", publicSectorNotches);
+        govInputs.put("sector", ctx.sector() == null ? "" : ctx.sector());
+        inputs.put("governmentSupport", govInputs);
         if (notches <= 0) {
             throw ApiException.conflict("No government support is evidenced on this deal: "
                     + (sovereigns.isEmpty()
                     ? "no un-banked participant matches the policy's sovereign-entity patterns"
-                    : "sovereign cover %.1f%% of exposure matches no configured threshold"
-                            .formatted(cover.coverage() * 100))
+                    : measurable
+                    ? "sovereign cover %.1f%% of exposure matches no configured threshold"
+                            .formatted(cover.coverage() * 100)
+                    : "the deal carries no exposure basis (EAD) to measure sovereign cover against")
                     + (publicSector ? "" : " and the obligor's sector is not a configured public-sector code"));
         }
         // Only a coverage-driven uplift banks the guarantee; a public-sector-status uplift banks
@@ -313,7 +349,11 @@ public class RatingModifierEngine {
                     + roles + " is captured on this deal");
         }
         Cover cover = weightedCover(guarantors, ctx, p);
-        Threshold matched = matchThreshold(p.get("coverageThresholds"), cover.coverage());
+        // ZERO cover grants nothing, whatever the ladder says. A guarantor captured with neither an
+        // obligation amount nor a share (or one whose liability type carries a zero weight) produces
+        // no cover, and a rung authored at minCoverage 0 would otherwise hand it notches.
+        Threshold matched = cover.coverage() <= 0
+                ? null : matchThreshold(p.get("coverageThresholds"), cover.coverage());
 
         inputs.put("guaranteeSupport", Map.of(
                 "guarantors", guarantors.stream().map(RatingModifierEngine::participantDetail).toList(),
@@ -324,9 +364,10 @@ public class RatingModifierEngine {
                 "matchedThreshold", matched == null ? "" : matched.describe(),
                 "thresholds", thresholdView(p.get("coverageThresholds"))));
         if (matched == null || matched.notches() <= 0) {
-            throw ApiException.conflict("Weighted guarantee cover is %.1f%% of exposure, which matches no "
-                    .formatted(cover.coverage() * 100)
-                    + "configured coverage threshold — no uplift is granted");
+            // NB the parentheses: `.formatted` binds tighter than `+`, so the WHOLE concatenation has
+            // to be bracketed or only the trailing literal would be formatted.
+            throw ApiException.conflict(("Weighted guarantee cover is %.1f%% of exposure, which matches no "
+                    + "configured coverage threshold — no uplift is granted").formatted(cover.coverage() * 100));
         }
         return new Raw(-matched.notches(), "GUARANTEE_SUPPORT",
                 "Guarantee support: %d guarantor(s), weighted cover %.1f%% of exposure, threshold %s"
@@ -413,8 +454,8 @@ public class RatingModifierEngine {
         // The per-kind ceiling bounds the KIND, not one row: subtract what this kind already holds
         // in the same direction on this rating.
         int sameDirectionAlready = uplift
-                ? Math.max(0, -Math.min(0, ctx.alreadyAppliedForKind()))
-                : Math.max(0, Math.max(0, ctx.alreadyAppliedForKind()));
+                ? -Math.min(0, ctx.alreadyAppliedForKind())
+                : Math.max(0, ctx.alreadyAppliedForKind());
         int kindRoom = Math.max(0, kindCap - sameDirectionAlready);
         caps.put(capKey, kindCap);
         caps.put("kindAlreadyApplied", sameDirectionAlready);
@@ -476,6 +517,7 @@ public class RatingModifierEngine {
             }
         }
 
+        // `granted` is a MAGNITUDE, so 0 means "no movement" whichever direction was asked for.
         String gradeAfter = shift(before, sign * granted);
         // Re-derive the granted notch FROM the resulting grade rather than trusting the arithmetic:
         // `shift` saturates at the ends of the ladder (AAA / D), so a 2-notch downgrade of a C is
@@ -558,12 +600,26 @@ public class RatingModifierEngine {
         return best;
     }
 
+    /**
+     * The coverage ladder, read from config. A rung whose {@code minCoverage} is ABSENT or
+     * unparseable is a config defect, not a zero: defaulting it to 0 would make it a rung that ANY
+     * cover clears, so a misspelled key would silently hand out its notches. Refuse the ladder
+     * instead — the same principle as "an absent cap means zero, never an invented value", applied to
+     * a value where zero is the DANGEROUS reading rather than the conservative one.
+     */
     private List<Threshold> thresholds(Object raw) {
         List<Threshold> out = new ArrayList<>();
         if (raw instanceof List<?> list) {
             for (Object o : list) {
                 if (o instanceof Map<?, ?> m) {
-                    out.add(new Threshold(num(m.get("minCoverage"), 0), (int) num(m.get("notches"), 0)));
+                    Object min = m.get("minCoverage");
+                    if (min == null || String.valueOf(min).isBlank() || Double.isNaN(num(min, Double.NaN))) {
+                        throw ApiException.conflict(("A coverage rung in the RATING_MODIFIER_POLICY in "
+                                + "force carries no usable minCoverage (%s) — a rung with no threshold "
+                                + "would be cleared by ANY cover, so the ladder is refused rather than "
+                                + "read as zero").formatted(m));
+                    }
+                    out.add(new Threshold(num(min, 0), (int) num(m.get("notches"), 0)));
                 }
             }
         }
@@ -659,12 +715,40 @@ public class RatingModifierEngine {
         return candidate != null && list.stream().anyMatch(candidate::equalsIgnoreCase);
     }
 
-    private static boolean matchesAny(String value, List<String> patterns) {
+    /**
+     * The policy pattern that matches {@code value}, or {@code null}. Matching is TOKEN-ANCHORED, not
+     * a bare substring test: the pattern must begin and end on a token boundary, so
+     * {@code "GOVERNMENT"} no longer matches "GOVERNMENTAL SUPPLIES LTD" and {@code "STATE OF"} no
+     * longer matches "REALSTATE OFFICES". A bare substring test on a typed participant name is how a
+     * commercial borrower ends up earning a sovereign uplift, and the pattern that matched is
+     * recorded on the row so the reviewer can see exactly why the engine believed it.
+     */
+    static String matchedPattern(String value, List<String> patterns) {
         if (value == null || value.isBlank()) {
-            return false;
+            return null;
         }
         String v = value.toUpperCase(Locale.ROOT);
-        return patterns.stream().anyMatch(p -> !p.isBlank() && v.contains(p.toUpperCase(Locale.ROOT)));
+        for (String raw : patterns) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String pattern = raw.trim().toUpperCase(Locale.ROOT);
+            int from = 0;
+            while (true) {
+                int at = v.indexOf(pattern, from);
+                if (at < 0) {
+                    break;
+                }
+                int end = at + pattern.length();
+                boolean leftOk = at == 0 || !Character.isLetterOrDigit(v.charAt(at - 1));
+                boolean rightOk = end == v.length() || !Character.isLetterOrDigit(v.charAt(end));
+                if (leftOk && rightOk) {
+                    return pattern;
+                }
+                from = at + 1;
+            }
+        }
+        return null;
     }
 
     private static String str(Object o, String fallback) {
@@ -685,6 +769,48 @@ public class RatingModifierEngine {
         }
     }
 
+    /**
+     * A policy GATE (a boolean the safety argument depends on). Absent means the gate is off, but a
+     * value that is present and NOT a recognised boolean is a config defect, and silently reading it
+     * as {@code false} would DISABLE a gate a policy author believed they had switched on. Refuse
+     * loudly instead — the same principle as "an absent cap means zero, never an invented value".
+     */
+    private static boolean gate(Object raw, String key) {
+        if (raw == null || String.valueOf(raw).isBlank()) {
+            return false;
+        }
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        String v = String.valueOf(raw).trim();
+        if ("true".equalsIgnoreCase(v)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(v)) {
+            return false;
+        }
+        throw ApiException.conflict(("The RATING_MODIFIER_POLICY in force sets %s to '%s', which is "
+                + "not a boolean — a policy gate must not be read as OFF because its value could not "
+                + "be parsed").formatted(key, v));
+    }
+
+    /**
+     * A policy GRADE (e.g. {@code minParentGrade}). Absent means "no minimum"; present but OFF THE
+     * MASTER LADDER is a config defect that would otherwise silently disable the floor it encodes.
+     */
+    private static String policyGrade(Object raw, String key) {
+        if (raw == null || String.valueOf(raw).isBlank()) {
+            return null;
+        }
+        String g = normaliseGrade(String.valueOf(raw));
+        if (g == null) {
+            throw ApiException.conflict(("The RATING_MODIFIER_POLICY in force sets %s to '%s', which "
+                    + "is not on the master scale %s — the floor it encodes must not be silently "
+                    + "skipped").formatted(key, String.valueOf(raw).trim(), MasterScale.GRADES));
+        }
+        return g;
+    }
+
     private static boolean bool(Object o, boolean fallback) {
         if (o instanceof Boolean b) {
             return b;
@@ -701,10 +827,5 @@ public class RatingModifierEngine {
 
     private static double round4(double v) {
         return Math.round(v * 10_000.0) / 10_000.0;
-    }
-
-    /** Unused-import guard: the credited-party set is a LinkedHashSet at the call site. */
-    static Set<String> keySet(List<String> keys) {
-        return new LinkedHashSet<>(keys);
     }
 }

@@ -2434,3 +2434,92 @@ export const collateralJourney = {
     call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/360`, "GET"),
 };
 // ---- end [R9-H] --------------------------------------------------------------------------
+
+// ---- [R10-A] rating modifiers — deterministic, policy-bounded, HUMAN-confirmed ------------
+// Appended as one fenced block at the END of the file so parallel units merge without conflict.
+// NOT an AI surface: the notch is computed from the RATING_MODIFIER_POLICY master plus the deal's
+// own captured data, and only a confirm by a DIFFERENT named human moves the grade of record.
+
+/** One modifier row, exactly as risk-service persists it (no field is derived client-side). */
+export type RatingModifierRow = {
+  id: number;
+  applicationReference: string;
+  ratingId: number;
+  kind: "PARENT_SUPPORT" | "GOVERNMENT_SUPPORT" | "GUARANTEE_SUPPORT" | "CREDIT_POLICY" | string;
+  status: "PROPOSED" | "CONFIRMED" | "REJECTED" | "SUPERSEDED" | string;
+  /** Canonical convention: POSITIVE = DOWNGRADE, negative = uplift (MasterScale.downgradeNotches). */
+  notchAdjustment: number;
+  requestedNotches: number;
+  capApplied: boolean;
+  direction: "UPGRADE" | "DOWNGRADE" | string;
+  gradeBefore: string;
+  gradeAfter: string;
+  modelGradeAtPropose: string;
+  pdBefore: number;
+  pdAfter?: number | null;
+  reasonCode?: string | null;
+  note?: string | null;
+  creditedParties?: string[] | null;
+  policyMasterType: string;
+  policyRecordKey: string;
+  policyJurisdiction?: string | null;
+  policyVersion: number;
+  inputs?: Record<string, any> | null;
+  proposedBy: string;
+  proposedAt?: string | null;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  decisionNote?: string | null;
+  supersededAt?: string | null;
+  supersededReason?: string | null;
+};
+
+export type RatingModifierPolicyView = {
+  masterType: string;
+  recordKey: string;
+  jurisdiction?: string | null;
+  version: number;
+  payload: Record<string, any>;
+};
+
+export type RatingModifierBoard = {
+  applicationReference: string;
+  jurisdiction: string;
+  segment: string;
+  rating: {
+    ratingId: number;
+    segment: string;
+    modelScore: number;
+    modelGrade: string;
+    finalGrade: string;
+    pd: number;
+    lgd: number;
+    ead: number;
+    overridden: boolean;
+    overrideNotches: number;
+    confirmed: boolean;
+    modifierNotches?: number | null;
+  };
+  policy: RatingModifierPolicyView | null;
+  modifiers: RatingModifierRow[];
+};
+
+export const ratingModifiers = {
+  board: (reference: string) =>
+    call<RatingModifierBoard>(`/risk/api/rating-modifiers/${encodeURIComponent(reference)}`, "GET"),
+  // Propose COMPUTES and persists; it moves nothing until a different human confirms.
+  propose: (reference: string, body: { kind: string; reasonCode?: string; parentApplicationReference?: string; note?: string }, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${encodeURIComponent(reference)}/propose`, "POST", body, actor),
+  confirm: (id: number, note: string | undefined, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${id}/confirm`, "POST", { note }, actor),
+  reject: (id: number, note: string | undefined, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${id}/reject`, "POST", { note }, actor),
+  policy: (jurisdiction?: string, segment?: string) =>
+    call<RatingModifierPolicyView>(
+      `/risk/api/rating-modifiers/policy/resolve?jurisdiction=${encodeURIComponent(jurisdiction || "")}`
+      + `&segment=${encodeURIComponent(segment || "")}`, "GET"),
+  pending: () => call<RatingModifierRow[]>(`/risk/api/rating-modifiers/queue/pending`, "GET"),
+};
+// ---- end [R10-A] --------------------------------------------------------------------------

@@ -2,7 +2,6 @@ package com.helix.risk.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
-import com.helix.risk.client.ConfigClient;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.client.RatingModifierPolicyClient;
 import com.helix.risk.client.RatingModifierPolicyClient.ResolvedPolicy;
@@ -13,11 +12,9 @@ import com.helix.risk.dto.RatingModifierDtos.ModifierBoard;
 import com.helix.risk.dto.RatingModifierDtos.PolicyView;
 import com.helix.risk.dto.RatingModifierDtos.ProposeRequest;
 import com.helix.risk.dto.RatingModifierDtos.RatingSnapshot;
-import com.helix.risk.dto.RulePackDto;
 import com.helix.risk.entity.Rating;
 import com.helix.risk.entity.RatingModifier;
 import com.helix.risk.repo.RatingModifierRepository;
-import com.helix.risk.repo.RatingRepository;
 import com.helix.risk.service.RatingModifierEngine.Context;
 import com.helix.risk.service.RatingModifierEngine.Outcome;
 import com.helix.risk.service.RatingModifierEngine.ParentRating;
@@ -26,8 +23,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Rating MODIFIERS — parent / government / guarantee support uplift and the credit-policy notch
@@ -40,21 +40,24 @@ import java.util.Map;
  *       {@code PROPOSED} row. The rating is not read-modify-written at all — grade, PD, LGD, EAD and
  *       the confirmation state are untouched.</li>
  *   <li><b>A named human confirms, and only the confirm moves the grade.</b> {@link #confirm}
- *       applies the capped notch to {@link Rating#setFinalGrade} and remaps the PD through the
- *       RATING_PD_MAP pack — the identical mechanics {@code RiskService.overrideRating} uses.</li>
+ *       delegates to {@link RiskService#applyGradeOfRecordMovement}, so the grade of record, the PD
+ *       remap through the RATING_PD_MAP pack, the re-opened confirmation gate, the re-routed
+ *       SCORING_APPROVAL_POLICY and the append-only {@code rating_history} row are the IDENTICAL
+ *       mechanics {@code overrideRating} uses — not a second, subtly-different copy of them.</li>
  *   <li><b>Maker ≠ checker.</b> The confirmer may not be the proposer ({@code 403}
- *       {@link ApiException#forbiddenAutonomy}).</li>
+ *       {@link ApiException#forbiddenAutonomy}), and the human who confirmed the movement then
+ *       cannot sign off the rating either ({@code Rating.gradeMovedBy}, read by
+ *       {@code RiskService.confirmRating}).</li>
  *   <li><b>{@code modelGrade} is never touched</b>, by anything, ever — asserted defensively here
  *       and again in the e2e.</li>
- *   <li><b>No authority bypass.</b> The confirmer must hold the same per-actor notch authority an
- *       override of the same magnitude would demand ({@code RiskService.notchAuthorityLimit}), and
- *       the policy's own caps (per kind, cumulative, distance from the model grade, investment-grade
- *       boundary) are applied by the engine before anyone is asked to confirm.</li>
- *   <li><b>The movement is recoverable.</b> The confirm appends to the append-only rating history
- *       the platform already publishes ({@code RatingTrailService} merges the {@code ratings} rows
- *       with the {@code RATING_PROPOSED / RATING_OVERRIDDEN / RATING_CONFIRMED} audit events), so a
- *       modifier-driven movement shows up in the trail with its named human and notch count, and the
- *       confirmation gate re-opens exactly as an override re-opens it.</li>
+ *   <li><b>No authority bypass.</b> The confirmer must clear the same per-actor notch ceiling an
+ *       override of the same magnitude would demand, measured in the same unit
+ *       ({@link RiskService#notchAuthorityLimit} against
+ *       {@link RiskService#deviationFromModelGrade}) — the DEVIATION OF THE GRADE OF RECORD FROM THE
+ *       MODEL GRADE, not the size of one step, so a series of small modifiers cannot walk a deal
+ *       past an authority nobody holds. The policy's own caps (per kind, cumulative, distance from
+ *       the model grade, investment-grade boundary) are applied by the engine before anyone is asked
+ *       to confirm.</li>
  * </ol>
  *
  * <p>Nothing on this path is AI. Every figure is arithmetic over governed config plus data a human
@@ -63,33 +66,27 @@ import java.util.Map;
 @Service
 public class RatingModifierService {
 
-    /** Audit events. The last one is the canonical grade-movement event the rating trail reads. */
     private static final String EVT_PROPOSED = "RATING_MODIFIER_PROPOSED";
     private static final String EVT_CONFIRMED = "RATING_MODIFIER_CONFIRMED";
     private static final String EVT_REJECTED = "RATING_MODIFIER_REJECTED";
-    private static final String EVT_GRADE_MOVED = "RATING_OVERRIDDEN";
 
-    private final RatingRepository ratings;
     private final RatingModifierRepository modifiers;
     private final RatingModifierPolicyClient policies;
     private final RatingModifierUpstreamClient upstream;
     private final RatingModifierEngine engine;
     private final OriginationClient origination;
-    private final ConfigClient config;
     private final RiskService risk;
     private final AuditService audit;
 
-    public RatingModifierService(RatingRepository ratings, RatingModifierRepository modifiers,
+    public RatingModifierService(RatingModifierRepository modifiers,
                                  RatingModifierPolicyClient policies, RatingModifierUpstreamClient upstream,
                                  RatingModifierEngine engine, OriginationClient origination,
-                                 ConfigClient config, RiskService risk, AuditService audit) {
-        this.ratings = ratings;
+                                 RiskService risk, AuditService audit) {
         this.modifiers = modifiers;
         this.policies = policies;
         this.upstream = upstream;
         this.engine = engine;
         this.origination = origination;
-        this.config = config;
         this.risk = risk;
         this.audit = audit;
     }
@@ -102,25 +99,25 @@ public class RatingModifierService {
      */
     @Transactional
     public RatingModifier propose(String reference, ProposeRequest req, String actor) {
-        String kind = req.kind() == null ? "" : req.kind().trim().toUpperCase();
+        String kind = req.kind() == null ? "" : req.kind().trim().toUpperCase(Locale.ROOT);
         if (!RatingModifier.KINDS.contains(kind)) {
             throw ApiException.badRequest("kind must be one of " + RatingModifier.KINDS);
         }
-        Rating rating = latest(reference);
+        Rating rating = currentRating(reference);
         CreditInputsDto in = origination.creditInputs(reference);
         ResolvedPolicy policy = resolvePolicy(in.jurisdiction(), in.segment());
         DealStructure structure = upstream.structure(reference);
 
-        ParentRating parent = null;
-        if ("PARENT_SUPPORT".equals(kind)) {
-            parent = resolveParent(reference, req.parentApplicationReference());
-        }
+        ParentRating parent = "PARENT_SUPPORT".equals(kind)
+                ? resolveParent(reference, req.parentApplicationReference()) : null;
 
+        List<RatingModifier> confirmed = confirmedOn(rating.getId());
         Outcome outcome = engine.compute(kind, new Context(
                 reference, in.jurisdiction(), in.segment(), in.sector(),
                 rating.getFinalGrade(), rating.getModelGrade(), rating.getPd(), rating.getEad(),
                 structure, parent, req.reasonCode(),
-                appliedUpliftNotches(rating.getId()), policy));
+                appliedUpliftNotches(confirmed), appliedForKind(confirmed, kind),
+                bankedParties(confirmed), policy));
 
         RatingModifier m = new RatingModifier();
         m.setApplicationReference(reference);
@@ -137,6 +134,9 @@ public class RatingModifierService {
         m.setPdBefore(rating.getPd());
         m.setReasonCode(outcome.reasonCode());
         m.setNote(req.note());
+        // The credit enhancements this row BANKS: a participant taken credit for here is excluded
+        // from every later modifier, so one guarantee cannot pay for two uplifts.
+        m.setCreditedParties(outcome.creditedParties());
         m.setPolicyMasterType(policy.masterType());
         m.setPolicyRecordKey(policy.recordKey());
         m.setPolicyJurisdiction(policy.jurisdiction());
@@ -152,6 +152,7 @@ public class RatingModifierService {
         detail.put("requestedNotches", saved.getRequestedNotches());
         detail.put("grantedNotches", saved.getNotchAdjustment());
         detail.put("capApplied", saved.isCapApplied());
+        detail.put("capReasons", outcome.capReasons());
         detail.put("gradeBefore", saved.getGradeBefore());
         detail.put("gradeAfter", saved.getGradeAfter());
         detail.put("modelGrade", saved.getModelGradeAtPropose());
@@ -180,7 +181,7 @@ public class RatingModifierService {
                     + "human who proposed it (maker != checker)").formatted(actor, m.getKind()));
         }
 
-        Rating rating = latest(m.getApplicationReference());
+        Rating rating = currentRating(m.getApplicationReference());
         if (!rating.getId().equals(m.getRatingId())) {
             throw ApiException.conflict(("The deal has been re-scored since this modifier was proposed "
                     + "(rating %d -> %d) — re-propose it against the current rating").formatted(
@@ -192,36 +193,40 @@ public class RatingModifierService {
                     m.getGradeBefore(), rating.getFinalGrade()));
         }
 
-        int magnitude = Math.abs(m.getNotchAdjustment());
+        // NO AUTHORITY BYPASS. The ceiling is asked in the SAME unit overrideRating asks it in: the
+        // magnitude of the resulting grade of record's DEVIATION FROM THE MODEL GRADE. Measuring one
+        // step instead would let a 1-notch-authority actor walk a deal arbitrarily far from the model
+        // in a series of small modifiers — the exact hole this rule exists to close.
+        int deviation = risk.deviationFromModelGrade(rating, m.getGradeAfter());
         int limit = risk.notchAuthorityLimit(actor);
-        if (magnitude > limit) {
-            throw ApiException.forbiddenAutonomy(("Actor '%s' may move a grade by at most %d notch(es); "
-                    + "confirming this %s modifier moves it %d — escalate to a higher authority. A "
-                    + "modifier is not a way around the notch-authority ceiling").formatted(
-                    actor, limit, m.getKind(), magnitude));
+        if (deviation > limit) {
+            throw ApiException.forbiddenAutonomy(("Actor '%s' may hold the grade of record at most %d "
+                    + "notch(es) away from the model grade; confirming this %s modifier puts it %d "
+                    + "notch(es) away (%s -> %s, model %s) — escalate to a higher authority. A modifier "
+                    + "is not a way around the notch-authority ceiling").formatted(
+                    actor, limit, m.getKind(), deviation, m.getGradeBefore(), m.getGradeAfter(),
+                    rating.getModelGrade()));
         }
 
         // ---- the movement. modelGrade / modelScore / LGD / EAD are deliberately untouched. ----
         String modelGradeBefore = rating.getModelGrade();
-        String jurisdiction = origination.creditInputs(m.getApplicationReference()).jurisdiction();
-        RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
         double pdBefore = rating.getPd();
-        rating.setFinalGrade(m.getGradeAfter());
-        rating.setPd(pdPack.number(m.getGradeAfter(), pdBefore));
-        rating.setModifierNotches(appliedNotches(rating.getId()) + m.getNotchAdjustment());
-        // A confirmed modifier re-opens the confirmation gate and re-routes the approval, exactly
-        // as an override does — a moved grade must be re-approved by a named human.
-        risk.reopenConfirmationForGradeMove(rating, jurisdiction);
-        if (!modelGradeBefore.equals(rating.getModelGrade())) {
+        String jurisdiction = origination.creditInputs(m.getApplicationReference()).jurisdiction();
+        // Denormalised cumulative counter for the read path; set BEFORE the movement saves the row.
+        rating.setModifierNotches(appliedNotches(confirmedOn(rating.getId())) + m.getNotchAdjustment());
+        Rating moved = risk.applyGradeOfRecordMovement(rating, m.getGradeAfter(), jurisdiction, actor,
+                m.getReasonCode() == null ? m.getKind() : m.getReasonCode(), note,
+                "%s modifier confirmed: %s -> %s (%+d notch)".formatted(
+                        m.getKind(), m.getGradeBefore(), m.getGradeAfter(), m.getNotchAdjustment()));
+        if (!modelGradeBefore.equals(moved.getModelGrade())) {
             // Unreachable by construction; kept as a loud tripwire on the platform's core invariant.
             throw new IllegalStateException("A rating modifier moved modelGrade — invariant violated");
         }
-        ratings.save(rating);
 
         m.setStatus(RatingModifier.CONFIRMED);
         m.setConfirmedBy(actor);
         m.setConfirmedAt(Instant.now());
-        m.setPdAfter(rating.getPd());
+        m.setPdAfter(moved.getPd());
         m.setDecisionNote(note);
         RatingModifier saved = modifiers.save(m);
 
@@ -233,45 +238,28 @@ public class RatingModifierService {
         detail.put("gradeAfter", saved.getGradeAfter());
         detail.put("modelGrade", modelGradeBefore);
         detail.put("modelGradeUnchanged", true);
+        detail.put("deviationFromModelGrade", deviation);
+        detail.put("notchAuthorityLimit", limit);
         detail.put("pdBefore", pdBefore);
         detail.put("pdAfter", saved.getPdAfter());
+        detail.put("cumulativeModifierNotches", moved.getModifierNotches());
         detail.put("policy", saved.getPolicyRecordKey() + " v" + saved.getPolicyVersion());
         detail.put("proposedBy", saved.getProposedBy());
+        detail.put("confirmationGateReopened", !moved.isConfirmed());
         audit.human(actor, EVT_CONFIRMED, "Application", saved.getApplicationReference(),
                 ("%s modifier CONFIRMED by %s (proposed by %s): grade of record %s -> %s (%+d notch), "
                         + "PD %.4f -> %.4f; model grade %s unchanged").formatted(
                         saved.getKind(), actor, saved.getProposedBy(), saved.getGradeBefore(),
-                        saved.getGradeAfter(), saved.getNotchAdjustment(), pdBefore, rating.getPd(),
+                        saved.getGradeAfter(), saved.getNotchAdjustment(), pdBefore, moved.getPd(),
                         modelGradeBefore),
                 detail);
-
-        // The canonical grade-movement event, so the append-only rating history (RatingTrailService,
-        // which merges the ratings rows with RATING_PROPOSED/OVERRIDDEN/CONFIRMED) records THIS
-        // movement too, with its named human and signed notch. Sign convention here is the trail's
-        // legacy one (positive = upgrade), measured model grade -> new grade of record, exactly as
-        // RiskService.overrideRating publishes it.
-        Map<String, Object> move = new LinkedHashMap<>();
-        move.put("model_grade", modelGradeBefore);
-        move.put("final_grade", saved.getGradeAfter());
-        move.put("override_notches", -RatingModifierScale.downgradeNotches(modelGradeBefore, saved.getGradeAfter()));
-        move.put("reason_code", saved.getReasonCode() == null ? saved.getKind() : saved.getReasonCode());
-        move.put("approver_id", actor);
-        move.put("movement_source", "RATING_MODIFIER");
-        move.put("modifier_kind", saved.getKind());
-        move.put("modifier_id", saved.getId());
-        move.put("pd", rating.getPd());
-        audit.human(actor, EVT_GRADE_MOVED, "Application", saved.getApplicationReference(),
-                ("Grade of record moved %s -> %s by a confirmed %s modifier (%+d notch from the model "
-                        + "grade); model grade unchanged").formatted(modelGradeBefore, saved.getGradeAfter(),
-                        saved.getKind(), -RatingModifierScale.downgradeNotches(modelGradeBefore, saved.getGradeAfter())),
-                move);
         return saved;
     }
 
     // ------------------------------------------------------------------ reject
 
     /**
-     * Rejects a proposed modifier. Nothing moves. Deliberately NOT SoD-gated: withdrawing one's own
+     * Rejects a proposed modifier. Nothing moves. Deliberately NOT SoD-gated: withdrawing a
      * proposal is not an exercise of authority, and requiring a second human to clear a mistaken
      * proposal would just leave dead rows in the queue. The confirm — the transition that actually
      * moves a figure — is the one that demands a different human.
@@ -305,7 +293,7 @@ public class RatingModifierService {
     /** One deal's modifier board: grade of record, the policy in force, and every modifier row. */
     @Transactional(readOnly = true)
     public ModifierBoard board(String reference) {
-        Rating rating = latest(reference);
+        Rating rating = currentRating(reference);
         CreditInputsDto in = origination.creditInputs(reference);
         ResolvedPolicy policy = policies.resolve(in.jurisdiction(), in.segment());
         return new ModifierBoard(reference, in.jurisdiction(), in.segment(),
@@ -328,10 +316,15 @@ public class RatingModifierService {
 
     // ------------------------------------------------------------------ internals
 
-    private Rating latest(String reference) {
-        return ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
-                .orElseThrow(() -> ApiException.notFound(
-                        "No rating for " + reference + " — rate the deal before proposing a modifier"));
+    /**
+     * The CURRENT rating row — deliberately {@link RiskService#latestRating}, not a second query of
+     * this service's own. The stale-rating guard in {@link #confirm} compares THIS row's id against
+     * the one the modifier was proposed against, and the movement itself is applied through
+     * RiskService; if the two disagreed on which row of a same-second tie is current, a confirm
+     * would move a row that {@code GET /rating}, capital and pricing do not read.
+     */
+    private Rating currentRating(String reference) {
+        return risk.latestRating(reference);
     }
 
     private RatingModifier modifier(Long id) {
@@ -357,7 +350,11 @@ public class RatingModifierService {
         return policy;
     }
 
-    /** The parent's authoritative rating — read of record, never recomputed here. */
+    /**
+     * The parent's authoritative rating — read of record, never recomputed here. An unrated parent is
+     * a 409 (the caller must rate it first), not the 404 {@code latestRating} raises for the deal
+     * under work: the resource the caller asked about exists, its precondition does not.
+     */
     private ParentRating resolveParent(String reference, String parentReference) {
         if (parentReference == null || parentReference.isBlank()) {
             throw ApiException.badRequest("PARENT_SUPPORT requires parentApplicationReference — the "
@@ -366,23 +363,47 @@ public class RatingModifierService {
         if (parentReference.equalsIgnoreCase(reference)) {
             throw ApiException.badRequest("A deal cannot be its own parent");
         }
-        Rating parent = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(parentReference)
-                .orElseThrow(() -> ApiException.conflict("Parent " + parentReference
-                        + " has no rating — the parent must be rated before it can anchor an uplift"));
+        Rating parent;
+        try {
+            parent = currentRating(parentReference);
+        } catch (ApiException e) {
+            throw ApiException.conflict("Parent " + parentReference
+                    + " has no rating — the parent must be rated before it can anchor an uplift");
+        }
         return new ParentRating(parentReference, parent.getFinalGrade(), parent.getModelGrade(),
                 parent.getPd(), parent.getEad(), parent.isConfirmed());
     }
 
+    /** Every CONFIRMED modifier on a rating row — the cumulative-cap and banked-party input set. */
+    private List<RatingModifier> confirmedOn(Long ratingId) {
+        return modifiers.findByRatingIdAndStatusOrderByIdAsc(ratingId, RatingModifier.CONFIRMED);
+    }
+
     /** Signed sum of every CONFIRMED modifier on a rating row (canonical: + = downgrade). */
-    private int appliedNotches(Long ratingId) {
-        return modifiers.findByRatingIdAndStatusOrderByIdAsc(ratingId, RatingModifier.CONFIRMED)
-                .stream().mapToInt(RatingModifier::getNotchAdjustment).sum();
+    private static int appliedNotches(List<RatingModifier> confirmed) {
+        return confirmed.stream().mapToInt(RatingModifier::getNotchAdjustment).sum();
     }
 
     /** Signed sum of the UPLIFT part only (negative), for the cumulative-uplift cap. */
-    private int appliedUpliftNotches(Long ratingId) {
-        return modifiers.findByRatingIdAndStatusOrderByIdAsc(ratingId, RatingModifier.CONFIRMED)
-                .stream().mapToInt(m -> Math.min(0, m.getNotchAdjustment())).sum();
+    private static int appliedUpliftNotches(List<RatingModifier> confirmed) {
+        return confirmed.stream().mapToInt(m -> Math.min(0, m.getNotchAdjustment())).sum();
+    }
+
+    /** Signed sum of the confirmed modifiers of ONE kind, so a per-kind ceiling bounds the kind. */
+    private static int appliedForKind(List<RatingModifier> confirmed, String kind) {
+        return confirmed.stream().filter(m -> kind.equals(m.getKind()))
+                .mapToInt(RatingModifier::getNotchAdjustment).sum();
+    }
+
+    /** Participant keys already banked by a CONFIRMED modifier — one enhancement, one uplift. */
+    private static Set<String> bankedParties(List<RatingModifier> confirmed) {
+        Set<String> banked = new LinkedHashSet<>();
+        for (RatingModifier m : confirmed) {
+            if (m.getCreditedParties() != null) {
+                banked.addAll(m.getCreditedParties());
+            }
+        }
+        return banked;
     }
 
     private static RatingSnapshot snapshot(Rating r) {

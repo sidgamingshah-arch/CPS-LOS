@@ -155,9 +155,16 @@ public class RatingModifierPolicySeeder implements CommandLineRunner {
     private static Map<String, Object> governmentSupport() {
         return map(
                 "eligibleRoles", List.of("GUARANTOR"),
+                // Every shipped pattern is a MULTI-WORD sovereign phrase. A bare single word (the
+                // obvious one being "SOVEREIGN") is deliberately NOT shipped: the consumer matches on
+                // token boundaries, not on a bare substring, but "Sovereign Steel Pvt Ltd" would
+                // still clear a one-word token — and a commercial borrower earning a sovereign uplift
+                // off its trading name is precisely the failure this list exists to prevent. A bank
+                // that wants a looser list can author one under maker-checker; nothing here is code.
                 "sovereignEntities", List.of(
-                        "GOVERNMENT OF", "GOVT OF", "MINISTRY OF", "STATE OF", "SOVEREIGN",
-                        "PRESIDENT OF", "TREASURY OF"),
+                        "GOVERNMENT OF", "GOVT OF", "MINISTRY OF", "STATE OF", "PRESIDENT OF",
+                        "TREASURY OF", "REPUBLIC OF", "CENTRAL GOVERNMENT", "STATE GOVERNMENT",
+                        "FEDERAL GOVERNMENT", "NATIONAL TREASURY", "SOVEREIGN GUARANTEE FUND"),
                 "publicSectorSectors", List.of("PUBLIC_SECTOR", "GOVERNMENT", "SOVEREIGN", "PSU"),
                 "publicSectorNotches", 1,
                 "coverageThresholds", List.of(

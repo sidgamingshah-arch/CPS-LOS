@@ -3,6 +3,15 @@
 -- captured data) and human-confirmed: a PROPOSED row moves nothing; only a CONFIRMED one moves
 -- ratings.final_grade + ratings.pd. ratings.model_grade is never touched by this path.
 --
+-- VERSION: this unit was assigned V101, but risk-service's applied floor MOVED to V102 while the
+-- work was preserved (V102__rating_review.sql landed on the live branch, and the deployed
+-- data/risk.db has it applied: flyway_schema_history holds 1, 2, 3, 102). `out-of-order` is unset
+-- (false) and `validate-on-migrate` is true, so a V101 sorting BELOW the applied V102 is a HARD
+-- STARTUP FAILURE for risk-service, not a warning — it would take the whole regression down. The
+-- assigned number is therefore carried as the FRACTIONAL part of a dotted version ABOVE the floor
+-- (V102.101), which is exactly the split-parallel-work-above-the-floor case CLAUDE.md documents:
+-- it sorts above 102, below 103, and no sibling unit can collide with the .101 slot.
+--
 -- Flyway owns the schema (jpa.hibernate.ddl-auto = none, so Hibernate issues NO DDL): the entity is
 -- only half the change and without this file the table/columns simply do not exist at runtime. DDL
 -- style follows V1__baseline_schema.sql (the dialect-generated shapes: `integer` identity primary
