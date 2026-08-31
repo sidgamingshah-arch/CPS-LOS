@@ -426,7 +426,6 @@ public class NotificationService {
         return created;
     }
 
-    @Transactional(readOnly = true)
     /**
      * Lists the outbox, filtered by any COMBINATION of status / eventType / subjectRef.
      *
@@ -437,28 +436,48 @@ public class NotificationService {
      * show another borrower's rows under a subject filter, and a test asserting "one row for this
      * subject" passes alone and fails the moment anything else in the system emits the same event.
      *
-     * <p>The most selective available filter drives the query so the bounded recent-window scan is
-     * a last resort: an {@code eventType} (or {@code status}) query is unbounded, and only a
-     * subjectRef-ONLY request falls back to the most recent 200 rows.
+     * <p><b>What is bounded and what is not.</b> The most selective supplied filter drives the
+     * query — a subjectRef (one borrower/deal) is narrower than an eventType (that event across
+     * every subject), which is narrower than a status — and any remaining filter is applied over
+     * its rows:
+     * <ul>
+     *   <li><b>{@code subjectRef}, alone or combined — UNBOUNDED and exact</b>
+     *       ({@link NotificationRepository#findBySubjectRefOrderByIdDesc}). This is the audit-shaped
+     *       question, "every notification ever sent about this borrower", and it must answer with
+     *       all of them. It used to be served by scanning the most recent 200 rows, so on a busy
+     *       outbox anything older simply vanished from the answer with nothing to tell the caller it
+     *       had been truncated.</li>
+     *   <li><b>{@code eventType} or {@code status} with no subjectRef — UNBOUNDED</b>, via their
+     *       own derived finders.</li>
+     *   <li><b>No filter at all — BOUNDED</b> to the most recent 200 rows
+     *       ({@link NotificationRepository#findTop200ByOrderByIdDesc}). That is the notification-centre
+     *       bell's recent-activity window, where a fixed window is the point, and it is now the only
+     *       bounded path in this method.</li>
+     * </ul>
      */
+    @Transactional(readOnly = true)
     public List<Notification> list(String status, String eventType, String subjectRef) {
         String st = blankToNull(status);
         String ev = blankToNull(eventType);
         String ref = blankToNull(subjectRef);
         List<Notification> base;
-        if (ev != null) {
-            base = repo.findByEventTypeOrderByIdDesc(ev);
+        if (ref != null) {
+            base = repo.findBySubjectRefOrderByIdDesc(ref);             // unbounded + exact
+        } else if (ev != null) {
+            base = repo.findByEventTypeOrderByIdDesc(ev);               // unbounded
         } else if (st != null) {
-            base = repo.findByStatusOrderByIdDesc(st.toUpperCase());
+            base = repo.findByStatusOrderByIdDesc(st.toUpperCase());    // unbounded
         } else {
-            base = repo.findTop200ByOrderByIdDesc();
+            return repo.findTop200ByOrderByIdDesc();                    // the only bounded path
         }
-        if (st == null && ref == null) {
-            return base;
+        int supplied = (st == null ? 0 : 1) + (ev == null ? 0 : 1) + (ref == null ? 0 : 1);
+        if (supplied == 1) {
+            return base;   // the driving finder already answered exactly; nothing left to narrow by
         }
         List<Notification> out = new ArrayList<>();
         for (Notification n : base) {
             if (st != null && !st.equalsIgnoreCase(n.getStatus())) continue;
+            if (ev != null && !ev.equals(n.getEventType())) continue;
             if (ref != null && !ref.equals(n.getSubjectRef())) continue;
             out.add(n);
         }

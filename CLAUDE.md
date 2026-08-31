@@ -136,14 +136,23 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     the **id/rowid high-water mark** only survives because the ids are copied verbatim (no
     `AUTOINCREMENT` is used anywhere, so the next rowid is `max(rowid)+1`). Quote any column whose
     name is a keyword (`"trigger"`) throughout the rebuild.
-  - **Migration numbering: claim your version by SERVICE, not by repo.** Two parallel units both
-    picked `risk-service/V2` once; Flyway treats a duplicate version in one service as a **hard
-    startup failure**, so each was individually correct and jointly fatal — a defect that exists
-    only in the merge. Before adding a migration, `ls <service>/src/main/resources/db/migration/`
-    and take the next free integer. If work is happening in parallel and you cannot see the other
-    branches, take a **dotted** version instead (`V2.10`, `V2.11`) or a high reserved block
-    (`V90+`) — Flyway orders them correctly and collisions become near-impossible. Renumbering
-    later is safe **only** while the migration has not been applied anywhere.
+  - **Migration numbering: claim your version by SERVICE, and always ABOVE that service's
+    highest.** Two parallel units both picked `risk-service/V2` once; Flyway treats a duplicate
+    version in one service as a **hard startup failure**, so each was individually correct and
+    jointly fatal — a defect that exists only in the merge. But "any free number" is not the rule:
+    `out-of-order` is unset in every service's `application.yml` (so it defaults to **false**) and
+    `validate-on-migrate` is explicitly **true**, which makes a migration sorting *below* one a
+    database has already applied its own **hard startup failure** — not a warning, not a skip. So
+    `ls <service>/src/main/resources/db/migration/` first and take a version **strictly above the
+    highest already there**; a gap left underneath is not a free slot, it is unusable ground. When
+    work is happening in parallel and you cannot see the other branches, distinguish yourself with a
+    **dotted** version *above* that floor (`V4.10`, `V4.11` while the service is at `V4`) — dotted
+    versions are for splitting parallel work above the floor, never for slotting in beneath it. And
+    know what a high reserved block costs: it does not merely reserve space, it **burns the whole
+    space beneath it**. decision-service already carries `V97__r9g_document_versioning.sql`, so its
+    floor is permanently 97 — every future decision-service migration must be numbered above it, or
+    it is rejected on any deployment that has applied V97 (its `V2.10`/`V2.11` can never be joined by
+    a `V2.12`). Renumbering later is safe **only** while the migration has not been applied anywhere.
   - Migration safety is asserted by two standalone harnesses, one per shape:
     `scripts/e2e_flyway_migration.py` covers **ADD COLUMN** (a NOT NULL-with-default migration
     applies over live rows, and a NOT NULL-without-default migration **aborts startup** rather than

@@ -24,6 +24,11 @@ NOTIFICATION_ROUTE master authorises, with the EMAIL_TEMPLATE's content rendered
 engine's fallback), carrying a dedupe key; the audit trail records NOTIFICATION_ENQUEUED rather
 than the old NOTIFICATION_SENT claim; and — the invariant that matters — a notification never
 changes the business figure or state of the operation that triggered it.
+
+Sections 5 and 6 assert the read side this suite tripped over: the outbox filters are conjunctive
+(a supplied filter is never silently discarded), and a subjectRef-scoped query is EXACT and
+UNBOUNDED — the audit question "every notification ever sent about this borrower" must be answered
+in full, not out of a 200-row recent window that drops the older rows without saying so.
 """
 import datetime
 import json
@@ -92,6 +97,20 @@ def notifications(svc, event_type, subject_ref):
 def notifications_unfiltered_by_subject(svc, event_type):
     st, rows = call("GET", f"/{svc}/api/notifications?eventType={event_type}")
     return rows if st == 200 and isinstance(rows, list) else []
+
+
+def test_enqueue(svc, event_type, subject_ref, dedupe_key):
+    """
+    Mint one outbox row directly (TEST-ONLY endpoint, gated by helix.notify.test-enqueue-enabled,
+    already relied on by e2e_notify_center / _schedule / _transport). Section 6 needs MORE rows in
+    one service's outbox than the bounded recent window holds, and driving 200+ business
+    transitions to get there would cost minutes and pollute five other suites' subjects.
+    """
+    return call("POST", f"/{svc}/api/notifications/_test-enqueue",
+                {"eventType": event_type, "templateKey": event_type, "subjectType": "OutboxWindow",
+                 "subjectRef": subject_ref, "dedupeKey": dedupe_key,
+                 "vars": {"nonce": SUF}, "recipientRoles": ["notify.e2e"]},
+                actor="e2e.outbox")
 
 
 def audit_events(svc, subject_type, subject_ref):
@@ -305,6 +324,101 @@ check("adding a third filter narrows further rather than replacing the other two
       all(r.get("status") == "SENT" and r.get("subjectRef") == cp_ref
           and r.get("eventType") == "OBLIGOR_APPROVED" for r in with_status),
       f"{[(r.get('status'), r.get('subjectRef')) for r in with_status]}")
+
+# ============================================================ 6. subjectRef scope is exact + unbounded
+print("\n== 6. A subjectRef-scoped outbox query is EXACT and UNBOUNDED ==")
+# Conjunctive filters (section 5) fixed the wrong ANSWER. This fixes the wrong SIZE of answer.
+# A subjectRef-only query used to be served by scanning findTop200ByOrderByIdDesc() in memory, so on
+# a busy outbox the rows for the subject that had fallen out of the most recent 200 were simply
+# absent — and the caller got a 200 OK with no way to tell the answer was partial. That is fine for
+# the notification-centre bell (a recent-activity window is the point) and wrong for the audit-shaped
+# question this same endpoint answers: "every notification ever sent about this borrower". subjectRef
+# now drives its own unbounded derived finder; the 200-row window survives only for the genuinely
+# unfiltered listing.
+#
+# Flooded in COPILOT-service on purpose: /api/notifications is auto-exposed by helix-common in every
+# service, copilot-service has no notification producers of its own and no other suite reads its
+# outbox, so the window can be exceeded deterministically without pushing another suite's rows out
+# of counterparty's or decision's recent window.
+WSVC = "copilot"
+WINDOW = 200                     # NotificationRepository.findTop200ByOrderByIdDesc
+FLOOD = WINDOW + 5               # enough that the target's rows CANNOT still be in the window
+TARGET = f"NOTIFY-OUTBOX-TARGET-{SUF}"
+NOISE = f"NOTIFY-OUTBOX-NOISE-{SUF}"
+
+# The two target rows are written FIRST, so every flood row is newer than both of them.
+t_a = must(*test_enqueue(WSVC, "E2E_OUTBOX_TARGET_A", TARGET, f"outbox-target-a:{SUF}"),
+           "enqueue target row A")
+t_b = must(*test_enqueue(WSVC, "E2E_OUTBOX_TARGET_B", TARGET, f"outbox-target-b:{SUF}"),
+           "enqueue target row B")
+target_ids = {t_a["id"], t_b["id"]}
+check("the target subject has two rows, of two different event types (so a filter applied on top of "
+      "the subject scope has something to narrow)",
+      len(target_ids) == 2 and t_a["eventType"] != t_b["eventType"],
+      f"{sorted(target_ids)} / {t_a.get('eventType')} vs {t_b.get('eventType')}")
+
+flooded = 0
+for i in range(FLOOD):
+    st, row = test_enqueue(WSVC, "E2E_OUTBOX_NOISE", NOISE, f"outbox-noise:{SUF}:{i:04d}")
+    if st == 200 and isinstance(row, dict) and row.get("id"):
+        flooded += 1
+check(f"the outbox was pushed past its {WINDOW}-row window AFTER the target's rows were written "
+      f"({FLOOD} newer rows) — the premise every assertion below rests on",
+      flooded == FLOOD, f"{flooded}/{FLOOD} enqueued")
+
+st, unfiltered = call("GET", f"/{WSVC}/api/notifications")
+unfiltered = unfiltered if st == 200 and isinstance(unfiltered, list) else []
+check(f"the UNFILTERED listing is still BOUNDED to the documented {WINDOW}-row recent window — the "
+      f"bell's window is deliberately kept, not widened",
+      len(unfiltered) == WINDOW, f"{len(unfiltered)} row(s)")
+window_ids = {r.get("id") for r in unfiltered}
+check("neither target row is inside that window any more — so anything answering from the bounded "
+      "scan provably CANNOT see them (this is what makes the next check a real test)",
+      not (target_ids & window_ids),
+      f"target={sorted(target_ids)} still-in-window={sorted(target_ids & window_ids)}")
+
+st, by_subject = call("GET", f"/{WSVC}/api/notifications?subjectRef={TARGET}")
+by_subject = by_subject if st == 200 and isinstance(by_subject, list) else []
+check("a subjectRef-ONLY query returns BOTH of the subject's rows even though both sit outside the "
+      "recent window — the answer is complete, not silently truncated (served from the bounded scan "
+      "it would have been empty)",
+      {r.get("id") for r in by_subject} == target_ids,
+      f"{sorted(r.get('id') for r in by_subject)} != {sorted(target_ids)}")
+check("...and it returns ONLY that subject — not one of the flood rows leaks in",
+      by_subject and all(r.get("subjectRef") == TARGET for r in by_subject),
+      f"{len(by_subject)} row(s), subjects={sorted({r.get('subjectRef') for r in by_subject})}")
+
+st, noisy = call("GET", f"/{WSVC}/api/notifications?subjectRef={NOISE}")
+noisy = noisy if st == 200 and isinstance(noisy, list) else []
+check(f"a subjectRef-scoped query is not capped at {WINDOW} the other way round either: the flooded "
+      f"subject returns all {FLOOD} of its own rows, more than the window could hold",
+      len(noisy) == FLOOD and all(r.get("subjectRef") == NOISE for r in noisy),
+      f"{len(noisy)} row(s) vs {FLOOD}")
+
+# subjectRef now DRIVES the query (it is the most selective filter). Prove that did not turn the
+# other two filters back into no-ops — section 5's property has to survive the new driver.
+st, narrowed = call("GET", f"/{WSVC}/api/notifications"
+                          f"?subjectRef={TARGET}&eventType={t_a['eventType']}")
+narrowed = narrowed if st == 200 and isinstance(narrowed, list) else []
+check("subjectRef drives the query and eventType still narrows it CONJUNCTIVELY — one of the "
+      "subject's two rows, not both",
+      [r.get("id") for r in narrowed] == [t_a["id"]],
+      f"{[r.get('id') for r in narrowed]} != [{t_a['id']}]")
+
+st, wrong_status = call("GET", f"/{WSVC}/api/notifications?subjectRef={TARGET}&status=SCHEDULED")
+wrong_status = wrong_status if st == 200 and isinstance(wrong_status, list) else None
+check("a status no row for the subject holds returns NOTHING — status is applied on top of the "
+      "subject scope, not discarded by it",
+      wrong_status == [], str(wrong_status))
+real_status = t_a.get("status")
+st, right_status = call("GET", f"/{WSVC}/api/notifications?subjectRef={TARGET}&status={real_status}")
+right_status = right_status if st == 200 and isinstance(right_status, list) else []
+check(f"...while the status the row actually holds ({real_status}) still matches it, and every row "
+      f"returned carries both the subject and that status",
+      t_a["id"] in {r.get("id") for r in right_status}
+      and all(r.get("status") == real_status and r.get("subjectRef") == TARGET
+              for r in right_status),
+      f"{[(r.get('id'), r.get('status'), r.get('subjectRef')) for r in right_status]}")
 
 print(f"\n== notify lifecycle events: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)
