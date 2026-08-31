@@ -504,15 +504,21 @@ public class OriginationService {
         // statement — and because the balance-sheet identity holds in either direction, the built-in
         // CF_UNEXPLAINED tie check would report the inverted statement as perfectly clean. So where
         // the periods state their dates, the order is CHECKED rather than trusted.
+        //
+        // Only a STRICTLY inverted pair is rejected. Two periods carrying the SAME period-end say
+        // nothing about their order, so refusing them would be a false positive on a real, already
+        // accepted shape (a restated comparative filed against the same balance-sheet date); and a
+        // caller that states no date at all is not second-guessed either. The guard exists to catch
+        // the one thing the dates CAN prove: an oldest-first list.
         for (int i = 0; i + 1 < req.periods().size(); i++) {
             java.time.LocalDate newer = parsePeriodEnd(req.periods().get(i).periodEnd());
             java.time.LocalDate older = parsePeriodEnd(req.periods().get(i + 1).periodEnd());
-            if (newer != null && older != null && !newer.isAfter(older)) {
+            if (newer != null && older != null && older.isAfter(newer)) {
                 throw ApiException.badRequest(
-                        ("Periods must be supplied MOST RECENT FIRST, but %s (period-end %s) is not "
-                        + "later than %s (period-end %s). Reverse the list — the order decides which "
-                        + "period is the latest for rating and which balance sheet the cash-flow "
-                        + "statement differences against.")
+                        ("Periods must be supplied MOST RECENT FIRST, but %s (period-end %s) is "
+                        + "EARLIER than %s (period-end %s). Reverse the list — the order decides "
+                        + "which period is the latest for rating and which balance sheet the "
+                        + "cash-flow statement differences against.")
                         .formatted(req.periods().get(i).label(), newer,
                                 req.periods().get(i + 1).label(), older));
             }

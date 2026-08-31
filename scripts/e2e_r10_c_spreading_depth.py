@@ -37,7 +37,7 @@ Headline assertions:
      and the whole pricing block are byte-identical across the run for a deal whose
      spread was never touched.
 
-Run: python3 scripts/e2e_spread_depth.py   (needs the full stack on :8080)
+Run: python3 scripts/e2e_r10_c_spreading_depth.py   (needs the full stack on :8080)
 """
 import csv as csvmod
 import io
@@ -153,7 +153,11 @@ def new_deal(suffix, jurisdiction="IN-RBI", currency="INR"):
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Spread Depth {suffix} Ltd", "legalForm": "PUBLIC_LTD",
         "registrationNo": f"SPD{suffix}", "jurisdiction": jurisdiction,
-        "segment": "MID_CORPORATE", "sector": "MANUFACTURING",
+        # SERVICES on purpose: it resolves fin-default, the chart with NO extra input lines, NO
+        # extra derived lines and NO extra ratios. Every figure this suite asserts is then a
+        # CANONICAL figure, and the CSV-vs-API comparison below covers the whole grid rather than a
+        # grid whose shape depends on which FINANCIAL_TEMPLATE another suite last seeded.
+        "segment": "MID_CORPORATE", "sector": "SERVICES",
         "country": "IN" if jurisdiction == "IN-RBI" else "AE",
         "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
         "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
@@ -272,6 +276,26 @@ check("the standard ratio set is untouched alongside the new ones",
       all(k in r24 for k in ("EBITDA_MARGIN", "NET_LEVERAGE", "DSCR", "CURRENT_RATIO",
                              "GEARING", "RETURN_ON_EQUITY", "INTEREST_COVERAGE")),
       str(sorted(r24.keys())))
+# fin-default adds nothing, so the map is EXACTLY the standard set — nine historical keys plus the
+# four cash-flow ones. Pinning the whole set (not just membership) is what would catch a fifth
+# ratio appearing, or a template quietly resolving for this fixture and changing the grid shape.
+check("on the default chart the ratio map is EXACTLY the 13 standard ratios",
+      set(r24.keys()) == {"EBITDA_MARGIN", "NET_MARGIN", "GROSS_LEVERAGE", "NET_LEVERAGE",
+                          "INTEREST_COVERAGE", "DSCR", "CURRENT_RATIO", "GEARING",
+                          "RETURN_ON_EQUITY", "CFO_DSCR", "CFO_TO_DEBT", "CASH_CONVERSION",
+                          "FCF_TO_DEBT"},
+      str(sorted(r24.keys())))
+check("the default chart resolved (no FINANCIAL_TEMPLATE extras in this fixture)",
+      a.get("financialTemplate") == "fin-default", str(a.get("financialTemplate")))
+# FCF_TO_DEBT reads the cash-flow statement, so it is 0 on the OLDEST period (no statement) and
+# non-zero on the latest — the observable proof that the coverage ratios really are cash-flow-fed.
+check("FCF_TO_DEBT = FREE_CASH_FLOW 0.23bn / TOTAL_DEBT 1.7bn = 0.135 on the latest period",
+      approx(r24.get("FCF_TO_DEBT"), 0.135, 0.002), str(r24.get("FCF_TO_DEBT")))
+check("...and 0 on the oldest period, which has no cash-flow statement to read",
+      approx(p23["ratios"].get("FCF_TO_DEBT"), 0.0, 1e-9),
+      str(p23["ratios"].get("FCF_TO_DEBT")))
+check("CASH_CONVERSION = reported CFO 0.7 / EBITDA 0.9 = 0.778",
+      approx(r24.get("CASH_CONVERSION"), 0.778, 0.002), str(r24.get("CASH_CONVERSION")))
 
 # The deal that is rated and priced and whose spread is NEVER touched again — the
 # closing-invariants subject.
