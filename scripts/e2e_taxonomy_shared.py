@@ -23,9 +23,10 @@ This suite asserts the properties that make the duplication genuinely gone, from
      is a legal identifier (superset direction), every one of the 23 is recognised as a canonical
      chart line by the collision check (membership direction), and a battery of plausible-but-
      nonexistent keys is rejected by name (no-padding direction: nothing beyond the chart is legal).
-  2. The standard ratio set is EXACTLY nine keys — each collides and is named, a plausible
-     non-standard key does not.
-  3. NO COMPUTED FIGURE MOVED. Every canonical derived line and all nine standard ratios are
+  2. The standard ratio set is EXACTLY thirteen keys (the original nine plus the four cash-flow
+     coverage ratios added with the indirect-method cash-flow statement) — each collides and is
+     named, a plausible non-standard key does not.
+  3. NO COMPUTED FIGURE MOVED. Every canonical derived line and all thirteen standard ratios are
      asserted to their documented values on the default chart, and the seeded templates still
      produce the figures the other suites document (fin-mfg INVENTORY_DAYS = 91.25, standard
      NET_LEVERAGE = 1.222, fin-sme PROMOTER_COVERAGE = 1.765).
@@ -60,10 +61,22 @@ CANONICAL_DERIVED = ["GROSS_PROFIT", "EBITDA", "EBIT", "PBT", "PAT", "TOTAL_DEBT
 CANONICAL = CANONICAL_INPUTS + CANONICAL_DERIVED
 STANDARD_RATIOS = ["EBITDA_MARGIN", "NET_MARGIN", "GROSS_LEVERAGE", "NET_LEVERAGE",
                    "INTEREST_COVERAGE", "DSCR", "CURRENT_RATIO", "GEARING", "RETURN_ON_EQUITY"]
+# The four CASH-FLOW coverage ratios added with the indirect-method cash-flow statement (R10-C).
+# They are ADDITIVE: the nine above keep their arithmetic verbatim (DSCR still uses reported CFO
+# when positive, else EBITDA), which is why section 3's documented figures below are unmoved. They
+# are part of the same non-overridable standard set, so the gate must name them too.
+CASHFLOW_RATIOS = ["CFO_DSCR", "CFO_TO_DEBT", "CASH_CONVERSION", "FCF_TO_DEBT"]
+ALL_STANDARD_RATIOS = STANDARD_RATIOS + CASHFLOW_RATIOS
 
 # Plausible-but-nonexistent keys. Each is the kind of thing an analyst (or a stale copy of the
 # chart) would plausibly believe is canonical: a typo, a synonym, a line the chart does not carry,
 # and a standard RATIO key (ratios are not in the values map, so they are not legal identifiers).
+# CAPEX earns a note: since R10-C the chart DOES compute a CAPEX line, as part of the
+# indirect-method cash-flow statement. It is deliberately NOT in the authorable namespace, because
+# a cash-flow line exists only on a period that HAS a prior period to difference against — and the
+# evaluator resolves an absent reference to 0, so admitting a CONDITIONALLY PRESENT line would let
+# a valid-looking formula silently evaluate against 0 on the oldest period of every spread. So it
+# stays rejected here, and this entry is what pins that decision.
 NOT_IN_CHART = ["REVENEU", "NET_DEBT", "TOTAL_LIABILITIES", "CAPEX", "GROSS_MARGIN",
                 "EBITDA_MARGIN", "INVENTORY"]
 
@@ -263,11 +276,13 @@ check("no rejected or withdrawn probe sits in the maker-checker queue", not queu
 
 
 # ============================================================ 2. one standard ratio set
-print("== 2. The standard ratio set is EXACTLY nine keys (one shared definition) ==")
-check("nine standard ratio keys", len(STANDARD_RATIOS) == 9 and len(set(STANDARD_RATIOS)) == 9,
-      str(STANDARD_RATIOS))
+print("== 2. The standard ratio set is EXACTLY thirteen keys (one shared definition) ==")
+check("nine original + four cash-flow standard ratio keys, none duplicated",
+      len(STANDARD_RATIOS) == 9 and len(CASHFLOW_RATIOS) == 4
+      and len(set(ALL_STANDARD_RATIOS)) == 13, str(ALL_STANDARD_RATIOS))
 named_ratios = set()
-for i, batch in enumerate((STANDARD_RATIOS[0:5], STANDARD_RATIOS[5:9]), start=1):
+for i, batch in enumerate((ALL_STANDARD_RATIOS[0:5], ALL_STANDARD_RATIOS[5:9],
+                           ALL_STANDARD_RATIOS[9:13]), start=1):
     st, b = submit("FINANCIAL_TEMPLATE", f"tx-ratio-{i}", template(
         f"tx-ratio-{i}", ratios=[ff(k, "REVENUE / TOTAL_ASSETS") for k in batch]))
     m = msg(b)
@@ -277,8 +292,9 @@ for i, batch in enumerate((STANDARD_RATIOS[0:5], STANDARD_RATIOS[5:9]), start=1)
           problems(m) == len(batch) and "standard ratio" in m
           and names(m, batch) == set(batch), f"{problems(m)} :: {m}")
     named_ratios.update(names(m, batch))
-check("all nine standard ratios are recognised as non-overridable by the gate",
-      named_ratios == set(STANDARD_RATIOS), str(sorted(set(STANDARD_RATIOS) - named_ratios)))
+check("all thirteen standard ratios are recognised as non-overridable by the gate",
+      named_ratios == set(ALL_STANDARD_RATIOS),
+      str(sorted(set(ALL_STANDARD_RATIOS) - named_ratios)))
 
 # The standard set is not PADDED either: a plausible ratio key that is not one of the nine is
 # accepted (the seeded fin-sme / fin-mfg charts rely on exactly this).
@@ -315,8 +331,8 @@ for k, want in expected_derived.items():
           str(g.get(k)))
 
 r = a["periods"][0]["ratios"]
-check("the ratio map on the default chart is EXACTLY the nine standard ratios",
-      set(r.keys()) == set(STANDARD_RATIOS), str(sorted(r.keys())))
+check("the ratio map on the default chart is EXACTLY the thirteen standard ratios",
+      set(r.keys()) == set(ALL_STANDARD_RATIOS), str(sorted(r.keys())))
 # StandardRatios.compute over the same spread, at the platform's 3-dp convention.
 expected_ratios = {"EBITDA_MARGIN": 0.18,        # 0.9 / 5
                    "NET_MARGIN": 0.086,          # 0.43 / 5
@@ -326,7 +342,15 @@ expected_ratios = {"EBITDA_MARGIN": 0.18,        # 0.9 / 5
                    "DSCR": 2.0,                  # CFO 0.7 / DEBT_SERVICE 0.35
                    "CURRENT_RATIO": 1.667,       # 2.5 / 1.5
                    "GEARING": 0.607,             # 1.7 / 2.8
-                   "RETURN_ON_EQUITY": 0.154}    # 0.43 / 2.8
+                   "RETURN_ON_EQUITY": 0.154,    # 0.43 / 2.8
+                   # The four cash-flow coverage ratios. This is a SINGLE-period spread, so there
+                   # is no prior balance sheet and hence no indirect-method cash-flow statement —
+                   # the three that read the REPORTED CFO line still compute, and FCF_TO_DEBT is 0
+                   # by the platform's safeDiv convention rather than a fabricated figure.
+                   "CFO_DSCR": 2.0,              # reported CFO 0.7 / DEBT_SERVICE 0.35
+                   "CFO_TO_DEBT": 0.412,         # 0.7 / 1.7
+                   "CASH_CONVERSION": 0.778,     # 0.7 / EBITDA 0.9
+                   "FCF_TO_DEBT": 0.0}           # no cash-flow statement on one period
 for k, want in expected_ratios.items():
     check(f"standard ratio {k} = {want} (unchanged)", abs(r.get(k, -99) - want) < 1e-9, str(r.get(k)))
 
@@ -364,7 +388,7 @@ check("fin-mfg INVENTORY_DAYS still = 91.25 (template formula over canonical COG
 rm_ = am["periods"][0]["ratios"]
 check("fin-mfg ASSET_TURNOVER still = 0.833", abs(rm_.get("ASSET_TURNOVER", -1) - 0.833) < 0.01,
       str(rm_.get("ASSET_TURNOVER")))
-check("the nine standard ratios sit unchanged alongside the template extras",
+check("the thirteen standard ratios sit unchanged alongside the template extras",
       all(abs(rm_.get(k, -99) - v) < 1e-9 for k, v in expected_ratios.items()),
       str({k: rm_.get(k) for k in STANDARD_RATIOS}))
 check("...and the canonical derived lines are unchanged on the templated chart too",
