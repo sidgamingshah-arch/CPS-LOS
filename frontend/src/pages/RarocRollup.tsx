@@ -110,22 +110,31 @@ export default function RarocRollup() {
   const [output, setOutput] = useState<Output>("DETAILED");
   // Scope actually submitted — typing in a box must not refetch on every keystroke (each in-scope
   // deal costs two upstream reads, so a keystroke-triggered whole-book fan-out would be brutal).
-  const [applied, setApplied] = useState({ groupRef: "", counterpartyRef: "", reference: "" });
+  //
+  // `submitted` is why the page does NOT fetch on mount. An unscoped roll-up is the whole booked
+  // book: two serialized upstream reads per deal, and a hard 400 above the server's published
+  // maxTransactions cap — so a screen that fanned out automatically would be slow-to-broken on any
+  // real book, and broken WITHOUT the user having asked for anything. The scope is therefore an
+  // explicit act: pick a group / CIF / deal, or press the whole-book button and accept the cost.
+  const [applied, setApplied] = useState(
+    { groupRef: "", counterpartyRef: "", reference: "", submitted: false });
   const [open, setOpen] = useState<Set<string>>(new Set());
 
-  const async_ = useAsync(
-    () => rarocRollup.view(actor, {
-      groupRef: applied.groupRef || undefined,
-      counterpartyRef: applied.counterpartyRef || undefined,
-      reference: applied.reference || undefined,
-      output,
-    }),
+  const async_ = useAsync<RarocRollupView | null>(
+    () => (applied.submitted
+      ? rarocRollup.view(actor, {
+        groupRef: applied.groupRef || undefined,
+        counterpartyRef: applied.counterpartyRef || undefined,
+        reference: applied.reference || undefined,
+        output,
+      })
+      : Promise.resolve(null)),
     [actor, applied, output],
   );
 
   // useAsync retains the last successful payload on a failed reload; showing it under a new scope
   // would present deterministic figures at the wrong scope, so it is dropped on error.
-  const v = async_.error ? null : (async_.data as RarocRollupView | null);
+  const v = async_.error ? null : async_.data;
 
   const rows = useMemo(() => (v ? flatten(v.tree, open) : []), [v, open]);
 
@@ -150,12 +159,13 @@ export default function RarocRollup() {
     ? v.scannedTransactions === v.rolledTransactions + v.excludedCount
     : null;
 
-  const apply = () => setApplied({ groupRef, counterpartyRef, reference });
+  const scoped = !!(groupRef.trim() || counterpartyRef.trim() || reference.trim());
+  const apply = () => setApplied({ groupRef, counterpartyRef, reference, submitted: true });
   const clear = () => {
     setGroupRef("");
     setCounterpartyRef("");
     setReference("");
-    setApplied({ groupRef: "", counterpartyRef: "", reference: "" });
+    setApplied({ groupRef: "", counterpartyRef: "", reference: "", submitted: false });
   };
 
   return (
@@ -184,8 +194,13 @@ export default function RarocRollup() {
           </Field>
         </div>
         <div className="btnrow" style={{ gap: 8, marginTop: 10 }}>
-          <Button onClick={apply}>Apply scope</Button>
-          <Button kind="subtle" onClick={() => async_.reload()}>Refresh</Button>
+          <Button onClick={apply} disabled={!scoped}>Apply scope</Button>
+          {/* The whole book is a deliberate, separately-labelled act — see `submitted` above. */}
+          <Button kind="subtle" onClick={apply} disabled={scoped}>
+            Roll up the whole book
+          </Button>
+          <Button kind="subtle" onClick={() => async_.reload()}
+            disabled={!applied.submitted}>Refresh</Button>
           <Button kind="subtle" onClick={clear}>Clear scope</Button>
           {output === "DETAILED" && v && v.tree.length > 0 && (
             <>
@@ -223,7 +238,16 @@ export default function RarocRollup() {
         </div>
       </Card>
 
-      {async_.loading && <div className="loading">Loading RAROC roll-up…</div>}
+      {!applied.submitted && !async_.error && (
+        <Card title="Pick a scope">
+          <EmptyState
+            title="Nothing rolled up yet"
+            sub="Enter a group, obligor or deal reference and press Apply scope. An unscoped run rolls up every booked deal — two upstream reads each, and the server refuses it above its published cap — so it is the separate 'Roll up the whole book' button rather than what happens on arrival."
+          />
+        </Card>
+      )}
+
+      {async_.loading && applied.submitted && <div className="loading">Loading RAROC roll-up…</div>}
       {async_.error && <div className="alert err">{async_.error}</div>}
 
       {v && (

@@ -181,8 +181,9 @@ public class RarocSourceClient {
      *                            currencies into one sum.
      */
     public record LedgerPosition(String facilityRef, double sanctioned, double utilised,
-                                 double available, String status, String lineReference,
-                                 String currency, boolean baseCurrencyAmounts) {
+                                 double available, String status, boolean active,
+                                 String lineReference, String currency,
+                                 boolean baseCurrencyAmounts) {
     }
 
     /**
@@ -219,17 +220,34 @@ public class RarocSourceClient {
             // `sanctionedAmount` is the DEAL currency, so it is NOT a substitute: adding a USD
             // sanctioned amount into an INR-base total would silently misstate the group. A node
             // with no baseAmount is therefore flagged, not patched.
-            double sanctioned = num(n.get("baseAmount"));
-            boolean inBase = sanctioned > 0.0;
+            //
+            // The test is PRESENCE of the field, not its value. `baseAmount` is a nullable column, so
+            // absent means "no base-currency figure exists" — while a base amount of ZERO is a real,
+            // usable figure (a fully-drawn or nil-sanctioned line that still carries outstanding).
+            // Testing `> 0` instead would silently discard the WHOLE position of such a node —
+            // including its drawn balance — and mislabel it as a currency problem, understating the
+            // group's utilised figure. That is exactly the "an empty answer must not be
+            // indistinguishable from an outage" failure, one level down.
+            boolean inBase = n.get("baseAmount") != null;
+            double sanctioned = inBase ? num(n.get("baseAmount")) : 0.0;
             boolean revolving = Boolean.TRUE.equals(n.get("revolving"));
             double utilised = revolving ? num(n.get("outstanding")) : num(n.get("cumulativeDrawn"));
-            double available = n.get("available") != null
+            String status = str(n.get("status"));
+            boolean active = status == null || "ACTIVE".equalsIgnoreCase(status.trim());
+            // AVAILABLE is DRAWABLE HEADROOM, and a node that is not ACTIVE has none: limit-service's
+            // UtilisationService refuses a utilisation against a FROZEN line even with an override, so
+            // publishing its arithmetic headroom would advertise money the ledger would not release.
+            // The sanctioned limit and the drawn balance are still quoted — the limit stands on paper
+            // and the money that is out is out — and the service raises a labelled bucket naming the
+            // node, so the zero is visibly a status, never an absence.
+            double available = !active ? 0.0
+                    : n.get("available") != null
                     ? num(n.get("available"))
                     : Math.max(0.0, sanctioned - utilised - num(n.get("reserved")));
             // Several nodes per facilityRef only happens in malformed data; keep the FIRST
             // (limit-service returns level-ascending, ordinal-ascending) so the result is stable.
             out.putIfAbsent(facilityRef, new LedgerPosition(facilityRef, sanctioned, utilised,
-                    available, str(n.get("status")), str(n.get("reference")),
+                    available, status, active, str(n.get("reference")),
                     str(n.get("currency")), inBase));
         }
         return out;

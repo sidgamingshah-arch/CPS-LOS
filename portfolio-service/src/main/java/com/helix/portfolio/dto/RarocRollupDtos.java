@@ -163,6 +163,12 @@ public final class RarocRollupDtos {
      * {@code utilisationCoveredFacilities} of {@code utilisationFacilities}, so partial coverage is
      * visible rather than silently understated.</p>
      *
+     * <p>{@code available} is DRAWABLE headroom, so a limit node that is not {@code ACTIVE} (frozen
+     * or closed) contributes ZERO to it — limit-service refuses a utilisation against such a line even
+     * with an override, and publishing its arithmetic headroom would advertise money the ledger would
+     * not release. Its sanctioned limit and drawn balance ARE still quoted, and the node is counted in
+     * the {@code LEDGER_NODE_NOT_ACTIVE} bucket so the zero reads as a status, not an absence.</p>
+     *
      * <p>{@code bookedEad} / {@code bookedRwa} / {@code bookedCapitalRequired} / {@code actualRaroc}
      * are TRANSACTION-granular (one exposure row per deal; one RAROC-tracking register per deal) and
      * are {@code null} at FACILITY level — the book does not hold them per facility and the roll-up
@@ -216,6 +222,12 @@ public final class RarocRollupDtos {
      * present on TRANSACTION nodes only. This is the byte-for-byte tie-back: a reader (and the e2e)
      * can compare these fields against {@code GET /risk/api/risk/{ref}} and the exposure row
      * directly.
+     *
+     * <p><b>Delta direction.</b> The {@code granular*Delta} fields are stated from the GRANULAR side
+     * — {@code granular − of record} (e.g. {@code granularEadDelta = Σ facility EAD − pricingEad}).
+     * That is the exact NEGATION of {@link OfRecordFigures}'s {@code *DeltaVsGranular} fields, which
+     * are stated from the of-record side. Two names, two directions, one reconciliation: each block
+     * reads its own gap outward from the figure that block is about.</p>
      */
     public record DealQuoted(
             String grade, double pd, double lgd,

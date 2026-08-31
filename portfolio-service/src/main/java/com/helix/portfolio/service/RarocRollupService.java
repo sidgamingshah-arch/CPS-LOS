@@ -108,6 +108,8 @@ public class RarocRollupService {
     public static final String NO_FACILITY_DETAIL = "NO_FACILITY_DETAIL";
     public static final String NO_LIMIT_NODE = "NO_LIMIT_NODE";
     public static final String LEDGER_NOT_IN_BASE_CURRENCY = "LEDGER_NOT_IN_BASE_CURRENCY";
+    /** In the ladder, ledger position quoted, but its headroom is zero because the line is not ACTIVE. */
+    public static final String LEDGER_NODE_NOT_ACTIVE = "LEDGER_NODE_NOT_ACTIVE";
     public static final String NO_TRACKED_ACTUAL = "NO_TRACKED_ACTUAL";
     public static final String ACTUAL_RAROC_NO_WEIGHT = "ACTUAL_RAROC_NO_WEIGHT";
     public static final String OFF_LADDER_GRADE = "OFF_LADDER_GRADE";
@@ -165,8 +167,9 @@ public class RarocRollupService {
                     + "per-facility build-up. eadDelta = booked EAD - of-record EAD. rwaDelta = booked RWA - "
                     + "of-record RWA. capitalDelta = booked capitalRequired - of-record capitalRequired "
                     + "(same definition on both sides). rarocDelta = tracked actual - of-record RAROC. "
-                    + "utilisationRate = utilised / sanctioned; drawdownRate = utilised / granular EAD "
-                    + "(the only EAD held at facility granularity). Every division is guarded.";
+                    + "utilisationRate = utilised / sanctioned; drawdownRate = utilised / the granular "
+                    + "EAD OF THE COVERED FACILITIES (same population on both sides, so a partly-covered "
+                    + "deal is not reported at half its real drawdown). Every division is guarded.";
 
     private final ExposureRecordRepository exposures;
     private final RarocTrackingRepository tracking;
@@ -205,8 +208,15 @@ public class RarocRollupService {
 
         // ---------------------------------------------------------- 1. scope the population
         List<ExposureRecord> scope = new ArrayList<>();
+        // Whether a NAMED deal reference exists in the book at all, independently of the other
+        // filters. Recorded during the same pass with the SAME case-insensitive comparison the filter
+        // uses — a second, case-SENSITIVE repository lookup would answer "not booked" for
+        // `?reference=app-1` and reintroduce exactly the false statement the flag exists to prevent.
+        boolean named = !isBlank(reference);
+        boolean namedDealIsBooked = false;
         for (ExposureRecord e : exposures.findAll()) {
             if (!matches(reference, e.getApplicationReference())) continue;
+            if (named) namedDealIsBooked = true;
             if (!matches(counterpartyRef, e.getCounterpartyRef())) continue;
             if (!matches(groupRef, groupKey(e))) continue;
             scope.add(e);
@@ -223,12 +233,19 @@ public class RarocRollupService {
         List<Bucket> buckets = new ArrayList<>();
         int scanned = 0;
         double scannedBookedEad = 0.0;
-        if (!isBlank(reference) && scope.isEmpty()) {
+        if (named && !namedDealIsBooked) {
             // An explicitly named deal the book has not booked: a labelled bucket, not a 404 — the
             // caller asked "what does this deal roll up to", and "nothing is booked" is the answer.
             // It IS counted as scanned: the caller named one transaction, so the reconciliation
             // identity (scanned == rolled + excluded) must account for it or the response would
             // contradict its own documented invariant.
+            //
+            // The condition is "the deal is not in the book", NOT "the scope came back empty". The
+            // scope is the INTERSECTION of all three filters, so
+            // `?reference=APP-1&counterpartyRef=<someone else>` empties it too — and reporting a
+            // perfectly well-booked APP-1 as NO_BOOKED_EXPOSURE there would be a false statement
+            // about the exposure book. A non-intersecting filter combination is a legitimately empty
+            // answer: nothing scanned, nothing excluded.
             scanned++;
             buckets.add(new Bucket(NO_BOOKED_EXPOSURE, 1, 0.0));
         }
@@ -336,6 +353,18 @@ public class RarocRollupService {
                             fAcc.sanctioned = pos.sanctioned();
                             fAcc.utilised = pos.utilised();
                             fAcc.available = pos.available();
+                            // The granular EAD of the facilities the ledger actually covers — the
+                            // matching DENOMINATOR for the drawdown rate. Using the all-facilities
+                            // EAD there would divide a covered-only numerator by an uncovered-inclusive
+                            // denominator and silently halve the rate on a partly-covered deal.
+                            fAcc.coveredEad = f.ead();
+                            if (!pos.active()) {
+                                // The sanctioned limit and the drawn balance are quoted as they stand;
+                                // the client has already zeroed the HEADROOM, because limit-service
+                                // would refuse a utilisation against a non-ACTIVE line. Counted so the
+                                // zero reads as a status rather than as an absence.
+                                buckets.add(new Bucket(LEDGER_NODE_NOT_ACTIVE, 1, f.ead()));
+                            }
                         }
                         List<QuotedSource> fSources = new ArrayList<>();
                         fSources.add(new QuotedSource("risk-service", "PricingResult.detail.perFacility",
@@ -426,7 +455,8 @@ public class RarocRollupService {
                         single(cGrades), single(cCurrencies),
                         cAcc.transactions, cAcc.facilities,
                         projected(cAcc), ofRecord(cAcc), existing(cAcc, true), variance(cAcc, true), null,
-                        dedupe(cSources), OUTPUT_DETAILED.equals(out) ? sortNodes(cChildren) : List.of());
+                        dedupe(cSources),
+                        OUTPUT_DETAILED.equals(out) ? List.copyOf(sortNodes(cChildren)) : List.of());
                 cifs.add(cNode);
                 gChildren.add(cNode);
                 gAcc.add(cAcc);
@@ -442,7 +472,8 @@ public class RarocRollupService {
                     single(gGrades), single(gCurrencies),
                     gAcc.transactions, gAcc.facilities,
                     projected(gAcc), ofRecord(gAcc), existing(gAcc, true), variance(gAcc, true), null,
-                    dedupe(gSources), OUTPUT_DETAILED.equals(out) ? sortNodes(gChildren) : List.of());
+                    dedupe(gSources),
+                    OUTPUT_DETAILED.equals(out) ? List.copyOf(sortNodes(gChildren)) : List.of());
             groups.add(gNode);
             groupLevel.add(gAcc);
         }
@@ -586,6 +617,13 @@ public class RarocRollupService {
 
     // ------------------------------------------------------------------------ emission helpers
 
+    /**
+     * A QUOTED ratio is emitted VERBATIM — {@link #round6} is applied only to a computed weighted
+     * mean. Rounding a quoted figure would break the surface's central promise: a facility leaf whose
+     * source carries a ratio at higher precision than 6dp (an unrounded pack hurdle, say) would come
+     * back subtly different from the row it claims to be quoting, and "quoted, not recomputed" would
+     * be false by a few ulps.
+     */
     private ProjectedFigures projected(Acc a) {
         boolean quoted = a.leafRaroc != null;
         String rarocBasis = quoted ? BASIS_QUOTED
@@ -593,14 +631,14 @@ public class RarocRollupService {
         String rateBasis = quoted ? BASIS_QUOTED
                 : (a.ead != 0.0 ? BASIS_EAD_WEIGHTED : BASIS_NO_WEIGHT);
         double raroc = quoted ? a.leafRaroc
-                : (a.capitalCharge != 0.0 ? a.rarocWeighted / a.capitalCharge : 0.0);
+                : round6(a.capitalCharge != 0.0 ? a.rarocWeighted / a.capitalCharge : 0.0);
         double rate = quoted ? a.leafRate
-                : (a.ead != 0.0 ? a.rateWeighted / a.ead : 0.0);
+                : round6(a.ead != 0.0 ? a.rateWeighted / a.ead : 0.0);
         double hurdle = quoted ? a.leafHurdle
-                : (a.capitalCharge != 0.0 ? a.hurdleWeighted / a.capitalCharge : 0.0);
+                : round6(a.capitalCharge != 0.0 ? a.hurdleWeighted / a.capitalCharge : 0.0);
         return new ProjectedFigures(round2(a.nominal), round2(a.ead), round2(a.rwa),
                 round2(a.expectedLoss), round2(a.capitalCharge),
-                round6(raroc), round6(rate), round6(hurdle),
+                raroc, rate, hurdle,
                 rarocBasis, rateBasis, a.belowHurdle, a.facilities,
                 false, PROJECTED_NOTE);
     }
@@ -615,18 +653,19 @@ public class RarocRollupService {
                 : (a.orCapitalCharge != 0.0 ? BASIS_CAPITAL_WEIGHTED : BASIS_NO_WEIGHT);
         String rateBasis = quoted ? BASIS_QUOTED
                 : (a.orEad != 0.0 ? BASIS_EAD_WEIGHTED : BASIS_NO_WEIGHT);
+        // As in projected(): a QUOTED ratio is emitted verbatim, only a weighted mean is rounded.
         double raroc = quoted ? a.orLeafRaroc
-                : (a.orCapitalCharge != 0.0 ? a.orRarocWeighted / a.orCapitalCharge : 0.0);
+                : round6(a.orCapitalCharge != 0.0 ? a.orRarocWeighted / a.orCapitalCharge : 0.0);
         double rate = quoted ? a.orLeafRate
-                : (a.orEad != 0.0 ? a.orRateWeighted / a.orEad : 0.0);
+                : round6(a.orEad != 0.0 ? a.orRateWeighted / a.orEad : 0.0);
         double hurdle = quoted ? a.orLeafHurdle
-                : (a.orCapitalCharge != 0.0 ? a.orHurdleWeighted / a.orCapitalCharge : 0.0);
+                : round6(a.orCapitalCharge != 0.0 ? a.orHurdleWeighted / a.orCapitalCharge : 0.0);
         double granularRaroc = a.capitalCharge != 0.0 ? a.rarocWeighted / a.capitalCharge
                 : (a.leafRaroc != null ? a.leafRaroc : 0.0);
         return new OfRecordFigures(round2(a.orEad), round2(a.orRwa), round2(a.orCapitalRequired),
                 round2(a.orExpectedLoss), round2(a.orCapitalCharge),
                 round2(a.orCostOfFunds), round2(a.orOpex),
-                round6(raroc), round6(rate), round6(hurdle),
+                raroc, rate, hurdle,
                 rarocBasis, rateBasis, a.orBelowHurdle, a.transactions,
                 round2(a.orEad - a.ead), round2(a.orRwa - a.rwa), round6(raroc - granularRaroc),
                 true, OF_RECORD_NOTE);
@@ -635,15 +674,21 @@ public class RarocRollupService {
     private ExistingFigures existing(Acc a, boolean bookedHeld) {
         Double actual;
         String actualBasis;
-        if (a.actualRarocWeight > 0) {
-            actual = round6(a.actualRarocWeighted / a.actualRarocWeight);
-            actualBasis = a.actualRarocCovered == 1 ? BASIS_QUOTED : BASIS_CAPITAL_WEIGHTED;
-        } else if (a.transactions == 1 && a.actualRarocQuoted != null) {
-            // Single transaction whose tracked actual has no capital charge to weight it by: the
-            // node can still QUOTE its own figure honestly (there is nothing to average against).
-            // The ACTUAL_RAROC_NO_WEIGHT bucket records that it cannot roll up any further.
-            actual = round6(a.actualRarocQuoted);
+        // The QUOTING node comes first, and it emits the tracked figure VERBATIM. `actualRarocQuoted`
+        // survives only on the deal's own TRANSACTION node (Acc.add clears it), so this branch is
+        // exactly "this node IS the row" — including the zero-capital-charge deal that has no weight
+        // to roll up with (that inability is what the ACTUAL_RAROC_NO_WEIGHT bucket records).
+        // Deriving it as (actual x weight) / weight instead would be a re-computation of a quoted
+        // number, and could differ from the source row by an ulp.
+        if (a.transactions == 1 && a.actualRarocQuoted != null) {
+            actual = a.actualRarocQuoted;
             actualBasis = BASIS_QUOTED;
+        } else if (a.actualRarocWeight > 0) {
+            // A parent: a capital-charge-weighted mean over the covered deals. Labelled as a mean
+            // even when only one deal is covered — a parent is never a quoting node, and claiming
+            // QUOTED there would attribute a deal's own row to an aggregate that is not it.
+            actual = round6(a.actualRarocWeighted / a.actualRarocWeight);
+            actualBasis = BASIS_CAPITAL_WEIGHTED;
         } else {
             actual = null;
             actualBasis = BASIS_NO_WEIGHT;
@@ -660,15 +705,36 @@ public class RarocRollupService {
                 bookedHeld ? GRANULARITY_TRANSACTION : GRANULARITY_FACILITY);
     }
 
-    /** Booked vs the AUTHORITATIVE of-record aggregate (never vs the granular build-up). */
+    /**
+     * Booked vs the AUTHORITATIVE of-record aggregate (never vs the granular build-up).
+     *
+     * <p>Both nullable ratios are resolved with plain {@code if} statements, NOT a ternary. A
+     * {@code cond ? <double> : <Double>} conditional is a NUMERIC conditional expression (JLS 15.25):
+     * its type is {@code double}, so the {@code Double} arm is UNBOXED and a null arm throws NPE
+     * before the assignment can ever see it. Written as a ternary, this method threw on every
+     * FACILITY node and on the FACILITY level total (no tracked-actual weight, no transaction) — i.e.
+     * on every non-empty roll-up.</p>
+     *
+     * <p>Both sides are resolved with the SAME quoted-first precedence {@link #ofRecord} and
+     * {@link #existing} use, so {@code rarocDelta} is the difference between the two numbers this
+     * node actually publishes rather than an independently re-derived pair that could disagree with
+     * them by an ulp.</p>
+     */
     private VarianceView variance(Acc a, boolean bookedHeld) {
         Double ofRecordRaroc = null;
         if (a.ofRecordHeld) {
-            ofRecordRaroc = a.orCapitalCharge != 0.0 ? a.orRarocWeighted / a.orCapitalCharge
-                    : a.orLeafRaroc;
+            if (a.orLeafRaroc != null) {
+                ofRecordRaroc = a.orLeafRaroc;          // the deal's own node: the quoted figure
+            } else if (a.orCapitalCharge != 0.0) {
+                ofRecordRaroc = round6(a.orRarocWeighted / a.orCapitalCharge);
+            }                                           // else: no weight anywhere — stays null
         }
-        Double actual = a.actualRarocWeight > 0 ? a.actualRarocWeighted / a.actualRarocWeight
-                : (a.transactions == 1 ? a.actualRarocQuoted : null);
+        Double actual = null;
+        if (a.transactions == 1 && a.actualRarocQuoted != null) {
+            actual = a.actualRarocQuoted;               // the deal's own node: the quoted figure
+        } else if (a.actualRarocWeight > 0) {
+            actual = round6(a.actualRarocWeighted / a.actualRarocWeight);
+        }
         boolean paired = bookedHeld && a.ofRecordHeld;
         return new VarianceView(
                 paired ? round2(a.bookedEad - a.orEad) : null,
@@ -677,7 +743,9 @@ public class RarocRollupService {
                 (paired && actual != null && ofRecordRaroc != null)
                         ? round6(actual - ofRecordRaroc) : null,
                 a.sanctioned != 0.0 ? round6(a.utilised / a.sanctioned) : 0.0,
-                a.ead != 0.0 ? round6(a.utilised / a.ead) : 0.0,
+                // Same population on both sides: covered-facility utilised over covered-facility
+                // granular EAD. Zero when the ledger covers nothing beneath this node.
+                a.coveredEad != 0.0 ? round6(a.utilised / a.coveredEad) : 0.0,
                 // Comparable when the EXISTING side actually carries a figure at this node: the limit
                 // ledger covers at least one facility beneath it, or the booked (deal-granular)
                 // measures are held here at all.
@@ -774,6 +842,8 @@ public class RarocRollupService {
                         "Facility IS in the ladder but has no limit node, so its sanctioned/utilised side is absent (never imputed)"),
                 new Def(LEDGER_NOT_IN_BASE_CURRENCY, SCOPE_UTILISATION, LEVEL_FACILITY,
                         "Limit node carries no base-currency amount, so its sanctioned figure cannot be added to a cross-currency total — left out rather than mixing currencies"),
+                new Def(LEDGER_NODE_NOT_ACTIVE, SCOPE_UTILISATION, LEVEL_FACILITY,
+                        "Limit node is not ACTIVE (frozen or closed): its sanctioned limit and drawn balance ARE quoted, but its available headroom is reported as zero because limit-service would refuse a utilisation against it"),
                 new Def(NO_TRACKED_ACTUAL, SCOPE_ACTUAL, LEVEL_TRANSACTION,
                         "Deal IS in the ladder but no actual RAROC has been tracked yet, so the existing-RAROC side is absent"),
                 new Def(ACTUAL_RAROC_NO_WEIGHT, SCOPE_ACTUAL, LEVEL_TRANSACTION,
@@ -916,6 +986,12 @@ public class RarocRollupService {
         // ---- existing: facility-granular (limit ledger) ----
         double sanctioned, utilised, available;
         int utilisationCovered, utilisationFacilities;
+        /**
+         * Granular EAD of the facilities whose ledger position is USABLE — the denominator that
+         * matches the {@code utilised} numerator. Kept separate from {@code ead} on purpose: mixing
+         * the two populations is a wrong ratio, not a rounding difference.
+         */
+        double coveredEad;
         // ---- existing: transaction-granular (exposure book + tracking register) ----
         boolean bookedHeld;
         double bookedEad, bookedRwa, bookedCapitalRequired;
@@ -970,6 +1046,7 @@ public class RarocRollupService {
             sanctioned += o.sanctioned;
             utilised += o.utilised;
             available += o.available;
+            coveredEad += o.coveredEad;
             utilisationCovered += o.utilisationCovered;
             utilisationFacilities += o.utilisationFacilities;
             if (o.bookedHeld) {
