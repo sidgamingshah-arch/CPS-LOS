@@ -282,11 +282,31 @@ public final class Dtos {
             /** Multi-period spread financials (latest first), so a CAM can render a MULTI-YEAR trend
              *  table without recomputing anything — each period's native line values, quoted verbatim.
              *  Additive field; consumers that ignore it see byte-identical behaviour. */
-            List<PeriodFinancials> periodFinancials) {
+            List<PeriodFinancials> periodFinancials,
+            /** Provenance for {@code latestFinancials} / {@code ratios} above: the latest period's
+             *  length in months and the factor its FLOW lines were annualised by before the ratios
+             *  were computed. 12 / 1.0 (or null on a period spread before the length was captured)
+             *  means those figures are the statement's own.
+             *  <p>This field exists because the two financial views in this envelope are on
+             *  DIFFERENT bases and a renderer cannot tell from the maps alone: {@code
+             *  latestFinancials} is ANNUALISED (it is the rating/pricing feed, so a part-year
+             *  period's flows are a restated run-rate) while {@code periodFinancials} is quoted
+             *  verbatim AS REPORTED. Printing them side by side without saying so is how a stub
+             *  period's doubled revenue ends up in a credit paper contradicting its own trend
+             *  table — each {@link PeriodFinancials} row carries the same two fields so a
+             *  multi-year table can label every column. */
+            Integer latestPeriodMonths, Double latestAnnualisationFactor) {
     }
 
-    /** One period's native line values for the multi-year trend table (verbatim spread cells). */
-    public record PeriodFinancials(String label, String currency, Map<String, Double> values) {
+    /**
+     * One period's native line values for the multi-year trend table (verbatim spread cells).
+     * <p>{@code values} are AS REPORTED — never annualised — so they reconcile to the source
+     * statement. {@code periodMonths} / {@code annualisationFactor} say whether that is a full year
+     * and, if not, what the ratio and rating paths restated the flows by, so a renderer can label
+     * the column instead of silently comparing a half-year against a full one.
+     */
+    public record PeriodFinancials(String label, String currency, Map<String, Double> values,
+                                   Integer periodMonths, Double annualisationFactor) {
     }
 
     public record FacilityView(Long id, String reference, int ordinal, boolean primary,

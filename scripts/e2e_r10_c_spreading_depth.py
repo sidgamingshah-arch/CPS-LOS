@@ -263,6 +263,45 @@ check("no CFO_INDIRECT on the oldest period — a movement needs two balance she
 check("the oldest period still carries the single-period derivations (EBITDA, TOTAL_DEBT)",
       cell(p23, "EBITDA") is not None and cell(p23, "TOTAL_DEBT") is not None)
 
+# Two BALANCE SHEETS, not merely two periods. A comparative that quotes last year's P&L but no
+# balance sheet is common in a filing, and the chart's absent-reads-as-0 convention — right for a
+# single-period ratio — would difference this year's balance sheet against ZEROS: the borrower's
+# whole fixed-asset base reported as this year's capex and its whole debt stack as this year's
+# borrowing. Worse, that statement TIES (a comparison against an all-zero balance sheet is
+# internally consistent), so nothing downstream would flag it. No statement is derived at all.
+ref_pnl = new_deal("PNL")
+PNL_ONLY = {"REVENUE": 4.5e9, "COGS": 2.95e9, "OPERATING_EXPENSES": 0.85e9,
+            "DEPRECIATION": 0.18e9, "INTEREST_EXPENSE": 0.16e9, "TAX": 0.1e9}
+st, apnl = call("POST", f"/origination/api/applications/{ref_pnl}/spread", {
+    "periods": [
+        period("FY2024", statement(), periodStart="2023-04-01", periodEnd="2024-03-31"),
+        period("FY2023", PNL_ONLY, periodStart="2022-04-01", periodEnd="2023-03-31"),
+    ]}, actor="analyst.user")
+apnl = must(st, apnl, "p&l-only-comparative spread")
+ppnl = per_label(apnl, "FY2024")
+check("a P&L-ONLY comparative yields NO cash-flow statement — a movement against an absent "
+      "balance sheet would report the whole asset base as this year's capex",
+      all(cell(ppnl, k) is None for k in ("CFO_INDIRECT", "CAPEX", "CFI", "CFF",
+                                          "NET_CHANGE_IN_CASH", "CF_UNEXPLAINED", "WC_CHANGE")),
+      str([c["taxonomyKey"] for c in ppnl["lines"]]))
+check("...and the cash-flow coverage ratios fall back to the REPORTED CFO rather than a "
+      "fabricated one (CFO_DSCR still 2.0, FCF_TO_DEBT 0 — unknown, not equal to CFO)",
+      approx(ppnl["ratios"].get("CFO_DSCR"), 2.0, 0.002)
+      and approx(ppnl["ratios"].get("FCF_TO_DEBT"), 0.0, 1e-9),
+      f"{ppnl['ratios'].get('CFO_DSCR')} {ppnl['ratios'].get('FCF_TO_DEBT')}")
+check("the P&L-only period itself still spreads and derives its own single-period lines",
+      approx(val(per_label(apnl, "FY2023"), "EBITDA"), 0.7e9, 1.0),
+      str(val(per_label(apnl, "FY2023"), "EBITDA")))
+
+st, dup = call("POST", f"/origination/api/applications/{ref_pnl}/spread", {
+    "periods": [
+        period("FY2024", statement(), periodEnd="2024-03-31"),
+        period("FY2024", PRIOR, periodEnd="2023-03-31"),
+    ]}, actor="analyst.user")
+check("two periods with the SAME label are rejected — the label keys the annualisation record, "
+      "the CSV export and the audit trail, so a duplicate has no correct reading",
+      st == 400 and "labelled" in json.dumps(dup or {}), f"{st} {dup}")
+
 print("\n== 1c. Cash-flow coverage ratios read the cash-flow statement ==")
 r24 = p24["ratios"]
 for k in ("CFO_DSCR", "CFO_TO_DEBT", "CASH_CONVERSION", "FCF_TO_DEBT"):
@@ -289,8 +328,18 @@ check("the default chart resolved (no FINANCIAL_TEMPLATE extras in this fixture)
       a.get("financialTemplate") == "fin-default", str(a.get("financialTemplate")))
 # FCF_TO_DEBT reads the cash-flow statement, so it is 0 on the OLDEST period (no statement) and
 # non-zero on the latest — the observable proof that the coverage ratios really are cash-flow-fed.
-check("FCF_TO_DEBT = FREE_CASH_FLOW 0.23bn / TOTAL_DEBT 1.7bn = 0.135 on the latest period",
-      approx(r24.get("FCF_TO_DEBT"), 0.135, 0.002), str(r24.get("FCF_TO_DEBT")))
+# FCF_TO_DEBT is measured on the SAME cash-flow basis as the three ratios above it: the REPORTED
+# CFO line (0.7bn) plus investing cash flow (CFI -0.4bn) = 0.3bn, over total debt 1.7bn = 0.176.
+# Deliberately NOT the FREE_CASH_FLOW statement LINE (0.23bn, which is the DERIVED indirect CFO
+# 0.63bn + CFI): mixing bases would let FCF/debt exceed CFO/debt on a borrower with real capex,
+# which is arithmetically impossible and reads as a data error in a credit paper.
+check("FCF_TO_DEBT = (reported CFO 0.7 + CFI -0.4) / TOTAL_DEBT 1.7 = 0.176",
+      approx(r24.get("FCF_TO_DEBT"), 0.176, 0.002), str(r24.get("FCF_TO_DEBT")))
+check("...and it is never ABOVE CFO_TO_DEBT — same numerator basis, less capex",
+      r24.get("FCF_TO_DEBT") <= r24.get("CFO_TO_DEBT"),
+      f"{r24.get('FCF_TO_DEBT')} vs {r24.get('CFO_TO_DEBT')}")
+check("the FREE_CASH_FLOW statement LINE is still the statement's own (CFO 0.63 + CFI -0.4 = 0.23)",
+      approx(val(p24, "FREE_CASH_FLOW"), 0.23e9, 1.0), str(val(p24, "FREE_CASH_FLOW")))
 check("...and 0 on the oldest period, which has no cash-flow statement to read",
       approx(p23["ratios"].get("FCF_TO_DEBT"), 0.0, 1e-9),
       str(p23["ratios"].get("FCF_TO_DEBT")))
@@ -462,6 +511,25 @@ st, bad = call("POST", f"/origination/api/applications/{ref_m}/spread", {
     "periods": [period("BADSPAN", statement(), periodMonths=48)]}, actor="analyst.user")
 check("an implausible period length (48 months) is rejected, not annualised by 0.25",
       st == 400 and "month" in json.dumps(bad or {}), f"{st} {bad}")
+
+# A 52/53-WEEK financial year does not land on a month boundary: 2023-04-01..2024-03-30 spans 11
+# months and 30 days. Truncating that to 11 annualises every flow line by 12/11 = 1.0909 — a ~9%
+# inflation of revenue, EBITDA and cash flow going into the grade, on a period that is a full year
+# by any reading. The span rounds to the NEAREST whole month instead.
+ref_w = new_deal("W")
+st, aw = call("POST", f"/origination/api/applications/{ref_w}/spread", {
+    "periods": [period("FY53W", statement(), periodStart="2023-04-01", periodEnd="2024-03-30")]},
+    actor="analyst.user")
+aw = must(st, aw, "52/53-week-year spread")
+pw = per_label(aw, "FY53W")
+check("a 52/53-week year (11 months + 30 days) derives 12 months, not 11",
+      pw.get("periodMonths") == 12 and pw.get("stub") is False, f"{pw.get('periodMonths')} {pw.get('stub')}")
+check("...so its factor is exactly 1.0 and its flows are NOT inflated by 12/11",
+      approx(pw.get("annualisationFactor"), 1.0, 1e-9)
+      and approx(pw["annualisedValues"].get("REVENUE"), 5.0e9, 1.0),
+      f"{pw.get('annualisationFactor')} {pw['annualisedValues'].get('REVENUE')}")
+check("and the deal records no annualisation at all",
+      (aw.get("annualisation") or {}) == {}, str(aw.get("annualisation")))
 
 print("\n== 3h. An UPLOADED line may not claim a key the engine COMPUTES ==")
 # The write path persists a cell per entered key and then a cell per derived key, so an entered

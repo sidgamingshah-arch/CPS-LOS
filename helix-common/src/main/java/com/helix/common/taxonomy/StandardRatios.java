@@ -74,12 +74,21 @@ public final class StandardRatios {
         // Cash-flow-statement inputs — present only when the spread has a prior period to derive
         // the movement from (see CanonicalChart.deriveCashFlow).
         double cfoIndirect = f.getOrDefault("CFO_INDIRECT", 0.0);
-        double freeCashFlow = f.getOrDefault("FREE_CASH_FLOW", 0.0);
         // The cash flow the coverage ratios below are measured on: the REPORTED CFO line when the
         // analyst captured one, else the derived indirect-method CFO. Never a blend of the two, and
         // presence is tested on the KEY, not on the value: a genuinely reported CFO of zero is a
         // statement about the business and must not be quietly replaced by the derived figure.
         double cfoUsed = f.containsKey("CFO") ? cfo : cfoIndirect;
+        // FREE cash flow on the SAME basis: cfoUsed plus investing cash flow (CFI is negative for
+        // capex). Deliberately NOT the FREE_CASH_FLOW statement line, which is always
+        // CFO_INDIRECT + CFI: mixing a derived-CFO numerator here with a reported-CFO numerator in
+        // CFO_TO_DEBT lets FCF/debt come out ABOVE CFO/debt on a borrower with real capex, which is
+        // arithmetically impossible and would read as a data error in a credit paper. Gated on CFI
+        // being PRESENT, not on its value: with no cash-flow statement there is no capex figure, so
+        // free cash flow is unknown and reports as the safeDiv 0 rather than being quietly equated
+        // to CFO.
+        boolean haveInvesting = f.containsKey("CFI");
+        double freeCashFlow = haveInvesting ? cfoUsed + f.getOrDefault("CFI", 0.0) : 0.0;
 
         r.put("EBITDA_MARGIN", round(safeDiv(ebitda, revenue, 0.0)));
         r.put("NET_MARGIN", round(safeDiv(pat, revenue, 0.0)));

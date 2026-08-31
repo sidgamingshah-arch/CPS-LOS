@@ -524,6 +524,29 @@ public class OriginationService {
             }
         }
 
+        // The period LABEL is an identifier, not decoration: it keys the deal-level annualisation
+        // map and the SPREAD_GENERATED audit detail (where a duplicate silently collapses two
+        // periods into one factor), and it is the join column of the CSV export and the trend table
+        // (where a duplicate makes two different periods' rows indistinguishable). Two periods
+        // called the same thing is a data-entry error with no correct interpretation, so it is
+        // refused rather than resolved arbitrarily.
+        Set<String> seenLabels = new java.util.LinkedHashSet<>();
+        for (var p : req.periods()) {
+            String label = p.label() == null ? "" : p.label().trim();
+            if (label.isEmpty()) {
+                throw ApiException.badRequest(
+                        "Every period must carry a label — it identifies the period in the ratio "
+                        + "set, the trend table, the CSV export and the audit trail");
+            }
+            if (!seenLabels.add(label.toUpperCase(Locale.ROOT))) {
+                throw ApiException.badRequest(
+                        ("Two periods are labelled '%s'. A period label identifies the period in the "
+                        + "annualisation record, the CSV export and the audit trail, so duplicates "
+                        + "have no correct reading — label them distinctly (e.g. FY2024 / H1FY2025).")
+                                .formatted(label));
+            }
+        }
+
         // An UPLOADED line may not claim a key the engine COMPUTES. The write loop below persists a
         // cell per entered key and then a cell per derived key, so a period that entered "EBITDA"
         // (or, now, "CAPEX") would carry TWO cells on that taxonomy key: the read paths take
@@ -569,14 +592,18 @@ public class OriginationService {
             //   4. the current spot table (CURRENT_SPOT)
             // If a foreign period has no resolvable rate we FAIL the spread rather
             // than silently treating it as 1.0 — the currency-consistency guard.
+            //
             // BOTH dated rates (closing for stocks, period-average for the P&L) come from ONE read
-            // of the FX_RATE master — this runs inside a write transaction holding the service's
-            // single SQLite connection, so the round-trip is worth saving.
+            // of the FX_RATE master, and that read happens ONLY on the branch that needs it. This
+            // whole method is a WRITE transaction holding the service's single SQLite connection,
+            // so a cross-service round-trip per period whose result is then discarded — which is
+            // what hoisting the lookup above the branches does for every SUPPLIED-rate period — is
+            // exactly the thing CLAUDE.md warns against. datedFx therefore stays null until the
+            // lookup path is actually taken, and the flow branch below reads it only on the one
+            // branch that is reachable *after* that lookup has happened.
             java.time.LocalDate periodEndDate = parsePeriodEnd(p.periodEnd());
-            com.helix.origination.client.FxRatesClient.DatedRates datedFx =
-                    (fx == null || periodEndDate == null)
-                            ? new com.helix.origination.client.FxRatesClient.DatedRates(null, null)
-                            : fx.datedRates(nativeCcy, presentationCurrency, periodEndDate);
+            boolean sameCurrency = nativeCcy != null && nativeCcy.equalsIgnoreCase(presentationCurrency);
+            com.helix.origination.client.FxRatesClient.DatedRates datedFx = null;
 
             Double fxToPres;
             String fxSource;
@@ -586,10 +613,14 @@ public class OriginationService {
                 }
                 fxToPres = p.fxToPresentation();
                 fxSource = "SUPPLIED";
-            } else if (nativeCcy != null && nativeCcy.equalsIgnoreCase(presentationCurrency)) {
+            } else if (sameCurrency) {
                 fxToPres = 1.0;
                 fxSource = "SAME_CURRENCY";
             } else {
+                // THE one lookup: neither supplied nor same-currency, so a rate must be resolved.
+                datedFx = (fx == null || periodEndDate == null)
+                        ? new com.helix.origination.client.FxRatesClient.DatedRates(null, null)
+                        : fx.datedRates(nativeCcy, presentationCurrency, periodEndDate);
                 Double dated = datedFx.closing();
                 if (dated != null) {
                     fxToPres = dated;
@@ -631,14 +662,18 @@ public class OriginationService {
                 }
                 fxFlow = p.fxAverageRate();
                 fxFlowSource = "SUPPLIED";
-            } else if (nativeCcy != null && nativeCcy.equalsIgnoreCase(presentationCurrency)) {
+            } else if (sameCurrency) {
                 fxFlow = 1.0;
                 fxFlowSource = "SAME_CURRENCY";
             } else if (p.fxToPresentation() != null) {
                 fxFlow = fxToPres;
                 fxFlowSource = "CLOSING_FALLBACK";
             } else {
-                Double avg = datedFx.average();
+                // Reachable ONLY after the closing branch above took its lookup path (not supplied,
+                // not same-currency), so datedFx is populated. Guarded anyway: a future edit that
+                // reorders these branches must fail into CLOSING_FALLBACK, never into an NPE or an
+                // invented average.
+                Double avg = datedFx == null ? null : datedFx.average();
                 if (avg != null) {
                     fxFlow = avg;
                     fxFlowSource = "AVERAGE_MASTER";
@@ -1351,8 +1386,23 @@ public class OriginationService {
         java.time.LocalDate start = parsePeriodEnd(startIso);
         java.time.LocalDate end = parsePeriodEnd(endIso);
         if (start == null || end == null || !end.isAfter(start)) return null;
-        long months = java.time.temporal.ChronoUnit.MONTHS.between(start, end.plusDays(1));
-        if (months <= 0 || months > Integer.MAX_VALUE) return null;
+        // The span is inclusive of both ends, so the exclusive upper bound is end + 1 day.
+        java.time.LocalDate bound = end.plusDays(1);
+        // NEAREST whole month, not the truncated count. Truncating is not a rounding nicety here:
+        // a 52/53-week financial year ending 2024-03-30 spans 11 months and 30 days, which
+        // truncates to 11 and annualises every flow line by 12/11 = 1.0909 — a ~9% inflation of
+        // revenue, EBITDA and cash flow going into the grade, on a period that is a full year.
+        // So the span is compared against the two adjacent month boundaries and the closer one
+        // wins; a genuine half-month tie settles DOWN, which annualises upward and is the
+        // conservative direction for leverage.
+        long lower = java.time.temporal.ChronoUnit.MONTHS.between(start, bound);
+        if (lower < 0) return null;
+        long toLower = java.time.temporal.ChronoUnit.DAYS.between(start.plusMonths(lower), bound);
+        long toUpper = java.time.temporal.ChronoUnit.DAYS.between(bound, start.plusMonths(lower + 1));
+        long months = toUpper < toLower ? lower + 1 : lower;
+        // 0 is possible for a span shorter than half a month; the caller's 1..36 range check
+        // rejects it by name rather than dividing by it.
+        if (months < 0 || months > Integer.MAX_VALUE) return null;
         return (int) months;
     }
 
@@ -2126,24 +2176,36 @@ public class OriginationService {
                 c.getMarketValue(), c.getHaircut(), c.effectiveValue(), c.getPerfectionStatus(),
                 c.getValuationDate() == null ? null : c.getValuationDate().toString(), c.getOwner())).toList();
 
-        Map<String, Double> latest = creditInputs(reference).latestFinancials();
-        Map<String, Double> ratios = creditInputs(reference).ratios();
+        // ONE credit-inputs read, not two. It re-reads every period's cells, annualises them and
+        // re-evaluates the resolved template's derived lines, so calling it twice for two fields of
+        // the same snapshot doubled all of that — and, worse, took the two halves from two separate
+        // reads of the same transaction.
+        CreditInputs ci = creditInputs(reference);
+        Map<String, Double> latest = ci.latestFinancials();
+        Map<String, Double> ratios = ci.ratios();
 
         // Multi-period trend feed (latest first, ordinal-ascending == most-recent-first, matching the
         // authoritative latest-period selection). Native line values quoted verbatim — no recomputation;
         // a CAM's financial-trend section renders these, the figure path is untouched.
+        //
+        // Note the deliberate ASYMMETRY, which is why each row carries its own period length and
+        // factor: `latest` above is the rating/pricing feed and is therefore ANNUALISED, while
+        // these rows are AS REPORTED so they reconcile to the source statement. A renderer that
+        // prints both must say which is which, and now it can.
         List<PeriodFinancials> periodFin = new ArrayList<>();
         for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
             Map<String, Double> values = new LinkedHashMap<>();
             for (SpreadCell c : cells.findByPeriodId(p.getId())) {
                 values.put(c.getTaxonomyKey(), c.getValue());
             }
-            periodFin.add(new PeriodFinancials(p.getLabel(), p.getCurrency(), values));
+            periodFin.add(new PeriodFinancials(p.getLabel(), p.getCurrency(), values,
+                    p.getPeriodMonths(), p.getAnnualisationFactor()));
         }
 
         return new DealEnvelope(reference, app.getCounterpartyName(), app.getJurisdiction(), app.getSegment(),
                 totalProposed, app.getCurrency(), app.getTenorMonths(),
-                facViews, colViews, totalCover, latest, ratios, periodFin);
+                facViews, colViews, totalCover, latest, ratios, periodFin,
+                ci.latestPeriodMonths(), ci.latestAnnualisationFactor());
     }
 
     // ----------------------------------------------------- sublimits (multi)

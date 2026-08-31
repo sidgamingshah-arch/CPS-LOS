@@ -126,6 +126,45 @@ public final class CanonicalChart {
     private static final Set<String> ALL_SET = Set.copyOf(ALL_KEYS);
 
     /**
+     * The balance-sheet lines a cash-flow MOVEMENT cannot be honestly derived without, on EITHER
+     * side of the comparison. Every one of them is differenced by {@link #deriveCashFlow}, and the
+     * chart's absent-reads-as-0 convention — which is right for a single-period ratio — is
+     * catastrophic for a movement: a P&amp;L-only comparative (a filing that quotes last year's
+     * revenue but no balance sheet) would make {@code nfa(prior)} 0 and report the borrower's
+     * ENTIRE fixed-asset base as this year's capex, and its entire debt stack as this year's
+     * borrowing. Worse, that statement passes its own {@code CF_UNEXPLAINED} tie check, because
+     * a comparison against an all-zero balance sheet is internally consistent.
+     *
+     * <p>The debt lines are deliberately NOT anchors: a borrower with no short-term debt states no
+     * SHORT_TERM_DEBT line, and reading that as zero is correct. These five are the ones whose
+     * absence means "no balance sheet was given", not "the balance is nil".
+     */
+    private static final Set<String> BALANCE_SHEET_ANCHORS = Set.of(
+            "TOTAL_ASSETS", "CURRENT_ASSETS", "CASH", "CURRENT_LIABILITIES", "NET_WORTH");
+
+    /** True when the map states every {@link #BALANCE_SHEET_ANCHORS} line with a non-null value. */
+    private static boolean hasBalanceSheet(Map<String, Double> v) {
+        if (v == null) return false;
+        for (String key : BALANCE_SHEET_ANCHORS) {
+            if (v.get(key) == null) return false;
+        }
+        return true;
+    }
+
+    /**
+     * An all-zero but COMPLETE balance sheet — the probe the class-load self-check differences
+     * against itself to read back the cash-flow line list. It has to state every anchor, because
+     * {@link #deriveCashFlow} correctly emits nothing at all for an incomplete one.
+     */
+    private static Map<String, Double> zeroBalanceSheet() {
+        Map<String, Double> m = new LinkedHashMap<>();
+        for (String key : BALANCE_SHEET_ANCHORS) {
+            m.put(key, 0.0);
+        }
+        return m;
+    }
+
+    /**
      * The chart's internal consistency is an ENFORCED invariant, not a comment. Declaring the
      * derived lines as a literal keeps the chart readable and greppable, but a literal can drift
      * from {@link #deriveAll(Map)} — and both directions are harmful: a key emitted but not
@@ -142,7 +181,7 @@ public final class CanonicalChart {
         requireSame("DERIVED_LINES", DERIVED_LINES, deriveAll(Map.of()).keySet(),
                 "CanonicalChart.deriveAll(...) emits");
         requireSame("CASH_FLOW_LINES", CASH_FLOW_LINES,
-                deriveCashFlow(Map.of("CASH", 0.0), Map.of("CASH", 0.0)).keySet(),
+                deriveCashFlow(zeroBalanceSheet(), zeroBalanceSheet()).keySet(),
                 "CanonicalChart.deriveCashFlow(...) emits");
         requireSame("LABELS", ALL_KEYS, LABELS.keySet(), "CanonicalChart labels");
         // Every key the chart names is classified as a flow or a stock — except DEBT_SERVICE,
@@ -229,11 +268,12 @@ public final class CanonicalChart {
 
     /**
      * The INDIRECT-METHOD cash-flow statement for {@code current}, derived from its P&amp;L and the
-     * movement of every balance-sheet line against {@code prior}. Returns an EMPTY map when either
-     * side is absent or empty: with a single balance sheet there is no movement, and a fabricated
-     * cash-flow line is exactly the kind of wrong deterministic figure the platform forbids.
-     * {@code current} may be the entered lines alone — {@code PAT} is derived on the spot when it
-     * is not already present.
+     * movement of every balance-sheet line against {@code prior}. Returns an EMPTY map unless BOTH
+     * sides state a complete balance sheet ({@link #BALANCE_SHEET_ANCHORS}): with one balance sheet
+     * there is no movement, and with a P&amp;L-only comparative the movement would be measured
+     * against zeros — a fabricated cash-flow line is exactly the kind of wrong deterministic figure
+     * the platform forbids. {@code current} may be the entered lines alone — {@code PAT} is derived
+     * on the spot when it is not already present.
      *
      * <p>The derivation, on the canonical chart's own lines:
      * <pre>
@@ -264,7 +304,7 @@ public final class CanonicalChart {
     public static Map<String, Double> deriveCashFlow(Map<String, Double> current,
                                                      Map<String, Double> prior) {
         Map<String, Double> d = new LinkedHashMap<>();
-        if (current == null || current.isEmpty() || prior == null || prior.isEmpty()) {
+        if (!hasBalanceSheet(current) || !hasBalanceSheet(prior)) {
             return d;
         }
         double pat = current.containsKey("PAT") ? g(current, "PAT") : g(deriveAll(current), "PAT");
