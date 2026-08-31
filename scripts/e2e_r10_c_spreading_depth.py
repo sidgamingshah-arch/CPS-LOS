@@ -817,12 +817,20 @@ check("the CSV records BOTH FX rates and BOTH provenances on the translated peri
                       for r in fx_rows),
       str(fx_rows[0] if fx_rows else None))
 
+# The failure path of a text/csv endpoint is its own hazard. Spring leaves the mapping's
+# `produces` on the request when the exception handler declares none, so a download endpoint that
+# produces ONLY text/csv cannot render the platform's JSON ApiError and answers a bare 406 instead
+# of the status and the message telling the caller what to fix. These two assertions are what pin
+# that: they check the STATUS and that the message came through, not merely that it was not 200.
 st, hdrs3, body3 = raw_get("/origination/api/applications/APP-NOPE-999/spread/export")
-check("exporting an unknown deal is a clean 404, not an empty file", st == 404, f"{st} {body3[:120]}")
+check("exporting an unknown deal is a clean 404 with a readable message, not a bare 406",
+      st == 404 and "APP-NOPE-999" in body3, f"{st} {body3[:200]}")
+check("...and the 404 body is JSON, not a CSV header row",
+      "text/csv" not in (hdrs3.get("content-type") or ""), str(hdrs3.get("content-type")))
 ref_empty = new_deal("E")
 st, hdrs4, body4 = raw_get(f"/origination/api/applications/{ref_empty}/spread/export")
 check("exporting a deal with NO spread is refused rather than shipping a header-only file",
-      st == 400 and "no financial spread" in body4.lower(), f"{st} {body4[:160]}")
+      st == 400 and "no financial spread" in body4.lower(), f"{st} {body4[:200]}")
 
 st, aud2 = call("GET", f"/origination/api/audit/subject?type=Application&id={ref_s}")
 check("the download is stamped on the audit trail by the deterministic engine",
