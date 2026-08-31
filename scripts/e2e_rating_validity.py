@@ -77,15 +77,31 @@ def plus(iso_date, days):
     return (datetime.date.fromisoformat(iso_date) + datetime.timedelta(days=days)).isoformat()
 
 
+# The REAL spread payload shape, copied from scripts/e2e_smoke.py's `period()` helper. The unit
+# originally invented a flat shape ({"revenue": ..., "ebitda": ...}) which the API rejects: every
+# figure is a provenanced cell under a canonical taxonomy key, and `currency` is MANDATORY per
+# period — origination refuses to mix currencies silently, so a period with no currency 400s before
+# anything is spread. A worker cannot catch this, because workers are barred from running the stack.
+def _cell(v):
+    return {"value": v, "sourceDocument": "Validity_audited_financials.pdf",
+            "sourcePage": "P12", "coordinates": "tbl1", "confidence": 0.97}
+
+
+def _period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": _cell(rev), "COGS": _cell(cogs), "OPERATING_EXPENSES": _cell(opex),
+        "DEPRECIATION": _cell(dep), "INTEREST_EXPENSE": _cell(intexp), "TAX": _cell(tax),
+        "TOTAL_ASSETS": _cell(ta), "CURRENT_ASSETS": _cell(ca), "CASH": _cell(cash),
+        "CURRENT_LIABILITIES": _cell(cl), "SHORT_TERM_DEBT": _cell(std),
+        "LONG_TERM_DEBT": _cell(ltd), "CURRENT_PORTION_LTD": _cell(cpltd),
+        "NET_WORTH": _cell(nw), "CFO": _cell(cfo)}}
+
+
 SPREAD = {"periods": [
-    {"label": "FY2025", "revenue": 5.4e9, "ebitda": 1.05e9, "pat": 0.42e9, "totalDebt": 2.4e9,
-     "totalAssets": 6.4e9, "netWorth": 2.8e9, "currentAssets": 2.7e9, "currentLiabilities": 1.5e9,
-     "cashAndEquivalents": 0.5e9, "interestExpense": 0.18e9, "operatingCashFlow": 0.95e9,
-     "capex": 0.4e9},
-    {"label": "FY2024", "revenue": 5.0e9, "ebitda": 0.94e9, "pat": 0.36e9, "totalDebt": 2.5e9,
-     "totalAssets": 6.0e9, "netWorth": 2.5e9, "currentAssets": 2.5e9, "currentLiabilities": 1.5e9,
-     "cashAndEquivalents": 0.42e9, "interestExpense": 0.19e9, "operatingCashFlow": 0.88e9,
-     "capex": 0.45e9},
+    _period("FY2025", 5.4e9, 3.4e9, 0.95e9, 0.21e9, 0.18e9, 0.13e9,
+            6.4e9, 2.7e9, 0.5e9, 1.5e9, 0.5e9, 1.9e9, 0.2e9, 2.8e9, 0.95e9),
+    _period("FY2024", 5.0e9, 3.2e9, 0.90e9, 0.20e9, 0.19e9, 0.11e9,
+            6.0e9, 2.5e9, 0.42e9, 1.5e9, 0.5e9, 2.0e9, 0.2e9, 2.5e9, 0.88e9),
 ]}
 
 CONFIRMER = "credit.officer"     # the human who confirms the rating -> the SoD counterparty
