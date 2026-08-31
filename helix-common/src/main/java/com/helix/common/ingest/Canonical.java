@@ -79,6 +79,21 @@ public final class Canonical {
     }
 
     /**
+     * A single external credit rating published by a rating agency for an obligor (or one of its
+     * issues). The agency's OWN scale value is carried verbatim ({@code agencyScaleValue}) — it is
+     * deliberately NOT translated here, because the agency-scale → internal-master-ladder notch
+     * equivalence is authored CONFIG (an {@code EXTERNAL_RATING_EQUIVALENCE} master), not connector
+     * code. A value with no authored equivalence must stay UNMAPPED rather than be guessed onto a
+     * nearby grade.
+     */
+    public record IssuerRating(String agencyCode, String agencyName, String subjectName,
+                               String subjectIdentifier, String agencyScaleValue, String ratingType,
+                               String issueIdentifier, String outlook, String ratingAction,
+                               LocalDate ratingAsOf, Boolean solicited, String watchStatus,
+                               Provenance provenance) {
+    }
+
+    /**
      * A news / adverse-media pull for a subject: zero or more stories. Each item is an ADVISORY
      * SIGNAL ONLY — it raises something for a named human to review and never becomes, clears or
      * reopens a {@link ScreeningResult.Hit}. Screening hits carry real dispositions and gate CDD
