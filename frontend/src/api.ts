@@ -2537,3 +2537,117 @@ export const spreadExport = {
     printing.downloadFile(spreadExport.path(ref), actor, notify),
 };
 // ---- end [R10-C] -----------------------------------------------------------------------------
+// ---- [R10-D] RAROC roll-ups (facility -> transaction -> CIF -> group) ---------------------
+// A DETERMINISTIC surface. It QUOTES figures and never recomputes them, and it publishes THREE
+// families that must not be blurred:
+//   * ofRecord  — the AUTHORITATIVE aggregate (each deal's own PricingResult + CapitalResult,
+//                 quoted verbatim and summed from TRANSACTION upward). Quote this one.
+//   * projected — risk-service's GRANULAR per-facility detail. Deterministic, but risk-service
+//                 states its sum need not equal the aggregate, so it carries authoritative=false.
+//   * existing  — the booked / drawn position (exposure book + RAROC tracking + limit ledger).
+// An unreadable upstream is a 502, never an empty roll-up.
+export type RarocQuotedSource = {
+  system: string; artifact: string; recordId: string | null;
+  version: string | null; asOf: string | null;
+};
+export type RarocProjectedFigures = {
+  nominalAmount: number; ead: number; rwa: number; expectedLoss: number; capitalCharge: number;
+  raroc: number; recommendedRate: number; hurdleRaroc: number;
+  rarocBasis: string; rateBasis: string;
+  belowHurdleFacilities: number; facilityCount: number;
+  authoritative: boolean; note: string;
+};
+export type RarocOfRecordFigures = {
+  ead: number; rwa: number; capitalRequired: number; expectedLoss: number; capitalCharge: number;
+  costOfFundsAmount: number; opexAmount: number;
+  raroc: number; recommendedRate: number; hurdleRaroc: number;
+  rarocBasis: string; rateBasis: string;
+  belowHurdleTransactions: number; transactionCount: number;
+  eadDeltaVsGranular: number; rwaDeltaVsGranular: number; rarocDeltaVsGranular: number;
+  authoritative: boolean; note: string;
+};
+export type RarocExistingFigures = {
+  sanctioned: number; utilised: number; available: number;
+  utilisationCoveredFacilities: number; utilisationFacilities: number;
+  bookedEad: number | null; bookedRwa: number | null; bookedCapitalRequired: number | null;
+  actualRaroc: number | null; actualRarocBasis: string;
+  actualRarocCoveredTransactions: number; transactionCount: number;
+  granularityNote: string;
+};
+export type RarocVariance = {
+  eadDelta: number | null; rwaDelta: number | null; capitalDelta: number | null;
+  rarocDelta: number | null; utilisationRate: number; drawdownRate: number;
+  comparable: boolean; note: string;
+};
+export type RarocDealQuoted = {
+  grade: string | null; pd: number; lgd: number;
+  ratingEad: number; capitalEad: number; capitalRwa: number; capitalRequired: number;
+  exposureClass: string | null;
+  pricingEad: number; expectedLoss: number; capitalCharge: number;
+  costOfFundsAmount: number; opexAmount: number;
+  recommendedRate: number; raroc: number; hurdleRaroc: number; belowHurdle: boolean;
+  bookedEad: number; bookedRwa: number; bookedCapitalRequired: number;
+  granularEadDelta: number; granularRwaDelta: number; granularRarocDelta: number;
+  note: string;
+};
+export type RarocRollupNode = {
+  level: string; nodeRef: string; label: string; parentRef: string | null;
+  grade: string | null; currency: string | null;
+  transactionCount: number; facilityCount: number;
+  projected: RarocProjectedFigures;
+  ofRecord: RarocOfRecordFigures | null;
+  existing: RarocExistingFigures;
+  variance: RarocVariance;
+  dealQuoted: RarocDealQuoted | null;
+  sources: RarocQuotedSource[]; children: RarocRollupNode[];
+};
+export type RarocLevelSummary = {
+  level: string; nodeCount: number;
+  projected: RarocProjectedFigures;
+  ofRecord: RarocOfRecordFigures | null;
+  existing: RarocExistingFigures;
+  variance: RarocVariance;
+};
+export type RarocExcludedBucket = {
+  reason: string; label: string; scope: string; level: string; count: number; amount: number;
+};
+export type RarocGradeBand = {
+  grade: string; transactionCount: number;
+  granularEad: number; granularCapitalCharge: number; granularRaroc: number;
+  ofRecordEad: number; ofRecordCapitalCharge: number; ofRecordRaroc: number;
+  ofRecordRarocBasis: string;
+  bookedEad: number | null; actualRaroc: number | null;
+};
+export type RarocRollupView = {
+  basis: string; output: string; population: string; note: string;
+  authoritativeFamily: string;
+  groupRef: string | null; counterpartyRef: string | null; reference: string | null;
+  ladder: string[];
+  levels: RarocLevelSummary[];
+  tree: RarocRollupNode[];
+  gradeBands: RarocGradeBand[];
+  excluded: RarocExcludedBucket[]; excludedCount: number; excludedAmount: number;
+  scannedTransactions: number; scannedBookedEad: number;
+  rolledTransactions: number; rolledFacilities: number;
+  maxTransactions: number;
+  sources: RarocQuotedSource[];
+  deterministic: boolean; quotedNotRecomputed: boolean; computedAt: string;
+};
+export const rarocRollup = {
+  // A named actor is REQUIRED (the run is stamped into the append-only audit trail) and must hold
+  // a report-run role — same governance as reports.run and ratingTransitions.matrix.
+  view: (actor: string, q?: {
+    groupRef?: string; counterpartyRef?: string; reference?: string;
+    output?: "DETAILED" | "SUMMARY";
+  }) => {
+    const p = new URLSearchParams();
+    if (q?.groupRef) p.set("groupRef", q.groupRef);
+    if (q?.counterpartyRef) p.set("counterpartyRef", q.counterpartyRef);
+    if (q?.reference) p.set("reference", q.reference);
+    if (q?.output) p.set("output", q.output);
+    const qs = p.toString();
+    return call<RarocRollupView>(
+      "/portfolio/api/raroc-rollup" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+};
+// ---- [R10-D] end ---------------------------------------------------------------------------

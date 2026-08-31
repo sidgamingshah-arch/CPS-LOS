@@ -62,6 +62,9 @@ import Casework from "./pages/Casework";
 import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
 import RatingTransitions from "./pages/RatingTransitions";
+// ---- [R10-D] RAROC roll-ups ----
+import RarocRollup from "./pages/RarocRollup";
+// ---- [R10-D] end ----
 // ---- [R9-D] Company Rating report (per-obligor rating document) ----
 import CompanyRating from "./pages/CompanyRating";
 // ---- [R9-D] end ----
@@ -228,6 +231,14 @@ NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
   .push({ key: "ratingmodifiers", label: "Rating Modifiers" });
 // ---- [R10-A] end ----
 
+// ---- [R10-D] RAROC roll-ups — registered by APPENDING to the owning group rather than editing
+// the literal above, so parallel additions here merge without conflict. Deliberately NOT added to
+// AI_BY_NAV: this is a DETERMINISTIC report that quotes figures of record, with no AI in the path,
+// so it must stay reachable with every AI capability switched off.
+NAV_GROUPS.find((g) => g.title === "Portfolio & Monitoring")?.items
+  .push({ key: "rarocrollup", label: "RAROC Roll-ups" });
+// ---- [R10-D] end ----
+
 /** Flat key→label lookup derived from the groups (topbar title). */
 const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
@@ -344,6 +355,11 @@ CRUMB["ratingmodifiers"] = "Parent / government / guarantee support uplift + cre
   + "code) · propose moves NOTHING · a different named human confirms, within the same per-actor "
   + "notch authority an override needs · model grade never touched";
 // ---- [R10-A] end ----
+// ---- [R10-D] RAROC roll-ups — crumb appended, not edited into the map above ----
+CRUMB["rarocrollup"] = "RAROC roll-up · facility → transaction → CIF → group · detailed/summary · "
+  + "of-record aggregate vs granular per-facility vs booked/drawn · quoted from the source of "
+  + "record, never recomputed · deterministic, read-only";
+// ---- [R10-D] end ----
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
@@ -710,6 +726,9 @@ export default function App() {
             {view === "mis" && <Mis />}
             {view === "reportbuilder" && <ReportBuilder />}
             {view === "ratingtransitions" && <RatingTransitions />}
+            {/* ---- [R10-D] ---- */}
+            {view === "rarocrollup" && <RarocRollup />}
+            {/* ---- [R10-D] end ---- */}
             {/* ---- [R9-D] ---- */}
             {view === "companyrating" && <CompanyRating />}
             {/* ---- [R9-D] end ---- */}
