@@ -132,6 +132,18 @@ public class Counterparty {
     private String droppedReason;
     private Instant lastActivityAt;
 
+    // ---- relending to a closed obligor (R10-F) ----
+    // Set ONLY by the governed reopen transition (CounterpartyLifecycleService.relend), which is
+    // the sole path out of the CLOSED terminal. Mirrors the existing verifiedBy/verifiedAt pair:
+    // the record itself says who brought the relationship back for new business, and why, without
+    // joining the lifecycle history. All three are nullable — a relationship that was never
+    // reopened has no truthful value to default to.
+    @Column(length = 60)
+    private String reopenedBy;
+    private Instant reopenedAt;
+    @Column(length = 1000)
+    private String reopenReason;
+
     // ======================= Extended borrower profile (R4-D) =======================
     // The stored fields behind the seven config-governed profile tabs. Whether a tab is
     // MANDATORY (and which fields count toward completeness) is DATA in the BORROWER_PROFILE_POLICY

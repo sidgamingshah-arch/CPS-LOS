@@ -67,5 +67,11 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # READ-ONLY: the deal book behind a segment reclassification's impact assessment (R10-F).
+  # A segment change re-resolves the scoring model and the financial template, so the platform has
+  # to know which deals it would invalidate before allowing it. counterparty-service never WRITES
+  # to origination-service; the resulting re-rate flags are stored here and published as a read.
+  origination-service:
+    base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
