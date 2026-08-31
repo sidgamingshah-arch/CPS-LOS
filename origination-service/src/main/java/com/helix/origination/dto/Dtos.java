@@ -283,18 +283,18 @@ public final class Dtos {
              *  table without recomputing anything — each period's native line values, quoted verbatim.
              *  Additive field; consumers that ignore it see byte-identical behaviour. */
             List<PeriodFinancials> periodFinancials,
-            /** Provenance for {@code latestFinancials} / {@code ratios} above: the latest period's
-             *  length in months and the factor its FLOW lines were annualised by before the ratios
-             *  were computed. 12 / 1.0 (or null on a period spread before the length was captured)
-             *  means those figures are the statement's own.
-             *  <p>This field exists because the two financial views in this envelope are on
-             *  DIFFERENT bases and a renderer cannot tell from the maps alone: {@code
-             *  latestFinancials} is ANNUALISED (it is the rating/pricing feed, so a part-year
-             *  period's flows are a restated run-rate) while {@code periodFinancials} is quoted
-             *  verbatim AS REPORTED. Printing them side by side without saying so is how a stub
-             *  period's doubled revenue ends up in a credit paper contradicting its own trend
-             *  table — each {@link PeriodFinancials} row carries the same two fields so a
-             *  multi-year table can label every column. */
+            /** The latest period's length in months and the factor its FLOW lines were annualised
+             *  by before {@code ratios} was computed. 12 / 1.0 (or null on a period spread before
+             *  the length was captured) means the ratios are the statement's own.
+             *  <p>This envelope mirrors the SPREAD GRID: {@code latestFinancials} and
+             *  {@code periodFinancials} are LINES quoted AS REPORTED (they reconcile to the source
+             *  statement, which is what every consumer's "quoted verbatim" caption promises) while
+             *  {@code ratios} is the authoritative set, computed on the ANNUALISED footing because
+             *  those are the ratios the grade and the covenant norms were set against. These two
+             *  fields are what let a renderer state the relationship — "6m stub, flows annualised
+             *  ×2.0 for the ratios" — instead of printing a reported revenue beside a ratio it
+             *  cannot be divided into. Each {@link PeriodFinancials} row carries the same pair, so
+             *  a multi-year table can label every column. */
             Integer latestPeriodMonths, Double latestAnnualisationFactor) {
     }
 

@@ -642,13 +642,20 @@ public class OriginationService {
             }
 
             // ---- the FLOW rate. A statement translation puts P&L lines at the PERIOD AVERAGE rate
-            // and closing balances at the closing rate. Priority:
+            // and closing balances at the closing rate. Priority — deliberately in the SAME order
+            // as the closing rate above, supplied-first:
             //   1. explicit analyst average (SUPPLIED)
-            //   2. 1.0 when currencies match (SAME_CURRENCY)
-            //   3. the analyst's own CLOSING rate, when they supplied one and no average
+            //   2. the analyst's own CLOSING rate, when they supplied one and no average
             //      (CLOSING_FALLBACK) — an analyst who overrides the rate is overriding the pair,
             //      and pairing their closing rate with the master's average would restate the P&L
             //      and the balance sheet on two unrelated bases. Their number wins for both legs.
+            //      This test sits ABOVE the same-currency test to MIRROR the closing branch: the
+            //      presentation currency defaults to period 0's own, so period 0 is almost always
+            //      "same currency", and checking that first would translate its stocks at the
+            //      supplied rate while quietly leaving its P&L at 1.0 — one statement on two bases,
+            //      from a caller who asked for one rate. (It would also silently change the
+            //      pre-split behaviour, where a supplied rate applied to every line.)
+            //   3. 1.0 when currencies match and no rate was supplied (SAME_CURRENCY)
             //   4. the average the dated FX_RATE master states as at the period-end (AVERAGE_MASTER)
             //   5. the CLOSING rate resolved above, recorded as such (CLOSING_FALLBACK)
             // Neither fallback invents a rate — each is a rate that was actually resolved, applied
@@ -662,12 +669,15 @@ public class OriginationService {
                 }
                 fxFlow = p.fxAverageRate();
                 fxFlowSource = "SUPPLIED";
+            } else if (p.fxToPresentation() != null) {
+                // CLOSING_FALLBACK even when the currencies match: the provenance must name the
+                // rate that was actually APPLIED to the flows, and that is the analyst's closing
+                // rate, not 1.0. Calling it SAME_CURRENCY here would read as "untranslated".
+                fxFlow = fxToPres;
+                fxFlowSource = "CLOSING_FALLBACK";
             } else if (sameCurrency) {
                 fxFlow = 1.0;
                 fxFlowSource = "SAME_CURRENCY";
-            } else if (p.fxToPresentation() != null) {
-                fxFlow = fxToPres;
-                fxFlowSource = "CLOSING_FALLBACK";
             } else {
                 // Reachable ONLY after the closing branch above took its lookup path (not supplied,
                 // not same-currency), so datedFx is populated. Guarded anyway: a future edit that
@@ -1589,7 +1599,14 @@ public class OriginationService {
             // Order: canonical input, canonical derived, the cash-flow statement, then any template
             // extra input/derived lines. A cash-flow line is absent on a period with no prior
             // period, and the ordered read simply skips a key that has no cell.
-            List<String> ordered = new ArrayList<>(CanonicalTaxonomy.INPUT_LINES);
+            // A SET, not a list: the read below emits one row per entry, so a key appearing twice
+            // emits the SAME cell twice — a duplicated grid row, a duplicated CSV row, and a
+            // ratio-set input map that looks fine because the second put overwrites the first. A
+            // template APPROVED BEFORE a key became canonical is exactly how that happens (the
+            // authoring gate now rejects the collision, but it cannot un-approve a live master),
+            // and so is a template that declares one key twice. First position wins, which keeps
+            // the canonical chart order for every canonical key.
+            java.util.Set<String> ordered = new java.util.LinkedHashSet<>(CanonicalTaxonomy.INPUT_LINES);
             ordered.addAll(CanonicalTaxonomy.DERIVED_LINES);
             ordered.addAll(CanonicalTaxonomy.CASH_FLOW_LINES);
             for (var l : tmpl.extraInputs()) ordered.add(l.key());
@@ -1763,6 +1780,21 @@ public class OriginationService {
      * average (or the analyst supplied one), in which case {@code fxFlowRateSource} says so.
      * A line the canonical chart does not classify takes the closing rate, the conservative choice
      * for an unknown line, and one that is byte-identical whenever the rates agree.
+     *
+     * <p>A two-rate translation cannot make every COMPOSITE line equal the sum of its translated
+     * parts, and pretending otherwise is what puts a plug line into a real statement. The two
+     * composites are handled explicitly rather than left to chance:
+     * <ul>
+     *   <li>{@code DEBT_SERVICE} = interest (a flow) + current portion of LTD (a stock) is
+     *       RE-DERIVED from the two translated components, so the coverage denominator on the
+     *       presentation grid is the sum of the rows above it. Same treatment annualisation gives
+     *       it, for the same reason.</li>
+     *   <li>The cash-flow statement is translated WHOLE at the closing rate, deliberately NOT
+     *       re-derived from its translated components. That is what keeps {@code CFO + CFI + CFF}
+     *       still equal to the movement in the translated {@code CASH} balance. Re-deriving
+     *       {@code CFO_INDIRECT} from an average-rate PAT would break that tie and require an
+     *       "effect of exchange rate changes on cash" plug — a figure nobody reported.</li>
+     * </ul>
      */
     private Map<String, Double> normalise(Map<String, Double> values, FinancialPeriod p) {
         return normalise(values, p.effectiveStockRate(), p.effectiveFlowRate());
@@ -1773,11 +1805,20 @@ public class OriginationService {
         Map<String, Double> out = new LinkedHashMap<>();
         for (var e : values.entrySet()) {
             // Only the P&L takes the average rate. Everything else — balance-sheet stocks, the
-            // cash-flow statement, DEBT_SERVICE (a flow plus a stock) and any unclassified template
-            // line — takes the closing rate, which is what keeps the translated cash-flow statement
-            // reconciling to the movement in the translated CASH balance instead of needing a plug.
+            // cash-flow statement and any unclassified template line — takes the closing rate,
+            // which is what keeps the translated cash-flow statement reconciling to the movement in
+            // the translated CASH balance instead of needing a plug.
             double rate = CanonicalTaxonomy.isAverageRateTranslated(e.getKey()) ? flowRate : stockRate;
             out.put(e.getKey(), Math.round(e.getValue() * rate * 100.0) / 100.0);
+        }
+        // DEBT_SERVICE re-derived from the translated components, so the presentation grid's
+        // coverage denominator adds up. Only when both legs are on the grid: with one of them
+        // absent the reported total is the better answer, and a partial re-derivation would
+        // silently drop the missing leg.
+        Double interest = out.get("INTEREST_EXPENSE");
+        Double cpltd = out.get("CURRENT_PORTION_LTD");
+        if (out.containsKey("DEBT_SERVICE") && interest != null && cpltd != null) {
+            out.put("DEBT_SERVICE", Math.round((interest + cpltd) * 100.0) / 100.0);
         }
         return out;
     }
@@ -2176,22 +2217,9 @@ public class OriginationService {
                 c.getMarketValue(), c.getHaircut(), c.effectiveValue(), c.getPerfectionStatus(),
                 c.getValuationDate() == null ? null : c.getValuationDate().toString(), c.getOwner())).toList();
 
-        // ONE credit-inputs read, not two. It re-reads every period's cells, annualises them and
-        // re-evaluates the resolved template's derived lines, so calling it twice for two fields of
-        // the same snapshot doubled all of that — and, worse, took the two halves from two separate
-        // reads of the same transaction.
-        CreditInputs ci = creditInputs(reference);
-        Map<String, Double> latest = ci.latestFinancials();
-        Map<String, Double> ratios = ci.ratios();
-
         // Multi-period trend feed (latest first, ordinal-ascending == most-recent-first, matching the
         // authoritative latest-period selection). Native line values quoted verbatim — no recomputation;
         // a CAM's financial-trend section renders these, the figure path is untouched.
-        //
-        // Note the deliberate ASYMMETRY, which is why each row carries its own period length and
-        // factor: `latest` above is the rating/pricing feed and is therefore ANNUALISED, while
-        // these rows are AS REPORTED so they reconcile to the source statement. A renderer that
-        // prints both must say which is which, and now it can.
         List<PeriodFinancials> periodFin = new ArrayList<>();
         for (FinancialPeriod p : periods.findByApplicationIdOrderByOrdinalAsc(app.getId())) {
             Map<String, Double> values = new LinkedHashMap<>();
@@ -2201,6 +2229,28 @@ public class OriginationService {
             periodFin.add(new PeriodFinancials(p.getLabel(), p.getCurrency(), values,
                     p.getPeriodMonths(), p.getAnnualisationFactor()));
         }
+
+        // This envelope mirrors the SPREAD GRID contract that /analysis already ships, rather than
+        // the rating feed: LINES are quoted AS REPORTED and RATIOS are the ratio set of record.
+        //   * latestFinancials is the latest period's reported figures — the same map as
+        //     periodFinancials[0], so a CAM's summary block and its multi-year trend table cannot
+        //     print two different revenues under one "quoted verbatim" caption. Every consumer of
+        //     this field renders narrative under exactly that caption; none of them computes a
+        //     figure from it (the figure path is /credit-inputs, which IS annualised).
+        //   * ratios stay the authoritative set, computed on the ANNUALISED footing, because they
+        //     are the ratios the grade and the covenant norms were set against — quoting a stub
+        //     period's un-annualised leverage beside a grade computed on the annualised one would
+        //     be the worse inconsistency.
+        // latestPeriodMonths / latestAnnualisationFactor are what let a renderer explain the two:
+        // "6m stub, flows annualised ×2.0 for the ratios".
+        //
+        // ONE credit-inputs read, for the ratios and that provenance. It was called TWICE before
+        // (once per field), and it re-reads every period, annualises it and re-evaluates the
+        // resolved template each time — two halves of one snapshot taken from two separate reads.
+        CreditInputs ci = creditInputs(reference);
+        Map<String, Double> latest = periodFin.isEmpty()
+                ? Map.of() : periodFin.get(0).values();
+        Map<String, Double> ratios = ci.ratios();
 
         return new DealEnvelope(reference, app.getCounterpartyName(), app.getJurisdiction(), app.getSegment(),
                 totalProposed, app.getCurrency(), app.getTenorMonths(),

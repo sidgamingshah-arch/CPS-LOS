@@ -589,6 +589,41 @@ check("the two rates really are different in the output (the split is not cosmet
 check("ratios are unit-free, so the FX period's ratios are unaffected by translation",
       approx(pfx["ratios"].get("CURRENT_RATIO"), 2.3e9 / 1.45e9, 0.002),
       str(pfx["ratios"].get("CURRENT_RATIO")))
+# DEBT_SERVICE is interest (a FLOW, average rate) + current portion of LTD (a STOCK, closing rate),
+# so no single rate makes it equal the sum of the two rows above it on the presentation grid. It is
+# RE-DERIVED from the translated components — the same treatment annualisation gives it — so the
+# coverage denominator a reader can see actually adds up. Translating the native total at the
+# closing rate would print 0.36 x 83.4 = 30.024bn against components summing to 29.8bn.
+check("DEBT_SERVICE on the presentation grid ADDS UP: translated interest (0.16 x 82.0) + "
+      "translated CPLTD (0.2 x 83.4) = 29.8bn, not the native total at the closing rate",
+      approx(pv.get("DEBT_SERVICE"),
+             pv.get("INTEREST_EXPENSE") + pv.get("CURRENT_PORTION_LTD"), 0.02)
+      and approx(pv.get("DEBT_SERVICE"), 0.16e9 * AVG + 0.2e9 * CLOSE, 1.0),
+      f"{pv.get('DEBT_SERVICE')} vs {pv.get('INTEREST_EXPENSE')} + {pv.get('CURRENT_PORTION_LTD')}")
+# The two rates are resolved in the SAME priority order, supplied-first. A period whose currency
+# already IS the presentation currency but that carries an analyst-supplied rate must translate
+# BOTH legs at that rate: checking same-currency first would leave the P&L at 1.0 while the balance
+# sheet moved — one statement on two bases, from a caller who supplied one rate.
+ref_sup = new_deal("SUP")
+st, asup = call("POST", f"/origination/api/applications/{ref_sup}/spread", {
+    "presentationCurrency": "INR",
+    "periods": [period("FY2024", statement(), periodEnd="2024-03-31", fxToPresentation=1.05)]},
+    actor="analyst.user")
+asup = must(st, asup, "same-currency supplied-rate spread")
+psup = per_label(asup, "FY2024")
+check("a supplied rate wins for BOTH legs even when the currencies match",
+      approx(psup.get("fxToPresentation"), 1.05, 1e-9)
+      and approx(psup.get("fxFlowRate"), 1.05, 1e-9),
+      f"{psup.get('fxToPresentation')} {psup.get('fxFlowRate')} {psup.get('fxFlowRateSource')}")
+check("...and the provenance names the rate actually APPLIED to the flows, not 'untranslated'",
+      psup.get("fxRateSource") == "SUPPLIED"
+      and psup.get("fxFlowRateSource") == "CLOSING_FALLBACK",
+      f"{psup.get('fxRateSource')} {psup.get('fxFlowRateSource')}")
+check("so a P&L line and a balance-sheet line are on ONE basis (both x 1.05)",
+      approx(psup["presentationValues"].get("REVENUE"), 5.0e9 * 1.05, 1.0)
+      and approx(psup["presentationValues"].get("NET_WORTH"), 3.3e9 * 1.05, 1.0),
+      f"{psup['presentationValues'].get('REVENUE')} "
+      f"{psup['presentationValues'].get('NET_WORTH')}")
 check("no cash-flow statement across a currency change — a movement in mixed units is "
       "meaningless, so none is fabricated",
       cell(per_label(afx, "FY2024"), "CFO_INDIRECT") is None,
