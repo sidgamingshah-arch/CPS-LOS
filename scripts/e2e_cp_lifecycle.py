@@ -451,6 +451,13 @@ st, self_ap = decide(cp_id, p0["id"], "approve", "mine", "rm.user")
 check("the proposer cannot approve their own reclassification (SoD, 403)", st == 403, f"{st}")
 check("the 403 is a segregation-of-duties refusal, not a role refusal",
       "Segregation of duties" in msg(self_ap) and "rm.user" in msg(self_ap), msg(self_ap))
+# X-Actor is a free-text header. A case-SENSITIVE name comparison would let the shift key defeat
+# the segregation, so this check is equalsIgnoreCase like every other name-equality SoD gate in the
+# platform (CadService / MerService / NotingService / AnnexureService / MonitoringArtifactService).
+st, self_ap_cased = decide(cp_id, p0["id"], "approve", "mine, differently cased", "RM.User")
+check("SoD is case-insensitive on the actor name — 'RM.User' may not approve what 'rm.user' "
+      "proposed, and the refusal is still the SEGREGATION one (not a role miss)",
+      st == 403 and "Segregation of duties" in msg(self_ap_cased), f"{st} {msg(self_ap_cased)}")
 st, wrong_role = decide(cp_id, p0["id"], "approve", "ok", "rm.head")
 check("an actor outside the CONFIG approverRoles cannot approve (403)", st == 403, f"{st}")
 check("the role refusal cites the policy master's approverRoles",
@@ -555,6 +562,24 @@ open_only = must(st, open_only, "open flags")
 check("the cross-counterparty flag read (the surface risk/origination consult) filters by status",
       all(f["status"] == "OPEN" for f in open_only)
       and {ref_a, ref_b} <= {f["applicationRef"] for f in open_only}, str(len(open_only)))
+# That read spans EVERY obligor in the book and the register grows with every reclassification, so
+# "no predicate" must not mean "no limit" — the whole table on a maximum-pool-size:1 SQLite
+# connection is the same failure helix-common's audit reads avoid with findTop200/findTop1000.
+st, page0 = call("GET", "/counterparty/api/rerate-flags?limit=1")
+page0 = must(st, page0, "flag register page 0")
+check("the unfiltered cross-obligor register read is BOUNDED, newest-first — it never materialises "
+      "the whole flag table on the service's single SQLite connection",
+      len(page0) == 1, str(len(page0)))
+# Bounded is not enough: this register is how risk/origination LEARN a deal's basis is stale, so a
+# consumer handed a silently clipped first page would conclude the deals it never saw are NOT
+# stale — a bound that lies in the unsafe direction. So the bound is a PAGE, and the whole register
+# is walkable.
+st, page1 = call("GET", "/counterparty/api/rerate-flags?limit=1&page=1")
+page1 = must(st, page1, "flag register page 1")
+check("...and PAGED rather than clipped: page 1 returns the NEXT row, so the whole register is "
+      "walkable and no flagged deal is unreachable through the endpoint",
+      len(page1) == 1 and len(page0) == 1 and page1[0]["id"] != page0[0]["id"],
+      f"{[f['id'] for f in page0]} then {[f['id'] for f in page1]}")
 check("open flags surface as ADVISORIES on the lifecycle read, never as new-business blockers",
       len(lifecycle(cp_id)["openFlags"]) == 3 and new_business(cp_id)["eligible"] is True
       and any("re-rate" in a for a in new_business(cp_id)["advisories"]),
@@ -833,6 +858,17 @@ check("the refusal reuses the existing re-KYC / BORROWER_PROFILE_POLICY machiner
       "kycStatus=" in msg(stale) and "borrower-profile tab(s) incomplete" in msg(stale), msg(stale))
 check("the refused relend left the obligor CLOSED",
       get_cp(cp4_id)["lifecycleStatus"] == "CLOSED", str(get_cp(cp4_id).get("lifecycleStatus")))
+# Reopening a closed obligor is a NAMED SIGN-OFF, so it takes the HARD role gate — ActorDirectory's
+# own javadoc draws that line ("money movement and named sign-offs must use the HARD require").
+# An actor the directory positively does NOT recognise is denied, not waved through on the soft
+# first-line semantics. Asserted on cp4, which is ALSO blocked on freshness, so a directory outage
+# (fail-open, by platform posture) answers 409 rather than reopening anything.
+st, unroled = relend(cp4_id, "an actor with no ACTOR_ROLE record tries to re-engage",
+                     "unroled.ghost")
+check("an actor the ACTOR_ROLE directory does not recognise cannot relend (403) — an unregistered "
+      "X-Actor value is not a licence to reopen a closed obligor",
+      st == 403 and "no role in the ACTOR_ROLE directory" in msg(unroled),
+      f"{st} {msg(unroled)}")
 # The published gate has to answer the question a caller actually asks — "would POST /relend
 # succeed right now?" — not just "is this closure category permitted?". This closure IS permitted
 # (COMMERCIAL_EXIT) and the relend still 409s above, so relendable MUST be false.

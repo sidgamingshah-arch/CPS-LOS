@@ -4,9 +4,11 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -29,10 +31,28 @@ public class DealClient {
 
     private static final Logger log = LoggerFactory.getLogger(DealClient.class);
 
+    /**
+     * Deliberately short, and load-bearing for the fail-closed design above.
+     *
+     * <p>A plain {@code RestClient.builder()} bypasses Boot's configured builder, so the JDK client
+     * underneath has NO read timeout at all — and a black-holed origination-service (SYN dropped
+     * rather than refused) is not the same failure as a refused connection. Without these, the
+     * refusal this class exists to raise never arrives: {@code propose} / {@code approve} park a
+     * request thread indefinitely instead of converging on the {@code BAD_GATEWAY} that tells the
+     * approver to retry when the deal book is readable. Same reasoning, same numbers, as
+     * risk-service's {@code PortfolioReadClient} and portfolio-service's {@code RarocSourceClient}.
+     * </p>
+     */
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+
     private final RestClient client;
 
     public DealClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(CONNECT_TIMEOUT);
+        factory.setReadTimeout(READ_TIMEOUT);
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 
     /** The subset of origination's LoanApplication this unit reasons about. */

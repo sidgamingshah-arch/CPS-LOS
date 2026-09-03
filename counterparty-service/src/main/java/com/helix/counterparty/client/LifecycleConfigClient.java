@@ -5,9 +5,11 @@ import com.helix.counterparty.client.ConfigMasterClient.MasterRecordDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,7 +40,14 @@ public class LifecycleConfigClient {
     public LifecycleConfigClient(ConfigMasterClient masters,
                                  @Value("${helix.config-service.base-url}") String baseUrl) {
         this.masters = masters;
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        // A plain RestClient.builder() bypasses Boot's configured builder, leaving the JDK client
+        // with NO read timeout: a black-holed config-service would hang the reclassification
+        // PROPOSE on the CODE_VALUE/SEGMENT lookup instead of degrading to the documented
+        // Enums.Segment fallback. Same numbers as risk-service's PortfolioReadClient.
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(2));
+        factory.setReadTimeout(Duration.ofSeconds(5));
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 
     /**

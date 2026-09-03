@@ -126,8 +126,18 @@ public class CounterpartyLifecycleController {
      */
     @GetMapping("/rerate-flags")
     public List<RerateFlagView> flags(@RequestParam(required = false) String applicationRef,
-                                      @RequestParam(required = false) String status) {
-        return lifecycle.searchFlags(applicationRef, status);
+                                      @RequestParam(required = false) String status,
+                                      @RequestParam(required = false) Integer limit,
+                                      @RequestParam(required = false) Integer page) {
+        // A read with no applicationRef spans every obligor in the book, so it is PAGED (newest
+        // first, `limit` default 500 / ceiling 2000, 0-based `page`) rather than materialising the
+        // whole register on this service's single SQLite connection — the same bound helix-common's
+        // audit reads apply. PAGED and not merely capped on purpose: this is the surface
+        // risk/origination consult to learn a deal's basis is stale, and a consumer handed a
+        // silently clipped first page would conclude the deals it never saw are NOT stale. Walk it
+        // (page 0, 1, 2 … until a short page) to sweep the whole register. A read scoped to one
+        // application is naturally bounded and is returned whole.
+        return lifecycle.searchFlags(applicationRef, status, limit, page);
     }
 
     /** Human clears a flag once the deal has actually been re-rated / re-spread / reviewed. */

@@ -23,6 +23,8 @@ import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.entity.CounterpartyLifecycleEvent;
 import com.helix.counterparty.entity.DealRerateFlag;
 import com.helix.counterparty.entity.SegmentReclassification;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -75,6 +77,8 @@ import java.util.TreeSet;
  */
 @Service
 public class CounterpartyLifecycleService {
+
+    private static final Logger log = LoggerFactory.getLogger(CounterpartyLifecycleService.class);
 
     private static final String OBLIGOR = "OBLIGOR";
     private static final String CLOSED = "CLOSED";
@@ -333,8 +337,10 @@ public class CounterpartyLifecycleService {
         return store.flagsFor(counterpartyId).stream().map(this::flagView).toList();
     }
 
-    public List<RerateFlagView> searchFlags(String applicationRef, String status) {
-        return store.searchFlags(applicationRef, status).stream().map(this::flagView).toList();
+    public List<RerateFlagView> searchFlags(String applicationRef, String status, Integer limit,
+                                            Integer page) {
+        return store.searchFlags(applicationRef, status, limit, page).stream()
+                .map(this::flagView).toList();
     }
 
     /**
@@ -663,13 +669,22 @@ public class CounterpartyLifecycleService {
         return r;
     }
 
-    /** Maker != checker. 403, never 400 — this is an autonomy/segregation boundary. */
+    /**
+     * Maker != checker. 403, never 400 — this is an autonomy/segregation boundary.
+     *
+     * <p>The comparison is CASE-INSENSITIVE, which is the platform's prevailing convention for a
+     * name-equality SoD check ({@code CadService.approveDeviation}, {@code MerService.verify},
+     * {@code NotingService}, {@code AnnexureService}, {@code MonitoringArtifactService}, …). It has
+     * to be: {@code X-Actor} is a free-text header, so a case-sensitive {@code equals} would let
+     * {@code RM.User} approve a proposal {@code rm.user} made — the segregation defeated by the
+     * shift key. Nothing in the platform treats actor names as case-distinct identities.</p>
+     */
     private void requireDifferentHuman(String actor, String maker, String what) {
         if (maker == null || maker.isBlank()) {
             throw ApiException.forbiddenAutonomy("Segregation of duties cannot be verified: "
                     + what + ", but no named maker is recorded");
         }
-        if (maker.equals(actor)) {
+        if (maker.equalsIgnoreCase(actor)) {
             throw ApiException.forbiddenAutonomy("Segregation of duties: " + what + " (" + maker + ")");
         }
     }
@@ -680,10 +695,41 @@ public class CounterpartyLifecycleService {
     }
 
     /**
-     * Config-driven role gate over any role list on a policy master. Narrows ONLY for a role the
-     * directory positively recognises — an unroled actor or a directory outage stays permissive,
-     * mirroring {@code ActorDirectory.requireRecognised}. The permitted roles are DATA on the policy
-     * master, so no new {@code ProtectedAction} is minted for this workflow.
+     * Config-driven role gate over any role list on a policy master. The permitted roles are DATA on
+     * the policy master, so no new {@code ProtectedAction} is minted for this workflow.
+     *
+     * <p><b>This is a HARD gate, not the soft one.</b> {@code ActorDirectory}'s own javadoc draws
+     * the line explicitly: {@code requireRecognised} is the SOFT gate for "broad first-line actions
+     * where the intent is keep the wrong line of defence OUT", and "money movement and named
+     * sign-offs must use the HARD {@code require} instead". Every caller of this method IS a named
+     * sign-off — approving a segment reclassification (which re-points the scorecard and the
+     * financial template for a whole obligor), reopening a CLOSED obligor for new business, and
+     * clearing a re-rate flag (the only mitigation this unit has for a stale rating basis). So an
+     * actor the directory positively does NOT recognise — an empty role set from a HEALTHY
+     * directory — is DENIED, exactly as {@code ActorDirectory.require} denies it: "an actor that is
+     * simply absent from a HEALTHY directory is denied — that is the point of a directory". The
+     * inherited draft returned early on the empty set (soft semantics), which let any unregistered
+     * {@code X-Actor} value approve a reclassification, reopen a closed obligor or clear a flag.</p>
+     *
+     * <p>A directory OUTAGE ({@code rolesFor} returns null — no ACTOR_ROLE snapshot ever fetched)
+     * still fails OPEN with a WARN, which is the platform-wide posture: blocking every named human
+     * because config-service is restarting is the wrong failure mode, and the name-equality SoD
+     * layer above still applies. Fail-closed on outage is opted into globally through
+     * {@code helix.rbac.fail-closed-default}, which {@code rolesFor} honours by throwing before it
+     * ever returns null.</p>
+     *
+     * <p><b>Two residuals, inherited from {@code ActorDirectory} and shared with every other HARD
+     * gate in the platform</b> — recorded here so they are not rediscovered as defects of this
+     * workflow. (1) A HEALTHY directory that is present but EMPTY (an ACTOR_ROLE master never
+     * seeded, or every record still awaiting maker-checker approval) yields an empty role set for
+     * every actor, so it denies everybody; {@code records()} returns {@code List.of()} rather than
+     * null in that case and there is no public way to tell it from "this actor is absent".
+     * {@code ActorDirectory.require} behaves identically, so distinguishing the two belongs in
+     * helix-common, not in a per-workflow copy of the rule. (2) {@code rolesFor} matches
+     * {@code recordKey} with case-SENSITIVE equality, while the SoD check above is deliberately
+     * case-insensitive, so {@code X-Actor: CRO} for a directory entry {@code cro} resolves to NO
+     * roles and is denied here. That errs in the safe direction (deny, not admit) and is the same
+     * answer {@code require} gives.</p>
      *
      * <p>{@code policyKey} is named in the refusal so the operator knows which list to look at: the
      * same gate guards approving a reclassification ({@code approverRoles}), reopening a closed
@@ -695,17 +741,23 @@ public class CounterpartyLifecycleService {
                                      String what) {
         List<String> allowed = strings(policy, policyKey);
         if (allowed.isEmpty()) {
+            // The policy names no restriction for this act — an empty list is an admin statement,
+            // not a missing one, and must not be read as "deny everybody".
             return;
         }
         Set<String> held = roles.rolesFor(actor);
-        if (held == null || held.isEmpty()) {
+        if (held == null) {
+            log.warn("ACTOR_ROLE directory unavailable and no snapshot cached — allowing '{}' to {} "
+                    + "(fail-open; the maker != checker gate still applies)", actor, what);
             return;
         }
         if (held.stream().anyMatch(h -> containsCi(allowed, h))) {
             return;
         }
-        throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds only roles outside those "
-                + "permitted to " + what + " (needs one of " + allowed + ", has " + held
+        throw ApiException.forbiddenAutonomy("Actor '" + actor + "' " + (held.isEmpty()
+                ? "holds no role in the ACTOR_ROLE directory, so is not authorised to "
+                : "holds only roles outside those permitted to ")
+                + what + " (needs one of " + allowed + ", has " + held
                 + ") — see the policy master's " + policyKey);
     }
 
@@ -873,7 +925,7 @@ public class CounterpartyLifecycleService {
         return out;
     }
 
-    /** A history row paired with its real {@link Instant}, so the merge sorts chronologically. */
+    /** A history row paired with its real {@link java.time.Instant}, so the merge sorts chronologically. */
     private record Timed(java.time.Instant at, LifecycleEventView view) {
     }
 

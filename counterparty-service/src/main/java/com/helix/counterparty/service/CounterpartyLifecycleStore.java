@@ -12,12 +12,16 @@ import com.helix.counterparty.repo.CounterpartyLifecycleEventRepository;
 import com.helix.counterparty.repo.CounterpartyRepository;
 import com.helix.counterparty.repo.DealRerateFlagRepository;
 import com.helix.counterparty.repo.SegmentReclassificationRepository;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -42,6 +46,11 @@ public class CounterpartyLifecycleStore {
     static final String SUBJECT = "Counterparty";
     /** Audit event stamped by {@code CounterpartyService.close} — the closure this unit reads back. */
     static final String CLOSED_EVENT = "COUNTERPARTY_CLOSED";
+
+    /** Default page for the unfiltered cross-obligor flag register (see {@link #searchFlags}). */
+    private static final int DEFAULT_FLAG_PAGE = 500;
+    /** Hard ceiling a consumer may ask for on that register, however large a {@code limit} it sends. */
+    private static final int MAX_FLAG_PAGE = 2000;
 
     private final CounterpartyRepository counterparties;
     private final SegmentReclassificationRepository reclassifications;
@@ -112,16 +121,41 @@ public class CounterpartyLifecycleStore {
         return flags.findByCounterpartyIdAndStatus(counterpartyId, "OPEN");
     }
 
+    /**
+     * The cross-obligor staleness register, newest-first, BOUNDED and FULLY REACHABLE.
+     *
+     * <p>A read with no {@code applicationRef} spans every obligor in the book, and the register
+     * grows with every reclassification over every obligor, so the unfiltered form takes a page
+     * rather than materialising the whole table on this service's single SQLite connection — the
+     * same discipline helix-common's audit reads apply ({@code findTop200…} /
+     * {@code findTop1000…}). A request scoped to one application is naturally bounded and is
+     * returned whole.</p>
+     *
+     * <p><b>Paged, not truncated.</b> {@code page} is what makes the bound honest: this register is
+     * the surface risk/origination consult to learn a deal's rating basis is stale, so a consumer
+     * that received a silently clipped first page would conclude the deals it never saw are NOT
+     * stale — a bound that lies in exactly the unsafe direction. With {@code page} the whole
+     * register is walkable (0, 1, 2 … until a short page comes back) while no single query is
+     * unbounded. Ordering is by descending id, which is stable for this table: rows are only ever
+     * appended, re-pointed or cleared in place, never renumbered.</p>
+     */
     @Transactional(readOnly = true)
-    public List<DealRerateFlag> searchFlags(String applicationRef, String status) {
+    public List<DealRerateFlag> searchFlags(String applicationRef, String status, Integer limit,
+                                            Integer page) {
         if (applicationRef != null && !applicationRef.isBlank()) {
             return flags.findByApplicationRefOrderByIdDesc(applicationRef.trim()).stream()
                     .filter(f -> status == null || status.isBlank() || status.equalsIgnoreCase(f.getStatus()))
                     .toList();
         }
+        int cap = limit == null || limit <= 0
+                ? DEFAULT_FLAG_PAGE : Math.min(limit, MAX_FLAG_PAGE);
+        int index = page == null || page < 0 ? 0 : page;
+        Pageable window = PageRequest.of(index, cap, Sort.by(Sort.Direction.DESC, "id"));
         return (status == null || status.isBlank())
-                ? flags.findAllByOrderByIdDesc()
-                : flags.findByStatusOrderByIdDesc(status.toUpperCase());
+                ? flags.findAll(window).getContent()
+                // Locale.ROOT, not the default locale: a Turkish-locale JVM would fold "STATUS"
+                // through a dotted capital I and match nothing.
+                : flags.findByStatus(status.trim().toUpperCase(Locale.ROOT), window);
     }
 
     @Transactional(readOnly = true)
