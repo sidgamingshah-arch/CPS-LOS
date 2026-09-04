@@ -2651,3 +2651,124 @@ export const rarocRollup = {
   },
 };
 // ---- [R10-D] end ---------------------------------------------------------------------------
+// ---- [R10-E] appended: standalone RAROC workflow (risk-service, /api/raroc-cases).
+// A RAROC case exists WITHOUT a LoanApplication — it prices a prospective transaction that has no
+// deal yet. Its figures are DETERMINISTIC (the same CapitalEngine / PricingEngine / FtpService the
+// deal path calls); opening, re-quoting, attaching and withdrawing are named-human transitions.
+// Pricing a case never creates or moves a booked deal's PricingResult / CapitalResult.
+export type RarocCaseInputs = {
+  counterpartyRef?: string;
+  counterpartyName?: string;
+  jurisdiction?: string;
+  segment?: string;
+  sector?: string;
+  facilityType?: string;
+  requestedAmount?: number;
+  currency?: string;
+  tenorMonths?: number;
+  collateralType?: string;
+  collateralValue?: number;
+  secured?: boolean;
+  repaymentProfile?: string;
+  moratoriumMonths?: number;
+  limitReference?: string;
+  limitHeadroom?: number;
+  guarantorName?: string;
+  guaranteeAmount?: number;
+  groupReference?: string;
+  groupName?: string;
+  assumedGrade?: string;
+  ratingSource?: "ASSUMED" | "QUOTED" | "DEAL_RATING";
+  assumedDscr?: number;
+  dueDiligenceDone?: boolean;
+  notes?: string;
+};
+
+export type RarocCaseRow = {
+  id: number;
+  caseRef: string;
+  /** NULL until a human attaches the case — a standalone case has no deal. */
+  applicationReference: string | null;
+  /** Where the inputs were copied from on the "from CP" path (provenance, not ownership). */
+  seededFromReference: string | null;
+  inputSource: "MANUAL" | "APPLICATION";
+  status: "DRAFT" | "PRICED" | "ATTACHED" | "WITHDRAWN";
+  counterpartyRef?: string | null;
+  counterpartyName?: string | null;
+  jurisdiction: string;
+  segment: string;
+  sector?: string | null;
+  facilityType: string;
+  requestedAmount: number;
+  currency: string;
+  tenorMonths: number;
+  collateralType?: string | null;
+  collateralValue: number;
+  secured: boolean;
+  repaymentProfile?: string | null;
+  moratoriumMonths: number;
+  limitReference?: string | null;
+  limitHeadroom: number;
+  guarantorName?: string | null;
+  guaranteeAmount: number;
+  groupReference?: string | null;
+  groupName?: string | null;
+  assumedGrade: string;
+  ratingSource: "ASSUMED" | "QUOTED" | "DEAL_RATING";
+  assumedDscr: number;
+  dueDiligenceDone: boolean;
+  pd: number;
+  lgd: number;
+  pricingEad: number;
+  capitalEad: number;
+  exposureClass?: string | null;
+  appliedRiskWeight: number;
+  rwa: number;
+  capitalRequired: number;
+  capitalRatio: number;
+  expectedLoss: number;
+  capitalCharge: number;
+  costOfFundsAmount: number;
+  opexAmount: number;
+  recommendedRate: number;
+  raroc: number;
+  hurdleRaroc: number;
+  belowHurdle: boolean;
+  capitalTrace?: Record<string, any> | null;
+  pricingBreakdown?: Record<string, any> | null;
+  pricingDetail?: Record<string, any> | null;
+  /** The pricer's own note. Three separate columns so no transition erases another's rationale. */
+  notes?: string | null;
+  attachNote?: string | null;
+  withdrawReason?: string | null;
+  createdBy: string;
+  pricedBy?: string | null;
+  attachedBy?: string | null;
+  pricedAt?: string | null;
+  attachedAt?: string | null;
+  createdAt?: string | null;
+};
+
+export const rarocCases = {
+  list: (filter?: { applicationReference?: string; seededFrom?: string }) => {
+    const q = new URLSearchParams();
+    if (filter?.applicationReference) q.set("applicationReference", filter.applicationReference);
+    if (filter?.seededFrom) q.set("seededFrom", filter.seededFrom);
+    const qs = q.toString();
+    return call<RarocCaseRow[]>(`/risk/api/raroc-cases${qs ? "?" + qs : ""}`, "GET");
+  },
+  get: (caseRef: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}`, "GET"),
+  /** `seedFromApplicationReference` is optional — omit it for a fully standalone case. */
+  open: (body: { seedFromApplicationReference?: string; inputs?: RarocCaseInputs }, actor: string) =>
+    call<RarocCaseRow>("/risk/api/raroc-cases", "POST", body, actor),
+  updateInputs: (caseRef: string, inputs: RarocCaseInputs, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/inputs`, "PUT", { inputs }, actor),
+  price: (caseRef: string, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/price`, "POST", undefined, actor),
+  attach: (caseRef: string, body: { applicationReference: string; note?: string }, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/attach`, "POST", body, actor),
+  withdraw: (caseRef: string, reason: string, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/withdraw`, "POST", { reason }, actor),
+};
+// ---- [R10-E] end

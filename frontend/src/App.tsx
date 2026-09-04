@@ -52,6 +52,9 @@ import Execution from "./pages/Execution";
 import Commentary from "./pages/Commentary";
 import Covenants from "./pages/Covenants";
 import PricingLab from "./pages/PricingLab";
+// ---- [R10-E] ----
+import RarocCase from "./pages/RarocCase";
+// ---- [R10-E] end
 import Spreading from "./pages/Spreading";
 import Exports from "./pages/Exports";
 import IntegrationHub from "./pages/IntegrationHub";
@@ -238,6 +241,16 @@ NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
 NAV_GROUPS.find((g) => g.title === "Portfolio & Monitoring")?.items
   .push({ key: "rarocrollup", label: "RAROC Roll-ups" });
 // ---- [R10-D] end ----
+// ---- [R10-E] ----
+// Appended AFTER the NAV_GROUPS literal (conflict-free convention: parallel units append their
+// own fenced block rather than editing the array literal). Standalone RAROC workflow — a
+// deterministic price for a transaction that has no deal yet. Deliberately NOT in AI_BY_NAV:
+// nothing on that screen is AI.
+// Falls back to the last group rather than `?.push` so a renamed group can never silently
+// swallow the nav entry and leave the screen unreachable.
+(NAV_GROUPS.find((g) => g.title === "Assess & Decide") ?? NAV_GROUPS[NAV_GROUPS.length - 1])
+  .items.push({ key: "raroccase", label: "RAROC Cases" });
+// ---- [R10-E] end
 
 /** Flat key→label lookup derived from the groups (topbar title). */
 const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
@@ -324,6 +337,9 @@ const CRUMB: Record<string, string> = {
   // ---- [R9-H] advanced collateral journey ----
   collateraljourney: "Obligor-level collateral held outside any single deal · multi-borrower allocation capped server-side at the asset's effective value · climate bands (advisory → second-human confirm) · cash margin for derivatives with its own lien/mark · advisory pre/post-disbursement triggers from COLLATERAL_MASTER thresholds · market value still only via the revaluation apply-gate",
   // ---- end [R9-H] ----
+  // ---- [R10-E] ----
+  raroccase: "Standalone RAROC · price a transaction with no deal · same deterministic engines as the deal path · facility / cover / limit / guarantor / group / rating / repayment captured · attach-to-deal is human-gated",
+  // ---- [R10-E] end
 };
 
 // ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
@@ -712,6 +728,9 @@ export default function App() {
             {/* ---- [R9-J] end ---- */}
             {view === "notifications" && <Notifications />}
             {view === "pricinglab" && <PricingLab />}
+            {/* ---- [R10-E] ---- */}
+            {view === "raroccase" && <RarocCase />}
+            {/* ---- [R10-E] end ---- */}
             {view === "monitoring" && <Monitoring />}
             {view === "srm" && <Srm />}
             {view === "monitoringartifacts" && <MonitoringArtifacts />}
