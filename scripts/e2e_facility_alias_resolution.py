@@ -232,6 +232,20 @@ def det_snapshot(reference):
             "recommendedRate": pr.get("recommendedRate"), "raroc": pr.get("raroc")}
 
 
+def per_facility_ccf(reference):
+    """{facilityType: ccf} off the MULTI-FACILITY capital trace.
+
+    CapitalEngine has two shapes: a deal with no facility rows gets a single-figure trace carrying a
+    top-level `ccf`; a multi-facility deal gets `method` / `facilityCount` / `perFacility` and no
+    top-level `ccf`. capital_ccf() reads the former, this reads the latter.
+    """
+    st, s = call("GET", f"/risk/api/risk/{reference}")
+    if st != 200 or not isinstance(s, dict):
+        return {}
+    rows = ((s.get("capital") or {}).get("trace") or {}).get("perFacility") or []
+    return {r.get("facilityType"): r.get("ccf") for r in rows if isinstance(r, dict)}
+
+
 def capital_ccf(reference):
     st, s = call("GET", f"/risk/api/risk/{reference}")
     if st != 200 or not isinstance(s, dict):
@@ -316,7 +330,7 @@ def cp_codes(reference, facility_ref):
 
 
 def drawing_power(reference, facility_ref):
-    st, a = call("POST", f"/portfolio/api/exposures/{reference}/drawing-power", {
+    st, a = call("POST", f"/portfolio/api/portfolio/exposures/{reference}/drawing-power", {
         "facilityRef": facility_ref, "stock": 12_000_000, "debtors": 9_000_000,
         "creditors": 3_000_000, "sanctionedLimit": 8_000_000, "outstanding": 5_000_000,
         "currency": "INR", "debtorsOver90Days": 500_000}, actor="credit.ops")
@@ -397,6 +411,14 @@ check("fixture deal is rated, capitalised and priced",
 # Canonical-keyed comparison deals for the CCF / FTP assertions.
 ref_loc, _ = deal("L" + STAMP, "LETTER_OF_CREDIT")
 ref_tl, _ = deal("T" + STAMP, "TERM_LOAN")
+# ...and an alias-keyed deal with NO facilities, for the CCF comparison specifically.
+# CapitalEngine has TWO paths: a deal with no facility rows takes the single-figure path, whose
+# trace carries a top-level `ccf`; a MULTI-FACILITY deal takes the per-facility path, whose trace
+# carries `method` / `facilityCount` / `perFacility` and NO top-level `ccf` at all. Comparing
+# ref_main (six facilities) against ref_loc (none) therefore compared two different trace shapes and
+# read None for the alias side — the assertion looked like an alias-resolution failure when the two
+# deals were simply not comparable. Both sides of the CCF comparison must take the SAME path.
+ref_lc_plain, _ = deal("P" + STAMP, "LC")
 det0_loc, det0_tl = det_snapshot(ref_loc), det_snapshot(ref_tl)
 
 build_tree(ref_main)
@@ -415,7 +437,7 @@ cps_loc = cp_codes(ref_main, fac_main["LETTER_OF_CREDIT"])
 check("decision-service: LC and LETTER_OF_CREDIT seed the SAME CP template (identical CP codes)",
       cps_lc and cps_lc == cps_loc, f"LC={cps_lc} LETTER_OF_CREDIT={cps_loc}")
 
-ccf_lc, ccf_loc = capital_ccf(ref_main), capital_ccf(ref_loc)
+ccf_lc, ccf_loc = capital_ccf(ref_lc_plain), capital_ccf(ref_loc)
 check("risk-service: a deal typed LC books the IDENTICAL CCF to one typed LETTER_OF_CREDIT",
       ccf_lc is not None and ccf_lc == ccf_loc, f"LC={ccf_lc} LETTER_OF_CREDIT={ccf_loc}")
 # The shipped capital pack maps LETTER_OF_CREDIT -> ccf_direct_credit_substitute (1.00), which is
@@ -537,7 +559,7 @@ check(f"limit-service: {NEW_ALIAS} (aliased to the NON-revolving {ALIAS_TARGET})
       "flagged revolving — the vocabulary is consulted, not assumed",
       node_revolving(ref_fb, NEW_ALIAS) is False, str(node_revolving(ref_fb, NEW_ALIAS)))
 
-st, booked = call("POST", f"/portfolio/api/exposures/{ref_fb}/register", actor="credit.ops")
+st, booked = call("POST", f"/portfolio/api/portfolio/exposures/{ref_fb}/register", actor="credit.ops")
 must(st, booked, "book exposure " + ref_fb)
 check(f"portfolio-service: {NEW_ALIAS} is framed {ALIAS_TARGET_CLASSIFICATION} in the drawing-power "
       "assessment through the same fallback",
@@ -575,7 +597,7 @@ check(f"decision-service: {NEW_ALIAS}'s OWN CP template wins over {ALIAS_TARGET}
       "seeded and the canonical template is not borrowed",
       cps_lit == ["CP-OWN"], f"{cps_lit} (TERM_LOAN's is {cps_tl})")
 
-st, booked = call("POST", f"/portfolio/api/exposures/{ref_lit}/register", actor="credit.ops")
+st, booked = call("POST", f"/portfolio/api/portfolio/exposures/{ref_lit}/register", actor="credit.ops")
 must(st, booked, "book exposure " + ref_lit)
 check(f"portfolio-service: {NEW_ALIAS} reads its AUTHORED literal classification "
       f"({LITERAL_CLASSIFICATION}), not {ALIAS_TARGET}'s",
@@ -596,7 +618,7 @@ check(f"decision-service: {DECLARED_CAM} did not borrow TERM_LOAN's CP template"
       cp_codes(ref_main, fac_main[DECLARED_CAM]) != cps_tl,
       f"{cp_codes(ref_main, fac_main[DECLARED_CAM])} vs TERM_LOAN {cps_tl}")
 
-st, booked = call("POST", f"/portfolio/api/exposures/{ref_main}/register", actor="credit.ops")
+st, booked = call("POST", f"/portfolio/api/portfolio/exposures/{ref_main}/register", actor="credit.ops")
 must(st, booked, "book exposure " + ref_main)
 check(f"portfolio-service: {DECLARED_CAM} reads UNKNOWN and never borrows a classification",
       drawing_power(ref_main, fac_main[DECLARED_CAM]).get("facilityClassification") == "UNKNOWN",
@@ -681,9 +703,20 @@ check("the canonical-keyed comparison deals are unmoved too — authoring a new 
 # The CCF is the one figure input the alias fix could conceivably have moved. Prove it did not.
 check("the capital CCF is unchanged for every deal in the run — the aliased lookup found a MAPPING "
       "where it previously found none, and that mapping resolves to the same conservative 1.0",
-      capital_ccf(ref_main) == ccf_lc and capital_ccf(ref_loc) == ccf_loc
+      capital_ccf(ref_lc_plain) == ccf_lc and capital_ccf(ref_loc) == ccf_loc
       and capital_ccf(ref_tl) == ccf_tl,
-      f"{capital_ccf(ref_main)} / {capital_ccf(ref_loc)} / {capital_ccf(ref_tl)}")
+      f"{capital_ccf(ref_lc_plain)} / {capital_ccf(ref_loc)} / {capital_ccf(ref_tl)}")
+
+# ref_main takes the MULTI-FACILITY capital path, so it has no top-level CCF to compare. Its CCFs
+# live per facility, and that is the stronger statement anyway: the alias-keyed LC facility and the
+# canonical LETTER_OF_CREDIT facility sit on the SAME deal, under the same pack, so if the alias
+# resolution moved a number they would differ from each other.
+per_fac = per_facility_ccf(ref_main)
+check("on the multi-facility deal, the alias-keyed LC facility and the canonical LETTER_OF_CREDIT "
+      "facility book the SAME CCF as each other — same deal, same pack, so a moved number could "
+      "not hide",
+      per_fac.get("LC") is not None and per_fac.get("LC") == per_fac.get("LETTER_OF_CREDIT"),
+      str(per_fac))
 
 check("the FTP behavioural life of record is unchanged — the authored LC literal still wins after "
       "every vocabulary edit, so no pricing input was silently swapped",

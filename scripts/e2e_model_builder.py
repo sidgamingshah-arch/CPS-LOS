@@ -82,12 +82,20 @@ WHAT IS ASSERTED
 
 Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh).
 """
+import datetime
 import json
 import sys
 import urllib.error
 import urllib.request
 
 GW = "http://localhost:8080"
+
+# Every authored record key and probe selector carries a per-run stamp. Without it a SECOND run on
+# the same database re-submits the same MODEL_DEFINITION keys, so the master engine versions them
+# (v1 -> v2 -> v3) and every assertion pinned to "version 1" or to a virgin selector fails — the
+# suite passed once and then reported phantom defects. Suites here must be repeat- and
+# order-independent, because the regression driver runs them in one shared stack.
+STAMP = datetime.datetime.now().strftime("%H%M%S%f")[:10]
 PASS, FAIL = 0, 0
 
 MAKER = "master.maker"
@@ -95,8 +103,8 @@ CHECKER = "master.checker"
 
 # Probe selectors nothing else in the platform uses, so this suite can author, tie and shadow
 # models without changing which scorecard any other suite's deal resolves.
-SEG_OK = "R10J_PROBE_SEG"
-SEG_TIE = "R10J_TIE_SEG"
+SEG_OK = "R10J_PROBE_SEG_" + STAMP
+SEG_TIE = "R10J_TIE_SEG_" + STAMP
 SEG_BAD = "R10J_BAD_SEG"
 
 
@@ -326,8 +334,19 @@ st, scales = call("GET", "/config/api/models/scales")
 scales = must(st, scales, "scale ladders")
 master_scale = scales.get("masterScale") or []
 agencies = {a["key"]: a for a in (scales.get("agencies") or [])}
-check("the governed master rating scale is exposed for the builder's grade picker (AAA..D)",
-      master_scale[:3] == ["AAA", "AA", "A"] and master_scale[-1] == "D", str(master_scale))
+# Assert the INVARIANT, not a snapshot of the list. This pinned `master_scale[-1] == "D"`, which
+# held until the external-rating work put a non-credit NR sentinel after D — so the suite passed
+# alone and failed inside the regression, where that seeder had run. What the grade picker actually
+# needs is that the CREDIT ladder is present, in descending order, and that nothing credit-bearing
+# sits below D; a trailing NR is legitimate scale data, not a defect.
+CREDIT_LADDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
+ladder_pos = [master_scale.index(g) for g in CREDIT_LADDER if g in master_scale]
+check("the governed master rating scale exposes the AAA..D credit ladder in descending order for "
+      "the builder's grade picker (a trailing non-credit sentinel such as NR is allowed)",
+      all(g in master_scale for g in CREDIT_LADDER)
+      and ladder_pos == sorted(ladder_pos)
+      and all(x not in CREDIT_LADDER for x in master_scale[master_scale.index("D") + 1:]),
+      str(master_scale))
 check("every ACTIVE external rating agency is exposed with its published scale",
       "SP" in agencies and "AAA" in agencies["SP"]["scale"], str(list(agencies)))
 SP_SCALE = agencies.get("SP", {}).get("scale", [])
@@ -616,7 +635,7 @@ check("every RATING / DEAL datapoint the engine's resolver knows is accepted (no
 
 # ============================================================ 3. a valid model, governed
 print("\n== 3. A valid model — with a full rating scale — submits, needs a DIFFERENT checker ==")
-GOOD_KEY = "r10j-good-v1"
+GOOD_KEY = "r10j-good-" + STAMP
 good = good_model(GOOD_KEY, {"segment": SEG_OK}, scale={
     "modelPd": 0.012,
     "standardised": [{"band": "STRONG", "grade": "A", "pd": 0.0010},
@@ -674,9 +693,14 @@ check("a PENDING definition is listed as not resolvable rather than silently omi
 
 # ============================================================ 5. an ambiguous selector is surfaced
 print("\n== 5. A selector that would TIE with a live model is surfaced, not resolved silently ==")
-TIE_A, TIE_B = "r10j-tie-a-v1", "r10j-tie-b-v1"
+TIE_A, TIE_B = "r10j-tie-a-" + STAMP, "r10j-tie-b-" + STAMP
 publish(TIE_A, good_model(TIE_A, {"segment": SEG_TIE}))
-st, pre = call("GET", f"/config/api/models/selector-preview?jurisdiction=IN-RBI&segment={SEG_TIE}"
+# Preview the selector TIE_B will ACTUALLY be published with — segment only. Supplying
+# jurisdiction as well made the prospective selector two fields against TIE_A's one, so the
+# resolver correctly answered WINS_MORE_SPECIFIC and the "tie" this section exists to prove could
+# never appear. An equal-specificity tie needs the same field COUNT, which is exactly the case
+# ModelResolveService breaks with its documented segment > sector > jurisdiction precedence.
+st, pre = call("GET", f"/config/api/models/selector-preview?segment={SEG_TIE}"
                       f"&recordKey={TIE_B}")
 pre = must(st, pre, "selector preview (tie)")
 check("BEFORE the submit, the preview reports the selector as a TIE",
