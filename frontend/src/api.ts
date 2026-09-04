@@ -2772,3 +2772,52 @@ export const rarocCases = {
     call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/withdraw`, "POST", { reason }, actor),
 };
 // ---- [R10-E] end
+// ---- [R10-J] model repository + Model Builder pre-submit gates -----------------------------
+// Read-only, config-service. AUTHORING itself stays on the generic master engine
+// (`masters.submit` / `masters.approve`), so a scoring model goes through exactly the same
+// maker-checker + SoD path as every other master; these endpoints only tell the author what the
+// authoring gate and the resolver would do with what they have composed.
+
+/** Two-tier findings from the MODEL_DEFINITION authoring gate: errors refuse, warnings inform. */
+export type ModelValidationReport = { ok: boolean; errors: string[]; warnings: string[] };
+
+/** One authored model definition as the repository presents it (selector + where it resolves). */
+export type ModelRepositoryRow = {
+  id: number; recordKey: string; jurisdiction?: string; version: number; status: string;
+  maker?: string; checker?: string; comment?: string;
+  modelKey?: string; displayName?: string; selector?: Record<string, unknown>;
+  ratingModelOfRecord: boolean; sectionCount: number; parameterCount: number;
+  scoredParameterCount: number; standardisedScale: boolean; externalAgency?: string;
+  targets: string; resolvesFor: string; live: boolean; shadowedBy?: string;
+  tiedWith: string[]; findings: string[]; notes: string[];
+};
+
+/** What the resolver does with a selector today, and what a new record on it would do. */
+export type ModelSelectorPreview = {
+  profile: { jurisdiction?: string; sector?: string; segment?: string };
+  resolvesToday?: string; resolvesTodayVersion?: number; resolvesTodayModelKey?: string;
+  outcome: "TIE" | "SUPERSEDES_BY_VERSION" | "FIRST_MATCH" | "WINS_MORE_SPECIFIC" | "SHADOWED";
+  ambiguous: boolean; tiedWith: string[]; prospectiveVersion: number; message: string;
+};
+
+/** The governed ladders a model's scale block must be authored against. */
+export type ModelScales = {
+  masterScale: string[];
+  agencies: { key: string; name: string; scale: string[] }[];
+};
+
+export const modelRepo = {
+  list: () => call<ModelRepositoryRow[]>("/config/api/models/repository", "GET"),
+  validate: (recordKey: string, payload: unknown) =>
+    call<ModelValidationReport>("/config/api/models/validate", "POST", { recordKey, payload }),
+  selectorPreview: (sel: {
+    jurisdiction?: string; sector?: string; segment?: string;
+    recordKey?: string; recordJurisdiction?: string;
+  }) => {
+    const q = new URLSearchParams();
+    Object.entries(sel).forEach(([k, v]) => { if (v) q.set(k, v); });
+    return call<ModelSelectorPreview>(`/config/api/models/selector-preview?${q.toString()}`, "GET");
+  },
+  scales: () => call<ModelScales>("/config/api/models/scales", "GET"),
+};
+// ---- end [R10-J] --------------------------------------------------------------------------
