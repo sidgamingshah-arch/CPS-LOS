@@ -1,6 +1,7 @@
 package com.helix.limit.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.money.Money;
 import com.helix.common.web.ApiException;
 import com.helix.limit.client.LimitUpstreamClient;
@@ -42,12 +43,35 @@ public class LimitService {
     private final FxService fx;
     private final LimitUpstreamClient upstream;
     private final AuditService audit;
+    private final FacilityTypeResolver facilityTypes;
 
-    public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit) {
+    public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit,
+                        FacilityTypeResolver facilityTypes) {
         this.nodes = nodes;
         this.fx = fx;
         this.upstream = upstream;
         this.audit = audit;
+        this.facilityTypes = facilityTypes;
+    }
+
+    /**
+     * Revolving-ness under the SAME vocabulary the classification is resolved with.
+     *
+     * <p>Without this the two decisions about one product read from two different vocabularies: a
+     * bank-authored alias (say {@code HXOD -> OVERDRAFT}) would take {@code FUND_BASED} from its
+     * canonical FACILITY_MASTER row but {@code revolving = false} from the built-in set below.
+     * {@code LimitNode.available()} then measures the line on {@code cumulativeDrawn}, which a
+     * RELEASE deliberately never reduces, so an aliased revolving line would never regain headroom
+     * and would permanently exhaust its limit.
+     *
+     * <p>The literal answer still wins — the canonical code is consulted only when the value as
+     * given is not recognised as revolving — so every shipped type (LC, OD, CC, BD and their
+     * canonical forms are all already in the set) is byte-identical.
+     */
+    private boolean revolvingFor(String type) {
+        if (isRevolving(type)) return true;
+        String canonical = facilityTypes.canonicalFor(type);
+        return canonical != null && isRevolving(canonical);
     }
 
     static boolean isRevolving(String type) {
@@ -180,13 +204,18 @@ public class LimitService {
         // Fund/non-fund per facility type, from the FACILITY_MASTER config master. This field was
         // previously always null, so a non-fund-based leg (an LC or a guarantee) was
         // indistinguishable from a funded one in the limit tree — which matters because the field
-        // exists precisely to drive exposure norms. Resolved ONCE per tree build, not per node.
+        // exists precisely to drive exposure norms. Fetched ONCE per tree build, not per node.
+        //
+        // Each node then resolves that map LITERAL_THEN_CANONICAL (FacilityTypeResolver): the row
+        // authored under the type as GIVEN wins, and only a type with no row of its own falls back
+        // to its declared canonical code — so a leg typed with a bank's own alias is classified
+        // instead of staying null, while every already-working literal is untouched.
         Map<String, String> classifications = upstream.facilityClassifications();
         int fOrd = 0;
         for (FacilityDto f : facilities) {
             LimitNode fac = child(root, fOrd++, f.facilityType(), f.facilityType(),
-                    classifications.get(f.facilityType()),
-                    isRevolving(f.facilityType()), f.amount(), f.currency(), f.tenorMonths(), null, false, null);
+                    facilityTypes.resolve(f.facilityType(), classifications),
+                    revolvingFor(f.facilityType()), f.amount(), f.currency(), f.tenorMonths(), null, false, null);
             // Carry the upstream facility reference so disbursement-service can match
             // a draw to the correct limit node (multiple facilities of the same type
             // would otherwise collide on 'code').
@@ -195,7 +224,8 @@ public class LimitService {
             int sOrd = 0;
             for (var s : f.sublimits() == null ? List.<LimitUpstreamClient.SublimitDto>of() : f.sublimits()) {
                 child(fac, sOrd++, s.code(), s.productType(),
-                        classifications.get(s.productType()), isRevolving(s.productType()),
+                        facilityTypes.resolve(s.productType(), classifications),
+                        revolvingFor(s.productType()),
                         s.amount(), s.currency(), s.tenorMonths(), null, s.fungible(), s.interchangeableGroup());
             }
         }

@@ -1,6 +1,7 @@
 package com.helix.decision.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
@@ -41,16 +42,19 @@ public class ConditionPrecedentService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final NotificationService notifications;
+    private final FacilityTypeResolver facilityTypes;
 
     public ConditionPrecedentService(ConditionPrecedentRepository repo, DisbursementRepository disbursements,
                                      UpstreamClient upstream, ActorDirectory roles, AuditService audit,
-                                     NotificationService notifications) {
+                                     NotificationService notifications,
+                                     FacilityTypeResolver facilityTypes) {
         this.repo = repo;
         this.disbursements = disbursements;
         this.upstream = upstream;
         this.roles = roles;
         this.audit = audit;
         this.notifications = notifications;
+        this.facilityTypes = facilityTypes;
     }
 
     /**
@@ -141,10 +145,23 @@ public class ConditionPrecedentService {
      */
     private MasterRecordDto pickPack(List<MasterRecordDto> masters, String facilityType, String jurisdiction) {
         if (facilityType == null || masters == null) return null;
+        // LITERAL_THEN_CANONICAL (FacilityTypeResolver) over the recordKey. Template resolution used
+        // to be an exact match only, so a facility typed LC found no CP_MASTER row keyed
+        // LETTER_OF_CREDIT and seeded ZERO conditions precedent — and the pre-disbursement gate
+        // fails closed on an empty register, so the miss surfaced as an unsatisfiable gate rather
+        // than as an error. The jurisdiction override still resolves WITHIN a key, so an authored
+        // literal row (even the jurisdiction-agnostic default) still beats the canonical fallback.
+        // A CAM format keeps its own template and never falls through to a product's.
+        return facilityTypes.resolve(facilityType, key -> pickForKey(masters, key, jurisdiction));
+    }
+
+    /** Most-specific CP_MASTER row for ONE exact recordKey: jurisdiction override over default. */
+    private static MasterRecordDto pickForKey(List<MasterRecordDto> masters, String key,
+                                              String jurisdiction) {
         MasterRecordDto override = null;
         MasterRecordDto def = null;
         for (MasterRecordDto m : masters) {
-            if (!facilityType.equals(m.recordKey())) continue;
+            if (!key.equals(m.recordKey())) continue;
             String j = m.jurisdiction();
             if (jurisdiction != null && jurisdiction.equals(j)) override = m;
             else if (j == null || j.isBlank()) def = m;

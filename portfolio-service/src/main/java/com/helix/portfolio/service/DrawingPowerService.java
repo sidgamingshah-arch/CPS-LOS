@@ -1,6 +1,7 @@
 package com.helix.portfolio.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.web.ApiException;
 import com.helix.portfolio.client.PortfolioUpstreamClient;
 import com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto;
@@ -34,13 +35,16 @@ public class DrawingPowerService {
     private final ExposureRecordRepository exposures;
     private final PortfolioUpstreamClient upstream;
     private final AuditService audit;
+    private final FacilityTypeResolver facilityTypes;
 
     public DrawingPowerService(DrawingPowerAssessmentRepository repo, ExposureRecordRepository exposures,
-                               PortfolioUpstreamClient upstream, AuditService audit) {
+                               PortfolioUpstreamClient upstream, AuditService audit,
+                               FacilityTypeResolver facilityTypes) {
         this.repo = repo;
         this.exposures = exposures;
         this.upstream = upstream;
         this.audit = audit;
+        this.facilityTypes = facilityTypes;
     }
 
     @Transactional
@@ -109,9 +113,15 @@ public class DrawingPowerService {
         if (facilityType == null || facilityType.isBlank()) {
             facilityType = e.getFacilityType();
         }
-        String classification = facilityType == null ? "UNKNOWN"
-                : upstream.facilityClassifications(e.getJurisdiction())
-                        .getOrDefault(facilityType, "UNKNOWN");
+        // LITERAL_THEN_CANONICAL (FacilityTypeResolver): the FACILITY_MASTER row authored under the
+        // type as given wins; only when there is none does the declared canonical code apply, so a
+        // facility typed LC finds the LETTER_OF_CREDIT classification instead of reading UNKNOWN.
+        // A CAM format resolves to UNKNOWN and never borrows a canonical classification — a memo
+        // layout has no fund/non-fund nature.
+        String resolved = facilityType == null || facilityType.isBlank() ? null
+                : facilityTypes.resolve(facilityType,
+                        upstream.facilityClassifications(e.getJurisdiction()));
+        String classification = resolved == null ? "UNKNOWN" : resolved;
         a.setFacilityType(facilityType);
         a.setFacilityClassification(classification);
         a.setDrawingPower(round2(dp));
