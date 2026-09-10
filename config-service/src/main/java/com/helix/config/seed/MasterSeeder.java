@@ -385,8 +385,26 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("VALUATION_AGENCY", "ARGUS_VALUERS", null, map("name", "Argus Valuers LLP", "empanelled", true));
         seedShipped("CHARGE_AGENCY", "MCA_ROC", "IN-RBI", map("name", "MCA / Registrar of Companies", "country", "IN"));
         seedShipped("CHARGE_AGENCY", "EIRC", "AE-CBUAE", map("name", "Emirates Integrated Registries", "country", "AE"));
-        seedShipped("EXTERNAL_RATING_AGENCY", "SP", null, map("name", "S&P Global", "scale", List.of("AAA", "AA", "A", "BBB", "BB", "B", "CCC")));
-        seedShipped("EXTERNAL_RATING_AGENCY", "MOODYS", null, map("name", "Moody's", "scale", List.of("Aaa", "Aa", "A", "Baa", "Ba", "B", "Caa")));
+        // An agency's PUBLISHED scale, and it must be the agency's real notation — these are the
+        // same keys ExternalRatingEquivalenceSeeder maps to internal grades. They were previously
+        // seven un-notched buckets per agency while the equivalence master shipped the full 22-value
+        // +/- ladder, so the two governed masters stated the same agency's scale differently: a
+        // MODEL_DEFINITION mapping an internal grade to S&P "AA+" was refused by
+        // ModelDefinitionValidator as "not on SP's published scale" on the same day
+        // counterparty-service ingested, mapped and fed an "AA+" rating. FITCH had no record at all,
+        // although the equivalence master ships a complete one. Keep the two in step when either
+        // moves — the validator reads THIS record, the ECRA path reads the other.
+        List<String> plusMinus = List.of("AAA", "AA+", "AA", "AA-", "A+", "A", "A-",
+                "BBB+", "BBB", "BBB-", "BB+", "BB", "BB-", "B+", "B", "B-",
+                "CCC+", "CCC", "CCC-", "CC", "C", "D");
+        seedShipped("EXTERNAL_RATING_AGENCY", "SP", null, map("name", "S&P Global", "scale", plusMinus));
+        seedShipped("EXTERNAL_RATING_AGENCY", "FITCH", null, map("name", "Fitch Ratings", "scale", plusMinus));
+        seedShipped("EXTERNAL_RATING_AGENCY", "MOODYS", null, map("name", "Moody's", "scale",
+                List.of("Aaa", "Aa1", "Aa2", "Aa3", "A1", "A2", "A3", "Baa1", "Baa2", "Baa3",
+                        "Ba1", "Ba2", "Ba3", "B1", "B2", "B3", "Caa1", "Caa2", "Caa3", "Ca", "C")));
+        // NOTE (unfixed, deliberately): the EXTERNAL_RATING_POLICY agencyPriority names CRISIL and
+        // ICRA, which have neither an agency record here nor an equivalence record. Seeding them
+        // would mean inventing two agencies' rating scales, so they are left absent and named here.
 
         // ---- RAROC masters ----
         seedShipped("RAROC_PD_TERM_STRUCTURE", "default", null, map("AAA", 0.0003, "AA", 0.0005, "A", 0.0010, "BBB", 0.0030, "BB", 0.0100, "B", 0.0350, "CCC", 0.1200));

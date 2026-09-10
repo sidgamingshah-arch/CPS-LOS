@@ -78,7 +78,7 @@ public class AdvisoryRiskService {
         CreditInputsDto in = origination.creditInputs(reference);
         governance.enforce(com.helix.common.governance.AiCapability.RAG_OVERLAY, in.jurisdiction());
         Map<String, Double> ratios = in.ratios() == null ? Map.of() : in.ratios();
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
 
         List<Map<String, Object>> breakdown = new ArrayList<>();
         double weighted = 0.0;
@@ -155,7 +155,7 @@ public class AdvisoryRiskService {
 
     @Transactional
     public MacroImpactAssessment assessMacro(String reference, MacroScenarioRequest req, String actor) {
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference + " — rate the deal first"));
         governance.enforce(com.helix.common.governance.AiCapability.MACRO_IMPACT,
                 origination.creditInputs(reference).jurisdiction());

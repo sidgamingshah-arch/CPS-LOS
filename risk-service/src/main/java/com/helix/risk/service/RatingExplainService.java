@@ -85,7 +85,7 @@ public class RatingExplainService {
 
     @Transactional(readOnly = true)
     public RatingExplanation explain(String reference) {
-        Rating r = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        Rating r = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound(
                         "No rating for " + reference + " — score the deal first"));
         Map<String, Object> breakdown = r.getScoreBreakdown();

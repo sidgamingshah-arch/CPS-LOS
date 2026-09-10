@@ -173,7 +173,7 @@ public class ModelEngine {
         governance.enforce(AiCapability.MODEL_SCORING, in.jurisdiction());
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         double gradeStrength = gradeStrength(rating == null ? null : rating.getFinalGrade());
 
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
@@ -412,7 +412,7 @@ public class ModelEngine {
             sections.add(sv);
         }
 
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(wf.getApplicationReference()).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(wf.getApplicationReference()).orElse(null);
         String grade = rating == null ? null : rating.getFinalGrade();
         return new ModelView(wf.getApplicationReference(), wf.getModelKey(), wf.getModelVersion(),
                 def.displayName(), wf.getStatus(), wf.getCompositeScore(), wf.getCompositeBand(),

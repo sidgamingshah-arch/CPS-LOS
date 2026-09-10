@@ -887,16 +887,16 @@ public class RiskService {
 
     @Transactional(readOnly = true)
     public CapitalResult latestCapital(String reference) {
-        return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No capital result for " + reference));
     }
 
     @Transactional(readOnly = true)
     public RiskSummary summary(String reference) {
         return new RiskSummary(reference,
-                ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null),
-                capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null),
-                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null));
+                ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null));
     }
 
     private String jurisdictionOf(String reference) {

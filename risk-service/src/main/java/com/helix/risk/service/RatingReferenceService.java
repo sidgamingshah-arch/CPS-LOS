@@ -77,7 +77,7 @@ public class RatingReferenceService {
                     + "identifier, grade or citation)");
         }
         String type = resolveType(req.referenceType());
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference
                         + " — a reference is recorded AGAINST a rating; score the deal first"));
 

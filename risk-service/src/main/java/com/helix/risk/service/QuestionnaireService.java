@@ -435,7 +435,7 @@ public class QuestionnaireService {
                 .orElse(steps.isEmpty() ? null : steps.get(steps.size() - 1).key());
 
         Rating rating = ratings
-                .findFirstByApplicationReferenceOrderByCreatedAtDesc(wf.getApplicationReference())
+                .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(wf.getApplicationReference())
                 .orElse(null);
         double progress = totalAskable == 0 ? 0.0
                 : Math.round(totalAnswered * 1000.0 / totalAskable) / 10.0;

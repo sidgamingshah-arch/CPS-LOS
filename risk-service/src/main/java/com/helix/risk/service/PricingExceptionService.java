@@ -91,7 +91,7 @@ public class PricingExceptionService {
         // upstream call allowed before the gate; nothing else runs when disabled.
         CreditInputsDto in = origination.creditInputs(reference);
         governance.enforce(com.helix.common.governance.AiCapability.PRICING_EXCEPTION, in.jurisdiction());
-        PricingResult pricing = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        PricingResult pricing = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No pricing for " + reference + " — price the deal first"));
         Rating rating = risk.latestRating(reference);
         CapitalResult capital = risk.latestCapital(reference);

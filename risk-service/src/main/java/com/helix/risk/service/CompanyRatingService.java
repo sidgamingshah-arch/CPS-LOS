@@ -139,7 +139,7 @@ public class CompanyRatingService {
     public CompanyRatingReport report(String reference, String actor) {
         // The SAME accessor RiskService.latestRating() uses, so the document's grade/PD/LGD/EAD are
         // the very row GET /api/risk/{ref}/rating publishes — not a re-derivation of "latest".
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound(
                         "No rating for " + reference + " — rate the deal before requesting its company rating"));
         int scoringRuns = ratings.findByApplicationReferenceOrderByCreatedAtAsc(reference).size();
@@ -203,7 +203,7 @@ public class CompanyRatingService {
         sections.add(available("provenance", "Override & approval provenance", SRC_RISK));
 
         // ---- capital ----
-        CapitalResult cap = capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        CapitalResult cap = capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElse(null);
         CapitalOfRecord capital = cap == null ? null : new CapitalOfRecord(
                 cap.getJurisdiction(), cap.getExposureClass(), cap.getEad(), cap.getBaseRiskWeight(),
@@ -218,7 +218,7 @@ public class CompanyRatingService {
                 : available("capital", "Capital & RWA", SRC_RISK));
 
         // ---- pricing ----
-        PricingResult pr = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        PricingResult pr = pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElse(null);
         PricingOfRecord pricing = pr == null ? null : new PricingOfRecord(
                 pr.getRecommendedRate(), pr.getRaroc(), pr.getHurdleRaroc(), pr.isBelowHurdle(),

@@ -211,7 +211,7 @@ public class ProjectionService {
                     percentile(s, 0.10), percentile(s, 0.50), percentile(s, 0.90), mean(s)));
         }
 
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         List<String> notes = List.of(
                 "Per-line driver distributions Normal(mean, |mean|×volatility); volatility calibrated from "
                         + "industry feed / peer statistics / historical trend (PROJECTION_TEMPLATE).",
@@ -266,7 +266,7 @@ public class ProjectionService {
         List<String> lineLabels = new ArrayList<>();
         for (var l : t.lines()) { lineKeys.add(l.key()); lineLabels.add(l.label()); }
 
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         return new ProjectionView(reference, t.templateKey(), t.version(), t.horizonYears(),
                 proj.getStatus(), true, driverViews, lineKeys, lineLabels, base, years,
                 rating == null ? null : rating.getFinalGrade(), true, proj.getConfirmedBy());

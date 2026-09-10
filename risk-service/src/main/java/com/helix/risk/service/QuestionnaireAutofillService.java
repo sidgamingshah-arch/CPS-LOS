@@ -138,7 +138,7 @@ public class QuestionnaireAutofillService {
         InstanceDefinition.Resolved r = definitions.of(wf);
         ModelDefs.Def def = r.def();
         AnswerSnapshot.State st = snapshots.of(wf.getId());
-        Rating current = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating current = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         double compositeBefore = Scorer.score(def, st.scalar(), options::resolve).composite();
 
         Evidence ev = gather(reference, wf, in);
@@ -191,7 +191,7 @@ public class QuestionnaireAutofillService {
         // composite and the authoritative grade/PD cannot have moved.
         AnswerSnapshot.State after = snapshots.of(wf.getId());
         double compositeAfter = Scorer.score(def, after.scalar(), options::resolve).composite();
-        Rating post = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating post = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         boolean gradeUnchanged = grade(current) == null
                 ? grade(post) == null
                 : grade(current).equals(grade(post));
@@ -255,7 +255,7 @@ public class QuestionnaireAutofillService {
                 }
             }
             if (priorRating == null) {
-                Rating pr = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(a.reference())
+                Rating pr = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(a.reference())
                         .orElse(null);
                 if (pr != null) {
                     priorRating = pr;
@@ -266,7 +266,7 @@ public class QuestionnaireAutofillService {
             }
             if (priorExposure == null) {
                 CapitalResult cr = capitalResults
-                        .findFirstByApplicationReferenceOrderByCreatedAtDesc(a.reference()).orElse(null);
+                        .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(a.reference()).orElse(null);
                 if (cr != null && cr.getEad() > 0) {
                     priorExposure = cr.getEad();
                     priorExposureRef = a.reference();

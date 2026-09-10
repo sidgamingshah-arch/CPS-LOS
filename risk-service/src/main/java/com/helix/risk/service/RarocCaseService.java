@@ -127,7 +127,7 @@ public class RarocCaseService {
             // The credit-inputs snapshot carries no grade, so quote the deal's rating OF RECORD
             // (read-only, never written back). Absent a rating the pricer must state an assumption,
             // and the source stays ASSUMED rather than claiming a deal rating that does not exist.
-            ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(seedRef).ifPresent(r -> {
+            ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(seedRef).ifPresent(r -> {
                 c.setAssumedGrade(r.getFinalGrade());
                 c.setRatingSource(RatingSource.DEAL_RATING);
             });

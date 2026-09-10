@@ -105,7 +105,7 @@ public class RiskNoteService {
         n.setRecommendedAction(parseAction(req.recommendedAction()));
 
         // Snapshot the authoritative rating the opinion is formed against (READ-ONLY — never written back).
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(n.getSubjectRef()).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(n.getSubjectRef()).orElse(null);
         if (rating != null) {
             n.setGradeSnapshot(rating.getFinalGrade());
             n.setPdSnapshot(rating.getPd());
@@ -229,7 +229,7 @@ public class RiskNoteService {
     }
 
     private String rarocDetail(String ref) {
-        PricingResult p = pricing.findFirstByApplicationReferenceOrderByCreatedAtDesc(ref).orElse(null);
+        PricingResult p = pricing.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(ref).orElse(null);
         if (p == null) return "RAROC not yet computed (pricing pending).";
         return ("RAROC %.1f%% vs hurdle %.1f%% (%s); recommended all-in rate %.2f%%; "
                 + "EAD %s, expected loss %s, capital charge %s.")
