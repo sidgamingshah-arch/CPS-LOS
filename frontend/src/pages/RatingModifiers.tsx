@@ -12,7 +12,9 @@
  * produced, tagged UNCHANGED — the visual proof of the e2e's byte-identical assertion.
  */
 import { Fragment, useEffect, useState } from "react";
-import { origination, ratingModifiers, RatingModifierBoard, RatingModifierRow } from "../api";
+import {
+  origination, ratingModifiers, RatingModifierBoard, RatingModifierRow, RatingModifierWithdrawal,
+} from "../api";
 import { useApp } from "../app-context";
 import {
   Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, HumanBadge, InfoDot,
@@ -46,6 +48,50 @@ const overrideText = (legacyNotches: number) =>
 /** CONFIRMED is applied; REJECTED never was; PROPOSED and SUPERSEDED both want attention. */
 const statusTone = (s: string) =>
   s === "CONFIRMED" ? "ok" : s === "REJECTED" ? "bad" : "warn";
+
+/**
+ * The BEFORE-THE-LOSS warning. A re-score or an override sets the grade of record absolutely, so it
+ * withdraws every CONFIRMED modifier on the row — and a re-score is exactly what the platform asks
+ * for after a segment reclassification, so an analyst following the instruction can lose uplift two
+ * named humans signed off without ever being told. `withdrawalAtRisk` comes from the server (the
+ * same summary the RATING_MODIFIER_SUPERSEDED audit event carries); nothing here is derived
+ * client-side, and the warning never blocks anything — visibility, not a gate.
+ *
+ * It speaks for the CONFIRMED rows only, which is what the server measures: a PROPOSED modifier has
+ * moved nothing, so nothing is withdrawn from it (a re-score refuses its confirm instead, in the
+ * queue). No banner therefore means "no confirmed adjustment is at stake", not "no modifier exists".
+ */
+function WithdrawalWarning({ w }: { w?: RatingModifierWithdrawal | null }) {
+  if (!w || !w.count) return null;
+  // A withdrawal is only a LOSS when there is uplift in it. A confirmed credit-policy DOWNGRADE that
+  // a re-score removes makes the grade of record BETTER, so it is stated plainly and not dressed as
+  // a red loss warning — the same reason the server splits `upliftNotches` out from `notches`.
+  const losesUplift = w.upliftNotches < 0;
+  return (
+    <div className={losesUplift ? "alert err" : "alert info"} style={{ marginTop: 12, marginBottom: 0 }}>
+      <span className="btnrow" style={{ gap: 6, marginBottom: 6 }}>
+        <Badge kind={losesUplift ? "warn" : ""}>
+          {losesUplift ? "CONFIRMED UPLIFT AT RISK" : "CONFIRMED MODIFIER WILL BE WITHDRAWN"}
+        </Badge>
+        <HumanBadge label="MAKER ≠ CHECKER SIGN-OFF" />
+      </span>
+      <div>
+        <b>{w.count} CONFIRMED modifier{w.count === 1 ? "" : "s"}</b>{" "}
+        ({signed(w.notches)} notch{losesUplift ? `, of which ${signed(w.upliftNotches)} uplift` : ""}
+        {w.kinds.length ? ` · ${w.kinds.join(", ")}` : ""}) will be <b>WITHDRAWN</b> the moment this
+        deal is <b>re-scored or overridden</b> — both set the grade of record absolutely, so the rows
+        go SUPERSEDED and {losesUplift ? "the uplift" : "the adjustment"} stops applying to any figure.
+      </div>
+      <div className="prov" style={{ marginTop: 6 }}>
+        Sign-off set aside: <b>{w.confirmedBy.length ? w.confirmedBy.join(", ") : "—"}</b>
+        {w.parties.length ? <> · credit enhancement from <b>{w.parties.join(", ")}</b> stops counting
+          (and becomes re-bankable by a new modifier)</> : null}
+        . Nothing is deleted: the rows are retained SUPERSEDED with their reason, the movement stays
+        on the append-only rating history, and the withdrawal is stamped to the human who caused it.
+      </div>
+    </div>
+  );
+}
 
 /** The superseded row's own explanation, so a reader is not left guessing why it stopped mattering. */
 const supersedeHint = (m: RatingModifierRow) =>
@@ -180,6 +226,7 @@ export default function RatingModifiers() {
                 </div>
               </div>
             </div>
+            <WithdrawalWarning w={board.withdrawalAtRisk} />
           </Card>
 
           <Card title="Policy in force"

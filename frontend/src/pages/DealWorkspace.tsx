@@ -139,6 +139,32 @@ export default function DealWorkspace({ reference }: { reference: string }) {
     try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
   };
 
+  /**
+   * Score / RE-score. Same notify+reload shape as `run`, except the message is built from the
+   * ANSWER: a re-score sets the grade of record from the model again, so it WITHDRAWS every
+   * CONFIRMED (maker-checker'd) rating modifier on the deal — parent / government / guarantee
+   * support uplift two named humans had signed off. The server reports what it withdrew on the
+   * rating's own provenance (`scoreBreakdown.supersededModifiers`, mirrored by a
+   * RATING_MODIFIER_SUPERSEDED audit event); this is the one place the human who pressed the button
+   * is standing, so the loss is said out loud here instead of only being discoverable afterwards.
+   * Nothing is blocked — the re-score has already happened; this is the receipt.
+   */
+  const rateDeal = async () => {
+    try {
+      const r: any = await risk.rate(reference, actor);
+      const w = r?.scoreBreakdown?.supersededModifiers;
+      if (w?.count) {
+        notify(`Rating produced — ${w.count} CONFIRMED rating modifier(s) WITHDRAWN`
+          + (w.upliftNotches ? ` (${w.upliftNotches} notch of uplift no longer applies)` : "")
+          + (w.confirmedBy?.length ? `; sign-off by ${w.confirmedBy.join(", ")} set aside` : "")
+          + ". The rows are retained SUPERSEDED and the withdrawal is on the audit trail.", true);
+      } else {
+        notify("Rating produced");
+      }
+      reload();
+    } catch (e: any) { notify(e.message, true); }
+  };
+
   const a = app.data, an = analysis.data, sum = summary.data, d = dec.data;
   const rating = sum?.rating, capital = sum?.capital, pricing = sum?.pricing;
 
@@ -327,7 +353,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
       {/* Rating */}
       <section id="ws-rating" className="ws-anchor">
       <Card title="Risk rating" sub="Scorecard PD/LGD/EAD with per-factor contributions; overrides are notch-limited and logged (PRD §5)."
-        right={<Button disabled={!a.spreadConfirmed} onClick={() => run(() => risk.rate(reference, actor), "Rating produced")}>{rating ? "Re-rate" : "Rate"}</Button>}>
+        right={<Button disabled={!a.spreadConfirmed} onClick={rateDeal}>{rating ? "Re-rate" : "Rate"}</Button>}>
         {!rating ? <div className="muted">{a.spreadConfirmed ? "Rate the deal." : "Confirm the spread first."}</div> : (
           <div className="grid cols-2">
             <div>

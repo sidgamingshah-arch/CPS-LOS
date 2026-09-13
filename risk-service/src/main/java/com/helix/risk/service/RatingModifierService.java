@@ -290,7 +290,15 @@ public class RatingModifierService {
 
     // ------------------------------------------------------------------ reads
 
-    /** One deal's modifier board: grade of record, the policy in force, and every modifier row. */
+    /**
+     * One deal's modifier board: grade of record, the policy in force, every modifier row, and
+     * {@code withdrawalAtRisk} — the CONFIRMED uplift a re-score or an override issued right now
+     * would WITHDRAW. The warning is deliberately shown BEFORE the movement, not only reconstructed
+     * from SUPERSEDED rows afterwards: a re-score is the platform's own remediation instruction for
+     * a re-segmented deal, and following it silently sets aside uplift two named humans signed off.
+     * The figure comes from {@link RiskService#confirmedModifiersAtRisk} — the same code the
+     * supersede itself reports with, so the warning and the event cannot disagree.
+     */
     @Transactional(readOnly = true)
     public ModifierBoard board(String reference) {
         Rating rating = currentRating(reference);
@@ -299,7 +307,8 @@ public class RatingModifierService {
         return new ModifierBoard(reference, in.jurisdiction(), in.segment(),
                 snapshot(rating),
                 policy == null ? null : view(policy),
-                modifiers.findByApplicationReferenceOrderByIdDesc(reference));
+                modifiers.findByApplicationReferenceOrderByIdDesc(reference),
+                risk.confirmedModifiersAtRisk(rating.getId()));
     }
 
     /** The resolved policy (and its provenance) for a jurisdiction/segment — powers the screen. */

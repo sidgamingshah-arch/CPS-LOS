@@ -2484,6 +2484,26 @@ export type RatingModifierPolicyView = {
   payload: Record<string, any>;
 };
 
+/**
+ * The CONFIRMED, maker-checker'd modifier uplift a re-score or an override would WITHDRAW (or, on
+ * the audit trail, has just withdrawn). `count` 0 means no CONFIRMED adjustment is at stake — the
+ * field is always present, so an empty answer is never indistinguishable from a missing one, and it
+ * never speaks for PROPOSED rows (those have moved nothing; a re-score refuses their confirm
+ * instead). `notches` / `upliftNotches` are canonical (positive = DOWNGRADE), so withdrawn uplift
+ * reads NEGATIVE — and only a negative `upliftNotches` is an actual loss.
+ */
+export type RatingModifierWithdrawal = {
+  count: number;
+  notches: number;
+  upliftNotches: number;
+  modifierIds: number[];
+  kinds: string[];
+  /** Guarantors / supporters whose credit enhancement stops counting (and becomes re-bankable). */
+  parties: string[];
+  /** The named humans whose sign-off the withdrawal sets aside. */
+  confirmedBy: string[];
+};
+
 export type RatingModifierBoard = {
   applicationReference: string;
   jurisdiction: string;
@@ -2504,6 +2524,8 @@ export type RatingModifierBoard = {
   };
   policy: RatingModifierPolicyView | null;
   modifiers: RatingModifierRow[];
+  /** What a re-score / override issued right now would withdraw — the warning BEFORE the loss. */
+  withdrawalAtRisk: RatingModifierWithdrawal;
 };
 
 export const ratingModifiers = {

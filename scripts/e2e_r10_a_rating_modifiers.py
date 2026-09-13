@@ -757,6 +757,180 @@ check("the superseded movement is still on deal D's append-only rating history (
                     .get("entries") or [])),
       "no OVERRIDDEN entry to " + str(modD3["gradeAfter"]))
 
+print("== 13c. THE WITHDRAWAL IS VISIBLE — signed-off uplift is never set aside silently ==")
+# WHAT THIS SECTION PINS. A re-score and an override both set the grade of record ABSOLUTELY, so
+# both withdraw every CONFIRMED modifier on the row (sections 11 and 13b above). The rows are
+# retained, which makes the withdrawal RECOVERABLE — but recoverable by querying `rating_modifiers`
+# for SUPERSEDED rows is not an audit trail. A modifier is a MAKER-CHECKER'd credit decision (one
+# named human proposed the uplift, a DIFFERENT named human confirmed it), and a re-score is the
+# platform's own remediation instruction for a re-segmented deal: an analyst who follows the
+# instruction must not be able to destroy a guarantee uplift without the count, the parties and the
+# approver being visible BEFORE the movement, in the response that performs it, and in the trail
+# afterwards. Every assertion below fails if the withdrawal goes back to being silent on any one of
+# those three surfaces.
+refG, ratG0 = rated_deal("G-WITHDRAWAL")
+ratG = make_room_for_uplift(refG, ratG0, UPLIFT_CAPS.get("GUARANTEE_SUPPORT", 0), "guarantee support")
+group_structure(refG, "GRP-MOD-G")
+participant(refG, "GUARANTOR", "MOD G Holdings Ltd", ratG["ead"] * 0.95, "JOINT_AND_SEVERAL", 0.0,
+            "CP-GUAR-G")
+st, modG = propose(refG, "GUARANTEE_SUPPORT", actor="analyst.user", note="J&S guarantee, 95% cover")
+modG = must(st, modG, "propose guarantee G")
+st, confG = call("POST", f"/risk/api/rating-modifiers/{modG['id']}/confirm",
+                 {"note": "cover verified"}, actor="credit.officer")
+confG = must(st, confG, "confirm guarantee G")
+movedG = rating_of(refG)
+check("deal G carries CONFIRMED, maker-checker'd uplift before the re-score",
+      confG["status"] == "CONFIRMED" and confG["proposedBy"] == "analyst.user"
+      and confG["confirmedBy"] == "credit.officer" and modG["notchAdjustment"] < 0
+      and movedG["finalGrade"] == modG["gradeAfter"],
+      f"{confG.get('status')} / {movedG.get('finalGrade')} / {modG.get('notchAdjustment')}")
+
+# ---- BEFORE: the board warns while the loss is still avoidable ----
+boardG = board(refG)
+atRisk = boardG.get("withdrawalAtRisk") or {}
+check("BEFORE: the board states what a re-score / override would WITHDRAW (count)",
+      atRisk.get("count") == 1, json.dumps(atRisk))
+check("BEFORE: the at-risk notches are canonical, with the uplift portion called out separately",
+      atRisk.get("notches") == modG["notchAdjustment"]
+      and atRisk.get("upliftNotches") == modG["notchAdjustment"],
+      f"{atRisk.get('notches')}/{atRisk.get('upliftNotches')} vs {modG['notchAdjustment']}")
+check("BEFORE: the at-risk figure names the approver whose sign-off would be set aside",
+      atRisk.get("confirmedBy") == ["credit.officer"], str(atRisk.get("confirmedBy")))
+check("BEFORE: the at-risk parties are the banked enhancement, read off the rows themselves",
+      bool(confG.get("creditedParties")) and atRisk.get("parties") == confG.get("creditedParties"),
+      f"{atRisk.get('parties')} vs {confG.get('creditedParties')}")
+check("BEFORE: the at-risk figure points at the modifier row a reader can open",
+      atRisk.get("modifierIds") == [modG["id"]] and atRisk.get("kinds") == [modG["kind"]],
+      json.dumps(atRisk))
+
+# ---- the re-score: the platform's own remediation instruction ----
+st, reG = call("POST", f"/risk/api/risk/{refG}/rate", actor="analyst.user")
+reG = must(st, reG, "re-rate G")
+wd = ((reG.get("scoreBreakdown") or {}).get("supersededModifiers")) or {}
+check("AFTER: the re-rate RESPONSE itself reports the withdrawal (not only the schema)",
+      wd.get("count") == 1 and wd.get("upliftNotches") == modG["notchAdjustment"], json.dumps(wd))
+check("AFTER: the response's withdrawal names the parties and the approver set aside",
+      wd.get("parties") == confG.get("creditedParties") and wd.get("confirmedBy") == ["credit.officer"],
+      json.dumps(wd))
+check("AFTER: the fresh rating sits back on the model grade carrying no modifier notches",
+      reG["finalGrade"] == reG["modelGrade"] and not reG.get("modifierNotches"),
+      f"{reG.get('modelGrade')} / {reG.get('finalGrade')} / {reG.get('modifierNotches')}")
+
+# ---- AFTER: the trail a human actually reads ----
+st, evG = call("GET", f"/risk/api/audit/subject?type=Application&id={refG}")
+evG = must(st, evG, "audit subject G")
+sup = [e for e in evG if e["eventType"] == "RATING_MODIFIER_SUPERSEDED"]
+check("AUDIT: the withdrawal has its OWN event on the deal's append-only trail",
+      len(sup) == 1, str(sorted({e["eventType"] for e in evG})))
+supE = sup[0] if sup else {}
+supD = supE.get("detail") or {}
+check("AUDIT: the event names the COUNT of confirmed modifiers withdrawn",
+      supD.get("count") == 1, json.dumps(supD)[:300])
+check("AUDIT: the event names the signed notches and the uplift portion separately",
+      supD.get("notches") == modG["notchAdjustment"]
+      and supD.get("upliftNotches") == modG["notchAdjustment"], json.dumps(supD)[:300])
+check("AUDIT: the event names the parties whose credit enhancement stops counting (and re-banks)",
+      supD.get("parties") == confG.get("creditedParties")
+      and supD.get("partiesReBankable") is True, json.dumps(supD)[:300])
+check("AUDIT: the event names the approver whose sign-off was set aside",
+      supD.get("confirmedBy") == ["credit.officer"], str(supD.get("confirmedBy")))
+check("AUDIT: the event is attributed to the NAMED HUMAN who re-scored — never laundered as engine",
+      supE.get("actor") == "analyst.user" and supE.get("actorType") == "HUMAN",
+      f"{supE.get('actor')}/{supE.get('actorType')}")
+check("AUDIT: the summary is readable without opening the detail map (count + approver in words)",
+      "withdrawn" in str(supE.get("summary")) and "credit.officer" in str(supE.get("summary")),
+      str(supE.get("summary"))[:250])
+check("AUDIT: the event records that the rows were RETAINED and which ones they were",
+      supD.get("rowsRetained") is True and supD.get("modifierIds") == [modG["id"]],
+      json.dumps(supD)[:300])
+
+# The event that ALWAYS fires on a scoring run must stop being silent about the withdrawal. The key
+# is a FLAT scalar (`supersededModifierCount`) — deliberately not the same name as the nested block
+# on scoreBreakdown, so no reader meets one name holding two shapes.
+props = [e for e in evG if e["eventType"] == "RATING_PROPOSED"]
+counts = [(e.get("detail") or {}).get("supersededModifierCount") for e in props]
+check("deal G has exactly two scoring events (the original score and the re-score)",
+      len(props) == 2, str(len(props)))
+check("PROPOSED EVENT: the flat count key never collides with the nested breakdown block",
+      all(not isinstance(c, dict) for c in counts)
+      and all((e.get("detail") or {}).get("supersededModifiers") is None for e in props),
+      json.dumps(counts))
+withCount = [e for e in props if ((e.get("detail") or {}).get("supersededModifierCount")) == 1]
+check("PROPOSED EVENT: exactly one scoring run reports 1 confirmed modifier superseded",
+      len(withCount) == 1, json.dumps(counts))
+check("PROPOSED EVENT: the count is ALWAYS stamped — a withdrawal-free run says 0, never nothing",
+      counts.count(0) == len(props) - 1, json.dumps(counts))
+withD = (withCount[0].get("detail") or {}) if withCount else {}
+check("PROPOSED EVENT: the withdrawing run also carries the uplift and the parties it withdrew",
+      withD.get("supersededModifierUpliftNotches") == modG["notchAdjustment"]
+      and withD.get("supersededModifierParties") == confG.get("creditedParties"),
+      json.dumps(withD)[:300])
+check("PROPOSED EVENT: its summary says so in words, so the trail is not silent about the loss",
+      bool(withCount) and "withdrawn" in str(withCount[0].get("summary")),
+      str(withCount[0].get("summary") if withCount else "")[:250])
+
+# ---- AFTER: the board tracks the CURRENT row, and the old row is retained with its reason ----
+boardG2 = board(refG)
+rowG = next((m for m in boardG2["modifiers"] if m["id"] == modG["id"]), None)
+check("AFTER: the row is retained SUPERSEDED with its reason — nothing is deleted",
+      bool(rowG) and rowG["status"] == "SUPERSEDED" and "Re-score" in str(rowG.get("supersededReason")),
+      str(rowG and (rowG.get("status"), rowG.get("supersededReason"))))
+atRisk2 = boardG2.get("withdrawalAtRisk") or {}
+check("AFTER: the at-risk figure is an explicit ZERO on the fresh row (absent != nothing at stake)",
+      atRisk2.get("count") == 0 and atRisk2.get("parties") == [] and atRisk2.get("upliftNotches") == 0,
+      json.dumps(atRisk2))
+
+# ---- the OTHER caller: an override withdraws uplift too, and stamps the SAME event ----
+# The guarantee is bankable again because the banked-party set is read off the CONFIRMED rows of the
+# CURRENT rating row — which is exactly why the withdrawal has to be visible rather than inferred.
+make_room_for_uplift(refG, reG, UPLIFT_CAPS.get("GUARANTEE_SUPPORT", 0), "guarantee support")
+st, modG2 = propose(refG, "GUARANTEE_SUPPORT", actor="analyst.user")
+modG2 = must(st, modG2, "re-propose guarantee G")
+st, confG2 = call("POST", f"/risk/api/rating-modifiers/{modG2['id']}/confirm",
+                  {"note": "cover re-verified"}, actor="credit.officer")
+confG2 = must(st, confG2, "re-confirm guarantee G")
+ovTarget = shift(reG["modelGrade"], 1)
+if ovTarget == reG["modelGrade"]:
+    ovTarget = shift(reG["modelGrade"], -1)
+st, ovG = call("POST", f"/risk/api/risk/{refG}/rating/override",
+               {"proposedGrade": ovTarget, "reasonCode": "MANAGEMENT_QUALITY",
+                "note": "override sets the grade of record absolutely"}, actor="cro")
+ovG = must(st, ovG, f"override G -> {ovTarget}")
+st, evG2 = call("GET", f"/risk/api/audit/subject?type=Application&id={refG}")
+evG2 = must(st, evG2, "audit subject G (post override)")
+sup2 = [e for e in evG2 if e["eventType"] == "RATING_MODIFIER_SUPERSEDED"]
+check("AUDIT: the OVERRIDE path stamps the withdrawal too — both callers, one event type",
+      len(sup2) == 2, json.dumps([(e.get("actor"), (e.get("detail") or {}).get("count")) for e in sup2]))
+byOverrider = [e for e in sup2 if e.get("actor") == "cro"]
+check("AUDIT: the override's withdrawal is attributed to the OVERRIDING human, with its count",
+      len(byOverrider) == 1 and byOverrider[0].get("actorType") == "HUMAN"
+      and (byOverrider[0].get("detail") or {}).get("count") == 1
+      and (byOverrider[0].get("detail") or {}).get("confirmedBy") == ["credit.officer"],
+      json.dumps([(e.get("actor"), (e.get("detail") or {}).get("count")) for e in sup2]))
+check("AUDIT: the override's withdrawal event records the override as the reason it happened",
+      bool(byOverrider) and "Override" in str((byOverrider[0].get("detail") or {}).get("reason")),
+      str(byOverrider[0].get("detail", {}).get("reason") if byOverrider else "")[:200])
+check("the whole withdrawal path never touched the model's own opinion",
+      rating_of(refG)["modelGrade"] == reG["modelGrade"] == ratG0["modelGrade"],
+      f"{ratG0['modelGrade']} / {reG['modelGrade']} / {rating_of(refG).get('modelGrade')}")
+
+# THE SPLIT IS NOT COSMETIC. Deal F's withdrawal (section 11) took away a 2-notch credit-policy
+# DOWNGRADE — a movement whose removal makes the grade of record BETTER. It is reported with its
+# signed notches and a ZERO uplift, because calling it "uplift withdrawn" would overstate what the
+# override cost, and the screen's red loss banner keys off exactly that number.
+st, evF = call("GET", f"/risk/api/audit/subject?type=Application&id={refF}")
+evF = must(st, evF, "audit subject F")
+supF = [e for e in evF if e["eventType"] == "RATING_MODIFIER_SUPERSEDED"]
+check("AUDIT: deal F's override-driven withdrawal is on the trail, attributed to the overrider",
+      len(supF) == 1 and supF[0].get("actor") == "cro" and supF[0].get("actorType") == "HUMAN",
+      json.dumps([(e.get("actor"), e.get("actorType")) for e in supF]))
+supFD = (supF[0].get("detail") or {}) if supF else {}
+check("withdrawing a DOWNGRADE reports its signed notches and ZERO uplift — never overstated as loss",
+      supFD.get("notches") == modF["notchAdjustment"] and modF["notchAdjustment"] > 0
+      and supFD.get("upliftNotches") == 0, json.dumps(supFD)[:300])
+check("a credit-policy withdrawal banks nobody, so nothing becomes re-bankable",
+      supFD.get("parties") == [] and supFD.get("partiesReBankable") is False, json.dumps(supFD)[:300])
+
 print("== 14. An unknown kind / an uncatalogued reason code is rejected outright ==")
 st, r = propose(refA, "VIBES_SUPPORT", actor="analyst.user")
 check("an unknown modifier kind -> 400", st == 400, f"{st} {r}")

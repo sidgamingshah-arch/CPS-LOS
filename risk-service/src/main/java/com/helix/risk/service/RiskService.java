@@ -12,6 +12,7 @@ import com.helix.risk.client.ScoringApprovalPolicyClient;
 import com.helix.risk.client.ScoringApprovalPolicyClient.Params;
 import com.helix.risk.client.ScoringApprovalPolicyClient.Resolution;
 import com.helix.risk.dto.CreditInputsDto;
+import com.helix.risk.dto.RatingModifierDtos.ModifierWithdrawal;
 import com.helix.risk.dto.RiskDtos;
 import com.helix.risk.dto.RiskDtos.OverrideStats;
 import com.helix.risk.dto.RiskDtos.RiskSummary;
@@ -20,6 +21,7 @@ import com.helix.risk.entity.CapitalResult;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
+import com.helix.risk.entity.RatingModifier;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.repo.CapitalResultRepository;
 import com.helix.risk.repo.ModelInstanceRepository;
@@ -67,6 +69,14 @@ public class RiskService {
 
     /** Model-fit alert threshold (PRD §11): override rate above this warrants challenge. */
     private static final double OVERRIDE_ALERT_THRESHOLD = 0.25;
+
+    /**
+     * The withdrawal of CONFIRMED rating-modifier uplift by a movement that sets the grade of record
+     * absolutely (a re-score or an override). Named in the same family as the modifier path's own
+     * {@code RATING_MODIFIER_PROPOSED / _CONFIRMED / _REJECTED} events, so one audit filter finds
+     * the whole life of a modifier.
+     */
+    private static final String EVT_MODIFIER_SUPERSEDED = "RATING_MODIFIER_SUPERSEDED";
 
     private final RatingEngine ratingEngine;
     private final CapitalEngine capitalEngine;
@@ -203,10 +213,18 @@ public class RiskService {
         // them. Without this the old rows keep reading CONFIRMED on the deal's modifier board while
         // the grade they moved no longer exists. Nothing is deleted; the rows go SUPERSEDED with the
         // reason recorded, and the movement each made stays on the append-only rating history.
-        if (priorRow != null && supersedeConfirmedModifiers(priorRow,
-                "Re-score by %s produced a new rating of record for %s".formatted(actor, reference)) > 0) {
+        ModifierWithdrawal withdrawn = priorRow == null ? ModifierWithdrawal.NONE
+                : supersedeConfirmedModifiers(priorRow, actor, reference,
+                        "Re-score by %s produced a new rating of record for %s".formatted(actor, reference));
+        if (withdrawn.any()) {
             ratings.save(priorRow);
         }
+        // The withdrawal is stamped onto the FRESH row's provenance as well as onto its own audit
+        // event: this is why the new grade of record sits on the model grade even though two named
+        // humans had signed off an uplift, so the row that carries the grade must carry the reason.
+        // Always written, count 0 included, so that an absent block (a row scored before this
+        // provenance existed) can never be mistaken for a withdrawal-free scoring run.
+        breakdown.put("supersededModifiers", withdrawn.detail());
 
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
@@ -228,11 +246,28 @@ public class RiskService {
         Rating saved = ratings.save(rating);
 
         // Deterministic figure path → SYSTEM actor; a human analyst proposes and an approver confirms.
-        audit.engine("RATING_PROPOSED", "Application", reference,
+        // `supersededModifierCount` is ALWAYS on the detail map, 0 included: this event is the one a
+        // reader of the deal's trail cannot miss, so it must never be silent about a re-score having
+        // withdrawn confirmed uplift (the withdrawal itself carries its own HUMAN-stamped event).
+        // The keys are FLAT scalars in the `supersededModifier*` family, like every other key on this
+        // event — deliberately NOT the nested `supersededModifiers` block the score breakdown carries,
+        // so no consumer can meet one name holding two shapes.
+        // The sentence is APPENDED to the already-formatted summary, never concatenated into the
+        // format string: it carries counterparty-supplied names, and a '%' in one would otherwise
+        // throw out of the middle of a rating run.
+        String proposedSummary =
                 "%s computed grade %s (score %.1f, PD %.2f%%) — analyst proposes, approver confirms"
                         .formatted(gradeSource.equals("MODEL_OF_RECORD") ? "Rating model of record" : "Scorecard",
-                                grade, score, pd * 100),
-                Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource));
+                                grade, score, pd * 100);
+        if (withdrawn.any()) {
+            proposedSummary = proposedSummary + "; " + withdrawn.sentence();
+        }
+        audit.engine("RATING_PROPOSED", "Application", reference, proposedSummary,
+                Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource,
+                        "supersededModifierCount", withdrawn.count(),
+                        "supersededModifierNotches", withdrawn.notches(),
+                        "supersededModifierUpliftNotches", withdrawn.upliftNotches(),
+                        "supersededModifierParties", withdrawn.parties()));
         // Append-only history row for the movement (same transaction as the rating row above).
         ratingHistory.recordProposed(saved, priorGradeOfRecord, in.jurisdiction());
         raiseRatingApprovalTask(saved, "Score proposed: grade " + grade, actor);
@@ -320,7 +355,9 @@ public class RiskService {
         // counter is cleared, or the modifier engine would keep reserving cumulative headroom for
         // an uplift that no longer affects any figure (and the screen would report notches the
         // grade does not carry).
-        supersedeConfirmedModifiers(rating,
+        // The withdrawal stamps its own RATING_MODIFIER_SUPERSEDED event, attributed to this actor,
+        // so the uplift two humans signed off is not set aside silently by the override below.
+        supersedeConfirmedModifiers(rating, actor, reference,
                 "Override to %s by %s set the grade of record absolutely".formatted(proposed, actor));
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
@@ -639,33 +676,89 @@ public class RiskService {
      * Marks every CONFIRMED modifier on this rating row SUPERSEDED and clears the cumulative
      * counter, because the movement about to be applied sets the grade of record absolutely.
      *
+     * <p><b>It also STAMPS THE WITHDRAWAL.</b> What this method sets aside is a maker-checker'd
+     * decision — a guarantee or parent/sovereign support that one named human proposed and a
+     * DIFFERENT named human confirmed — so "the rows are recoverable by querying
+     * {@code rating_modifiers} for status SUPERSEDED" is not an audit trail. A single
+     * {@code RATING_MODIFIER_SUPERSEDED} event is written per movement, naming the count, the signed
+     * notches, the credit-enhancement parties whose support stops counting and the approvers whose
+     * sign-off is being set aside. It is stamped to the NAMED HUMAN who asked for the movement
+     * (audit.human, falling back to the engine only when there is no actor at all), not to the
+     * engine by default: the re-score/override FIGURES are deterministic, but withdrawing someone
+     * else's signed-off uplift is an act of authority and must be attributable. The detail map is
+     * deliberately NOT keyed {@code grade}/{@code final_grade}/{@code to_grade} — the UI's
+     * audit-fallback rating trail reads those keys off every {@code RATING_*} event, and a
+     * withdrawal moves no grade of its own.</p>
+     *
      * <p>Deliberately NOT wrapped in a "best-effort" catch. It runs INSIDE the caller's transaction
      * (SQLite, Hikari pool of 1 — a nested transaction deadlocks), so a failing
      * {@code ratingModifiers.save} has already marked that transaction rollback-only: swallowing the
      * exception would not keep the override alive, it would only replace a clear failure with an
      * {@code UnexpectedRollbackException} at commit. And a movement whose modifier accounting could
      * not be updated MUST fail — the alternative is a grade of record carrying cumulative uplift
-     * notches that no longer describe it.</p>
+     * notches that no longer describe it. The audit write joins that same transaction, so the event
+     * and the SUPERSEDED rows commit together or not at all.</p>
+     *
+     * @param actor     the named human whose movement withdraws the uplift
+     * @param reference the deal the event is filed against (the rating row is not the audit subject)
+     * @return what was withdrawn — {@link ModifierWithdrawal#NONE} when nothing was
      */
-    private int supersedeConfirmedModifiers(Rating rating, String reason) {
+    private ModifierWithdrawal supersedeConfirmedModifiers(Rating rating, String actor,
+                                                           String reference, String reason) {
         if (rating.getId() == null) {
-            return 0;   // a rating that was never persisted carries no modifiers
+            return ModifierWithdrawal.NONE;   // a rating that was never persisted carries no modifiers
         }
-        List<com.helix.risk.entity.RatingModifier> confirmed = ratingModifiers
-                .findByRatingIdAndStatusOrderByIdAsc(rating.getId(),
-                        com.helix.risk.entity.RatingModifier.CONFIRMED);
-        for (com.helix.risk.entity.RatingModifier m : confirmed) {
-            m.setStatus(com.helix.risk.entity.RatingModifier.SUPERSEDED);
+        List<RatingModifier> confirmed = ratingModifiers
+                .findByRatingIdAndStatusOrderByIdAsc(rating.getId(), RatingModifier.CONFIRMED);
+        ModifierWithdrawal withdrawal = ModifierWithdrawal.of(confirmed);
+        for (RatingModifier m : confirmed) {
+            m.setStatus(RatingModifier.SUPERSEDED);
             m.setSupersededAt(Instant.now());
             m.setSupersededReason(reason);
             ratingModifiers.save(m);
         }
-        if (!confirmed.isEmpty()) {
+        if (withdrawal.any()) {
             // Only clear the counter when there was something to clear: a rating row that never
             // carried a modifier must not be rewritten by every subsequent scoring run.
             rating.setModifierNotches(null);
+            Map<String, Object> detail = new LinkedHashMap<>(withdrawal.detail());
+            detail.put("ratingId", rating.getId());
+            detail.put("reason", reason);
+            detail.put("rowsRetained", true);      // SUPERSEDED, never deleted
+            // The banked-party set is read off the CONFIRMED rows of the CURRENT rating row, so once
+            // these rows are SUPERSEDED the very same guarantee can pay for a new uplift. Said out
+            // loud here (rather than left for a reader to infer) because it is the second-order
+            // consequence of the withdrawal, and `parties` above names exactly which ones.
+            detail.put("partiesReBankable", !withdrawal.parties().isEmpty());
+            String summary = withdrawal.sentence() + " — " + reason;
+            if (actor == null || actor.isBlank()) {
+                // Reachable: `defaultValue` on X-Actor fills in only a MISSING header, so a present
+                // but empty one arrives blank, as does any future internal caller. There is no name
+                // to hold accountable, and inventing one is worse than saying SYSTEM. (A header that
+                // is absent altogether resolves to the controller's default actor — the platform-wide
+                // convention this path does not get to second-guess.)
+                audit.engine(EVT_MODIFIER_SUPERSEDED, "Application", reference, summary, detail);
+            } else {
+                audit.human(actor, EVT_MODIFIER_SUPERSEDED, "Application", reference, summary, detail);
+            }
         }
-        return confirmed.size();
+        return withdrawal;
+    }
+
+    /**
+     * What a re-score or an override issued RIGHT NOW would withdraw from this rating row — the same
+     * summary {@link #supersedeConfirmedModifiers} stamps after the fact, computed by the same code
+     * so the warning and the event can never disagree. Read-only: nothing is marked, nothing moves.
+     * Takes the rating ROW the caller already resolved (not a reference to re-resolve), so the
+     * warning is about the row a movement would actually act on.
+     */
+    @Transactional(readOnly = true)
+    public ModifierWithdrawal confirmedModifiersAtRisk(Long ratingId) {
+        if (ratingId == null) {
+            return ModifierWithdrawal.NONE;
+        }
+        return ModifierWithdrawal.of(ratingModifiers
+                .findByRatingIdAndStatusOrderByIdAsc(ratingId, RatingModifier.CONFIRMED));
     }
 
     @Transactional(readOnly = true)
