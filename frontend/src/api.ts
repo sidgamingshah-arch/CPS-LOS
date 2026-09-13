@@ -2572,11 +2572,25 @@ export type RarocExistingFigures = {
   bookedEad: number | null; bookedRwa: number | null; bookedCapitalRequired: number | null;
   actualRaroc: number | null; actualRarocBasis: string;
   actualRarocCoveredTransactions: number; transactionCount: number;
+  /** Always LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY: the ledger figures (sanctioned /
+   *  utilised / available) are platform BASE currency, the booked figures are the node's own
+   *  currency. The block deliberately mixes the two rather than converting either. */
+  currencyBasis: string;
+  /** WHICH ledger balance `utilised` is — OUTSTANDING (current, revolving), CUMULATIVE_DRAWN
+   *  (gross lifetime, non-revolving), MIXED (both kinds inside a parent's total) or NONE. A
+   *  facility whose revolving flag the ledger did not publish is not covered at all; it sits in
+   *  the LEDGER_UTILISATION_BASIS_UNKNOWN bucket. */
+  utilisationBasis: string;
   granularityNote: string;
 };
 export type RarocVariance = {
   eadDelta: number | null; rwaDelta: number | null; capitalDelta: number | null;
-  rarocDelta: number | null; utilisationRate: number; drawdownRate: number;
+  rarocDelta: number | null; utilisationRate: number;
+  /** NULL where any covered facility's ledger balances are not provably in the currency its EAD
+   *  is quoted in (the MIXED_CURRENCY_LEDGER bucket names them) — the roll-up withholds the ratio
+   *  rather than dividing a base-currency balance by an own-currency EAD. A guarded 0 still means
+   *  the ledger covers nothing beneath the node. */
+  drawdownRate: number | null;
   comparable: boolean; note: string;
 };
 export type RarocDealQuoted = {
