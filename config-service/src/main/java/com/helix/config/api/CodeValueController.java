@@ -2,6 +2,7 @@ package com.helix.config.api;
 
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
+import com.helix.config.service.CodeValueReader;
 import com.helix.config.service.MasterDataService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +20,10 @@ import java.util.Map;
  * Authoring + maker-checker happen through the existing master engine
  * ({@code /api/masters/CODE_VALUE}); this endpoint just hands the active values
  * to the frontend in a flat, render-ready shape, sorted by {@code sortOrder}.
+ *
+ * <p>The payload parse and that {@code sortOrder} ordering live in
+ * {@link CodeValueReader}, shared with {@code RatingScaleCatalog} — a governed ladder read two
+ * ways inside one service is the defect class this platform exists to prevent.</p>
  */
 @RestController
 @RequestMapping("/api/code-values")
@@ -55,32 +60,19 @@ public class CodeValueController {
         return out;
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Parsing AND ordering are {@link CodeValueReader}'s job — the one reader of a CODE_VALUE
+     * payload, so this endpoint and {@code RatingScaleCatalog} can never present one governed
+     * record (notably the {@code GRADE_SCALE} ladder) in two different orders. The only thing
+     * done here is the wire shape: {@code isDefault} stays null rather than false when unset, so
+     * the flag is absent from the JSON exactly as before.
+     */
     private CodeValueSet parse(String domain, Map<String, Object> payload) {
-        Object raw = payload.get("values");
         List<CodeValue> values = new ArrayList<>();
-        if (raw instanceof List<?> list) {
-            for (Object o : list) {
-                if (!(o instanceof Map)) continue;
-                Map<String, Object> v = (Map<String, Object>) o;
-                String code = v.get("code") == null ? null : String.valueOf(v.get("code"));
-                if (code == null || code.isBlank()) continue;
-                String label = v.get("label") == null ? code : String.valueOf(v.get("label"));
-                Double score = v.get("score") instanceof Number n ? n.doubleValue() : null;
-                Integer sort = v.get("sortOrder") instanceof Number n ? n.intValue() : null;
-                // Optional per-value DEFAULT flag (admin-defined): the dropdown pre-selects this
-                // value when the field is otherwise empty. Accept "default" or "isDefault".
-                boolean isDefault = Boolean.TRUE.equals(v.get("default")) || Boolean.TRUE.equals(v.get("isDefault"))
-                        || "true".equalsIgnoreCase(String.valueOf(v.get("default")));
-                values.add(new CodeValue(code, label, score, sort, isDefault ? Boolean.TRUE : null));
-            }
+        for (CodeValueReader.Value v : CodeValueReader.values(payload)) {
+            values.add(new CodeValue(v.code(), v.label(), v.score(), v.sortOrder(),
+                    v.isDefault() ? Boolean.TRUE : null));
         }
-        // Preserve declared order when sortOrder is missing; otherwise sort by it.
-        values.sort((a, b) -> {
-            int ao = a.sortOrder() == null ? Integer.MAX_VALUE : a.sortOrder();
-            int bo = b.sortOrder() == null ? Integer.MAX_VALUE : b.sortOrder();
-            return Integer.compare(ao, bo);
-        });
         String label = payload.get("label") == null ? domain : String.valueOf(payload.get("label"));
         return new CodeValueSet(domain, label, values);
     }

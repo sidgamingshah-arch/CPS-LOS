@@ -58,6 +58,7 @@ const STARTER = {
   // Model-level PD + the two scale mappings. Every declared band must map (a half-authored
   // mapping is refused at submit), the grades must sit on the master GRADE_SCALE ladder, and the
   // agency grades must sit on that agency's own published EXTERNAL_RATING_AGENCY scale.
+  // DECLARATION ONLY — no engine reads this block; see the ScaleEditor header comment.
   scale: {
     modelPd: 0.012,
     standardised: [
@@ -447,8 +448,8 @@ function SectionsEditor({ value, onChange, tick, bump }: {
 /* ------------------------------------------------------------- scale editor */
 
 /**
- * The model's own rating scale — model-level PD, the STANDARDISED scale (composite band ->
- * master grade, with an optional PD per grade) and the EXTERNAL-AGENCY scale (master grade ->
+ * The model's own DECLARED rating scale — model-level PD, the STANDARDISED scale (composite band
+ * -> master grade, with an optional PD per grade) and the EXTERNAL-AGENCY scale (master grade ->
  * that agency's published grade).
  *
  * The rows are DERIVED from the model rather than free-form: one standardised row per declared
@@ -457,6 +458,16 @@ function SectionsEditor({ value, onChange, tick, bump }: {
  * shows the author every row that has to be answered instead of letting them discover it in a
  * 400. Both grade pickers are fed from the governed masters (GRADE_SCALE and the agency's own
  * EXTERNAL_RATING_AGENCY scale), so an author can never pick a grade the gate would reject.
+ *
+ * WHAT THIS BLOCK DOES TODAY, stated on the screen rather than implied away. It is authored,
+ * gated, versioned by maker-checker and rendered here and in the model repository — and NO engine
+ * reads it. The authoritative grade still comes from the scorecard composite via risk-service's
+ * band ladder, and the authoritative PD for a grade still comes from the jurisdiction's
+ * RATING_PD_MAP rule pack, for every grade. So the chrome must not promise consequence: this
+ * sub-form is labelled DECLARED · NOT READ BY THE RATING PATH, not "DETERMINISTIC", because a
+ * governance surface that overstates what takes effect is worse than one that says nothing. See
+ * ModelDefinitionValidator.SCALE_BLOCK_STATUS — if a consumer is ever built, that constant, the
+ * gate's messages and this editor change together.
  */
 function ScaleEditor({ bands, scale, scales, onChange }: {
   bands: string[]; scale: any; scales: ModelScales | null; onChange: (s: any) => void;
@@ -491,19 +502,27 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
   return (
     <div className="cfgform-sub">
       <div className="cfgform-sub-head">
-        Rating scale <DeterministicBadge label="MAPPING · DETERMINISTIC" />
+        Rating scale <Badge kind="warn">DECLARED · NOT READ BY THE RATING PATH</Badge>
         <InfoDot text={<>
           A model-level PD plus the two scale mappings. Every declared band must map to a grade on
           the master scale, the PD ladder must not invert as the grade worsens, and an agency named
           here must map every grade the standardised scale produces — a half-authored mapping is
           refused at submit rather than shown as governed.
+          <br /><br />
+          <b>What it does today.</b> This block is recorded with the model and shown here and in
+          the model repository. <b>No engine reads it.</b> The grade a deal gets still comes from
+          this model's composite band ladder, and the PD for that grade still comes from the
+          jurisdiction's <b>RATING_PD_MAP</b> rule pack — for every grade, with or without this
+          block. Author it as the bank's declared mapping; do not read it as the figure of record.
         </>} />
       </div>
       <label className="inline" style={{ padding: "6px 0" }}>
         <input type="checkbox" checked={on} style={{ width: "auto" }}
           onChange={(e) => onChange(e.target.checked ? {} : null)} />
         <span className="muted" style={{ fontSize: 12 }}>
-          {on ? "this model declares its own rating scale" : "no model-level scale (grades come from the rule pack)"}
+          {on
+            ? "this model declares its own rating scale (a declaration — the rating path does not read it)"
+            : "no model-level scale declared"}
         </span>
       </label>
       {on && (
@@ -916,8 +935,13 @@ export default function ModelBuilder() {
   const activeFor = (rec: any) => (active.data || []).find((r: any) =>
     r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || ""))?.payload || {};
 
+  // NARROWS_OWN_COVERAGE is a warn, not an error: it is a legitimate edit whose consequence
+  // (deals the live version matched lose this model when the new version supersedes it) has to be
+  // read before approving. REPUBLISHES_SELF is the ordinary, benign edit of a live model.
   const previewTone = (o?: string) =>
-    o === "TIE" ? "bad" : o === "SHADOWED" || o === "SUPERSEDES_BY_VERSION" ? "warn" : "ok";
+    o === "TIE" ? "bad"
+      : o === "SHADOWED" || o === "SUPERSEDES_BY_VERSION" || o === "NARROWS_OWN_COVERAGE" ? "warn"
+        : "ok";
 
   return (
     <div className="grid">
@@ -925,9 +949,10 @@ export default function ModelBuilder() {
         <strong>MODEL BUILDER <InfoDot text={<>
           Configure scoring models as data — sections (qualitative + quantitative), typed questions
           (dropdown / input / number / iterative), visibility rules, min/max-answered constraints,
-          master-driven options, weighted composite, and the model's own rating scale (model-level
-          PD · standardised grade · external-agency grade). Definitions are maker-checker governed
-          and the payload is gated before it is versioned.
+          master-driven options, weighted composite, and the model's own DECLARED rating scale
+          (model-level PD · standardised grade · external-agency grade — recorded and gated, but
+          not read by the rating path). Definitions are maker-checker governed and the payload is
+          gated before it is versioned.
         </>} /></strong>
         <span style={{ marginLeft: 16 }}>
           <HumanBadge label="MAKER AUTHORS" /> <span className="gov-flow-arrow" aria-hidden="true">→</span>{" "}
@@ -945,7 +970,16 @@ export default function ModelBuilder() {
             <table className="table">
               <thead><tr>
                 <th>Model</th><th>Selector (targets)</th><th>v</th><th>Status</th>
-                <th>Resolves for</th><th>Parameters</th><th>Scale</th><th>Maker → checker</th>
+                <th>Resolves for</th><th>Parameters</th>
+                <th>
+                  Scale (declared)
+                  <InfoDot text={<>
+                    The scale mapping the model DECLARES. It is recorded and shown; no engine
+                    reads it. A deal's grade comes from this model's composite band ladder and its
+                    PD from the jurisdiction's <b>RATING_PD_MAP</b> rule pack.
+                  </>} />
+                </th>
+                <th>Maker → checker</th>
               </tr></thead>
               <tbody>
                 {(repo.data as ModelRepositoryRow[]).map((r) => (
