@@ -63,6 +63,16 @@ public class LimitNode {
     @Column(nullable = false)
     private boolean revolving;
 
+    /**
+     * HOW {@link #revolving} was decided — see {@link RevolvingSource}. A primitive boolean cannot
+     * separate "the governed vocabulary says this line does not revolve" from "we could not find
+     * out", and the two lead to opposite utilisation figures ({@code outstanding} vs the
+     * never-decreasing {@code cumulativeDrawn}), so the provenance is recorded beside the answer.
+     * Initialised UNDETERMINED: a node must never claim a determination nobody made.
+     */
+    @Column(nullable = false, length = 24)
+    private String revolvingSource = RevolvingSource.UNDETERMINED;
+
     @Column(nullable = false, precision = 22, scale = 2)
     private BigDecimal sanctionedAmount = Money.ZERO;
     @Column(nullable = false, length = 5)
@@ -112,5 +122,16 @@ public class LimitNode {
     public BigDecimal available() {
         BigDecimal used = revolving ? outstanding : cumulativeDrawn;
         return Money.nonNegative(Money.sub(Money.sub(baseAmount, used), reserved));
+    }
+
+    /**
+     * Whether {@link #isRevolving()} is a DETERMINATION rather than a default — the one predicate a
+     * downstream reader needs. Serialised alongside {@code revolvingSource} on every node the API
+     * returns (this entity is returned raw by {@code GET /api/limits/by-application} and
+     * {@code /by-facility}), so a consumer can tell a governed {@code false} from an unresolved one
+     * without knowing the vocabulary of provenance values. Derived, never persisted.
+     */
+    public boolean isRevolvingDetermined() {
+        return RevolvingSource.determined(revolvingSource);
     }
 }

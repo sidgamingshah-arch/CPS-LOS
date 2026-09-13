@@ -85,7 +85,23 @@ WHAT IS ASSERTED
     did: FUND_BASED, their own CP templates, CCF 1.0, and the shipped alias rows keep answering for
     LC / BG / PROJECT_FINANCE. Only a previously-MISSING lookup starts succeeding.
 
- 7. CLOSING INVARIANTS — the authoritative rating grade / model grade / PD / LGD / EAD, the booked
+ 7. REVOLVING PROVENANCE (R10-L) — `revolving` is a primitive boolean NOT NULL, so a stored
+    `false` says BOTH "the governed vocabulary says this line does not revolve" AND "nothing could
+    tell us". The second is not harmless: a non-revolving line is measured on `cumulativeDrawn`,
+    GROSS LIFETIME DRAWS that a RELEASE deliberately never reduces, and portfolio-service's RAROC
+    roll-up publishes the same choice up FACILITY -> TRANSACTION -> CIF -> GROUP. A consumer-side
+    presence test CANNOT catch it (the column is never absent from the JSON), so the distinction is
+    manufactured at the producer as `revolvingSource`. Asserted: a brand-new CANONICAL product
+    authored REVOLVING in the governed FACILITY_MASTER is now revolving (the built-in Java set is a
+    vocabulary a bank cannot extend, and it is no longer the decider); a line nobody could resolve
+    reads UNDETERMINED and is DISTINGUISHABLE from a governed non-revolving one carrying the
+    identical boolean; the built-in set survives as an explicitly labelled BUILTIN_FALLBACK, because
+    a config outage must not make every line non-revolving; the obligor root's `false` is
+    definitional (NOT_A_LINE); UTILISE-then-RELEASE proves the flag decides a real figure; and
+    re-resolution against the master closes the "no way back" — restoring the headroom the false
+    negative had permanently consumed, idempotently, and never overruling a human's EXPLICIT flag.
+
+ 8. CLOSING INVARIANTS — the authoritative rating grade / model grade / PD / LGD / EAD, the booked
     capital RWA / capitalRequired / applied risk weight, and the pricing of record are byte-identical
     across the whole run, including across every vocabulary edit. Resolution decides which KEY is
     read; it never produces a figure.
@@ -671,8 +687,371 @@ check("after invalidating every cache, a fresh build resolves identically — th
       f"LC={node_classification(ref_cold, 'LC')} "
       f"{NEW_ALIAS}={node_classification(ref_cold, NEW_ALIAS)}")
 
-# ============================================================ 10. CLOSING INVARIANTS
-print("\n== 10. CLOSING INVARIANTS — resolution picks a KEY, it never produces a FIGURE ==")
+# ============================================================ 10. revolving PROVENANCE (R10-L)
+print("\n== 10. REVOLVING PROVENANCE — 'we could not determine it' is a STATE, not a silent false ==")
+
+# `limit_nodes.revolving` is a primitive boolean NOT NULL, so a stored `false` means BOTH "the
+# governed vocabulary says this line does not revolve" AND "nothing could tell us". The second one
+# is not harmless: LimitNode.available() measures a non-revolving line on `cumulativeDrawn` — GROSS
+# LIFETIME DRAWS, which a RELEASE deliberately never reduces — and portfolio-service's RAROC roll-up
+# publishes the same choice up FACILITY -> TRANSACTION -> CIF -> GROUP. A working-capital line drawn
+# and repaid ten times that was persisted revolving = false therefore reports ten gross draws as
+# utilised, permanently.
+#
+# A CONSUMER-side presence test cannot catch this, and that is not a matter of taste: the column is
+# a primitive boolean with nullable = false and /by-application returns the raw entity, so
+# `revolving` is ALWAYS present in the JSON and a test for its absence can never fire. The
+# distinction has to be MANUFACTURED at the producer, which is what `revolvingSource` is.
+#
+# `HXRV…` is the load-bearing probe: a brand-new CANONICAL product name (NOT an alias of anything)
+# authored REVOLVING in the governed FACILITY_MASTER. It is absent from limit-service's built-in
+# Java set and contains no "REVOLV" substring, so nothing but the governed master can decide it —
+# which is exactly the case the built-in set cannot be extended to cover.
+GOV_REVOLVING = f"HXRV{STAMP}"
+# Authored NOWHERE: no FACILITY_MASTER row, no alias declaration, not in the built-in set.
+NEVER_AUTHORED = f"HXZZ{STAMP}"
+# In limit-service's built-in LAST-RESORT set, with no FACILITY_MASTER row of its own and no alias
+# declaration — so the fallback, and only the fallback, can answer for it.
+BUILTIN_ONLY = "CC"
+
+
+def node_row(reference, product_type):
+    """The RAW limit-node entity for a facility of this productType (what portfolio-service reads)."""
+    st, rows = call("GET", f"/limits/api/limits/by-application?applicationRef={reference}")
+    if st != 200 or not isinstance(rows, list):
+        return {}
+    for n in rows:
+        if (n.get("productType") or "").upper() == product_type.upper():
+            return n
+    return {}
+
+
+def root_row(reference):
+    st, rows = call("GET", f"/limits/api/limits/by-application?applicationRef={reference}")
+    if st != 200 or not isinstance(rows, list):
+        return {}
+    return next((n for n in rows if n.get("level") == 0), {})
+
+
+def view_row(cif, node_ref):
+    """The same node through the NodeView projection (the tree view the UI renders)."""
+    st, tree = call("GET", f"/limits/api/limits/view?cif={cif}")
+    if st != 200 or not isinstance(tree, dict):
+        return {}
+    return next((n for n in tree.get("nodes", []) if n.get("reference") == node_ref), {})
+
+
+def line_available(cif, node_ref):
+    return (view_row(cif, node_ref) or {}).get("available")
+
+
+def drill(cif, node_ref, amount):
+    """UTILISE then RELEASE the same amount, and report the headroom that came back."""
+    before = line_available(cif, node_ref)
+    st, u = call("POST", "/limits/api/limits/utilise",
+                 {"cif": cif, "productProcessor": "FINACLE",
+                  "actions": [{"lineId": node_ref, "action": "UTILISE", "amount": amount,
+                               "currency": "INR", "transactionRef": f"R10L-U-{node_ref}"}]},
+                 actor="product.processor")
+    must(st, u, "utilise " + node_ref)
+    st, r = call("POST", "/limits/api/limits/utilise",
+                 {"cif": cif, "productProcessor": "FINACLE",
+                  "actions": [{"lineId": node_ref, "action": "RELEASE", "amount": amount,
+                               "currency": "INR", "transactionRef": f"R10L-R-{node_ref}"}]},
+                 actor="product.processor")
+    must(st, r, "release " + node_ref)
+    return before, line_available(cif, node_ref)
+
+
+# The bank authors its own brand-new product, REVOLVING, through maker-checker. No code change.
+author_master("FACILITY_MASTER", GOV_REVOLVING,
+              {"classification": "FUND_BASED", "type": "REVOLVING", "category": "SHORT_TERM"},
+              f"governed REVOLVING FACILITY_MASTER row for the new product {GOV_REVOLVING}")
+check(f"{GOV_REVOLVING} is NOT a declared alias — the vocabulary has never heard the name, so only "
+      "its own governed FACILITY_MASTER row can decide anything about it",
+      resolve(GOV_REVOLVING).get("status") == "UNKNOWN"
+      and resolve(GOV_REVOLVING).get("canonicalCode") is None, str(resolve(GOV_REVOLVING)))
+
+REV_FACILITIES = ("TERM_LOAN", "WORKING_CAPITAL", GOV_REVOLVING, NEVER_AUTHORED, BUILTIN_ONLY)
+ref_rev, fac_rev = deal("R" + STAMP, "TERM_LOAN", REV_FACILITIES)
+det0_rev = det_snapshot(ref_rev)
+st, tree_rev = call("POST", f"/limits/api/limits/build/{ref_rev}", actor="credit.ops")
+tree_rev = must(st, tree_rev, "limit tree build " + ref_rev)
+cif_rev = tree_rev["cif"]
+
+n_tl = node_row(ref_rev, "TERM_LOAN")
+n_wc = node_row(ref_rev, "WORKING_CAPITAL")
+n_gov = node_row(ref_rev, GOV_REVOLVING)
+n_none = node_row(ref_rev, NEVER_AUTHORED)
+n_builtin = node_row(ref_rev, BUILTIN_ONLY)
+
+# ---- (a) the root cause: the governed master, not the Java set, decides ----
+check(f"limit-service: {GOV_REVOLVING} — a brand-new CANONICAL product the built-in Java set has "
+      "never heard of — is REVOLVING because the governed FACILITY_MASTER says type=REVOLVING. That "
+      "is the vocabulary a bank can actually extend, and it is now the source of truth",
+      n_gov.get("revolving") is True
+      and n_gov.get("revolvingSource") == "FACILITY_MASTER", str(n_gov.get("revolvingSource")))
+check("limit-service: TERM_LOAN is non-revolving and says so with AUTHORITY — resolved from the "
+      "governed master, not merely unrecognised",
+      n_tl.get("revolving") is False
+      and n_tl.get("revolvingSource") == "FACILITY_MASTER"
+      and n_tl.get("revolvingDetermined") is True, str(n_tl.get("revolvingSource")))
+check("limit-service: WORKING_CAPITAL's revolving flag is byte-identical to before (True) and is "
+      "now governed rather than guessed from a Java constant",
+      n_wc.get("revolving") is True
+      and n_wc.get("revolvingSource") == "FACILITY_MASTER", str(n_wc.get("revolvingSource")))
+
+# ---- (b) the distinction the boolean cannot carry ----
+check(f"limit-service: {NEVER_AUTHORED} — authored nowhere — records revolving-ness as UNDETERMINED, "
+      "so its stored false is labelled a conservative DEFAULT rather than presented as a finding",
+      n_none.get("revolving") is False
+      and n_none.get("revolvingSource") == "UNDETERMINED"
+      and n_none.get("revolvingDetermined") is False, str(n_none.get("revolvingSource")))
+check("THE DISTINCTION: the undetermined line and the governed non-revolving line carry the IDENTICAL "
+      "boolean (both false) and are still DISTINGUISHABLE — which is the whole defect. A consumer "
+      "reading only `revolving` cannot tell 'does not revolve' from 'we could not look'",
+      n_tl.get("revolving") == n_none.get("revolving") is False
+      and n_tl.get("revolvingSource") != n_none.get("revolvingSource")
+      and n_tl.get("revolvingDetermined") is True
+      and n_none.get("revolvingDetermined") is False,
+      f"TERM_LOAN={n_tl.get('revolvingSource')}/{n_tl.get('revolvingDetermined')} "
+      f"{NEVER_AUTHORED}={n_none.get('revolvingSource')}/{n_none.get('revolvingDetermined')}")
+
+# ---- (c) the last-resort fallback is KEPT and LABELLED, never a peer of the master ----
+check(f"limit-service: {BUILTIN_ONLY} has no governed row and no alias declaration, so the built-in "
+      "LAST-RESORT set answers — and the node says BUILTIN_FALLBACK out loud. The fallback is "
+      "deliberately not deleted: a config outage must not make every line non-revolving, which is "
+      "the very failure being fixed",
+      n_builtin.get("revolving") is True
+      and n_builtin.get("revolvingSource") == "BUILTIN_FALLBACK",
+      str(n_builtin.get("revolvingSource")))
+check("a degraded determination is never indistinguishable from a governed one — BUILTIN_FALLBACK "
+      "and FACILITY_MASTER are different values, both 'determined'",
+      n_builtin.get("revolvingSource") != n_wc.get("revolvingSource")
+      and n_builtin.get("revolvingDetermined") is True
+      and n_wc.get("revolvingDetermined") is True,
+      f"{n_builtin.get('revolvingSource')} vs {n_wc.get('revolvingSource')}")
+
+# ---- (d) the obligor root's false is DEFINITIONAL, not an unresolved lookup ----
+r_root = root_row(ref_rev)
+check("limit-service: the obligor ROOT is not a product line, so its false is definitional "
+      "(NOT_A_LINE) — it must not be swept into the same bucket as an unresolved product",
+      r_root.get("revolving") is False
+      and r_root.get("revolvingSource") == "NOT_A_LINE"
+      and r_root.get("revolvingDetermined") is True, str(r_root.get("revolvingSource")))
+
+# ---- (e) a reader can SEE it on BOTH surfaces ----
+v_none = view_row(cif_rev, n_none.get("reference"))
+check("the provenance is on BOTH read surfaces — the raw entity that portfolio-service consumes "
+      "(/by-application) AND the NodeView the tree view and UI render — so neither reader has to "
+      "infer it",
+      v_none.get("revolvingSource") == "UNDETERMINED"
+      and v_none.get("revolvingDetermined") is False, str(v_none))
+
+# ---- (f) why it matters: the figure the flag decides ----
+gov_before, gov_after = drill(cif_rev, n_gov["reference"], 2_000_000)
+und_before, und_after = drill(cif_rev, n_none["reference"], 2_000_000)
+check("the flag is not cosmetic: UTILISE-then-RELEASE on the GOVERNED REVOLVING line returns its "
+      "headroom in full, because a revolving line is measured on its CURRENT BALANCE",
+      gov_before is not None and gov_after is not None
+      and abs(float(gov_after) - float(gov_before)) < 1e-6, f"{gov_before} -> {gov_after}")
+check("…while the SAME drill on the UNDETERMINED line consumes 2,000,000 of headroom PERMANENTLY — "
+      "it is measured on cumulativeDrawn, which a RELEASE deliberately never reduces. That is the "
+      "harm a silent false negative inflicts, and it is now visibly resting on a non-determination",
+      und_before is not None and und_after is not None
+      and abs((float(und_before) - float(und_after)) - 2_000_000) < 1e-6,
+      f"{und_before} -> {und_after}")
+
+# ---- (g) the way back: re-resolution against the governed master ----
+# The old code had none: a node persisted revolving = false because config-service was unreachable,
+# or because the product was not yet authored, stayed that way for the life of the line.
+author_master("FACILITY_MASTER", NEVER_AUTHORED,
+              {"classification": "FUND_BASED", "type": "REVOLVING", "category": "SHORT_TERM"},
+              f"governed REVOLVING row authored LATE for {NEVER_AUTHORED}")
+st, rr = call("POST", f"/limits/api/limits/by-application/{ref_rev}/revolving/reresolve",
+              actor="credit.ops")
+rr = must(st, rr, "revolving re-resolve " + ref_rev)
+check("re-resolution reports that config ANSWERED, so its result is a decision and not an outage "
+      "reported as 'nothing to do'", rr.get("facilityMasterRead") is True, str(rr))
+check(f"re-resolution ADOPTS the governed answer for {NEVER_AUTHORED} and records that a flag "
+      "actually changed — the node was undetermined, the master now answers, and the correction is "
+      "audited rather than silent",
+      rr.get("adopted", 0) >= 1 and rr.get("flipped", 0) >= 1
+      and any(NEVER_AUTHORED in c for c in rr.get("changes") or []), str(rr))
+
+n_none2 = node_row(ref_rev, NEVER_AUTHORED)
+check(f"{NEVER_AUTHORED} now reads REVOLVING from the governed master, and its provenance says so",
+      n_none2.get("revolving") is True
+      and n_none2.get("revolvingSource") == "FACILITY_MASTER"
+      and n_none2.get("revolvingDetermined") is True, str(n_none2.get("revolvingSource")))
+check("and THE LINE'S OWN 2,000,000 of headroom, which the false negative had permanently consumed, "
+      "comes BACK — re-resolution is not a cosmetic relabel, it corrects the utilisation basis and "
+      "with it the figure the non-determination had distorted",
+      line_available(cif_rev, n_none["reference"]) is not None
+      and abs(float(line_available(cif_rev, n_none["reference"])) - float(und_before)) < 1e-6,
+      f"{und_after} -> {line_available(cif_rev, n_none['reference'])} (was {und_before})")
+# …and it is genuinely DRAWABLE, not just arithmetically larger: the Validation API gates a draw on
+# the line's own headroom AND on every ancestor's, so asking it is the only way to claim the money
+# is really back. NOTE, deliberately unasserted: the ancestors keep the `cumulativeDrawn` they
+# accrued while the child was mis-flagged (UtilisationService.adjust() rolls every UTILISE up and a
+# RELEASE never lowers it, and the obligor root is NOT_A_LINE so it measures itself on that figure).
+# On a tree sitting near its obligor cap that residue can still gate the draw. It is a separate,
+# pre-existing defect in the roll-up arithmetic — fixing it means changing LimitNode.available(),
+# not a provenance field — and this check is scoped to what re-resolution actually claims.
+st, val = call("POST", f"/limits/api/limits/validate?cif={cif_rev}"
+                       f"&line={n_none['reference']}&amount={int(float(und_before))}&currency=INR")
+check("the restored headroom is genuinely DRAWABLE — the Validation API passes a draw for the full "
+      "restored amount, which it gates on the line's own headroom and on every ancestor's",
+      st == 200 and isinstance(val, dict) and val.get("success") is True,
+      f"HTTP {st} failing={[c['name'] for c in (val or {}).get('checks', []) if not c['pass']]}")
+
+st, rr2 = call("POST", f"/limits/api/limits/by-application/{ref_rev}/revolving/reresolve",
+               actor="credit.ops")
+rr2 = must(st, rr2, "revolving re-resolve (replay) " + ref_rev)
+check("re-resolution is IDEMPOTENT — a replay finds every adopted node already governed and adopts "
+      "nothing, so a remediation sweep can be re-run safely",
+      rr2.get("adopted") == 0 and rr2.get("flipped") == 0, str(rr2))
+check("the adopted node is no longer even EXAMINED — re-resolution skips a node whose provenance is "
+      "already FACILITY_MASTER instead of re-deciding it",
+      rr2.get("examined", -1) < rr.get("examined", 0),
+      f"first={rr.get('examined')} replay={rr2.get('examined')}")
+
+# RE-RESOLUTION CAN NEVER REDUCE A LINE'S HEADROOM. The defect being remedied is a false NEGATIVE,
+# and the built-in set only ever answers TRUE, so a BUILTIN_FALLBACK node is never that defect.
+# Adopting a governed NON_REVOLVING over it would instead move the line from `outstanding` to the
+# never-decreasing `cumulativeDrawn` and strand (cumulativeDrawn - outstanding) of live headroom in
+# one unreviewed call — with no way back, since the node would then read FACILITY_MASTER and be
+# skipped forever. So such a node is deliberately left alone, and the probe below authors a governed
+# answer that CONTRADICTS the built-in set to prove it.
+#
+# The conflicting row is authored against a name UNIQUE TO THIS RUN, never against a shipped type:
+# a FACILITY_MASTER row is global config that outlives the suite, so authoring NON_REVOLVING for a
+# real short form (CC, BD…) would silently change every later suite's answer for that product. That
+# is suite pollution, and this repo has paid for it before.
+BUILTIN_CONFLICT = f"HXREVOLV{STAMP}"   # matches the built-in set's `contains("REVOLV")` rule only
+ref_bf, fac_bf = deal("B" + STAMP, "TERM_LOAN", (BUILTIN_CONFLICT,))
+st, tree_bf = call("POST", f"/limits/api/limits/build/{ref_bf}", actor="credit.ops")
+tree_bf = must(st, tree_bf, "limit tree build " + ref_bf)
+cif_bf = tree_bf["cif"]
+n_bf = node_row(ref_bf, BUILTIN_CONFLICT)
+check(f"{BUILTIN_CONFLICT} is recognised ONLY by the built-in set's REVOLV rule, so it builds "
+      "BUILTIN_FALLBACK / revolving",
+      n_bf.get("revolving") is True and n_bf.get("revolvingSource") == "BUILTIN_FALLBACK",
+      str(n_bf.get("revolvingSource")))
+bf_before, bf_after = drill(cif_bf, n_bf["reference"], 2_000_000)
+author_master("FACILITY_MASTER", BUILTIN_CONFLICT,
+              {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "SHORT_TERM"},
+              f"CONFLICTING governed NON_REVOLVING row for the built-in-set name {BUILTIN_CONFLICT}")
+st, rr_bf = call("POST", f"/limits/api/limits/by-application/{ref_bf}/revolving/reresolve",
+                 actor="credit.ops")
+rr_bf = must(st, rr_bf, "revolving re-resolve (conflicting governed row) " + ref_bf)
+n_bf2 = node_row(ref_bf, BUILTIN_CONFLICT)
+check("re-resolution leaves a BUILTIN_FALLBACK line untouched even though the governed master now "
+      "CONTRADICTS it — re-resolution exists to correct a false NEGATIVE, and it must never be able "
+      "to REDUCE a drawn line's headroom in one unreviewed call",
+      n_bf2.get("revolving") is True
+      and n_bf2.get("revolvingSource") == "BUILTIN_FALLBACK"
+      and rr_bf.get("adopted") == 0,
+      f"{n_bf2.get('revolvingSource')}/{n_bf2.get('revolving')} adopted={rr_bf.get('adopted')}")
+check("…so its headroom is intact across the whole episode: the UTILISE/RELEASE round trip returned "
+      "it in full and the contradicting vocabulary edit did not claw it back",
+      bf_before is not None and bf_after is not None
+      and abs(float(bf_after) - float(bf_before)) < 1e-6
+      and line_available(cif_bf, n_bf["reference"]) is not None
+      and abs(float(line_available(cif_bf, n_bf["reference"])) - float(bf_before)) < 1e-6,
+      f"{bf_before} -> {bf_after} -> {line_available(cif_bf, n_bf['reference'])}")
+
+# SCOPE, STATED HONESTLY — NOT asserted, because it is a SEPARATE pre-existing defect and an
+# assertion of it would rot the moment someone fixes it. UtilisationService.adjust() rolls every
+# UTILISE up the ancestor chain, raising each ancestor's `cumulativeDrawn`, and a RELEASE never
+# lowers it. The obligor ROOT is NOT_A_LINE and therefore measures itself on `cumulativeDrawn`
+# regardless of any child's flag, so the root headroom consumed while a child was mis-flagged is NOT
+# restored by re-resolving that child: the correction above is per node. Fixing that means changing
+# LimitNode.available()'s roll-up arithmetic, not a provenance field, and it is out of this unit's
+# scope. It is recorded here so the next reader does not mistake the leaf restoration for a
+# whole-tree one.
+
+# ---- (h) re-resolution never overrules a named human ----
+st, kid = call("POST", f"/limits/api/limits/{n_gov['id']}/child",
+               {"code": f"SUB{STAMP}", "productType": GOV_REVOLVING, "classification": "FUND_BASED",
+                "revolving": False, "sanctionedAmount": 1_000_000, "currency": "INR"},
+               actor="credit.ops")
+kid = must(st, kid, "explicit child under " + n_gov["reference"])
+check("a flag stated ON THE REQUEST is recorded as EXPLICIT — a human's answer is a determination, "
+      "and it is not confused with a lookup",
+      kid.get("revolving") is False and kid.get("revolvingSource") == "EXPLICIT"
+      and kid.get("revolvingDetermined") is True, str(kid.get("revolvingSource")))
+st, rr3 = call("POST", f"/limits/api/limits/by-application/{ref_rev}/revolving/reresolve",
+               actor="credit.ops")
+rr3 = must(st, rr3, "revolving re-resolve (after explicit child) " + ref_rev)
+st, kid_after = call("GET", f"/limits/api/limits/line/{kid['reference']}")
+kid_after = must(st, kid_after, "explicit child after re-resolve")
+check("re-resolution does NOT overrule it, even though the governed master says this product type "
+      "is REVOLVING — config must not silently overwrite a named human's stated flag",
+      kid_after.get("revolving") is False and kid_after.get("revolvingSource") == "EXPLICIT"
+      and rr3.get("adopted") == 0,
+      f"{kid_after.get('revolvingSource')}/{kid_after.get('revolving')} adopted={rr3.get('adopted')}")
+
+# An OMITTED flag is not a stated one. `AddChildRequest.revolving` is boxed precisely so that a
+# missing field cannot bind to `false` and be stamped EXPLICIT — which would dress a missing field
+# as a named human's determination, and EXPLICIT is the one provenance re-resolution will not
+# correct. An unstated flag is resolved from the governed master instead.
+st, kid2 = call("POST", f"/limits/api/limits/{n_gov['id']}/child",
+                {"code": f"SUBO{STAMP}", "productType": GOV_REVOLVING,
+                 "classification": "FUND_BASED", "sanctionedAmount": 1_000_000, "currency": "INR"},
+                actor="credit.ops")
+kid2 = must(st, kid2, "child with NO revolving field under " + n_gov["reference"])
+check("a child added with NO `revolving` field is RESOLVED from the governed master, not defaulted "
+      f"to false and mislabelled EXPLICIT — {GOV_REVOLVING} is authored REVOLVING, so the omitted "
+      "flag comes back TRUE with FACILITY_MASTER provenance",
+      kid2.get("revolving") is True and kid2.get("revolvingSource") == "FACILITY_MASTER",
+      f"{kid2.get('revolvingSource')}/{kid2.get('revolving')}")
+
+# ---- (i) one product, two jurisdictions: a foreign scope must not decide this deal ----
+# GET /api/masters/FACILITY_MASTER serves the active records for EVERY jurisdiction, and a record
+# key is unique only WITHIN one. Keyed by recordKey alone, a jurisdiction override and the shared
+# default collide and the LAST row in the response silently wins — so another regime's
+# NON_REVOLVING could decide `revolving` here while the node claimed governed provenance.
+JUR_DEFAULT = f"HXJURD{STAMP}"     # unscoped NON_REVOLVING + a FOREIGN scoped REVOLVING
+JUR_SCOPED = f"HXJURS{STAMP}"      # unscoped NON_REVOLVING + an IN-RBI scoped REVOLVING
+author_master("FACILITY_MASTER", JUR_DEFAULT,
+              {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "LONG_TERM"},
+              f"unscoped default for {JUR_DEFAULT}")
+author_master("FACILITY_MASTER", JUR_DEFAULT,
+              {"classification": "FUND_BASED", "type": "REVOLVING", "category": "SHORT_TERM"},
+              f"FOREIGN (AE-CBUAE) override for {JUR_DEFAULT}", jurisdiction="AE-CBUAE")
+author_master("FACILITY_MASTER", JUR_SCOPED,
+              {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "LONG_TERM"},
+              f"unscoped default for {JUR_SCOPED}")
+author_master("FACILITY_MASTER", JUR_SCOPED,
+              {"classification": "FUND_BASED", "type": "REVOLVING", "category": "SHORT_TERM"},
+              f"IN-RBI override for {JUR_SCOPED}", jurisdiction="IN-RBI")
+
+ref_jur, _ = deal("J" + STAMP, "TERM_LOAN", (JUR_DEFAULT, JUR_SCOPED))
+build_tree(ref_jur)                                     # every fixture deal is IN-RBI
+n_jd = node_row(ref_jur, JUR_DEFAULT)
+n_js = node_row(ref_jur, JUR_SCOPED)
+check("a FACILITY_MASTER row scoped to ANOTHER jurisdiction does not decide this deal — the IN-RBI "
+      f"deal takes {JUR_DEFAULT}'s UNSCOPED default (NON_REVOLVING) and ignores the AE-CBUAE "
+      "override, so a foreign regime's override cannot move an Indian line's utilisation basis",
+      n_jd.get("revolving") is False and n_jd.get("revolvingSource") == "FACILITY_MASTER",
+      f"{n_jd.get('revolvingSource')}/{n_jd.get('revolving')}")
+check("…while a row scoped to the deal's OWN jurisdiction WINS over the unscoped default — "
+      f"{JUR_SCOPED} resolves REVOLVING from its IN-RBI override, which is what a jurisdiction "
+      "override is for. The winner is chosen by scope, never by response order",
+      n_js.get("revolving") is True and n_js.get("revolvingSource") == "FACILITY_MASTER",
+      f"{n_js.get('revolvingSource')}/{n_js.get('revolving')}")
+
+# ---- (j) the deterministic figures did not move ----
+det1_rev = det_snapshot(ref_rev)
+check("the authoritative rating / booked capital / pricing of record for this deal are byte-identical "
+      "across the whole provenance section — recording HOW a structural flag was decided is not a "
+      "figure and never produces one",
+      det1_rev is not None and det0_rev is not None and det1_rev == det0_rev,
+      f"{det0_rev} -> {det1_rev}")
+
+# ============================================================ 11. CLOSING INVARIANTS
+print("\n== 11. CLOSING INVARIANTS — resolution picks a KEY, it never produces a FIGURE ==")
 
 det1_main = det_snapshot(ref_main)
 check("authoritative RATING is byte-identical across the whole run (final grade / model grade / PD "

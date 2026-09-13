@@ -1,0 +1,41 @@
+-- R10-L — record HOW a limit node's `revolving` flag was decided.
+--
+-- `limit_nodes.revolving` is a primitive boolean NOT NULL, so `false` means both "the governed
+-- FACILITY_MASTER says this line does not revolve" AND "we could not find out". The second one is
+-- not harmless: LimitNode.available() measures a non-revolving line on `cumulative_drawn` — GROSS
+-- LIFETIME DRAWS, which a RELEASE deliberately never reduces — and portfolio-service's RAROC
+-- roll-up publishes the same choice up FACILITY -> TRANSACTION -> CIF -> GROUP. A working-capital
+-- line drawn and repaid ten times that was persisted revolving = false (config-service unreachable
+-- at build time, or a REVOLVING product name absent from limit-service's built-in Java set)
+-- therefore reports ten gross draws as utilised, permanently, with nothing in the record to say the
+-- figure rests on a guess.
+--
+-- ADD COLUMN, deliberately NOT a table rebuild: the existing `revolving` column keeps its exact
+-- shape and every value, so no create-copy-drop-rename is involved and none of limit_nodes' four
+-- indexes (idx_limit_ref / idx_limit_cif / idx_limit_root / idx_limit_parent) nor its id
+-- high-water mark can be lost. Relaxing `revolving` to a nullable Boolean WOULD have needed that
+-- rebuild, and it is not necessary to make the degraded state representable.
+--
+-- SQLite refuses ADD COLUMN ... NOT NULL with no default on a populated table, so the column
+-- carries one. 'UNKNOWN' is the truthful default for rows written before the column existed: their
+-- provenance was never recorded, and back-dating a confidence nobody has would be the very defect
+-- this migration exists to remove. RevolvingSource.determined() therefore answers FALSE for
+-- 'UNKNOWN', so an old row reads as undetermined rather than as a governed determination.
+--
+-- Version 2.10 rather than a plain 2: limit-service's floor is V1, and a DOTTED version above that
+-- floor is what CLAUDE.md prescribes when parallel units may each be adding a migration to a
+-- service they cannot see each other's branches for. A duplicate version inside one service is a
+-- HARD Flyway startup failure that exists only in the merge; 2.10 sorts above 2 and above 1, so it
+-- is safe whether or not another unit claims plain V2.
+ALTER TABLE limit_nodes ADD COLUMN revolving_source varchar(24) DEFAULT 'UNKNOWN' NOT NULL;
+
+-- Backfill the ONE value that is DERIVABLE from the existing data rather than invented: level 0 is
+-- the obligor root, which is not a product line at all, so its `revolving = false` is definitional
+-- and always was. Without this, every pre-migration root reads 'UNKNOWN' — i.e. "undetermined" —
+-- forever: a root carries no productType, so re-resolution can never resolve one, and the tree view
+-- and UI would flag every legacy obligor root as an unresolved product it is not.
+--
+-- Nothing else is backfilled. For a level > 0 row we genuinely do not know which vocabulary decided
+-- it, and 'UNKNOWN' is the honest answer; re-resolution against the governed FACILITY_MASTER is the
+-- supported way to give such a row a real provenance.
+UPDATE limit_nodes SET revolving_source = 'NOT_A_LINE' WHERE level = 0;
