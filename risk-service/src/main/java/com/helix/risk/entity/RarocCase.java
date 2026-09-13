@@ -72,13 +72,32 @@ public class RarocCase {
         APPLICATION
     }
 
-    /** How the rating used to price the case was arrived at. */
+    /**
+     * How the rating used to price the case was arrived at — a factual claim about the grade's
+     * origin, not a free-text tag. {@code RarocCaseService.holdDealRatingClaim} holds
+     * {@link #DEAL_RATING} to its definition on every write and again at pricing time: a claim with
+     * no seed deal (or a seed deal with no rating) is refused, and one the case's grade contradicts
+     * is corrected to {@link #ASSUMED} and stamped in the audit trail. Nothing in the figure path
+     * reads this field, so holding the claim honest can never move a number.
+     */
     public enum RatingSource {
         /** The pricer's own assumption for a prospect with no rating. */
         ASSUMED,
         /** A grade quoted by the client / an external agency mapping. */
         QUOTED,
-        /** Copied from the seed application's rating of record (read-only). */
+        /**
+         * Copied from the seed application's rating of record (read-only). Assertable ONLY when
+         * {@link #seededFromReference} names an application that HAS a rating of record and
+         * {@link #assumedGrade} IS that rating's final grade.
+         *
+         * <p>The claim is re-checked on every write and at every price, so on a {@code DRAFT} /
+         * {@code PRICED} case it is true as of that case's last write. On an {@code ATTACHED} /
+         * {@code WITHDRAWN} case — a frozen record neither re-priceable nor re-quotable — it stays
+         * the snapshot it was when the named human struck and carried the quote; if that seed deal
+         * is re-rated afterwards, the label still names what WAS copied rather than being rewritten
+         * behind the human who relied on it. {@code pricingDetail.provenance} carries the seed's
+         * grade of record as of the price for exactly that reason.
+         */
         DEAL_RATING
     }
 

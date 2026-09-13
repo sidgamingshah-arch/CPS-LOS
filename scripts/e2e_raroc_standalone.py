@@ -17,9 +17,10 @@ standalone case: a risk-adjusted-return quote for a prospective transaction that
      below-hurdle flag. A second implementation of a deterministic figure would show up here.
 
   C. FROM CP — a case seeded from an existing application records that provenance
-     (seededFromReference + inputSource=APPLICATION + ratingSource=DEAL_RATING, grade quoted from
-     the deal's rating of record) while its applicationReference STAYS NULL: seeding is provenance,
-     not ownership. Its figures also match the deal's byte for byte.
+     (seededFromReference + inputSource=APPLICATION + ratingSource=DEAL_RATING, which it may claim
+     only because the grade IS the deal's rating of record — see G) while its applicationReference
+     STAYS NULL: seeding is provenance, not ownership. Its figures also match the deal's byte for
+     byte.
 
   D. NO WRITE TO THE DEAL OF RECORD — after every case open / price / re-quote / attach, the deal's
      latest PricingResult and CapitalResult are the SAME ROWS (same id, same createdAt, same
@@ -41,6 +42,24 @@ standalone case: a risk-adjusted-return quote for a prospective transaction that
      case, an unknown seed deal, a withdrawal with no reason and an UNIDENTIFIED writer are all
      refused with the right status. An explicitly BLANK optional field clears it while an ABSENT
      one is kept — "keep" and "no longer applies" are different intentions.
+
+  G. RATING PROVENANCE EARNS ITSELF — ratingSource=DEAL_RATING is a factual claim ("copied from the
+     seed application's rating of record"), so the suite proves the code holds it to that. First,
+     the label is shown to be OUTSIDE the figure path: two cases identical but for the label price
+     byte-identically, which is why correcting one can never move a number. Then both unearned
+     shapes are covered — a case with NO seed at all (no grade could make the claim true: refused
+     with a 400 that names the missing seed, and a seed deal with no rating of record is refused the
+     same way, with the caller's existing quote left intact) and the audit's worst shape, a case
+     seeded from a REAL deal, inputSource=APPLICATION, whose grade is NOT that deal's rating of
+     record. The from-CP seed-and-override flow is not broken by the rule: the grade change is
+     accepted, the LABEL is corrected to ASSUMED, and the correction is SYSTEM-stamped with the
+     claim, the correction, the deal's actual grade and the human who triggered it. A later grade
+     change RE-OPENS the question; a grade that merely happens to match is NOT auto-promoted; an
+     honest claim survives untouched and is never stamped twice. Attach records the quote's rating
+     provenance and whether the deal being linked to agrees, without rewriting the label. Finally
+     the invariant is swept across EVERY case in the store: no DEAL_RATING without a seed, every
+     DEAL_RATING grade IS its seed deal's rating of record (re-read from the deal), and no priced
+     provenance block is self-contradictory.
 
   CLOSING INVARIANTS — the real deal's rating grade/PD, capital RWA/capitalRequired and the whole
   PricingResult are re-read at the very end and asserted byte-identical to the snapshot taken
@@ -564,6 +583,293 @@ st, noreason = call("POST", "/risk/api/raroc-cases", {"inputs": case_inputs("BBB
 noreason = must(st, noreason, "open case for reason guard")
 st, b = call("POST", f"/risk/api/raroc-cases/{noreason['caseRef']}/withdraw", {}, actor=PRICER)
 check("withdrawing with no reason -> 400 (a closed quote must say why)", st == 400, f"{st} {b}")
+
+# ================================================================ G. rating-source provenance
+print("\n== G. RATING PROVENANCE — DEAL_RATING has to earn itself, on every write and at pricing ==")
+# A legal grade the deal's rating of record does NOT say: a TRUE grade with a FALSE provenance
+# claim is the shape the audit named, so the grade itself must never be the thing that is refused.
+CONTRA = "AAA" if GRADE != "AAA" else "D"
+
+
+def grade_of_record(ref):
+    """The deal's grade OF RECORD, through the same canonical tie-broken accessor the service uses."""
+    st, r = call("GET", f"/risk/api/risk/{ref}/rating")
+    return r.get("finalGrade") if st == 200 and isinstance(r, dict) else None
+
+
+def corrections(case_ref):
+    return [e for e in audit_for(case_ref)
+            if e["eventType"] == "RAROC_CASE_RATING_SOURCE_CORRECTED"]
+
+
+# ---- G0. the label is OUTSIDE the figure path, which is why correcting it is safe. Two cases with
+# byte-identical inputs differing ONLY in ratingSource must price identically; if the label were
+# ever read by an engine, this is where it would show.
+st, lblA = call("POST", "/risk/api/raroc-cases",
+                {"inputs": case_inputs(CONTRA, ratingSource="ASSUMED")}, actor=PRICER)
+lblA = must(st, lblA, "open label-control case A")
+st, lblA = call("POST", f"/risk/api/raroc-cases/{lblA['caseRef']}/price", actor=PRICER)
+lblA = must(st, lblA, "price label-control case A")
+st, lblQ = call("POST", "/risk/api/raroc-cases",
+                {"inputs": case_inputs(CONTRA, ratingSource="QUOTED")}, actor=PRICER)
+lblQ = must(st, lblQ, "open label-control case Q")
+st, lblQ = call("POST", f"/risk/api/raroc-cases/{lblQ['caseRef']}/price", actor=PRICER)
+lblQ = must(st, lblQ, "price label-control case Q")
+check("the contradicting grade is a LEGAL grade — both control cases priced on it",
+      lblA["assumedGrade"] == CONTRA and lblA["recommendedRate"] > 0,
+      f"{lblA['assumedGrade']} rate={lblA['recommendedRate']}")
+_FIG = [f for f, _ in CAPITAL_FIELDS] + [f for f, _ in PRICING_FIELDS] + ["pd", "lgd"]
+check("ratingSource is NOT in the figure path: two cases identical but for the LABEL produce "
+      "byte-identical PD / LGD / capital / pricing (so correcting a label can never move a number)",
+      all(lblA[f] == lblQ[f] for f in _FIG),
+      str([(f, lblA[f], lblQ[f]) for f in _FIG if lblA[f] != lblQ[f]]))
+
+# ---- G1. the standalone variant: no seed at all, so NO grade could make DEAL_RATING true.
+st, b = call("POST", "/risk/api/raroc-cases",
+             {"inputs": case_inputs("BBB", ratingSource="DEAL_RATING")}, actor=PRICER)
+check("opening a case with NO seed and ratingSource=DEAL_RATING -> 400 (there is no deal rating "
+      "to have been copied)", st == 400, f"{st} {b}")
+check("the refusal NAMES the missing seed, so the pricer can fix it rather than guess",
+      st == 400 and "seed" in json.dumps(b).lower(), json.dumps(b)[:220])
+st, every_after_refusal = call("GET", "/risk/api/raroc-cases")
+every_after_refusal = must(st, every_after_refusal, "list after refusal")
+check("a refused claim persists NOTHING — no half-built case row is left behind",
+      all(c["ratingSource"] != "DEAL_RATING" or c.get("seededFromReference")
+          for c in every_after_refusal),
+      str([c["caseRef"] for c in every_after_refusal
+           if c["ratingSource"] == "DEAL_RATING" and not c.get("seededFromReference")]))
+
+st, g1 = call("POST", "/risk/api/raroc-cases", {"inputs": case_inputs("BBB")}, actor=PRICER)
+g1 = must(st, g1, "open standalone provenance case")
+G1 = g1["caseRef"]
+st, g1 = call("POST", f"/risk/api/raroc-cases/{G1}/price", actor=PRICER)
+g1 = must(st, g1, "price standalone provenance case")
+prov1 = (g1.get("pricingDetail") or {}).get("provenance") or {}
+check("a standalone case's provenance reports NO deal rating of record — an explicit blank, never "
+      "a plausible-looking grade", prov1.get("dealRatingOfRecord") == "", json.dumps(prov1)[:240])
+check("a standalone case's provenance reports dealRatingAgrees=false",
+      prov1.get("dealRatingAgrees") is False, str(prov1.get("dealRatingAgrees")))
+check("a standalone case's provenance spells out what the grade DOES rest on",
+      isinstance(prov1.get("ratingSourceBasis"), str)
+      and "no seed application" in prov1["ratingSourceBasis"].lower(),
+      str(prov1.get("ratingSourceBasis"))[:200])
+st, b = call("PUT", f"/risk/api/raroc-cases/{G1}/inputs",
+             {"inputs": {"ratingSource": "DEAL_RATING"}}, actor=PRICER)
+check("re-quoting a standalone case to DEAL_RATING -> 400 (the claim is impossible, not stale)",
+      st == 400, f"{st} {b}")
+st, g1_after = call("GET", f"/risk/api/raroc-cases/{G1}")
+g1_after = must(st, g1_after, "re-read standalone case")
+check("the refused claim never landed on the row — label, status and price all survive intact "
+      "(a refusal must not cost the caller its existing quote)",
+      g1_after["ratingSource"] == "QUOTED" and g1_after["status"] == "PRICED"
+      and g1_after["recommendedRate"] == g1["recommendedRate"],
+      f"{g1_after['ratingSource']} / {g1_after['status']} / {g1_after['recommendedRate']}")
+check("a refusal stamps no correction either (nothing was corrected — it was rejected)",
+      not corrections(G1), str([e["eventType"] for e in audit_for(G1)]))
+
+# ---- G2. the from-application variant, the exact shape the audit named: seeded from a REAL deal,
+# inputSource=APPLICATION, but the grade is NOT that deal's rating of record. The label must not
+# survive it — and the correction has to be VISIBLE, not silent.
+st, g2 = call("POST", "/risk/api/raroc-cases",
+              {"seedFromApplicationReference": DEAL, "inputs": {"assumedGrade": CONTRA}},
+              actor=PRICER)
+g2 = must(st, g2, "open seeded case with a contradicting grade")
+G2 = g2["caseRef"]
+check("a seeded case whose grade is NOT the deal's rating of record CANNOT claim DEAL_RATING",
+      g2["ratingSource"] != "DEAL_RATING", str(g2["ratingSource"]))
+check("the label is corrected to ASSUMED — which is what an overridden grade actually is",
+      g2["ratingSource"] == "ASSUMED", str(g2["ratingSource"]))
+check("the grade the pricer asked for is UNCHANGED (the label moved, never the figure input)",
+      g2["assumedGrade"] == CONTRA, f"{g2['assumedGrade']} vs {CONTRA}")
+check("the REAL provenance is still recorded — seededFromReference and inputSource are untouched",
+      g2["seededFromReference"] == DEAL and g2["inputSource"] == "APPLICATION",
+      f"{g2['seededFromReference']} / {g2['inputSource']}")
+check("the case row is no longer self-contradictory: it does not say DEAL_RATING while carrying a "
+      "grade the deal's rating of record does not say",
+      not (g2["ratingSource"] == "DEAL_RATING" and g2["assumedGrade"] != GRADE),
+      f"{g2['ratingSource']} / {g2['assumedGrade']} vs deal {GRADE}")
+
+corr = corrections(G2)
+check("the correction is STAMPED — a downgrade is visible in the trail, never silent",
+      len(corr) == 1, str([e["eventType"] for e in audit_for(G2)]))
+d2 = (corr[0].get("detail") if corr else {}) or {}
+check("the stamp records BOTH the claim and the correction (a reviewer sees what was asserted)",
+      d2.get("claimedRatingSource") == "DEAL_RATING" and d2.get("correctedRatingSource") == "ASSUMED",
+      json.dumps(d2)[:240])
+check("the stamp quotes the deal's ACTUAL rating of record beside the case's grade, and names the "
+      "seed", d2.get("dealRatingOfRecord") == GRADE and d2.get("assumedGrade") == CONTRA
+      and d2.get("seededFromReference") == DEAL, json.dumps(d2)[:240])
+check("the stamp says WHY the claim failed", isinstance(d2.get("reason"), str) and bool(d2["reason"]),
+      str(d2.get("reason")))
+check("the stamp records that NO figure was touched by the correction",
+      d2.get("figuresTouched") is False, str(d2.get("figuresTouched")))
+check("the correction is SYSTEM-stamped (the PLATFORM corrected it, not the human) and still names "
+      "the human whose write triggered it",
+      len(corr) == 1 and corr[0]["actorType"] == "SYSTEM" and d2.get("triggeredBy") == PRICER,
+      f"{corr[0]['actorType'] if corr else '?'} / {d2.get('triggeredBy')}")
+check("a provenance correction is never AI-stamped (no AI anywhere on a RAROC case)",
+      all(e["actorType"] != "AI" for e in audit_for(G2)),
+      str([e["actorType"] for e in audit_for(G2)]))
+opened2 = [e for e in audit_for(G2) if e["eventType"] == "RAROC_CASE_OPENED"]
+check("the OPENED event quotes the CORRECTED label, not the refused claim, and carries the deal's "
+      "actual grade",
+      len(opened2) == 1 and (opened2[0].get("detail") or {}).get("ratingSource") == "ASSUMED"
+      and (opened2[0].get("detail") or {}).get("dealRatingOfRecord") == GRADE,
+      str((opened2[0].get("detail") if opened2 else {}) or {})[:240])
+
+st, g2 = call("POST", f"/risk/api/raroc-cases/{G2}/price", actor=PRICER)
+g2 = must(st, g2, "price the corrected case")
+prov2 = (g2.get("pricingDetail") or {}).get("provenance") or {}
+check("the priced provenance block is self-consistent: ASSUMED beside a grade the deal disagrees with",
+      prov2.get("ratingSource") == "ASSUMED" and prov2.get("dealRatingOfRecord") == GRADE
+      and prov2.get("dealRatingAgrees") is False and prov2.get("assumedGrade") == CONTRA,
+      json.dumps(prov2)[:280])
+check("the priced provenance names the deal whose rating of record it is quoting",
+      prov2.get("seededFromReference") == DEAL, str(prov2.get("seededFromReference")))
+check("the basis sentence states outright that the deal's rating is NOT this grade",
+      isinstance(prov2.get("ratingSourceBasis"), str)
+      and "not this grade" in prov2["ratingSourceBasis"].lower(),
+      str(prov2.get("ratingSourceBasis"))[:220])
+check("pricing an already-corrected case does not stamp the correction a SECOND time",
+      len(corrections(G2)) == 1, str([e["eventType"] for e in audit_for(G2)]))
+
+# ---- G3. the EARNED claim still works, and a later grade change re-opens the question.
+st, g3 = call("POST", "/risk/api/raroc-cases", {"seedFromApplicationReference": DEAL}, actor=PRICER)
+g3 = must(st, g3, "open earned seeded case")
+G3 = g3["caseRef"]
+check("a seeded case whose grade IS the deal's rating of record KEEPS DEAL_RATING (the honest "
+      "claim is not collateral damage)",
+      g3["ratingSource"] == "DEAL_RATING" and g3["assumedGrade"] == GRADE,
+      f"{g3['ratingSource']} / {g3['assumedGrade']}")
+check("an earned claim stamps NO correction", not corrections(G3),
+      str([e["eventType"] for e in audit_for(G3)]))
+st, g3p = call("POST", f"/risk/api/raroc-cases/{G3}/price", actor=PRICER)
+g3p = must(st, g3p, "price earned seeded case")
+prov3 = (g3p.get("pricingDetail") or {}).get("provenance") or {}
+check("an EARNED DEAL_RATING provenance block proves itself: same grade, named seed, agrees=true",
+      prov3.get("ratingSource") == "DEAL_RATING" and prov3.get("dealRatingOfRecord") == GRADE
+      and prov3.get("dealRatingAgrees") is True and prov3.get("seededFromReference") == DEAL,
+      json.dumps(prov3)[:280])
+check("pricing does not silently strip an earned claim", not corrections(G3),
+      str([e["eventType"] for e in audit_for(G3)]))
+
+# The primary caller's shape: the UI loads the seeded row into the form and echoes ratingSource
+# back on the re-quote. Changing the grade must NOT 400 there — it must correct the label.
+st, g3r = call("PUT", f"/risk/api/raroc-cases/{G3}/inputs",
+               {"inputs": {"assumedGrade": CONTRA, "ratingSource": "DEAL_RATING"}}, actor=PRICER)
+check("re-quoting the grade away from the deal's rating of record is ACCEPTED, not refused (the "
+      "from-CP seed-and-override flow is the primary caller and must not break)", st == 200,
+      f"{st} {g3r}")
+g3r = must(st, g3r, "re-quote the earned case onto a contradicting grade")
+check("...but the DEAL_RATING label does NOT survive the grade change",
+      g3r["ratingSource"] == "ASSUMED" and g3r["assumedGrade"] == CONTRA,
+      f"{g3r['ratingSource']} / {g3r['assumedGrade']}")
+corr3 = corrections(G3)
+check("the re-quote correction is stamped too — a later grade change RE-OPENS the question",
+      len(corr3) == 1 and corr3[0]["actorType"] == "SYSTEM",
+      str([(e["eventType"], e["actorType"]) for e in audit_for(G3)]))
+upd3 = [e for e in audit_for(G3) if e["eventType"] == "RAROC_CASE_INPUTS_UPDATED"]
+check("the re-quote event itself quotes the corrected label and the deal's actual grade",
+      len(upd3) == 1 and (upd3[0].get("detail") or {}).get("ratingSource") == "ASSUMED"
+      and (upd3[0].get("detail") or {}).get("dealRatingOfRecord") == GRADE,
+      str((upd3[0].get("detail") if upd3 else {}) or {})[:240])
+
+# No silent PROMOTION either: putting the grade back does not re-award the claim by itself.
+st, g3b = call("PUT", f"/risk/api/raroc-cases/{G3}/inputs", {"inputs": {"assumedGrade": GRADE}},
+               actor=PRICER)
+g3b = must(st, g3b, "re-quote back onto the deal's grade")
+check("a grade that merely HAPPENS to equal the deal's does not auto-promote back to DEAL_RATING "
+      "(claiming a deal rating stays a deliberate act)",
+      g3b["ratingSource"] == "ASSUMED" and g3b["assumedGrade"] == GRADE,
+      f"{g3b['ratingSource']} / {g3b['assumedGrade']}")
+st, g3c = call("PUT", f"/risk/api/raroc-cases/{G3}/inputs",
+               {"inputs": {"ratingSource": "DEAL_RATING"}}, actor=PRICER)
+g3c = must(st, g3c, "re-assert DEAL_RATING once it is true again")
+check("re-asserting DEAL_RATING is accepted once it is TRUE again — the rule gates the claim, it "
+      "does not ban it", g3c["ratingSource"] == "DEAL_RATING" and g3c["assumedGrade"] == GRADE,
+      f"{g3c['ratingSource']} / {g3c['assumedGrade']}")
+check("re-earning the claim adds no new correction stamp", len(corrections(G3)) == 1,
+      str([e["eventType"] for e in audit_for(G3)]))
+
+# ---- G4. a seed deal that has NO rating of record at all — the other impossible shape.
+UNRATED = new_deal("UNRATED")
+check("the unrated fixture deal genuinely has no rating of record",
+      grade_of_record(UNRATED) is None, str(grade_of_record(UNRATED)))
+st, g4 = call("POST", "/risk/api/raroc-cases",
+              {"seedFromApplicationReference": UNRATED, "inputs": {"assumedGrade": "BBB"}},
+              actor=PRICER)
+g4 = must(st, g4, "open a case seeded from an unrated deal")
+G4 = g4["caseRef"]
+check("seeding from an UNRATED deal records the seed but claims NO deal rating",
+      g4["seededFromReference"] == UNRATED and g4["ratingSource"] == "ASSUMED",
+      f"{g4['seededFromReference']} / {g4['ratingSource']}")
+st, b = call("PUT", f"/risk/api/raroc-cases/{G4}/inputs",
+             {"inputs": {"ratingSource": "DEAL_RATING"}}, actor=PRICER)
+check("asserting DEAL_RATING against a seed deal with no rating of record -> 400", st == 400,
+      f"{st} {b}")
+check("the refusal names the SEED and its missing rating — not a generic validation message",
+      st == 400 and UNRATED in json.dumps(b) and "rating of record" in json.dumps(b).lower(),
+      json.dumps(b)[:240])
+st, g4p = call("POST", f"/risk/api/raroc-cases/{G4}/price", actor=PRICER)
+g4p = must(st, g4p, "price the unrated-seed case")
+prov4 = (g4p.get("pricingDetail") or {}).get("provenance") or {}
+check("its provenance reports an explicit blank rating of record, not a guessed grade, and says so "
+      "in words",
+      prov4.get("dealRatingOfRecord") == "" and prov4.get("dealRatingAgrees") is False
+      and "no rating of record" in str(prov4.get("ratingSourceBasis", "")).lower(),
+      json.dumps(prov4)[:280])
+
+# ---- G5. attach records the rating comparison against the deal it is being linked to.
+st, g2a = call("POST", f"/risk/api/raroc-cases/{G2}/attach",
+               {"applicationReference": DEAL, "note": "Quote carried on an overridden grade"},
+               actor=ATTACHER)
+g2a = must(st, g2a, "attach the corrected case")
+att2 = [e for e in audit_for(G2) if e["eventType"] == "RAROC_CASE_ATTACHED"]
+da = (att2[0].get("detail") if att2 else {}) or {}
+check("attaching records the quote's rating provenance, not just its amount and shape",
+      da.get("ratingSource") == "ASSUMED" and da.get("assumedGrade") == CONTRA
+      and da.get("seededFromReference") == DEAL, json.dumps(da)[:280])
+check("attaching records that the quote's grade is NOT the attach target's rating of record",
+      da.get("attachTargetRatingOfRecord") == GRADE
+      and da.get("gradeMatchesAttachTargetRating") is False, json.dumps(da)[:280])
+check("attaching still records that no authoritative figure was touched",
+      da.get("authoritativeFiguresTouched") is False, json.dumps(da)[:280])
+check("attaching does NOT rewrite the quote's provenance label (the priced block is a snapshot "
+      "as of its price)", g2a["ratingSource"] == "ASSUMED", str(g2a["ratingSource"]))
+attB = [e for e in audit_for(CASE_B) if e["eventType"] == "RAROC_CASE_ATTACHED"]
+dB = (attB[0].get("detail") if attB else {}) or {}
+check("a quote struck on the deal's own grade records the AGREEMENT — the flag is real, not always "
+      "false", dB.get("gradeMatchesAttachTargetRating") is True
+      and dB.get("attachTargetRatingOfRecord") == GRADE, json.dumps(dB)[:280])
+
+# ---- G6. the invariant itself, swept across EVERY case in the store.
+st, every = call("GET", "/risk/api/raroc-cases")
+every = must(st, every, "list every case")
+check("the sweep actually has cases to sweep (a vacuous invariant proves nothing)",
+      len(every) >= 8, str(len(every)))
+noseed = [c["caseRef"] for c in every
+          if c["ratingSource"] == "DEAL_RATING" and not c.get("seededFromReference")]
+check("INVARIANT: no case in the store claims DEAL_RATING without a seed application", not noseed,
+      str(noseed))
+liars = []
+for c in every:
+    if c["ratingSource"] != "DEAL_RATING" or not c.get("seededFromReference"):
+        continue
+    if grade_of_record(c["seededFromReference"]) != c["assumedGrade"]:
+        liars.append((c["caseRef"], c["assumedGrade"], c["seededFromReference"]))
+check("INVARIANT: every DEAL_RATING case's grade IS its seed deal's rating of record — the claim "
+      "the enum makes is the claim the row can prove", not liars, str(liars))
+bad_prov = []
+for c in every:
+    p = (c.get("pricingDetail") or {}).get("provenance") or {}
+    if not p:
+        continue
+    if p.get("ratingSource") == "DEAL_RATING" and not (
+            p.get("seededFromReference") and p.get("dealRatingAgrees") is True
+            and p.get("dealRatingOfRecord") == p.get("assumedGrade")):
+        bad_prov.append(c["caseRef"])
+check("INVARIANT: no priced provenance block is self-contradictory — DEAL_RATING implies a named "
+      "seed whose rating of record IS the case's grade", not bad_prov, str(bad_prov))
 
 # ================================================================ CLOSING INVARIANTS
 print("\n== CLOSING INVARIANTS — the deal of record never moved ==")
