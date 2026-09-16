@@ -31,6 +31,26 @@ then asserts:
   * a node that cannot be placed is counted in a LABELLED bucket rather than dropped — no pricing
     result, no booked exposure, no limit node and no tracked actual each have their own reason code
     with its own SCOPE, and the reconciliation identity scanned == rolled + excluded(ROLLUP) holds;
+  * a NON-BASE-CURRENCY deal does not get a cross-currency ratio published as a figure: the limit
+    ledger holds its balances in the platform base currency while risk-service quotes each
+    facility's EAD in the facility's own currency, so `drawdownRate` is withheld as NULL and the
+    facility is named in the MIXED_CURRENCY_LEDGER bucket, while `utilisationRate` (base over base)
+    and every quoted figure stay exactly as they are. The suite proves the withheld ratio WOULD have
+    been wrong by precisely the FX rate, and that the base-currency group still publishes its own;
+  * the UTILISATION BASIS is stated, never assumed. The limit ledger keeps two drawn balances — the
+    CURRENT `outstanding` and the GROSS LIFETIME `cumulativeDrawn` — and a node's revolving flag
+    chooses between them. Section 10g draws on a revolving line and then RELEASES part of it, so the
+    two balances are genuinely different numbers, and asserts that each leaf quotes the right one,
+    names it in `existing.utilisationBasis`, and that a parent over both kinds says MIXED rather
+    than presenting one label for two measures. It also asserts the roll-up publishes an explicit
+    LEDGER_UTILISATION_BASIS_UNKNOWN bucket, so a limit node that carries NO revolving flag has a
+    labelled home instead of being silently folded into "non-revolving" — which, because
+    `cumulativeDrawn` is the larger balance, would inflate utilisation all the way up the ladder.
+    NOTE ON COVERAGE: an actually-absent flag cannot be produced through the HTTP API — limit-service
+    serialises `revolving` from a primitive boolean, so it is always present in the payload — and
+    this driver cannot host a stub upstream. The suite therefore asserts the published not-computable
+    bucket and the per-node basis, which is the consumer-side contract; the absent-flag branch itself
+    is exercised by the client's presence test, not by a live fixture;
   * and the CLOSING INVARIANTS: after every roll-up run, the underlying deals' rating
     grade/PD/LGD/EAD, capital RWA/capitalRequired and PricingResult (including its per-facility
     detail) are byte-identical, the exposure row is untouched, the MIS composition has not moved and
@@ -78,6 +98,7 @@ OF_RECORD_ADDITIVE = ["ead", "rwa", "capitalRequired", "expectedLoss", "capitalC
 # discovering which buckets happen to be populated.
 BUCKETS = ["NO_BOOKED_EXPOSURE", "NO_RISK_RESULT", "NO_PRICING_RESULT", "NO_CAPITAL_RESULT",
            "NO_FACILITY_DETAIL", "NO_LIMIT_NODE", "LEDGER_NOT_IN_BASE_CURRENCY",
+           "LEDGER_UTILISATION_BASIS_UNKNOWN", "MIXED_CURRENCY_LEDGER",
            "LEDGER_NODE_NOT_ACTIVE", "NO_TRACKED_ACTUAL", "ACTUAL_RAROC_NO_WEIGHT",
            "OFF_LADDER_GRADE"]
 
@@ -174,22 +195,28 @@ def counterparty(name, reg):
     return must(st, cp, f"counterparty {name}")
 
 
-def application(cp, amount, tenor):
+def application(cp, amount, tenor, currency="INR"):
     """A new deal. NOTE: origination auto-creates the PRIMARY proposed facility from the headline
-    request (OriginationService.create), so a plain application already has ONE facility leaf."""
+    request (OriginationService.create), so a plain application already has ONE facility leaf.
+
+    `currency` is the DEAL currency and it propagates all the way down: origination stamps it on the
+    auto-created proposed facility, portfolio stamps it on the exposure row at registration,
+    LimitService.buildFromApplication copies it onto the facility's limit node (converting that
+    node's baseAmount through FxService), and risk-service prices the facility on its NATIVE amount
+    without converting anything. That divergence is what section 10f exercises."""
     st, app = call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"],
         "counterpartyName": cp["legalName"], "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
-        "facilityType": "TERM_LOAN", "requestedAmount": amount, "currency": "INR",
+        "facilityType": "TERM_LOAN", "requestedAmount": amount, "currency": currency,
         "tenorMonths": tenor, "purpose": "Working capital",
         "collateralType": "PROPERTY", "collateralValue": amount * 1.2, "secured": True},
         actor="rm.user")
     return must(st, app, "application")["reference"]
 
 
-def add_facility(ref, ftype, amount, tenor):
+def add_facility(ref, ftype, amount, tenor, currency="INR"):
     st, f = call("POST", f"/origination/api/applications/{ref}/facilities",
-                 {"facilityType": ftype, "amount": amount, "currency": "INR",
+                 {"facilityType": ftype, "amount": amount, "currency": currency,
                   "tenorMonths": tenor, "purpose": "roll-up fixture"}, actor="rm.user")
     return must(st, f, f"facility {ftype} on {ref}")
 
@@ -334,6 +361,135 @@ exp_d = book(deal_d)
 check("the mixed group booked both of its deals",
       exp_c["groupRef"] == GROUP_X and exp_d["groupRef"] == GROUP_X,
       f"{exp_c.get('groupRef')} / {exp_d.get('groupRef')} vs {GROUP_X}")
+
+
+# ---- the FX group: ONE deal in a NON-BASE currency, drawn on ----------------------------------
+# Built HERE, before section 2's MIS snapshot, because section 13 asserts the certified MIS
+# composition is byte-identical across the suite — a deal booked later would move totalEad and fail
+# that invariant for a reason that has nothing to do with the roll-up. Same for the revolving probe
+# below.
+#
+# USD on purpose. limit-service holds its ledger in the platform BASE currency: LimitService.child()
+# stores baseAmount = fx.toBase(amount, currency) and UtilisationService posts the CONVERTED amount
+# onto outstanding / cumulativeDrawn. risk-service does NOT convert — CapitalEngine prices each
+# facility on its native amount times a CCF. So on a non-base-currency deal the ledger side of
+# `existing` and the granular EAD are in different units, and any ratio across them is wrong by the
+# FX rate. Section 10f proves the roll-up refuses that ratio instead of publishing it.
+st, fxv = call("GET", "/limits/api/limits/eod/fx")
+fxv = must(st, fxv, "limit-service FX view")
+BASE_CCY = fxv["base"]
+FX_CCY = "USD"
+# Base currency and rate are QUOTED from the service that owns them, never hardcoded here: FxService
+# is the only implementation of these numbers and a second copy in the suite would be the very defect
+# the platform's one-owner rule exists to prevent.
+FX_RATE = float(fxv["rates"][FX_CCY])
+check("limit-service publishes a base currency and a non-unit rate for the FX probe currency",
+      BASE_CCY != FX_CCY and FX_RATE > 1.0, f"base={BASE_CCY} {FX_CCY}={FX_RATE}")
+
+grp_u, GROUP_U = group("RAROC Rollup FX Group")
+cp_u = counterparty("Raroc Rollup Uniform Ltd", "RRU-1")
+tag(cp_u, grp_u)
+# Native USD 600k -> base ~49.8m at the seeded rate: the same order of magnitude in BASE as the INR
+# deals above, so the drawdown clears the same obligor / exposure-norm / country checks they do.
+FX_NATIVE = 600_000.0
+deal_u = application(cp_u, FX_NATIVE, 60, currency=FX_CCY)
+# The spread stays in the proven INR shape: it exists only to satisfy spreadConfirmed (the
+# due-diligence gate on the capital path) and nothing in the roll-up reads its currency. Changing it
+# would add an FX dependency to this fixture for no assertion in return.
+spread(deal_u)
+rate_capital_price(deal_u)
+exp_u = book(deal_u)
+check("the FX deal is booked in its own non-base currency",
+      exp_u["groupRef"] == GROUP_U and exp_u["currency"] == FX_CCY,
+      f"{exp_u.get('groupRef')} / {exp_u.get('currency')}")
+
+must(*call("POST", f"/limits/api/limits/build/{deal_u}", actor="credit.ops"), "limit tree U")
+st, nodes_u = call("GET", f"/limits/api/limits/by-application?applicationRef={deal_u}")
+nodes_u = must(st, nodes_u, "limit nodes U")
+fac_nodes_u = [n for n in nodes_u if n.get("facilityRef")]
+check("the FX deal's limit node carries the DEAL currency, not the base currency",
+      len(fac_nodes_u) == 1 and fac_nodes_u[0]["currency"] == FX_CCY,
+      f"{len(fac_nodes_u)} node(s), currency={fac_nodes_u[0]['currency'] if fac_nodes_u else None}")
+FX_DRAWN_NATIVE = 0.0
+node_u = fac_nodes_u[0] if fac_nodes_u else None
+if node_u:
+    check("...and limit-service DID convert it: baseAmount is the sanctioned amount at the FX rate",
+          close(float(node_u["baseAmount"]), float(node_u["sanctionedAmount"]) * FX_RATE, CENT2)
+          and abs(float(node_u["baseAmount"]) - float(node_u["sanctionedAmount"])) > CENT,
+          f"base={node_u['baseAmount']} native={node_u['sanctionedAmount']} rate={FX_RATE}")
+    # Draw 30% of the NATIVE limit, posted in the DEAL currency exactly as a product processor would.
+    # UtilisationService converts it to base before it touches the balances.
+    draw_native = round(float(node_u["sanctionedAmount"]) * 0.30, 2)
+    st, ur = call("POST", "/limits/api/limits/utilise",
+                  {"cif": cp_u["reference"], "productProcessor": "FINACLE",
+                   "actions": [{"lineId": node_u["reference"], "action": "UTILISE",
+                                "amount": draw_native, "currency": FX_CCY,
+                                "transactionRef": "RAROC-ROLLUP-FX-1"}]},
+                  actor="product.processor")
+    ur = must(st, ur, "utilise on the FX deal's facility")
+    check("a drawdown is recorded on the FX deal, in the deal currency",
+          ur["results"][0]["success"], str(ur["results"][0]))
+    FX_DRAWN_NATIVE = draw_native if ur["results"][0]["success"] else 0.0
+
+# ---- the REVOLVING group: one INR deal whose two facilities read DIFFERENT ledger balances ----
+# A revolving line's utilisation is its CURRENT outstanding; a non-revolving line's is its GROSS
+# LIFETIME cumulativeDrawn. UtilisationService bumps both on a UTILISE and reduces only `outstanding`
+# on a RELEASE, so drawing and then releasing on the revolving leg makes the two balances genuinely
+# different numbers — which is the only way to prove the roll-up reads the right one rather than
+# defaulting to the larger. Section 10g does that.
+grp_r, GROUP_R = group("RAROC Rollup Revolving Group")
+cp_r = counterparty("Raroc Rollup Romeo Ltd", "RRR-1")
+tag(cp_r, grp_r)
+deal_r = application(cp_r, 50_000_000, 60)                      # primary TERM_LOAN (non-revolving)
+add_facility(deal_r, "CASH_CREDIT", 40_000_000, 12)             # CASH_CREDIT (revolving)
+spread(deal_r)
+rate_capital_price(deal_r)
+exp_r = book(deal_r)
+facs_r = facilities_of(deal_r)
+FAC_TERM_R = next((f["reference"] for f in facs_r if f["facilityType"] == "TERM_LOAN"), None)
+FAC_CC_R = next((f["reference"] for f in facs_r if f["facilityType"] == "CASH_CREDIT"), None)
+check("the revolving-probe deal carries one TERM_LOAN and one CASH_CREDIT facility",
+      len(facs_r) == 2 and FAC_TERM_R and FAC_CC_R,
+      str([(f["reference"], f["facilityType"]) for f in facs_r]))
+must(*call("POST", f"/limits/api/limits/build/{deal_r}", actor="credit.ops"), "limit tree R")
+st, nodes_r = call("GET", f"/limits/api/limits/by-application?applicationRef={deal_r}")
+nodes_r = must(st, nodes_r, "limit nodes R")
+NODE_R = {n["facilityRef"]: n for n in nodes_r if n.get("facilityRef")}
+check("limit-service resolved the two legs to OPPOSITE revolving flags (the fixture's premise)",
+      NODE_R.get(FAC_CC_R, {}).get("revolving") is True
+      and NODE_R.get(FAC_TERM_R, {}).get("revolving") is False,
+      f"CC={NODE_R.get(FAC_CC_R, {}).get('revolving')} "
+      f"TERM={NODE_R.get(FAC_TERM_R, {}).get('revolving')}")
+
+
+def utilise_r(line, action, amount, txn):
+    st_, r_ = call("POST", "/limits/api/limits/utilise",
+                   {"cif": cp_r["reference"], "productProcessor": "FINACLE",
+                    "actions": [{"lineId": line, "action": action, "amount": amount,
+                                 "currency": "INR", "transactionRef": txn}]},
+                   actor="product.processor")
+    r_ = must(st_, r_, f"{action} {amount} on {line}")
+    check(f"revolving probe: {action} {amount:.0f} booked on the ledger",
+          r_["results"][0]["success"], str(r_["results"][0]))
+    return r_["results"][0]["success"]
+
+
+R_TERM_DRAW, R_CC_DRAW, R_CC_RELEASE = 10_000_000.0, 12_000_000.0, 7_000_000.0
+if FAC_TERM_R in NODE_R and FAC_CC_R in NODE_R:
+    utilise_r(NODE_R[FAC_TERM_R]["reference"], "UTILISE", R_TERM_DRAW, "RAROC-ROLLUP-REV-T1")
+    utilise_r(NODE_R[FAC_CC_R]["reference"], "UTILISE", R_CC_DRAW, "RAROC-ROLLUP-REV-C1")
+    # The release is what separates the two balances: outstanding falls, cumulativeDrawn does not.
+    utilise_r(NODE_R[FAC_CC_R]["reference"], "RELEASE", R_CC_RELEASE, "RAROC-ROLLUP-REV-C2")
+    st, nodes_r = call("GET", f"/limits/api/limits/by-application?applicationRef={deal_r}")
+    nodes_r = must(st, nodes_r, "limit nodes R (after postings)")
+    NODE_R = {n["facilityRef"]: n for n in nodes_r if n.get("facilityRef")}
+    _cc, _tl = NODE_R.get(FAC_CC_R) or {}, NODE_R.get(FAC_TERM_R) or {}
+    check("the ledger now holds TWO DIFFERENT drawn balances on the revolving leg "
+          "(release cut outstanding, not lifetime draws)",
+          float(_cc.get("outstanding") or 0) < float(_cc.get("cumulativeDrawn") or 0) - CENT
+          and close(float(_tl.get("outstanding") or 0), float(_tl.get("cumulativeDrawn") or 0)),
+          f"CC out={_cc.get('outstanding')} drawn={_cc.get('cumulativeDrawn')} / "
+          f"TERM out={_tl.get('outstanding')} drawn={_tl.get('cumulativeDrawn')}")
 
 
 # ============================================ 2. authoritative snapshot BEFORE any roll-up
@@ -963,6 +1119,195 @@ if fac_b:
           after_b["available"] == before_b["available"]
           and (bucket(rollup(f"?reference={deal_b}"), "LEDGER_NODE_NOT_ACTIVE") or {}).get("count") == 0,
           f"{after_b['available']} vs {before_b['available']}")
+
+
+print("\n== 10f. A NON-BASE-CURRENCY deal: the drawdown rate is REFUSED, not misstated ==")
+# The defect this section exists for: `existing.utilised` is the limit ledger's balance, which
+# limit-service holds in the platform BASE currency, while `projected.ead` is risk-service's
+# per-facility EAD in the FACILITY's own currency. On an INR deal those are the same number and the
+# quotient is a drawdown rate. On this USD deal the quotient is the drawdown rate multiplied by the
+# FX rate — a 30% drawdown published as ~2,490%. The roll-up now withholds it.
+vu = rollup(f"?reference={deal_u}&output=DETAILED")
+tx_u = vu["tree"][0]["children"][0]["children"][0] if vu["tree"] else None
+check("the FX deal rolled up normally — the ladder itself is unaffected by the currency",
+      tx_u is not None and vu["rolledTransactions"] == 1 and vu["rolledFacilities"] == 1
+      and tx_u["nodeRef"] == deal_u,
+      f"rolled={vu['rolledTransactions']}/{vu['rolledFacilities']}")
+if tx_u and node_u:
+    eu = tx_u["existing"]
+    fu = tx_u["children"][0]
+    check("the node declares the DEAL currency, so a reader can see it is not the base currency",
+          tx_u["currency"] == FX_CCY and tx_u["currency"] != BASE_CCY, str(tx_u["currency"]))
+
+    # --- the two sides, and the proof that they are in different units ---
+    check("the ledger side is quoted in BASE currency (it IS the node's converted baseAmount)",
+          close(eu["sanctioned"], float(node_u["baseAmount"]), CENT2)
+          and not close(eu["sanctioned"], float(node_u["sanctionedAmount"]), CENT2),
+          f"sanctioned={eu['sanctioned']} base={node_u['baseAmount']} "
+          f"native={node_u['sanctionedAmount']}")
+    check("...and so is the drawn balance: it is the native drawdown converted at the FX rate",
+          close(eu["utilised"], FX_DRAWN_NATIVE * FX_RATE, CENT2),
+          f"utilised={eu['utilised']} vs {FX_DRAWN_NATIVE} x {FX_RATE}")
+    check("the granular EAD side is quoted in the FACILITY's own currency, unconverted",
+          close(fu["projected"]["ead"], tx_u["projected"]["ead"])
+          and fu["projected"]["ead"] < float(node_u["baseAmount"]) / 2.0,
+          f"ead={fu['projected']['ead']} vs base sanctioned {node_u['baseAmount']}")
+
+    # --- the error the old code published, made explicit ---
+    naive = eu["utilised"] / tx_u["projected"]["ead"] if tx_u["projected"]["ead"] else 0.0
+    check("the naive base-over-native ratio really is absurd (a 30% drawdown as >1000%)",
+          naive > 10.0, f"naive drawdownRate would be {naive:.2f} ({naive * 100:.0f}%)")
+    check("...and the absurdity is EXACTLY the FX rate — dividing it out lands back in a real band",
+          0.0 < naive / FX_RATE <= 3.0, f"{naive:.4f} / {FX_RATE} = {naive / FX_RATE:.4f}")
+
+    # --- the fix: refuse the one ratio that cannot be stated, keep everything else ---
+    check("drawdownRate is NULL on the FX transaction node — refused, not misstated",
+          tx_u["variance"]["drawdownRate"] is None, str(tx_u["variance"]["drawdownRate"]))
+    check("...and on its facility leaf, and on every level total above it",
+          fu["variance"]["drawdownRate"] is None
+          and all(l["variance"]["drawdownRate"] is None for l in vu["levels"]),
+          str([l["variance"]["drawdownRate"] for l in vu["levels"]]))
+    check("utilisationRate is STILL published — base over base is currency-free and computable",
+          tx_u["variance"]["utilisationRate"] is not None
+          and close(tx_u["variance"]["utilisationRate"], eu["utilised"] / eu["sanctioned"], RATIO),
+          f"{tx_u['variance']['utilisationRate']} vs {eu['utilised'] / eu['sanctioned']}")
+
+    # --- the null is LABELLED, and the position is still covered ---
+    b_ccy = bucket(vu, "MIXED_CURRENCY_LEDGER")
+    check("the withheld ratio is named in MIXED_CURRENCY_LEDGER at UTILISATION scope",
+          b_ccy is not None and b_ccy["count"] == 1
+          and b_ccy["scope"] == "EXISTING_UTILISATION" and b_ccy["level"] == "FACILITY"
+          and close(b_ccy["amount"], fu["projected"]["ead"]),
+          str(b_ccy))
+    check("...and it is NOT the no-base-amount bucket: this node HAS a base figure, in base currency",
+          (bucket(vu, "LEDGER_NOT_IN_BASE_CURRENCY") or {}).get("count") == 0,
+          str(bucket(vu, "LEDGER_NOT_IN_BASE_CURRENCY")))
+    check("the ledger position is still COVERED — only a derived ratio was withheld, not the money",
+          eu["utilisationCoveredFacilities"] == 1 and eu["utilisationFacilities"] == 1
+          and eu["sanctioned"] > 0 and eu["utilised"] > 0 and eu["available"] > 0,
+          str(eu))
+    check("...and a UTILISATION-scope bucket leaves the ladder's own identity untouched",
+          vu["excludedCount"] == 0
+          and vu["scannedTransactions"] == vu["rolledTransactions"] + vu["excludedCount"],
+          f"excluded={vu['excludedCount']} scanned={vu['scannedTransactions']}")
+
+    # --- the basis of the mixed block is now STATED rather than inferred ---
+    check("existing NAMES its mixed currency basis instead of letting a reader assume one",
+          eu["currencyBasis"] == "LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY"
+          and fu["existing"]["currencyBasis"] == eu["currencyBasis"]
+          and all(l["existing"]["currencyBasis"] == eu["currencyBasis"] for l in vu["levels"]),
+          str(eu.get("currencyBasis")))
+    check("...and the booked figures really are the node-currency side of that basis",
+          close(eu["bookedEad"], exp_u["ead"]) and eu["bookedEad"] < float(node_u["baseAmount"]),
+          f"bookedEad={eu['bookedEad']} exposure={exp_u['ead']}")
+
+    # --- and the authoritative figures are still quoted byte-for-byte ---
+    st, risk_u = call("GET", f"/risk/api/risk/{deal_u}")
+    risk_u = must(st, risk_u, "risk summary U")
+    check("a non-base-currency deal's of-record aggregate is STILL quoted verbatim",
+          tx_u["ofRecord"]["ead"] == risk_u["pricing"]["ead"]
+          and tx_u["ofRecord"]["raroc"] == risk_u["pricing"]["raroc"]
+          and tx_u["ofRecord"]["rwa"] == risk_u["capital"]["rwa"],
+          f"{tx_u['ofRecord']['ead']}/{tx_u['ofRecord']['raroc']} vs "
+          f"{risk_u['pricing']['ead']}/{risk_u['pricing']['raroc']}")
+
+# The INR side keeps its ratio: the fix withholds the number ONLY where the two sides disagree on
+# currency, and blanket-nulling would have been a regression of its own.
+vinr = rollup(f"?groupRef={GROUP_REF}")
+check("an INR (base-currency) group still publishes drawdownRate, and no currency bucket",
+      level(vinr, "GROUP")["variance"]["drawdownRate"] is not None
+      and (bucket(vinr, "MIXED_CURRENCY_LEDGER") or {}).get("count") == 0,
+      f"{level(vinr, 'GROUP')['variance']['drawdownRate']} / "
+      f"{(bucket(vinr, 'MIXED_CURRENCY_LEDGER') or {}).get('count')}")
+
+
+print("\n== 10g. WHICH drawn balance is the utilisation is STATED, never defaulted ==")
+# The hazard: the limit ledger keeps the CURRENT `outstanding` and the GROSS LIFETIME
+# `cumulativeDrawn`, and the node's revolving flag chooses between them. Upstream that flag is
+# resolved ONCE, at tree-build time, through a fail-soft master read with a hardcoded fallback set —
+# so a flag can be persisted `false` without ever having been resolved. A consumer that reads it with
+# a VALUE test cannot tell that from a real `false`, and the default it lands on
+# (`cumulativeDrawn`) is the LARGER balance: a working-capital line drawn and repaid ten times would
+# report gross lifetime draws as utilised, inflating utilisation all the way to GROUP.
+vr = rollup(f"?reference={deal_r}&output=DETAILED")
+tx_r = vr["tree"][0]["children"][0]["children"][0] if vr["tree"] else None
+check("the revolving-probe deal rolled up with both of its facility leaves",
+      tx_r is not None and vr["rolledTransactions"] == 1 and vr["rolledFacilities"] == 2,
+      f"rolled={vr['rolledTransactions']}/{vr['rolledFacilities']}")
+leaf_r = {f["nodeRef"]: f for f in tx_r["children"]} if tx_r else {}
+if tx_r and FAC_CC_R in NODE_R and FAC_TERM_R in NODE_R:
+    n_cc, n_term = NODE_R[FAC_CC_R], NODE_R[FAC_TERM_R]
+    check("both facility leaves are present under the transaction node",
+          FAC_CC_R in leaf_r and FAC_TERM_R in leaf_r, str(list(leaf_r)))
+
+if tx_r and FAC_CC_R in leaf_r and FAC_TERM_R in leaf_r:
+    e_cc = leaf_r[FAC_CC_R]["existing"]
+    e_term = leaf_r[FAC_TERM_R]["existing"]
+    e_tx = tx_r["existing"]
+
+    check("the REVOLVING leaf quotes the CURRENT outstanding and NAMES that basis",
+          e_cc["utilisationBasis"] == "OUTSTANDING"
+          and close(e_cc["utilised"], float(n_cc["outstanding"]), CENT2),
+          f"basis={e_cc['utilisationBasis']} utilised={e_cc['utilised']} "
+          f"outstanding={n_cc['outstanding']}")
+    check("...and NOT its gross lifetime draws — the two are different numbers here",
+          not close(e_cc["utilised"], float(n_cc["cumulativeDrawn"]), CENT2),
+          f"utilised={e_cc['utilised']} cumulativeDrawn={n_cc['cumulativeDrawn']}")
+    check("the NON-REVOLVING leaf quotes gross lifetime draws and NAMES that basis",
+          e_term["utilisationBasis"] == "CUMULATIVE_DRAWN"
+          and close(e_term["utilised"], float(n_term["cumulativeDrawn"]), CENT2),
+          f"basis={e_term['utilisationBasis']} utilised={e_term['utilised']} "
+          f"cumulativeDrawn={n_term['cumulativeDrawn']}")
+    check("a parent over BOTH kinds says MIXED — one label is not stretched over two measures",
+          e_tx["utilisationBasis"] == "MIXED"
+          and all(l["existing"]["utilisationBasis"] == "MIXED" for l in vr["levels"]),
+          f"{e_tx['utilisationBasis']} / "
+          f"{[l['existing']['utilisationBasis'] for l in vr['levels']]}")
+    check("...and the parent total is the EXACT sum of the two leaves it names",
+          close(e_tx["utilised"], e_cc["utilised"] + e_term["utilised"], CENT2)
+          and e_tx["utilisationCoveredFacilities"] == 2,
+          f"{e_tx['utilised']} vs {e_cc['utilised']} + {e_term['utilised']}")
+    # The number the "absent means non-revolving" default would have produced, side by side with the
+    # number the roll-up publishes. They differ by the released amount — which is exactly the error
+    # a silently-defaulted flag introduces, at every level of the ladder.
+    lifetime_total = float(n_cc["cumulativeDrawn"]) + float(n_term["cumulativeDrawn"])
+    check("reading both legs as non-revolving would OVERSTATE the deal's utilisation",
+          lifetime_total > e_tx["utilised"] + CENT
+          and close(lifetime_total - e_tx["utilised"], R_CC_RELEASE, CENT2),
+          f"gross-lifetime reading {lifetime_total} vs published {e_tx['utilised']}")
+    check("...and the utilisation RATE moves with it, so the overstatement is not cosmetic",
+          e_tx["sanctioned"] > 0
+          and lifetime_total / e_tx["sanctioned"]
+          > tx_r["variance"]["utilisationRate"] + RATIO,
+          f"{lifetime_total / e_tx['sanctioned']} vs {tx_r['variance']['utilisationRate']}")
+
+    # An ABSENT flag has a LABELLED home rather than being folded into "non-revolving". It cannot be
+    # provoked through the API (limit-service serialises `revolving` from a primitive boolean, so the
+    # field is always present) and this driver cannot host a stub upstream — so what is asserted is
+    # the published contract: the reason code exists, at utilisation scope, and is genuinely EMPTY on
+    # a healthy ledger, which is what makes a non-zero count meaningful when it happens.
+    b_basis = bucket(vr, "LEDGER_UTILISATION_BASIS_UNKNOWN")
+    check("an unknown utilisation basis has its OWN published reason code, at UTILISATION scope",
+          b_basis is not None and b_basis["scope"] == "EXISTING_UTILISATION"
+          and b_basis["level"] == "FACILITY" and b_basis["count"] == 0
+          and b_basis["amount"] == 0.0,
+          str(b_basis))
+    check("...and it is a UTILISATION-scope bucket, so it never disturbs the ladder identity",
+          vr["excludedCount"] == 0
+          and vr["scannedTransactions"] == vr["rolledTransactions"] + vr["excludedCount"],
+          f"excluded={vr['excludedCount']} scanned={vr['scannedTransactions']}")
+    check("both leaves are COVERED, so neither basis was resolved by exclusion",
+          e_cc["utilisationCoveredFacilities"] == 1 and e_term["utilisationCoveredFacilities"] == 1,
+          f"{e_cc['utilisationCoveredFacilities']} / {e_term['utilisationCoveredFacilities']}")
+
+# A deal with NO limit ledger at all reports NONE — distinguishable from a known basis that happens
+# to carry nothing drawn, which is the same "absent is not zero" rule one level down.
+vd = rollup(f"?reference={deal_d}")
+check("a deal with no limit ledger reports utilisationBasis NONE, not a fabricated basis",
+      level(vd, "GROUP")["existing"]["utilisationBasis"] == "NONE"
+      and level(vd, "GROUP")["existing"]["utilisationCoveredFacilities"] == 0
+      and (bucket(vd, "NO_LIMIT_NODE") or {}).get("count") == 1,
+      str(level(vd, "GROUP")["existing"]["utilisationBasis"]))
 
 
 # ================================================== 11. governance: actor gate + audit stamp

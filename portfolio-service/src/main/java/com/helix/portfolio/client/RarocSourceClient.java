@@ -174,16 +174,54 @@ public class RarocSourceClient {
      * A facility's live limit ledger position, in the platform BASE currency so the roll-up can add
      * across currencies exactly as the exposure book does.
      *
+     * <p><b>Three separate hazards, three separate flags, and none of them is allowed to look like a
+     * legitimate zero.</b> A ledger position is only usable when the base figure EXISTS
+     * ({@code baseCurrencyAmounts}) and the caller knows WHICH balance is the utilisation
+     * ({@code revolving}); a fourth property — whether the base figures are numerically in the same
+     * unit as the facility's own-currency EAD ({@code balancesInFacilityCurrency}) — does not make
+     * the position unusable but does decide whether one derived ratio can be stated at all.</p>
+     *
+     * @param utilised            the drawn figure, chosen by {@code revolving}: the CURRENT balance
+     *                            for a revolving line, GROSS LIFETIME draws for a non-revolving one.
+     *                            {@code 0.0} when {@code revolving} is absent — there is then no
+     *                            justifiable figure, and the caller must exclude the position rather
+     *                            than read this zero as "nothing drawn".
+     * @param available           drawable headroom; {@code 0.0} when the line is not ACTIVE, and
+     *                            {@code 0.0} when {@code revolving} is absent (the arithmetic
+     *                            headroom depends on which balance is the utilisation, so it cannot
+     *                            be stated either).
      * @param baseCurrencyAmounts false when the node carries no {@code baseAmount} — its sanctioned
      *                            figure exists only in the deal currency, which cannot be added into
      *                            a cross-currency total. The caller then treats the whole position
      *                            as uncovered and raises a labelled bucket; it never mixes
      *                            currencies into one sum.
+     * @param balancesInFacilityCurrency true only when the node's base-currency balances are
+     *                            PROVABLY in the same unit as the facility's own-currency amounts —
+     *                            see {@link #balancesInFacilityCurrency(Map, boolean)}. It is the
+     *                            precondition for dividing a ledger balance by risk-service's
+     *                            per-facility EAD; when false those are different units and the
+     *                            quotient is wrong by the FX rate, not approximately right.
+     * @param revolving           the node's revolving flag as published, or {@code NULL} when the
+     *                            producer did not publish a boolean one. Nullable on purpose: this
+     *                            flag chooses between two genuinely different numbers (the current
+     *                            balance and the gross lifetime draws), so "absent" must not collapse
+     *                            into "non-revolving" — see the presence test in
+     *                            {@link #ledgerByFacility(String)}.
      */
     public record LedgerPosition(String facilityRef, double sanctioned, double utilised,
                                  double available, String status, boolean active,
                                  String lineReference, String currency,
-                                 boolean baseCurrencyAmounts) {
+                                 boolean baseCurrencyAmounts, boolean balancesInFacilityCurrency,
+                                 Boolean revolving) {
+
+        /**
+         * True when the producer told us which balance is the utilisation. False means the caller
+         * cannot justify ANY utilisation figure for this node and must exclude the position behind a
+         * labelled bucket.
+         */
+        public boolean utilisationBasisKnown() {
+            return revolving != null;
+        }
     }
 
     /**
@@ -230,8 +268,30 @@ public class RarocSourceClient {
             // indistinguishable from an outage" failure, one level down.
             boolean inBase = n.get("baseAmount") != null;
             double sanctioned = inBase ? num(n.get("baseAmount")) : 0.0;
-            boolean revolving = Boolean.TRUE.equals(n.get("revolving"));
-            double utilised = revolving ? num(n.get("outstanding")) : num(n.get("cumulativeDrawn"));
+            // The revolving flag is PRESENCE-tested for exactly the same reason as `baseAmount`
+            // above, and the reason is stronger here, not weaker: this flag does not scale a figure,
+            // it CHOOSES between two different figures — `outstanding` is the CURRENT balance,
+            // `cumulativeDrawn` is the GROSS LIFETIME of every draw ever posted (limit-service's
+            // UtilisationService bumps both on a UTILISE and reduces only `outstanding` on a
+            // RELEASE). On a working-capital line drawn and repaid ten times those differ by an
+            // order of magnitude, and the wrong one inflates utilised / utilisationRate /
+            // drawdownRate all the way up FACILITY -> TRANSACTION -> CIF -> GROUP.
+            //
+            // A VALUE test (`Boolean.TRUE.equals(...)`) would fold three distinct producer states —
+            // "revolving", "not revolving", and "no flag published" — into two, and the collapse
+            // lands on the side that reports the BIGGER number. It is also not a hypothetical
+            // producer quirk: upstream, limit-service resolves this flag ONCE at tree-build time
+            // through a FAIL-SOFT remote read of the facility-type master, with a hardcoded Java set
+            // behind it, and persists the result forever. A config outage at that moment, or a
+            // bank-authored revolving product that set has never heard of, leaves a permanent
+            // `false` with no degraded marker and no re-resolution path — so a consumer that cannot
+            // tell an absent flag from a false one has no way to refuse a figure it cannot justify.
+            //
+            // So: nullable here, and the caller excludes the position behind a labelled bucket. An
+            // explicit not-computable beats the larger of two numbers picked by default.
+            Boolean revolving = bool(n.get("revolving"));
+            double utilised = revolving == null ? 0.0
+                    : revolving ? num(n.get("outstanding")) : num(n.get("cumulativeDrawn"));
             String status = str(n.get("status"));
             boolean active = status == null || "ACTIVE".equalsIgnoreCase(status.trim());
             // AVAILABLE is DRAWABLE HEADROOM, and a node that is not ACTIVE has none: limit-service's
@@ -240,7 +300,13 @@ public class RarocSourceClient {
             // The sanctioned limit and the drawn balance are still quoted — the limit stands on paper
             // and the money that is out is out — and the service raises a labelled bucket naming the
             // node, so the zero is visibly a status, never an absence.
-            double available = !active ? 0.0
+            //
+            // It is zero for an unknown revolving basis too. The fallback arithmetic subtracts
+            // `utilised`, which is precisely the figure that cannot be justified in that case, so a
+            // computed headroom would be the sanctioned limit less nothing — the most optimistic
+            // reading available. The caller excludes the position anyway; this keeps the record from
+            // carrying an overstated number even momentarily.
+            double available = !active || revolving == null ? 0.0
                     : n.get("available") != null
                     ? num(n.get("available"))
                     : Math.max(0.0, sanctioned - utilised - num(n.get("reserved")));
@@ -248,15 +314,90 @@ public class RarocSourceClient {
             // (limit-service returns level-ascending, ordinal-ascending) so the result is stable.
             out.putIfAbsent(facilityRef, new LedgerPosition(facilityRef, sanctioned, utilised,
                     available, status, active, str(n.get("reference")),
-                    str(n.get("currency")), inBase));
+                    str(n.get("currency")), inBase,
+                    balancesInFacilityCurrency(n, inBase), revolving));
         }
         return out;
+    }
+
+    /**
+     * Are this node's base-currency balances numerically in the SAME UNIT as the facility's own
+     * currency amounts?
+     *
+     * <p>Not cosmetic, and not a currency-code comparison. limit-service converts on the way in —
+     * {@code LimitService.child()} stores {@code baseAmount = fx.toBase(amount, currency)} and
+     * {@code UtilisationService} posts the CONVERTED amount onto {@code outstanding} /
+     * {@code cumulativeDrawn} — so every balance this record carries is platform-base currency,
+     * while risk-service's per-facility EAD is the facility's own currency, unconverted (its
+     * {@code CapitalEngine.perFacilityBreakdown} multiplies the facility amount by a CCF and never
+     * touches FX). Those two are the same unit only when the conversion that built the ledger was
+     * the identity; otherwise a ratio across them is wrong BY THE FX RATE — 83x on a USD deal at the
+     * seeded rate, a 30% drawdown published as 2,490%. The roll-up refuses such a ratio rather than
+     * publishing it, and needs this flag to know when to refuse.</p>
+     *
+     * <p>The test is the node's OWN published pair: {@code baseAmount == sanctionedAmount} can only
+     * hold when the rate applied was 1.0, i.e. the balances are in the node's own currency. Asking
+     * it this way rather than comparing currency CODES is deliberate on both counts:</p>
+     * <ul>
+     *   <li>it needs no base-currency constant here. "INR" is limit-service's
+     *       {@code FxService.BASE}; restating it as a portfolio-service literal would be a second
+     *       definition of a platform-wide value and would drift the moment the platform's base
+     *       changed — while reading it over HTTP would put a fail-SOFT dependency inside a client
+     *       whose whole contract is to fail loud;</li>
+     *   <li>it answers the question that actually matters. A currency pegged at 1.0 to the base has
+     *       the identity conversion, so its ratio is sound and this flag correctly says so, where a
+     *       code comparison would refuse a perfectly computable figure.</li>
+     * </ul>
+     *
+     * <p>Nor does this class invert the implied rate to convert the balances back into the facility
+     * currency, which was the other implementable option: {@code baseAmount} is re-marked at TODAY's
+     * rate by limit-service's EOD revaluation pass, while the balances are the sum of postings each
+     * converted at the rate in force on its own posting day, so dividing one by the other would
+     * produce a plausible figure that is not the drawn amount in any currency. An explicit
+     * not-computable bucket beats a plausible wrong number.</p>
+     *
+     * <p>A node whose native sanctioned amount is ZERO carries no observable rate at all (0 times
+     * anything is 0), so parity cannot be established and this returns FALSE. That is the
+     * conservative direction on purpose: it costs a zero-sanctioned base-currency line its drawdown
+     * ratio — which the labelled bucket then explains — rather than risking a cross-currency ratio
+     * stated as a figure. The known residual is the mirror case: a non-base currency whose rate was
+     * moved TO exactly 1.0 mid-life would show parity while its older postings were converted at the
+     * old rate. That needs a deliberate re-peg to unity and is visible in limit-service's own FX
+     * history; it is not reachable by the ordinary multi-currency book this flag exists for.</p>
+     */
+    private static boolean balancesInFacilityCurrency(Map<String, Object> n, boolean inBase) {
+        if (!inBase) {
+            return false;       // no base figure at all — the position is excluded upstream anyway
+        }
+        double nativeAmount = num(n.get("sanctionedAmount"));
+        if (nativeAmount == 0.0) {
+            return false;       // no observable rate; refuse rather than assume
+        }
+        // Both sides are the ledger's scale-2 money and toBase() rounds to 2dp, so equality at rate
+        // 1.0 is exact; the sub-cent window only absorbs JSON decimal round-tripping.
+        return Math.abs(num(n.get("baseAmount")) - nativeAmount) < 0.005;
     }
 
     // ------------------------------------------------------------------------ helpers
 
     private static String str(Object v) {
         return v == null ? null : String.valueOf(v);
+    }
+
+    /**
+     * A JSON boolean, or {@code null} when the producer published no boolean at all — used wherever
+     * ABSENT must stay distinguishable from FALSE. The string forms are accepted because a producer
+     * may render a flag as text; anything else (a number, an empty string, "yes", a nested object)
+     * is NOT guessed at but reported as unknown, which is the answer that makes the caller refuse
+     * instead of assume.
+     */
+    private static Boolean bool(Object v) {
+        if (v instanceof Boolean b) return b;
+        if (v == null) return null;
+        String s = String.valueOf(v).trim();
+        if ("true".equalsIgnoreCase(s)) return Boolean.TRUE;
+        if ("false".equalsIgnoreCase(s)) return Boolean.FALSE;
+        return null;
     }
 
     private static double num(Object v) {

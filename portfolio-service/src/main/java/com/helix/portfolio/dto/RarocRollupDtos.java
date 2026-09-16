@@ -73,6 +73,32 @@ public final class RarocRollupDtos {
     public static final String BASIS_NO_WEIGHT = "NO_WEIGHT";
 
     /**
+     * The currency basis of an {@link ExistingFigures} block. Stable and assertable, and the SAME on
+     * every node, because the split is structural rather than per-node: the limit ledger holds its
+     * balances in the platform base currency (limit-service converts on the way in) while the
+     * exposure book holds the booked measures in the deal's own currency, unconverted. Naming it
+     * stops a reader taking the whole block to be in the node's {@code currency}.
+     */
+    public static final String CURRENCY_BASIS_LEDGER_BASE_BOOKED_NATIVE =
+            "LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY";
+
+    /**
+     * WHICH limit-ledger balance the {@code utilised} figure is, which is not a formatting detail:
+     * limit-service keeps two, and they answer different questions. {@code OUTSTANDING} is the
+     * CURRENT drawn balance (a revolving line's release replenishes it); {@code CUMULATIVE_DRAWN} is
+     * the GROSS LIFETIME of every draw ever posted (a non-revolving line never gives it back). On a
+     * working-capital line drawn and repaid ten times they differ by an order of magnitude, so a
+     * reader comparing two nodes' utilisation is entitled to know which one each is.
+     */
+    public static final String UTILISATION_BASIS_OUTSTANDING = "OUTSTANDING";
+    /** Gross lifetime draws — the non-revolving reading. See {@link #UTILISATION_BASIS_OUTSTANDING}. */
+    public static final String UTILISATION_BASIS_CUMULATIVE_DRAWN = "CUMULATIVE_DRAWN";
+    /** A parent summing revolving and non-revolving children: both readings are inside the total. */
+    public static final String UTILISATION_BASIS_MIXED = "MIXED";
+    /** No usable ledger position anywhere beneath the node, so there is no utilisation to base. */
+    public static final String UTILISATION_BASIS_NONE = "NONE";
+
+    /**
      * Where one quoted figure set came from, so a reader can trace any number on this surface back
      * to the row that owns it.
      *
@@ -179,6 +205,30 @@ public final class RarocRollupDtos {
      * capital charge to weight it by is quoted at its own transaction node and then drops out of
      * every parent mean — that drop is counted in the {@code ACTUAL_RAROC_NO_WEIGHT} bucket, so the
      * coverage count and the bucket together always account for the whole population.</p>
+     *
+     * <p><b>This block is not in one currency, and {@code currencyBasis} says so.</b> It MIXES two
+     * units and always has: {@code sanctioned} / {@code utilised} / {@code available} come from the
+     * limit ledger, which limit-service holds in the platform BASE currency (it converts on the way
+     * in, so it can cap and add across a multi-currency tree), while {@code bookedEad} /
+     * {@code bookedRwa} / {@code bookedCapitalRequired} are the exposure book's, in the deal's own
+     * currency — the node's {@code currency} — unconverted. On an INR-base book of INR deals the two
+     * coincide and the distinction is invisible; on a non-INR deal it is a factor of the FX rate.
+     * Nothing here is converted to paper over it: {@code currencyBasis} names the split instead, and
+     * every total stays inside one of the two units (base is only ever added to base).</p>
+     *
+     * @param utilised      the drawn figure over the covered facilities. WHICH ledger balance that
+     *                      is depends on the revolving flag of each facility beneath the node, and
+     *                      {@code utilisationBasis} states it — a facility whose flag the ledger did
+     *                      not publish contributes NOTHING here and is counted in the
+     *                      {@code LEDGER_UTILISATION_BASIS_UNKNOWN} bucket, because the two
+     *                      candidate readings are different numbers and neither could be justified.
+     * @param currencyBasis always {@link #CURRENCY_BASIS_LEDGER_BASE_BOOKED_NATIVE} — the
+     *                      machine-readable statement of the mixed basis described above
+     * @param utilisationBasis {@link #UTILISATION_BASIS_OUTSTANDING} when every covered facility
+     *                      beneath the node is revolving, {@link #UTILISATION_BASIS_CUMULATIVE_DRAWN}
+     *                      when none is, {@link #UTILISATION_BASIS_MIXED} when both kinds are in the
+     *                      total, and {@link #UTILISATION_BASIS_NONE} when the ledger covers nothing
+     *                      here
      */
     public record ExistingFigures(
             double sanctioned,
@@ -193,6 +243,8 @@ public final class RarocRollupDtos {
             String actualRarocBasis,
             int actualRarocCoveredTransactions,
             int transactionCount,
+            String currencyBasis,
+            String utilisationBasis,
             String granularityNote) {
     }
 
@@ -204,16 +256,31 @@ public final class RarocRollupDtos {
      * position to. At FACILITY level, where no of-record aggregate exists, only the
      * ledger-vs-granular ratios are populated and every delta is null.</p>
      *
+     * <p><b>Why one ratio here is nullable and the other is not.</b> Both ledger figures are
+     * base-currency (see {@link ExistingFigures}). {@code utilisationRate} divides one by the other
+     * — base over base — so it is currency-free and always computable. {@code drawdownRate} divides
+     * the base-currency ledger drawn balance by risk-service's granular EAD, which is the FACILITY's
+     * own currency: where those are not the same unit the quotient is wrong by the FX rate, not
+     * approximately wrong, so the roll-up returns {@code null} and counts the facility in the
+     * {@code MIXED_CURRENCY_LEDGER} bucket rather than publishing it. A guarded {@code 0.0} still
+     * means what it always meant — the ledger covers nothing beneath this node, so there is no
+     * numerator.</p>
+     *
      * @param eadDelta        booked EAD − of-record EAD (null when either side is not held here)
      * @param rwaDelta        booked RWA − of-record RWA (same definition on both sides)
      * @param capitalDelta    booked capitalRequired − of-record capitalRequired (same definition)
      * @param rarocDelta      tracked actual RAROC − of-record RAROC
-     * @param utilisationRate utilised ÷ sanctioned, guarded (0 when nothing sanctioned)
-     * @param drawdownRate    utilised ÷ granular EAD, guarded (0 when nothing was priced)
+     * @param utilisationRate utilised ÷ sanctioned, both base-currency ledger figures, guarded
+     *                        (0 when nothing sanctioned)
+     * @param drawdownRate    utilised ÷ the granular EAD of the covered facilities — {@code 0.0}
+     *                        when the ledger covers nothing beneath this node, and {@code NULL} when
+     *                        any covered facility's ledger balances are not provably in the currency
+     *                        its EAD is quoted in (the {@code MIXED_CURRENCY_LEDGER} bucket names
+     *                        them)
      * @param comparable      true when the existing side carries a figure at this node
      */
     public record VarianceView(Double eadDelta, Double rwaDelta, Double capitalDelta,
-                               Double rarocDelta, double utilisationRate, double drawdownRate,
+                               Double rarocDelta, double utilisationRate, Double drawdownRate,
                                boolean comparable, String note) {
     }
 
@@ -281,10 +348,13 @@ public final class RarocRollupDtos {
      * can assert {@code scannedTransactions == rolledTransactions + Σ ROLLUP-scope excluded.count}.
      *
      * @param scope {@code ROLLUP} — the node is out of the ladder entirely;
-     *              {@code EXISTING_UTILISATION} — the node IS in the ladder but its limit-ledger
-     *              side is missing or unusable; {@code EXISTING_ACTUAL_RAROC} — in the ladder but
-     *              its tracked-actual side cannot be reported; {@code GRADE_BAND} — in the ladder,
-     *              but off the rating-band grid.
+     *              {@code EXISTING_UTILISATION} — the node IS in the ladder but something on its
+     *              limit-ledger side is missing, unusable, or (as with
+     *              {@code LEDGER_NODE_NOT_ACTIVE} and {@code MIXED_CURRENCY_LEDGER}) quoted with one
+     *              derived figure withheld; {@code EXISTING_ACTUAL_RAROC} — in the ladder but its
+     *              tracked-actual side cannot be reported; {@code GRADE_BAND} — in the ladder, but
+     *              off the rating-band grid. Only {@code ROLLUP}-scope counts enter
+     *              {@code excludedCount}.
      */
     public record ExcludedBucket(String reason, String label, String scope, String level,
                                  int count, double amount) {

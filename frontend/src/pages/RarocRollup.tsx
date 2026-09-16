@@ -420,12 +420,14 @@ export default function RarocRollup() {
                                 ? <span className="muted" title="No usable limit node — never imputed">no ledger</span>
                                 : money(n.existing.sanctioned)}
                             </td>
-                            <td className="num">
+                            <td className="num"
+                                title={`Ledger balance used: ${n.existing.utilisationBasis}`}>
                               {n.existing.utilisationCoveredFacilities === 0
                                 ? <span className="muted">—</span>
                                 : money(n.existing.utilised)}
                             </td>
-                            <td className="num" title={n.existing.granularityNote}>
+                            <td className="num"
+                                title={`${n.existing.granularityNote} [currencyBasis=${n.existing.currencyBasis}]`}>
                               {money(n.existing.bookedEad)}
                             </td>
                             <td className="num">{pct(n.existing.actualRaroc)}</td>

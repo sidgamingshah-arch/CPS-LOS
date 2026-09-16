@@ -38,6 +38,7 @@ import static com.helix.portfolio.dto.RarocRollupDtos.BASIS_CAPITAL_WEIGHTED;
 import static com.helix.portfolio.dto.RarocRollupDtos.BASIS_EAD_WEIGHTED;
 import static com.helix.portfolio.dto.RarocRollupDtos.BASIS_NO_WEIGHT;
 import static com.helix.portfolio.dto.RarocRollupDtos.BASIS_QUOTED;
+import static com.helix.portfolio.dto.RarocRollupDtos.CURRENCY_BASIS_LEDGER_BASE_BOOKED_NATIVE;
 import static com.helix.portfolio.dto.RarocRollupDtos.LEVELS;
 import static com.helix.portfolio.dto.RarocRollupDtos.LEVEL_CIF;
 import static com.helix.portfolio.dto.RarocRollupDtos.LEVEL_FACILITY;
@@ -45,6 +46,10 @@ import static com.helix.portfolio.dto.RarocRollupDtos.LEVEL_GROUP;
 import static com.helix.portfolio.dto.RarocRollupDtos.LEVEL_TRANSACTION;
 import static com.helix.portfolio.dto.RarocRollupDtos.OUTPUT_DETAILED;
 import static com.helix.portfolio.dto.RarocRollupDtos.OUTPUT_SUMMARY;
+import static com.helix.portfolio.dto.RarocRollupDtos.UTILISATION_BASIS_CUMULATIVE_DRAWN;
+import static com.helix.portfolio.dto.RarocRollupDtos.UTILISATION_BASIS_MIXED;
+import static com.helix.portfolio.dto.RarocRollupDtos.UTILISATION_BASIS_NONE;
+import static com.helix.portfolio.dto.RarocRollupDtos.UTILISATION_BASIS_OUTSTANDING;
 
 /**
  * Deterministic RAROC roll-up across the four levels of the credit ladder —
@@ -85,6 +90,31 @@ import static com.helix.portfolio.dto.RarocRollupDtos.OUTPUT_SUMMARY;
  * RAROC has no weight to carry it, and a grade off the AAA..D ladder are IN the ladder but missing one
  * side, and get their own narrower-scope buckets.</p>
  *
+ * <p><b>Currencies are not blended, and one ratio is refused because of it.</b> The two halves of the
+ * {@code existing} family are in different units and always have been: limit-service holds its
+ * utilisation ledger in the platform BASE currency (it converts every sanction and every posting on
+ * the way in, so it can cap and roll up a multi-currency tree), while the exposure book and
+ * risk-service quote EAD / RWA / capital in the DEAL's own currency, unconverted. Every additive
+ * total here stays inside one of those two units — base amounts are only ever added to base amounts
+ * — and {@code existing.currencyBasis} names the split so a reader does not take the whole block for
+ * the node's currency. The one figure that genuinely crossed the line was
+ * {@code variance.drawdownRate} (a base-currency drawn balance over an own-currency EAD, wrong by the
+ * FX rate on any non-base-currency deal): it is now published only where every covered facility's
+ * balances are provably in the currency its EAD is quoted in, and is {@code null} plus a
+ * {@code MIXED_CURRENCY_LEDGER} bucket otherwise. An explicit non-computable bucket, never a
+ * plausible wrong number — and never a local FX conversion, which would put a second implementation
+ * of limit-service's rates in this service.</p>
+ *
+ * <p><b>And a utilisation figure is only published where its BASIS is known.</b> The limit ledger
+ * keeps two drawn balances — the current {@code outstanding} and the gross lifetime
+ * {@code cumulativeDrawn} — and a node's revolving flag chooses between them. That flag is resolved
+ * once, upstream, through a fail-soft master read, so a ledger position can carry a flag that was
+ * never really resolved; and on a line drawn and repaid repeatedly the two balances differ by an
+ * order of magnitude. So an ABSENT flag makes the position unusable exactly as an absent base amount
+ * does — excluded from the covered population, counted in
+ * {@code LEDGER_UTILISATION_BASIS_UNKNOWN} — and every node states, in
+ * {@code existing.utilisationBasis}, which balance the figure it does publish is.</p>
+ *
  * <p>Read-only over the book: no exposure, rating, capital, pricing or tracking row is
  * read-modify-written. The only persistence is the append-only {@code RAROC_ROLLUP_COMPUTED} audit
  * event — deterministic, so {@code audit.engine}, never {@code audit.ai}. Deliberately NOT
@@ -108,6 +138,18 @@ public class RarocRollupService {
     public static final String NO_FACILITY_DETAIL = "NO_FACILITY_DETAIL";
     public static final String NO_LIMIT_NODE = "NO_LIMIT_NODE";
     public static final String LEDGER_NOT_IN_BASE_CURRENCY = "LEDGER_NOT_IN_BASE_CURRENCY";
+    /**
+     * In the ladder, but the limit node published no revolving flag, so which of its two drawn
+     * balances is the utilisation is unknown — and they are different numbers. The whole position is
+     * left out rather than defaulting to the larger (gross lifetime draws).
+     */
+    public static final String LEDGER_UTILISATION_BASIS_UNKNOWN = "LEDGER_UTILISATION_BASIS_UNKNOWN";
+    /**
+     * In the ladder, ledger position quoted and counted as COVERED, but the DRAWDOWN RATE is not
+     * computable for it: the ledger balance is base-currency and the granular EAD is the facility's
+     * own currency, and on a non-base-currency facility those are not the same unit.
+     */
+    public static final String MIXED_CURRENCY_LEDGER = "MIXED_CURRENCY_LEDGER";
     /** In the ladder, ledger position quoted, but its headroom is zero because the line is not ACTIVE. */
     public static final String LEDGER_NODE_NOT_ACTIVE = "LEDGER_NODE_NOT_ACTIVE";
     public static final String NO_TRACKED_ACTUAL = "NO_TRACKED_ACTUAL";
@@ -154,22 +196,31 @@ public class RarocRollupService {
                     + "against the per-facility build-up and are EXPECTED to be non-zero.";
 
     private static final String GRANULARITY_FACILITY =
-            "Sanctioned / utilised / available are facility-granular (limit ledger). Booked EAD, RWA, "
-                    + "capital required and the tracked actual RAROC are held one row per DEAL and are "
-                    + "therefore null here — not attributed down to the facility.";
+            "Sanctioned / utilised / available are facility-granular (limit ledger) and in the platform "
+                    + "BASE currency. Booked EAD, RWA, capital required and the tracked actual RAROC are "
+                    + "held one row per DEAL, in the DEAL's own currency, and are therefore null here — "
+                    + "not attributed down to the facility.";
     private static final String GRANULARITY_TRANSACTION =
-            "Sanctioned / utilised / available are the exact sum of the facility ledger positions. "
-                    + "Booked EAD, RWA, capital required and the tracked actual RAROC are quoted at their "
-                    + "own TRANSACTION granularity.";
+            "Sanctioned / utilised / available are the exact sum of the facility ledger positions, in the "
+                    + "platform BASE currency. Booked EAD, RWA, capital required and the tracked actual "
+                    + "RAROC are quoted at their own TRANSACTION granularity, in the DEAL's own currency. "
+                    + "The two groups are NOT the same unit unless the deal currency is the base currency "
+                    + "— currencyBasis says so, and nothing here is converted to hide it.";
 
     private static final String VARIANCE_NOTE =
             "Deltas are taken against the AUTHORITATIVE of-record aggregate, not the granular "
                     + "per-facility build-up. eadDelta = booked EAD - of-record EAD. rwaDelta = booked RWA - "
                     + "of-record RWA. capitalDelta = booked capitalRequired - of-record capitalRequired "
                     + "(same definition on both sides). rarocDelta = tracked actual - of-record RAROC. "
-                    + "utilisationRate = utilised / sanctioned; drawdownRate = utilised / the granular "
-                    + "EAD OF THE COVERED FACILITIES (same population on both sides, so a partly-covered "
-                    + "deal is not reported at half its real drawdown). Every division is guarded.";
+                    + "utilisationRate = utilised / sanctioned — both base-currency ledger figures, so "
+                    + "the ratio is currency-free and always computable. drawdownRate = utilised / the "
+                    + "granular EAD OF THE COVERED FACILITIES (same population on both sides, so a "
+                    + "partly-covered deal is not reported at half its real drawdown) — but the ledger "
+                    + "numerator is BASE currency while the granular EAD is the FACILITY's currency, so "
+                    + "that ratio is published ONLY where every covered facility's balances are provably "
+                    + "in the currency its EAD is quoted in. Where they are not, drawdownRate is NULL and "
+                    + "the facility is counted in the MIXED_CURRENCY_LEDGER bucket: a ratio wrong by the "
+                    + "FX rate is worse than no ratio. Every division is guarded.";
 
     private final ExposureRecordRepository exposures;
     private final RarocTrackingRepository tracking;
@@ -348,8 +399,26 @@ public class RarocRollupService {
                             // it into a cross-currency base total would misstate the group, so the
                             // whole position is left out and labelled instead of being patched.
                             buckets.add(new Bucket(LEDGER_NOT_IN_BASE_CURRENCY, 1, f.ead()));
+                        } else if (!pos.utilisationBasisKnown()) {
+                            // The node published no revolving flag, so which of its two drawn
+                            // balances IS the utilisation is unknown — and the two are different
+                            // numbers, not two renderings of one (current balance vs gross lifetime
+                            // draws; on a line drawn and repaid ten times, an order of magnitude
+                            // apart). The same stance as the missing base amount immediately above:
+                            // the whole position is left out and labelled, because sanctioned,
+                            // utilised, available, utilisationRate and drawdownRate would every one
+                            // of them rest on a guess, and the guess that "absent means
+                            // non-revolving" silently picks the LARGER figure.
+                            buckets.add(new Bucket(LEDGER_UTILISATION_BASIS_UNKNOWN, 1, f.ead()));
                         } else {
                             fAcc.utilisationCovered = 1;
+                            // Which drawn balance this facility contributed, so the published total
+                            // can name its own basis instead of leaving a reader to assume one.
+                            if (Boolean.TRUE.equals(pos.revolving())) {
+                                fAcc.revolvingCovered = 1;
+                            } else {
+                                fAcc.nonRevolvingCovered = 1;
+                            }
                             fAcc.sanctioned = pos.sanctioned();
                             fAcc.utilised = pos.utilised();
                             fAcc.available = pos.available();
@@ -358,6 +427,20 @@ public class RarocRollupService {
                             // EAD there would divide a covered-only numerator by an uncovered-inclusive
                             // denominator and silently halve the rate on a partly-covered deal.
                             fAcc.coveredEad = f.ead();
+                            if (!pos.balancesInFacilityCurrency()) {
+                                // The position itself is fine and IS covered — every figure in it is
+                                // a real base-currency amount that adds up the ladder. What cannot be
+                                // done is DIVIDE it by the granular EAD: limit-service converted the
+                                // balances into the platform base currency on the way in, while
+                                // risk-service quotes this facility's EAD in the facility's own
+                                // currency, so the quotient would be wrong by the FX rate (83x on a
+                                // USD deal at the seeded rate) rather than slightly off. The drawdown
+                                // rate is therefore withheld as null and the facility named here, so
+                                // the absence reads as "not computable in one currency" and never as
+                                // "nothing drawn".
+                                fAcc.drawdownCurrencyUnproven = 1;
+                                buckets.add(new Bucket(MIXED_CURRENCY_LEDGER, 1, f.ead()));
+                            }
                             if (!pos.active()) {
                                 // The sanctioned limit and the drawn balance are quoted as they stand;
                                 // the client has already zeroed the HEADROOM, because limit-service
@@ -372,9 +455,7 @@ public class RarocRollupService {
                                 l.risk().pricing().createdAt()));
                         if (pos != null) {
                             fSources.add(new QuotedSource("limit-service", "LimitNode",
-                                    pos.lineReference(), "status=" + pos.status()
-                                    + (pos.baseCurrencyAmounts() ? "" : " (no base amount — excluded)"),
-                                    null));
+                                    pos.lineReference(), ledgerProvenance(pos), null));
                         }
                         // The deal's grade of record applies to every one of its facilities:
                         // risk-service prices each facility on the DEAL's rating (one obligor, one
@@ -702,7 +783,39 @@ public class RarocRollupService {
                 bookedHeld ? actualBasis : BASIS_NO_WEIGHT,
                 bookedHeld ? a.actualRarocCovered : 0,
                 a.transactions,
+                CURRENCY_BASIS_LEDGER_BASE_BOOKED_NATIVE,
+                utilisationBasis(a),
                 bookedHeld ? GRANULARITY_TRANSACTION : GRANULARITY_FACILITY);
+    }
+
+    /**
+     * The version marker on a facility's {@code LimitNode} provenance row: its status, plus WHY the
+     * position was excluded or had a figure withheld when that happened. A reader tracing a facility
+     * leaf's ledger side back to the row it came from gets the same explanation the labelled bucket
+     * gives, at the row rather than in aggregate — otherwise "this leaf has no sanctioned figure" is
+     * only resolvable by matching counts against buckets.
+     */
+    private static String ledgerProvenance(LedgerPosition pos) {
+        String reason = !pos.baseCurrencyAmounts() ? " (no base amount — excluded)"
+                : !pos.utilisationBasisKnown() ? " (no revolving flag — utilisation basis unknown, excluded)"
+                : !pos.balancesInFacilityCurrency() ? " (base-currency balances — drawdown rate withheld)"
+                : "";
+        return "status=" + pos.status() + reason;
+    }
+
+    /**
+     * WHICH ledger balance the published {@code utilised} is. Derived from the covered facilities
+     * beneath the node rather than from a flag on the node itself, because a parent's total is the
+     * sum of both kinds where both are present — and {@code MIXED} is the honest label for that, not
+     * a shortcoming. A facility whose revolving flag the ledger did not publish is not covered at
+     * all (it is in the {@code LEDGER_UTILISATION_BASIS_UNKNOWN} bucket), so it can never make a
+     * basis look known when it is not.
+     */
+    private static String utilisationBasis(Acc a) {
+        if (a.revolvingCovered > 0 && a.nonRevolvingCovered > 0) return UTILISATION_BASIS_MIXED;
+        if (a.revolvingCovered > 0) return UTILISATION_BASIS_OUTSTANDING;
+        if (a.nonRevolvingCovered > 0) return UTILISATION_BASIS_CUMULATIVE_DRAWN;
+        return UTILISATION_BASIS_NONE;
     }
 
     /**
@@ -735,6 +848,36 @@ public class RarocRollupService {
         } else if (a.actualRarocWeight > 0) {
             actual = round6(a.actualRarocWeighted / a.actualRarocWeight);
         }
+        // The drawdown rate, and the one place where this surface refuses to state a number.
+        //
+        // Numerator and denominator come from different services in different UNITS: the limit
+        // ledger's `utilised` is the platform base currency (limit-service converts every sanction
+        // and every posting on the way in, so it can cap and roll up a multi-currency tree), while
+        // `coveredEad` is risk-service's per-facility EAD in the facility's OWN currency,
+        // unconverted. The quotient is only a drawdown rate when those coincide. On an INR-base book
+        // of INR deals they always do, which is exactly why this went unnoticed; on a USD deal at
+        // the seeded rate the ratio came out 83x too high — not a rounding difference but a
+        // different number, presented on a management report as a percentage of the deal drawn.
+        //
+        // So: null, plus the MIXED_CURRENCY_LEDGER bucket naming the facilities, rather than a
+        // figure. Converting instead was considered and rejected — the only rate portfolio-service
+        // could infer is `baseAmount / sanctionedAmount`, which limit-service's EOD pass re-marks to
+        // TODAY's rate while the balances are the sum of postings each converted on its own day, so
+        // the "converted" drawn amount would be a plausible figure that is not the drawn amount in
+        // any currency. An explicit non-computable bucket beats a plausible wrong number.
+        Double drawdownRate;
+        if (a.drawdownCurrencyUnproven > 0) {
+            drawdownRate = null;
+        } else if (a.coveredEad != 0.0) {
+            // Same population on both sides: covered-facility utilised over covered-facility
+            // granular EAD.
+            drawdownRate = round6(a.utilised / a.coveredEad);
+        } else {
+            // A guarded zero, and it keeps its original meaning: the ledger covers nothing beneath
+            // this node, so there is no numerator. Distinct from the null above, which means the
+            // numerator exists but is not in the denominator's currency.
+            drawdownRate = 0.0;
+        }
         boolean paired = bookedHeld && a.ofRecordHeld;
         return new VarianceView(
                 paired ? round2(a.bookedEad - a.orEad) : null,
@@ -742,10 +885,9 @@ public class RarocRollupService {
                 paired ? round2(a.bookedCapitalRequired - a.orCapitalRequired) : null,
                 (paired && actual != null && ofRecordRaroc != null)
                         ? round6(actual - ofRecordRaroc) : null,
+                // Base over base: currency-free, and unaffected by the mixed-unit problem above.
                 a.sanctioned != 0.0 ? round6(a.utilised / a.sanctioned) : 0.0,
-                // Same population on both sides: covered-facility utilised over covered-facility
-                // granular EAD. Zero when the ledger covers nothing beneath this node.
-                a.coveredEad != 0.0 ? round6(a.utilised / a.coveredEad) : 0.0,
+                drawdownRate,
                 // Comparable when the EXISTING side actually carries a figure at this node: the limit
                 // ledger covers at least one facility beneath it, or the booked (deal-granular)
                 // measures are held here at all.
@@ -842,6 +984,10 @@ public class RarocRollupService {
                         "Facility IS in the ladder but has no limit node, so its sanctioned/utilised side is absent (never imputed)"),
                 new Def(LEDGER_NOT_IN_BASE_CURRENCY, SCOPE_UTILISATION, LEVEL_FACILITY,
                         "Limit node carries no base-currency amount, so its sanctioned figure cannot be added to a cross-currency total — left out rather than mixing currencies"),
+                new Def(LEDGER_UTILISATION_BASIS_UNKNOWN, SCOPE_UTILISATION, LEVEL_FACILITY,
+                        "Limit node published no revolving flag, so which of its two drawn balances is the utilisation is unknown — the CURRENT outstanding and the GROSS LIFETIME cumulativeDrawn are different numbers, so the whole position is left out rather than defaulting to the larger of them"),
+                new Def(MIXED_CURRENCY_LEDGER, SCOPE_UTILISATION, LEVEL_FACILITY,
+                        "Limit node's balances are not provably in the currency its EAD is quoted in: its sanctioned limit, drawn balance and headroom ARE quoted and DO roll up (they are base-currency throughout, as is utilisationRate), but drawdownRate is reported as null on this node and every parent above it, because dividing a base-currency drawn balance by this facility's own-currency EAD would be wrong by the FX rate rather than approximately right"),
                 new Def(LEDGER_NODE_NOT_ACTIVE, SCOPE_UTILISATION, LEVEL_FACILITY,
                         "Limit node is not ACTIVE (frozen or closed): its sanctioned limit and drawn balance ARE quoted, but its available headroom is reported as zero because limit-service would refuse a utilisation against it"),
                 new Def(NO_TRACKED_ACTUAL, SCOPE_ACTUAL, LEVEL_TRANSACTION,
@@ -992,6 +1138,22 @@ public class RarocRollupService {
          * the two populations is a wrong ratio, not a rounding difference.
          */
         double coveredEad;
+        /**
+         * Covered facilities beneath this node whose ledger balances could NOT be shown to be in the
+         * currency their {@code coveredEad} is quoted in. A count, not a boolean, so it travels up
+         * the ladder by plain addition like every other measure — and ONE is enough to make the
+         * node's drawdown rate not computable, because the sums on the two sides of that ratio would
+         * then be in different units.
+         */
+        int drawdownCurrencyUnproven;
+        /**
+         * Covered facilities beneath this node by the balance their utilisation came from — the
+         * current {@code outstanding} (revolving) or the gross lifetime {@code cumulativeDrawn}
+         * (not). Counts, so a parent can name its basis MIXED when both are inside its total instead
+         * of silently presenting one label for two different measures. A facility whose flag was
+         * absent is not covered at all, so it appears in neither count.
+         */
+        int revolvingCovered, nonRevolvingCovered;
         // ---- existing: transaction-granular (exposure book + tracking register) ----
         boolean bookedHeld;
         double bookedEad, bookedRwa, bookedCapitalRequired;
@@ -1047,6 +1209,9 @@ public class RarocRollupService {
             utilised += o.utilised;
             available += o.available;
             coveredEad += o.coveredEad;
+            drawdownCurrencyUnproven += o.drawdownCurrencyUnproven;
+            revolvingCovered += o.revolvingCovered;
+            nonRevolvingCovered += o.nonRevolvingCovered;
             utilisationCovered += o.utilisationCovered;
             utilisationFacilities += o.utilisationFacilities;
             if (o.bookedHeld) {
