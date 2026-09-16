@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -22,6 +21,12 @@ import java.util.Map;
  * SAME ladders as its pickers — so an author cannot be offered a grade the validator would then
  * reject. Nothing is cached: these are small master rows on a read path a human drives, and a
  * stale ladder would silently disagree with the record a checker just approved.</p>
+ *
+ * <p>The internal ladder's ORDER is load-bearing (the PD-inversion check walks it best-grade
+ * first), so it comes from {@link CodeValueReader} — the one reader that applies the record's
+ * own {@code sortOrder} — rather than from the raw payload list. This class used to walk the
+ * list order while {@code CodeValueController} sorted the same record by {@code sortOrder},
+ * which is one governed ladder read two ways.</p>
  */
 @Component
 public class RatingScaleCatalog {
@@ -99,19 +104,14 @@ public class RatingScaleCatalog {
         return new Agency(m.getRecordKey(), name == null ? m.getRecordKey() : name, scale);
     }
 
-    /** The {@code code} of every value on a CODE_VALUE record, uppercased (ladder order kept). */
-    @SuppressWarnings("unchecked")
+    /**
+     * The {@code code} of every value on a CODE_VALUE record, uppercased, in the record's own
+     * governed ladder order — delegated to {@link CodeValueReader} so this and
+     * {@code CodeValueController} cannot order one record two ways.
+     */
     private static List<String> codes(MasterRecord m) {
-        List<String> out = new ArrayList<>();
-        if (m == null || m.getPayload() == null) return out;
-        if (!(m.getPayload().get("values") instanceof List<?> list)) return out;
-        for (Object o : list) {
-            if (o instanceof Map<?, ?> row) {
-                String code = text(((Map<String, Object>) row).get("code"));
-                if (code != null) out.add(code.toUpperCase(Locale.ROOT));
-            }
-        }
-        return out;
+        if (m == null) return List.of();
+        return CodeValueReader.codes(m.getPayload());
     }
 
     private static String text(Object o) {

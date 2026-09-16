@@ -3,6 +3,7 @@ package com.helix.config.service;
 import com.helix.common.taxonomy.CanonicalChart;
 import com.helix.common.taxonomy.StandardRatios;
 import com.helix.common.web.ApiException;
+import com.helix.config.entity.MasterRecord;
 import com.helix.config.repo.MasterRecordRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -62,7 +63,10 @@ import java.util.regex.Pattern;
  *       {@code GRADE_SCALE} ladder, a PD ladder that inverts as the grade worsens, and a
  *       standardised-scale or external-agency-scale mapping that is CLAIMED but incomplete
  *       (a declared band with no standardised grade, an agency named with no mapping, an
- *       agency grade that is not on that agency's own published scale).</li>
+ *       agency grade that is not on that agency's own published scale). Read
+ *       {@link #SCALE_BLOCK_STATUS} before touching these messages: the scale block is
+ *       DECLARED reference data that no engine reads today, so its findings must be about the
+ *       declaration and must not claim a consequence in the rating path.</li>
  * </ol>
  *
  * <p>Deliberate asymmetry with {@link TemplateFormulaValidator}: findings are two-tier.
@@ -127,6 +131,31 @@ public class ModelDefinitionValidator {
 
     /** The engine's literal fallback band when a composite is below every declared cut-point. */
     private static final String ENGINE_DEFAULT_BAND = "WEAK";
+
+    /**
+     * WHAT THE {@code scale} BLOCK IS TODAY — read this before wording a scale finding.
+     *
+     * <p>{@code modelPd}, {@code scale.standardised} and {@code scale.externalAgency} are
+     * AUTHORED, validated here, versioned by maker-checker, and rendered by the Model Builder and
+     * the model repository. <b>No engine reads them.</b> The authoritative grade still comes from
+     * the scorecard composite via risk-service's own band ladder, and the authoritative PD for a
+     * grade still comes from the jurisdiction's {@code RATING_PD_MAP} rule pack — for every grade,
+     * with no consultation of this block and no fallback into or out of it. The external-agency
+     * mapping is likewise not the path counterparty-service uses for an ingested agency rating.
+     *
+     * <p>So this block is a DECLARATION a bank records alongside its model, and that is the only
+     * consequence a finding here may claim. The gate's job is that the declaration is internally
+     * consistent and on the governed ladders — not that a figure moves. Messages that said "no
+     * composite could ever select this mapping row", "cannot be mapped to a PD" or "the rest fall
+     * back to the jurisdiction's RATING_PD_MAP rule pack" told an author the block takes effect,
+     * which is worse than saying nothing: it is a governance surface lending false assurance.
+     * If a consumer is ever built, update this constant, the messages that quote it, and the Model
+     * Builder's scale editor together — the three must never disagree.
+     */
+    private static final String SCALE_BLOCK_STATUS =
+            "recorded with the model and rendered on the Model Builder and the model repository; "
+            + "no engine reads it today (the authoritative grade comes from the composite band "
+            + "ladder and the authoritative PD from the jurisdiction's RATING_PD_MAP rule pack)";
 
     /** Only the first few problems are reported, so an error message stays readable. */
     private static final int MAX_REPORTED = 8;
@@ -383,7 +412,7 @@ public class ModelDefinitionValidator {
 
     private void checkQuestionShape(Q q, List<String> errors, List<String> warnings) {
         if (q.dropdown()) {
-            checkDropdown(q, errors);
+            checkDropdown(q, errors, warnings);
         } else if (q.number()) {
             checkNumber(q, errors, warnings);
         } else if (q.iterative()) {
@@ -399,7 +428,7 @@ public class ModelDefinitionValidator {
     }
 
     @SuppressWarnings("unchecked")
-    private void checkDropdown(Q q, List<String> errors) {
+    private void checkDropdown(Q q, List<String> errors, List<String> warnings) {
         String fromMaster = text(q.raw().get("optionsFromMaster"));
         Object raw = q.raw().get("options");
         boolean inline = raw instanceof List<?> l && !l.isEmpty();
@@ -410,13 +439,17 @@ public class ModelDefinitionValidator {
             return;
         }
         if (fromMaster != null) {
-            // config-service OWNS the masters, so an option list that would render empty is
-            // provable here rather than at render time in risk-service.
-            if (masters.findByMasterTypeAndStatusOrderByRecordKeyAsc(
-                    fromMaster.toUpperCase(Locale.ROOT), "ACTIVE").isEmpty()) {
+            // config-service OWNS the masters, so an option list that would render empty — or
+            // render with nothing to score — is provable here rather than at render time in
+            // risk-service.
+            List<MasterRecord> records = masters.findByMasterTypeAndStatusOrderByRecordKeyAsc(
+                    fromMaster.toUpperCase(Locale.ROOT), "ACTIVE");
+            if (records.isEmpty()) {
                 errors.add(q.path() + ".optionsFromMaster names '" + fromMaster + "', which has no "
                         + "ACTIVE master record — the dropdown would render with ZERO options, so no "
                         + "answer could ever match and the parameter would never score");
+            } else {
+                checkMasterOptions(q, fromMaster, records, errors, warnings);
             }
             if (inline) {
                 errors.add(q.path() + " declares BOTH 'optionsFromMaster' ('" + fromMaster + "') and "
@@ -452,6 +485,85 @@ public class ModelDefinitionValidator {
                 errors.add(q.path() + ".options['" + label + "'] scores " + score + ", outside the "
                         + "0-100 scale the composite and the score→grade ladder are defined on");
             }
+        }
+    }
+
+    /**
+     * The option list a master-driven DROPDOWN would actually RENDER, checked the way
+     * risk-service's {@code OptionResolver} builds it: one option per ACTIVE record of that master
+     * type, label = {@code payload.label} <b>defaulting to the record key</b>, score =
+     * {@code payload.score} and <b>0.0 for anything that is not a number</b>. That last default is
+     * the hole this closes — an option master whose records carry no numeric score renders a
+     * dropdown on which every choice scores 0, so a weighted parameter contributes a constant 0 to
+     * the composite and neither the author nor the checker is told.
+     *
+     * <p>Any master TYPE is legal here by design — {@code OptionResolver} accepts any type, which
+     * is exactly what lets a bank govern an option list (ESG bands, sector views, …) through its
+     * own maker-checker independently of the model. So what is checked is the option list the
+     * renderer would BUILD, never the type name; there is deliberately no whitelist to drift.</p>
+     *
+     * <p><b>Deliberate asymmetry with the inline branch, and the asymmetry is the point.</b>
+     * Inline options are part of THIS payload, so a scoreless one is an ERROR the author fixes
+     * right here. A master-driven list is a DIFFERENT governed record with its own maker-checker,
+     * and a score-free option master is a legitimate shape for a weight-0 CAPTURE dropdown (the
+     * answer is recorded and never scored). So the refusal is narrowed to the case this validator
+     * can prove is self-contradictory — a parameter that declares a positive weight over an option
+     * list that can only ever award 0 — and everything else is a warning naming the records,
+     * because the fix belongs to the option master's own gate rather than to this model's
+     * submit.</p>
+     */
+    private void checkMasterOptions(Q q, String fromMaster, List<MasterRecord> records,
+                                    List<String> errors, List<String> warnings) {
+        List<String> scoreless = new ArrayList<>();
+        List<String> offScale = new ArrayList<>();
+        List<String> duplicated = new ArrayList<>();
+        Set<String> labels = new LinkedHashSet<>();
+        int scoredOptions = 0;
+        for (MasterRecord m : records) {
+            Map<String, Object> payload = m.getPayload() == null ? Map.of() : m.getPayload();
+            String label = text(payload.get("label"));
+            if (label == null) label = m.getRecordKey();     // OptionResolver's own default
+            if (label != null && !labels.add(label.toUpperCase(Locale.ROOT))) duplicated.add(label);
+            // OptionResolver reads payload.score and awards 0.0 for a non-Number — NOT the inline
+            // branch's "declares no numeric score" error, so a missing score is silent at render.
+            Double score = payload.get("score") instanceof Number n ? n.doubleValue() : null;
+            if (score == null) {
+                scoreless.add(m.getRecordKey());
+            } else {
+                scoredOptions++;
+                if (score < 0 || score > 100) offScale.add(m.getRecordKey() + " (" + max2(score) + ")");
+            }
+        }
+        if (scoredOptions == 0) {
+            String detail = q.path() + ".optionsFromMaster names '" + fromMaster + "', whose "
+                    + records.size() + " ACTIVE record(s) carry NO numeric 'score' — the renderer "
+                    + "awards 0 for a non-numeric score, so EVERY option on this dropdown scores 0";
+            if (q.weight() > 0) {
+                errors.add(detail + ", yet the parameter declares weight " + max2(q.weight())
+                        + ": it can only ever contribute a constant 0 to the composite. Score the "
+                        + fromMaster + " records, or set this parameter's weight to 0 to declare it "
+                        + "capture-only");
+            } else {
+                warnings.add(detail + "; at weight 0 that is a legitimate capture-only parameter — "
+                        + "the answer is recorded and never scored");
+            }
+        } else if (!scoreless.isEmpty()) {
+            warnings.add(q.path() + ".optionsFromMaster '" + fromMaster + "': " + scoreless.size()
+                    + " of " + records.size() + " ACTIVE record(s) carry no numeric 'score' ("
+                    + keys(scoreless) + ") — those options still render as selectable and award 0, "
+                    + "which is indistinguishable from a deliberate 0");
+        }
+        if (!offScale.isEmpty()) {
+            warnings.add(q.path() + ".optionsFromMaster '" + fromMaster + "' has record(s) scoring "
+                    + "outside the 0-100 scale the composite is defined on (" + keys(offScale)
+                    + ") — fix them on the " + fromMaster + " master, which carries its own "
+                    + "maker-checker");
+        }
+        if (!duplicated.isEmpty()) {
+            warnings.add(q.path() + ".optionsFromMaster '" + fromMaster + "' renders the option label "
+                    + keys(duplicated) + " more than once (a record's label defaults to its own key, "
+                    + "so this takes two records carrying the same payload label) — the scorer takes "
+                    + "the FIRST label match, so the later record's score is unreachable");
         }
     }
 
@@ -514,14 +626,17 @@ public class ModelDefinitionValidator {
             return;
         }
         boolean max = "max".equals(bands.get(0).edge());
+        boolean orderOk = true;
         for (int i = 1; i < bands.size(); i++) {
             double prev = bands.get(i - 1).threshold();
             double cur = bands.get(i).threshold();
             if (cur == prev) {
+                orderOk = false;
                 errors.add(q.path() + ".scoreBands[" + i + "] repeats the threshold '" + max2(prev)
                         + "' already declared by band[" + (i - 1) + "] — the two bands OVERLAP exactly "
                         + "and the later one (score " + max2(bands.get(i).score()) + ") is unreachable");
             } else if (max ? cur < prev : cur > prev) {
+                orderOk = false;
                 errors.add(q.path() + ".scoreBands[" + i + "] (" + (max ? "max " : "min ") + max2(cur)
                         + ") can never be reached: band[" + (i - 1) + "] (" + (max ? "max " : "min ")
                         + max2(prev) + ") already matches every value it would match. The scorer awards "
@@ -529,14 +644,34 @@ public class ModelDefinitionValidator {
                         + "declared in " + (max ? "ASCENDING" : "DESCENDING") + " threshold order");
             }
         }
-        // A band ladder whose scores move the same way as its thresholds is usually an authoring
-        // slip (a better ratio scoring worse), but it is a legitimate shape for a metric where
-        // more is worse, so it is reported rather than refused.
-        boolean scoreUp = bands.get(bands.size() - 1).score() > bands.get(0).score();
-        if (max == scoreUp) {
-            warnings.add(q.path() + ".scoreBands awards " + (scoreUp ? "a HIGHER" : "a LOWER")
-                    + " score as the '" + bands.get(0).edge() + "' threshold "
-                    + (max ? "rises" : "falls") + " — check the ladder is the way round you meant");
+        // DIRECTION HEURISTIC, and it depends on the order above being LEGAL. Those errors only
+        // ADD (they do not return), so the heuristic is skipped explicitly when the order is
+        // already wrong: its whole premise is that 'max' tables are ASCENDING and 'min' tables
+        // DESCENDING, which under first-match-wins makes the FIRST band the TIGHTEST one under
+        // either edge (the lowest ceiling, or the highest floor) and the LAST band the catch-all.
+        // On a mis-ordered table that premise is false and the advice inverts — stacking inverted
+        // advice on top of a refusal the author has to fix first is worse than saying nothing.
+        if (!orderOk) return;
+        // With the order legal, the first band is by convention the good end of the metric and
+        // should score HIGHEST, whichever edge is used. The suspicious shape is therefore uniform
+        // in declaration order: the catch-all out-scoring the tightest band. It is a legitimate
+        // ladder for a metric nobody would read that way round, so it is reported, not refused.
+        //
+        // This deliberately does NOT warn on "the score rises with the metric value": that is
+        // every higher-is-better metric (DSCR, current ratio, capacity utilisation), which is the
+        // normal case and which the platform's own shipped scorecards are full of. Pairing the
+        // edge with the score direction — `max == scoreUp` — warned on exactly those, so a
+        // governance product reported findings against its own correct models.
+        BandRow first = bands.get(0);
+        BandRow last = bands.get(bands.size() - 1);
+        boolean scoreUp = last.score() > first.score();
+        if (scoreUp) {
+            warnings.add(q.path() + ".scoreBands awards its LAST band (" + last.edge() + " "
+                    + max2(last.threshold()) + " → " + max2(last.score()) + ") MORE than its FIRST ("
+                    + first.edge() + " " + max2(first.threshold()) + " → " + max2(first.score())
+                    + ") — the scorer awards the FIRST matching band, so the first band is the "
+                    + "tightest one and the last is the catch-all: this scores the catch-all best. "
+                    + "Check the ladder is the way round you meant");
         }
     }
 
@@ -864,12 +999,15 @@ public class ModelDefinitionValidator {
     // ============================================================ scale (PD / standardised / agency)
 
     /**
-     * The model's own rating scale. Three optional, independently-claimed blocks — a model-level
-     * PD, a standardised-scale mapping (composite band → master grade, with an optional PD per
-     * grade) and an external-agency-scale mapping (master grade → that agency's published
-     * grade). Each is validated ONLY when the payload claims it; what is refused is a claim that
-     * is incomplete or off the ladder, because a half-authored scale reads on every screen as a
-     * governed mapping while quietly having no answer for the grade in front of the reader.
+     * The model's own DECLARED rating scale. Three optional, independently-claimed blocks — a
+     * model-level PD, a standardised-scale mapping (composite band → master grade, with an
+     * optional PD per grade) and an external-agency-scale mapping (master grade → that agency's
+     * published grade). Each is validated ONLY when the payload claims it; what is refused is a
+     * claim that is incomplete or off the governed ladders, because a half-authored mapping is
+     * presented to a reader as a governed one while having no answer for half of it.
+     *
+     * <p>See {@link #SCALE_BLOCK_STATUS}: nothing downstream reads this block, so a finding here
+     * is about the DECLARATION and must never assert that a figure moves.</p>
      */
     @SuppressWarnings("unchecked")
     private void checkScale(Map<String, Object> body, List<String> declaredBands,
@@ -917,8 +1055,9 @@ public class ModelDefinitionValidator {
         if (raw == null) return grades;
         if (!(raw instanceof List<?> list) || list.isEmpty()) {
             errors.add("scale.standardised claims a standardised-scale mapping but supplies no rows — "
-                    + "every screen would show a governed band→grade mapping that cannot answer for "
-                    + "any band");
+                    + "the model would declare a band→grade mapping that answers for no band. This "
+                    + "declaration is " + SCALE_BLOCK_STATUS + "; either author every row or drop "
+                    + "the key, because an empty claim reads as a governed mapping");
             return grades;
         }
         Map<String, String> byBand = new LinkedHashMap<>();
@@ -937,8 +1076,8 @@ public class ModelDefinitionValidator {
             }
             if (!bands.contains(band)) {
                 errors.add("scale.standardised['" + band + "'] is not one of this model's composite "
-                        + "bands (" + String.join(", ", bands) + ") — no composite could ever select "
-                        + "this mapping row");
+                        + "bands (" + String.join(", ", bands) + ") — the row names a band this "
+                        + "model cannot produce, so it maps nothing this scorecard can reach");
             }
             if (byBand.containsKey(band)) {
                 errors.add("scale.standardised['" + band + "'] is mapped more than once (to '"
@@ -953,8 +1092,9 @@ public class ModelDefinitionValidator {
             }
             if (!ladder.contains(grade.toUpperCase(Locale.ROOT))) {
                 errors.add("scale.standardised['" + band + "'] maps to grade '" + grade + "', which is "
-                        + "not on the master rating scale (" + String.join(", ", ladder) + ") — an "
-                        + "off-ladder grade cannot be notched, ordered or mapped to a PD");
+                        + "not on the governed master rating scale (" + String.join(", ", ladder)
+                        + ") — an off-ladder grade names nothing the platform's grade vocabulary "
+                        + "contains, so no reader of this declaration can place it on the ladder");
                 continue;
             }
             byBand.put(band, grade);
@@ -973,8 +1113,9 @@ public class ModelDefinitionValidator {
         for (String band : bands) {
             if (!byBand.containsKey(band)) {
                 errors.add("scale.standardised claims a standardised-scale mapping but band '" + band
-                        + "' is unmapped — a composite landing in '" + band + "' would have no "
-                        + "standardised grade at all");
+                        + "' is unmapped — this model CAN produce a '" + band + "' composite, and "
+                        + "the declaration has no grade for it. A mapping that answers for some "
+                        + "bands and not others is read as governed for all of them");
             }
         }
         // A PD ladder that improves as the grade worsens is provably wrong, whatever the regime.
@@ -990,9 +1131,13 @@ public class ModelDefinitionValidator {
             worsePrev = grade;
         }
         if (!pdByGrade.isEmpty() && pdByGrade.size() < byBand.size()) {
-            warnings.add("scale.standardised declares a PD for " + pdByGrade.size() + " of "
-                    + byBand.size() + " mapped grade(s) — the rest fall back to the jurisdiction's "
-                    + "RATING_PD_MAP rule pack");
+            // NOT "the rest fall back to RATING_PD_MAP": nothing falls back, because nothing reads
+            // this block. RATING_PD_MAP is the authoritative source for EVERY grade already.
+            warnings.add("scale.standardised declares a PD for only " + pdByGrade.size() + " of "
+                    + byBand.size() + " mapped grade(s) — the per-grade PD column is part-authored, "
+                    + "so the declaration is uneven. The PD the platform actually applies to a "
+                    + "grade comes from the jurisdiction's RATING_PD_MAP rule pack, for every "
+                    + "grade, with or without this column");
         }
         return grades;
     }
@@ -1022,8 +1167,9 @@ public class ModelDefinitionValidator {
         Object mappingRaw = agencyBlock.get("mapping");
         if (mappingRaw == null || (mappingRaw instanceof List<?> l && l.isEmpty())) {
             errors.add("scale.externalAgency claims an external-agency scale for '" + agency
-                    + "' but supplies no 'mapping' — the claim would show on every screen with no "
-                    + "agency grade behind it");
+                    + "' but supplies no 'mapping' — the Model Builder and the model repository "
+                    + "would both show this model as carrying an agency scale with no agency grade "
+                    + "behind it. This declaration is " + SCALE_BLOCK_STATUS);
             return;
         }
         if (!(mappingRaw instanceof List<?> list)) {
@@ -1104,6 +1250,15 @@ public class ModelDefinitionValidator {
 
     private static String sorted(Set<String> values) {
         return String.join(" / ", values.stream().sorted().toList());
+    }
+
+    /** A capped, readable list of record keys for one message (an option master can be large). */
+    private static String keys(List<String> recordKeys) {
+        List<String> shown = recordKeys.size() <= MAX_REPORTED
+                ? recordKeys : recordKeys.subList(0, MAX_REPORTED);
+        String joined = String.join(", ", shown);
+        return recordKeys.size() > shown.size()
+                ? joined + ", … and " + (recordKeys.size() - shown.size()) + " more" : joined;
     }
 
     /** Trims a numeric literal for a message: 2.0 reads as "2", 3.55 as "3.55". */

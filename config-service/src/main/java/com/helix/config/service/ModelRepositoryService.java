@@ -94,7 +94,17 @@ public class ModelRepositoryService {
                            String targets, String resolvesFor, boolean live, String shadowedBy,
                            List<String> tiedWith, List<String> findings, List<String> notes) { }
 
-    /** What the resolver does with a selector today, and what a new record on it would do. */
+    /**
+     * What the resolver does with a selector today, and what a new record on it would do.
+     *
+     * <p>{@code outcome} is one of: {@code TIE} (equal specificity with a live model — the
+     * resolver's own WARN), {@code SUPERSEDES_BY_VERSION} (identical selector, won on version
+     * alone), {@code REPUBLISHES_SELF} (a new version of the record that is already live here,
+     * coverage preserved), {@code NARROWS_OWN_COVERAGE} (a new version of that record whose
+     * selector pins MORE, so deals the live version matched lose it on approval),
+     * {@code FIRST_MATCH} (nothing resolves here today), {@code WINS_MORE_SPECIFIC}, or
+     * {@code SHADOWED} (a DIFFERENT, more specific incumbent keeps the profile).</p>
+     */
     public record SelectorPreview(Profile profile, String resolvesToday, Integer resolvesTodayVersion,
                                   String resolvesTodayModelKey, String outcome, boolean ambiguous,
                                   List<String> tiedWith, int prospectiveVersion, String message) { }
@@ -197,8 +207,24 @@ public class ModelRepositoryService {
      * prospective record would win, tie or lose, and the resolver's own ambiguity warning
      * rendered for a human instead of a service log.
      *
-     * @param recordKey the prospective record's key (so its own version line is read, and so an
-     *                  EDIT of an existing record is not reported as tying with itself)
+     * <h4>The self-edit case</h4>
+     * <p>Editing the model that is ALREADY live for its own profile is the single most common
+     * action on this surface, and the resolver answers it with the edited record itself: it filters
+     * on ACTIVE + selector match and knows nothing about a prospective version. So the winner must
+     * be tested for SELF-IDENTITY before any win/lose verdict is read off it, or re-publishing the
+     * live scorecard is reported as SHADOWED BY ITSELF — "authored but inert for that profile" — on
+     * the one screen whose purpose is stopping a mis-authored selector. The harm is not cosmetic:
+     * an author "fixing" that false warning by pinning extra selector fields would change which
+     * scorecard resolves.</p>
+     *
+     * <p>Identity keys on <b>(recordKey, jurisdiction)</b>, not on the id {@code row()} compares —
+     * there is no prospective record and therefore no id yet. That is the same predicate the tie
+     * loop below excludes on, and the same (type, key, jurisdiction) line the master engine
+     * supersedes on approval, which is what makes the narrowing case below true.</p>
+     *
+     * @param recordKey the prospective record's key (so its own version line is read, so an EDIT
+     *                  of an existing record is not reported as tying with itself, and so it is
+     *                  not reported as shadowed by itself)
      */
     @Transactional(readOnly = true)
     public SelectorPreview selectorPreview(String jurisdiction, String sector, String segment,
@@ -212,8 +238,7 @@ public class ModelRepositoryService {
         List<String> tiedWith = new ArrayList<>();
         boolean ambiguous = false;
         for (MasterRecord m : masters.findByMasterTypeAndStatusOrderByRecordKeyAsc(MODEL_DEFINITION, ACTIVE)) {
-            if (recordKey != null && recordKey.equalsIgnoreCase(m.getRecordKey())
-                    && Objects.equals(blankToNull(recordJurisdiction), m.getJurisdiction())) {
+            if (isSameLine(m, recordKey, recordJurisdiction)) {
                 continue;   // the record being edited — a new version of itself never ties
             }
             // An identical effective selector is exactly the tie condition (see the class note).
@@ -221,6 +246,9 @@ public class ModelRepositoryService {
             tiedWith.add(m.getRecordKey() + " (v" + m.getVersion() + ")");
             if (m.getVersion() >= prospective) ambiguous = true;
         }
+
+        // Is the incumbent for this profile the very record being edited?
+        boolean selfIsIncumbent = winner != null && isSameLine(winner, recordKey, recordJurisdiction);
 
         String outcome;
         String message;
@@ -239,6 +267,34 @@ public class ModelRepositoryService {
                     + ". At version " + prospective + " the new record would win on the version "
                     + "tie-break alone — nothing about the selector distinguishes them, so a later "
                     + "version of the other record would silently take the deals back.";
+        } else if (selfIsIncumbent) {
+            // The incumbent IS this record. The master engine supersedes the prior ACTIVE version
+            // on the same (type, key, jurisdiction) line, so the only question is whether the NEW
+            // selector still covers everything the live version covered.
+            //
+            // Because the live version won a query it had to MATCH, every field it pins equals the
+            // prospective value — so its pinned set is necessarily a subset of the prospective
+            // one, and comparing the counts is enough to separate the two cases.
+            Profile liveProfile = profileOf(winner, selectorOf(payloadOf(winner)));
+            Set<String> liveFields = pinnedFieldNames(liveProfile);
+            String self = winner.getRecordKey() + " v" + winner.getVersion();
+            if (pinned.size() > liveFields.size()) {
+                outcome = "NARROWS_OWN_COVERAGE";
+                message = "This is a new version of the record that is live for this profile ("
+                        + self + ", targeting " + liveProfile.label() + "). Approving v" + prospective
+                        + " SUPERSEDES it, and the new selector pins more (" + profile.label()
+                        + "), so deals " + self + " matches today and this selector does NOT would "
+                        + "lose this model — they would fall to whichever other ACTIVE model matches "
+                        + "them, or to none. Coverage is not preserved by a narrowing edit: author "
+                        + "the narrower selector on a NEW record key if the broader coverage has to "
+                        + "stay.";
+            } else {
+                outcome = "REPUBLISHES_SELF";
+                message = "This is a new version of the record that is already live for this profile "
+                        + "(" + self + "). Approving v" + prospective + " supersedes it on the same "
+                        + "(key, jurisdiction) line and keeps resolving for " + profile.label()
+                        + " — no other model changes hands.";
+            }
         } else if (winner == null) {
             outcome = "FIRST_MATCH";
             message = "No ACTIVE model resolves for " + profile.label()
@@ -281,6 +337,26 @@ public class ModelRepositoryService {
 
     private boolean sameEffectiveSelector(Profile profile, MasterRecord m) {
         return profile.equals(profileOf(m, selectorOf(payloadOf(m))));
+    }
+
+    /**
+     * Is {@code m} a version of the record being previewed? Keyed on (recordKey, jurisdiction) —
+     * the master engine's own line identity, and the only identity available for a prospective
+     * record that has no id yet. One predicate, used by both the tie loop (a new version of itself
+     * never ties with itself) and the incumbent test (nor shadows itself).
+     *
+     * <p>The key comparison is EXACT-CASE, because that is what the engine does:
+     * {@code MasterDataService.submit} stores {@code recordKey} verbatim and versions within
+     * {@code versionsFor(type, recordKey, jur)}, and {@code approve} supersedes only
+     * {@code activeFor(type, recordKey, jur)} — both exact. A differently-cased key is therefore a
+     * DIFFERENT line that approval would leave standing as a SECOND ACTIVE row, at the same
+     * version and with the same selector: precisely the ambiguous tie this surface exists to
+     * surface. Matching it case-insensitively here would suppress that tie and then claim
+     * "supersedes it on the same (key, jurisdiction) line", which the approval will not do.</p>
+     */
+    private static boolean isSameLine(MasterRecord m, String recordKey, String recordJurisdiction) {
+        return recordKey != null && recordKey.equals(m.getRecordKey())
+                && Objects.equals(blankToNull(recordJurisdiction), m.getJurisdiction());
     }
 
     private static Set<String> pinnedFieldNames(Profile p) {

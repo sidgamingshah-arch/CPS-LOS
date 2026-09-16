@@ -29,8 +29,9 @@ import java.util.Map;
  *       would be refused BEFORE they submit. Writes nothing.</li>
  *   <li>{@code GET  /api/models/selector-preview} — what the resolver does with a selector
  *       today and what a new record on it would do: win, supersede on version alone, be
- *       shadowed, or TIE. The tie case is the resolver's own WARN, surfaced to the author
- *       rather than buried in a service log.</li>
+ *       shadowed, TIE, or — when the incumbent is the record being EDITED — republish itself
+ *       with its coverage preserved or narrowed. The tie case is the resolver's own WARN,
+ *       surfaced to the author rather than buried in a service log.</li>
  *   <li>{@code GET  /api/models/scales} — the governed ladders the builder's pickers need
  *       (the master GRADE_SCALE and every ACTIVE external rating agency's published scale),
  *       so a scale mapping is authored against the masters, not typed free-hand.</li>

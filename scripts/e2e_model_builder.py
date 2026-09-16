@@ -41,14 +41,26 @@ WHAT IS ASSERTED
       * a standardised-scale or external-agency-scale mapping that is CLAIMED but incomplete — a
         declared band left unmapped, an agency named with no mapping, a mapping with no agency, an
         agency with no master record, an agency grade off that agency's own published scale, and a
-        standardised grade the agency mapping does not cover.
+        standardised grade the agency mapping does not cover. (These messages describe the
+        DECLARATION: the scale block is authored, gated and rendered, and no engine reads it — the
+        grade comes from the composite band ladder and the PD from the RATING_PD_MAP rule pack —
+        so the gate must not tell an author it takes effect);
+      * a WEIGHTED master-driven DROPDOWN whose option master carries no numeric score, because
+        risk-service's OptionResolver awards 0.0 for anything that is not a number, so every option
+        would score 0 while the model reads as scoring the parameter.
 
  2. THE GATE IS A DRY-RUN SURFACE TOO — `POST /api/models/validate` returns the same findings the
     submit would refuse on, writes nothing, and is TWO-TIER: a defect config-service can PROVE is
     an error, while one that depends on state it cannot see (an unrecognised RATIO ref, which
     whichever FINANCIAL_TEMPLATE resolves for the borrower may well supply) is a WARNING and the
     model genuinely submits. Every RATING / DEAL key risk-service's resolver knows is accepted, so
-    the closed key sets the validator copies from it cannot silently drift.
+    the closed key sets the validator copies from it cannot silently drift. And the two-tier line
+    is drawn where it is provable, not where it is convenient: the SAME unscored option master at
+    weight 0 is a WARNING and genuinely submits (a capture-only parameter is a real shape), and the
+    scoreBands direction heuristic fires on exactly one shape — a legally-ordered ladder whose
+    CATCH-ALL band out-scores its tightest one — and is silent otherwise, including on every
+    higher-is-better 'min' table, which it used to warn on (so the platform reported findings
+    against its own shipped dscr / current_ratio / capacity_utilisation parameters).
 
  3. A VALID MODEL IS GOVERNED EXACTLY LIKE ANY OTHER MASTER — including a model-level PD, a
     standardised scale and an external-agency scale mapped against the governed
@@ -59,15 +71,23 @@ WHAT IS ASSERTED
  4. THE MODEL REPOSITORY answers what the generic master list cannot — each model's selector,
     version, status, maker/checker pair, component counts, scale claims and WHERE IT ACTUALLY
     RESOLVES. An ACTIVE model another record shadows is reported as authored-but-inert rather than
-    looking live, and a PENDING one is listed as not resolvable rather than omitted.
+    looking live, and a deliberately-authored PENDING row is PRESENT (not omitted by a
+    status-filtered query) and reported as not resolvable with the STATUS as the stated reason.
+    Every SHIPPED platform scorecard carries ZERO findings from the platform's own gate — a
+    governance product that cries wolf at its own correct models teaches an author to ignore it.
 
  5. AN AMBIGUOUS SELECTOR IS SURFACED, NOT RESOLVED SILENTLY — ModelResolveService deliberately
     never throws on an unresolvable tie (a resolver that threw would take the rating path down
     over a configuration smell); it logs a WARN no author reads. So a selector identical to a live
     model previews as a TIE BEFORE the submit, naming the incumbent and the resolver's own
-    separation rule; a more specific selector previews as a clean win; re-publishing a record on
-    its own selector is not reported as tying with itself; and after the tie is authored the
-    repository carries the WARN as a note with exactly one of the pair live.
+    separation rule; a more specific selector previews as a clean win; and after the tie is
+    authored the repository carries the WARN as a note with exactly one of the pair live.
+    Re-publishing a record on its OWN selector is neither a tie with itself nor SHADOWED by
+    itself — the resolver's winner for a self-edit IS the record being edited, so the verdict
+    tests self-identity on (recordKey, jurisdiction) and then says which of the two self-edits it
+    is: coverage PRESERVED on the same or a wider selector, or coverage LOST for the deals the
+    live version matched when the new selector pins more (the master engine supersedes the prior
+    ACTIVE version on that line).
 
  6. RESOLUTION SEMANTICS ARE UNTOUCHED — every pre-existing selector resolves to the
     byte-identical record (key, version AND full payload) after all of the above. The resolver's
@@ -105,6 +125,7 @@ CHECKER = "master.checker"
 # models without changing which scorecard any other suite's deal resolves.
 SEG_OK = "R10J_PROBE_SEG_" + STAMP
 SEG_TIE = "R10J_TIE_SEG_" + STAMP
+SEG_PEND = "R10J_PEND_SEG_" + STAMP
 SEG_BAD = "R10J_BAD_SEG"
 
 
@@ -218,6 +239,15 @@ def publish(record_key, payload, maker=MAKER, checker=CHECKER):
     sub = must(st, sub, f"submit {record_key}")
     st, ap = call("POST", f"/config/api/masters/records/{sub['id']}/approve", actor=checker)
     return must(st, ap, f"approve {record_key}")
+
+
+def publish_master(mtype, record_key, payload):
+    """Maker-submit + a DIFFERENT checker approves, for any master type (option masters below)."""
+    st, sub = call("POST", f"/config/api/masters/{mtype}",
+                   {"recordKey": record_key, "payload": payload}, actor=MAKER)
+    sub = must(st, sub, f"submit {mtype}/{record_key}")
+    st, ap = call("POST", f"/config/api/masters/records/{sub['id']}/approve", actor=CHECKER)
+    return must(st, ap, f"approve {mtype}/{record_key}")
 
 
 def resolve(jurisdiction=None, sector=None, segment=None):
@@ -350,6 +380,21 @@ check("the governed master rating scale exposes the AAA..D credit ladder in desc
 check("every ACTIVE external rating agency is exposed with its published scale",
       "SP" in agencies and "AAA" in agencies["SP"]["scale"], str(list(agencies)))
 SP_SCALE = agencies.get("SP", {}).get("scale", [])
+
+# ---- option-master fixtures for the master-driven DROPDOWN checks (sections 1 and 2).
+# A DROPDOWN may take its options from ANY master type at render time, and risk-service's
+# OptionResolver builds the list as one option per ACTIVE record: label = payload.label defaulting
+# to the record key, score = payload.score — awarding 0.0 for ANYTHING that is not a number. So an
+# option master whose records carry no numeric score renders a dropdown on which every choice
+# scores 0: the model reads as scoring that parameter and never does. The gate's fromMaster branch
+# used to check only that SOME ACTIVE record existed, which proves the list is non-empty and
+# nothing about whether it can score.
+OPT_NOSCORE = "R10J_OPT_NOSCORE_" + STAMP      # ACTIVE records carrying no numeric score at all
+OPT_DUPLABEL = "R10J_OPT_DUPLABEL_" + STAMP    # two records rendering the SAME option label
+publish_master(OPT_NOSCORE, "ALPHA", {"label": "Alpha"})
+publish_master(OPT_NOSCORE, "BETA", {"label": "Beta"})
+publish_master(OPT_DUPLABEL, "ONE", {"label": "Same view", "score": 70})
+publish_master(OPT_DUPLABEL, "TWO", {"label": "Same view", "score": 40})
 
 
 # ============================================================ 1. one negative case per rule
@@ -486,6 +531,17 @@ CASES.append((
         dropdown("qual_view", "Credit view", 1.0, optionsFromMaster="R10J_NO_SUCH_MASTER"),
     ])]),
     "R10J_NO_SUCH_MASTER"))
+CASES.append((
+    "a WEIGHTED master-driven dropdown whose option master carries no numeric score is refused "
+    "(the renderer awards 0 for a non-numeric score, so every option scores 0 and the weighted "
+    "parameter can only ever contribute a constant 0)",
+    "r10j-bad-optionmaster-noscore",
+    model("r10j-bad-optionmaster-noscore", {"segment": SEG_BAD}, [one_section([
+        base_question(),
+        dropdown("master_view", "Master-driven view", 1.0, required=False,
+                 optionsFromMaster=OPT_NOSCORE),
+    ])]),
+    OPT_NOSCORE))
 CASES.append((
     "constraints.minAnswered above the parameter count is refused (unconfirmable model)",
     "r10j-bad-minanswered",
@@ -633,6 +689,116 @@ check("every RATING / DEAL datapoint the engine's resolver knows is accepted (no
       rep_closed.get("ok") is True, str(rep_closed.get("errors"))[:400])
 
 
+# ---- master-driven option lists: the RENDERED list, not just "some ACTIVE record exists".
+def opt_master_model(key, weight, master_type):
+    return model(key, {"segment": SEG_OK}, [one_section([
+        base_question(),
+        dropdown("master_view", "Master-driven view", weight, required=False,
+                 optionsFromMaster=master_type),
+    ])])
+
+
+def dry_run(key, payload, label):
+    st_, rep_ = call("POST", "/config/api/models/validate", {"recordKey": key, "payload": payload})
+    return must(st_, rep_, label)
+
+
+rep_ms = dry_run("r10j-optmaster-weighted", opt_master_model("r10j-optmaster-weighted", 1.0,
+                                                             OPT_NOSCORE),
+                 "dry-run validate (weighted dropdown over an unscored option master)")
+check("a WEIGHTED master-driven dropdown over an option master that scores NOTHING is an ERROR — "
+      "an ACTIVE record proves the list renders, not that it can score",
+      rep_ms.get("ok") is False
+      and any(OPT_NOSCORE in e and "weight" in e for e in rep_ms.get("errors") or []),
+      str(rep_ms)[:500])
+
+# The SAME unscored option master at weight 0 is a legitimate CAPTURE-only parameter — the answer
+# is recorded and never scored — so it must be REPORTED, never refused. Erroring on "no ACTIVE
+# record carries a score" alone would reject that real shape.
+rep_cap = dry_run("r10j-optmaster-capture", opt_master_model("r10j-optmaster-capture", 0.0,
+                                                             OPT_NOSCORE),
+                  "dry-run validate (capture-only dropdown over an unscored option master)")
+check("  … while the SAME unscored option master at weight 0 is a WARNING and genuinely submits "
+      "(a capture-only parameter is a real shape, not a defect)",
+      rep_cap.get("ok") is True
+      and any(OPT_NOSCORE in w for w in rep_cap.get("warnings") or []),
+      str(rep_cap)[:500])
+st, cap_sub = submit("r10j-optmaster-capture-" + STAMP,
+                     opt_master_model("r10j-optmaster-capture-" + STAMP, 0.0, OPT_NOSCORE))
+check("  … proven by the submit itself, not just the dry run",
+      st == 200 and cap_sub.get("status") == "PENDING_APPROVAL", f"HTTP {st} {msg(cap_sub)[:200]}")
+if st == 200:
+    call("POST", f"/config/api/masters/records/{cap_sub['id']}/reject", actor=CHECKER)
+
+# Two ACTIVE records rendering ONE option label: the scorer takes the FIRST label match, so the
+# later record's score is unreachable. A WARNING rather than an error — a label collision needs
+# two records carrying the same free-text payload label, since a label defaults to the record key,
+# which is unique per type.
+rep_dup = dry_run("r10j-optmaster-dup", opt_master_model("r10j-optmaster-dup", 1.0, OPT_DUPLABEL),
+                  "dry-run validate (two option-master records, one label)")
+check("two ACTIVE option-master records rendering ONE option label are reported (the later "
+      "record's score is unreachable under first-match-wins)",
+      rep_dup.get("ok") is True
+      and any("Same view" in w for w in rep_dup.get("warnings") or []),
+      str(rep_dup)[:500])
+
+# The positive control: the shipped ESG_BAND option master DOES score every record, so the
+# platform's own master-driven dropdown raises nothing at all.
+rep_esg = dry_run("r10j-optmaster-esg", opt_master_model("r10j-optmaster-esg", 0.15, "ESG_BAND"),
+                  "dry-run validate (shipped ESG_BAND option master)")
+check("the shipped ESG_BAND option master (whose records DO carry scores) raises nothing",
+      rep_esg.get("ok") is True
+      and not any("ESG_BAND" in f for f in
+                  (rep_esg.get("errors") or []) + (rep_esg.get("warnings") or [])),
+      str(rep_esg)[:400])
+
+
+# ---- the scoreBands DIRECTION heuristic: silent on a normal ladder, loud on an inverted one.
+# The threshold-order errors have already forced 'max' tables ASCENDING and 'min' tables
+# DESCENDING, which makes the FIRST band the tightest under either edge and the LAST the
+# catch-all. So the suspicious shape is uniform in declaration order — the catch-all out-scoring
+# the tightest band — and it must NOT be "the score rises with the metric value", which is every
+# higher-is-better metric and describes the platform's own dscr / current_ratio /
+# capacity_utilisation parameters.
+DIRECTION_CASES = [
+    ("a 'max' table scoring the tightest ceiling best is SILENT (lower-is-better, e.g. leverage)",
+     [{"max": 2.0, "score": 90}, {"max": 3.5, "score": 60}, {"max": 99, "score": 30}], False),
+    ("a 'min' table scoring the highest floor best is SILENT (higher-is-better, e.g. DSCR) — this "
+     "is the shape the heuristic used to warn on, i.e. on every correct min table it ships",
+     [{"min": 1.5, "score": 90}, {"min": 1.25, "score": 60}, {"min": 0, "score": 30}], False),
+    ("a 'max' table whose CATCH-ALL band out-scores its tightest one WARNS",
+     [{"max": 2.0, "score": 30}, {"max": 3.5, "score": 60}, {"max": 99, "score": 90}], True),
+    ("a 'min' table whose CATCH-ALL band out-scores its tightest one WARNS",
+     [{"min": 1.5, "score": 30}, {"min": 1.25, "score": 60}, {"min": 0, "score": 90}], True),
+]
+for di, (dname, dbands, want_warn) in enumerate(DIRECTION_CASES):
+    dkey = f"r10j-direction-{di}"
+    rep_d = dry_run(dkey, model(dkey, {"segment": SEG_OK}, [one_section([
+        base_question(),
+        number("ratio_probe", "Ratio", 1.0, dbands, required=False),
+    ])]), f"dry-run validate (band direction {di})")
+    warned = any("ratio_probe" in w and "scoreBands" in w for w in rep_d.get("warnings") or [])
+    check(dname, rep_d.get("ok") is True and warned is want_warn,
+          f"errors={rep_d.get('errors')} warnings={rep_d.get('warnings')}")
+
+# A MIS-ORDERED table is already an ERROR, and the direction heuristic's whole premise (first band
+# tightest, last band catch-all) is false once the order is illegal — so it must stay quiet rather
+# than stack inverted advice on top of the refusal the author has to fix first.
+rep_mis = dry_run("r10j-direction-misordered", model(
+    "r10j-direction-misordered", {"segment": SEG_OK}, [one_section([
+        base_question(),
+        number("ratio_probe", "Ratio", 1.0,
+               [{"max": 3.5, "score": 60}, {"max": 2.0, "score": 90}, {"max": 99, "score": 30}],
+               required=False),
+    ])]), "dry-run validate (mis-ordered band table)")
+check("a MIS-ORDERED band table is refused on the ORDER alone, with no direction advice stacked "
+      "on top of it (the heuristic assumes the legal order, so it would invert)",
+      rep_mis.get("ok") is False
+      and any("ratio_probe" in e for e in rep_mis.get("errors") or [])
+      and not any("ratio_probe" in w and "scoreBands" in w for w in rep_mis.get("warnings") or []),
+      f"errors={rep_mis.get('errors')} warnings={rep_mis.get('warnings')}")
+
+
 # ============================================================ 3. a valid model, governed
 print("\n== 3. A valid model — with a full rating scale — submits, needs a DIFFERENT checker ==")
 GOOD_KEY = "r10j-good-" + STAMP
@@ -686,9 +852,49 @@ check("the repository carries the maker-checker pair (governance is visible, not
 check("the shipped platform models are in the repository and marked live",
       any(r["recordKey"] == "corporate-rating-v1" and r["live"] for r in rows),
       str([r["recordKey"] for r in rows if r["status"] == "ACTIVE"])[:300])
-check("a PENDING definition is listed as not resolvable rather than silently omitted",
-      all(r["live"] is False for r in rows if r["status"] != "ACTIVE"),
-      str([(r["recordKey"], r["status"], r["live"]) for r in rows if r["status"] != "ACTIVE"])[:300])
+
+# THE REAL GUARD ON THE GATE'S OWN HEURISTICS: a governance product must not report findings
+# against its OWN correct shipped scorecards. The scoreBands direction warning was inverted for
+# every 'min' table, so dscr / current_ratio / capacity_utilisation each warned spuriously and this
+# very table showed "2 finding(s)" against corporate-rating-v1 and "3 finding(s)" against
+# corporate-rating-mfg-v1 — a gate crying wolf at the platform teaches an author to ignore it.
+SHIPPED_MODELS = ["corporate-rating-v1", "corporate-rating-mfg-v1", "sme-rating-v1"]
+for shipped in SHIPPED_MODELS:
+    srow = repo_row(rows, shipped)
+    check(f"the shipped model {shipped} carries ZERO findings from the platform's own authoring "
+          f"gate (errors AND warnings)",
+          srow is not None and len(srow["findings"] or []) == 0,
+          str((srow or {}).get("findings"))[:400] if srow else "missing")
+
+# A PENDING definition. The old assertion here was `all(live is False for non-ACTIVE rows)`, which
+# is vacuous twice over: under the exact regression it guards (the listing switching to a
+# status-filtered ACTIVE query) the generator is EMPTY so all() is True, and `live` cannot be true
+# for a non-ACTIVE row by construction (row() computes live only when the status is ACTIVE). So
+# author a PENDING row on purpose and assert its PRESENCE, plus the rendering that is genuinely
+# derived — resolvesFor naming the STATUS as the reason rather than a selector.
+PENDING_KEY = "r10j-pending-" + STAMP
+st, pend = submit(PENDING_KEY, good_model(PENDING_KEY, {"segment": SEG_PEND}))
+pend = must(st, pend, "submit the PENDING probe (deliberately left unapproved)")
+check("the PENDING probe really is PENDING_APPROVAL (the fixture the next three checks need)",
+      pend.get("status") == "PENDING_APPROVAL", str(pend.get("status")))
+rows_p = repository()
+prow = repo_row(rows_p, PENDING_KEY, status="PENDING_APPROVAL")
+non_active = [r for r in rows_p if r["status"] != "ACTIVE"]
+check("a PENDING definition is PRESENT in the repository, not silently omitted (the listing is "
+      "over ALL statuses, not a status-filtered ACTIVE query)",
+      prow is not None,
+      str([(r["recordKey"], r["status"]) for r in non_active])[:300])
+check("  … and it is reported as not resolvable, with resolvesFor naming the STATUS as the reason "
+      "rather than a selector or a shadowing record",
+      prow is not None and prow["live"] is False
+      and "PENDING_APPROVAL" in (prow["resolvesFor"] or "")
+      and not prow["shadowedBy"],
+      str((prow or {}).get("resolvesFor")))
+check("  … and no non-ACTIVE definition claims to be live — asserted over a NON-EMPTY set, so the "
+      "check cannot pass by having nothing to check",
+      len(non_active) > 0 and all(r["live"] is False for r in non_active),
+      f"{len(non_active)} non-ACTIVE row(s): "
+      + str([(r["recordKey"], r["status"], r["live"]) for r in non_active])[:300])
 
 
 # ============================================================ 5. an ambiguous selector is surfaced
@@ -740,14 +946,51 @@ check("  … and exactly ONE of them is live; the other is reported as shadowed,
       f"live={(row_a or {}).get('live')}/{(row_b or {}).get('live')} "
       f"shadowedBy={(row_a or {}).get('shadowedBy')}/{(row_b or {}).get('shadowedBy')}")
 
+# Editing the model that is ALREADY live for its own profile is the most common action on this
+# screen, and the resolver answers it with the record being edited: it filters on ACTIVE +
+# selector match and knows nothing about a prospective version. So the verdict has to test the
+# winner for SELF-IDENTITY — on (recordKey, jurisdiction), the master engine's own line identity,
+# because a prospective record has no id yet — or re-publishing the live scorecard is reported as
+# shadowed BY ITSELF, "authored but inert for that profile", on the one surface whose entire
+# purpose is stopping a mis-authored selector. That is not cosmetic: an author "fixing" the false
+# warning by pinning extra selector fields would change which scorecard resolves.
+st, pre_same = call("GET", f"/config/api/models/selector-preview?segment={SEG_OK}"
+                           f"&recordKey={GOOD_KEY}")
+pre_same = must(st, pre_same, "selector preview (own record, own selector)")
+check("re-publishing a record on its EXACT live selector is REPUBLISHES_SELF — never SHADOWED, "
+      "because the incumbent it would be 'shadowed by' IS itself",
+      pre_same.get("outcome") == "REPUBLISHES_SELF", str(pre_same)[:500])
+check("  … and it names itself as what resolves today, with the message saying the coverage is "
+      "kept when the new version supersedes it",
+      pre_same.get("resolvesToday") == GOOD_KEY
+      and "supersedes" in (pre_same.get("message") or "")
+      and "keeps resolving" in (pre_same.get("message") or ""),
+      str(pre_same)[:500])
+check("  … with no tie and no ambiguity against itself",
+      pre_same.get("ambiguous") is False and not pre_same.get("tiedWith"),
+      str(pre_same.get("tiedWith")))
+
+# The other half, and the reason "preserved" is not a safe blanket answer for a self-edit: the
+# master engine supersedes the prior ACTIVE version on the same (key, jurisdiction) line, so a
+# NARROWING selector LOSES the deals the live version matched and the new one does not. Saying
+# coverage is preserved there would be the mirror-image wrong answer.
 st, pre_self = call("GET", f"/config/api/models/selector-preview?jurisdiction=IN-RBI"
                            f"&segment={SEG_OK}&recordKey={GOOD_KEY}")
-pre_self = must(st, pre_self, "selector preview (own record)")
-check("re-publishing a record on its OWN selector is not reported as tying with itself",
+pre_self = must(st, pre_self, "selector preview (own record, narrowed selector)")
+check("a self-edit is never reported as tying with ITSELF, whatever selector is being authored",
       pre_self.get("ambiguous") is False and not any(GOOD_KEY in t for t in pre_self.get("tiedWith") or []),
       str(pre_self)[:400])
 check("  … and the preview knows which version the next submit would be",
       pre_self.get("prospectiveVersion") == 2, str(pre_self.get("prospectiveVersion")))
+check("a self-edit that PINS MORE fields than the live version is NARROWS_OWN_COVERAGE — not a "
+      "clean win, and not SHADOWED",
+      pre_self.get("outcome") == "NARROWS_OWN_COVERAGE", str(pre_self)[:500])
+check("  … and the message says the coverage is LOST for the deals the live version matched, "
+      "naming the profile it targets today",
+      "SUPERSEDES" in (pre_self.get("message") or "").upper()
+      and "lose this model" in (pre_self.get("message") or "")
+      and f"segment={SEG_OK}" in (pre_self.get("message") or ""),
+      str(pre_self)[:600])
 
 
 # ============================================================ 6. resolution semantics untouched

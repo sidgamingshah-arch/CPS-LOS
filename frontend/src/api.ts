@@ -2796,7 +2796,11 @@ export type ModelRepositoryRow = {
 export type ModelSelectorPreview = {
   profile: { jurisdiction?: string; sector?: string; segment?: string };
   resolvesToday?: string; resolvesTodayVersion?: number; resolvesTodayModelKey?: string;
-  outcome: "TIE" | "SUPERSEDES_BY_VERSION" | "FIRST_MATCH" | "WINS_MORE_SPECIFIC" | "SHADOWED";
+  // REPUBLISHES_SELF / NARROWS_OWN_COVERAGE are the self-edit verdicts: the incumbent for this
+  // profile IS the record being edited, so it is neither shadowed nor a tie — the only question is
+  // whether the new selector still covers everything the live version covered.
+  outcome: "TIE" | "SUPERSEDES_BY_VERSION" | "FIRST_MATCH" | "WINS_MORE_SPECIFIC" | "SHADOWED"
+    | "REPUBLISHES_SELF" | "NARROWS_OWN_COVERAGE";
   ambiguous: boolean; tiedWith: string[]; prospectiveVersion: number; message: string;
 };
 
