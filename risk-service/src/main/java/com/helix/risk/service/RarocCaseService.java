@@ -13,6 +13,7 @@ import com.helix.risk.dto.RarocCaseDtos.WithdrawRarocCaseRequest;
 import com.helix.risk.dto.RulePackDto;
 import com.helix.risk.entity.CapitalResult;
 import com.helix.risk.entity.PricingResult;
+import com.helix.risk.entity.Rating;
 import com.helix.risk.entity.RarocCase;
 import com.helix.risk.entity.RarocCase.InputSource;
 import com.helix.risk.entity.RarocCase.RatingSource;
@@ -51,7 +52,8 @@ import java.util.function.Consumer;
  * This service does not hold a {@code PricingResultRepository} or {@code CapitalResultRepository}
  * — by construction it CANNOT create or mutate a booked application's authoritative figures. The
  * only application-owned data it touches at all is a {@link RatingRepository} READ, which quotes a
- * seed deal's grade of record; nothing is ever written back to it. The
+ * seed deal's grade of record (and checks a {@code DEAL_RATING} claim against it — see
+ * {@link #holdDealRatingClaim}); nothing is ever written back to it. The
  * {@link PricingResult} / {@link CapitalResult} objects the engines return are transient value
  * carriers: they are read for their numbers and thrown away, never saved. Their
  * {@code applicationReference} is deliberately left NULL so that even an accidental future save
@@ -61,6 +63,15 @@ import java.util.function.Consumer;
  * Opening, re-quoting, attaching and withdrawing are named-human transitions
  * ({@code audit.human}); pricing is deterministic ({@code audit.engine}). No generative AI takes
  * part in any figure here.
+ *
+ * <h2>Provenance has to be TRUE</h2>
+ * {@code ratingSource} is a factual claim about where the grade came from, not a free-text tag,
+ * and {@link #holdDealRatingClaim} makes {@code DEAL_RATING} earn itself on every write and again
+ * at pricing time: a claim nothing could support is refused, and one the grade contradicts is
+ * corrected to {@code ASSUMED} and stamped. A case row that LIES about the origin of its grade is
+ * a governance failure even when no booked figure moves, because the provenance block is read as
+ * evidence. The label is outside the figure path — nothing downstream of it reads
+ * {@code ratingSource} — so a correction can never move a number.
  */
 @Service
 public class RarocCaseService {
@@ -127,13 +138,18 @@ public class RarocCaseService {
             // The credit-inputs snapshot carries no grade, so quote the deal's rating OF RECORD
             // (read-only, never written back). Absent a rating the pricer must state an assumption,
             // and the source stays ASSUMED rather than claiming a deal rating that does not exist.
-            ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(seedRef).ifPresent(r -> {
-                c.setAssumedGrade(r.getFinalGrade());
+            String ofRecord = dealGradeOfRecord(seedRef);
+            if (ofRecord != null) {
+                c.setAssumedGrade(ofRecord);
                 c.setRatingSource(RatingSource.DEAL_RATING);
-            });
+            }
         }
         applyInputs(c, req == null ? null : req.inputs());
         validate(c);
+        // The supplied inputs may have asserted DEAL_RATING outright, or moved the grade away from
+        // the one the seed deal's rating of record actually carries. Either way the label has to
+        // earn itself BEFORE the OPENED event quotes it.
+        RatingClaim claim = holdDealRatingClaim(c, true);
 
         RarocCase saved = cases.save(c);
         audit.human(actor, "RAROC_CASE_OPENED", "RarocCase", saved.getCaseRef(),
@@ -149,7 +165,10 @@ public class RarocCaseService {
                         "applicationReference", "",
                         "standalone", true,
                         "assumedGrade", saved.getAssumedGrade(),
-                        "ratingSource", saved.getRatingSource().name()));
+                        "ratingSource", saved.getRatingSource().name(),
+                        "dealRatingOfRecord", claim.dealGradeOrBlank()));
+        // Stamped AFTER the OPENED event so the trail reads in the order things happened.
+        stampRatingSourceCorrection(saved, actor, claim);
         return saved;
     }
 
@@ -164,8 +183,15 @@ public class RarocCaseService {
             throw ApiException.conflict("RAROC case " + caseRef + " is " + c.getStatus()
                     + " — its inputs are final; open a new case to re-quote");
         }
+        // Captured BEFORE the merge so an impossible claim is only ever held against the caller who
+        // actually introduced it — see the `humanIsAsserting` note on holdDealRatingClaim.
+        RatingSource priorSource = c.getRatingSource();
         applyInputs(c, req == null ? null : req.inputs());
         validate(c);
+        // A re-quote RE-OPENS the provenance question: changing the grade is exactly how a case ends
+        // up carrying a DEAL_RATING label the seed deal's rating of record does not support. Run
+        // BEFORE clearFigures so a refused claim cannot cost the caller its existing price.
+        RatingClaim claim = holdDealRatingClaim(c, priorSource != RatingSource.DEAL_RATING);
         // The stored price was struck on the OLD inputs. Leaving it in place would let a reader
         // (or the attach gate) treat a stale figure as this quote's price, so the case drops back
         // to DRAFT with its derived figures cleared until it is deliberately re-priced.
@@ -173,12 +199,16 @@ public class RarocCaseService {
         c.setStatus(Status.DRAFT);
         RarocCase saved = cases.save(c);
         audit.human(actor, "RAROC_CASE_INPUTS_UPDATED", "RarocCase", saved.getCaseRef(),
-                ("Inputs re-captured on RAROC case %s (%s %s %s, grade %s) — re-price to refresh the figures")
+                ("Inputs re-captured on RAROC case %s (%s %s %s, grade %s / %s) — re-price to refresh "
+                        + "the figures")
                         .formatted(saved.getCaseRef(), saved.getCurrency(),
                                 fmtAmount(saved.getRequestedAmount()), saved.getFacilityType(),
-                                saved.getAssumedGrade()),
+                                saved.getAssumedGrade(), saved.getRatingSource()),
                 Map.of("caseRef", saved.getCaseRef(), "assumedGrade", saved.getAssumedGrade(),
+                        "ratingSource", saved.getRatingSource().name(),
+                        "dealRatingOfRecord", claim.dealGradeOrBlank(),
                         "requestedAmount", saved.getRequestedAmount(), "status", saved.getStatus().name()));
+        stampRatingSourceCorrection(saved, actor, claim);
         return saved;
     }
 
@@ -202,6 +232,13 @@ public class RarocCaseService {
                     + " — it cannot be re-priced");
         }
         validate(c);
+        // The provenance is stamped ONTO the figure here, so it has to be true HERE — not merely
+        // true when the case was opened. The seed deal's rating of record can have moved since (a
+        // confirmed override), and a row written before this rule existed can carry a label it never
+        // earned. Nobody is ASSERTING anything on a price call, so an unearned label is corrected
+        // and stamped rather than refused: refusing a deterministic figure over a provenance tag
+        // would be the wrong trade, and it would brick any pre-rule row permanently.
+        RatingClaim claim = holdDealRatingClaim(c, false);
 
         RulePackDto pdPack = config.activePack(c.getJurisdiction(), "RATING_PD_MAP");
         RulePackDto lgdPack = config.activePack(c.getJurisdiction(), "LGD_MAP");
@@ -255,7 +292,8 @@ public class RarocCaseService {
         c.setBelowHurdle(priced.isBelowHurdle());
         c.setCapitalTrace(capital.getTrace());
         c.setPricingBreakdown(priced.getBreakdown());
-        c.setPricingDetail(detailOf(c, capital, priced, ftp, pricingPack, pdPack, lgdPack, capPack, ecraPack));
+        c.setPricingDetail(detailOf(c, capital, priced, ftp, pricingPack, pdPack, lgdPack, capPack,
+                ecraPack, claim));
         c.setPricedBy(actor);
         c.setPricedAt(Instant.now());
         if (c.getStatus() == Status.DRAFT) {
@@ -283,6 +321,7 @@ public class RarocCaseService {
                         "rwa", saved.getRwa(),
                         "capitalRequired", saved.getCapitalRequired(),
                         "engines", "CapitalEngine.compute + FtpService.computeFtp + PricingEngine.price"));
+        stampRatingSourceCorrection(saved, actor, claim);
         return saved;
     }
 
@@ -298,6 +337,14 @@ public class RarocCaseService {
      * authoritative — it links a quote to a deal for context — and a pricer carrying their own
      * quote into the deal they are working is the normal, accountable case. The named attacher and
      * the input-vs-deal comparison are both recorded so the judgement is reviewable.
+     *
+     * <p><b>The rating comparison is RECORDED, not enforced, and the label is not rewritten.</b>
+     * Whether the deal being attached to actually carries the grade this quote was struck on is
+     * decision-relevant, so it goes into the trail beside the amount / shape comparison. But a
+     * priced case's {@code ratingSource} earned itself at pricing time against its SEED deal
+     * ({@link #holdDealRatingClaim}), and the priced provenance block is a snapshot AS OF that
+     * price. Silently re-pointing the label at the attach target would rewrite the provenance of a
+     * figure a named human already struck.
      */
     @Transactional
     public RarocCase attach(String caseRef, AttachRarocCaseRequest req, String actor) {
@@ -326,6 +373,10 @@ public class RarocCaseService {
                 && eq(deal.currency(), c.getCurrency())
                 && eq(deal.jurisdiction(), c.getJurisdiction())
                 && eq(deal.segment(), c.getSegment());
+        // Deliberately kept OUT of inputsMatchDeal: the grade is not one of the quote's terms, and
+        // folding it in would change the meaning of a flag the trail already records.
+        String targetGrade = dealGradeOfRecord(appRef);
+        boolean gradeMatchesTarget = targetGrade != null && targetGrade.equals(c.getAssumedGrade());
 
         c.setApplicationReference(appRef);
         c.setStatus(Status.ATTACHED);
@@ -335,20 +386,34 @@ public class RarocCaseService {
         c.setAttachNote(req == null ? null : trim(req.note()));
         RarocCase saved = cases.save(c);
 
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("caseRef", saved.getCaseRef());
+        detail.put("applicationReference", appRef);
+        detail.put("caseAmount", saved.getRequestedAmount());
+        detail.put("dealRequestedAmount", deal.requestedAmount());
+        detail.put("inputsMatchDeal", amountMatches && shapeMatches);
+        detail.put("amountMatches", amountMatches);
+        detail.put("shapeMatches", shapeMatches);
+        // The quote's rating provenance, carried into the trail so a reviewer can see what the grade
+        // the price was struck on actually rests on — and whether the deal now agrees.
+        detail.put("ratingSource", saved.getRatingSource().name());
+        detail.put("assumedGrade", saved.getAssumedGrade());
+        detail.put("seededFromReference",
+                saved.getSeededFromReference() == null ? "" : saved.getSeededFromReference());
+        detail.put("attachTargetRatingOfRecord", targetGrade == null ? "" : targetGrade);
+        detail.put("gradeMatchesAttachTargetRating", gradeMatchesTarget);
+        detail.put("authoritativeFiguresTouched", false);
         audit.human(actor, "RAROC_CASE_ATTACHED", "RarocCase", saved.getCaseRef(),
                 ("RAROC case %s attached to %s by a named human — quote rate %.2f%% / RAROC %.1f%% carried "
-                        + "as context only; the deal's rating, capital and pricing of record are UNCHANGED%s")
+                        + "as context only; the deal's rating, capital and pricing of record are UNCHANGED%s%s")
                         .formatted(saved.getCaseRef(), appRef, saved.getRecommendedRate() * 100,
                                 saved.getRaroc() * 100,
-                                amountMatches && shapeMatches ? "" : " (inputs differ from the deal — see detail)"),
-                Map.of("caseRef", saved.getCaseRef(),
-                        "applicationReference", appRef,
-                        "caseAmount", saved.getRequestedAmount(),
-                        "dealRequestedAmount", deal.requestedAmount(),
-                        "inputsMatchDeal", amountMatches && shapeMatches,
-                        "amountMatches", amountMatches,
-                        "shapeMatches", shapeMatches,
-                        "authoritativeFiguresTouched", false));
+                                amountMatches && shapeMatches ? "" : " (inputs differ from the deal — see detail)",
+                                gradeMatchesTarget ? ""
+                                        : " (quote grade %s (%s) is not %s's rating of record %s)".formatted(
+                                                saved.getAssumedGrade(), saved.getRatingSource(), appRef,
+                                                targetGrade == null ? "<none>" : targetGrade)),
+                detail);
         return saved;
     }
 
@@ -468,6 +533,8 @@ public class RarocCaseService {
      * an explicit refusal, never a silently-retained stale value.
      *
      * <p>{@code ratingSource} is the one exception: the column cannot be null, so a blank means keep.
+     * Whatever lands here — supplied, seeded or kept — is then held to {@link #holdDealRatingClaim}:
+     * merging a label is not the same as earning it.
      */
     private void applyInputs(RarocCase c, RarocCaseInputs in) {
         if (in == null) {
@@ -576,6 +643,185 @@ public class RarocCaseService {
         }
     }
 
+    // -------------------------------------------------------- rating-source provenance (R10-E)
+
+    /**
+     * What the case's grade actually rests on, plus whether a {@code DEAL_RATING} claim had to be
+     * corrected on this write.
+     *
+     * <p>{@code dealGradeOfRecord} is NULL in exactly the two ways {@code DEAL_RATING} can have
+     * nothing behind it: there is no seed application, or the seed application has no rating of
+     * record. {@code correction} is the reason text when the label was downgraded, else NULL.
+     */
+    private record RatingClaim(String seedReference, String dealGradeOfRecord, boolean agrees,
+                               String correction) {
+
+        /** DEAL_RATING is earned only when a deal rating exists AND the case's grade IS that grade. */
+        boolean earnsDealRating() {
+            return dealGradeOfRecord != null && agrees;
+        }
+
+        String dealGradeOrBlank() {
+            return dealGradeOfRecord == null ? "" : dealGradeOfRecord;
+        }
+
+        String seedOrBlank() {
+            return seedReference == null ? "" : seedReference;
+        }
+
+        RatingClaim corrected(String reason) {
+            return new RatingClaim(seedReference, dealGradeOfRecord, agrees, reason);
+        }
+    }
+
+    /**
+     * An application's grade OF RECORD, read through the canonical tie-broken accessor — the single
+     * "which rating row is current" rule every path in this service uses, ordered on
+     * {@code (createdAt DESC, id DESC)} because {@code @CreationTimestamp} is stored truncated by
+     * SQLite and two scoring runs inside one second tie. Read-only: the deal's rating of record is
+     * never written back.
+     *
+     * @return the current final grade, or {@code null} when that application has no rating
+     */
+    private String dealGradeOfRecord(String applicationReference) {
+        String ref = trim(applicationReference);
+        return ref == null ? null
+                : ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(ref)
+                        .map(Rating::getFinalGrade).orElse(null);
+    }
+
+    /**
+     * Make the {@code DEAL_RATING} label EARN ITSELF, and report what it rests on either way.
+     *
+     * <p>The enum says {@code DEAL_RATING} means "copied from the seed application's rating of
+     * record". Nothing used to hold it to that: the label and the grade were set independently, so a
+     * case could claim a deal rating with no seed deal at all, or keep the claim after the grade was
+     * overridden to something the seed deal's rating of record does not say. A case row that LIES
+     * about where its grade came from is a governance failure even when no booked figure moves —
+     * the provenance block is read as evidence.
+     *
+     * <p>Two unearned shapes, deliberately treated differently:
+     * <ul>
+     *   <li><b>Impossible</b> — no seed deal, or the seed deal has no rating of record. NO grade
+     *       would make the claim true, so on a human write ({@code humanIsAsserting}) it is REFUSED
+     *       with a 400 naming which of the two it is. Refusing is honest and breaks nothing
+     *       legitimate: the only way to reach it is to assert {@code DEAL_RATING} by hand on a case
+     *       that has no deal rating to copy, and the pricer can fix it in the same request.</li>
+     *   <li><b>Contradicted</b> — a deal rating exists, but the case's grade is not it. Here the
+     *       human's intent was to change the GRADE, and seed-then-override is the whole point of the
+     *       from-CP path, so refusing would break the primary caller. The GRADE wins and the LABEL is
+     *       corrected to {@code ASSUMED} — which is exactly what it now is, the pricer's own
+     *       assumption. A silent correction would just move the dishonesty, so
+     *       {@link #stampRatingSourceCorrection} puts the before/after in the audit trail.</li>
+     * </ul>
+     *
+     * <p>The label is never auto-PROMOTED. A pricer whose grade happens to equal the deal's is still
+     * assuming it; claiming the deal's rating is a deliberate act, so it takes an explicit
+     * {@code ratingSource=DEAL_RATING} (which this rule then checks). And the question RE-OPENS on
+     * every later write: a grade change on a re-quote is re-checked, and pricing re-checks too, so a
+     * seed deal whose own rating moved after the case was opened cannot leave a stale claim standing
+     * on the figure.
+     *
+     * <p><b>What the claim is true AS OF.</b> The check runs on every write and at every price, so a
+     * DRAFT / PRICED row's label is true as of its last write. An {@code ATTACHED} / {@code WITHDRAWN}
+     * row is a frozen record — {@code price} and {@code updateInputs} both refuse it — so its label
+     * and its pricing-detail provenance block stay the snapshot they were when the named human
+     * struck and carried that quote. Re-pointing a frozen record at a seed deal that has since been
+     * re-rated would rewrite history, which is why {@code attach} RECORDS the comparison against its
+     * target instead of rewriting the label.
+     *
+     * @param humanIsAsserting true when THIS write introduced the {@code DEAL_RATING} label, so an
+     *                         impossible claim is the caller's to fix and is refused; false at
+     *                         pricing time and on a re-quote that merely carried an existing label
+     *                         through (the UI round-trips {@code ratingSource} back unchanged), where
+     *                         nobody is asserting anything new and the label is corrected + stamped
+     *                         instead. Refusing a caller for a claim they did not make would turn a
+     *                         platform-side correction into their error.
+     */
+    private RatingClaim holdDealRatingClaim(RarocCase c, boolean humanIsAsserting) {
+        String seedRef = trim(c.getSeededFromReference());
+        String ofRecord = dealGradeOfRecord(seedRef);
+        RatingClaim claim = new RatingClaim(seedRef, ofRecord,
+                ofRecord != null && ofRecord.equals(c.getAssumedGrade()), null);
+        if (c.getRatingSource() != RatingSource.DEAL_RATING || claim.earnsDealRating()) {
+            return claim;
+        }
+        if (ofRecord == null) {
+            if (humanIsAsserting) {
+                throw ApiException.badRequest(seedRef == null
+                        ? "ratingSource=DEAL_RATING claims the grade was copied from a seed "
+                                + "application's rating of record, but this case has no seed "
+                                + "(seedFromApplicationReference) — use ASSUMED or QUOTED"
+                        : "ratingSource=DEAL_RATING cannot be asserted: seed application " + seedRef
+                                + " has no rating of record to copy — use ASSUMED or QUOTED");
+            }
+            c.setRatingSource(RatingSource.ASSUMED);
+            return claim.corrected(seedRef == null
+                    ? "no seed application, so there is no deal rating to have been copied"
+                    : "seed application " + seedRef + " has no rating of record");
+        }
+        c.setRatingSource(RatingSource.ASSUMED);
+        return claim.corrected(("grade %s is not %s's rating of record (%s), so the grade is the "
+                + "pricer's own").formatted(c.getAssumedGrade(), seedRef, ofRecord));
+    }
+
+    /**
+     * Record a corrected provenance claim — a no-op when nothing was corrected.
+     *
+     * <p>Stamped {@code SYSTEM}: the PLATFORM made this correction, not the human who triggered the
+     * write, and attributing it to them would misrecord who said what. The triggering actor is named
+     * in the detail instead, so the trail still answers "whose write was this". No AI is involved.
+     */
+    private void stampRatingSourceCorrection(RarocCase c, String actor, RatingClaim claim) {
+        if (claim.correction() == null) {
+            return;
+        }
+        // The summary states the REASON rather than asserting a fixed cause: the two unearned shapes
+        // ("nothing to copy" and "the grade contradicts what was copied") are different facts, and
+        // on the normal seed-and-override path the label was set by the SEED, not claimed by the
+        // pricer — so the wording attributes nothing to them beyond triggering the write.
+        audit.engine("RAROC_CASE_RATING_SOURCE_CORRECTED", "RarocCase", c.getCaseRef(),
+                ("RAROC case %s could not keep ratingSource=DEAL_RATING — corrected to %s because %s. "
+                        + "The grade (%s) and every figure are UNCHANGED; only the provenance label "
+                        + "moved.")
+                        .formatted(c.getCaseRef(), c.getRatingSource(), claim.correction(),
+                                c.getAssumedGrade()),
+                Map.of("caseRef", c.getCaseRef(),
+                        // The claim the ROW was carrying — deliberately not "what the actor said",
+                        // since the seed path sets this label itself.
+                        "claimedRatingSource", RatingSource.DEAL_RATING.name(),
+                        "correctedRatingSource", c.getRatingSource().name(),
+                        "reason", claim.correction(),
+                        "assumedGrade", c.getAssumedGrade(),
+                        "seededFromReference", claim.seedOrBlank(),
+                        "dealRatingOfRecord", claim.dealGradeOrBlank(),
+                        "triggeredBy", actor,
+                        "figuresTouched", false));
+    }
+
+    /** One sentence naming exactly what the case's grade rests on. Never self-contradictory. */
+    private static String ratingSourceBasisNote(RarocCase c, RatingClaim claim) {
+        if (c.getRatingSource() == RatingSource.DEAL_RATING) {
+            // Unreachable unless the claim is earned: holdDealRatingClaim runs first.
+            return ("Copied from seed application %s's rating of record (%s), read through the "
+                    + "canonical rating accessor; the case's grade IS that grade.")
+                    .formatted(claim.seedReference(), claim.dealGradeOfRecord());
+        }
+        String own = c.getRatingSource() == RatingSource.QUOTED
+                ? "A grade quoted by the client / an external agency mapping"
+                : "The pricer's own assumption";
+        if (claim.seedReference() == null) {
+            return own + " — there is no seed application, so no deal rating stands behind it.";
+        }
+        if (claim.dealGradeOfRecord() == null) {
+            return own + " — seed application " + claim.seedReference() + " has no rating of record.";
+        }
+        return own + " — seed application " + claim.seedReference() + "'s rating of record says "
+                + claim.dealGradeOfRecord()
+                + (claim.agrees() ? " (the same grade, but not claimed as its source)."
+                                  : ", which is NOT this grade.");
+    }
+
     // ------------------------------------------------------------------ provenance
 
     /**
@@ -587,7 +833,8 @@ public class RarocCaseService {
     private Map<String, Object> detailOf(RarocCase c, CapitalResult capital, PricingResult priced,
                                          FtpService.FtpResult ftp, RulePackDto pricingPack,
                                          RulePackDto pdPack, RulePackDto lgdPack,
-                                         RulePackDto capPack, RulePackDto ecraPack) {
+                                         RulePackDto capPack, RulePackDto ecraPack,
+                                         RatingClaim claim) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("hurdle", pricingEngine.hurdleView(pricingPack, c.getSegment()));
 
@@ -608,6 +855,14 @@ public class RarocCaseService {
         provenance.put("standalone", c.getApplicationReference() == null);
         provenance.put("ratingSource", c.getRatingSource().name());
         provenance.put("assumedGrade", c.getAssumedGrade());
+        // The three fields that make the rating claim CHECKABLE from the block itself, rather than a
+        // bare label a reader has to take on trust. The invariant, enforced by holdDealRatingClaim
+        // before this block is built: ratingSource == DEAL_RATING implies seededFromReference is
+        // set, dealRatingOfRecord == assumedGrade, and dealRatingAgrees. An ABSENT deal rating is an
+        // explicit blank — never a plausible-looking grade.
+        provenance.put("dealRatingOfRecord", claim.dealGradeOrBlank());
+        provenance.put("dealRatingAgrees", claim.agrees());
+        provenance.put("ratingSourceBasis", ratingSourceBasisNote(c, claim));
         provenance.put("pdSource", packLabel(pdPack));
         provenance.put("lgdSource", packLabel(lgdPack));
         provenance.put("capitalPack", packLabel(capPack));

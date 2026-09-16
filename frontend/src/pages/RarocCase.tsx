@@ -13,20 +13,32 @@
  * deal's pricing or capital of record, and attaching a case to a deal is a named-human transition.
  */
 import { useState } from "react";
-import { fmt, origination, rarocCases } from "../api";
+import { config, fmt, origination, rarocCases } from "../api";
 import type { RarocCaseInputs, RarocCaseRow } from "../api";
 import { useApp } from "../app-context";
+import { useCodes } from "../code-values";
 import {
   Badge, Button, Card, DeterministicBadge, EmptyState, Field, GradeBadge, HumanBadge,
   InfoDot, Select, Stat, Unchanged, useAsync,
 } from "../ui";
+import type { SelectOption } from "../ui";
 
-const GRADES = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"];
-const JURISDICTIONS = ["IN-RBI", "AE-CBUAE"];
-const SEGMENTS = ["LARGE_CORPORATE", "MID_CORPORATE", "SME", "FINANCIAL_INSTITUTION",
-  "PROJECT_FINANCE", "TRADE_FINANCE"];
-const FACILITY_TYPES = ["TERM_LOAN", "REVOLVING_CREDIT", "WORKING_CAPITAL", "GUARANTEE",
-  "TRADE_LINE", "LETTER_OF_CREDIT", "PROJECT_FINANCE"];
+/*
+ * GOVERNED VOCABULARIES come from their masters, never from a literal in this file.
+ *   grade        -> CODE_VALUE GRADE_SCALE    (useCodes)
+ *   segment      -> CODE_VALUE SEGMENT
+ *   facilityType -> CODE_VALUE FACILITY_TYPE  (the ONE canonical facility-type vocabulary; a local
+ *                                              list here is how three of them drifted apart before)
+ *   jurisdiction -> the JurisdictionProfile master via config.jurisdictions()
+ * An admin re-orders / renames / extends these under maker-checker, and this screen follows —
+ * which is also why there is no hardcoded fallback: a built-in list would quietly disagree with the
+ * server that validates against the master. See `governed()` for what happens when a master has not
+ * loaded, or holds a different vocabulary than a stored case row does.
+ *
+ * The lists BELOW are deliberately NOT masters. RATING_SOURCES is the RarocCase.RatingSource enum
+ * and REPAYMENT_PROFILES is RarocCaseService.REPAYMENT_PROFILES — both are code-level vocabularies
+ * the server validates against its own constants, so a master would be a second source of truth.
+ */
 const COLLATERAL_TYPES = ["PROPERTY", "CASH", "RECEIVABLES", "PLANT_MACHINERY", "SECURITIES",
   "VEHICLE", "STOCK"];
 const REPAYMENT_PROFILES = ["BULLET", "AMORTISING", "STRUCTURED", "REVOLVING",
@@ -62,6 +74,30 @@ function num(raw: string): number | null {
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
 /**
+ * A governed dropdown's option list: the master's vocabulary, PLUS the value the form is actually
+ * holding whenever the master does not contain it.
+ *
+ * Without that second part the screen can show one thing and send another. `useCodes` negative-caches
+ * an empty list when config-service is unreachable, and a stored case can legitimately carry a code
+ * an admin has since retired (FACILITY_TYPE deliberately no longer offers the PROJECT_FINANCE alias,
+ * for instance) — in both cases a bare master list renders blank while the form still submits the
+ * value underneath. Surfacing it, labelled for what it is, keeps the control honest: the pricer sees
+ * exactly what will be sent and can change it deliberately.
+ */
+function governed(values: { code: string; label: string }[], current: string): SelectOption[] {
+  const opts = values.map((v) => ({ code: v.code, label: v.label || v.code }));
+  if (!current || opts.some((o) => o.code === current)) return opts;
+  return [...opts, {
+    code: current,
+    label: `${current} — ${opts.length ? "not in master" : "master unavailable"}`,
+  }];
+}
+
+/** Hint shown under a governed dropdown whose master did not load. */
+const MASTER_DOWN = "Master unavailable — only the current value is offered; reload once "
+  + "config-service is reachable.";
+
+/**
  * Load a case row INTO the form. Without this the form and the selected case drift apart, and a
  * "Re-quote" would merge the form's (unrelated) values over the case's captured inputs and
  * silently rewrite the quote.
@@ -89,6 +125,17 @@ export default function RarocCase() {
   const { actor, notify } = useApp();
   const apps = useAsync(() => origination.list().catch(() => [] as any[]), []);
   const list = useAsync(() => rarocCases.list(), []);
+  // The governed vocabularies. Jurisdiction comes from the JurisdictionProfile master (the same
+  // source Governance / RulePacks / Counterparties read) — those are the profiles whose CAPITAL_SA /
+  // ECRA / PRICING / PD / LGD packs the case is actually priced on, so offering anything else would
+  // offer a jurisdiction with no packs behind it. The other three come from CODE_VALUE.
+  const jurisdictions = useAsync<any[]>(() => config.jurisdictions(), []);
+  const jurisdictionMaster = (jurisdictions.data ?? []).map((j: any) => ({
+    code: String(j.code), label: `${j.code} · ${j.name ?? ""}`.trim(),
+  }));
+  const segmentMaster = useCodes("SEGMENT");
+  const facilityTypeMaster = useCodes("FACILITY_TYPE");
+  const gradeMaster = useCodes("GRADE_SCALE");
 
   const [seedRef, setSeedRef] = useState("");
   const [form, setForm] = useState<Form>(BLANK);
@@ -100,6 +147,25 @@ export default function RarocCase() {
   const [showTrace, setShowTrace] = useState(false);
 
   const set = (k: keyof Form, v: string) => setForm((f) => ({ ...f, [k]: v }));
+
+  /**
+   * DEAL_RATING is a factual claim — "this grade was copied from the seed deal's rating of record"
+   * — and the server REFUSES it outright when there is no seed deal to copy from. So the option is
+   * hidden when nothing could make it true, and the current value is always kept in the list so a
+   * loaded row can never show a value the dropdown does not contain.
+   *
+   * This one form drives BOTH actions, so the condition is the union of the two: a new seed selected
+   * (the "Open & price" path) OR a loaded case that is itself seeded (the "Re-quote" path). In the
+   * overlap — a seeded case loaded while the seed selector is clear — the option stays offered for
+   * the re-quote it is valid for, so choosing it and then opening a fresh standalone case instead
+   * still earns the server's 400. That is by design: this gate is a convenience, the server-side
+   * rule is the guarantee, and narrowing the gate further would silently strip a legitimate
+   * re-quote's only way to re-assert an earned claim.
+   */
+  const seeded = !!(seedRef.trim() || selected?.seededFromReference);
+  const ratingSourceOptions = seeded || form.ratingSource === "DEAL_RATING"
+    ? RATING_SOURCES
+    : RATING_SOURCES.filter((r) => r !== "DEAL_RATING");
 
   const amountErr = num(form.requestedAmount) === null ? "Enter a plain number (no commas)."
     : (num(form.requestedAmount) as number) <= 0 ? "Amount must be positive." : null;
@@ -305,13 +371,13 @@ export default function RarocCase() {
             <input value={form.counterpartyName} onChange={(e) => set("counterpartyName", e.target.value)}
               placeholder="Prospect name" />
           </Field>
-          <Field label="Jurisdiction">
+          <Field label="Jurisdiction" hint={jurisdictionMaster.length ? undefined : MASTER_DOWN}>
             <Select value={form.jurisdiction} onChange={(v) => set("jurisdiction", v)}
-              autoSingle={false} options={JURISDICTIONS} />
+              autoSingle={false} options={governed(jurisdictionMaster, form.jurisdiction)} />
           </Field>
-          <Field label="Segment">
+          <Field label="Segment" hint={segmentMaster.length ? undefined : MASTER_DOWN}>
             <Select value={form.segment} onChange={(v) => set("segment", v)}
-              autoSingle={false} options={SEGMENTS} />
+              autoSingle={false} options={governed(segmentMaster, form.segment)} />
           </Field>
           <Field label="Sector">
             <input value={form.sector} onChange={(e) => set("sector", e.target.value)} />
@@ -319,9 +385,9 @@ export default function RarocCase() {
         </div>
 
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
-          <Field label="Facility type">
+          <Field label="Facility type" hint={facilityTypeMaster.length ? undefined : MASTER_DOWN}>
             <Select value={form.facilityType} onChange={(v) => set("facilityType", v)}
-              autoSingle={false} options={FACILITY_TYPES} />
+              autoSingle={false} options={governed(facilityTypeMaster, form.facilityType)} />
           </Field>
           <Field label="Amount" error={amountErr}>
             <input inputMode="decimal" value={form.requestedAmount}
@@ -385,13 +451,16 @@ export default function RarocCase() {
         </div>
 
         <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginTop: 4 }}>
-          <Field label="Assumed / quoted grade">
+          <Field label="Assumed / quoted grade" hint={gradeMaster.length ? undefined : MASTER_DOWN}>
             <Select value={form.assumedGrade} onChange={(v) => set("assumedGrade", v)}
-              autoSingle={false} options={GRADES} />
+              autoSingle={false} options={governed(gradeMaster, form.assumedGrade)} />
           </Field>
-          <Field label="Rating source">
+          <Field label="Rating source"
+            hint={seeded
+              ? "DEAL_RATING holds only while the grade IS the seed deal's rating of record; change the grade and it is corrected to ASSUMED."
+              : "No seed deal, so there is no deal rating to copy — ASSUMED or QUOTED."}>
             <Select value={form.ratingSource} onChange={(v) => set("ratingSource", v)}
-              autoSingle={false} options={RATING_SOURCES} />
+              autoSingle={false} options={ratingSourceOptions} />
           </Field>
           <Field label="Assumed DSCR" error={dscrErr}
             hint="Drives supervisory slotting (specialised lending).">
@@ -499,6 +568,9 @@ export default function RarocCase() {
             <div className="v mono">{String(prov.applicationReference || "— none (standalone) —")}</div>
             <div className="k">Rating</div>
             <div className="v"><GradeBadge grade={String(prov.assumedGrade)} /> {String(prov.ratingSource)}</div>
+            {/* What the label rests on. A bare "DEAL_RATING" is a claim; this is the evidence. */}
+            <div className="k">Rating basis</div>
+            <div className="v">{String(prov.ratingSourceBasis ?? "—")}</div>
             <div className="k">PD pack</div><div className="v">{String(prov.pdSource)}</div>
             <div className="k">LGD pack</div><div className="v">{String(prov.lgdSource)}</div>
             <div className="k">Capital pack</div><div className="v">{String(prov.capitalPack)}</div>
