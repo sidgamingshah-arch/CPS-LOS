@@ -783,20 +783,44 @@ for di, (dname, dbands, want_warn) in enumerate(DIRECTION_CASES):
 
 # A MIS-ORDERED table is already an ERROR, and the direction heuristic's whole premise (first band
 # tightest, last band catch-all) is false once the order is illegal — so it must stay quiet rather
-# than stack inverted advice on top of the refusal the author has to fix first.
+# than stack inverted advice on top of the refusal the author has to fix first. That suppression is
+# a real line of code (`if (!orderOk) return;`) and this fixture has to be able to BREAK it.
+#
+# THE SCORES MUST ASCEND across the mis-ordered table, and that is the whole point of the shape
+# below. This assertion was first written with scores 60 / 90 / 30, and an adversarial reviewer
+# showed it COULD NOT FAIL: the heuristic fires on `scoreUp = last.score > first.score`, which for
+# 60 -> 30 is false, so no direction warning would be emitted whether the guard existed or not. The
+# assertion passed while testing nothing. With 30 / 60 / 90, `scoreUp` is TRUE, so the guard is the
+# only thing standing between this table and a spurious direction warning — delete the guard and
+# this assertion goes red, which is what an assertion is for.
 rep_mis = dry_run("r10j-direction-misordered", model(
     "r10j-direction-misordered", {"segment": SEG_OK}, [one_section([
         base_question(),
         number("ratio_probe", "Ratio", 1.0,
-               [{"max": 3.5, "score": 60}, {"max": 2.0, "score": 90}, {"max": 99, "score": 30}],
+               [{"max": 3.5, "score": 30}, {"max": 2.0, "score": 60}, {"max": 99, "score": 90}],
                required=False),
-    ])]), "dry-run validate (mis-ordered band table)")
+    ])]), "dry-run validate (mis-ordered band table, ascending scores)")
 check("a MIS-ORDERED band table is refused on the ORDER alone, with no direction advice stacked "
       "on top of it (the heuristic assumes the legal order, so it would invert)",
       rep_mis.get("ok") is False
       and any("ratio_probe" in e for e in rep_mis.get("errors") or [])
       and not any("ratio_probe" in w and "scoreBands" in w for w in rep_mis.get("warnings") or []),
       f"errors={rep_mis.get('errors')} warnings={rep_mis.get('warnings')}")
+# The positive control for the same guard: identical ASCENDING scores on a LEGALLY ordered table DO
+# earn the direction warning. Without this pair, "no warning" above is indistinguishable from "this
+# validator never warns".
+rep_asc = dry_run("r10j-direction-ascending", model(
+    "r10j-direction-ascending", {"segment": SEG_OK}, [one_section([
+        base_question(),
+        number("ratio_probe", "Ratio", 1.0,
+               [{"max": 2.0, "score": 30}, {"max": 3.5, "score": 60}, {"max": 99, "score": 90}],
+               required=False),
+    ])]), "dry-run validate (legal order, ascending scores)")
+check("...while the SAME ascending scores on a LEGALLY ordered table DO earn the direction warning "
+      "— so the silence above is the guard, not a validator that never warns",
+      not any("ratio_probe" in e for e in rep_asc.get("errors") or [])
+      and any("ratio_probe" in w and "scoreBands" in w for w in rep_asc.get("warnings") or []),
+      f"errors={rep_asc.get('errors')} warnings={rep_asc.get('warnings')}")
 
 
 # ============================================================ 3. a valid model, governed

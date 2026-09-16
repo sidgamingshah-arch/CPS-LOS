@@ -268,30 +268,39 @@ public class RarocSourceClient {
             // indistinguishable from an outage" failure, one level down.
             boolean inBase = n.get("baseAmount") != null;
             double sanctioned = inBase ? num(n.get("baseAmount")) : 0.0;
-            // The revolving flag is PRESENCE-tested for exactly the same reason as `baseAmount`
-            // above, and the reason is stronger here, not weaker: this flag does not scale a figure,
-            // it CHOOSES between two different figures — `outstanding` is the CURRENT balance,
-            // `cumulativeDrawn` is the GROSS LIFETIME of every draw ever posted (limit-service's
-            // UtilisationService bumps both on a UTILISE and reduces only `outstanding` on a
-            // RELEASE). On a working-capital line drawn and repaid ten times those differ by an
-            // order of magnitude, and the wrong one inflates utilised / utilisationRate /
-            // drawdownRate all the way up FACILITY -> TRANSACTION -> CIF -> GROUP.
+            // The revolving flag CHOOSES between two different figures — `outstanding` is the
+            // CURRENT balance, `cumulativeDrawn` is the GROSS LIFETIME of every draw ever posted
+            // (limit-service's UtilisationService bumps both on a UTILISE and reduces only
+            // `outstanding` on a RELEASE). On a working-capital line drawn and repaid ten times
+            // those differ by an order of magnitude, and the wrong one inflates utilised /
+            // utilisationRate / drawdownRate all the way up FACILITY -> TRANSACTION -> CIF -> GROUP.
             //
-            // A VALUE test (`Boolean.TRUE.equals(...)`) would fold three distinct producer states —
-            // "revolving", "not revolving", and "no flag published" — into two, and the collapse
-            // lands on the side that reports the BIGGER number. It is also not a hypothetical
-            // producer quirk: upstream, limit-service resolves this flag ONCE at tree-build time
-            // through a FAIL-SOFT remote read of the facility-type master, with a hardcoded Java set
-            // behind it, and persists the result forever. A config outage at that moment, or a
-            // bank-authored revolving product that set has never heard of, leaves a permanent
-            // `false` with no degraded marker and no re-resolution path — so a consumer that cannot
-            // tell an absent flag from a false one has no way to refuse a figure it cannot justify.
+            // WHY THIS READS A DEDICATED SIGNAL AND NOT THE FLAG'S PRESENCE. `revolving` is a
+            // PRIMITIVE boolean NOT NULL on LimitNode and /by-application serialises the raw
+            // entity, so it is ALWAYS present: a presence test here is dead code. That was tried
+            // first and an adversarial reviewer proved it — reverting the whole test left the suite
+            // at an identical 219 passed / 0 failed, because the hazard is unreachable from this
+            // side. The false negative is MANUFACTURED at the producer, where the flag is resolved
+            // ONCE at tree-build time through a fail-soft read of the facility-type master with a
+            // hardcoded Java set behind it, and persisted forever.
             //
-            // So: nullable here, and the caller excludes the position behind a labelled bucket. An
-            // explicit not-computable beats the larger of two numbers picked by default.
-            Boolean revolving = bool(n.get("revolving"));
-            double utilised = revolving == null ? 0.0
-                    : revolving ? num(n.get("outstanding")) : num(n.get("cumulativeDrawn"));
+            // So limit-service now states its own confidence: `revolvingSource` records HOW the flag
+            // was decided and `revolvingDetermined` collapses that to the one predicate a reader
+            // needs. Test the PREDICATE, never the string — the vocabulary may grow, and an
+            // unrecognised source answers false by design. An absent field (a producer older than
+            // that change) also reads as undetermined, which is the fail-safe direction.
+            Boolean revolvingRaw = bool(n.get("revolving"));
+            boolean determined = Boolean.TRUE.equals(bool(n.get("revolvingDetermined")))
+                    && revolvingRaw != null;
+            // The producer's OWN choice of figure is published even when undetermined. Substituting
+            // a different number here — or zeroing it — would make consumer and producer disagree
+            // about one node, and moving an authoritative figure on the strength of a provenance
+            // flag is the opposite of the house rule. The position is instead EXCLUDED from the
+            // ratio behind a labelled bucket, so the caveat is visible rather than arithmetic.
+            double utilised = Boolean.TRUE.equals(revolvingRaw)
+                    ? num(n.get("outstanding")) : num(n.get("cumulativeDrawn"));
+            // Nulled for the downstream bucket logic, which keys on "no justifiable basis".
+            Boolean revolving = determined ? revolvingRaw : null;
             String status = str(n.get("status"));
             boolean active = status == null || "ACTIVE".equalsIgnoreCase(status.trim());
             // AVAILABLE is DRAWABLE HEADROOM, and a node that is not ACTIVE has none: limit-service's

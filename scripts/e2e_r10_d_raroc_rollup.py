@@ -960,6 +960,11 @@ check("bands carry the existing side too (booked EAD + actual RAROC) and name th
 # ================================= 10. what could not be placed is LABELLED, never dropped
 
 print("\n== 10. Unplaceable nodes land in labelled buckets, and the identity reconciles ==")
+# LABELLING CHECK, NOT COVERAGE — and worth naming as such, because a bucket asserted at count 0
+# is satisfied by the reason merely being REGISTERED in bucketDefs(); no node has to have landed in
+# it. What this pins is the published VOCABULARY and its order (a caller can rely on every reason
+# being present so the reconciliation identity is assertable without discovering reasons at
+# runtime). Proof that a bucket actually FIRES lives in the sections that drive a node into one.
 check("every promised bucket reason is published, in order (count 0 when unused)",
       [b["reason"] for b in v["excluded"]] == BUCKETS, str([b["reason"] for b in v["excluded"]]))
 check("every bucket carries a human label, a scope and a level",
@@ -1192,6 +1197,13 @@ if tx_u and node_u:
           f"excluded={vu['excludedCount']} scanned={vu['scannedTransactions']}")
 
     # --- the basis of the mixed block is now STATED rather than inferred ---
+    # LABELLING CHECK, NOT COVERAGE. An adversarial reviewer flagged this one honestly: the service
+    # passes LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY as an unconditional constant at every
+    # construction site, so this compares a field to the only value it can ever hold — the "literal
+    # true at every construction site" pattern. It is worth keeping (it pins the WIRE CONTRACT: the
+    # field exists, is spelled this way, and is identical at facility, level and rollup) but it is
+    # NOT evidence that the currency fix works. The assertions that prove that are the non-INR
+    # drawdownRate ones, which a reviewer confirmed fail against the pre-fix service (24.9 vs null).
     check("existing NAMES its mixed currency basis instead of letting a reader assume one",
           eu["currencyBasis"] == "LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY"
           and fu["existing"]["currencyBasis"] == eu["currencyBasis"]

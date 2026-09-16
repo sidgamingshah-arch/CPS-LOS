@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify V2.10 over LIVE ROWS — the path a fresh-stack run cannot see.
+"""Verify V2 over LIVE ROWS — the path a fresh-stack run cannot see.
 
 Takes the populated limit.db the suite just produced, reverses it to the PRE-migration V1 shape
 (drop revolving_source, drop the Flyway history so baseline-on-migrate stamps V1 without executing
@@ -79,7 +79,7 @@ if not before:
     fatal("the copied limit.db has no limit_nodes rows — nothing to verify over")
 
 # Manufacture the one legacy shape that only a MIGRATED database can have, so the headroom ratchet
-# is tested rather than assumed. V2.10 backfills 'UNKNOWN' onto every level > 0 row, and such a row
+# is tested rather than assumed. V2 backfills 'UNKNOWN' onto every level > 0 row, and such a row
 # may well carry revolving = TRUE — set by a lookup, or by a human on an addChild request before
 # EXPLICIT existed to record that. Re-resolving it against a governed NON_REVOLVING answer would
 # move an already-drawn line onto the never-decreasing cumulativeDrawn and strand live headroom, so
@@ -165,8 +165,8 @@ try:
 
     c = sqlite3.connect(db)
     hist = list(c.execute("select version, success from flyway_schema_history order by installed_rank"))
-    check("Flyway baselined at V1 WITHOUT executing it and then applied V2.10",
-          hist == [("1", 1), ("2.10", 1)], str(hist))
+    check("Flyway baselined at V1 WITHOUT executing it and then applied V2",
+          hist == [("1", 1), ("2", 1)], str(hist))
 
     after = {r[0]: r for r in c.execute(
         "select id, reference, level, revolving, revolving_source, outstanding, cumulative_drawn,"
@@ -275,5 +275,5 @@ finally:
         proc.kill()
     log.close()
 
-print(f"\n== V2.10 over live rows: {PASS} passed, {FAIL} failed ==")
+print(f"\n== V2 over live rows: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

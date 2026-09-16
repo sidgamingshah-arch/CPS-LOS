@@ -249,6 +249,14 @@ def audit_for(case_ref):
     return ev if st == 200 and isinstance(ev, list) else []
 
 
+# The RAROC case store is GLOBAL and this suite runs mid-regression against one shared stack, so
+# every row here was not necessarily put here by us. Snapshot what already exists BEFORE we open
+# anything: the difference is exactly the set of rows this suite is responsible for. G6's sweep uses
+# it. Without this, G6 asserts an invariant over other suites' rows and its result depends on suite
+# ORDER — it passes today only because no earlier suite happens to leave a live DEAL_RATING case.
+st, _pre = call("GET", "/risk/api/raroc-cases")
+PRE_EXISTING = {c["caseRef"] for c in _pre} if st == 200 and isinstance(_pre, list) else set()
+
 # ================================================================ A. standalone, no deal
 print("\n== A. STANDALONE — a case opens with NO application reference and prices ==")
 st, standalone = call("POST", "/risk/api/raroc-cases", {"inputs": case_inputs("BBB")}, actor=PRICER)
@@ -791,6 +799,79 @@ check("re-asserting DEAL_RATING is accepted once it is TRUE again — the rule g
 check("re-earning the claim adds no new correction stamp", len(corrections(G3)) == 1,
       str([e["eventType"] for e in audit_for(G3)]))
 
+# ---- G3b. THE SEED DEAL'S OWN RATING MOVES, and PRICING catches it.
+#
+# This section exists because an adversarial reviewer deleted the pricing-time re-check
+# (RarocCaseService's `holdDealRatingClaim(c, false)` on the price path) and the suite still
+# reported 175 passed / 0 failed. The behaviour was correct and completely unasserted: G3 only ever
+# re-opens the question through a WRITE to the case (PUT /inputs), so no fixture moved the DEAL
+# underneath a case that was left alone. That is the gap, and it is the load-bearing half of the
+# unit's own governance claim — holdDealRatingClaim's javadoc promises "pricing re-checks too, so a
+# seed deal whose own rating moved after the case was opened cannot leave a stale claim standing on
+# the figure". Deleting the line must now turn this section red.
+SHIFT = new_deal("SHIFT")
+rate_confirm(SHIFT)
+SHIFT_G0 = grade_of_record(SHIFT)
+check("the shift fixture deal has a rating of record to move", SHIFT_G0 is not None, str(SHIFT_G0))
+
+st, g3b = call("POST", "/risk/api/raroc-cases", {"seedFromApplicationReference": SHIFT}, actor=PRICER)
+g3b = must(st, g3b, "open a case seeded from the shift deal")
+G3B = g3b["caseRef"]
+check("the seeded case EARNS DEAL_RATING at the deal's rating of record",
+      g3b["ratingSource"] == "DEAL_RATING" and g3b["assumedGrade"] == SHIFT_G0,
+      f"{g3b['ratingSource']} / {g3b['assumedGrade']} vs {SHIFT_G0}")
+check("an earned claim stamps no correction yet", not corrections(G3B),
+      str([e["eventType"] for e in audit_for(G3B)]))
+
+# Move the DEAL, not the case. One notch down, through the ordinary authorised override path — the
+# same call the reviewer used to reach this state with two API calls.
+LADDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
+SHIFT_G1 = LADDER[min(LADDER.index(SHIFT_G0) + 1, len(LADDER) - 1)]
+st, ov = call("POST", f"/risk/api/risk/{SHIFT}/rating/override",
+              {"proposedGrade": SHIFT_G1, "reasonCode": "MANAGEMENT_QUALITY",
+               "role": "CREDIT_OFFICER", "note": "one notch down, moving the seed under the case"},
+              actor="credit.officer")
+ov = must(st, ov, "override the seed deal one notch")
+check("the seed deal's rating of record really moved", grade_of_record(SHIFT) == SHIFT_G1,
+      f"{grade_of_record(SHIFT)} (expected {SHIFT_G1}, was {SHIFT_G0})")
+
+# The stale claim genuinely exists in the window before anything re-checks. Asserting this is what
+# makes the next assertion meaningful rather than circular: the correction is not magic, it happens
+# at a named moment, and until that moment the row really does claim something untrue.
+st, stale = call("GET", f"/risk/api/raroc-cases/{G3B}")
+stale = must(st, stale, "read the case after the deal moved")
+check("BEFORE any re-check the case still carries the now-stale claim — the window is real, which "
+      "is exactly why pricing has to re-check",
+      stale["ratingSource"] == "DEAL_RATING" and stale["assumedGrade"] == SHIFT_G0,
+      f"{stale['ratingSource']} / {stale['assumedGrade']}")
+check("and nothing has been stamped in that window", not corrections(G3B),
+      str([e["eventType"] for e in audit_for(G3B)]))
+
+# PRICE it. No write to the case's inputs — the only thing that has changed is the deal.
+st, priced3b = call("POST", f"/risk/api/raroc-cases/{G3B}/price", actor=PRICER)
+priced3b = must(st, priced3b, "price the case whose seed deal moved")
+check("PRICING re-checks the claim: the label is corrected to ASSUMED although the case's own "
+      "inputs were never touched",
+      priced3b["ratingSource"] == "ASSUMED", str(priced3b["ratingSource"]))
+check("the grade itself is NOT rewritten — the pricer's assumption stands, only the CLAIM about "
+      "where it came from is corrected (the label is outside the figure path)",
+      priced3b["assumedGrade"] == SHIFT_G0, f"{priced3b['assumedGrade']} (expected {SHIFT_G0})")
+corr3b = corrections(G3B)
+check("the price-time correction is stamped exactly once and SYSTEM-attributed (a deterministic "
+      "engine corrected it, not a human)",
+      len(corr3b) == 1 and corr3b[0]["actorType"] == "SYSTEM",
+      str([(e["eventType"], e["actorType"]) for e in audit_for(G3B)]))
+check("the correction names the deal's NEW rating of record, so the trail says what it disagreed "
+      "with", SHIFT_G1 in json.dumps(corr3b[0]), json.dumps(corr3b[0])[:300])
+prov3b = (priced3b.get("pricingDetail") or {}).get("provenance") or {}
+check("the priced provenance block is self-consistent: ASSUMED, and it does not claim the deal's "
+      "rating agrees", prov3b.get("ratingSource") == "ASSUMED"
+      and prov3b.get("dealRatingAgrees") is not True, json.dumps(prov3b)[:280])
+check("re-pricing does not stamp a second correction (the claim is already honest)",
+      (call("POST", f"/risk/api/raroc-cases/{G3B}/price", actor=PRICER)[0] == 200)
+      and len(corrections(G3B)) == 1,
+      str([e["eventType"] for e in audit_for(G3B)]))
+
 # ---- G4. a seed deal that has NO rating of record at all — the other impossible shape.
 UNRATED = new_deal("UNRATED")
 check("the unrated fixture deal genuinely has no rating of record",
@@ -842,23 +923,43 @@ check("a quote struck on the deal's own grade records the AGREEMENT — the flag
       "false", dB.get("gradeMatchesAttachTargetRating") is True
       and dB.get("attachTargetRatingOfRecord") == GRADE, json.dumps(dB)[:280])
 
-# ---- G6. the invariant itself, swept across EVERY case in the store.
-st, every = call("GET", "/risk/api/raroc-cases")
-every = must(st, every, "list every case")
+# ---- G6. the invariant itself, swept across every case THIS SUITE created.
+#
+# Two scopings, both load-bearing, both corrections to how this sweep was first written.
+#
+# OURS ONLY. The store is global (see PRE_EXISTING above). Sweeping it whole made this assertion's
+# outcome a function of suite ORDER, not of the system.
+#
+# LIVE ONLY. The claim on a frozen row is an as-of-price SNAPSHOT and the code says so deliberately
+# (RarocCase's ratingSource javadoc; holdDealRatingClaim's "What the claim is true AS OF"). price()
+# and updateInputs() both REFUSE an ATTACHED case, so nothing can ever correct a frozen row — an
+# override of the seed deal after attach leaves it standing, permanently and correctly. Asserting
+# the invariant over frozen rows asserted something the platform intentionally does not promise,
+# and it was reachable with two ordinary API calls: open → earn DEAL_RATING → price → attach →
+# override the seed deal's rating, and the row is a "liar" by that definition for ever.
+LIVE_STATUSES = ("DRAFT", "PRICED")
+st, every_row = call("GET", "/risk/api/raroc-cases")
+every_row = must(st, every_row, "list every case")
+every = [c for c in every_row if c["caseRef"] not in PRE_EXISTING]
 check("the sweep actually has cases to sweep (a vacuous invariant proves nothing)",
-      len(every) >= 8, str(len(every)))
+      len(every) >= 8, f"{len(every)} ours of {len(every_row)} in store")
+live = [c for c in every if c.get("status") in LIVE_STATUSES]
+check("and it has LIVE cases to sweep — the scoping must not empty the set it asserts over",
+      len(live) >= 2, f"{len(live)} live of {len(every)} ours")
+# This half holds for FROZEN rows too: a seed reference is never removed, so "DEAL_RATING with no
+# seed at all" is impossible regardless of status. Swept over every row of ours, deliberately.
 noseed = [c["caseRef"] for c in every
           if c["ratingSource"] == "DEAL_RATING" and not c.get("seededFromReference")]
 check("INVARIANT: no case in the store claims DEAL_RATING without a seed application", not noseed,
       str(noseed))
 liars = []
-for c in every:
+for c in live:
     if c["ratingSource"] != "DEAL_RATING" or not c.get("seededFromReference"):
         continue
     if grade_of_record(c["seededFromReference"]) != c["assumedGrade"]:
         liars.append((c["caseRef"], c["assumedGrade"], c["seededFromReference"]))
-check("INVARIANT: every DEAL_RATING case's grade IS its seed deal's rating of record — the claim "
-      "the enum makes is the claim the row can prove", not liars, str(liars))
+check("INVARIANT: every LIVE DEAL_RATING case's grade IS its seed deal's rating of record — the "
+      "claim the enum makes is the claim the row can prove", not liars, str(liars))
 bad_prov = []
 for c in every:
     p = (c.get("pricingDetail") or {}).get("provenance") or {}

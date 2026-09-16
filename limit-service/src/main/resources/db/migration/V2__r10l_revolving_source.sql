@@ -22,11 +22,17 @@
 -- this migration exists to remove. RevolvingSource.determined() therefore answers FALSE for
 -- 'UNKNOWN', so an old row reads as undetermined rather than as a governed determination.
 --
--- Version 2.10 rather than a plain 2: limit-service's floor is V1, and a DOTTED version above that
--- floor is what CLAUDE.md prescribes when parallel units may each be adding a migration to a
--- service they cannot see each other's branches for. A duplicate version inside one service is a
--- HARD Flyway startup failure that exists only in the merge; 2.10 sorts above 2 and above 1, so it
--- is safe whether or not another unit claims plain V2.
+-- Version 2 — the next free version above limit-service's V1 floor, which was its only migration.
+-- This landed as a DOTTED V2.10 first, and that was the correct call when it was written: the unit
+-- could not see the other branches in its own fleet, and CLAUDE.md prescribes a dotted version
+-- above the floor precisely so two parallel units cannot both claim a plain V2 — a duplicate
+-- version inside one service is a HARD Flyway startup failure that exists only in the merge. It was
+-- renumbered to a plain V2 at integration, when it became visible that no other unit in the round
+-- touches limit-service at all. The reason to bother: a dotted V2.10 does not merely reserve a
+-- version, it BURNS every version beneath it — once 2.10 is applied anywhere, a later V2 sorts
+-- below it and Flyway refuses to boot (out-of-order defaults false, validate-on-migrate is true).
+-- Renumbering is safe ONLY because this migration had not been applied to any shared deployment;
+-- after that point the burn is permanent, which is how decision-service's floor became 97.
 ALTER TABLE limit_nodes ADD COLUMN revolving_source varchar(24) DEFAULT 'UNKNOWN' NOT NULL;
 
 -- Backfill the ONE value that is DERIVABLE from the existing data rather than invented: level 0 is

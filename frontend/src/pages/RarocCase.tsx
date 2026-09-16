@@ -29,18 +29,28 @@ import type { SelectOption } from "../ui";
  *   segment      -> CODE_VALUE SEGMENT
  *   facilityType -> CODE_VALUE FACILITY_TYPE  (the ONE canonical facility-type vocabulary; a local
  *                                              list here is how three of them drifted apart before)
+ *   collateralType -> CODE_VALUE COLLATERAL_TYPE (it reaches RatingEngine.lgd and CapitalEngine's
+ *                                              CRM, so a local list here moves LGD and RWA)
  *   jurisdiction -> the JurisdictionProfile master via config.jurisdictions()
  * An admin re-orders / renames / extends these under maker-checker, and this screen follows —
  * which is also why there is no hardcoded fallback: a built-in list would quietly disagree with the
  * server that validates against the master. See `governed()` for what happens when a master has not
  * loaded, or holds a different vocabulary than a stored case row does.
  *
- * The lists BELOW are deliberately NOT masters. RATING_SOURCES is the RarocCase.RatingSource enum
- * and REPAYMENT_PROFILES is RarocCaseService.REPAYMENT_PROFILES — both are code-level vocabularies
- * the server validates against its own constants, so a master would be a second source of truth.
+ * The lists BELOW are deliberately NOT masters, and each one has its own reason — a blanket claim
+ * is what let COLLATERAL_TYPES hide here. RATING_SOURCES is the RarocCase.RatingSource enum and
+ * REPAYMENT_PROFILES is RarocCaseService.REPAYMENT_PROFILES: both are code-level vocabularies the
+ * server validates against its own constants, so a master would be a second source of truth.
+ * CURRENCIES is not a CODE_VALUE domain at all (see e2e_codevalue.py's EXPECTED_DOMAINS) — FX lives
+ * in the FX_RATE master keyed by code, not in a dropdown vocabulary.
+ *
+ * COLLATERAL_TYPES used to sit in this block under that blanket claim, and it was FALSE: it is a
+ * CODE_VALUE domain, the local list offered four codes the master does not contain
+ * (PLANT_MACHINERY, SECURITIES, VEHICLE, STOCK) and hid two it does (GOVT_SECURITIES,
+ * EQUITY_LISTED), and collateralType flows through inputsOf into RatingEngine.lgd and CapitalEngine
+ * CRM. A stale comment asserting safety is worse than no comment, because it stops the next reader
+ * checking.
  */
-const COLLATERAL_TYPES = ["PROPERTY", "CASH", "RECEIVABLES", "PLANT_MACHINERY", "SECURITIES",
-  "VEHICLE", "STOCK"];
 const REPAYMENT_PROFILES = ["BULLET", "AMORTISING", "STRUCTURED", "REVOLVING",
   "MORATORIUM_THEN_AMORTISING"];
 const RATING_SOURCES = ["ASSUMED", "QUOTED", "DEAL_RATING"];
@@ -136,6 +146,7 @@ export default function RarocCase() {
   const segmentMaster = useCodes("SEGMENT");
   const facilityTypeMaster = useCodes("FACILITY_TYPE");
   const gradeMaster = useCodes("GRADE_SCALE");
+  const collateralTypeMaster = useCodes("COLLATERAL_TYPE");
 
   const [seedRef, setSeedRef] = useState("");
   const [form, setForm] = useState<Form>(BLANK);
@@ -416,9 +427,11 @@ export default function RarocCase() {
             <Select value={form.secured} onChange={(v) => set("secured", v)} autoSingle={false}
               options={[{ code: "yes", label: "Yes" }, { code: "no", label: "No" }]} />
           </Field>
-          <Field label="Collateral type">
+          <Field label="Collateral type"
+                 hint={collateralTypeMaster.length ? undefined : MASTER_DOWN}>
             <Select value={form.collateralType} onChange={(v) => set("collateralType", v)}
-              autoSingle={false} placeholder="— none —" options={COLLATERAL_TYPES} />
+              autoSingle={false} placeholder="— none —"
+              options={governed(collateralTypeMaster, form.collateralType)} />
           </Field>
           <Field label="Collateral value" error={collateralErr}>
             <input inputMode="decimal" value={form.collateralValue}

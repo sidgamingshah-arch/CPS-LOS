@@ -598,7 +598,7 @@ public class LimitService {
             // FACILITY_MASTER and be skipped forever.
             //
             // This is reachable, and not only through BUILTIN_FALLBACK (which is excluded above):
-            // V2.10 backfills UNKNOWN onto every pre-existing level > 0 row, and a legacy row may
+            // V2 backfills UNKNOWN onto every pre-existing level > 0 row, and a legacy row may
             // well carry revolving = true — set by a lookup, or by a human on an addChild request
             // before EXPLICIT existed to record that. Neither is safe to overrule silently.
             //
