@@ -1500,8 +1500,8 @@ check("the mixed group withholds drawdownRate at EVERY level, not only the offen
       withheld == LEVELS, f"withheld at {withheld}")
 check("...and the INR member's own utilised figure is still PUBLISHED at group level (the position "
       "is excluded from the RATIO, never dropped from the totals)",
-      level(vmx, "GROUP")["existing"]["utilisedTotal"] > 0,
-      str(level(vmx, "GROUP")["existing"].get("utilisedTotal")))
+      level(vmx, "GROUP")["existing"]["utilised"] > 0,
+      str(level(vmx, "GROUP")["existing"].get("utilised")))
 check("utilisationRate (base over base) is UNAFFECTED — only the quotient that crosses currencies "
       "is withheld",
       level(vmx, "GROUP")["variance"]["utilisationRate"] > 0,
