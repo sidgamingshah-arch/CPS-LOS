@@ -1097,8 +1097,36 @@ check("invalidate no longer answers a bare {invalidated:true} — it reports the
 # The shipped PEER_PRICING records are keyed by SEGMENT only, so asserting against them would be
 # tautological — the same flaw the audit found in G's CCF assertions. A facility-type-keyed record
 # has to be AUTHORED for this to test anything.
+#
+# EVERY KEY BELOW IS PER-RUN STAMPED, and that is not tidiness — it is the difference between a
+# suite that passes and one that keeps passing. A master record CANNOT be deleted on this platform
+# (MasterController exposes submit / approve / reject and no delete), so anything this section
+# authors under a SHARED key is permanent and global: it would change what every later suite prices
+# for that (segment, grade, product), and on the NEXT run it would already exist and pre-empt the
+# canonical-fallback probe. The first version of this section did exactly that under
+# MID_CORPORATE:BBB:LETTER_OF_CREDIT and duly failed on its second run with
+# matchedKey=MID_CORPORATE:BBB:LC — the "passes only on a virgin database" defect this programme
+# has already been caught by once.
+#
+# So the probe builds its own product: a stamped CANONICAL type with its own FACILITY_MASTER row
+# (so it classifies and prices like an ordinary term loan) and a stamped ALIAS of it. No other
+# suite prices these types, and no previous run's records can collide with this run's.
 PEER_SEG, PEER_GRADE = "MID_CORPORATE", "BBB"
-CANON_KEY = f"{PEER_SEG}:{PEER_GRADE}:LETTER_OF_CREDIT"
+PEER_CANON = f"HXPC{STAMP}"
+PEER_ALIAS = f"HXPA{STAMP}"
+vocab_peer = json.loads(json.dumps(vocab))
+vocab_peer.setdefault("canonical", []).append(PEER_CANON)
+vocab_peer.setdefault("aliases", {})[PEER_ALIAS] = PEER_CANON
+author_master("FACILITY_TYPE_REGISTRY", "default", vocab_peer,
+              f"stamped peer product {PEER_CANON} with alias {PEER_ALIAS}")
+author_master("FACILITY_MASTER", PEER_CANON,
+              {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "LONG_TERM"},
+              f"FACILITY_MASTER row for {PEER_CANON}")
+r_peer = resolve(PEER_ALIAS)
+check(f"{PEER_ALIAS} resolves as an ALIAS of the stamped canonical {PEER_CANON}",
+      r_peer.get("status") == "ALIAS" and r_peer.get("canonicalCode") == PEER_CANON, str(r_peer))
+
+CANON_KEY = f"{PEER_SEG}:{PEER_GRADE}:{PEER_CANON}"
 author_master("PEER_PRICING", CANON_KEY,
               {"allInRateBps": 987, "source": f"R10G-CANON-{STAMP}"},
               "PEER_PRICING under the CANONICAL product name")
@@ -1120,13 +1148,13 @@ def peer_of(facility_type):
     return ((pr.get("pricingDetail") or {}).get("peer") or {})
 
 
-peer_canon = peer_of("LETTER_OF_CREDIT")
-peer_alias = peer_of("LC")
+peer_canon = peer_of(PEER_CANON)
+peer_alias = peer_of(PEER_ALIAS)
 check("the CANONICAL product name matches the authored facility-type-keyed PEER_PRICING record",
       peer_canon.get("available") is True and peer_canon.get("matchedKey") == CANON_KEY,
       json.dumps(peer_canon)[:240])
-check("and so does its ALIAS — LC reaches a benchmark authored under LETTER_OF_CREDIT instead of "
-      "silently degrading to the broader segment record (the defect: a wrong DEFAULT, not an error)",
+check("and so does its ALIAS — it reaches a benchmark authored under the CANONICAL name instead "
+      "of silently degrading to the broader segment record (a wrong DEFAULT, not an error)",
       peer_alias.get("available") is True and peer_alias.get("matchedKey") == CANON_KEY,
       json.dumps(peer_alias)[:240])
 check("...and both therefore quote the SAME benchmark rate for one product under two names",
@@ -1135,18 +1163,18 @@ check("...and both therefore quote the SAME benchmark rate for one product under
       f"{peer_canon.get('peerRate')} / {peer_alias.get('peerRate')}")
 
 # The other half of LITERAL_THEN_CANONICAL: an alias must never SHADOW an authored literal.
-LITERAL_KEY = f"{PEER_SEG}:{PEER_GRADE}:LC"
+LITERAL_KEY = f"{PEER_SEG}:{PEER_GRADE}:{PEER_ALIAS}"
 author_master("PEER_PRICING", LITERAL_KEY,
               {"allInRateBps": 1234, "source": f"R10G-LITERAL-{STAMP}"},
               "PEER_PRICING under the ALIAS name itself")
-peer_literal = peer_of("LC")
+peer_literal = peer_of(PEER_ALIAS)
 check("once a literal record exists under the alias's OWN name it WINS — literal first, canonical "
       "only as fallback, an alias never shadowing an authored literal",
       peer_literal.get("matchedKey") == LITERAL_KEY
       and peer_literal.get("source") == f"R10G-LITERAL-{STAMP}",
       json.dumps(peer_literal)[:240])
 check("...while the canonical name still resolves to its own record, unaffected by the literal",
-      peer_of("LETTER_OF_CREDIT").get("matchedKey") == CANON_KEY, CANON_KEY)
+      peer_of(PEER_CANON).get("matchedKey") == CANON_KEY, CANON_KEY)
 
 
 # ============================================================ 11. CLOSING INVARIANTS
