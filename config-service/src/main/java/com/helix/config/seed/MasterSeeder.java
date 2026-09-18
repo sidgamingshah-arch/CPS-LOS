@@ -1,5 +1,6 @@
 package com.helix.config.seed;
 
+import com.helix.config.service.FacilityTypeRegistry;
 import com.helix.config.service.MasterDataService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -220,14 +221,19 @@ public class MasterSeeder implements CommandLineRunner {
 
         // ---- Notification templates ----
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CLAIM", null, map(
-                "subject", "Ownership claim on {{borrower}}",
-                "body", "{{newRm}} has claimed ownership of {{borrower}}. Prior RM: {{oldRm}}."));
+                "subject", "Ownership transfer pending on {{borrower}}",
+                // Wording must hold for BOTH modes: ASSIGN is a push by the outgoing RM, CLAIM is a
+                // pull by the incoming one. "has claimed" was only ever true of the latter.
+                "body", "Ownership of {{borrower}} is set to move from {{oldRm}} to {{newRm}} "
+                        + "({{mode}}). It stays PENDING until {{newRm}} accepts."));
         seedShipped("EMAIL_TEMPLATE", "OWNERSHIP_CHANGE", null, map(
                 "subject", "Ownership changed for {{borrower}}",
                 "body", "Ownership of {{borrower}} reassigned to {{newRm}}."));
         seedShipped("EMAIL_TEMPLATE", "OBLIGOR_APPROVED", null, map(
                 "subject", "Obligor {{borrower}} created",
-                "body", "Obligor {{borrower}} has been created. RM {{rm}}, Group RM {{groupRm}}."));
+                // No group RM here: the only thing in hand is the group's primary key, and a mail
+                // reading "Group RM 42" is worse than one that does not mention it.
+                "body", "Obligor {{borrower}} ({{reference}}) is now ACTIVE. RM {{rm}}."));
         seedShipped("EMAIL_TEMPLATE", "COVENANT_DUE", null, map(
                 "subject", "Covenant due for {{borrower}}",
                 "body", "Covenant {{metric}} test is due on {{dueDate}}."));
@@ -259,6 +265,25 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("EMAIL_TEMPLATE", "REKYC_DUE", null, map(
                 "subject", "Re-KYC due for {{borrower}}",
                 "body", "{{borrower}} ({{reference}}, CDD {{cddTier}}) is due for re-KYC as of {{dueDate}}. RM {{rm}}."));
+        // CAD alerts. A raised deviation is the one that needs a HUMAN to act — it cannot clear
+        // itself, and its two approval levels are held by different named people — so it is the
+        // event most worth routing. The limit release is informational to downstream ops.
+        seedShipped("EMAIL_TEMPLATE", "CAD_DEVIATION_RAISED", null, map(
+                "subject", "CAD deviation raised on {{borrower}}",
+                "body", "Deviation on '{{item}}' ({{reference}}) raised by {{raisedBy}}: {{reason}}. "
+                        + "Two approval levels are required and neither may be the raiser."));
+        seedShipped("EMAIL_TEMPLATE", "CAD_LIMIT_RELEASE", null, map(
+                "subject", "Limits released for {{borrower}}",
+                "body", "CAD {{reference}} is complete and the limit release has been applied for "
+                        + "{{borrower}} ({{facilityCount}} limit node(s)). Disbursement can proceed."));
+        // The failure counterpart. A limit-service outage leaves the CAD released but the limits NOT
+        // active, and ops must be told THAT rather than the success text — a separate event key is
+        // what makes it impossible for one mail to claim the other outcome.
+        seedShipped("EMAIL_TEMPLATE", "CAD_LIMIT_RELEASE_RETRY", null, map(
+                "subject", "ACTION: limits NOT active for {{borrower}}",
+                "body", "CAD {{reference}} (case {{caseId}}) is released, but limit-service could not "
+                        + "be reached, so the limits are NOT yet active and disbursement must not "
+                        + "proceed. Retry the limit release."));
 
         // G5-notify: recipient-role routing per event (recordKey = eventType). Absent -> no routing.
         seedShipped("NOTIFICATION_ROUTE", "COVENANT_DUE", null, map("roles", List.of("RM", "CREDIT_OFFICER")));
@@ -271,6 +296,21 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("NOTIFICATION_ROUTE", "CRILC_REPORT_DUE", null, map("roles", List.of("REGULATORY_REPORTING")));
         seedShipped("NOTIFICATION_ROUTE", "EWS_BREACH", null, map("roles", List.of("RM", "CREDIT_OFFICER")));
         seedShipped("NOTIFICATION_ROUTE", "REKYC_DUE", null, map("roles", List.of("RM", "COMPLIANCE")));
+        // These three EMAIL_TEMPLATEs were authored but had no route and no enqueue, so the
+        // lifecycle events they describe only ever stamped an audit line NAMING the template they
+        // would have used. Routing them is what makes them reachable.
+        seedShipped("NOTIFICATION_ROUTE", "OWNERSHIP_CLAIM", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "OWNERSHIP_CHANGE", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "OBLIGOR_APPROVED", null,
+                map("roles", List.of("RM", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_DEVIATION_RAISED", null,
+                map("roles", List.of("CAD_OPS", "CREDIT_OFFICER")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_LIMIT_RELEASE", null,
+                map("roles", List.of("CAD_OPS", "LOAN_OPS")));
+        seedShipped("NOTIFICATION_ROUTE", "CAD_LIMIT_RELEASE_RETRY", null,
+                map("roles", List.of("CAD_OPS", "LOAN_OPS", "CREDIT_OFFICER")));
 
         // ---- Facility master (classification / type / category) ----
         seedShipped("FACILITY_MASTER", "TERM_LOAN", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
@@ -294,6 +334,37 @@ public class MasterSeeder implements CommandLineRunner {
         // worth collapsing separately — classifying both is strictly better than leaving one blind).
         seedShipped("FACILITY_MASTER", "BILL_DISCOUNTING", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
         seedShipped("FACILITY_MASTER", "PROJECT_FINANCE", null, map("classification", "FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+        // R9-A — the last three names that sat in a facilityType position with no classification.
+        // OVERDRAFT is a CANONICAL product here, deliberately NOT an alias of CASH_CREDIT: their CP
+        // templates differ substantively (OD: lien on the counter-security; CC: hypothecation of
+        // current assets + the monthly stock-statement obligation that drives drawing power) and
+        // FTP_CURVE gives OD a 6-month DEMAND behavioural life against WC/CC's 12-month REVOLVING
+        // one, so collapsing them would erase either the drawing-power mechanics or a pricing
+        // input. The triple below is definitional (an OD is a funded, revolving, short-term line)
+        // and is the same payload e2e_smoke's maker-checker fixture submits for this key.
+        seedShipped("FACILITY_MASTER", "OVERDRAFT", null, map("classification", "FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        // LC / BG are DECLARED ALIASES of LETTER_OF_CREDIT / BANK_GUARANTEE (see
+        // FacilityTypeRegistry), but they still need a row: CP_MASTER and FTP_CURVE.behavioural key
+        // these short names, and the consumers that resolve fund/non-fund (limit-service,
+        // portfolio drawing power) read FACILITY_MASTER by exact record key and cannot see an alias
+        // map — so without a row a facility typed "LC" classifies UNKNOWN. Each carries its
+        // canonical target's EXACT triple, which is what makes them pure synonyms: collapsing an
+        // alias onto its canonical form can never move a figure.
+        seedShipped("FACILITY_MASTER", "LC", null, map("classification", "NON_FUND_BASED", "type", "REVOLVING", "category", "SHORT_TERM"));
+        seedShipped("FACILITY_MASTER", "BG", null, map("classification", "NON_FUND_BASED", "type", "NON_REVOLVING", "category", "LONG_TERM"));
+
+        // ---- FACILITY_TYPE_REGISTRY — the ONE canonical facility-type vocabulary ----
+        // Facility types ran under three incompatible vocabularies (the offered CODE_VALUE list,
+        // product names that only appear in data, and eight CAM_* memo-FORMAT identifiers), and
+        // each one shipped its own defect before anyone saw they were the same defect. This record
+        // is the authoritative list: which codes are canonical, which are aliases that collapse
+        // onto them, and which values are explicitly NOT facility types. It is config, so a bank
+        // can add its own product names through maker-checker; FacilityTypeRegistry joins it to
+        // FACILITY_MASTER / CP_MASTER / CODE_VALUE and reports the reconciliation at
+        // GET /api/facility-types (and in the boot log). The payload IS the resolver's built-in
+        // fallback constant, so a fresh install and an upgraded deployment cannot disagree.
+        seedShipped(FacilityTypeRegistry.MASTER_TYPE, FacilityTypeRegistry.RECORD_KEY, null,
+                FacilityTypeRegistry.SHIPPED_PAYLOAD);
 
         // ---- Collateral master (hierarchy + valuation + risk weight) ----
         seedShipped("COLLATERAL_MASTER", "CASH", null, hier("TANGIBLE", "FINANCIAL", "MARKETABLE_SECURITIES", "CASH_DEPOSIT", 0.0, "MARK_TO_MARKET"));
@@ -314,8 +385,26 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("VALUATION_AGENCY", "ARGUS_VALUERS", null, map("name", "Argus Valuers LLP", "empanelled", true));
         seedShipped("CHARGE_AGENCY", "MCA_ROC", "IN-RBI", map("name", "MCA / Registrar of Companies", "country", "IN"));
         seedShipped("CHARGE_AGENCY", "EIRC", "AE-CBUAE", map("name", "Emirates Integrated Registries", "country", "AE"));
-        seedShipped("EXTERNAL_RATING_AGENCY", "SP", null, map("name", "S&P Global", "scale", List.of("AAA", "AA", "A", "BBB", "BB", "B", "CCC")));
-        seedShipped("EXTERNAL_RATING_AGENCY", "MOODYS", null, map("name", "Moody's", "scale", List.of("Aaa", "Aa", "A", "Baa", "Ba", "B", "Caa")));
+        // An agency's PUBLISHED scale, and it must be the agency's real notation — these are the
+        // same keys ExternalRatingEquivalenceSeeder maps to internal grades. They were previously
+        // seven un-notched buckets per agency while the equivalence master shipped the full 22-value
+        // +/- ladder, so the two governed masters stated the same agency's scale differently: a
+        // MODEL_DEFINITION mapping an internal grade to S&P "AA+" was refused by
+        // ModelDefinitionValidator as "not on SP's published scale" on the same day
+        // counterparty-service ingested, mapped and fed an "AA+" rating. FITCH had no record at all,
+        // although the equivalence master ships a complete one. Keep the two in step when either
+        // moves — the validator reads THIS record, the ECRA path reads the other.
+        List<String> plusMinus = List.of("AAA", "AA+", "AA", "AA-", "A+", "A", "A-",
+                "BBB+", "BBB", "BBB-", "BB+", "BB", "BB-", "B+", "B", "B-",
+                "CCC+", "CCC", "CCC-", "CC", "C", "D");
+        seedShipped("EXTERNAL_RATING_AGENCY", "SP", null, map("name", "S&P Global", "scale", plusMinus));
+        seedShipped("EXTERNAL_RATING_AGENCY", "FITCH", null, map("name", "Fitch Ratings", "scale", plusMinus));
+        seedShipped("EXTERNAL_RATING_AGENCY", "MOODYS", null, map("name", "Moody's", "scale",
+                List.of("Aaa", "Aa1", "Aa2", "Aa3", "A1", "A2", "A3", "Baa1", "Baa2", "Baa3",
+                        "Ba1", "Ba2", "Ba3", "B1", "B2", "B3", "Caa1", "Caa2", "Caa3", "Ca", "C")));
+        // NOTE (unfixed, deliberately): the EXTERNAL_RATING_POLICY agencyPriority names CRISIL and
+        // ICRA, which have neither an agency record here nor an equivalence record. Seeding them
+        // would mean inventing two agencies' rating scales, so they are left absent and named here.
 
         // ---- RAROC masters ----
         seedShipped("RAROC_PD_TERM_STRUCTURE", "default", null, map("AAA", 0.0003, "AA", 0.0005, "A", 0.0010, "BBB", 0.0030, "BB", 0.0100, "B", 0.0350, "CCC", 0.1200));
@@ -437,6 +526,17 @@ public class MasterSeeder implements CommandLineRunner {
                 map("code", "CP-PERMITS", "title", "All required statutory permits",   "mandatory", true,  "description", "Environmental, land and regulatory approvals on file."),
                 map("code", "CP-DSRA",    "title", "DSRA / TRA funded",                "mandatory", true),
                 map("code", "CP-MILES",   "title", "Milestone certification",          "mandatory", true,  "description", "Lender's engineer certifies the milestone for the tranche being drawn."))));
+        // R9-A — BILL_DISCOUNTING was the one canonical facility type with NO CP template. It is a
+        // real product (a WC sublimit uses it, and FACILITY_MASTER classifies it), so a facility of
+        // that type seeded ZERO conditions precedent — and now that the gate fails closed on an
+        // empty register, such a facility could never be drawn at all. The conditions are the
+        // definitional ones for discounting receivables.
+        seedShipped("CP_MASTER", "BILL_DISCOUNTING", null, map("items", List.of(
+                map("code", "CP-FA",      "title", "Executed bill-discounting agreement", "mandatory", true),
+                map("code", "CP-TRADE",   "title", "Accepted bills / invoices on record", "mandatory", true,  "description", "Drawee-accepted bills or invoices with proof of dispatch, evidencing the underlying trade."),
+                map("code", "CP-ASSGN",   "title", "Assignment of receivables",           "mandatory", true,  "description", "Charge / assignment over the discounted receivables perfected in the bank's favour."),
+                map("code", "CP-DRAWEE",  "title", "Drawee-wise sub-limits recorded",     "mandatory", true,  "description", "Per-drawee concentration sub-limits recorded before the first discounting."),
+                map("code", "CP-MAC",     "title", "No material adverse change",          "mandatory", true))));
 
         // ---- CP_MASTER jurisdiction overrides ----
         // Layered ON TOP of the default-keyed records above. The ConditionPrecedentService
@@ -1081,14 +1181,23 @@ public class MasterSeeder implements CommandLineRunner {
                 vs("CREDIT_OFFICER", "Credit officer", 2),
                 vs("CREDIT_COMMITTEE", "Credit committee", 99),
                 vs("CRO", "Chief risk officer", 99));
-        // Facility types — kept aligned with FACILITY_MASTER record keys.
+        // Facility types — this dropdown offers exactly the CANONICAL vocabulary
+        // (FacilityTypeRegistry.SHIPPED_PAYLOAD "canonical"), which is also the set of
+        // FACILITY_MASTER / CP_MASTER record keys. OVERDRAFT and BILL_DISCOUNTING are added here
+        // because both already appear in real facility/sublimit data (and in the FTP curve's
+        // behavioural map) while no dropdown could produce them — a list that cannot express the
+        // values the data holds is what let three vocabularies drift apart in the first place.
+        // Aliases (PROJECT_FINANCE / LC / BG) are deliberately NOT offered: the dropdown should
+        // only ever produce canonical names.
         codes("FACILITY_TYPE", "Facility types",
                 v("TERM_LOAN", "Term loan"),
                 v("WORKING_CAPITAL", "Working capital"),
                 v("CASH_CREDIT", "Cash credit"),
+                v("OVERDRAFT", "Overdraft"),
                 v("LETTER_OF_CREDIT", "Letter of credit"),
                 v("BANK_GUARANTEE", "Bank guarantee"),
                 v("REVOLVING_CREDIT", "Revolving credit"),
+                v("BILL_DISCOUNTING", "Bill discounting"),
                 v("PROJECT_LOAN", "Project loan"),
                 v("GUARANTEE", "Guarantee"),
                 v("TRADE_LINE", "Trade line"));

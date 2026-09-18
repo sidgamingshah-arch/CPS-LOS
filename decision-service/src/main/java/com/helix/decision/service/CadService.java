@@ -15,6 +15,9 @@ import com.helix.decision.entity.Deviation;
 import com.helix.decision.repo.CadCaseRepository;
 import com.helix.decision.repo.ChecklistItemRepository;
 import com.helix.decision.repo.DeviationRepository;
+import com.helix.common.notify.NotificationService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,10 +56,13 @@ public class CadService {
      * failure is swallowed by the client and never reaches this transaction.
      */
     private final com.helix.common.workflow.TaskClient taskClient;
+    private final NotificationService notifications;
+
+    private static final Logger log = LoggerFactory.getLogger(CadService.class);
 
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
-                      PerfectionService perfection,
+                      PerfectionService perfection, NotificationService notifications,
                       @org.springframework.beans.factory.annotation.Autowired(required = false)
                       com.helix.common.workflow.TaskClient taskClient) {
         this.cases = cases;
@@ -66,7 +72,26 @@ public class CadService {
         this.limits = limits;
         this.audit = audit;
         this.perfection = perfection;
+        this.notifications = notifications;
         this.taskClient = taskClient;
+    }
+
+    /**
+     * Fail-soft enqueue for the failure that actually happens in production: the transport cannot
+     * deliver. That never reaches this catch — the row is persisted FAILED and the caller's
+     * transaction still commits.
+     *
+     * <p><b>Not a blanket guarantee.</b> {@code enqueue} runs in the CALLER's transaction
+     * (propagation REQUIRED; {@code REQUIRES_NEW} deadlocks the one-connection SQLite pool), so a
+     * PERSISTENCE-layer failure has already marked the transaction rollback-only and this catch
+     * cannot save the CAD transition — it absorbs template/routing faults, not that.
+     */
+    private void safeNotify(NotificationService.Enqueue cmd, String actor) {
+        try {
+            notifications.enqueue(cmd, actor);
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({})", cmd.eventType(), e.getMessage());
+        }
     }
 
     /** Opens a CAD case and suggests the checklist from the CHECKLIST_MASTER. */
@@ -150,6 +175,19 @@ public class CadService {
         audit.human(actor, "CAD_DEVIATION_RAISED", "CadCase", String.valueOf(item.getCadCaseId()),
                 "%s on '%s': %s".formatted(d.getType(), item.getDescription(), req.reason()),
                 Map.of("type", d.getType()));
+        // A raised deviation cannot clear itself: it needs two approvals, and neither may be the
+        // raiser. Telling the approvers is therefore part of the control, not a courtesy — an audit
+        // line alone leaves the case sitting in DEVIATION until somebody happens to look.
+        safeNotify(new NotificationService.Enqueue("CAD_DEVIATION_RAISED", "CAD_DEVIATION_RAISED",
+                "CadCase", String.valueOf(item.getCadCaseId()),
+                "cad-deviation:" + saved.getId(), null,
+                Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                        "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                        "item", item.getDescription() == null ? "" : item.getDescription(),
+                        "type", d.getType(),
+                        "reason", req.reason() == null ? "" : req.reason(),
+                        "raisedBy", actor == null ? "" : actor),
+                null), actor);
         // Best-effort case-management mirror: a deviation/waiver approval task on the CAD
         // deviations queue. Advisory task tracking only — the CadCase / Deviation above is
         // authoritative and unchanged by this call.
@@ -243,12 +281,49 @@ public class CadService {
         // release — a limit-service outage or a not-yet-built tree must never roll it back.
         LimitClient.AppStatusResultDto released =
                 limits.releaseApplication(c.getApplicationRef(), "CAD limit release", actor);
-        if (released.affectedCount() < 0) {
+        // THE NOTIFICATION IS SENT AFTER THIS CALL, AND SAYS WHAT ACTUALLY HAPPENED.
+        //
+        // It used to be enqueued BEFORE the release, with the fixed text "the limit release trigger
+        // has fired ... disbursement can proceed". On a limit-service outage that mail went out while
+        // the very next branch stamped LIMIT_RELEASE_SKIPPED ("limits NOT released") — ops were told
+        // the opposite of the trail, and because the case is already LIMIT_RELEASED the retry then
+        // 409s on the COMPLETED guard above. That is the same defect class this notification work
+        // set out to remove (an assertion of something that did not happen), just relocated from the
+        // audit trail into the outbox, where a human actually acts on it.
+        //
+        // So: success notifies CAD_LIMIT_RELEASE with the real node count; failure notifies a
+        // DISTINCT event asking for the retry. Neither can claim the other's outcome. The dedupe key
+        // carries the CASE id, not just the application: cpType=RENEWAL means several CAD cases per
+        // application are expected, and keying on the application alone silently suppressed the
+        // second case's mail entirely.
+        boolean limitsActive = released.affectedCount() >= 0;
+        if (!limitsActive) {
             audit.engine("LIMIT_RELEASE_SKIPPED", "Application", c.getApplicationRef(),
                     "limit-service unavailable; limits NOT released for %s (CAD stands, retry release)"
                             .formatted(c.getApplicationRef()),
                     Map.of("applicationRef", c.getApplicationRef(), "outcome", "SKIPPED"));
+            safeNotify(new NotificationService.Enqueue(
+                    "CAD_LIMIT_RELEASE_RETRY", "CAD_LIMIT_RELEASE_RETRY",
+                    "Application", c.getApplicationRef(),
+                    "cad-limit-release-retry:" + caseId, null,
+                    Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                            "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                            "caseId", String.valueOf(caseId)),
+                    null), actor);
         } else {
+            safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
+                    "Application", c.getApplicationRef(),
+                    "cad-limit-release:" + caseId, null,
+                    Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                            "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                            "lienMarked", String.valueOf(req.lienMarked()),
+                            // Supplied because the shipped template consumes it. A declared-but-absent
+                            // token renders as empty text ("( facility/ies)") and no `{{` guard can
+                            // catch it, because the token IS consumed — it just has nothing to say.
+                            "facilityCount", String.valueOf(released.totalNodes())),
+                    null), actor);
+        }
+        if (limitsActive) {
             audit.engine("LIMIT_RELEASE_TRIGGER", "Application", c.getApplicationRef(),
                     "CAD released %d/%d limit node(s) for %s -> limit-service".formatted(
                             released.affectedCount(), released.totalNodes(), c.getApplicationRef()),

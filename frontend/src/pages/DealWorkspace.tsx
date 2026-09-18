@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt } from "../api";
+import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt, withdrawalNotice } from "../api";
 import { useApp, isNavEnabled } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
@@ -137,6 +137,26 @@ export default function DealWorkspace({ reference }: { reference: string }) {
     facs.reload(); cols.reload(); covTests.reload(); rarocHist.reload(); proposalLatest.reload(); };
   const run = async (fn: () => Promise<any>, ok: string) => {
     try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
+  };
+
+  /**
+   * Score / RE-score. Same notify+reload shape as `run`, except the message is built from the
+   * ANSWER: a re-score sets the grade of record from the model again, so it WITHDRAWS every
+   * CONFIRMED (maker-checker'd) rating modifier on the deal — parent / government / guarantee
+   * support uplift two named humans had signed off. The server reports what it withdrew on the
+   * rating's own provenance (`scoreBreakdown.supersededModifiers`, mirrored by a
+   * RATING_MODIFIER_SUPERSEDED audit event); this is the one place the human who pressed the button
+   * is standing, so the loss is said out loud here instead of only being discoverable afterwards.
+   * Nothing is blocked — the re-score has already happened; this is the receipt.
+   */
+  const rateDeal = async () => {
+    try {
+      const r: any = await risk.rate(reference, actor);
+      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+      if (w) notify(`Rating produced — ${w}`, true);
+      else notify("Rating produced");
+      reload();
+    } catch (e: any) { notify(e.message, true); }
   };
 
   const a = app.data, an = analysis.data, sum = summary.data, d = dec.data;
@@ -327,7 +347,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
       {/* Rating */}
       <section id="ws-rating" className="ws-anchor">
       <Card title="Risk rating" sub="Scorecard PD/LGD/EAD with per-factor contributions; overrides are notch-limited and logged (PRD §5)."
-        right={<Button disabled={!a.spreadConfirmed} onClick={() => run(() => risk.rate(reference, actor), "Rating produced")}>{rating ? "Re-rate" : "Rate"}</Button>}>
+        right={<Button disabled={!a.spreadConfirmed} onClick={rateDeal}>{rating ? "Re-rate" : "Rate"}</Button>}>
         {!rating ? <div className="muted">{a.spreadConfirmed ? "Rate the deal." : "Confirm the spread first."}</div> : (
           <div className="grid cols-2">
             <div>
@@ -341,7 +361,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
                 <div className="k">PD</div><div className="v">{fmt.pct(rating.pd, 2)}</div>
                 <div className="k">LGD</div><div className="v">{fmt.pct(rating.lgd, 0)}</div>
                 <div className="k">EAD</div><div className="v">{fmt.money(rating.ead, "")}</div>
-                {rating.overridden && <><div className="k">Override</div><div className="v">{rating.overrideNotches > 0 ? "+" : ""}{rating.overrideNotches} notch · {rating.reasonCode}</div></>}
+                {rating.overridden && <><div className="k">Override</div><div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div></>}
               </div>
               <div className="gate" style={{ marginTop: 10 }}>HITL gate: analyst proposes, approver confirms. Every override feeds the model-monitoring override-rate signal.</div>
               <div className="btnrow">
@@ -513,7 +533,15 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         </div>
         <div className="btnrow">
-          <Button onClick={() => run(() => risk.overrideRating(reference, { proposedGrade: g, reasonCode: rc, note }, actor), "Override applied").then(() => { setOpen(false); onDone(); })}>Apply override</Button>
+          <Button onClick={async () => {
+            try {
+              const r: any = await risk.overrideRating(reference, { proposedGrade: g, reasonCode: rc, note }, actor);
+              const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+              if (w) notify(`Override applied — ${w}`, true);
+              else notify("Override applied");
+              setOpen(false); onDone();
+            } catch (e: any) { notify(e.message, true); }
+          }}>Apply override</Button>
           <Button kind="subtle" onClick={() => setOpen(false)}>Cancel</Button>
         </div>
         <small className="prov">Notch authority is resolved from your role (OVERRIDE_ROLE master) and enforced server-side; an over-limit override is rejected and must be escalated.</small>

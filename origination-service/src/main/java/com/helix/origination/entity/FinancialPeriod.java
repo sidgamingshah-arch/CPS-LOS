@@ -60,6 +60,66 @@ public class FinancialPeriod {
     @Column(length = 16)
     private String fxRateSource;
 
+    /**
+     * Rate applied to FLOW lines (P&amp;L and cash-flow items) when restating into the
+     * {@link #presentationCurrency}. Statements conventionally translate flows at the PERIOD
+     * AVERAGE rate and closing balances at the CLOSING rate, so this is a second rate alongside
+     * {@link #fxToPresentation} (which stays the closing/period-end rate for stocks). Equal to
+     * {@link #fxToPresentation} when no average rate is available anywhere — recorded as such in
+     * {@link #fxFlowRateSource} rather than silently presented as an average.
+     */
+    private Double fxFlowRate;
+
+    /** Provenance of {@link #fxFlowRate}: SUPPLIED | AVERAGE_MASTER | CLOSING_FALLBACK | SAME_CURRENCY. */
+    @Column(length = 24)
+    private String fxFlowRateSource;
+
+    /** ISO period-start date (e.g. 2024-04-01) — with {@link #periodEnd} it DERIVES the period length. */
+    @Column(length = 12)
+    private String periodStart;
+
+    /**
+     * Length of the reporting period in months; 12 is a full year. Nullable — a period spread
+     * before this column existed carries none and is treated as a full year, which is what it
+     * always was implicitly.
+     */
+    private Integer periodMonths;
+
+    /**
+     * True when the period is SHORTER than a full year (an interim / stub period). Purely
+     * descriptive: the arithmetic is driven by {@link #annualisationFactor}, which also covers
+     * a period LONGER than a year (a transition period, factor &lt; 1).
+     */
+    @Column(name = "stub_period", nullable = false)
+    private boolean stubPeriod;
+
+    /**
+     * The factor applied to FLOW lines before the ratio set is computed: 12 / {@link #periodMonths}.
+     * 1.0 for a full year (and for every legacy period). Persisted so a reader can see WHY a ratio
+     * differs from the figure printed on the statement — the annualisation is on the record, not
+     * an invisible read-path adjustment.
+     */
+    private Double annualisationFactor;
+
+    /** How {@link #annualisationFactor} was arrived at: FULL_YEAR | SUPPLIED_MONTHS | DERIVED_FROM_DATES. */
+    @Column(length = 24)
+    private String annualisationBasis;
+
     @Column(nullable = false)
     private int ordinal;               // ordering: 0 = latest
+
+    /** The annualisation factor to use in arithmetic — 1.0 for a legacy/full-year period. */
+    public double effectiveAnnualisationFactor() {
+        return annualisationFactor == null || annualisationFactor <= 0.0 ? 1.0 : annualisationFactor;
+    }
+
+    /** The closing (stock) FX rate to use in arithmetic — 1.0 when none was resolved. */
+    public double effectiveStockRate() {
+        return fxToPresentation == null || fxToPresentation <= 0.0 ? 1.0 : fxToPresentation;
+    }
+
+    /** The flow FX rate to use in arithmetic — falls back to the closing rate, then to 1.0. */
+    public double effectiveFlowRate() {
+        return fxFlowRate == null || fxFlowRate <= 0.0 ? effectiveStockRate() : fxFlowRate;
+    }
 }

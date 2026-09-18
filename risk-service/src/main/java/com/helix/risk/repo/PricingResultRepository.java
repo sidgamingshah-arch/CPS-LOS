@@ -8,7 +8,12 @@ import java.util.List;
 import java.util.Optional;
 
 public interface PricingResultRepository extends JpaRepository<PricingResult, Long> {
-    Optional<PricingResult> findFirstByApplicationReferenceOrderByCreatedAtDesc(String applicationReference);
+    /**
+     * The current pricing row, ordered {@code (createdAt DESC, id DESC)} — see
+     * {@code CapitalResultRepository} for why all three of {@code RiskService.summary()}'s finders
+     * must break a tie the same way.
+     */
+    Optional<PricingResult> findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(String applicationReference);
 
     /**
      * Book-wide below-hurdle scan pushed into SQL: only the LATEST pricing row per application, and

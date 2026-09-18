@@ -127,6 +127,32 @@ codes2 = [v["code"] for v in gs2["values"]]
 check("the new value (NR) shows up at the resolver immediately",
       "NR" in codes2, str(codes2))
 
+# ---- RESTORE THE SHIPPED LADDER --------------------------------------------------
+# This suite runs 9th of 133 against ONE live stack, and CODE_VALUE/GRADE_SCALE is an
+# UNSCOPED global master: the extension above stays ACTIVE for every later suite unless
+# it is put back. It was not, and the credit-rating master scale therefore carried an
+# eleventh, non-credit value ("NR") for the remaining 124 suites of every regression run.
+# That is not cosmetic. GRADE_SCALE is the membership authority for grades in
+# config-service's RatingScaleCatalog / ModelDefinitionValidator and the source of the
+# rating-override picker in RiskLab, while MasterScale.GRADES — the authority for every
+# FIGURE path — is exactly AAA..D: MasterScale.index() throws on "NR", overrideRating
+# rejects it 400, and RATING_PD_MAP has no entry for it. So a polluted ladder lets a
+# governed surface accept a grade the figure path cannot price.
+# Restoring through the same maker-checker gate also asserts something worth asserting:
+# a governed vocabulary edit is REVERSIBLE by the same control that made it.
+st, rsub = call("POST", "/config/api/masters/CODE_VALUE",
+                {"recordKey": "GRADE_SCALE", "payload": existing["payload"]}, actor="master.maker")
+rsub = must(st, rsub, "submit ladder restore")
+st, rap = call("POST", f"/config/api/masters/records/{rsub['id']}/approve", actor="master.checker")
+check("shipped ladder restored -> ACTIVE", st == 200 and rap["status"] == "ACTIVE", f"{st}")
+st, gs3 = call("GET", "/config/api/code-values/GRADE_SCALE")
+codes3 = [v["code"] for v in gs3["values"]]
+check("the extension is gone — no later suite inherits a mutated credit ladder",
+      "NR" not in codes3, str(codes3))
+check("GRADE_SCALE is byte-identical to the shipped ladder again (AAA -> D)",
+      codes3 == [v["code"] for v in existing["payload"]["values"]],
+      f"{codes3} != {[v['code'] for v in existing['payload']['values']]}")
+
 
 print("== 6. New brand-new domain can be added without code change ==")
 new_domain = {

@@ -5,6 +5,7 @@ import com.helix.common.web.ApiException;
 import com.helix.origination.dto.StructureDtos.AddParticipantRequest;
 import com.helix.origination.dto.StructureDtos.SetStructureRequest;
 import com.helix.origination.dto.StructureDtos.StructureView;
+import com.helix.origination.dto.StructureDtos.TaggedDealRow;
 import com.helix.origination.dto.StructureDtos.ValidationFinding;
 import com.helix.origination.entity.DealParticipant;
 import com.helix.origination.entity.DealStructure;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -171,6 +173,39 @@ public class DealStructureService {
         List<ValidationFinding> findings = validate(s, ps, obligorShareSum, lenderCommitted);
         boolean valid = findings.stream().noneMatch(f -> "ERROR".equals(f.level()));
         return new StructureView(s, ps, valid, findings, obligorShareSum, lenderCommitted);
+    }
+
+    /**
+     * Every deal carrying a given specialised structure tag, joined to its application header
+     * (read-only). This is the tag-driven population a downstream review starts from: the
+     * country ICR review in decision-service gathers the {@code FI_ICR}-tagged deals and then
+     * filters them on the FI counterparty's country. Both signals already exist and are
+     * human-maintained, so no parallel "ICR country" tag is introduced.
+     *
+     * <p>A structure whose application row has vanished is skipped rather than reported with
+     * fabricated blanks. Nothing is recomputed here — every field is quoted from the structure
+     * and application records of origin.</p>
+     */
+    @Transactional(readOnly = true)
+    public List<TaggedDealRow> taggedDeals(String structureType) {
+        String type = structureType == null ? "" : structureType.trim().toUpperCase();
+        if (!TYPES.contains(type)) {
+            throw ApiException.badRequest("Unknown structureType: " + type + " (expected " + TYPES + ")");
+        }
+        List<TaggedDealRow> out = new ArrayList<>();
+        for (DealStructure s : structures.findByStructureType(type)) {
+            LoanApplication a = applications.findByReference(s.getApplicationReference()).orElse(null);
+            if (a == null) {
+                continue;   // orphaned structure — never report a row with fabricated blanks
+            }
+            out.add(new TaggedDealRow(s.getApplicationReference(), s.getStructureType(), s.isIslamic(),
+                    a.getCounterpartyRef(), a.getCounterpartyName(), a.getJurisdiction(),
+                    a.getSegment(), a.getSector(), a.getStatus(), a.getFacilityType(),
+                    a.getRequestedAmount(), a.getCurrency(), a.getTenorMonths(),
+                    s.getGroupReference(), s.getCopiedFromReference(), s.getNotes()));
+        }
+        out.sort(Comparator.comparing(TaggedDealRow::applicationReference));
+        return out;
     }
 
     // --------------------------------------------------- validation per variant

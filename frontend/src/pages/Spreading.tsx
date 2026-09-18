@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { config, fmt, origination } from "../api";
+import { config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
@@ -130,6 +130,15 @@ export default function Spreading() {
                 {a?.spreadConfirmed ? "Confirmed" : "Confirm spread"}
               </Button>
             )}
+            {/* The whole analysis as one CSV — every period's lines with their provenance, the
+                ratio set and the trends, with the reported / annualised / presentation figure side
+                by side. Printed from the analysis API, never recomputed, so the spreadsheet and
+                this screen cannot disagree. Stamped SPREAD_EXPORT_GENERATED on the audit trail. */}
+            {ref && periods.length > 0 && (
+              <Button kind="ghost" onClick={() => spreadExport.download(ref, actor, notify)}>
+                Download spread (CSV)
+              </Button>
+            )}
           </div>
         </div>
         {ref && (
@@ -170,6 +179,18 @@ export default function Spreading() {
             <div className="gate" style={{ marginTop: 0, marginBottom: 8 }}>
               Periods span multiple currencies — figures are normalised to <strong>{presCcy}</strong> for
               cross-period trends. Toggle the view above; analyst edits always apply in the cell's native currency.
+              Balance-sheet stocks take the <strong>closing</strong> rate and P&amp;L lines the
+              <strong> period-average</strong> rate; each period's header names the rate it used and where it came from.
+            </div>
+          )}
+          {a?.annualisation && Object.keys(a.annualisation).length > 0 && (
+            <div className="gate" style={{ marginTop: 0, marginBottom: 8 }}>
+              <strong>Part-year period(s) annualised</strong> —{" "}
+              {Object.entries(a.annualisation).map(([label, f]: any) => `${label} × ${f}`).join(", ")}.
+              The grid shows the figures <strong>as reported</strong>; the ratios below (and the
+              figures that feed rating, capital and pricing) are computed on FLOW lines restated to
+              an annual run-rate. Balance-sheet stocks are period-end balances and are never scaled,
+              and annual debt service is re-derived rather than multiplied.
             </div>
           )}
           <div style={{ overflowX: "auto" }}>
@@ -183,7 +204,25 @@ export default function Spreading() {
                         {p.gaap} · {showPres && presCcy ? presCcy : p.currency}
                         {showPres && presCcy && p.currency !== presCcy && p.fxToPresentation != null
                           ? ` @ ${p.fxToPresentation}${p.fxRateSource ? " · " + p.fxRateSource.replace("_", " ").toLowerCase() : ""}` : ""}
+                        {/* Flows translate at the PERIOD-AVERAGE rate, closing balances at the
+                            closing rate. Shown only when the two actually differ: when the
+                            FX_RATE master states no average, the closing rate is applied to the
+                            flows too and the provenance reads CLOSING_FALLBACK rather than
+                            dressing a closing translation up as an average one. */}
+                        {showPres && presCcy && p.currency !== presCcy && p.fxFlowRate != null
+                          && p.fxToPresentation != null && p.fxFlowRate !== p.fxToPresentation
+                          ? ` · flows @ ${p.fxFlowRate}${p.fxFlowRateSource ? " · " + p.fxFlowRateSource.replace(/_/g, " ").toLowerCase() : ""}` : ""}
                       </small>
+                      {/* A part-year period's FLOW lines are put on an annual footing BEFORE the
+                          ratios are computed, so the ratio rows deliberately do NOT match the
+                          figures printed on the statement above them. That is a real adjustment
+                          to a deterministic figure that feeds rating and pricing, so it is shown
+                          on the period it applies to instead of living only in the API. */}
+                      {p.periodMonths != null && p.periodMonths !== 12 && (
+                        <><br /><Badge kind="warn">
+                          {p.periodMonths}m{p.stub ? " stub" : ""} · flows ×{p.annualisationFactor}
+                        </Badge></>
+                      )}
                     </th>
                   ))}
                 </tr>

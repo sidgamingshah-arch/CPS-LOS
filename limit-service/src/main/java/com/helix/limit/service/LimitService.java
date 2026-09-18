@@ -1,6 +1,7 @@
 package com.helix.limit.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.money.Money;
 import com.helix.common.web.ApiException;
 import com.helix.limit.client.LimitUpstreamClient;
@@ -11,11 +12,15 @@ import com.helix.limit.dto.Dtos.ApplicationStatusResult;
 import com.helix.limit.dto.Dtos.CreateRootRequest;
 import com.helix.limit.dto.Dtos.ExposureCheckResult;
 import com.helix.limit.dto.Dtos.NodeView;
+import com.helix.limit.dto.Dtos.RevolvingReresolution;
 import com.helix.limit.dto.Dtos.RollupGroup;
 import com.helix.limit.dto.Dtos.TreeView;
 import com.helix.limit.dto.Dtos.ValidationCheck;
 import com.helix.limit.entity.LimitNode;
+import com.helix.limit.entity.RevolvingSource;
 import com.helix.limit.repo.LimitNodeRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,6 +29,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -32,28 +38,130 @@ import java.util.UUID;
 @Service
 public class LimitService {
 
+    private static final Logger log = LoggerFactory.getLogger(LimitService.class);
+
     private static final int MAX_LEVEL = 4;        // 5 levels: 0..4
     private static final int MAX_CHILDREN = 50;
-    private static final Set<String> REVOLVING = Set.of(
+
+    /**
+     * LAST-RESORT revolving vocabulary — explicitly NOT a peer of the governed
+     * {@code FACILITY_MASTER}, which is consulted first (see {@link #resolveRevolving}).
+     *
+     * <p>It exists for exactly one reason: a config outage must not make every line non-revolving,
+     * which is the very failure this resolution order is here to prevent. It cannot be the primary
+     * source because it is a Java constant a bank CANNOT extend — a brand-new canonical product
+     * authored REVOLVING in the master would be silently persisted non-revolving, measured on
+     * {@code cumulativeDrawn} (which a RELEASE never reduces) and inflate utilisation all the way to
+     * the group roll-up. Whenever it is what answered, the node records
+     * {@link RevolvingSource#BUILTIN_FALLBACK} so the degradation is visible rather than invisible.</p>
+     */
+    private static final Set<String> REVOLVING_LAST_RESORT = Set.of(
             "WORKING_CAPITAL", "REVOLVING_CREDIT", "CASH_CREDIT", "OVERDRAFT", "CC", "OD",
             "LETTER_OF_CREDIT", "LC", "LC_INLAND", "LC_FOREIGN", "TRADE_LINE", "BILL_DISCOUNTING", "BD");
+
+    /** The two values the governed {@code FACILITY_MASTER} {@code type} field may carry. */
+    private static final String MASTER_REVOLVING = "REVOLVING";
+    private static final String MASTER_NON_REVOLVING = "NON_REVOLVING";
 
     private final LimitNodeRepository nodes;
     private final FxService fx;
     private final LimitUpstreamClient upstream;
     private final AuditService audit;
+    private final FacilityTypeResolver facilityTypes;
 
-    public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit) {
+    public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit,
+                        FacilityTypeResolver facilityTypes) {
         this.nodes = nodes;
         this.fx = fx;
         this.upstream = upstream;
         this.audit = audit;
+        this.facilityTypes = facilityTypes;
     }
 
-    static boolean isRevolving(String type) {
+    /**
+     * The revolving-ness of one facility type AND the provenance of that answer.
+     *
+     * @param revolving what gets persisted on the node
+     * @param source    one of {@link RevolvingSource} — which vocabulary actually decided, so a
+     *                  {@code false} that means "does not revolve" is never mistaken for a
+     *                  {@code false} that means "could not tell"
+     */
+    record Revolving(boolean revolving, String source) {
+
+        static Revolving governed(boolean revolving) {
+            return new Revolving(revolving, RevolvingSource.FACILITY_MASTER);
+        }
+
+        static Revolving builtIn() {
+            return new Revolving(true, RevolvingSource.BUILTIN_FALLBACK);
+        }
+
+        /**
+         * Nothing could answer. {@code false} is the conservative DEFAULT the column has always
+         * carried — the arithmetic in {@code LimitNode.available()} is deliberately unchanged — but
+         * it is now labelled a default rather than presented as a determination.
+         */
+        static Revolving undetermined() {
+            return new Revolving(false, RevolvingSource.UNDETERMINED);
+        }
+    }
+
+    /**
+     * Revolving-ness from the GOVERNED {@code FACILITY_MASTER} first, the built-in set only as a
+     * labelled last resort, and an explicit "undetermined" when neither can answer.
+     *
+     * <h3>Why the master leads</h3>
+     * The built-in {@link #REVOLVING_LAST_RESORT} set is a vocabulary a bank CANNOT extend through
+     * config. Author a brand-new canonical product as {@code type = REVOLVING} in the
+     * {@code FACILITY_MASTER} — the maker-checker surface that config-service's
+     * {@code FacilityTypeRegistry} already reconciles aliases against — and the old order persisted
+     * {@code revolving = false} anyway, permanently: {@code LimitNode.available()} then measures the
+     * line on {@code cumulativeDrawn}, GROSS LIFETIME DRAWS that a RELEASE deliberately never
+     * reduces, and portfolio-service's RAROC roll-up publishes the same choice up
+     * FACILITY → TRANSACTION → CIF → GROUP. The master is read with the SAME
+     * {@code LITERAL_THEN_CANONICAL} rule and the SAME single fetch as the classification, so the
+     * two decisions about one product can never come from two different vocabularies.
+     *
+     * <h3>Why the fallback stays</h3>
+     * Deleting it would mean a config outage made every line non-revolving — the exact failure this
+     * resolution order prevents. It is kept, and labelled {@link RevolvingSource#BUILTIN_FALLBACK}
+     * when it is what answered, so a degraded determination is never indistinguishable from a
+     * governed one.
+     *
+     * <p>Shipped behaviour is byte-identical: every {@code FACILITY_MASTER} row's {@code type}
+     * agrees with the built-in set for every type in it (LC, OD, CC, BD, WC, CASH_CREDIT,
+     * TRADE_LINE, BILL_DISCOUNTING, REVOLVING_CREDIT revolving; TERM_LOAN, BANK_GUARANTEE,
+     * GUARANTEE, PROJECT_LOAN, PROJECT_FINANCE, BG not), and the short forms with no row of their
+     * own (CC / OD / BD / LC_INLAND / LC_FOREIGN) still answer from the set. Only a type nothing
+     * could previously decide starts being decided — or, failing that, starts saying so.</p>
+     */
+    private Revolving resolveRevolving(String type, LimitUpstreamClient.FacilityMaster master) {
+        String governed = facilityTypes.resolve(type, master.revolvingType());
+        if (governed != null) {
+            String g = governed.trim().toUpperCase(Locale.ROOT);
+            if (MASTER_REVOLVING.equals(g)) return Revolving.governed(true);
+            if (MASTER_NON_REVOLVING.equals(g)) return Revolving.governed(false);
+            // A row exists but its `type` is neither value — that is an authoring error, not an
+            // answer, and must not be read as "non-revolving" by falling through the equality test.
+            log.warn("FACILITY_MASTER type for facility type '{}' is '{}', neither {} nor {} — "
+                    + "treating revolving-ness as undetermined rather than guessing",
+                    type, governed, MASTER_REVOLVING, MASTER_NON_REVOLVING);
+        }
+        if (matchesBuiltInSet(type)) return Revolving.builtIn();
+        String canonical = facilityTypes.canonicalFor(type);
+        if (canonical != null && matchesBuiltInSet(canonical)) return Revolving.builtIn();
+        return Revolving.undetermined();
+    }
+
+    /**
+     * The built-in last-resort test. Only ever a POSITIVE signal: a miss is "this set does not
+     * recognise the name", never "this product does not revolve" — which is why a miss ends at
+     * {@link RevolvingSource#UNDETERMINED} instead of at a confident {@code false}.
+     */
+    static boolean matchesBuiltInSet(String type) {
         if (type == null) return false;
-        String t = type.toUpperCase();
-        return REVOLVING.contains(t) || t.contains("REVOLV");
+        String t = type.toUpperCase(Locale.ROOT);
+        return REVOLVING_LAST_RESORT.contains(t) || t.contains("REVOLV");
     }
 
     private static String ref() {
@@ -71,7 +179,10 @@ public class LimitService {
         n.setGroupId(req.groupId());
         n.setLevel(0);
         n.setCode(req.code());
+        // An obligor root is not a product line, so revolving-ness does not apply to it: its
+        // `false` is definitional, not an unresolved lookup, and is labelled as such.
         n.setRevolving(false);
+        n.setRevolvingSource(RevolvingSource.NOT_A_LINE);
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
         n.setCurrency(req.currency());
         n.setBaseAmount(Money.of(fx.toBase(req.sanctionedAmount(), req.currency())));
@@ -119,7 +230,26 @@ public class LimitService {
         n.setCode(req.code());
         n.setProductType(req.productType());
         n.setClassification(req.classification());
-        n.setRevolving(req.revolving());
+        // A STATED flag is the caller's own answer and is recorded as such. An OMITTED one is not:
+        // it used to bind to `false` through a primitive and be stamped EXPLICIT, which dressed a
+        // missing field as a named human's determination — and EXPLICIT is precisely the provenance
+        // re-resolution will not correct. An unstated flag is instead resolved from the governed
+        // FACILITY_MASTER exactly as a built tree's node is, and says which vocabulary answered.
+        if (req.revolving() != null) {
+            n.setRevolving(req.revolving());
+            n.setRevolvingSource(RevolvingSource.EXPLICIT);
+        } else {
+            // UNSCOPED master rows only. A node carries a COUNTRY ("IN"), not a jurisdiction
+            // ("IN-RBI") — createRoot takes the former and buildFromDeal stores the latter in the
+            // same field — so there is no trustworthy jurisdiction to scope by here. Guessing one
+            // would either skip a legitimate override or claim FACILITY_MASTER provenance for the
+            // wrong scope, and the ratchet never revisits a governed claim. The shared default is a
+            // well-defined answer; a jurisdiction override is applied at tree-build time, where the
+            // deal's real jurisdiction is known.
+            Revolving rev = resolveRevolving(req.productType(), upstream.facilityMaster(null));
+            n.setRevolving(rev.revolving());
+            n.setRevolvingSource(rev.source());
+        }
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
         n.setCurrency(req.currency());
         n.setBaseAmount(Money.of(childBase));
@@ -167,6 +297,7 @@ public class LimitService {
         root.setApplicationRef(applicationRef);
         root.setLevel(0);
         root.setCode("OBLIGOR");
+        root.setRevolvingSource(RevolvingSource.NOT_A_LINE);   // the root is not a product line
         root.setSanctionedAmount(Money.of(totalBase));
         root.setCurrency(FxService.BASE);
         root.setBaseAmount(Money.of(totalBase));
@@ -180,13 +311,29 @@ public class LimitService {
         // Fund/non-fund per facility type, from the FACILITY_MASTER config master. This field was
         // previously always null, so a non-fund-based leg (an LC or a guarantee) was
         // indistinguishable from a funded one in the limit tree — which matters because the field
-        // exists precisely to drive exposure norms. Resolved ONCE per tree build, not per node.
-        Map<String, String> classifications = upstream.facilityClassifications();
+        // exists precisely to drive exposure norms. Fetched ONCE per tree build, not per node.
+        //
+        // Each node then resolves that map LITERAL_THEN_CANONICAL (FacilityTypeResolver): the row
+        // authored under the type as GIVEN wins, and only a type with no row of its own falls back
+        // to its declared canonical code — so a leg typed with a bank's own alias is classified
+        // instead of staying null, while every already-working literal is untouched.
+        //
+        // The SAME single read also carries the governed `type` (REVOLVING / NON_REVOLVING) that
+        // decides each node's revolving flag — see resolveRevolving(). One fetch, one vocabulary,
+        // so the two decisions about one product can never disagree, and `read = false` records
+        // that a missing determination was an OUTAGE rather than an authoring gap. Scoped to the
+        // DEAL's jurisdiction: the master endpoint serves every jurisdiction's active records, and a
+        // record key is unique only within one.
+        LimitUpstreamClient.FacilityMaster master = upstream.facilityMaster(ci.jurisdiction());
+        Map<String, String> classifications = master.classification();
+        List<String> undetermined = new ArrayList<>();
         int fOrd = 0;
         for (FacilityDto f : facilities) {
+            Revolving rev = resolveRevolving(f.facilityType(), master);
+            if (!RevolvingSource.determined(rev.source())) undetermined.add(f.facilityType());
             LimitNode fac = child(root, fOrd++, f.facilityType(), f.facilityType(),
-                    classifications.get(f.facilityType()),
-                    isRevolving(f.facilityType()), f.amount(), f.currency(), f.tenorMonths(), null, false, null);
+                    facilityTypes.resolve(f.facilityType(), classifications),
+                    rev, f.amount(), f.currency(), f.tenorMonths(), null, false, null);
             // Carry the upstream facility reference so disbursement-service can match
             // a draw to the correct limit node (multiple facilities of the same type
             // would otherwise collide on 'code').
@@ -194,19 +341,36 @@ public class LimitService {
             nodes.save(fac);
             int sOrd = 0;
             for (var s : f.sublimits() == null ? List.<LimitUpstreamClient.SublimitDto>of() : f.sublimits()) {
+                Revolving subRev = resolveRevolving(s.productType(), master);
+                if (!RevolvingSource.determined(subRev.source())) undetermined.add(s.productType());
                 child(fac, sOrd++, s.code(), s.productType(),
-                        classifications.get(s.productType()), isRevolving(s.productType()),
+                        facilityTypes.resolve(s.productType(), classifications), subRev,
                         s.amount(), s.currency(), s.tenorMonths(), null, s.fungible(), s.interchangeableGroup());
             }
         }
+        // Say out loud, in the trail, how many of this tree's lines carry a revolving flag nobody
+        // could determine. Without it the degradation is only visible by reading each node, and the
+        // figure it distorts (utilised / utilisationRate / drawdownRate, all the way to the group
+        // roll-up) is permanent because a RELEASE never reduces cumulativeDrawn.
+        if (!undetermined.isEmpty()) {
+            log.warn("limit tree for {}: revolving-ness is UNDETERMINED for {} line(s) {} — "
+                    + "config-service {} when the tree was built; those lines are measured on "
+                    + "cumulativeDrawn by default, NOT because they were found non-revolving",
+                    applicationRef, undetermined.size(), undetermined,
+                    master.read() ? "authored no FACILITY_MASTER type for them" : "was unreadable");
+        }
         audit.human(actor, "LIMIT_TREE_BUILT", "Limit", root.getReference(),
-                "Built limit tree for %s from %d facilities".formatted(applicationRef, facilities.size()),
-                Map.of("applicationRef", applicationRef, "facilities", facilities.size()));
+                "Built limit tree for %s from %d facilities%s".formatted(applicationRef, facilities.size(),
+                        undetermined.isEmpty() ? ""
+                                : " (revolving UNDETERMINED for " + undetermined.size() + " line(s))"),
+                Map.of("applicationRef", applicationRef, "facilities", facilities.size(),
+                        "facilityMasterRead", master.read(),
+                        "revolvingUndetermined", undetermined.size()));
         return treeView(ci.counterpartyRef());
     }
 
     private LimitNode child(LimitNode parent, int ordinal, String code, String productType, String classification,
-                            boolean revolving, double amount, String currency, Integer tenor, String seniority,
+                            Revolving revolving, double amount, String currency, Integer tenor, String seniority,
                             boolean fungible, String group) {
         LimitNode n = new LimitNode();
         n.setReference(ref());
@@ -219,7 +383,8 @@ public class LimitService {
         n.setCode(code);
         n.setProductType(productType);
         n.setClassification(classification);
-        n.setRevolving(revolving);
+        n.setRevolving(revolving.revolving());
+        n.setRevolvingSource(revolving.source());
         n.setSanctionedAmount(Money.of(amount));
         n.setCurrency(currency);
         n.setBaseAmount(Money.of(fx.toBase(amount, currency)));
@@ -327,12 +492,162 @@ public class LimitService {
         return node;
     }
 
+    /**
+     * Re-resolves revolving provenance for one application's limit tree against the GOVERNED
+     * {@code FACILITY_MASTER} as it stands NOW.
+     *
+     * <h3>Why this exists</h3>
+     * Revolving-ness was resolved once, at build time, and persisted. If config-service was
+     * unreachable then — or the bank had not yet authored the product — the node kept
+     * {@link RevolvingSource#UNDETERMINED} and was measured on {@code cumulativeDrawn} for the rest
+     * of its life, because a RELEASE deliberately never reduces that figure. There was no way back.
+     * This is the way back, and it is deliberately a governed, audited, human-triggered correction
+     * rather than a silent self-heal.
+     *
+     * <h3>What it will and will not touch</h3>
+     * <ul>
+     *   <li>Only a node whose provenance is NOT a determination
+     *       ({@link RevolvingSource#UNDETERMINED} or {@link RevolvingSource#UNKNOWN}) is eligible at
+     *       all — see the exclusions at the loop, each of which earns its place.</li>
+     *   <li><b>It is a RATCHET.</b> An adoption that would flip {@code revolving} true → false is
+     *       refused and reported, never applied: it would move an already-drawn line onto the
+     *       never-decreasing {@code cumulativeDrawn} and strand live headroom. So re-resolution can
+     *       only ever RESTORE headroom, never take it — which is what makes it safe to expose as an
+     *       unreviewed sweep. A governed answer that reduces headroom is a named human's call.</li>
+     *   <li>It only ever adopts a <b>governed</b> answer. A node it cannot resolve from the master
+     *       is left exactly as it was and counted in {@code stillUndetermined} — the built-in set is
+     *       not re-run here, so re-resolution can never manufacture a determination of its own.</li>
+     *   <li>When config could not be READ it changes nothing at all and says so. An outage must
+     *       never withdraw a determination that was already made — the mirror of the reason the
+     *       built-in fallback was kept in the first place.</li>
+     * </ul>
+     *
+     * <p>Idempotent: a second run finds every adopted node already governed, examines fewer nodes
+     * and adopts none. An EMPTY tree is a no-op success, consistent with
+     * {@link #setApplicationStatus} — the caller is a remediation sweep that must not fail on a
+     * deal whose tree has not been built.</p>
+     *
+     * <p><b>Scope, stated honestly.</b> The correction is PER NODE. It does not rewrite the
+     * {@code cumulativeDrawn} that {@code UtilisationService.adjust()} has already accrued up the
+     * ancestor chain, so an obligor root whose headroom shrank while a child was mis-flagged is NOT
+     * restored here. That is a separate, pre-existing defect in the roll-up arithmetic — the root is
+     * {@link RevolvingSource#NOT_A_LINE} and measures itself on {@code cumulativeDrawn} regardless of
+     * any child's flag — and fixing it means changing {@code LimitNode.available()}, not a
+     * provenance field.</p>
+     */
+    @Transactional
+    public RevolvingReresolution reresolveRevolving(String applicationRef, String actor) {
+        List<LimitNode> all = nodesByApplication(applicationRef);
+        // UNSCOPED master rows only, for the same reason as addChild: the tree persists a COUNTRY,
+        // not the jurisdiction the build resolved against, so there is nothing here that can be
+        // trusted to select a jurisdiction override. Re-reading origination-service for the real
+        // jurisdiction is worse — a remediation sweep must not fail because an upstream is down.
+        // The shared default is therefore the scope, and the sweep only ever adopts an answer it can
+        // actually justify.
+        LimitUpstreamClient.FacilityMaster master = upstream.facilityMaster(null);
+        if (!master.read()) {
+            audit.engine("LIMIT_REVOLVING_RERESOLVE_SKIPPED", "Application", applicationRef,
+                    ("Revolving re-resolution skipped for %s: FACILITY_MASTER unreadable, so nothing "
+                            + "was changed — an outage must not withdraw a determination")
+                            .formatted(applicationRef),
+                    Map.of("applicationRef", applicationRef, "nodes", all.size()));
+            return new RevolvingReresolution(applicationRef, all.size(), 0, 0, 0,
+                    (int) all.stream().filter(n -> !n.isRevolvingDetermined()).count(), false,
+                    List.of(), List.of());
+        }
+        int examined = 0;
+        int adopted = 0;
+        int flipped = 0;
+        int stillUndetermined = 0;
+        List<String> changes = new ArrayList<>();
+        List<String> refused = new ArrayList<>();
+        for (LimitNode n : all) {
+            String current = n.getRevolvingSource();
+            // Only a NON-determination is eligible. Everything else is left alone, and each
+            // exclusion earns its place:
+            //  * FACILITY_MASTER — already the governed answer; re-deciding it is a no-op at best.
+            //  * EXPLICIT        — a named human stated the flag; config must not overrule them.
+            //  * NOT_A_LINE      — the obligor root has no revolving-ness to resolve.
+            //  * BUILTIN_FALLBACK — the KEY exclusion. The defect being remedied is a false
+            //    NEGATIVE, and the built-in set only ever answers TRUE, so such a node is never
+            //    the defect. Adopting a governed NON_REVOLVING over it would instead move the node
+            //    from `outstanding` to the never-decreasing `cumulativeDrawn` and destroy
+            //    `cumulativeDrawn - outstanding` of live headroom in one unreviewed call, with no
+            //    way back (it would then read FACILITY_MASTER and be skipped forever). Excluding it
+            //    buys the invariant that RE-RESOLUTION CAN NEVER REDUCE A LINE'S HEADROOM. A bank
+            //    that authors a conflicting NON_REVOLVING row gets it on the next tree built, where
+            //    there is no drawn balance to strand.
+            if (RevolvingSource.determined(current)) {
+                continue;
+            }
+            examined++;
+            Revolving rev = resolveRevolving(n.getProductType(), master);
+            // Only a GOVERNED answer is adopted. The built-in set is deliberately not re-run as a
+            // source here: re-resolution must never manufacture a determination of its own, and a
+            // node it cannot govern is reported unresolved rather than quietly relabelled.
+            if (!RevolvingSource.FACILITY_MASTER.equals(rev.source())) {
+                stillUndetermined++;
+                continue;
+            }
+            boolean was = n.isRevolving();
+            // THE HEADROOM RATCHET. Re-resolution may only ever move a line from the
+            // never-decreasing `cumulativeDrawn` onto `outstanding`, never the reverse. A
+            // true -> false adoption would switch a line that has already been drawn and repaid
+            // onto its GROSS LIFETIME DRAWS and strand (cumulativeDrawn - outstanding) of live
+            // headroom in one unreviewed call — with no way back, since the node would then read
+            // FACILITY_MASTER and be skipped forever.
+            //
+            // This is reachable, and not only through BUILTIN_FALLBACK (which is excluded above):
+            // V2 backfills UNKNOWN onto every pre-existing level > 0 row, and a legacy row may
+            // well carry revolving = true — set by a lookup, or by a human on an addChild request
+            // before EXPLICIT existed to record that. Neither is safe to overrule silently.
+            //
+            // The refusal is therefore REPORTED, not applied, and there is deliberately no endpoint
+            // in this unit that applies it either: moving a drawn line onto its gross lifetime draws
+            // is credit-consequential, so it belongs behind a governed, maker-checker-gated action
+            // and not behind an unreviewed sweep. Until such an action exists the honest outcome is
+            // that the node keeps its flag, every sweep re-reports the disagreement, and the trail
+            // names it. Rebuilding the tree resolves it governed, where no drawn balance is stranded.
+            if (was && !rev.revolving()) {
+                refused.add("%s (%s): %s/true kept — governed %s would move it onto cumulativeDrawn"
+                        .formatted(n.getReference(), n.getProductType(), current, MASTER_NON_REVOLVING));
+                continue;
+            }
+            n.setRevolving(rev.revolving());
+            n.setRevolvingSource(rev.source());
+            nodes.save(n);
+            adopted++;
+            if (was != rev.revolving()) flipped++;
+            changes.add("%s (%s): %s/%s -> %s/%s".formatted(n.getReference(), n.getProductType(),
+                    current, was, rev.source(), rev.revolving()));
+        }
+        if (!refused.isEmpty()) {
+            log.warn("revolving re-resolution for {} REFUSED {} governed answer(s) that would have "
+                    + "reduced a line's headroom: {} — the flag is left as it stands; moving a drawn "
+                    + "line onto its gross lifetime draws is credit-consequential and is not this "
+                    + "sweep's to apply. Rebuilding the tree resolves it governed",
+                    applicationRef, refused.size(), refused);
+        }
+        audit.human(actor, "LIMIT_REVOLVING_RERESOLVED", "Application", applicationRef,
+                ("Re-resolved revolving provenance for %s against the governed FACILITY_MASTER: "
+                        + "%d examined, %d adopted (%d flag change(s)), %d still undetermined, "
+                        + "%d refused as headroom-reducing")
+                        .formatted(applicationRef, examined, adopted, flipped, stillUndetermined,
+                                refused.size()),
+                Map.of("applicationRef", applicationRef, "examined", examined, "adopted", adopted,
+                        "flipped", flipped, "stillUndetermined", stillUndetermined,
+                        "refusedHeadroomReducing", refused.size()));
+        return new RevolvingReresolution(applicationRef, all.size(), examined, adopted, flipped,
+                stillUndetermined, true, changes, refused);
+    }
+
     private NodeView view(LimitNode n) {
         return new NodeView(n.getId(), n.getReference(), n.getParentId(), n.getRootId(), n.getLevel(),
                 n.getCode(), n.getProductType(), n.isRevolving(), Money.asDouble(n.getSanctionedAmount()), n.getCurrency(),
                 round(Money.asDouble(n.getBaseAmount())), round(Money.asDouble(n.getOutstanding())), round(Money.asDouble(n.getReserved())), round(Money.asDouble(n.available())),
                 n.isFungible(), n.getInterchangeableGroup(), n.getStatus(), n.getTenorMonths(),
-                n.getExpiryDate() == null ? null : n.getExpiryDate().toString(), n.getSeniority());
+                n.getExpiryDate() == null ? null : n.getExpiryDate().toString(), n.getSeniority(),
+                n.getRevolvingSource(), n.isRevolvingDetermined());
     }
 
     // --------------------------------------------------------- maintenance

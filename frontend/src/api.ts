@@ -1471,8 +1471,16 @@ export type TransitionRow = {
 export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
 export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
 export type RatingTransitionMatrix = {
+  /**
+   * ORIGINATION_TO_CURRENT (booked exposure rows, undated) or PERIOD_OVER_PERIOD (risk-service's
+   * append-only rating history over a dated window). The two have DIFFERENT populations and
+   * different exposure figures — always read `basis` before quoting a cell, and never compare the
+   * two grids cell for cell. `windowOpen`/`windowClose` are the RESOLVED inclusive bounds actually
+   * applied (ISO-8601 instants), set only on the period basis.
+   */
   basis: string; basisLabel: string; population: string; note: string;
   jurisdiction: string | null; segment: string | null;
+  windowOpen: string | null; windowClose: string | null;
   grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
   scannedCount: number; scannedExposure: number;
   totalCount: number; totalExposure: number; stableShare: number;
@@ -1496,6 +1504,20 @@ export const ratingTransitions = {
     const qs = p.toString();
     return call<RatingTransitionMatrix>(
       "/portfolio/api/rating-transitions" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+  /**
+   * The GENUINE period-over-period migration matrix, over risk-service's append-only rating
+   * history. A separate route because it is a separate basis: a different population (the rated
+   * book, not the booked exposure book) and a different exposure figure. `from`/`to` are both
+   * required and inclusive — a yyyy-MM-dd date (widened to that whole UTC day) or a full ISO-8601
+   * instant for a sub-day boundary. The response echoes the bounds it applied.
+   */
+  period: (actor: string, from: string, to: string, q?: { jurisdiction?: string; segment?: string }) => {
+    const p = new URLSearchParams({ fromDate: from, toDate: to });
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q?.segment) p.set("segment", q.segment);
+    return call<RatingTransitionMatrix>(
+      `/portfolio/api/rating-transitions/period?${p.toString()}`, "GET", undefined, actor);
   },
 };
 // ---- [C1b] end
@@ -1622,6 +1644,30 @@ export const fmt = {
     v == null ? "—" : new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(v) + (ccy ? " " + ccy : ""),
   pct: (v: number, dp = 2) => (v == null ? "—" : (v * 100).toFixed(dp) + "%"),
   num: (v: number, dp = 2) => (v == null ? "—" : v.toFixed(dp)),
+  /**
+   * A rating override's notch movement, rendered with an EXPLICIT direction.
+   *
+   * Reads `overrideNotchMovement` — the corrected figure: the ladder distance from the grade of
+   * record IMMEDIATELY BEFORE the override to the grade it set, in the canonical cross-service
+   * convention (positive = DOWNGRADE, matching risk-service MasterScale.downgradeNotches and
+   * portfolio-service GradeLadder).
+   *
+   * The legacy `overrideNotches` is deliberately NOT used as a direction: it is signed the other
+   * way round (positive = UPGRADE) and measured against the never-updated model grade, so on a
+   * second override it is not the movement at all. It survives here only as an UNDIRECTED
+   * magnitude, for a rating row written before the corrected field existed.
+   */
+  notchMovement: (rating: { overrideNotchMovement?: number; overrideNotches?: number } | null | undefined) => {
+    const m = rating?.overrideNotchMovement;
+    if (typeof m === "number" && Number.isFinite(m)) {
+      if (m === 0) return "0 notch";
+      return `${m > 0 ? "↓" : "↑"}${Math.abs(m)} notch`;
+    }
+    const legacy = rating?.overrideNotches;
+    return typeof legacy === "number" && Number.isFinite(legacy)
+      ? `${Math.abs(legacy)} notch`   // magnitude only — the legacy sign is not a direction
+      : "—";
+  },
   /** Date-only, unambiguous "12 Mar 2026" (locale-stable; accepts ISO strings/epoch/Date). */
   date: (v: string | number | Date | null | undefined) => {
     if (v == null || v === "") return "—";
@@ -1867,3 +1913,971 @@ export const printing = {
     `/decision/api/decisions/${encodeURIComponent(ref)}/credit-proposal/print?format=${format}`,
     actor, notify),
 };
+
+// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
+// Additive: the existing `docs` client (generate / clause surgery / confirm) is untouched. These
+// endpoints add the ordered, append-only version chain over the SAME generated documents, plus the
+// stage↔EMAIL_TEMPLATE binding surface. Figures returned here are DETERMINISTIC — each version
+// carries a field ledger reconciling every substituted value to its source of record.
+export type DocVersionFieldLedger = Record<string, unknown>;
+
+export type DocVersion = {
+  id: number;
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  version: number;
+  title: string;
+  format: string;
+  html: string;
+  contentSha256: string;
+  sizeBytes: number;
+  storedDocumentId?: number | null;
+  sourceDocumentId?: number | null;
+  sourceStatus: string;
+  clauseOrder?: string[];
+  variables?: Record<string, unknown>;
+  prepopulatedFields?: DocVersionFieldLedger;
+  fieldSources?: Record<string, string>;
+  changeSummary?: string;
+  changedFields?: string[];
+  current: boolean;
+  supersededByVersion?: number | null;
+  supersededAt?: string | null;
+  supersededBy?: string | null;
+  supersedeReason?: string | null;
+  supersededLockConfirmedBy?: string | null;
+  generatedBy?: string;
+  generatedAt?: string;
+};
+
+export type DocVersionChain = {
+  chainRef: string;
+  applicationReference: string;
+  templateKey: string;
+  title: string;
+  versionCount: number;
+  currentVersion: number;
+  currentVersionId?: number | null;
+  currentSourceDocumentId?: number | null;
+  currentSourceStatus?: string | null;
+  locked: boolean;
+  lockedBy?: string | null;
+  lockedAt?: string | null;
+  lastGeneratedAt?: string | null;
+  lastGeneratedBy?: string | null;
+};
+
+export type DocVersionView = {
+  version: DocVersion;
+  bytesIntact: boolean;
+  sha256Stored: string;
+  sha256Recomputed?: string | null;
+};
+
+export type DocVersionCommit = {
+  version: DocVersion;
+  document: any;
+  chain: DocVersionChain;
+  supersededLockedVersion: boolean;
+};
+
+export type StageBindingView = {
+  stage: string;
+  templateKey?: string | null;
+  jurisdiction?: string | null;
+  bindingSource: "STAGE_BINDING" | "STAGE_KEY" | "NONE";
+  subject?: string | null;
+};
+
+export type DocStageEvent = {
+  id: number;
+  applicationReference: string;
+  stage: string;
+  previousStage?: string | null;
+  templateKey?: string | null;
+  bindingSource: string;
+  notificationId?: number | null;
+  notificationStatus?: string | null;
+  notificationTransport?: string | null;
+  renderedSubject?: string | null;
+  failureReason?: string | null;
+  note?: string | null;
+  vars?: Record<string, unknown>;
+  actor: string;
+  createdAt?: string;
+};
+
+export const docVersions = {
+  /** Generate a pre-populated document and append it as the next version of its chain. */
+  generate: (
+    ref: string,
+    body: { templateKey: string; variables?: Record<string, unknown>; supersedeReason?: string },
+    actor: string,
+  ) => call<DocVersionCommit>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/generate`, "POST", body, actor),
+  chains: (ref: string) => call<DocVersionChain[]>(
+    `/decision/api/doc-versions/applications/${encodeURIComponent(ref)}/chains`, "GET"),
+  chain: (chainRef: string) => call<DocVersionChain>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}`, "GET"),
+  versions: (chainRef: string) => call<DocVersion[]>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions`, "GET"),
+  version: (chainRef: string, version: number) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}`, "GET"),
+  current: (chainRef: string) => call<DocVersionView>(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/current`, "GET"),
+  /** Download one immutable version's stored snapshot from the governed DMS. */
+  download: (
+    chainRef: string,
+    version: number,
+    actor: string,
+    notify?: (m: string, err?: boolean) => void,
+  ) => printing.downloadFile(
+    `/decision/api/doc-versions/chains/${encodeURIComponent(chainRef)}/versions/${version}/download`,
+    actor, notify),
+};
+
+export const docStages = {
+  stages: () => call<string[]>("/decision/api/doc-stages/stages", "GET"),
+  bindings: (jurisdiction?: string) => call<StageBindingView[]>(
+    `/decision/api/doc-stages/bindings${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`,
+    "GET"),
+  transition: (ref: string, body: { stage: string; note?: string }, actor: string) =>
+    call<DocStageEvent>(
+      `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}/transition`, "POST", body, actor),
+  history: (ref: string) => call<DocStageEvent[]>(
+    `/decision/api/doc-stages/applications/${encodeURIComponent(ref)}`, "GET"),
+};
+// ---- [R9-G] end ----
+// ---- [R9-E] saved-report runner + Formula Builder (FINANCIAL_TEMPLATE authoring) ----
+// Both screens read the generic master engine, which is untyped (`masters.list` -> any[]).
+// These wrappers give the screens ONE shape to read instead of `any` at every use site; they
+// add no endpoint and change no payload.
+
+/** A governed master record exactly as the generic engine returns it. */
+export type MasterRecordRow<P = any> = {
+  id: number; masterType: string; recordKey: string; jurisdiction?: string | null;
+  version: number; status: string; maker?: string | null; checker?: string | null;
+  payload: P; comment?: string | null; createdAt?: string; approvedAt?: string;
+};
+
+/**
+ * A saved REPORT_DEFINITION. Its `recordKey` IS the key the engine executes
+ * (`GET /portfolio/api/reports/{key}/run`), and the payload is a ReportDefinition verbatim —
+ * so a saved run and the equivalent inline run go through the same deterministic engine and
+ * must return the same figures.
+ */
+export type SavedReport = MasterRecordRow<ReportDefinition & { title?: string }>;
+
+export const savedReports = {
+  /**
+   * Every ACTIVE saved definition, ordered by key. PENDING_APPROVAL drafts are deliberately
+   * excluded: the runner may only execute what a checker has approved (and the engine's own
+   * by-key lookup refuses a non-ACTIVE record anyway).
+   */
+  active: async (): Promise<SavedReport[]> => {
+    const all = (await masters.list("REPORT_DEFINITION")) as SavedReport[];
+    return (all || [])
+      .filter((r) => r.status === "ACTIVE")
+      .sort((a, b) => a.recordKey.localeCompare(b.recordKey));
+  },
+  /**
+   * Run a saved definition BY KEY — same engine, same figures as the inline preview.
+   *
+   * The key is percent-encoded HERE because `reports.runSaved` interpolates it into the path
+   * raw, and `MasterController` puts no character restriction on `recordKey`: a definition keyed
+   * `q1/rating dist` would otherwise resolve to a different path and 404 even though the picker
+   * lists it. Encoding at the call site keeps the pre-existing `reports` object untouched (this
+   * unit only appends to api.ts); hardening `reports.runSaved` itself would cover any future
+   * caller and is the better long-term home for it.
+   */
+  run: (key: string, actor: string) => reports.runSaved(encodeURIComponent(key), actor),
+};
+
+/** An extra INPUT line of a FINANCIAL_TEMPLATE (entered by the analyst, never computed). */
+export type TemplateInputLine = { key: string; label: string };
+/** An extra DERIVED line or RATIO of a FINANCIAL_TEMPLATE (computed from a formula). */
+export type TemplateFormulaLine = { key: string; label: string; formula: string };
+
+/**
+ * A FINANCIAL_TEMPLATE payload. The index signature is load-bearing: the Formula Builder
+ * edits this object in place, so every key it does not model (`extractionMap`, anything a
+ * later round adds) round-trips to the server untouched.
+ */
+export type FinancialTemplatePayload = {
+  templateKey: string;
+  displayName?: string;
+  selector?: { jurisdiction?: string; sector?: string; segment?: string };
+  extraInputLines?: TemplateInputLine[];
+  extraDerivedLines?: TemplateFormulaLine[];
+  extraRatios?: TemplateFormulaLine[];
+  extractionMap?: Record<string, string>;
+  [key: string]: unknown;
+};
+export type FinancialTemplateRecord = MasterRecordRow<FinancialTemplatePayload>;
+
+export const financialTemplates = {
+  active: () => masters.list("FINANCIAL_TEMPLATE") as Promise<FinancialTemplateRecord[]>,
+  /** The FINANCIAL_TEMPLATE slice of the shared maker-checker queue. */
+  pending: async (): Promise<FinancialTemplateRecord[]> => {
+    const all = (await masters.pending()) as FinancialTemplateRecord[];
+    return (all || []).filter((r) => r.masterType === "FINANCIAL_TEMPLATE");
+  },
+  /** Maker-submit. config-service validates every formula before the draft is queued. */
+  submit: (
+    body: { recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string },
+    actor: string,
+  ) => masters.submit("FINANCIAL_TEMPLATE", body, actor) as Promise<FinancialTemplateRecord>,
+  approve: (id: number, actor: string) => masters.approve(id, actor) as Promise<FinancialTemplateRecord>,
+  reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
+};
+// ---- [R9-E] end
+// ---- [R9-F] Guided rating questionnaire · ETB auto-fill · rating explainability ----
+// Appended as one contiguous block so a parallel unit's additions here merge trivially.
+
+/** One answer to submit. itemIndex/itemFieldKey only for ITERATIVE questions. */
+export type QuestionnaireAnswer = {
+  questionKey: string;
+  itemIndex?: number | null;
+  itemFieldKey?: string | null;
+  value: string;
+};
+
+/**
+ * The guided dynamic questionnaire over the deal's resolved MODEL_DEFINITION.
+ * `view` / `answerStep` / `confirm` carry NO AI gate — they are fully usable with every
+ * AI capability switched off. Only `autofill` is governed (403 when `model-scoring` is
+ * disabled), and its suggestions are advisory until `confirmSuggestion` is called.
+ */
+export const questionnaire = {
+  view: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire`, "GET"),
+  answerStep: (ref: string, sectionKey: string, answers: QuestionnaireAnswer[], actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/steps/${encodeURIComponent(sectionKey)}`,
+              "POST", { answers }, actor),
+  confirm: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/confirm`, "POST", undefined, actor),
+  // ---- advisory ETB auto-fill (governed) + the human gate ----
+  autofill: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/autofill`, "POST", undefined, actor),
+  suggestions: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions`, "GET"),
+  confirmSuggestion: (ref: string, id: number, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/confirm`,
+              "POST", undefined, actor),
+  rejectSuggestion: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/${id}/reject`,
+              "POST", { reason }, actor),
+  confirmAllSuggestions: (ref: string, ids: number[] | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/questionnaire/suggestions/confirm`,
+              "POST", { ids: ids ?? [] }, actor),
+};
+
+/**
+ * Rating explainability. `explain` is a pure read whose every figure is recomputed from
+ * the rating's persisted scoreBreakdown — deterministic, never narrated. `narrative` adds
+ * advisory prose on top (audit.ai; aiDrafted=false when no model is configured).
+ * The reference endpoints record a risk-entity manual reference as audited data.
+ */
+export const ratingExplain = {
+  explain: (ref: string) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain`, "GET"),
+  narrative: (ref: string, actor: string) =>
+    call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/explain/narrative`, "POST", undefined, actor),
+  references: (ref: string) =>
+    call<any[]>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "GET"),
+  referenceTypes: () => call<string[]>("/risk/api/risk/rating/references/types", "GET"),
+  recordReference: (
+    ref: string,
+    body: {
+      referenceType: string; referenceLabel?: string; referenceValue: string;
+      referenceSource?: string; referenceAsOf?: string; justification: string;
+    },
+    actor: string,
+  ) => call<any>(`/risk/api/risk/${encodeURIComponent(ref)}/rating/references`, "POST", body, actor),
+  withdrawReference: (id: number, reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/rating/references/${id}/withdraw`, "POST", { reason }, actor),
+};
+// ---- [R9-F] end ----
+// ---- [R9-K] source-system auto-populate · inbound DMS · news / adverse-media feed ----
+// All three ride the canonical ingestion contract (Envelope → validate/map → idempotency guard)
+// with PUSH (an external caller POSTs a raw vendor payload) and PULL (Helix fetches out). PULL is
+// SIMULATED by default — no `helix.<feed>.base-url` configured means no external egress and a
+// provenance vendor marked `simulated-…`.
+//
+// Governance: an ingested value is ADVISORY with per-field provenance and is NOT the authoritative
+// borrower-profile value. `run` / `pullRegistry` / `pullGst` / `deriveBureau` write ZERO profile
+// fields (the run echoes `profileFieldsWritten: 0`); only `acceptField` — a named human's act —
+// writes one, and only for the field accepted. `reviewNews` dispositions an advisory signal and
+// touches nothing else: no screening hit is created or resolved, no rating/grade/KYC state moves.
+export const sourceFeeds = {
+  // auto-populate the borrower profile
+  run: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate`, "POST", undefined, actor),
+  pullRegistry: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/registry/pull`, "POST", undefined, actor),
+  pullGst: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/gst/pull`, "POST", undefined, actor),
+  deriveBureau: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/autopopulate/bureau`, "POST", undefined, actor),
+  fields: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/autopopulate/fields${all ? "?all=true" : ""}`, "GET"),
+  populatableFields: () =>
+    call<string[]>("/counterparty/api/counterparties/autopopulate/populatable-fields", "GET"),
+  acceptField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/accept`, "POST", { note }, actor),
+  rejectField: (fieldId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/autopopulate/fields/${fieldId}/reject`, "POST", { note }, actor),
+  // inbound DMS — the bytes land in the existing governed document store, with provenance
+  pullDocument: (id: number, docType: string, actor: string) =>
+    call<any>(
+      `/counterparty/api/counterparties/${id}/ingest/document/pull?docType=${encodeURIComponent(docType)}`,
+      "POST", undefined, actor),
+  sourceDocuments: (id: number) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/source-documents`, "GET"),
+  // news / adverse media — advisory signals, never screening
+  pullNews: (id: number, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/ingest/news/pull`, "POST", undefined, actor),
+  news: (id: number, all = false) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/news${all ? "?all=true" : ""}`, "GET"),
+  reviewNews: (signalId: number, disposition: string, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/news/${signalId}/review`, "POST", { disposition, note }, actor),
+};
+// ---- [/R9-K] ----
+// ---- [R9-J] ICR country review — multi-FI tagged, simultaneous renewal ----
+// A country's institutional-credit-risk review across every FI tagged to it by the FI_ICR deal
+// structure tag AND its counterparty country of record, plus the ONE governed action that renews
+// those lines together with a per-FI outcome. Every figure is quoted from limit-service /
+// risk-service; the commentary is advisory and human-confirmed.
+export const icrCountryReview = {
+  countries: () => call<any[]>("/decision/api/icr/countries", "GET"),
+  list: (country?: string) =>
+    call<any[]>(`/decision/api/icr/reviews${country ? `?country=${encodeURIComponent(country)}` : ""}`, "GET"),
+  get: (reviewRef: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}`, "GET"),
+  create: (body: { country: string; jurisdiction?: string; currency?: string; asOf?: string }, actor: string) =>
+    call<any>("/decision/api/icr/reviews", "POST", body, actor),
+  draftCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary`, "POST", undefined, actor),
+  confirmCommentary: (reviewRef: string, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/commentary/confirm`, "POST", undefined, actor),
+  propose: (reviewRef: string, body: { lines: any[]; note?: string }, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/propose`, "POST", body, actor),
+  decide: (reviewRef: string, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/icr/reviews/${encodeURIComponent(reviewRef)}/renewal/decide`, "POST", { note }, actor),
+};
+// ---- [R9-J] end ----
+// ---- [R9-D] appended: Company Rating report (the per-obligor rating DOCUMENT) ----
+// Backed by risk-service GET /api/risk/{ref}/company-rating. Read-only ASSEMBLY: every figure is
+// quoted verbatim from an authoritative row, so the grade/PD/LGD/EAD reconcile field-for-field with
+// risk.rating(ref). A named actor is REQUIRED (the run is stamped into the audit trail) and must
+// hold a report-run role — same governance as reports.run / ratingTransitions.matrix.
+//
+// Sections carry their OWN status so a degraded upstream is visible rather than rendering as absent
+// data: AVAILABLE | NOT_APPLICABLE (the source is healthy but has nothing for this subject, e.g. the
+// deal is not booked so there is no Customer-360) | UNAVAILABLE (the source could not be read). A
+// non-AVAILABLE section's payload field is ALWAYS null — `history` included, which is null rather
+// than [] when it could not be read — so `payload != null` is exactly equivalent to
+// `status === "AVAILABLE"` and an outage can never be mistaken for an empty result.
+export type CompanyRatingSectionStatus = "AVAILABLE" | "NOT_APPLICABLE" | "UNAVAILABLE";
+export type CompanyRatingSection = {
+  key: string; label: string; status: CompanyRatingSectionStatus;
+  source: string; detail: string | null;
+};
+export type CompanyRatingObligor = {
+  counterpartyRef: string | null; counterpartyName: string | null; jurisdiction: string | null;
+  segment: string | null; sector: string | null; facilityType: string | null;
+  requestedAmount: number; currency: string | null; tenorMonths: number;
+  secured: boolean; collateralType: string | null; collateralValue: number; spreadConfirmed: boolean;
+};
+export type CompanyRatingGrade = {
+  modelGrade: string; finalGrade: string; modelScore: number; pd: number; lgd: number; ead: number;
+  gradeSource: string | null; pdSource: string | null; lgdSource: string | null;
+  scorecardSource: string | null; philosophy: string | null; investmentGrade: boolean;
+  ratedAt: string | null; scoringRuns: number;
+};
+export type CompanyRatingFactor = {
+  factor: string; value: number; score: number; weight: number;
+  contribution: number; recomputedContribution: number; contributionShare: number;
+};
+export type CompanyRatingScorecard = {
+  factors: CompanyRatingFactor[]; weightTotal: number; contributionTotal: number;
+  totalScore: number; contributionVariance: number; internallyConsistent: boolean;
+  quantitativeSource: Record<string, any>;
+};
+export type CompanyRatingProvenance = {
+  overridden: boolean; overrideNotches: number; reasonCode: string | null; overrideNote: string | null;
+  overriddenBy: string | null; escalated: boolean; approvalRequired: boolean | null;
+  requiredAuthority: string | null; approvalStatus: string; confirmed: boolean;
+  confirmedBy: string | null; confirmedAt: string | null;
+};
+export type CompanyRatingCapital = {
+  jurisdiction: string | null; exposureClass: string | null; ead: number;
+  baseRiskWeight: number; appliedRiskWeight: number; rwa: number; capitalRequired: number;
+  capitalRatio: number; rwaDensity: number; collateralHaircut: number;
+  securedPortion: number; unsecuredPortion: number;
+  capitalPack: string | null; ecraPack: string | null; computedAt: string | null;
+};
+export type CompanyRatingPricing = {
+  recommendedRate: number; raroc: number; hurdleRaroc: number; belowHurdle: boolean;
+  expectedLoss: number; capitalCharge: number; costOfFundsAmount: number; opexAmount: number;
+  ead: number; computedAt: string | null;
+};
+export type CompanyRatingPeerMetric = {
+  metric: string; label: string; p25: number; p50: number; p75: number; mean: number;
+  count: number; subjectValue: number | null; subjectPercentile: number | null;
+};
+export type CompanyRatingPeers = {
+  basis: string | null; segment: string | null; sector: string | null; cohortSize: number;
+  metrics: CompanyRatingPeerMetric[]; note: string | null;
+};
+export type CompanyRatingMovement = {
+  at: string | null; event: string; source: string; fromGrade: string | null; toGrade: string | null;
+  notches: number | null; reasonCode: string | null; actor: string | null; actorType: string | null;
+  pd: number | null; score: number | null; note: string | null;
+};
+export type CompanyRatingReport = {
+  applicationReference: string; generatedAt: string; generatedBy: string;
+  deterministic: boolean; aiInvolved: boolean; basis: string;
+  obligor: CompanyRatingObligor | null;
+  rating: CompanyRatingGrade;
+  scorecard: CompanyRatingScorecard | null;
+  provenance: CompanyRatingProvenance;
+  capital: CompanyRatingCapital | null;
+  pricing: CompanyRatingPricing | null;
+  peers: CompanyRatingPeers | null;
+  obligorRollup: Record<string, any> | null;
+  history: CompanyRatingMovement[] | null;
+  sections: CompanyRatingSection[];
+};
+export const companyRating = {
+  get: (ref: string, actor: string) =>
+    call<CompanyRatingReport>(
+      `/risk/api/risk/${encodeURIComponent(ref)}/company-rating`, "GET", undefined, actor),
+};
+// ---- [R9-D] end
+// ---- [R9-H] advanced collateral journey ---------------------------------------------------
+// Obligor-level holdings (a collateral that exists outside any single deal), multi-borrower /
+// multi-deal allocation under a server-enforced over-allocation cap, climate attributes
+// (advisory -> human-confirmed, SoD), cash margin for derivatives with its own lien/mark
+// treatment, and the ADVISORY pre/post-disbursement monitoring register + collateral 360.
+//
+// Nothing here moves Collateral.marketValue on an existing holding: that figure still moves only
+// through origination.colRevalue -> origination.colReviewRevaluation (the human apply-gate).
+export const collateralJourney = {
+  // holdings
+  createHolding: (body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings`, "POST", body, actor),
+  holdings: (counterpartyRef: string) =>
+    call<any[]>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/holdings`, "GET"),
+  holding: (collateralId: number) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}`, "GET"),
+  deleteHolding: (collateralId: number, actor: string) =>
+    call<void>(`/origination/api/collateral-journey/holdings/${collateralId}`, "DELETE", undefined, actor),
+  // allocation across borrowers / deals — the cap is enforced server-side
+  allocate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/allocations`, "POST", body, actor),
+  allocations: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/allocations`, "GET"),
+  reallocate: (allocationId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/allocations/${allocationId}`, "PATCH", body, actor),
+  releaseAllocation: (allocationId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/allocations/${allocationId}/release`, "POST", body, actor),
+  // The haircut sets the allocation cap, so it has its own endpoint that re-checks the live
+  // allocations — the descriptive PATCH refuses it on an obligor-level holding.
+  changeHaircut: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/haircut`, "PATCH", body, actor),
+  // Revaluations raised against ONE holding. The application-scoped listing cannot show an
+  // obligor-level holding's rows, so a PENDING movement would otherwise be invisible.
+  holdingRevaluations: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/revaluations`, "GET"),
+  // climate risk: advisory capture -> confirm by a DIFFERENT named human
+  captureClimate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/climate`, "POST", body, actor),
+  confirmClimate: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/climate/confirm`, "POST", body, actor),
+  // insurance cover (feeds the INSURANCE_EXPIRY trigger)
+  captureInsurance: (collateralId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/insurance`, "POST", body, actor),
+  // cash margin for derivatives
+  lodgeCashMargin: (body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins`, "POST", body, actor),
+  cashMargin: (marginId: number) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}`, "GET"),
+  markMargin: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/mark`, "POST", body, actor),
+  deleteCashMargin: (marginId: number, actor: string) =>
+    call<void>(`/origination/api/collateral-journey/cash-margins/${marginId}`, "DELETE", undefined, actor),
+  markLien: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/lien`, "POST", body, actor),
+  releaseLien: (marginId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/cash-margins/${marginId}/lien/release`, "POST", body, actor),
+  // monitoring (advisory, SYSTEM-stamped; thresholds come from the COLLATERAL_MASTER)
+  scanObligor: (counterpartyRef: string, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/monitoring/scan`, "POST", undefined, actor),
+  scanApplication: (ref: string, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/applications/${encodeURIComponent(ref)}/monitoring/scan`, "POST", undefined, actor),
+  scanHolding: (collateralId: number, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/holdings/${collateralId}/monitoring/scan`, "POST", undefined, actor),
+  holdingTriggers: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-journey/holdings/${collateralId}/monitoring`, "GET"),
+  obligorTriggers: (counterpartyRef: string) =>
+    call<any[]>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/monitoring`, "GET"),
+  acknowledgeTrigger: (itemId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/monitoring/${itemId}/acknowledge`, "POST", body, actor),
+  closeTrigger: (itemId: number, body: any, actor: string) =>
+    call<any>(`/origination/api/collateral-journey/monitoring/${itemId}/close`, "POST", body, actor),
+  // Drops origination's TTL-cached master listings so a freshly re-authored COLLATERAL_MASTER
+  // threshold moves the trigger on the next scan rather than up to a minute later.
+  refreshConfig: (actor: string) =>
+    call<any>(`/origination/api/collateral-journey/config/refresh`, "POST", undefined, actor),
+  // collateral 360 for one obligor
+  obligor360: (counterpartyRef: string) =>
+    call<any>(`/origination/api/collateral-journey/obligors/${encodeURIComponent(counterpartyRef)}/360`, "GET"),
+};
+// ---- end [R9-H] --------------------------------------------------------------------------
+
+// ---- [R10-A] rating modifiers — deterministic, policy-bounded, HUMAN-confirmed ------------
+// Appended as one fenced block at the END of the file so parallel units merge without conflict.
+// NOT an AI surface: the notch is computed from the RATING_MODIFIER_POLICY master plus the deal's
+// own captured data, and only a confirm by a DIFFERENT named human moves the grade of record.
+
+/** One modifier row, exactly as risk-service persists it (no field is derived client-side). */
+export type RatingModifierRow = {
+  id: number;
+  applicationReference: string;
+  ratingId: number;
+  kind: "PARENT_SUPPORT" | "GOVERNMENT_SUPPORT" | "GUARANTEE_SUPPORT" | "CREDIT_POLICY" | string;
+  status: "PROPOSED" | "CONFIRMED" | "REJECTED" | "SUPERSEDED" | string;
+  /** Canonical convention: POSITIVE = DOWNGRADE, negative = uplift (MasterScale.downgradeNotches). */
+  notchAdjustment: number;
+  requestedNotches: number;
+  capApplied: boolean;
+  direction: "UPGRADE" | "DOWNGRADE" | string;
+  gradeBefore: string;
+  gradeAfter: string;
+  modelGradeAtPropose: string;
+  pdBefore: number;
+  pdAfter?: number | null;
+  reasonCode?: string | null;
+  note?: string | null;
+  creditedParties?: string[] | null;
+  policyMasterType: string;
+  policyRecordKey: string;
+  policyJurisdiction?: string | null;
+  policyVersion: number;
+  inputs?: Record<string, any> | null;
+  proposedBy: string;
+  proposedAt?: string | null;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  decisionNote?: string | null;
+  supersededAt?: string | null;
+  supersededReason?: string | null;
+};
+
+export type RatingModifierPolicyView = {
+  masterType: string;
+  recordKey: string;
+  jurisdiction?: string | null;
+  version: number;
+  payload: Record<string, any>;
+};
+
+/**
+ * The CONFIRMED, maker-checker'd modifier uplift a re-score or an override would WITHDRAW (or, on
+ * the audit trail, has just withdrawn). `count` 0 means no CONFIRMED adjustment is at stake — the
+ * field is always present, so an empty answer is never indistinguishable from a missing one, and it
+ * never speaks for PROPOSED rows (those have moved nothing; a re-score refuses their confirm
+ * instead). `notches` / `upliftNotches` are canonical (positive = DOWNGRADE), so withdrawn uplift
+ * reads NEGATIVE — and only a negative `upliftNotches` is an actual loss.
+ */
+export type RatingModifierWithdrawal = {
+  count: number;
+  notches: number;
+  upliftNotches: number;
+  modifierIds: number[];
+  kinds: string[];
+  /** Guarantors / supporters whose credit enhancement stops counting (and becomes re-bankable). */
+  parties: string[];
+  /** The named humans whose sign-off the withdrawal sets aside. */
+  confirmedBy: string[];
+};
+
+export type RatingModifierBoard = {
+  applicationReference: string;
+  jurisdiction: string;
+  segment: string;
+  rating: {
+    ratingId: number;
+    segment: string;
+    modelScore: number;
+    modelGrade: string;
+    finalGrade: string;
+    pd: number;
+    lgd: number;
+    ead: number;
+    overridden: boolean;
+    overrideNotches: number;
+    confirmed: boolean;
+    modifierNotches?: number | null;
+  };
+  policy: RatingModifierPolicyView | null;
+  modifiers: RatingModifierRow[];
+  /** What a re-score / override issued right now would withdraw — the warning BEFORE the loss. */
+  withdrawalAtRisk: RatingModifierWithdrawal;
+};
+
+/**
+ * The receipt shown to the human who just withdrew CONFIRMED rating-modifier uplift, or null when
+ * nothing was withdrawn.
+ *
+ * Shared deliberately. There are THREE places a grade of record can be moved absolutely — the
+ * re-score button, and the two override call sites (DealWorkspace's override dialog and Risk Lab's
+ * override panel) — and originally only the re-score said out loud what it had just set aside. An
+ * independent reviewer flagged the asymmetry: the override path is the one the policy rationale is
+ * actually written about, since a CRO override is precisely where sign-off gets overruled, and it
+ * was the half with no warning before and no receipt after. Three copies of this sentence would
+ * have drifted, so there is one.
+ */
+export function withdrawalNotice(w: RatingModifierWithdrawal | undefined | null): string | null {
+  if (!w?.count) return null;
+  return `${w.count} CONFIRMED rating modifier(s) WITHDRAWN`
+    + (w.upliftNotches ? ` (${w.upliftNotches} notch of uplift no longer applies)` : "")
+    + (w.confirmedBy?.length ? `; sign-off by ${w.confirmedBy.join(", ")} set aside` : "")
+    + ". The rows are retained SUPERSEDED and the withdrawal is on the audit trail.";
+}
+
+export const ratingModifiers = {
+  board: (reference: string) =>
+    call<RatingModifierBoard>(`/risk/api/rating-modifiers/${encodeURIComponent(reference)}`, "GET"),
+  // Propose COMPUTES and persists; it moves nothing until a different human confirms.
+  propose: (reference: string, body: { kind: string; reasonCode?: string; parentApplicationReference?: string; note?: string }, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${encodeURIComponent(reference)}/propose`, "POST", body, actor),
+  confirm: (id: number, note: string | undefined, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${id}/confirm`, "POST", { note }, actor),
+  reject: (id: number, note: string | undefined, actor: string) =>
+    call<RatingModifierRow>(`/risk/api/rating-modifiers/${id}/reject`, "POST", { note }, actor),
+  policy: (jurisdiction?: string, segment?: string) =>
+    call<RatingModifierPolicyView>(
+      `/risk/api/rating-modifiers/policy/resolve?jurisdiction=${encodeURIComponent(jurisdiction || "")}`
+      + `&segment=${encodeURIComponent(segment || "")}`, "GET"),
+  pending: () => call<RatingModifierRow[]>(`/risk/api/rating-modifiers/queue/pending`, "GET"),
+};
+// ---- end [R10-A] --------------------------------------------------------------------------
+// ---- [R10-C] spreading depth: the downloadable financial spread ------------------------------
+// The export is served as an attachment (Content-Disposition) and the gateway wants the bearer
+// token, so a plain <a href> cannot fetch it — this reuses `printing.downloadFile`, the proven
+// blob-download path, which forwards Authorization + X-Actor and honours the server-supplied
+// filename. The CSV prints the ANALYSIS API's own figures (reported · annualised · presentation
+// side by side, with both FX rates and the annualisation factor on every row); nothing is
+// recomputed for the download, so the spreadsheet a committee marks up cannot disagree with the
+// screen. The GET is audited server-side as SPREAD_EXPORT_GENERATED.
+export const spreadExport = {
+  path: (ref: string) => `/origination/api/applications/${encodeURIComponent(ref)}/spread/export`,
+  download: (ref: string, actor: string, notify?: (m: string, err?: boolean) => void) =>
+    printing.downloadFile(spreadExport.path(ref), actor, notify),
+};
+// ---- end [R10-C] -----------------------------------------------------------------------------
+// ---- [R10-D] RAROC roll-ups (facility -> transaction -> CIF -> group) ---------------------
+// A DETERMINISTIC surface. It QUOTES figures and never recomputes them, and it publishes THREE
+// families that must not be blurred:
+//   * ofRecord  — the AUTHORITATIVE aggregate (each deal's own PricingResult + CapitalResult,
+//                 quoted verbatim and summed from TRANSACTION upward). Quote this one.
+//   * projected — risk-service's GRANULAR per-facility detail. Deterministic, but risk-service
+//                 states its sum need not equal the aggregate, so it carries authoritative=false.
+//   * existing  — the booked / drawn position (exposure book + RAROC tracking + limit ledger).
+// An unreadable upstream is a 502, never an empty roll-up.
+export type RarocQuotedSource = {
+  system: string; artifact: string; recordId: string | null;
+  version: string | null; asOf: string | null;
+};
+export type RarocProjectedFigures = {
+  nominalAmount: number; ead: number; rwa: number; expectedLoss: number; capitalCharge: number;
+  raroc: number; recommendedRate: number; hurdleRaroc: number;
+  rarocBasis: string; rateBasis: string;
+  belowHurdleFacilities: number; facilityCount: number;
+  authoritative: boolean; note: string;
+};
+export type RarocOfRecordFigures = {
+  ead: number; rwa: number; capitalRequired: number; expectedLoss: number; capitalCharge: number;
+  costOfFundsAmount: number; opexAmount: number;
+  raroc: number; recommendedRate: number; hurdleRaroc: number;
+  rarocBasis: string; rateBasis: string;
+  belowHurdleTransactions: number; transactionCount: number;
+  eadDeltaVsGranular: number; rwaDeltaVsGranular: number; rarocDeltaVsGranular: number;
+  authoritative: boolean; note: string;
+};
+export type RarocExistingFigures = {
+  sanctioned: number; utilised: number; available: number;
+  utilisationCoveredFacilities: number; utilisationFacilities: number;
+  bookedEad: number | null; bookedRwa: number | null; bookedCapitalRequired: number | null;
+  actualRaroc: number | null; actualRarocBasis: string;
+  actualRarocCoveredTransactions: number; transactionCount: number;
+  /** Always LEDGER_BASE_CURRENCY_BOOKED_NODE_CURRENCY: the ledger figures (sanctioned /
+   *  utilised / available) are platform BASE currency, the booked figures are the node's own
+   *  currency. The block deliberately mixes the two rather than converting either. */
+  currencyBasis: string;
+  /** WHICH ledger balance `utilised` is — OUTSTANDING (current, revolving), CUMULATIVE_DRAWN
+   *  (gross lifetime, non-revolving), MIXED (both kinds inside a parent's total) or NONE. A
+   *  facility whose revolving flag the ledger did not publish is not covered at all; it sits in
+   *  the LEDGER_UTILISATION_BASIS_UNKNOWN bucket. */
+  utilisationBasis: string;
+  granularityNote: string;
+};
+export type RarocVariance = {
+  eadDelta: number | null; rwaDelta: number | null; capitalDelta: number | null;
+  rarocDelta: number | null; utilisationRate: number;
+  /** NULL where any covered facility's ledger balances are not provably in the currency its EAD
+   *  is quoted in (the MIXED_CURRENCY_LEDGER bucket names them) — the roll-up withholds the ratio
+   *  rather than dividing a base-currency balance by an own-currency EAD. A guarded 0 still means
+   *  the ledger covers nothing beneath the node. */
+  drawdownRate: number | null;
+  comparable: boolean; note: string;
+};
+export type RarocDealQuoted = {
+  grade: string | null; pd: number; lgd: number;
+  ratingEad: number; capitalEad: number; capitalRwa: number; capitalRequired: number;
+  exposureClass: string | null;
+  pricingEad: number; expectedLoss: number; capitalCharge: number;
+  costOfFundsAmount: number; opexAmount: number;
+  recommendedRate: number; raroc: number; hurdleRaroc: number; belowHurdle: boolean;
+  bookedEad: number; bookedRwa: number; bookedCapitalRequired: number;
+  granularEadDelta: number; granularRwaDelta: number; granularRarocDelta: number;
+  note: string;
+};
+export type RarocRollupNode = {
+  level: string; nodeRef: string; label: string; parentRef: string | null;
+  grade: string | null; currency: string | null;
+  transactionCount: number; facilityCount: number;
+  projected: RarocProjectedFigures;
+  ofRecord: RarocOfRecordFigures | null;
+  existing: RarocExistingFigures;
+  variance: RarocVariance;
+  dealQuoted: RarocDealQuoted | null;
+  sources: RarocQuotedSource[]; children: RarocRollupNode[];
+};
+export type RarocLevelSummary = {
+  level: string; nodeCount: number;
+  projected: RarocProjectedFigures;
+  ofRecord: RarocOfRecordFigures | null;
+  existing: RarocExistingFigures;
+  variance: RarocVariance;
+};
+export type RarocExcludedBucket = {
+  reason: string; label: string; scope: string; level: string; count: number; amount: number;
+};
+export type RarocGradeBand = {
+  grade: string; transactionCount: number;
+  granularEad: number; granularCapitalCharge: number; granularRaroc: number;
+  ofRecordEad: number; ofRecordCapitalCharge: number; ofRecordRaroc: number;
+  ofRecordRarocBasis: string;
+  bookedEad: number | null; actualRaroc: number | null;
+};
+export type RarocRollupView = {
+  basis: string; output: string; population: string; note: string;
+  authoritativeFamily: string;
+  groupRef: string | null; counterpartyRef: string | null; reference: string | null;
+  ladder: string[];
+  levels: RarocLevelSummary[];
+  tree: RarocRollupNode[];
+  gradeBands: RarocGradeBand[];
+  excluded: RarocExcludedBucket[]; excludedCount: number; excludedAmount: number;
+  scannedTransactions: number; scannedBookedEad: number;
+  rolledTransactions: number; rolledFacilities: number;
+  maxTransactions: number;
+  sources: RarocQuotedSource[];
+  deterministic: boolean; quotedNotRecomputed: boolean; computedAt: string;
+};
+export const rarocRollup = {
+  // A named actor is REQUIRED (the run is stamped into the append-only audit trail) and must hold
+  // a report-run role — same governance as reports.run and ratingTransitions.matrix.
+  view: (actor: string, q?: {
+    groupRef?: string; counterpartyRef?: string; reference?: string;
+    output?: "DETAILED" | "SUMMARY";
+  }) => {
+    const p = new URLSearchParams();
+    if (q?.groupRef) p.set("groupRef", q.groupRef);
+    if (q?.counterpartyRef) p.set("counterpartyRef", q.counterpartyRef);
+    if (q?.reference) p.set("reference", q.reference);
+    if (q?.output) p.set("output", q.output);
+    const qs = p.toString();
+    return call<RarocRollupView>(
+      "/portfolio/api/raroc-rollup" + (qs ? `?${qs}` : ""), "GET", undefined, actor);
+  },
+};
+// ---- [R10-D] end ---------------------------------------------------------------------------
+// ---- [R10-E] appended: standalone RAROC workflow (risk-service, /api/raroc-cases).
+// A RAROC case exists WITHOUT a LoanApplication — it prices a prospective transaction that has no
+// deal yet. Its figures are DETERMINISTIC (the same CapitalEngine / PricingEngine / FtpService the
+// deal path calls); opening, re-quoting, attaching and withdrawing are named-human transitions.
+// Pricing a case never creates or moves a booked deal's PricingResult / CapitalResult.
+export type RarocCaseInputs = {
+  counterpartyRef?: string;
+  counterpartyName?: string;
+  jurisdiction?: string;
+  segment?: string;
+  sector?: string;
+  facilityType?: string;
+  requestedAmount?: number;
+  currency?: string;
+  tenorMonths?: number;
+  collateralType?: string;
+  collateralValue?: number;
+  secured?: boolean;
+  repaymentProfile?: string;
+  moratoriumMonths?: number;
+  limitReference?: string;
+  limitHeadroom?: number;
+  guarantorName?: string;
+  guaranteeAmount?: number;
+  groupReference?: string;
+  groupName?: string;
+  assumedGrade?: string;
+  ratingSource?: "ASSUMED" | "QUOTED" | "DEAL_RATING";
+  assumedDscr?: number;
+  dueDiligenceDone?: boolean;
+  notes?: string;
+};
+
+export type RarocCaseRow = {
+  id: number;
+  caseRef: string;
+  /** NULL until a human attaches the case — a standalone case has no deal. */
+  applicationReference: string | null;
+  /** Where the inputs were copied from on the "from CP" path (provenance, not ownership). */
+  seededFromReference: string | null;
+  inputSource: "MANUAL" | "APPLICATION";
+  status: "DRAFT" | "PRICED" | "ATTACHED" | "WITHDRAWN";
+  counterpartyRef?: string | null;
+  counterpartyName?: string | null;
+  jurisdiction: string;
+  segment: string;
+  sector?: string | null;
+  facilityType: string;
+  requestedAmount: number;
+  currency: string;
+  tenorMonths: number;
+  collateralType?: string | null;
+  collateralValue: number;
+  secured: boolean;
+  repaymentProfile?: string | null;
+  moratoriumMonths: number;
+  limitReference?: string | null;
+  limitHeadroom: number;
+  guarantorName?: string | null;
+  guaranteeAmount: number;
+  groupReference?: string | null;
+  groupName?: string | null;
+  assumedGrade: string;
+  ratingSource: "ASSUMED" | "QUOTED" | "DEAL_RATING";
+  assumedDscr: number;
+  dueDiligenceDone: boolean;
+  pd: number;
+  lgd: number;
+  pricingEad: number;
+  capitalEad: number;
+  exposureClass?: string | null;
+  appliedRiskWeight: number;
+  rwa: number;
+  capitalRequired: number;
+  capitalRatio: number;
+  expectedLoss: number;
+  capitalCharge: number;
+  costOfFundsAmount: number;
+  opexAmount: number;
+  recommendedRate: number;
+  raroc: number;
+  hurdleRaroc: number;
+  belowHurdle: boolean;
+  capitalTrace?: Record<string, any> | null;
+  pricingBreakdown?: Record<string, any> | null;
+  pricingDetail?: Record<string, any> | null;
+  /** The pricer's own note. Three separate columns so no transition erases another's rationale. */
+  notes?: string | null;
+  attachNote?: string | null;
+  withdrawReason?: string | null;
+  createdBy: string;
+  pricedBy?: string | null;
+  attachedBy?: string | null;
+  pricedAt?: string | null;
+  attachedAt?: string | null;
+  createdAt?: string | null;
+};
+
+export const rarocCases = {
+  list: (filter?: { applicationReference?: string; seededFrom?: string }) => {
+    const q = new URLSearchParams();
+    if (filter?.applicationReference) q.set("applicationReference", filter.applicationReference);
+    if (filter?.seededFrom) q.set("seededFrom", filter.seededFrom);
+    const qs = q.toString();
+    return call<RarocCaseRow[]>(`/risk/api/raroc-cases${qs ? "?" + qs : ""}`, "GET");
+  },
+  get: (caseRef: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}`, "GET"),
+  /** `seedFromApplicationReference` is optional — omit it for a fully standalone case. */
+  open: (body: { seedFromApplicationReference?: string; inputs?: RarocCaseInputs }, actor: string) =>
+    call<RarocCaseRow>("/risk/api/raroc-cases", "POST", body, actor),
+  updateInputs: (caseRef: string, inputs: RarocCaseInputs, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/inputs`, "PUT", { inputs }, actor),
+  price: (caseRef: string, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/price`, "POST", undefined, actor),
+  attach: (caseRef: string, body: { applicationReference: string; note?: string }, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/attach`, "POST", body, actor),
+  withdraw: (caseRef: string, reason: string, actor: string) =>
+    call<RarocCaseRow>(`/risk/api/raroc-cases/${encodeURIComponent(caseRef)}/withdraw`, "POST", { reason }, actor),
+};
+// ---- [R10-E] end
+// ---- [R10-J] model repository + Model Builder pre-submit gates -----------------------------
+// Read-only, config-service. AUTHORING itself stays on the generic master engine
+// (`masters.submit` / `masters.approve`), so a scoring model goes through exactly the same
+// maker-checker + SoD path as every other master; these endpoints only tell the author what the
+// authoring gate and the resolver would do with what they have composed.
+
+/** Two-tier findings from the MODEL_DEFINITION authoring gate: errors refuse, warnings inform. */
+export type ModelValidationReport = { ok: boolean; errors: string[]; warnings: string[] };
+
+/** One authored model definition as the repository presents it (selector + where it resolves). */
+export type ModelRepositoryRow = {
+  id: number; recordKey: string; jurisdiction?: string; version: number; status: string;
+  maker?: string; checker?: string; comment?: string;
+  modelKey?: string; displayName?: string; selector?: Record<string, unknown>;
+  ratingModelOfRecord: boolean; sectionCount: number; parameterCount: number;
+  scoredParameterCount: number; standardisedScale: boolean; externalAgency?: string;
+  targets: string; resolvesFor: string; live: boolean; shadowedBy?: string;
+  tiedWith: string[]; findings: string[]; notes: string[];
+};
+
+/** What the resolver does with a selector today, and what a new record on it would do. */
+export type ModelSelectorPreview = {
+  profile: { jurisdiction?: string; sector?: string; segment?: string };
+  resolvesToday?: string; resolvesTodayVersion?: number; resolvesTodayModelKey?: string;
+  // REPUBLISHES_SELF / NARROWS_OWN_COVERAGE are the self-edit verdicts: the incumbent for this
+  // profile IS the record being edited, so it is neither shadowed nor a tie — the only question is
+  // whether the new selector still covers everything the live version covered.
+  outcome: "TIE" | "SUPERSEDES_BY_VERSION" | "FIRST_MATCH" | "WINS_MORE_SPECIFIC" | "SHADOWED"
+    | "REPUBLISHES_SELF" | "NARROWS_OWN_COVERAGE";
+  ambiguous: boolean; tiedWith: string[]; prospectiveVersion: number; message: string;
+};
+
+/** The governed ladders a model's scale block must be authored against. */
+export type ModelScales = {
+  masterScale: string[];
+  agencies: { key: string; name: string; scale: string[] }[];
+};
+
+export const modelRepo = {
+  list: () => call<ModelRepositoryRow[]>("/config/api/models/repository", "GET"),
+  validate: (recordKey: string, payload: unknown) =>
+    call<ModelValidationReport>("/config/api/models/validate", "POST", { recordKey, payload }),
+  selectorPreview: (sel: {
+    jurisdiction?: string; sector?: string; segment?: string;
+    recordKey?: string; recordJurisdiction?: string;
+  }) => {
+    const q = new URLSearchParams();
+    Object.entries(sel).forEach(([k, v]) => { if (v) q.set(k, v); });
+    return call<ModelSelectorPreview>(`/config/api/models/selector-preview?${q.toString()}`, "GET");
+  },
+  scales: () => call<ModelScales>("/config/api/models/scales", "GET"),
+};
+// ---- end [R10-J] --------------------------------------------------------------------------

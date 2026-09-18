@@ -1,5 +1,6 @@
 package com.helix.common.export;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
@@ -66,5 +67,74 @@ public final class Export {
     public record CrmCaseStatusRecord(String subjectType, String subjectRef, String caseRef, String stage,
                                       String status, String decision, String decisionBy, String decisionAt,
                                       String comments) {
+    }
+
+    // ================= ready APIs: rating · credit proposal · limits · RAROC =================
+    //
+    // The four records below differ from every record above in ONE way that governs their whole
+    // design: the figures they carry are authoritative in ANOTHER service, so the producing feed
+    // QUOTES its source of truth over RestClient and copies each value verbatim — never rounded,
+    // never re-derived. A downstream consumer and a Helix screen can then never disagree, and the
+    // e2e proves it by fetching the source again and comparing for exact equality.
+
+    /**
+     * Rating feed — the authoritative obligor rating of record (grade / PD / LGD / EAD) with the
+     * capital figures computed from it, quoted from risk-service. Deterministic: no advisory
+     * overlay (RAG band, macro impact) is ever exported here, because none of them moves the
+     * authoritative grade.
+     *
+     * <p>{@code rwa} / {@code capitalRequired} are boxed deliberately: a deal whose capital has
+     * not been projected yet exports {@code null}, never a fabricated {@code 0.0} a downstream
+     * consumer would read as "no capital required".</p>
+     */
+    public record RatingRecord(String obligorRef, String name, String applicationRef, String jurisdiction,
+                               String segment, String grade, String originationGrade, double pd, double lgd,
+                               double ead, Double rwa, Double capitalRequired, String exposureClass,
+                               String currency, String asOf) {
+    }
+
+    /**
+     * Credit-proposal feed — one line per credit proposal of record (the CAM / committee memo) with
+     * the named-human decision taken on it, quoted from decision-service. The decision fields stay
+     * null while the deal is routed-but-undecided; they are never inferred, and {@code amount} /
+     * {@code raroc} are boxed so an undecided proposal exports {@code null} rather than a
+     * fabricated zero.
+     */
+    public record CreditProposalRecord(String applicationRef, String obligorRef, String counterpartyName,
+                                       Long proposalId, int proposalVersion, String format, String generatedBy,
+                                       String generatedAt, String requiredAuthority, String decisionStatus,
+                                       String outcome, String decidedBy, String deciderRole, String decidedAt,
+                                       Double amount, String currency, String grade, Double raroc,
+                                       String asOf) {
+    }
+
+    /**
+     * Limits feed — one line per node of the sanctioned limit tree (obligor root, facilities,
+     * sub-limits), quoted from limit-service, so a product processor downstream enforces exactly
+     * the Helix structure.
+     *
+     * <p>The money fields are {@link BigDecimal}, not {@code double}, because limit-service's own
+     * ledger is {@code BigDecimal(22,2)}: quoting through a double would change the scale on the
+     * wire ({@code 1000.00} → {@code 1000.0}) and lose precision on a very large sanction, which
+     * would break the "verbatim" contract this feed exists to keep.</p>
+     */
+    public record LimitLineRecord(String lineRef, String obligorRef, String applicationRef, String facilityRef,
+                                  int level, String parentRef, String code, String productType,
+                                  String classification, boolean revolving, boolean fungible,
+                                  String interchangeableGroup, BigDecimal sanctionedAmount,
+                                  BigDecimal baseAmount, BigDecimal outstanding, BigDecimal cumulativeDrawn,
+                                  BigDecimal reserved, String currency, String status, String expiryDate,
+                                  String asOf) {
+    }
+
+    /**
+     * RAROC feed — the risk-adjusted-return figures of record per deal, quoted from risk-service's
+     * authoritative {@code PricingResult}. The advisory optimiser and the concession-approval
+     * sub-workflow never move those numbers, so the feed carries the pricing OF RECORD only.
+     */
+    public record RarocRecord(String applicationRef, String obligorRef, String name, String segment,
+                              double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
+                              double expectedLoss, double capitalCharge, double costOfFundsAmount,
+                              double opexAmount, double ead, String currency, String asOf) {
     }
 }

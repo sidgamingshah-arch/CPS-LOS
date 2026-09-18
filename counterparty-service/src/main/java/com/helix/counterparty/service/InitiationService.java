@@ -1,6 +1,7 @@
 package com.helix.counterparty.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.notify.NotificationService;
 import com.helix.common.util.References;
 import com.helix.common.validate.ConfigValidator;
 import com.helix.common.web.ApiException;
@@ -16,6 +17,8 @@ import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.entity.ExternalCheck;
 import com.helix.counterparty.repo.CounterpartyRepository;
 import com.helix.counterparty.repo.ExternalCheckRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,16 +63,39 @@ public class InitiationService {
     private final AuditService audit;
     private final ConfigValidator validator;
     private final com.helix.common.rbac.ActorDirectory roles;
+    private final NotificationService notifications;
+
+    private static final Logger log = LoggerFactory.getLogger(InitiationService.class);
 
     public InitiationService(CounterpartyRepository repository, ExternalCheckRepository checks,
                              ConfigMasterClient config, AuditService audit, ConfigValidator validator,
-                             com.helix.common.rbac.ActorDirectory roles) {
+                             com.helix.common.rbac.ActorDirectory roles,
+                             NotificationService notifications) {
         this.repository = repository;
         this.checks = checks;
         this.config = config;
         this.audit = audit;
         this.validator = validator;
         this.roles = roles;
+        this.notifications = notifications;
+    }
+
+    /**
+     * Fail-soft enqueue for the failure that actually happens in production: the transport cannot
+     * deliver. That never reaches this catch — the row is persisted FAILED and the caller's
+     * transaction still commits.
+     *
+     * <p><b>Not a blanket guarantee.</b> {@code enqueue} runs in the CALLER's transaction
+     * (propagation REQUIRED; {@code REQUIRES_NEW} deadlocks the one-connection SQLite pool), so a
+     * PERSISTENCE-layer failure has already marked the transaction rollback-only and this catch
+     * cannot save the approval — it absorbs template/routing faults, not that.
+     */
+    private void safeNotify(NotificationService.Enqueue cmd, String actor) {
+        try {
+            notifications.enqueue(cmd, actor);
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({})", cmd.eventType(), e.getMessage());
+        }
     }
 
     @Transactional
@@ -319,10 +345,17 @@ public class InitiationService {
         audit.human(actor, "OBLIGOR_CREATED", "Counterparty", saved.getReference(),
                 "Prospect approved into obligor %s".formatted(saved.getLegalName()),
                 Map.of("externalId", saved.getExternalId(), "rm", String.valueOf(saved.getRmId())));
-        // Notification (template-driven, logged as a SYSTEM action — no SMTP integration here).
-        audit.engine("NOTIFICATION_SENT", "Counterparty", saved.getReference(),
-                "EMAIL_TEMPLATE OBLIGOR_APPROVED -> RM %s, Group RM".formatted(saved.getRmId()),
-                Map.of("template", "OBLIGOR_APPROVED", "rm", String.valueOf(saved.getRmId())));
+        // A REAL notification through the governed path (EMAIL_TEMPLATE + NOTIFICATION_ROUTE +
+        // transport router). This previously stamped an audit line merely NAMING the template and
+        // enqueued nothing: the RM who now owns a live obligor was never told it went active.
+        safeNotify(new NotificationService.Enqueue("OBLIGOR_APPROVED", "OBLIGOR_APPROVED",
+                "Counterparty", saved.getReference(),
+                "obligor-approved:" + saved.getReference(), saved.getJurisdiction(),
+                Map.of("borrower", saved.getLegalName() == null ? "" : saved.getLegalName(),
+                        "reference", saved.getReference(),
+                        "rm", String.valueOf(saved.getRmId()),
+                        "externalId", String.valueOf(saved.getExternalId())),
+                null), actor);
         return saved;
     }
 

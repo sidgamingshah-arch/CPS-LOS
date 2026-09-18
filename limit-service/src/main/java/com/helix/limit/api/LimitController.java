@@ -7,6 +7,7 @@ import com.helix.limit.dto.Dtos.ExposureCheckResult;
 import com.helix.limit.dto.Dtos.ExtendRequest;
 import com.helix.limit.dto.Dtos.FreezeRequest;
 import com.helix.limit.dto.Dtos.NodeView;
+import com.helix.limit.dto.Dtos.RevolvingReresolution;
 import com.helix.limit.dto.Dtos.TreeView;
 import com.helix.limit.dto.Dtos.UtilisationRequest;
 import com.helix.limit.dto.Dtos.UtilisationResponse;
@@ -91,6 +92,20 @@ public class LimitController {
     public com.helix.limit.entity.LimitNode byFacility(@RequestParam String applicationRef,
                                                        @RequestParam String facilityRef) {
         return limits.nodeByFacility(applicationRef, facilityRef);
+    }
+
+    /**
+     * Re-resolve revolving PROVENANCE for a deal's limit tree against the governed
+     * {@code FACILITY_MASTER} as it stands now — the way back from a node whose revolving-ness
+     * nobody could determine when the tree was built (config-service unreachable, or the product
+     * not yet authored). Only ever adopts a governed answer; never overrules a human's explicit
+     * flag, and changes nothing at all when config cannot be read. Idempotent.
+     */
+    @PostMapping("/by-application/{applicationRef}/revolving/reresolve")
+    public RevolvingReresolution reresolveRevolving(
+            @PathVariable String applicationRef,
+            @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor) {
+        return limits.reresolveRevolving(applicationRef, actor);
     }
 
     /** Re-sync a facility node after an approved post-sanction amendment (absolute targets; retry-safe). */

@@ -14,8 +14,13 @@ import java.util.List;
 
 /**
  * Outbound canonical export feeds — ERM (obligor risk), Finance/GL (provision
- * entries), CPR (portfolio composition). Idempotent per as-of day; each batch holds
- * the full canonical envelope and is examiner-retrievable.
+ * entries), CPR (portfolio composition), CRILC (RBI large credits), plus the ready APIs that
+ * push the RATING, CREDIT PROPOSAL, LIMITS and RAROC of record downstream. Idempotent per as-of
+ * day; each batch holds the full canonical envelope and is examiner-retrievable.
+ *
+ * <p>The last four QUOTE a figure owned by another service (risk / decision / limit) and are
+ * fail-loud: if a source of truth cannot be read the endpoint answers {@code 502} and NO batch is
+ * persisted, because a downstream consumer cannot tell an empty reporting day from an outage.</p>
  */
 @RestController
 @RequestMapping("/api/exports")
@@ -50,6 +55,47 @@ public class ExportController {
     @PostMapping("/crilc")
     public ExportBatch crilc(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
         return exports.generateCrilc(actor);
+    }
+
+    // ---------------------------------------------------------------- ready APIs (rating / CP / limits / RAROC)
+
+    /**
+     * RATING feed — the authoritative grade / PD / LGD / EAD and the capital result computed from
+     * it, quoted from risk-service for every booked exposure. 502 (no batch) if risk-service or a
+     * rating of record cannot be read.
+     */
+    @PostMapping("/rating")
+    public ExportBatch rating(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
+        return exports.generateRating(actor);
+    }
+
+    /**
+     * CREDIT PROPOSAL feed — every credit proposal of record with the named-human decision taken
+     * on it, quoted from decision-service and pushed back to the originating CRM. 502 (no batch)
+     * if decision-service cannot be read.
+     */
+    @PostMapping("/credit-proposal")
+    public ExportBatch creditProposal(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
+        return exports.generateCreditProposal(actor);
+    }
+
+    /**
+     * LIMITS feed — the sanctioned limit tree of every booked deal, quoted from limit-service and
+     * pushed to core banking / the product processors. 502 (no batch) if limit-service cannot be
+     * read.
+     */
+    @PostMapping("/limits")
+    public ExportBatch limits(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
+        return exports.generateLimits(actor);
+    }
+
+    /**
+     * RAROC feed — the risk-adjusted-return figures of record per booked deal, quoted from
+     * risk-service's authoritative pricing. 502 (no batch) if risk-service cannot be read.
+     */
+    @PostMapping("/raroc")
+    public ExportBatch raroc(@RequestHeader(value = "X-Actor", defaultValue = "export.batch") String actor) {
+        return exports.generateRaroc(actor);
     }
 
     @GetMapping("/batches")

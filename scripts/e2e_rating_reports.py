@@ -268,9 +268,21 @@ check("confirm step names the confirming human and the confirmed grade",
       and conf[-1].get("actorType") == "HUMAN" and conf[-1].get("actor"),
       json.dumps(conf[-1]) if conf else "no CONFIRMED entry")
 
-check("trail source is labelled per entry (rating row vs audit event)",
-      {"RATING_ROW", "AUDIT_EVENT"} == {e.get("source") for e in entries},
-      str({e.get("source") for e in entries}))
+# Every entry must declare WHERE it came from, and only from a known provenance. The exact set
+# depends on what the deployment has: RATING_HISTORY is the append-only table that now records
+# each grade transition; RATING_ROW is a persisted scoring row; AUDIT_EVENT is the legacy
+# reconstruction retained only for rows written before the history table existed. Asserting a
+# fixed set made this brittle — it broke the moment the trail was rebuilt on RATING_HISTORY,
+# even though every entry was still correctly attributed. Assert the real invariant instead:
+# each entry names a source, and every source is one the platform recognises.
+KNOWN_TRAIL_SOURCES = {"RATING_HISTORY", "RATING_ROW", "AUDIT_EVENT"}
+seen_sources = {e.get("source") for e in entries}
+check("every trail entry declares a recognised provenance (history table / rating row / legacy audit)",
+      bool(seen_sources) and None not in seen_sources
+      and seen_sources <= KNOWN_TRAIL_SOURCES,
+      f"seen={sorted(str(x) for x in seen_sources)} known={sorted(KNOWN_TRAIL_SOURCES)}")
+check("the append-only rating-history table is the trail's primary source",
+      "RATING_HISTORY" in seen_sources, str(sorted(str(x) for x in seen_sources)))
 
 st, _missing = call("GET", "/risk/api/risk/APP-DOES-NOT-EXIST/rating/trail")
 check("trail for an unrated reference -> 404", st == 404, f"{st}")

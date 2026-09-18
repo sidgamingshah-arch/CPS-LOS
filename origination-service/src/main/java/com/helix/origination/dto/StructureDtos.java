@@ -27,4 +27,19 @@ public final class StructureDtos {
                                 boolean valid, List<ValidationFinding> findings,
                                 double obligorShareSumPct, double lenderCommittedSum) {
     }
+
+    /**
+     * One deal carrying a given specialised structure tag, joined to its application header.
+     * This is the read model behind {@code GET /api/applications/by-structure/{structureType}}:
+     * the tag-driven population for a downstream review (e.g. decision-service's country ICR
+     * review, which gathers every {@code FI_ICR}-tagged deal and then filters on the FI
+     * counterparty's country). Every field is quoted from the application / structure records
+     * of origin — nothing is recomputed here.
+     */
+    public record TaggedDealRow(String applicationReference, String structureType, boolean islamic,
+                                String counterpartyRef, String counterpartyName, String jurisdiction,
+                                String segment, String sector, String status, String facilityType,
+                                double requestedAmount, String currency, int tenorMonths,
+                                String groupReference, String copiedFromReference, String notes) {
+    }
 }

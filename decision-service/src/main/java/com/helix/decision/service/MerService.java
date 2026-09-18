@@ -385,11 +385,9 @@ public class MerService {
         List<MerItem> due = upcoming(days);
         LocalDate today = LocalDate.now();
         for (MerItem m : due) {
-            audit.engine("NOTIFICATION_SENT", "Application", m.getApplicationReference(),
-                    "EMAIL_TEMPLATE MER_DUE: '%s' due %s -> %s".formatted(
-                            m.getDescription(), m.getDueDate(), m.getOwner()),
-                    Map.of("template", "MER_DUE", "itemType", m.getItemType(),
-                            "dueDate", m.getDueDate().toString(), "owner", m.getOwner()));
+            // No NOTIFICATION_SENT claim here — see the same removal in CovenantWorkflowService.
+            // The enqueue records NOTIFICATION_ENQUEUED and then the real dispatch outcome; a
+            // fabricated "sent" line beside a FAILED delivery is worse than no line at all.
             safeNotify(new NotificationService.Enqueue("MER_DUE", "MER_DUE",
                     "Application", m.getApplicationReference(),
                     "mer:" + m.getId() + ":due:" + m.getDueDate(), null,

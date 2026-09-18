@@ -1,5 +1,6 @@
 package com.helix.risk.service;
 
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.risk.client.RiskMasterClient;
 import com.helix.risk.client.RiskMasterClient.MasterRecordDto;
 import org.springframework.stereotype.Service;
@@ -8,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Funds-transfer-pricing (FTP) engine — replaces the flat {@code cost_of_funds}
@@ -34,9 +36,11 @@ import java.util.Map;
 public class FtpService {
 
     private final RiskMasterClient masters;
+    private final FacilityTypeResolver facilityTypes;
 
-    public FtpService(RiskMasterClient masters) {
+    public FtpService(RiskMasterClient masters, FacilityTypeResolver facilityTypes) {
         this.masters = masters;
+        this.facilityTypes = facilityTypes;
     }
 
     /** The resolved FTP plus a full, audit-ready breakdown of how it was derived. */
@@ -118,7 +122,14 @@ public class FtpService {
     private BehaviourResolution resolveBehaviour(Map<String, Object> payload, String facilityType, int tenorMonths) {
         Object behObj = payload.get("behavioural");
         if (behObj instanceof Map<?, ?> behMap && facilityType != null) {
-            Object cfgObj = behMap.get(facilityType);
+            // LITERAL_THEN_CANONICAL (FacilityTypeResolver). The ordering is load-bearing HERE above
+            // all: behavioural authors a distinct life for the ALIASES themselves — PROJECT_FINANCE
+            // (lifeFactor), OVERDRAFT (6 months, DEMAND) and LC / BG — so collapsing a literal onto
+            // its canonical code BEFORE the lookup would silently change a pricing input. The
+            // authored literal wins; the canonical code is consulted only when the literal has no
+            // entry of its own, which is how a type the curve never named still prices off SOMETHING
+            // instead of falling back to CONTRACTUAL.
+            Object cfgObj = facilityTypes.resolve(facilityType, (Function<String, Object>) behMap::get);
             if (cfgObj instanceof Map<?, ?> cfg) {
                 String type = cfg.get("type") == null ? "TERM" : String.valueOf(cfg.get("type"));
                 if (cfg.get("behaviouralMonths") != null) {

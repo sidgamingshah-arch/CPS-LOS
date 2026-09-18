@@ -19,6 +19,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +110,51 @@ public class NotificationService {
     @Transactional
     public Notification enqueue(Enqueue cmd, String actor) {
         return enqueue(cmd, actor, null);
+    }
+
+    /**
+     * Fail-soft enqueue: the shared form of the {@code safeNotify} wrapper every caller writes by
+     * hand. Returns empty instead of propagating, so a notification cannot fail the business
+     * operation that triggered it.
+     *
+     * <p><b>Exactly what this does and does not guarantee.</b> The failure mode that actually
+     * happens in production — the transport cannot deliver — never reaches here: {@link
+     * #dispatchAndRecord} catches it and the row is persisted {@code FAILED}, so the caller's
+     * transaction commits with the failure recorded. This wrapper additionally absorbs
+     * PRE-PERSISTENCE failures (template resolution, token rendering, recipient routing), which is
+     * the case the {@code Optional.empty()} return exists for.</p>
+     *
+     * <p>It deliberately does NOT promise to rescue a failure at the persistence layer. This method
+     * joins the caller's transaction — SQLite is single-writer, so {@code REQUIRES_NEW} would
+     * deadlock the one-connection pool — and per the JPA contract an {@code EntityManager} must be
+     * discarded once it has thrown, so a failed {@code repo.save} leaves the transaction
+     * rollback-only and the caller's own commit will fail. That is the honest outcome: better than
+     * committing business rows through a broken session. Callers should describe their guarantee in
+     * those terms rather than as "any notification failure is survivable".</p>
+     */
+    @Transactional
+    public Optional<Notification> enqueueFailSoft(Enqueue cmd, String actor) {
+        try {
+            return Optional.ofNullable(enqueue(cmd, actor, null));
+        } catch (Exception e) {
+            log.warn("notification enqueue failed for {} ({}) — business operation unaffected",
+                    cmd == null ? "(null)" : cmd.eventType(), e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Drops the cached {@code EMAIL_TEMPLATE} / {@code NOTIFICATION_ROUTE} snapshot so a
+     * just-approved master edit (a new template, or a new stage binding on an existing one) takes
+     * effect immediately instead of after the TTL. Mirrors
+     * {@code POST /api/governance/ai/cache/invalidate}. Never throws; a no-op where no resolver
+     * bean exists (config-service base-url unset).
+     */
+    public boolean invalidateTemplateCache() {
+        NotificationTemplateResolver r = resolver.getIfAvailable();
+        if (r == null) return false;
+        r.invalidate();
+        return true;
     }
 
     /**
@@ -380,19 +426,66 @@ public class NotificationService {
         return created;
     }
 
+    /**
+     * Lists the outbox, filtered by any COMBINATION of status / eventType / subjectRef.
+     *
+     * <p>The filters are <b>conjunctive</b>: every supplied one is applied. They used to be
+     * mutually exclusive — the first non-blank parameter won and the others were silently discarded
+     * — so {@code ?eventType=X&subjectRef=Y} answered with every X regardless of subject. A caller
+     * cannot tell a filter was ignored, which is the dangerous part: the notification centre would
+     * show another borrower's rows under a subject filter, and a test asserting "one row for this
+     * subject" passes alone and fails the moment anything else in the system emits the same event.
+     *
+     * <p><b>What is bounded and what is not.</b> The most selective supplied filter drives the
+     * query — a subjectRef (one borrower/deal) is narrower than an eventType (that event across
+     * every subject), which is narrower than a status — and any remaining filter is applied over
+     * its rows:
+     * <ul>
+     *   <li><b>{@code subjectRef}, alone or combined — UNBOUNDED and exact</b>
+     *       ({@link NotificationRepository#findBySubjectRefOrderByIdDesc}). This is the audit-shaped
+     *       question, "every notification ever sent about this borrower", and it must answer with
+     *       all of them. It used to be served by scanning the most recent 200 rows, so on a busy
+     *       outbox anything older simply vanished from the answer with nothing to tell the caller it
+     *       had been truncated.</li>
+     *   <li><b>{@code eventType} or {@code status} with no subjectRef — UNBOUNDED</b>, via their
+     *       own derived finders.</li>
+     *   <li><b>No filter at all — BOUNDED</b> to the most recent 200 rows
+     *       ({@link NotificationRepository#findTop200ByOrderByIdDesc}). That is the notification-centre
+     *       bell's recent-activity window, where a fixed window is the point, and it is now the only
+     *       bounded path in this method.</li>
+     * </ul>
+     */
     @Transactional(readOnly = true)
     public List<Notification> list(String status, String eventType, String subjectRef) {
-        if (status != null && !status.isBlank()) return repo.findByStatusOrderByIdDesc(status.toUpperCase());
-        if (eventType != null && !eventType.isBlank()) return repo.findByEventTypeOrderByIdDesc(eventType);
-        if (subjectRef != null && !subjectRef.isBlank()) {
-            // subjectRef filter needs a type; fall back to scanning the recent window for the ref
-            List<Notification> out = new ArrayList<>();
-            for (Notification n : repo.findTop200ByOrderByIdDesc()) {
-                if (subjectRef.equals(n.getSubjectRef())) out.add(n);
-            }
-            return out;
+        String st = blankToNull(status);
+        String ev = blankToNull(eventType);
+        String ref = blankToNull(subjectRef);
+        List<Notification> base;
+        if (ref != null) {
+            base = repo.findBySubjectRefOrderByIdDesc(ref);             // unbounded + exact
+        } else if (ev != null) {
+            base = repo.findByEventTypeOrderByIdDesc(ev);               // unbounded
+        } else if (st != null) {
+            base = repo.findByStatusOrderByIdDesc(st.toUpperCase());    // unbounded
+        } else {
+            return repo.findTop200ByOrderByIdDesc();                    // the only bounded path
         }
-        return repo.findTop200ByOrderByIdDesc();
+        int supplied = (st == null ? 0 : 1) + (ev == null ? 0 : 1) + (ref == null ? 0 : 1);
+        if (supplied == 1) {
+            return base;   // the driving finder already answered exactly; nothing left to narrow by
+        }
+        List<Notification> out = new ArrayList<>();
+        for (Notification n : base) {
+            if (st != null && !st.equalsIgnoreCase(n.getStatus())) continue;
+            if (ev != null && !ev.equals(n.getEventType())) continue;
+            if (ref != null && !ref.equals(n.getSubjectRef())) continue;
+            out.add(n);
+        }
+        return out;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
     }
 
     @Transactional(readOnly = true)

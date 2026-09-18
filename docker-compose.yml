@@ -20,7 +20,21 @@ services:
 
   counterparty-service:
     build: { <<: *service-build, args: { SERVICE: counterparty-service } }
-    environment: { SERVER_PORT: "8082" }
+    environment:
+      SERVER_PORT: "8082"
+      # counterparty-service reads config-service for EVERY governed value it branches on — the
+      # CDD tiers, the BORROWER_PROFILE_POLICY that gates CDD sign-off, the ACTOR_ROLE directory,
+      # and (R10-F) SEGMENT_RECLASS_POLICY / RELEND_POLICY / CODE_VALUE:SEGMENT. Without this the
+      # container defaulted to localhost:8081 — unreachable inside its own network namespace — so
+      # every one of those silently degraded to its built-in fallback and an approved master edit
+      # had NO effect under compose. The clients all degrade gracefully, so still no `depends_on`.
+      CONFIG_SERVICE_URL: http://config-service:8081
+      # Read-only: the deal book behind a segment reclassification's impact assessment (R10-F).
+      # No `depends_on` deliberately — the client is lazy and fail-closed (an unreadable deal book
+      # refuses the reclassification approval rather than proceeding unflagged), and
+      # origination-service itself reads counterparty-service, so a compose dependency in this
+      # direction would invite a cycle the moment that one is declared.
+      ORIGINATION_SERVICE_URL: http://origination-service:8083
     ports: ["8082:8082"]
     volumes: ["counterparty-data:/data"]
 

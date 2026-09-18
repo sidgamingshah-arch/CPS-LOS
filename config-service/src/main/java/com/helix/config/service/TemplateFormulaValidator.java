@@ -2,6 +2,8 @@ package com.helix.config.service;
 
 import com.helix.common.formula.FormulaEvaluator;
 import com.helix.common.formula.FormulaGraph;
+import com.helix.common.taxonomy.CanonicalChart;
+import com.helix.common.taxonomy.StandardRatios;
 import com.helix.common.web.ApiException;
 import org.springframework.stereotype.Component;
 
@@ -28,8 +30,16 @@ import java.util.Set;
  *   <li><b>Structure</b> — unbalanced parentheses / trailing tokens / an empty formula, caught
  *       here instead of 400-ing every {@code POST /spread} and {@code GET /analysis} for
  *       every deal that resolves the template.</li>
+ *   <li><b>Function calls</b> — the evaluator's function set is closed
+ *       ({@link FormulaEvaluator#FUNCTION_SIGNATURES}). An unknown function name, a wrong
+ *       argument count, a missing comma / closing paren in an argument list and a chained
+ *       comparison are all structural errors reported by
+ *       {@link FormulaEvaluator#analyse(String)}, so they are refused at maker-submit rather
+ *       than blowing up {@code POST /spread} for every deal that resolves the template.</li>
  *   <li><b>Unknown identifiers</b> — every reference must resolve inside the template's legal
- *       namespace (see the two {@code validate*} methods for what that is per type).</li>
+ *       namespace (see the two {@code validate*} methods for what that is per type). A function
+ *       name written WITHOUT its parentheses ({@code "MIN"}) reads as an identifier, so it is
+ *       reported with the signature it should have used.</li>
  *   <li><b>Cycles / forward references</b> — via {@link FormulaGraph} (Kahn).</li>
  *   <li><b>Key collisions</b> — a derived key equal to a canonical chart key silently created a
  *       DUPLICATE spread cell; a ratio key equal to a standard ratio was SILENTLY DROPPED.
@@ -50,41 +60,35 @@ public class TemplateFormulaValidator {
     public static final String PROJECTION_TEMPLATE = "PROJECTION_TEMPLATE";
 
     /**
-     * The canonical chart of accounts — the legal identifier namespace a FINANCIAL_TEMPLATE
-     * formula may draw on, over and above its own declared lines.
+     * The canonical chart of accounts — input + derived lines in chart order — which is the legal
+     * identifier namespace a FINANCIAL_TEMPLATE formula may draw on, over and above its own
+     * declared lines.
      *
-     * <p>MAINTENANCE NOTE (deliberate duplication): the authoritative definitions live in
-     * origination-service — {@code CanonicalTaxonomy.INPUT_LINES} / {@code DERIVED_LINES} and
-     * the keys emitted by {@code Ratios.compute(...)}. config-service is UPSTREAM of every
-     * consumer (it must validate a master with no runtime dependency on a downstream service),
-     * and the taxonomy is a compile-time constant of origination-service's own module, so
-     * there is no clean reference to take. These three lists are therefore a verbatim copy.
-     * The drift risk is real but bounded and one-directional:
-     * <ul>
-     *   <li>a key ADDED to the canonical chart but not here → a legitimate formula is rejected
-     *       at submit with "unknown identifier"; loud, immediate, and caught by
-     *       {@code scripts/e2e_formula_authoring.py}, which submits a template referencing
-     *       EVERY canonical key and asserts it is accepted;</li>
-     *   <li>a key REMOVED from the canonical chart but left here → a formula referencing a
-     *       dead key is accepted and evaluates to 0 downstream. Keep this list in step when
-     *       {@code CanonicalTaxonomy} changes.</li>
-     * </ul>
-     * If the chart ever needs to be shared for real, promote it to helix-common and have both
-     * services read it from there.
+     * <p>MAINTENANCE NOTE: this used to be a verbatim COPY of origination-service's
+     * {@code CanonicalTaxonomy} key lists, kept here because config-service is UPSTREAM of every
+     * consumer and cannot depend on a downstream service's module. That copy carried a real,
+     * one-directional drift hazard — a key REMOVED from the chart but left here kept a dead
+     * reference authorable, and the evaluator resolves a dead reference to 0, i.e. a silently
+     * wrong deterministic figure feeding rating and pricing.
+     *
+     * <p>That hazard is now GONE for the KEY LISTS, not merely documented: the chart and the
+     * standard ratio set were promoted to {@link CanonicalChart} / {@link StandardRatios} in
+     * helix-common, which both this validator and origination-service's engine read. There is one
+     * definition of each, and each is checked at class load against the arithmetic that produces
+     * it, so the namespace this gate enforces cannot diverge from the chart the engine spreads.
+     * {@code scripts/e2e_taxonomy_shared.py} asserts the shared-source properties end-to-end;
+     * {@code scripts/e2e_formula_authoring.py} still submits a template referencing every
+     * canonical key.
+     *
+     * <p>STILL OUTSTANDING (a separate change, deliberately not folded in here): the
+     * extraction-field → canonical-key {@code extractionMap} is a self-declared verbatim copy pair
+     * between {@code MasterSeeder.defaultExtractionMap()} and origination-service's built-in
+     * fallback. Its VALUES are canonical keys with no tie to {@link CanonicalChart}, so a renamed
+     * chart key would leave both maps pointing at a dead key and silently drop the line from the
+     * spread — the same class of defect, in the doc-intel → spread bridge rather than here.
+     * {@link CanonicalChart#isCanonicalLine(String)} is the hook to close it with.
      */
-    static final List<String> CANONICAL_INPUT_LINES = List.of(
-            "REVENUE", "COGS", "OPERATING_EXPENSES", "DEPRECIATION", "INTEREST_EXPENSE", "TAX",
-            "TOTAL_ASSETS", "CURRENT_ASSETS", "CASH", "CURRENT_LIABILITIES",
-            "SHORT_TERM_DEBT", "LONG_TERM_DEBT", "CURRENT_PORTION_LTD", "NET_WORTH", "CFO");
-
-    /** Canonical lines computed by the engine (origination-service {@code CanonicalTaxonomy.deriveAll}). */
-    static final List<String> CANONICAL_DERIVED_LINES = List.of(
-            "GROSS_PROFIT", "EBITDA", "EBIT", "PBT", "PAT", "TOTAL_DEBT", "WORKING_CAPITAL", "DEBT_SERVICE");
-
-    /** The standard ratio set (origination-service {@code Ratios.compute}) — never overridable. */
-    static final List<String> STANDARD_RATIOS = List.of(
-            "EBITDA_MARGIN", "NET_MARGIN", "GROSS_LEVERAGE", "NET_LEVERAGE", "INTEREST_COVERAGE",
-            "DSCR", "CURRENT_RATIO", "GEARING", "RETURN_ON_EQUITY");
+    private static final List<String> CANONICAL_LINES = CanonicalChart.ALL_LINES;
 
     /** Base-year / prior-year variable prefixes constructed by risk-service's ProjectionService. */
     private static final String BASE_PREFIX = "base_";
@@ -150,13 +154,10 @@ public class TemplateFormulaValidator {
         List<Entry> derived = entries(payload.get("extraDerivedLines"), "extraDerivedLines", true, errors);
         List<Entry> ratios = entries(payload.get("extraRatios"), "extraRatios", true, errors);
 
-        Set<String> canonical = new LinkedHashSet<>(CANONICAL_INPUT_LINES);
-        canonical.addAll(CANONICAL_DERIVED_LINES);
-
         // ---- key collisions (defect: silent duplicate cell / silent drop)
         Set<String> inputKeys = new LinkedHashSet<>();
         for (Entry in : inputs) {
-            if (canonical.contains(in.key())) {
+            if (CanonicalChart.isCanonicalLine(in.key())) {
                 errors.add("extraInputLines['" + in.key() + "'] collides with the canonical chart line '"
                         + in.key() + "' — the canonical line is already spread, so this would list the "
                         + "same cell twice; rename the extra line");
@@ -166,7 +167,7 @@ public class TemplateFormulaValidator {
         }
         Set<String> derivedKeys = new LinkedHashSet<>();
         for (Entry d : derived) {
-            if (canonical.contains(d.key())) {
+            if (CanonicalChart.isCanonicalLine(d.key())) {
                 errors.add("extraDerivedLines['" + d.key() + "'] collides with the canonical chart line '"
                         + d.key() + "' — it would create a DUPLICATE spread cell for that taxonomy key "
                         + "(the engine already computes it); rename the derived line");
@@ -179,7 +180,7 @@ public class TemplateFormulaValidator {
         }
         Set<String> ratioKeys = new LinkedHashSet<>();
         for (Entry r : ratios) {
-            if (STANDARD_RATIOS.contains(r.key())) {
+            if (StandardRatios.isStandard(r.key())) {
                 errors.add("extraRatios['" + r.key() + "'] collides with the standard ratio '" + r.key()
                         + "' — the standard set always wins, so this formula would be SILENTLY DROPPED; "
                         + "rename it (e.g. '" + r.key() + "_ADJ')");
@@ -188,8 +189,9 @@ public class TemplateFormulaValidator {
             }
         }
 
-        // ---- structure + identifier resolution
-        Set<String> namespace = new LinkedHashSet<>(canonical);
+        // ---- structure + identifier resolution. Canonical keys come FIRST so the "legal
+        // references" excerpt in an error message leads with the chart, as it always has.
+        Set<String> namespace = new LinkedHashSet<>(CANONICAL_LINES);
         namespace.addAll(inputKeys);
         namespace.addAll(derivedKeys);
         Map<String, Set<String>> deps = new LinkedHashMap<>();
@@ -327,6 +329,9 @@ public class TemplateFormulaValidator {
     /**
      * Parses one formula and resolves its identifiers against {@code namespace}. Returns the
      * referenced identifiers (empty when the formula did not parse).
+     * <p>{@code analyse} reports every structural problem the grammar can have — including a
+     * call to a function that does not exist and a call with the wrong number of arguments —
+     * so a bad function call is refused HERE, at authoring time, rather than at spread time.
      */
     private Set<String> check(String path, Entry e, Set<String> namespace, List<String> errors) {
         FormulaEvaluator.Analysis a = FormulaEvaluator.analyse(e.formula());
@@ -335,10 +340,16 @@ public class TemplateFormulaValidator {
             return Set.of();
         }
         for (String id : a.identifiers()) {
-            if (!namespace.contains(id)) {
+            if (namespace.contains(id)) continue;
+            String asFunction = FormulaEvaluator.functionSignature(id);
+            if (asFunction != null) {
+                errors.add(path + "['" + e.key() + "'] references '" + id + "' as a line, but '"
+                        + id + "' is a FUNCTION — call it as " + asFunction);
+            } else {
                 errors.add(path + "['" + e.key() + "'] references unknown identifier '" + id
                         + "' — it would silently evaluate to 0. Legal references: "
-                        + sample(namespace));
+                        + sample(namespace) + ". Functions: "
+                        + String.join(", ", FormulaEvaluator.FUNCTION_SIGNATURES));
             }
         }
         return a.identifiers();

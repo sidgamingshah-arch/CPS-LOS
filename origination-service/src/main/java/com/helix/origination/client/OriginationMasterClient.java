@@ -68,6 +68,19 @@ public class OriginationMasterClient {
     }
 
     /**
+     * Drops the TTL-cached master listings so the very next read re-fetches from config-service.
+     *
+     * <p>Exposed because the collateral monitoring thresholds are config, not code: an admin who
+     * re-authors the COLLATERAL_MASTER (or a CODE_VALUE band set) must see the trigger move now,
+     * not up to {@value #CACHE_TTL_MS}ms later. Same reason the AI-governance and RBAC clients
+     * expose a cache-invalidate hook. Reads only — invalidating writes nothing and can never
+     * change a figure.
+     */
+    public void invalidate() {
+        cache.clear();
+    }
+
+    /**
      * Conservative built-in LTV alert threshold, used only when config-service is unreachable or
      * the COLLATERAL_MASTER carries no {@code ltvThreshold} for the type. Kept at 0.80 so the
      * effective default is byte-identical to the constant it replaced.
@@ -83,6 +96,35 @@ public class OriginationMasterClient {
      * The listing is TTL-cached because a feed fan-out resolves this once per matched holding.
      */
     public double ltvThreshold(String collateralType, String jurisdiction) {
+        Double authored = authoredLtvThreshold(collateralType, jurisdiction);
+        return authored != null ? authored : DEFAULT_LTV_THRESHOLD;
+    }
+
+    /**
+     * The AUTHORED LTV threshold, or {@code null} when no record in the chain carries a usable one
+     * (including when config-service is unreachable). Split out from {@link #ltvThreshold} so a
+     * caller that must report WHERE its threshold came from can tell a real COLLATERAL_MASTER value
+     * from the conservative built-in — stamping "COLLATERAL_MASTER.ltvThreshold" onto an examiner-
+     * facing record when the master carries nothing would be a false provenance claim.
+     */
+    public Double authoredLtvThreshold(String collateralType, String jurisdiction) {
+        for (MasterRecordDto candidate : collateralMasterChain(collateralType, jurisdiction)) {
+            Double v = positiveFraction(candidate.payload());
+            if (v != null) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The COLLATERAL_MASTER records that may carry a value for this collateral type, in resolution
+     * order: the jurisdiction-scoped record for the type, the jurisdiction-less record for the
+     * type, a jurisdiction-scoped {@code DEFAULT} record, then a jurisdiction-less {@code DEFAULT}.
+     * A candidate that does not carry the key being looked up falls through to the next, so a
+     * type record need only state what it overrides. Never null; empty on a config outage.
+     */
+    private List<MasterRecordDto> collateralMasterChain(String collateralType, String jurisdiction) {
         List<MasterRecordDto> all = listActiveCached("COLLATERAL_MASTER");
         String type = collateralType == null ? "" : collateralType.trim().toUpperCase(Locale.ROOT);
         MasterRecordDto typeOverride = null, typeDefault = null, globalOverride = null, globalDefault = null;
@@ -98,14 +140,94 @@ public class OriginationMasterClient {
                 else if (jurisdictionless) globalDefault = m;
             }
         }
-        for (MasterRecordDto candidate : new MasterRecordDto[]{typeOverride, typeDefault,
-                globalOverride, globalDefault}) {
-            Double v = candidate == null ? null : positiveFraction(candidate.payload());
+        List<MasterRecordDto> chain = new java.util.ArrayList<>(4);
+        for (MasterRecordDto m : new MasterRecordDto[]{typeOverride, typeDefault, globalOverride, globalDefault}) {
+            if (m != null) {
+                chain.add(m);
+            }
+        }
+        return chain;
+    }
+
+    /**
+     * A POSITIVE numeric monitoring threshold from the COLLATERAL_MASTER — e.g.
+     * {@code valuationMaxAgeDays}, {@code insuranceExpiryWarnDays}, {@code perfectionMaxDays} —
+     * resolved through the same chain as {@link #ltvThreshold}.
+     *
+     * <p>Returns {@code null} when no record in the chain carries the key, and the caller's
+     * contract for that is deliberate: <b>the corresponding monitoring check does not run</b>. A
+     * collateral trigger exists because a bank configured it, so there is no built-in age or
+     * overdue constant to fall back to — an unconfigured check is reported as SKIPPED (with the
+     * key that would enable it) rather than silently firing on an invented default.
+     */
+    public Double collateralThresholdDays(String key, String collateralType, String jurisdiction) {
+        for (MasterRecordDto candidate : collateralMasterChain(collateralType, jurisdiction)) {
+            Double v = positiveNumber(candidate.payload(), key);
             if (v != null) {
                 return v;
             }
         }
-        return DEFAULT_LTV_THRESHOLD;
+        return null;
+    }
+
+    /**
+     * Codes of a governed CODE_VALUE band set (e.g. {@code CLIMATE_PHYSICAL_RISK_BAND}), in the
+     * order the master declares them. Empty when the domain is not authored — the caller then
+     * accepts a free-text value and records that it was NOT validated against a governed set,
+     * rather than inventing a band list in code.
+     */
+    public List<String> codeValueCodes(String domain) {
+        if (domain == null || domain.isBlank()) {
+            return List.of();
+        }
+        for (MasterRecordDto m : listActiveCached("CODE_VALUE")) {
+            if (m.recordKey() == null || !m.recordKey().equalsIgnoreCase(domain) || m.payload() == null) {
+                continue;
+            }
+            Object raw = m.payload().get("values");
+            if (!(raw instanceof List<?> list)) {
+                continue;
+            }
+            List<String> codes = new java.util.ArrayList<>();
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> v && v.get("code") != null) {
+                    String code = String.valueOf(v.get("code")).trim();
+                    if (!code.isEmpty()) {
+                        codes.add(code);
+                    }
+                }
+            }
+            return List.copyOf(codes);
+        }
+        return List.of();
+    }
+
+    /**
+     * Reads {@code key} from a master payload as a strictly positive number. Anything else —
+     * absent, unparseable or non-positive — is {@code null} so the chain falls through. Unlike
+     * {@link #positiveFraction} there is no (0,1] ceiling: these values are day counts.
+     */
+    private static Double positiveNumber(Map<String, Object> payload, String key) {
+        Object raw = payload == null ? null : payload.get(key);
+        Double v = null;
+        if (raw instanceof Number n) {
+            v = n.doubleValue();
+        } else if (raw instanceof String s && !s.isBlank()) {
+            try {
+                v = Double.parseDouble(s.trim());
+            } catch (NumberFormatException e) {
+                log.warn("COLLATERAL_MASTER {} '{}' is not a number; ignoring", key, s);
+                return null;
+            }
+        }
+        if (v == null) {
+            return null;
+        }
+        if (v <= 0) {
+            log.warn("COLLATERAL_MASTER {} {} is not positive; ignoring", key, v);
+            return null;
+        }
+        return v;
     }
 
     /**

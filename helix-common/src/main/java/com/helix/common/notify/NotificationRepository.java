@@ -16,6 +16,25 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     List<Notification> findByEventTypeOrderByIdDesc(String eventType);
 
+    /**
+     * Every row for one subject, newest first — deliberately UNBOUNDED. A subjectRef-scoped outbox
+     * query is an audit-shaped question ("every notification ever sent about this borrower") and must
+     * not silently truncate; it used to be answered from {@link #findTop200ByOrderByIdDesc()}, which
+     * drops anything older than the recent window without saying so.
+     *
+     * <p><b>Unindexed, knowingly.</b> {@code event_type} and {@code status} each have their own index
+     * ({@code idx_notify_event} / {@code idx_notify_status}), but the only subject index is
+     * {@code idx_notify_subject (subject_type, subject_ref)} — its leading column is {@code subject_type},
+     * which this predicate does not supply, so SQLite answers this with a table scan. It is still the
+     * right driver for a subject-scoped read: the scan runs in rowid-descending order (so the
+     * {@code ORDER BY id DESC} needs no sort) and the predicate is evaluated in the engine, so only
+     * the subject's handful of rows are hydrated — whereas driving off {@code event_type} and
+     * filtering the subject out in Java would hydrate every row that event ever produced. Removing
+     * the scan needs an index on {@code (subject_ref)}, i.e. a Flyway migration in every service that
+     * carries the {@code notifications} table (it ships in helix-common, so that is all of them).
+     */
+    List<Notification> findBySubjectRefOrderByIdDesc(String subjectRef);
+
     List<Notification> findBySubjectTypeAndSubjectRefOrderByIdDesc(String subjectType, String subjectRef);
 
     /** SCHEDULED rows whose deferred dispatch time has arrived (sweep job a). */

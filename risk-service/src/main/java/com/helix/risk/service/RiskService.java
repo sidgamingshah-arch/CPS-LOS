@@ -12,6 +12,7 @@ import com.helix.risk.client.ScoringApprovalPolicyClient;
 import com.helix.risk.client.ScoringApprovalPolicyClient.Params;
 import com.helix.risk.client.ScoringApprovalPolicyClient.Resolution;
 import com.helix.risk.dto.CreditInputsDto;
+import com.helix.risk.dto.RatingModifierDtos.ModifierWithdrawal;
 import com.helix.risk.dto.RiskDtos;
 import com.helix.risk.dto.RiskDtos.OverrideStats;
 import com.helix.risk.dto.RiskDtos.RiskSummary;
@@ -20,6 +21,7 @@ import com.helix.risk.entity.CapitalResult;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
+import com.helix.risk.entity.RatingModifier;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.repo.CapitalResultRepository;
 import com.helix.risk.repo.ModelInstanceRepository;
@@ -68,6 +70,14 @@ public class RiskService {
     /** Model-fit alert threshold (PRD §11): override rate above this warrants challenge. */
     private static final double OVERRIDE_ALERT_THRESHOLD = 0.25;
 
+    /**
+     * The withdrawal of CONFIRMED rating-modifier uplift by a movement that sets the grade of record
+     * absolutely (a re-score or an override). Named in the same family as the modifier path's own
+     * {@code RATING_MODIFIER_PROPOSED / _CONFIRMED / _REJECTED} events, so one audit filter finds
+     * the whole life of a modifier.
+     */
+    private static final String EVT_MODIFIER_SUPERSEDED = "RATING_MODIFIER_SUPERSEDED";
+
     private final RatingEngine ratingEngine;
     private final CapitalEngine capitalEngine;
     private final PricingEngine pricingEngine;
@@ -83,6 +93,22 @@ public class RiskService {
     private final AuditService audit;
     private final ModelInstanceRepository modelInstances;
     private final ModelDefinitionClient modelDefinitions;
+
+    /**
+     * Writer of the append-only {@code rating_history} rows. Joins THIS service's transaction, so a
+     * grade movement and its history row commit together (see {@link RatingHistoryService}).
+     */
+    private final RatingHistoryService ratingHistory;
+
+    /**
+     * Confirmed rating-MODIFIER rows (R10-A). Held here for ONE reason: an override sets the grade
+     * of record absolutely, so it subsumes every modifier that preceded it — the rows have to be
+     * marked SUPERSEDED and {@code Rating.modifierNotches} reset, or the cumulative modifier
+     * accounting keeps reserving headroom for uplifts that no longer affect any figure. The
+     * repository, not RatingModifierService, is injected deliberately: the service depends on THIS
+     * bean, and injecting it back would be a cycle.
+     */
+    private final com.helix.risk.repo.RatingModifierRepository ratingModifiers;
 
     /**
      * Configurable, parameter-routed scoring-approval policy engine. Optional (fails open to the
@@ -108,6 +134,8 @@ public class RiskService {
                        RatingRepository ratings, CapitalResultRepository capitalResults,
                        PricingResultRepository pricingResults, ActorDirectory roles, AuditService audit,
                        ModelInstanceRepository modelInstances, ModelDefinitionClient modelDefinitions,
+                       RatingHistoryService ratingHistory,
+                       com.helix.risk.repo.RatingModifierRepository ratingModifiers,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
                        ScoringApprovalPolicyClient scoringApprovalPolicy,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -127,6 +155,8 @@ public class RiskService {
         this.audit = audit;
         this.modelInstances = modelInstances;
         this.modelDefinitions = modelDefinitions;
+        this.ratingHistory = ratingHistory;
+        this.ratingModifiers = ratingModifiers;
         this.scoringApprovalPolicy = scoringApprovalPolicy;
         this.taskClient = taskClient;
     }
@@ -171,8 +201,36 @@ public class RiskService {
         }
         breakdown.put("gradeSource", gradeSource);           // provenance: SCORECARD | MODEL_OF_RECORD
 
+        // The grade of record BEFORE this run — read before the new row is inserted, so a re-score
+        // records a real movement rather than a null. Ordered (createdAt desc, id desc): the
+        // creation timestamp is stored truncated, so the identity id is the only remaining sequence
+        // between two runs inside the same second (the same currency rule RatingTrailService uses).
+        Rating priorRow = ratings
+                .findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
+        String priorGradeOfRecord = priorRow == null ? null : priorRow.getFinalGrade();
+        // R10-A: a re-score sets the grade of record from the model again, so every modifier
+        // CONFIRMED against the PREVIOUS row is subsumed by it — exactly as an override subsumes
+        // them. Without this the old rows keep reading CONFIRMED on the deal's modifier board while
+        // the grade they moved no longer exists. Nothing is deleted; the rows go SUPERSEDED with the
+        // reason recorded, and the movement each made stays on the append-only rating history.
+        ModifierWithdrawal withdrawn = priorRow == null ? ModifierWithdrawal.NONE
+                : supersedeConfirmedModifiers(priorRow, actor, reference,
+                        "Re-score by %s produced a new rating of record for %s".formatted(actor, reference));
+        if (withdrawn.any()) {
+            ratings.save(priorRow);
+        }
+        // The withdrawal is stamped onto the FRESH row's provenance as well as onto its own audit
+        // event: this is why the new grade of record sits on the model grade even though two named
+        // humans had signed off an uplift, so the row that carries the grade must carry the reason.
+        // Always written, count 0 included, so that an absent block (a row scored before this
+        // provenance existed) can never be mistaken for a withdrawal-free scoring run.
+        breakdown.put("supersededModifiers", withdrawn.detail());
+
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
+        // The obligor is already in hand on the credit-inputs snapshot — stamping it here is what
+        // makes rating history obligor-keyed without a fan-out through origination-service.
+        rating.setCounterpartyRef(in.counterpartyRef());
         rating.setSegment(in.segment());
         rating.setModelScore(score);
         rating.setModelGrade(grade);
@@ -188,11 +246,30 @@ public class RiskService {
         Rating saved = ratings.save(rating);
 
         // Deterministic figure path → SYSTEM actor; a human analyst proposes and an approver confirms.
-        audit.engine("RATING_PROPOSED", "Application", reference,
+        // `supersededModifierCount` is ALWAYS on the detail map, 0 included: this event is the one a
+        // reader of the deal's trail cannot miss, so it must never be silent about a re-score having
+        // withdrawn confirmed uplift (the withdrawal itself carries its own HUMAN-stamped event).
+        // The keys are FLAT scalars in the `supersededModifier*` family, like every other key on this
+        // event — deliberately NOT the nested `supersededModifiers` block the score breakdown carries,
+        // so no consumer can meet one name holding two shapes.
+        // The sentence is APPENDED to the already-formatted summary, never concatenated into the
+        // format string: it carries counterparty-supplied names, and a '%' in one would otherwise
+        // throw out of the middle of a rating run.
+        String proposedSummary =
                 "%s computed grade %s (score %.1f, PD %.2f%%) — analyst proposes, approver confirms"
                         .formatted(gradeSource.equals("MODEL_OF_RECORD") ? "Rating model of record" : "Scorecard",
-                                grade, score, pd * 100),
-                Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource));
+                                grade, score, pd * 100);
+        if (withdrawn.any()) {
+            proposedSummary = proposedSummary + "; " + withdrawn.sentence();
+        }
+        audit.engine("RATING_PROPOSED", "Application", reference, proposedSummary,
+                Map.of("grade", grade, "score", score, "pd", pd, "gradeSource", gradeSource,
+                        "supersededModifierCount", withdrawn.count(),
+                        "supersededModifierNotches", withdrawn.notches(),
+                        "supersededModifierUpliftNotches", withdrawn.upliftNotches(),
+                        "supersededModifierParties", withdrawn.parties()));
+        // Append-only history row for the movement (same transaction as the rating row above).
+        ratingHistory.recordProposed(saved, priorGradeOfRecord, in.jurisdiction());
         raiseRatingApprovalTask(saved, "Score proposed: grade " + grade, actor);
         return saved;
     }
@@ -229,42 +306,98 @@ public class RiskService {
         // the request-body role remains only an advisory claim, not a grant.
         int limit = resolveNotchLimit(actor);
 
-        int signedNotches = MasterScale.notches(rating.getModelGrade(), proposed); // + = upgrade
-        int magnitude = Math.abs(signedNotches);
-        if (magnitude == 0) {
+        // ---- two DIFFERENT notch figures, deliberately ----
+        //
+        // (1) The AUTHORITY figure is measured against the MODEL grade and stays that way. The
+        //     per-role ceiling caps how far a human may pull the grade of record AWAY FROM THE
+        //     MODEL, not the size of one step: otherwise an ANALYST capped at 1 notch could walk a
+        //     deal five notches down in five requests. `deviationFromModel` is that magnitude.
+        // (2) The MOVEMENT figure is measured against the grade of record immediately BEFORE this
+        //     override, in the canonical convention (positive = DOWNGRADE — MasterScale
+        //     .downgradeNotches, identical to portfolio-service GradeLadder). That is the honest
+        //     answer to "how far did this human move the grade?" on a second override, where the
+        //     legacy model-relative field cannot be.
+        String priorGradeOfRecord = rating.getFinalGrade();
+        @SuppressWarnings("deprecation")
+        int legacySignedNotches = MasterScale.notches(rating.getModelGrade(), proposed); // + = UPGRADE (legacy sign)
+        int deviationFromModel = Math.abs(legacySignedNotches);
+        int notchMovement = MasterScale.downgradeNotches(priorGradeOfRecord, proposed); // + = DOWNGRADE
+        if (deviationFromModel == 0) {
             throw ApiException.badRequest("Proposed grade equals the model grade — nothing to override");
         }
-        if (magnitude > limit) {
+        if (deviationFromModel > limit) {
             throw ApiException.forbiddenAutonomy(
-                    "Actor '%s' may override at most %d notch(es); %d-notch %s override must be escalated to a higher authority"
-                            .formatted(actor, limit, magnitude, signedNotches > 0 ? "upgrade" : "downgrade"));
+                    "Actor '%s' may override at most %d notch(es) away from the model grade; a %d-notch %s override must be escalated to a higher authority"
+                            .formatted(actor, limit, deviationFromModel,
+                                    legacySignedNotches > 0 ? "upgrade" : "downgrade"));
         }
 
         String jurisdiction = jurisdictionOf(reference);
         RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
         rating.setFinalGrade(proposed);
         rating.setOverridden(true);
-        rating.setOverrideNotches(signedNotches);
+        rating.setOverrideNotches(legacySignedNotches);
+        rating.setOverrideNotchMovement(notchMovement);
         rating.setReasonCode(req.reasonCode());
         rating.setOverrideNote(req.note());
         rating.setOverriddenBy(actor);
-        rating.setEscalated(magnitude >= 2);
+        // R10-A: the last human to move the grade of record by ANY path (override or a confirmed
+        // rating modifier). The rating-confirm maker-checker rule reads this, so a modifier cannot
+        // be used to reach a grade its own mover then signs off.
+        rating.setGradeMovedBy(actor);
+        // Escalation flag is unchanged: a >= 2-notch DEVIATION from the model grade, the same
+        // magnitude the authority gate uses.
+        rating.setEscalated(deviationFromModel >= 2);
         rating.setPd(pdPack.number(proposed, rating.getPd()));
         rating.setConfirmed(false);   // override re-opens the confirmation gate
+        // An override sets the grade of record ABSOLUTELY, so every modifier confirmed against the
+        // previous grade is subsumed by it: the rows are marked SUPERSEDED and the cumulative
+        // counter is cleared, or the modifier engine would keep reserving cumulative headroom for
+        // an uplift that no longer affects any figure (and the screen would report notches the
+        // grade does not carry).
+        // The withdrawal stamps its own RATING_MODIFIER_SUPERSEDED event, attributed to this actor,
+        // so the uplift two humans signed off is not set aside silently by the override below.
+        ModifierWithdrawal overrideWithdrawal = supersedeConfirmedModifiers(rating, actor, reference,
+                "Override to %s by %s set the grade of record absolutely".formatted(proposed, actor));
+        // ...and the RESPONSE says so too, under the same key the re-score path uses. The audit
+        // event alone was not enough: an event is something you find later if you think to look,
+        // whereas the override's own answer is what the screen that issued it actually renders. This
+        // path is the one the policy rationale is written about — a CRO override is precisely where
+        // signed-off uplift gets set aside — and it was the half left without a receipt.
+        //
+        // Copied rather than mutated in place: scoreBreakdown is a JSON-converted Map, and
+        // Hibernate's dirty check compares the CONVERTED value, so an in-place put on the loaded
+        // instance is not reliably detected and the key can silently fail to persist.
+        Map<String, Object> ovBreakdown = new LinkedHashMap<>(
+                rating.getScoreBreakdown() == null ? Map.of() : rating.getScoreBreakdown());
+        ovBreakdown.put("supersededModifiers", overrideWithdrawal.detail());
+        rating.setScoreBreakdown(ovBreakdown);
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
         // Jurisdiction via jurisdictionOf(...); segment is the rating's own persisted value.
+        // The policy's `overrideNotchesGte` predicate is |deviation from the model| — a "deep
+        // override" is a deep DEVIATION, so the routing figure matches the authority figure above.
         applyScoringApproval(rating, new Params(rating.getEad(), proposed, scoreBand(rating.getModelScore()),
-                signedNotches, true, rating.getSegment(), jurisdiction));
+                legacySignedNotches, true, rating.getSegment(), jurisdiction));
         Rating saved = ratings.save(rating);
 
         audit.human(actor, "RATING_OVERRIDDEN", "Application", reference,
-                "Override %s -> %s (%+d notch) reason %s".formatted(
-                        rating.getModelGrade(), proposed, signedNotches, req.reasonCode()),
+                "Override %s -> %s (%+d notch from the grade of record) reason %s".formatted(
+                        priorGradeOfRecord, proposed, notchMovement, req.reasonCode()),
                 Map.of("model_grade", rating.getModelGrade(), "final_grade", proposed,
-                        "override_notches", signedNotches, "reason_code", req.reasonCode(),
+                        // LEGACY key, legacy sign (+ = upgrade), model-relative — kept so existing
+                        // readers of the audit trail are byte-compatible.
+                        "override_notches", legacySignedNotches,
+                        // CANONICAL movement: from the grade of record, + = DOWNGRADE.
+                        "prior_grade", priorGradeOfRecord,
+                        "notch_movement", notchMovement,
+                        "reason_code", req.reasonCode(),
                         "approver_id", actor, "escalated", saved.isEscalated()));
-        raiseRatingApprovalTask(saved, "Override to " + proposed + " (" + signedNotches + " notch)", actor);
+        // Append-only history row: the first override stays recoverable after the second one
+        // overwrites the mutable rating row.
+        ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor,
+                req.reasonCode(), req.note());
+        raiseRatingApprovalTask(saved, "Override to " + proposed + " (" + notchMovement + " notch)", actor);
         return saved;
     }
 
@@ -290,6 +423,14 @@ public class RiskService {
             throw ApiException.forbiddenAutonomy(
                     "Confirmer '" + actor + "' cannot confirm a rating they themselves overrode — maker must differ from checker");
         }
+        // R10-A: the same rule for a grade moved by a CONFIRMED RATING MODIFIER. A modifier is not
+        // an override (it sets none of the override metadata), so `overriddenBy` above cannot see
+        // it — but the accountability rule is identical: nobody signs off a grade of record they
+        // themselves moved, whichever path moved it.
+        if (rating.getGradeMovedBy() != null && actor.equalsIgnoreCase(rating.getGradeMovedBy())) {
+            throw ApiException.forbiddenAutonomy(
+                    "Confirmer '" + actor + "' last moved this grade of record themselves — maker must differ from checker");
+        }
         rating.setConfirmed(true);
         rating.setConfirmedBy(actor);
         rating.setConfirmedAt(Instant.now());
@@ -305,6 +446,9 @@ public class RiskService {
                         "required_authority", requiredAuthorityLabel(rating),
                         "approval_status", rating.getApprovalStatus() == null ? "NOT_REQUIRED" : rating.getApprovalStatus()));
         Rating saved = ratings.save(rating);
+        // Append-only history row. A confirm moves no grade (notchMovement 0) but IS a transition of
+        // the authoritative rating — recording it is what makes the gate visible in the history.
+        ratingHistory.recordConfirmed(saved, actor);
         // Best-effort completion of the mirrored RATING_APPROVAL work-item (resolved by dedupeKey).
         if (taskClient != null) {
             taskClient.complete("RATING:" + reference, "Score approved by " + actor, actor);
@@ -327,8 +471,17 @@ public class RiskService {
         m.put("approvalStatus", r.getApprovalStatus() == null ? "NOT_REQUIRED" : r.getApprovalStatus());
         m.put("confirmed", r.isConfirmed());
         m.put("overridden", r.isOverridden());
-        m.put("overrideNotches", r.getOverrideNotches());
+        // LEGACY (model-relative, + = upgrade) — kept for existing readers; see Rating.overrideNotches.
+        m.put("overrideNotches", legacyOverrideNotches(r));
+        // CANONICAL movement from the grade of record (+ = DOWNGRADE, GradeLadder convention).
+        m.put("overrideNotchMovement", r.getOverrideNotchMovement());
         return m;
+    }
+
+    /** Reads the deprecated legacy notch field in one place, so the warning is suppressed once. */
+    @SuppressWarnings("deprecation")
+    private static int legacyOverrideNotches(Rating r) {
+        return r.getOverrideNotches();
     }
 
     /**
@@ -450,6 +603,175 @@ public class RiskService {
         Map<String, Integer> merged = new java.util.HashMap<>(NOTCH_LIMITS);
         merged.putAll(configured);
         return merged;
+    }
+
+    // ------------------------------------------- rating-modifier hooks (R10-A)
+    // Three narrow hooks so the rating-MODIFIER path REUSES the mechanics that already move a grade
+    // of record, instead of growing a second, subtly-different copy of them.
+
+    /**
+     * The actor's maximum notch authority — the SAME ceiling {@link #overrideRating} enforces,
+     * resolved from the OVERRIDE_ROLE master via the actor's ACTOR_ROLE roles. Exposed so a
+     * confirmed rating MODIFIER cannot become a way around it. Note the unit the caller must
+     * compare against: the ceiling caps the DEVIATION OF THE GRADE OF RECORD FROM THE MODEL GRADE,
+     * not the size of one step — otherwise a series of 1-notch modifiers would walk a deal as far as
+     * it liked past an authority nobody holds.
+     */
+    @Transactional(readOnly = true)
+    public int notchAuthorityLimit(String actor) {
+        return resolveNotchLimit(actor);
+    }
+
+    /**
+     * The DEVIATION magnitude an actor's notch authority is measured against: |notches between the
+     * rating's model grade and {@code candidateGrade}|, in the same model-relative magnitude
+     * {@link #overrideRating} uses for its ceiling check. Exposed so the modifier path asks the
+     * question in exactly the same unit rather than re-deriving it.
+     */
+    @SuppressWarnings("deprecation")
+    public int deviationFromModelGrade(Rating rating, String candidateGrade) {
+        return Math.abs(MasterScale.notches(rating.getModelGrade(), candidateGrade));
+    }
+
+    /**
+     * Applies a NON-OVERRIDE movement of the grade of record — today: a CONFIRMED rating modifier —
+     * with byte-identical mechanics to {@link #overrideRating}: the grade of record is set, the PD is
+     * remapped through the jurisdiction's RATING_PD_MAP pack, the confirmation gate re-opens, the
+     * SCORING_APPROVAL_POLICY is re-routed against the resulting MODEL-RELATIVE deviation (so the
+     * shipped {@code deep-override -> CRO} tier fires for a deep modifier exactly as it does for a
+     * deep override), the routed RATING_APPROVAL work-item is raised, and an append-only
+     * {@link com.helix.risk.entity.RatingHistory} OVERRIDDEN row records the movement with its named
+     * human — which is what puts it on the rating trail.
+     *
+     * <p>Deliberately does NOT touch {@code modelGrade}, {@code modelScore}, LGD, EAD, or any
+     * override metadata ({@code overridden} / {@code overrideNotches} /
+     * {@code overrideNotchMovement} / {@code reasonCode} / {@code overriddenBy}): a modifier is not
+     * an override and must not be reported as one. {@code gradeMovedBy} IS stamped, because the
+     * confirm-gate maker-checker rule is the same for both paths.</p>
+     *
+     * @return the saved rating
+     */
+    @Transactional
+    public Rating applyGradeOfRecordMovement(Rating rating, String newGrade, String jurisdiction,
+                                             String actor, String reasonCode, String note,
+                                             String taskReason) {
+        String grade = newGrade == null ? "" : newGrade.toUpperCase();
+        if (!MasterScale.GRADES.contains(grade)) {
+            throw ApiException.badRequest("Unknown grade: " + newGrade);
+        }
+        String priorGradeOfRecord = rating.getFinalGrade();
+        RulePackDto pdPack = config.activePack(jurisdiction, "RATING_PD_MAP");
+        rating.setFinalGrade(grade);
+        rating.setPd(pdPack.number(grade, rating.getPd()));
+        rating.setGradeMovedBy(actor);
+        rating.setConfirmed(false);   // a moved grade must be re-approved, exactly as after an override
+        // Routing figure = the model-relative deviation in the LEGACY sign the policy predicate
+        // speaks (+ = upgrade), identical to what overrideRating passes; `overridden` is true
+        // because the grade of record no longer is the model's, which is what the predicate means.
+        applyScoringApproval(rating, new Params(rating.getEad(), grade, scoreBand(rating.getModelScore()),
+                legacyDeviationSigned(rating.getModelGrade(), grade), true,
+                rating.getSegment(), jurisdiction));
+        Rating saved = ratings.save(rating);
+        // Append-only history row — the modifier movement is recoverable from the schema, not just
+        // from a narrative audit event, and the rating trail is built over exactly this table.
+        ratingHistory.recordOverridden(saved, priorGradeOfRecord, jurisdiction, actor, reasonCode, note);
+        raiseRatingApprovalTask(saved, taskReason, actor);
+        return saved;
+    }
+
+    /** The legacy, model-relative signed deviation the SCORING_APPROVAL_POLICY predicate speaks. */
+    @SuppressWarnings("deprecation")
+    private static int legacyDeviationSigned(String modelGrade, String grade) {
+        return MasterScale.notches(modelGrade, grade);
+    }
+
+    /**
+     * Marks every CONFIRMED modifier on this rating row SUPERSEDED and clears the cumulative
+     * counter, because the movement about to be applied sets the grade of record absolutely.
+     *
+     * <p><b>It also STAMPS THE WITHDRAWAL.</b> What this method sets aside is a maker-checker'd
+     * decision — a guarantee or parent/sovereign support that one named human proposed and a
+     * DIFFERENT named human confirmed — so "the rows are recoverable by querying
+     * {@code rating_modifiers} for status SUPERSEDED" is not an audit trail. A single
+     * {@code RATING_MODIFIER_SUPERSEDED} event is written per movement, naming the count, the signed
+     * notches, the credit-enhancement parties whose support stops counting and the approvers whose
+     * sign-off is being set aside. It is stamped to the NAMED HUMAN who asked for the movement
+     * (audit.human, falling back to the engine only when there is no actor at all), not to the
+     * engine by default: the re-score/override FIGURES are deterministic, but withdrawing someone
+     * else's signed-off uplift is an act of authority and must be attributable. The detail map is
+     * deliberately NOT keyed {@code grade}/{@code final_grade}/{@code to_grade} — the UI's
+     * audit-fallback rating trail reads those keys off every {@code RATING_*} event, and a
+     * withdrawal moves no grade of its own.</p>
+     *
+     * <p>Deliberately NOT wrapped in a "best-effort" catch. It runs INSIDE the caller's transaction
+     * (SQLite, Hikari pool of 1 — a nested transaction deadlocks), so a failing
+     * {@code ratingModifiers.save} has already marked that transaction rollback-only: swallowing the
+     * exception would not keep the override alive, it would only replace a clear failure with an
+     * {@code UnexpectedRollbackException} at commit. And a movement whose modifier accounting could
+     * not be updated MUST fail — the alternative is a grade of record carrying cumulative uplift
+     * notches that no longer describe it. The audit write joins that same transaction, so the event
+     * and the SUPERSEDED rows commit together or not at all.</p>
+     *
+     * @param actor     the named human whose movement withdraws the uplift
+     * @param reference the deal the event is filed against (the rating row is not the audit subject)
+     * @return what was withdrawn — {@link ModifierWithdrawal#NONE} when nothing was
+     */
+    private ModifierWithdrawal supersedeConfirmedModifiers(Rating rating, String actor,
+                                                           String reference, String reason) {
+        if (rating.getId() == null) {
+            return ModifierWithdrawal.NONE;   // a rating that was never persisted carries no modifiers
+        }
+        List<RatingModifier> confirmed = ratingModifiers
+                .findByRatingIdAndStatusOrderByIdAsc(rating.getId(), RatingModifier.CONFIRMED);
+        ModifierWithdrawal withdrawal = ModifierWithdrawal.of(confirmed);
+        for (RatingModifier m : confirmed) {
+            m.setStatus(RatingModifier.SUPERSEDED);
+            m.setSupersededAt(Instant.now());
+            m.setSupersededReason(reason);
+            ratingModifiers.save(m);
+        }
+        if (withdrawal.any()) {
+            // Only clear the counter when there was something to clear: a rating row that never
+            // carried a modifier must not be rewritten by every subsequent scoring run.
+            rating.setModifierNotches(null);
+            Map<String, Object> detail = new LinkedHashMap<>(withdrawal.detail());
+            detail.put("ratingId", rating.getId());
+            detail.put("reason", reason);
+            detail.put("rowsRetained", true);      // SUPERSEDED, never deleted
+            // The banked-party set is read off the CONFIRMED rows of the CURRENT rating row, so once
+            // these rows are SUPERSEDED the very same guarantee can pay for a new uplift. Said out
+            // loud here (rather than left for a reader to infer) because it is the second-order
+            // consequence of the withdrawal, and `parties` above names exactly which ones.
+            detail.put("partiesReBankable", !withdrawal.parties().isEmpty());
+            String summary = withdrawal.sentence() + " — " + reason;
+            if (actor == null || actor.isBlank()) {
+                // Reachable: `defaultValue` on X-Actor fills in only a MISSING header, so a present
+                // but empty one arrives blank, as does any future internal caller. There is no name
+                // to hold accountable, and inventing one is worse than saying SYSTEM. (A header that
+                // is absent altogether resolves to the controller's default actor — the platform-wide
+                // convention this path does not get to second-guess.)
+                audit.engine(EVT_MODIFIER_SUPERSEDED, "Application", reference, summary, detail);
+            } else {
+                audit.human(actor, EVT_MODIFIER_SUPERSEDED, "Application", reference, summary, detail);
+            }
+        }
+        return withdrawal;
+    }
+
+    /**
+     * What a re-score or an override issued RIGHT NOW would withdraw from this rating row — the same
+     * summary {@link #supersedeConfirmedModifiers} stamps after the fact, computed by the same code
+     * so the warning and the event can never disagree. Read-only: nothing is marked, nothing moves.
+     * Takes the rating ROW the caller already resolved (not a reference to re-resolve), so the
+     * warning is about the row a movement would actually act on.
+     */
+    @Transactional(readOnly = true)
+    public ModifierWithdrawal confirmedModifiersAtRisk(Long ratingId) {
+        if (ratingId == null) {
+            return ModifierWithdrawal.NONE;
+        }
+        return ModifierWithdrawal.of(ratingModifiers
+                .findByRatingIdAndStatusOrderByIdAsc(ratingId, RatingModifier.CONFIRMED));
     }
 
     @Transactional(readOnly = true)
@@ -652,23 +974,35 @@ public class RiskService {
     // ------------------------------------------------------------------ queries
 
     @Transactional(readOnly = true)
+    /**
+     * THE current rating row for an application — the single "which row is current" rule every path
+     * in this service shares (rate / override / confirm / capital / pricing / rating modifiers).
+     *
+     * <p>Ordered {@code (createdAt DESC, id DESC)}: {@code @CreationTimestamp} is stored truncated by
+     * SQLite, so two scoring runs inside one second share a timestamp and the identity id is the only
+     * remaining sequence. Without the tie-break two callers could each pick a DIFFERENT row of the
+     * same tie — and then a confirmed rating-modifier movement, or the maker-checker gate reading
+     * {@code gradeMovedBy}, would act on a row nothing else reads. Same currency rule as
+     * {@code RatingTrailService.ROW_ORDER}, which is what makes the trail's authoritative snapshot
+     * and this method agree.</p>
+     */
     public Rating latestRating(String reference) {
-        return ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        return ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No rating for " + reference + " — rate the deal first"));
     }
 
     @Transactional(readOnly = true)
     public CapitalResult latestCapital(String reference) {
-        return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+        return capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference)
                 .orElseThrow(() -> ApiException.notFound("No capital result for " + reference));
     }
 
     @Transactional(readOnly = true)
     public RiskSummary summary(String reference) {
         return new RiskSummary(reference,
-                ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null),
-                capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null),
-                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null));
+                ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                capitalResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null),
+                pricingResults.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null));
     }
 
     private String jurisdictionOf(String reference) {

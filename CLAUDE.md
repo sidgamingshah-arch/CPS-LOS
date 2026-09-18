@@ -32,6 +32,20 @@ docker compose up --build               # full stack (UI :5173, gateway :8080)
 ```
 
 Build a single service: `mvn -q -pl <service> -am package -DskipTests` (e.g. `-pl limit-service`).
+
+**A change confined to `helix-common/` needs `clean`.** `mvn -DskipTests package` will NOT put it into
+the running services: each service's own sources are unchanged, so `spring-boot:repackage` treats its
+fat jar as up to date and keeps the helix-common it embedded on a previous build. The build reports
+success, the stack boots, and every service quietly runs the OLD shared library — which, since
+helix-common owns audit, notify, ingest, export, governance, RBAC, workflow, formula and taxonomy,
+can invalidate a whole regression run without a single error message. Use
+`mvn -DskipTests clean package` whenever the diff touches `helix-common/`. To check what is actually
+deployed:
+
+```bash
+unzip -p <svc>/target/<svc>.jar BOOT-INF/lib/helix-common-0.1.0.jar > /tmp/hc.jar
+unzip -p /tmp/hc.jar com/helix/common/<pkg>/<Class>.class | javap -p /dev/stdin | grep <yourMethod>
+```
 Run one in isolation: `SERVER_PORT=8088 java -jar limit-service/target/limit-service.jar`.
 
 E2E tests are a single Python driver — there's no JUnit test runner today. To narrow it,
@@ -113,9 +127,41 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     Hibernate's own validator demands `bigint` for a `Long id`, so validation rejects the dialect's
     own DDL. Schema/entity drift is caught instead by helix-common's `SchemaSelfCheck`, which probes
     every mapped entity at startup and reports a missing column loudly.
-  - Migration safety is asserted by `scripts/e2e_flyway_migration.py` (standalone): a
-    NOT NULL-with-default migration applies over live rows, and a NOT NULL-without-default
-    migration **aborts startup** rather than booting "healthy" and 500ing at runtime.
+  - **RELAXING a NOT NULL, or changing a column's type, needs a table REBUILD** — SQLite has no
+    `ALTER TABLE ... ALTER COLUMN`. The pattern is create-copy-drop-rename: create `<table>_<tag>`
+    with the corrected shape, `INSERT INTO ... SELECT` **naming every column explicitly** (a
+    positional `SELECT *` silently mis-maps the moment the shapes differ), `DROP TABLE`, then
+    `RENAME TO`. Two things are easy to lose and neither is caught by a fresh-stack run:
+    **every index goes with the dropped table** and must be re-created in the same migration, and
+    the **id/rowid high-water mark** only survives because the ids are copied verbatim (no
+    `AUTOINCREMENT` is used anywhere, so the next rowid is `max(rowid)+1`). Quote any column whose
+    name is a keyword (`"trigger"`) throughout the rebuild.
+  - **Migration numbering: claim your version by SERVICE, and always ABOVE that service's
+    highest.** Two parallel units both picked `risk-service/V2` once; Flyway treats a duplicate
+    version in one service as a **hard startup failure**, so each was individually correct and
+    jointly fatal — a defect that exists only in the merge. But "any free number" is not the rule:
+    `out-of-order` is unset in every service's `application.yml` (so it defaults to **false**) and
+    `validate-on-migrate` is explicitly **true**, which makes a migration sorting *below* one a
+    database has already applied its own **hard startup failure** — not a warning, not a skip. So
+    `ls <service>/src/main/resources/db/migration/` first and take a version **strictly above the
+    highest already there**; a gap left underneath is not a free slot, it is unusable ground. When
+    work is happening in parallel and you cannot see the other branches, distinguish yourself with a
+    **dotted** version *above* that floor (`V4.10`, `V4.11` while the service is at `V4`) — dotted
+    versions are for splitting parallel work above the floor, never for slotting in beneath it. And
+    know what a high reserved block costs: it does not merely reserve space, it **burns the whole
+    space beneath it**. decision-service already carries `V97__r9g_document_versioning.sql`, so its
+    floor is permanently 97 — every future decision-service migration must be numbered above it, or
+    it is rejected on any deployment that has applied V97 (its `V2.10`/`V2.11` can never be joined by
+    a `V2.12`). Renumbering later is safe **only** while the migration has not been applied anywhere.
+  - Migration safety is asserted by two standalone harnesses, one per shape:
+    `scripts/e2e_flyway_migration.py` covers **ADD COLUMN** (a NOT NULL-with-default migration
+    applies over live rows, and a NOT NULL-without-default migration **aborts startup** rather than
+    booting "healthy" and 500ing at runtime); `scripts/e2e_rebuild_migration.py` covers the
+    **table REBUILD** (a database built at V1 and *populated first* keeps every column of every row
+    byte-identical with its id, the backfill derives values rather than inventing them, the indexes
+    come back, and the relaxed column works through the live API). **A fresh-stack regression
+    cannot see either failure** — it applies migrations to empty tables — so a migration that
+    touches an existing table is not verified until one of these has run against rows.
 - **SQL reserved words bite**: column names matching SQLite keywords (`primary`, `limit`)
   fail at DDL time. Use `@Column(name = "is_primary")` / `dept_limit` — the codebase already
   has both fixes; copy the pattern when adding new columns.

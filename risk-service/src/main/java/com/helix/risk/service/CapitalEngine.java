@@ -1,5 +1,6 @@
 package com.helix.risk.service;
 
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.risk.dto.CreditInputsDto;
 import com.helix.risk.dto.CreditInputsDto.CollateralInput;
 import com.helix.risk.dto.CreditInputsDto.FacilityInput;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Deterministic Standardised-Approach RWA & capital engine (PRD §6). Selects the
@@ -21,6 +23,12 @@ import java.util.Map;
  */
 @Component
 public class CapitalEngine {
+
+    private final FacilityTypeResolver facilityTypes;
+
+    public CapitalEngine(FacilityTypeResolver facilityTypes) {
+        this.facilityTypes = facilityTypes;
+    }
 
     public CapitalResult compute(CreditInputsDto in, String finalGrade, double nominalEad,
                                  boolean dueDiligenceRequired, boolean dueDiligenceDone,
@@ -369,7 +377,12 @@ public class CapitalEngine {
     private double ccf(String facilityType, RulePackDto capPack) {
         Object declared = capPack.payload() == null ? null : capPack.payload().get("ccf_by_facility_type");
         if (declared instanceof Map<?, ?> byType) {
-            Object key = byType.get(facilityType);
+            // LITERAL_THEN_CANONICAL (FacilityTypeResolver): the mapping authored under the type as
+            // given wins, so a bank that authors LC keeps its LC entry; only a type with no entry of
+            // its own falls back to its declared canonical code, which is how a facility typed BG
+            // reaches a BANK_GUARANTEE mapping instead of silently taking the 1.0 default. A CAM
+            // format never falls through. The NUMBER still comes from the pack either way.
+            Object key = facilityTypes.resolve(facilityType, (Function<String, Object>) byType::get);
             if (key != null && !String.valueOf(key).isBlank()) {
                 // The mapping names a CCF key; the value still comes from the pack. An unknown key
                 // falls back to the conservative 1.0 rather than silently reading 0.

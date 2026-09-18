@@ -2,6 +2,7 @@ package com.helix.config.api;
 
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.MasterDataService;
+import com.helix.config.service.ModelDefinitionValidator;
 import com.helix.config.service.TemplateFormulaValidator;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,10 +29,24 @@ public class MasterController {
 
     private final MasterDataService masters;
     private final TemplateFormulaValidator formulas;
+    private final ModelDefinitionValidator models;
 
-    public MasterController(MasterDataService masters, TemplateFormulaValidator formulas) {
+    public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
+                            ModelDefinitionValidator models) {
         this.masters = masters;
         this.formulas = formulas;
+        this.models = models;
+    }
+
+    /**
+     * The payload gate for the two master families whose payload IS a deterministic figure path —
+     * formula-carrying templates and scoring-model definitions. Both validators are a no-op for
+     * every other master type, so this is safe to call unconditionally, and both reject (400,
+     * naming the offending key) rather than repair.
+     */
+    private void gate(String masterType, String recordKey, Map<String, Object> payload) {
+        formulas.validate(masterType, recordKey, payload);
+        models.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")
@@ -72,10 +87,11 @@ public class MasterController {
         @SuppressWarnings("unchecked")
         Map<String, Object> payload = body.get("payload") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
         // Payload gate BEFORE the record is versioned: a formula-carrying master
-        // (FINANCIAL_TEMPLATE / PROJECTION_TEMPLATE) whose formulas would silently resolve to 0
-        // is rejected 400 here, naming the line key — never persisted, never approved, never
-        // able to move a deterministic figure. A no-op for every other master type.
-        formulas.validate(type, key, payload);
+        // (FINANCIAL_TEMPLATE / PROJECTION_TEMPLATE) whose formulas would silently resolve to 0,
+        // or a MODEL_DEFINITION whose scorecard would silently score fewer parameters than it
+        // declares, is rejected 400 here, naming the offending key — never persisted, never
+        // approved, never able to move a deterministic figure. A no-op for every other type.
+        gate(type, key, payload);
         return masters.submit(type, key, jur, payload, actor, comment);
     }
 
@@ -88,7 +104,7 @@ public class MasterController {
             @SuppressWarnings("unchecked")
             Map<String, Object> payload = row.get("payload") instanceof Map<?, ?> p
                     ? (Map<String, Object>) p : Map.of();
-            formulas.validate(type, String.valueOf(row.get("recordKey")), payload);
+            gate(type, String.valueOf(row.get("recordKey")), payload);
         }
         return masters.bulkSubmit(type, rows, actor);
     }
@@ -96,16 +112,17 @@ public class MasterController {
     @PostMapping("/records/{id}/approve")
     public MasterRecord approve(@PathVariable Long id, @RequestParam(required = false) String comment,
                                 @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
-        // The checker's gate too, not only the maker's: a formula-carrying record that was
-        // already sitting in the pending queue (submitted before this validation existed, or by
-        // a path that bypassed it) must not be approvable into ACTIVE with a formula that would
-        // silently resolve to 0 on the deterministic figure path. A no-op for every other type.
+        // The checker's gate too, not only the maker's: a formula-carrying or model-definition
+        // record that was already sitting in the pending queue (submitted before this validation
+        // existed, or by a path that bypassed it) must not be approvable into ACTIVE with a
+        // formula that would silently resolve to 0, or a scorecard that would silently drop
+        // parameters, on the deterministic figure path. A no-op for every other type.
         // Applied only to a record that is genuinely approvable, so the service's own
         // not-pending (409) and maker≠checker (403) answers still take precedence.
         MasterRecord record = masters.get(id);
         if (PENDING_APPROVAL.equals(record.getStatus())
                 && (actor == null || !actor.equalsIgnoreCase(record.getMaker()))) {
-            formulas.validate(record.getMasterType(), record.getRecordKey(), record.getPayload());
+            gate(record.getMasterType(), record.getRecordKey(), record.getPayload());
         }
         return masters.approve(id, actor, comment);
     }

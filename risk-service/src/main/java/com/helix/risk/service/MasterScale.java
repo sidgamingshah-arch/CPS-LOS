@@ -32,7 +32,41 @@ public final class MasterScale {
         return i;
     }
 
-    /** Notch distance between two grades (signed: positive = upgrade from a to b). */
+    /**
+     * THE CANONICAL SIGNED NOTCH CONVENTION for the whole platform:
+     * {@code index(to) - index(from)}, i.e.
+     *
+     * <ul>
+     *   <li><b>positive = DOWNGRADE</b> (the grade moved DOWN the AAA..D ladder — worse),</li>
+     *   <li><b>negative = UPGRADE</b>,</li>
+     *   <li><b>0 = no move</b>.</li>
+     * </ul>
+     *
+     * <p>This is byte-identical to portfolio-service {@code GradeLadder.downgradeNotches(from, to)}
+     * and to the transition-matrix cell's {@code notches = toIndex - fromIndex}. Every NEW notch
+     * figure in this service uses it — {@code RatingHistory.notchMovement},
+     * {@code Rating.overrideNotchMovement} and the rating-trail entries — so a notch number means
+     * the same thing in risk-service and portfolio-service. Do not invent a third convention.</p>
+     *
+     * @throws IllegalArgumentException if either grade is off the master ladder
+     */
+    public static int downgradeNotches(String from, String to) {
+        return index(to) - index(from);
+    }
+
+    /**
+     * LEGACY, INVERTED notch distance: {@code index(from) - index(to)}, so POSITIVE means an
+     * UPGRADE — the exact opposite of {@link #downgradeNotches(String, String)} and of
+     * portfolio-service's {@code GradeLadder}.
+     *
+     * <p>Retained only because the persisted {@code Rating.overrideNotches} column and its wire
+     * field carry this sign, and re-signing them in place would silently flip the meaning of every
+     * stored row and of the {@code RATING_BOOK} report dimension built on it. New code MUST use
+     * {@link #downgradeNotches(String, String)}.</p>
+     *
+     * @deprecated use {@link #downgradeNotches(String, String)} — the canonical, cross-service sign.
+     */
+    @Deprecated
     public static int notches(String from, String to) {
         return index(from) - index(to);
     }

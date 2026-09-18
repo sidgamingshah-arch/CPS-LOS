@@ -269,7 +269,19 @@ function TreeView({ tree, reload, actor, notify }: { tree: any; reload: () => vo
                   <td className="num">{fmt.money(n.baseAmount)}</td>
                   <td className="num">{fmt.money(n.outstanding)}</td>
                   <td className="num">{fmt.money(n.available)}</td>
-                  <td><Badge>{n.revolving ? "REV" : "TERM"}</Badge>{n.interchangeableGroup && <> <Badge kind="ai">{n.interchangeableGroup}</Badge></>}</td>
+                  {/* REV / TERM still states the flag the ledger actually applies — replacing it
+                      would hide which measure the line is on. What is added is a separate "?" chip
+                      when that flag is not a DETERMINATION, because the same `false` means both
+                      "does not revolve" and "nothing could resolve this product type", and the two
+                      lead to opposite utilisation figures. The tooltip names the measure in force
+                      for THIS node rather than assuming an undetermined node is non-revolving (a
+                      legacy row can read undetermined while carrying revolving = true). The
+                      explicit `=== false` keeps an older backend (no field at all) unchanged. */}
+                  <td><Badge kind={n.revolvingDetermined === false ? "warn" : ""}>{n.revolving ? "REV" : "TERM"}</Badge>
+                    {n.revolvingDetermined === false && (
+                      <> <Badge kind="warn"><span title={`revolvingSource=${n.revolvingSource} — this flag is a DEFAULT, not a determination: nothing could resolve this product type. The line is measured on ${n.revolving ? "its current balance (outstanding)" : "cumulativeDrawn, which a RELEASE never reduces"}.`}>?</span></Badge></>
+                    )}
+                    {n.interchangeableGroup && <> <Badge kind="ai">{n.interchangeableGroup}</Badge></>}</td>
                   <td><Badge kind={statusTone(n.status)}>{n.status}</Badge></td>
                   <td>
                     {n.level > 0 && (

@@ -13,6 +13,7 @@ import com.helix.risk.dto.ModelDtos.ModelView;
 import com.helix.risk.entity.ModelAnswer;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.Rating;
+import com.helix.risk.model.AnswerSnapshot;
 import com.helix.risk.model.ConstraintValidator;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.model.ModuleSourceResolver;
@@ -31,7 +32,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * The configurable scoring-model engine. Resolves the right MODEL_DEFINITION for a
@@ -59,6 +59,7 @@ public class ModelEngine {
     private final OptionResolver optionResolver;
     private final ModuleSourceResolver moduleSource;
     private final StandaloneScorer standaloneScorer;
+    private final AnswerSnapshot snapshots;
     private final AiGovernanceClient governance;
     private final AuditService audit;
 
@@ -66,6 +67,7 @@ public class ModelEngine {
                        ModelDefinitionClient definitions, OriginationClient origination,
                        RatingRepository ratings, OptionResolver optionResolver,
                        ModuleSourceResolver moduleSource, StandaloneScorer standaloneScorer,
+                       AnswerSnapshot snapshots,
                        AiGovernanceClient governance, AuditService audit) {
         this.instances = instances;
         this.answers = answers;
@@ -75,6 +77,7 @@ public class ModelEngine {
         this.optionResolver = optionResolver;
         this.moduleSource = moduleSource;
         this.standaloneScorer = standaloneScorer;
+        this.snapshots = snapshots;
         this.governance = governance;
         this.audit = audit;
     }
@@ -170,7 +173,7 @@ public class ModelEngine {
         governance.enforce(AiCapability.MODEL_SCORING, in.jurisdiction());
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         double gradeStrength = gradeStrength(rating == null ? null : rating.getFinalGrade());
 
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
@@ -241,8 +244,8 @@ public class ModelEngine {
         ModelInstance wf = instance(reference);
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
-        AnswerState st = assemble(wf);
-        ConstraintValidator.Result v = ConstraintValidator.validate(def, st.scalar, st.iterCounts);
+        AnswerSnapshot.State st = snapshots.of(wf.getId());
+        ConstraintValidator.Result v = ConstraintValidator.validate(def, st.scalar(), st.iterCounts());
         if (!v.valid()) {
             throw ApiException.badRequest("Model cannot be confirmed — unmet constraints: "
                     + String.join("; ", v.errors()));
@@ -332,8 +335,8 @@ public class ModelEngine {
     }
 
     private void recompute(ModelInstance wf, ModelDefs.Def def) {
-        AnswerState st = assemble(wf);
-        Scorer.Result r = Scorer.score(def, st.scalar, optionResolver::resolve);
+        AnswerSnapshot.State st = snapshots.of(wf.getId());
+        Scorer.Result r = Scorer.score(def, st.scalar(), optionResolver::resolve);
         wf.setCompositeScore(r.composite());
         wf.setCompositeBand(r.band());
     }
@@ -343,9 +346,9 @@ public class ModelEngine {
         ModelDefs.Def def = r.def();
         // Refresh the pinned version so it reflects the definition actually used (never stale).
         if (wf.getModelVersion() != r.version()) wf.setModelVersion(r.version());
-        AnswerState st = assemble(wf);
-        Scorer.Result scored = Scorer.score(def, st.scalar, optionResolver::resolve);
-        ConstraintValidator.Result valid = ConstraintValidator.validate(def, st.scalar, st.iterCounts);
+        AnswerSnapshot.State st = snapshots.of(wf.getId());
+        Scorer.Result scored = Scorer.score(def, st.scalar(), optionResolver::resolve);
+        ConstraintValidator.Result valid = ConstraintValidator.validate(def, st.scalar(), st.iterCounts());
 
         Map<String, Scorer.SectionScore> bySection = new LinkedHashMap<>();
         for (Scorer.SectionScore ss : scored.sections()) bySection.put(ss.sectionKey(), ss);
@@ -358,7 +361,7 @@ public class ModelEngine {
 
             List<Map<String, Object>> questions = new ArrayList<>();
             for (ModelDefs.Question q : s.questions()) {
-                boolean visible = VisibilityEvaluator.visible(q.visibleWhen(), st.scalar);
+                boolean visible = VisibilityEvaluator.visible(q.visibleWhen(), st.scalar());
                 Map<String, Object> qv = new LinkedHashMap<>();
                 qv.put("key", q.key());
                 qv.put("type", q.type());
@@ -388,11 +391,11 @@ public class ModelEngine {
                     List<Map<String, Object>> fields = new ArrayList<>();
                     for (ModelDefs.ItemField f : q.itemFields()) fields.add(Map.of("key", f.key(), "type", f.type(), "label", f.label()));
                     qv.put("itemFields", fields);
-                    qv.put("items", st.iterItems.getOrDefault(q.key(), List.of()));
+                    qv.put("items", st.iterItems().getOrDefault(q.key(), List.of()));
                 } else {
-                    qv.put("answer", st.scalar.get(q.key()));
-                    qv.put("answerSource", st.source.get(q.key()));
-                    qv.put("rationale", st.rationale.get(q.key()));
+                    qv.put("answer", st.scalar().get(q.key()));
+                    qv.put("answerSource", st.source().get(q.key()));
+                    qv.put("rationale", st.rationale().get(q.key()));
                 }
                 Scorer.QuestionScore qsc = qScores.get(q.key());
                 qv.put("score", qsc == null ? null : qsc.score());
@@ -409,49 +412,12 @@ public class ModelEngine {
             sections.add(sv);
         }
 
-        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDesc(wf.getApplicationReference()).orElse(null);
+        Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(wf.getApplicationReference()).orElse(null);
         String grade = rating == null ? null : rating.getFinalGrade();
         return new ModelView(wf.getApplicationReference(), wf.getModelKey(), wf.getModelVersion(),
                 def.displayName(), wf.getStatus(), wf.getCompositeScore(), wf.getCompositeBand(),
                 true, valid.valid(), valid.answeredCount(), valid.errors(), sections, grade, true,
                 wf.getConfirmedBy());
-    }
-
-    /** Flattens answer rows into scalar map, source map, iterative counts + item lists. */
-    private AnswerState assemble(ModelInstance wf) {
-        AnswerState st = new AnswerState();
-        // group iterative item fields by (questionKey, itemIndex)
-        Map<String, TreeMap<Integer, Map<String, Object>>> iter = new LinkedHashMap<>();
-        for (ModelAnswer a : answers.findByInstanceIdOrderByIdAsc(wf.getId())) {
-            if (a.getItemIndex() == null) {
-                st.scalar.put(a.getQuestionKey(), a.getValueText());
-                if (a.getSource() != null) st.source.put(a.getQuestionKey(), a.getSource());
-                if (a.getRationale() != null) st.rationale.put(a.getQuestionKey(), a.getRationale());
-            } else {
-                iter.computeIfAbsent(a.getQuestionKey(), k -> new TreeMap<>())
-                        .computeIfAbsent(a.getItemIndex(), k -> new LinkedHashMap<>())
-                        .put(a.getItemFieldKey() == null ? "value" : a.getItemFieldKey(), a.getValueText());
-            }
-        }
-        for (var e : iter.entrySet()) {
-            st.iterCounts.put(e.getKey(), e.getValue().size());
-            List<Map<String, Object>> items = new ArrayList<>();
-            for (var row : e.getValue().entrySet()) {
-                Map<String, Object> item = new LinkedHashMap<>(row.getValue());
-                item.put("_index", row.getKey());
-                items.add(item);
-            }
-            st.iterItems.put(e.getKey(), items);
-        }
-        return st;
-    }
-
-    private static final class AnswerState {
-        final Map<String, String> scalar = new LinkedHashMap<>();
-        final Map<String, String> source = new LinkedHashMap<>();
-        final Map<String, String> rationale = new LinkedHashMap<>();
-        final Map<String, Integer> iterCounts = new LinkedHashMap<>();
-        final Map<String, List<Map<String, Object>>> iterItems = new LinkedHashMap<>();
     }
 
     private String sectionKeyOf(ModelDefs.Def def, String questionKey) {

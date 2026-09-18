@@ -41,17 +41,20 @@ public class NotificationTransportRouter implements NotificationTransport {
     private final ObjectProvider<SmtpTransport> smtp;
     private final ObjectProvider<SmsTransport> sms;
     private final ObjectProvider<GraphMailTransport> graph;
+    private final NotificationFaultInjector faults;
     private final String mode;
 
     public NotificationTransportRouter(OutboxTransport outbox,
                                        ObjectProvider<SmtpTransport> smtp,
                                        ObjectProvider<SmsTransport> sms,
                                        ObjectProvider<GraphMailTransport> graph,
+                                       NotificationFaultInjector faults,
                                        @Value("${helix.notify.transport:outbox}") String mode) {
         this.outbox = outbox;
         this.smtp = smtp;
         this.sms = sms;
         this.graph = graph;
+        this.faults = faults;
         this.mode = mode == null ? "outbox" : mode.trim().toLowerCase();
         if (!List.of("outbox", "smtp", "sms", "graph", "all").contains(this.mode)) {
             log.warn("unknown helix.notify.transport='{}' — defaulting to outbox (record-only)", mode);
@@ -71,6 +74,17 @@ public class NotificationTransportRouter implements NotificationTransport {
 
     @Override
     public Result dispatch(Notification n) {
+        // Test-only one-shot fault injection (disarmed by default, and armable only when
+        // helix.notify.test-enqueue-enabled=true). Consuming the arm here — above every mode —
+        // keeps the proof transport-agnostic; with nothing armed this is a single null check and
+        // the dispatch below is byte-identical to before. The arm is SUBJECT-SCOPED, so a
+        // background sweeper or an unrelated business notification passing through cannot consume
+        // it (which would mislabel that row FAILED and let the real target succeed).
+        String simulated = faults.consumeArmedFailure(n);
+        if (simulated != null) {
+            log.warn("simulated notification transport failure for {} ({})", n.getIdempotencyKey(), simulated);
+            return Result.failed(truncate(simulated));
+        }
         return switch (mode) {
             case "smtp" -> viaSmtp(n);
             case "sms" -> viaSms(n);
