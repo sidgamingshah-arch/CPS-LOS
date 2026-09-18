@@ -910,6 +910,27 @@ check("AUDIT: the override's withdrawal is attributed to the OVERRIDING human, w
 check("AUDIT: the override's withdrawal event records the override as the reason it happened",
       bool(byOverrider) and "Override" in str((byOverrider[0].get("detail") or {}).get("reason")),
       str(byOverrider[0].get("detail", {}).get("reason") if byOverrider else "")[:200])
+
+# ---- the override's OWN ANSWER carries the receipt, not just the trail ----
+# An independent reviewer found the visibility one-sided: the re-score path returned the withdrawal
+# under scoreBreakdown.supersededModifiers and its button rendered a receipt, while the override —
+# the path a CRO uses, and the one the whole rationale is written about — returned nothing a screen
+# could read, so both of its call sites stayed silent. An audit event is something you find later if
+# you think to look; the response is what the screen that issued the call actually renders.
+ovSup = (ovG.get("scoreBreakdown") or {}).get("supersededModifiers") or {}
+check("the OVERRIDE RESPONSE carries the withdrawal under the SAME key the re-score uses — one "
+      "shape, so one frontend helper renders both",
+      ovSup.get("count") == 1 and ovSup.get("confirmedBy") == ["credit.officer"],
+      json.dumps(ovSup)[:240])
+check("...and it names the uplift actually lost, which is what the receipt quotes back to the human",
+      isinstance(ovSup.get("upliftNotches"), int) and ovSup.get("modifierIds"),
+      json.dumps(ovSup)[:240])
+# Falsifiability: this fails the moment the override stops threading the withdrawal into its own
+# response — which is exactly the state the reviewer found, so it is a regression guard, not decor.
+ovBoard = must(*call("GET", f"/risk/api/rating-modifiers/{refG}"), "board G after override")
+check("BEFORE/AFTER agree: nothing is left at risk once the override has withdrawn it",
+      (ovBoard.get("withdrawalAtRisk") or {}).get("count") == 0,
+      json.dumps(ovBoard.get("withdrawalAtRisk"))[:200])
 check("the whole withdrawal path never touched the model's own opinion",
       rating_of(refG)["modelGrade"] == reG["modelGrade"] == ratG0["modelGrade"],
       f"{ratG0['modelGrade']} / {reG['modelGrade']} / {rating_of(refG).get('modelGrade')}")

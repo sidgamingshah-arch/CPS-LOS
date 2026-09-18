@@ -2528,6 +2528,26 @@ export type RatingModifierBoard = {
   withdrawalAtRisk: RatingModifierWithdrawal;
 };
 
+/**
+ * The receipt shown to the human who just withdrew CONFIRMED rating-modifier uplift, or null when
+ * nothing was withdrawn.
+ *
+ * Shared deliberately. There are THREE places a grade of record can be moved absolutely — the
+ * re-score button, and the two override call sites (DealWorkspace's override dialog and Risk Lab's
+ * override panel) — and originally only the re-score said out loud what it had just set aside. An
+ * independent reviewer flagged the asymmetry: the override path is the one the policy rationale is
+ * actually written about, since a CRO override is precisely where sign-off gets overruled, and it
+ * was the half with no warning before and no receipt after. Three copies of this sentence would
+ * have drifted, so there is one.
+ */
+export function withdrawalNotice(w: RatingModifierWithdrawal | undefined | null): string | null {
+  if (!w?.count) return null;
+  return `${w.count} CONFIRMED rating modifier(s) WITHDRAWN`
+    + (w.upliftNotches ? ` (${w.upliftNotches} notch of uplift no longer applies)` : "")
+    + (w.confirmedBy?.length ? `; sign-off by ${w.confirmedBy.join(", ")} set aside` : "")
+    + ". The rows are retained SUPERSEDED and the withdrawal is on the audit trail.";
+}
+
 export const ratingModifiers = {
   board: (reference: string) =>
     call<RatingModifierBoard>(`/risk/api/rating-modifiers/${encodeURIComponent(reference)}`, "GET"),

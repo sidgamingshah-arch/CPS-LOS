@@ -279,8 +279,34 @@ public final class RarocRollupDtos {
      *                        them)
      * @param comparable      true when the existing side carries a figure at this node
      */
+    /**
+     * @param drawdownRate                 utilised over granular EAD, or {@code NULL} when at least
+     *                                     one contributing facility's ledger balances cannot be
+     *                                     proved to be in the same currency its EAD is quoted in.
+     * @param drawdownUnprovableFacilities how many facilities BENEATH this node caused that, which
+     *                                     is what makes the null readable at the level it appears.
+     *                                     It is published at EVERY level, and that is the point: the
+     *                                     withholding propagates up the ladder (FACILITY →
+     *                                     TRANSACTION → CIF → GROUP), so one unprovable facility
+     *                                     withholds the ratio for an otherwise wholly-INR group.
+     *                                     The MIXED_CURRENCY_LEDGER bucket counts FACILITIES and so
+     *                                     reports 1 in that case, which on its own understates the
+     *                                     blast radius; this field states it per level.
+     *                                     <p>The propagation is deliberate, not a rounding of
+     *                                     convenience. The alternative — drop the unprovable
+     *                                     facility and compute the group ratio over the rest —
+     *                                     requires removing its EAD from the denominator as well as
+     *                                     its balance from the numerator, which silently changes the
+     *                                     POPULATION the published ratio describes. That is the
+     *                                     same defect class as comparing a full-population
+     *                                     of-record mean against a covered-only actual mean, found
+     *                                     in this very service. A ratio over a silently narrowed
+     *                                     population is a plausible wrong number; a null with a
+     *                                     count is an honest one.</p>
+     */
     public record VarianceView(Double eadDelta, Double rwaDelta, Double capitalDelta,
                                Double rarocDelta, double utilisationRate, Double drawdownRate,
+                               int drawdownUnprovableFacilities,
                                boolean comparable, String note) {
     }
 

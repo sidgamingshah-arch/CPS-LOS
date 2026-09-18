@@ -888,6 +888,12 @@ public class RarocRollupService {
                 // Base over base: currency-free, and unaffected by the mixed-unit problem above.
                 a.sanctioned != 0.0 ? round6(a.utilised / a.sanctioned) : 0.0,
                 drawdownRate,
+                // Published at EVERY level, including the levels that merely INHERITED the problem.
+                // `absorb` sums this up the ladder, so a group whose members are otherwise wholly
+                // INR still reports the count that explains its own null — without it, a reader at
+                // GROUP sees a missing ratio and a bucket saying "1 facility" and cannot tell that
+                // the one facility is why FOUR levels went quiet.
+                a.drawdownCurrencyUnproven,
                 // Comparable when the EXISTING side actually carries a figure at this node: the limit
                 // ledger covers at least one facility beneath it, or the booked (deal-granular)
                 // measures are held here at all.

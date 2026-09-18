@@ -4,7 +4,7 @@
  * rating produced by the risk engine.
  */
 import { useState } from "react";
-import { origination, risk, models, peers, audit, fmt } from "../api";
+import { origination, risk, models, peers, audit, fmt, withdrawalNotice } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
@@ -1161,8 +1161,13 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
     setBusy(true);
     try {
       // `role` is intentionally NOT sent — the server resolves notch authority from the actor.
-      await risk.overrideRating(refValue, { proposedGrade, reasonCode, note }, actor);
-      notify(`Rating overridden to ${proposedGrade}`);
+      const r: any = await risk.overrideRating(refValue, { proposedGrade, reasonCode, note }, actor);
+      // Same receipt, same words, as the re-score button and the deal-workspace override dialog —
+      // see withdrawalNotice. An override is where signed-off uplift actually gets overruled, so
+      // this is the one screen that must not stay silent about it.
+      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+      notify(w ? `Rating overridden to ${proposedGrade} — ${w}` : `Rating overridden to ${proposedGrade}`,
+             Boolean(w));
       setProposedGrade(""); setReasonCode(""); setNote("");
       onChanged();
     } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }

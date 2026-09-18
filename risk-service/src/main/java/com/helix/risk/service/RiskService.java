@@ -357,8 +357,21 @@ public class RiskService {
         // grade does not carry).
         // The withdrawal stamps its own RATING_MODIFIER_SUPERSEDED event, attributed to this actor,
         // so the uplift two humans signed off is not set aside silently by the override below.
-        supersedeConfirmedModifiers(rating, actor, reference,
+        ModifierWithdrawal overrideWithdrawal = supersedeConfirmedModifiers(rating, actor, reference,
                 "Override to %s by %s set the grade of record absolutely".formatted(proposed, actor));
+        // ...and the RESPONSE says so too, under the same key the re-score path uses. The audit
+        // event alone was not enough: an event is something you find later if you think to look,
+        // whereas the override's own answer is what the screen that issued it actually renders. This
+        // path is the one the policy rationale is written about — a CRO override is precisely where
+        // signed-off uplift gets set aside — and it was the half left without a receipt.
+        //
+        // Copied rather than mutated in place: scoreBreakdown is a JSON-converted Map, and
+        // Hibernate's dirty check compares the CONVERTED value, so an in-place put on the loaded
+        // instance is not reliably detected and the key can silently fail to persist.
+        Map<String, Object> ovBreakdown = new LinkedHashMap<>(
+                rating.getScoreBreakdown() == null ? Map.of() : rating.getScoreBreakdown());
+        ovBreakdown.put("supersededModifiers", overrideWithdrawal.detail());
+        rating.setScoreBreakdown(ovBreakdown);
         // Re-route the scoring approval against the OVERRIDDEN params (final grade + override
         // magnitude). Still a gate, never a figure change — finalGrade/PD above are authoritative.
         // Jurisdiction via jurisdictionOf(...); segment is the rating's own persisted value.

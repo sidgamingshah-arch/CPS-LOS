@@ -1433,6 +1433,91 @@ else:
           "figures moved across an outage")
 
 
+# ========= 12b. the withholding PROPAGATES, and every level says why it went quiet
+#
+# An adversarial reviewer found this behaviour real but UNPINNED: `drawdownCurrencyUnproven` is
+# summed up the ladder by Acc.absorb and variance() nulls the ratio wherever the count is > 0 at ANY
+# level, so ONE unprovable facility withholds drawdownRate for a whole mixed group — including its
+# wholly-INR members. Nothing asserted it, because every other fixture in this suite puts the USD
+# deal in a group of its own. This section builds the shape the suite was missing: a group holding
+# one USD deal and one INR deal.
+#
+# THE PROPAGATION IS DELIBERATE and the reason is worth stating, because the obvious alternative is
+# wrong. Dropping the unprovable facility and computing the group ratio over the rest means removing
+# its EAD from the denominator as well as its balance from the numerator — which silently changes
+# the POPULATION the published ratio describes. That is the same defect class as comparing a
+# full-population of-record mean against a covered-only actual mean, which this very service was
+# found guilty of elsewhere. A ratio over a quietly narrowed population is a plausible wrong number.
+#
+# What WAS wrong is the reporting: the MIXED_CURRENCY_LEDGER bucket counts FACILITIES, so it says
+# "1" while four levels went quiet. `drawdownUnprovableFacilities` is now published at every level,
+# and the last two assertions here are what make that distinction falsifiable.
+print("\n== 12b. one unprovable facility withholds the ratio up the whole mixed group ==")
+
+grp_mx, GROUP_MX = group("RAROC Rollup Mixed Group")
+cp_mx_u = counterparty("Raroc Mixed FX Ltd", "RRMX-U")
+cp_mx_i = counterparty("Raroc Mixed Base Ltd", "RRMX-I")
+tag(cp_mx_u, grp_mx)
+tag(cp_mx_i, grp_mx)
+
+deal_mx_u = application(cp_mx_u, FX_NATIVE, 60, currency=FX_CCY)   # unprovable basis
+deal_mx_i = application(cp_mx_i, 30_000_000.0, 60)                 # INR: wholly provable
+for r in (deal_mx_u, deal_mx_i):
+    spread(r)
+    rate_capital_price(r)
+    book(r)
+    must(*call("POST", f"/limits/api/limits/build/{r}", actor="credit.ops"), f"limit tree {r}")
+
+# Draw on BOTH so each side has a real numerator — a withheld ratio must be distinguishable from
+# "nothing drawn", which is the whole point of the null-versus-zero split in variance().
+for ref, cp in ((deal_mx_u, cp_mx_u), (deal_mx_i, cp_mx_i)):
+    st, nds = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
+    nds = must(st, nds, f"nodes {ref}")
+    leaf = next(n for n in nds if n.get("facilityRef"))
+    amt = int(float(leaf["baseAmount"] or leaf["sanctionedAmount"]) * 0.25)
+    st, ur = call("POST", "/limits/api/limits/utilise",
+                  {"cif": cp["reference"], "productProcessor": "FINACLE",
+                   "actions": [{"lineId": leaf["reference"], "action": "UTILISE", "amount": amt,
+                                "currency": "INR", "transactionRef": f"RAROC-MIX-{cp['reference']}"}]},
+                  actor="product.processor")
+    ur = must(st, ur, f"utilise {ref}")
+    check(f"drawdown recorded on the mixed group's {ref} leaf", ur["results"][0]["success"],
+          str(ur["results"][0]))
+
+# The INR member ON ITS OWN is fully provable — establishes that the null below is the MIXING, not
+# a property of this fixture's INR deal.
+v_i_alone = rollup(f"?reference={deal_mx_i}&output=DETAILED")
+check("the INR member ALONE publishes a drawdown rate (so the null below is the mixing, not this "
+      "deal)",
+      level(v_i_alone, "GROUP")["variance"]["drawdownRate"] is not None
+      and level(v_i_alone, "GROUP")["variance"]["drawdownUnprovableFacilities"] == 0,
+      str(level(v_i_alone, "GROUP")["variance"]))
+
+vmx = rollup(f"?groupRef={GROUP_MX}&output=DETAILED")
+withheld = [n for n in LEVELS if level(vmx, n)["variance"]["drawdownRate"] is None]
+check("the mixed group withholds drawdownRate at EVERY level, not only the offending facility's — "
+      "one unprovable basis is not divisible by level",
+      withheld == LEVELS, f"withheld at {withheld}")
+check("...and the INR member's own utilised figure is still PUBLISHED at group level (the position "
+      "is excluded from the RATIO, never dropped from the totals)",
+      level(vmx, "GROUP")["existing"]["utilisedTotal"] > 0,
+      str(level(vmx, "GROUP")["existing"].get("utilisedTotal")))
+check("utilisationRate (base over base) is UNAFFECTED — only the quotient that crosses currencies "
+      "is withheld",
+      level(vmx, "GROUP")["variance"]["utilisationRate"] > 0,
+      str(level(vmx, "GROUP")["variance"]["utilisationRate"]))
+
+# The distinction the reviewer named, now asserted from both sides.
+b_mx = bucket(vmx, "MIXED_CURRENCY_LEDGER")
+check("the MIXED_CURRENCY_LEDGER bucket counts ONE FACILITY — it is a facility census, and on its "
+      "own it understates how far the withholding reached",
+      b_mx is not None and b_mx["count"] == 1, str(b_mx))
+check("...while EVERY withheld level publishes its own drawdownUnprovableFacilities, so a reader at "
+      "GROUP can tell that one facility is why four levels went quiet",
+      all(level(vmx, n)["variance"]["drawdownUnprovableFacilities"] == 1 for n in LEVELS),
+      str({n: level(vmx, n)["variance"]["drawdownUnprovableFacilities"] for n in LEVELS}))
+
+
 # ==================== 13. CLOSING INVARIANTS: a report must not move a figure
 
 print("\n== 13. CLOSING INVARIANTS: the authoritative figures are byte-identical after the roll-up ==")

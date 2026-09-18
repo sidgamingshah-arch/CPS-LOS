@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt } from "../api";
+import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt, withdrawalNotice } from "../api";
 import { useApp, isNavEnabled } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
@@ -152,15 +152,9 @@ export default function DealWorkspace({ reference }: { reference: string }) {
   const rateDeal = async () => {
     try {
       const r: any = await risk.rate(reference, actor);
-      const w = r?.scoreBreakdown?.supersededModifiers;
-      if (w?.count) {
-        notify(`Rating produced — ${w.count} CONFIRMED rating modifier(s) WITHDRAWN`
-          + (w.upliftNotches ? ` (${w.upliftNotches} notch of uplift no longer applies)` : "")
-          + (w.confirmedBy?.length ? `; sign-off by ${w.confirmedBy.join(", ")} set aside` : "")
-          + ". The rows are retained SUPERSEDED and the withdrawal is on the audit trail.", true);
-      } else {
-        notify("Rating produced");
-      }
+      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+      if (w) notify(`Rating produced — ${w}`, true);
+      else notify("Rating produced");
       reload();
     } catch (e: any) { notify(e.message, true); }
   };
@@ -539,7 +533,15 @@ export default function DealWorkspace({ reference }: { reference: string }) {
           <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         </div>
         <div className="btnrow">
-          <Button onClick={() => run(() => risk.overrideRating(reference, { proposedGrade: g, reasonCode: rc, note }, actor), "Override applied").then(() => { setOpen(false); onDone(); })}>Apply override</Button>
+          <Button onClick={async () => {
+            try {
+              const r: any = await risk.overrideRating(reference, { proposedGrade: g, reasonCode: rc, note }, actor);
+              const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+              if (w) notify(`Override applied — ${w}`, true);
+              else notify("Override applied");
+              setOpen(false); onDone();
+            } catch (e: any) { notify(e.message, true); }
+          }}>Apply override</Button>
           <Button kind="subtle" onClick={() => setOpen(false)}>Cancel</Button>
         </div>
         <small className="prov">Notch authority is resolved from your role (OVERRIDE_ROLE master) and enforced server-side; an over-limit override is rejected and must be escalated.</small>
