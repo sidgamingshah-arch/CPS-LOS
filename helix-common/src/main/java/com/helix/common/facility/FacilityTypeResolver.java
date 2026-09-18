@@ -220,6 +220,28 @@ public class FacilityTypeResolver {
     }
 
     /**
+     * What this service's resolver actually HOLDS — the rule, the vocabulary sizes, and whether a
+     * vocabulary was genuinely read from config.
+     *
+     * <p>Diagnostic, and deliberately more than the rule alone: {@link Vocabulary#empty()} also
+     * reports {@link #DEFAULT_RESOLUTION_RULE}, so "the rule is LITERAL_THEN_CANONICAL" is TRUE
+     * even when config-service could not be reached and resolution has degraded to literal-only.
+     * {@code loaded=false} with zero counts is how an operator (and the facility-type e2e) tells a
+     * consumer that is really applying the published vocabulary from one that is merely defaulting.
+     */
+    public Map<String, Object> vocabularyStatus() {
+        Vocabulary vocab = vocabulary();
+        Snapshot s = snapshot;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("resolutionRule", vocab == null ? DEFAULT_RESOLUTION_RULE : vocab.resolutionRule());
+        out.put("loaded", s != null && s.fetched());
+        out.put("canonicalCount", vocab == null ? 0 : vocab.canonical().size());
+        out.put("aliasCount", vocab == null ? 0 : vocab.aliases().size());
+        out.put("notFacilityTypeCount", vocab == null ? 0 : vocab.notFacilityTypes().size());
+        return out;
+    }
+
+    /**
      * Expire the cached vocabulary so the next lookup re-fetches. Deliberately does NOT drop the
      * snapshot: if that refresh fails, the last-known-good vocabulary is still there to serve
      * stale, so invalidating right before a config-service restart cannot silently withdraw an

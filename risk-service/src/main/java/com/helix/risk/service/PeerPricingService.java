@@ -1,9 +1,11 @@
 package com.helix.risk.service;
 
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.risk.client.RiskMasterClient;
 import com.helix.risk.client.RiskMasterClient.MasterRecordDto;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,14 +20,22 @@ import java.util.Map;
  *
  * <p>Fail-soft: if the master is absent / unreachable / has no matching record, the resolution
  * reports {@code available=false} and the pricing view simply shows only the RAROC price.
+ *
+ * <p>The product component of the record key is resolved {@code LITERAL_THEN_CANONICAL}
+ * ({@link FacilityTypeResolver}) — see {@link #candidateKeys}. Without it a deal typed {@code LC}
+ * silently skipped a benchmark authored under {@code LETTER_OF_CREDIT} and degraded to the broader
+ * segment/grade record, which is the same class of miss as the fund/non-fund and CCF ones: a wrong
+ * DEFAULT rather than an error.
  */
 @Service
 public class PeerPricingService {
 
     private final RiskMasterClient masters;
+    private final FacilityTypeResolver facilityTypes;
 
-    public PeerPricingService(RiskMasterClient masters) {
+    public PeerPricingService(RiskMasterClient masters, FacilityTypeResolver facilityTypes) {
         this.masters = masters;
+        this.facilityTypes = facilityTypes;
     }
 
     /**
@@ -54,12 +64,7 @@ public class PeerPricingService {
         String gr = up(grade);
         String ft = up(facilityType);
         // Most-specific match first, degrading to the broadest 'default' record.
-        for (String key : List.of(
-                seg + ":" + gr + ":" + ft,
-                seg + ":" + gr,
-                seg + ":" + ft,
-                seg,
-                "DEFAULT")) {
+        for (String key : candidateKeys(seg, gr, ft)) {
             MasterRecordDto m = byKey.get(key);
             if (m == null || m.payload() == null) {
                 continue;
@@ -91,6 +96,38 @@ public class PeerPricingService {
         out.put("available", false);
         out.put("reason", "no PEER_PRICING record matched segment/grade/product");
         return out;
+    }
+
+    /**
+     * The degrade chain of {@code PEER_PRICING} record keys, most specific first, with
+     * {@code LITERAL_THEN_CANONICAL} applied to the facility-type component.
+     *
+     * <p>The facility-type-bearing tiers are tried TWICE — the type exactly as the deal carries it,
+     * then (only if the vocabulary declares one) its canonical code — and the canonical variant sits
+     * immediately after its own literal, INSIDE the same specificity tier. That ordering is the rule:
+     * a bank that authors {@code MID_CORPORATE:BBB:LC} keeps it, byte for byte, because the literal
+     * key is attempted first and returns; a deal typed {@code LC} where only
+     * {@code MID_CORPORATE:BBB:LETTER_OF_CREDIT} is authored now finds it instead of silently
+     * degrading to the segment/grade record. Putting the canonical variant at the END of the chain
+     * instead would let a BROADER record beat a more specific one, which is a different (and wrong)
+     * answer.</p>
+     *
+     * <p>{@link FacilityTypeResolver#canonicalFor} returns null for a value that is already
+     * canonical, unknown, or declared NOT a facility type — so a {@code CAM_*} memo format cannot
+     * reach a product's benchmark price through this chain, and a canonical type never inherits a
+     * record authored under one of its aliases.</p>
+     */
+    private List<String> candidateKeys(String seg, String gr, String ft) {
+        String canonicalFt = ft.isEmpty() ? null : facilityTypes.canonicalFor(ft);
+        List<String> keys = new ArrayList<>(7);
+        keys.add(seg + ":" + gr + ":" + ft);
+        if (canonicalFt != null) keys.add(seg + ":" + gr + ":" + canonicalFt);
+        keys.add(seg + ":" + gr);
+        keys.add(seg + ":" + ft);
+        if (canonicalFt != null) keys.add(seg + ":" + canonicalFt);
+        keys.add(seg);
+        keys.add("DEFAULT");
+        return keys;
     }
 
     private static String up(String s) {
