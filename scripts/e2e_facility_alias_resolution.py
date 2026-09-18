@@ -1050,6 +1050,133 @@ check("the authoritative rating / booked capital / pricing of record for this de
       det1_rev is not None and det0_rev is not None and det1_rev == det0_rev,
       f"{det0_rev} -> {det1_rev}")
 
+# ========================================== 10b. the resolver is OBSERVABLE, and PEER_PRICING
+#                                                 honours the alias rule (salvaged R10-G work)
+#
+# Two audit findings against R10-G that its own follow-up commit implemented but which never
+# reached main, because that commit was never pushed. The Java was recovered; its suite half was
+# deliberately NOT taken — it renamed and rewrote this file from a base that predates R10-L, so
+# adopting it would have deleted L's section 10 wholesale.
+print("\n== 10b. resolver status is observable, and PEER_PRICING honours LITERAL_THEN_CANONICAL ==")
+
+# ---- A. the degraded-vocabulary state is now VISIBLE -------------------------------------------
+# The finding: the resolver's javadoc distinguishes three states and nothing exposed them. The rule
+# alone cannot tell them apart — Vocabulary.empty() also reports LITERAL_THEN_CANONICAL, so "the
+# rule is LITERAL_THEN_CANONICAL" is TRUE even when config-service was unreachable and resolution
+# has silently degraded to literal-only. `loaded` plus the counts are what separate a consumer
+# really applying the published vocabulary from one merely defaulting.
+for svc in RESOLVER_SERVICES:
+    st, vs = call("GET", f"/{svc}/api/facility-types/cache", actor="credit.ops")
+    vs = must(st, vs, f"{svc} resolver status")
+    check(f"{svc}: the resolver reports it genuinely LOADED a vocabulary, not merely that it has a "
+          f"default rule",
+          vs.get("loaded") is True and vs.get("canonicalCount", 0) > 0 and vs.get("aliasCount", 0) > 0,
+          json.dumps(vs))
+    check(f"{svc}: and it names the rule and the service it is reporting for",
+          vs.get("resolutionRule") == "LITERAL_THEN_CANONICAL" and vs.get("service"),
+          json.dumps(vs))
+
+# Falsifiable, and this is the pairing that makes it so: the counts must be non-zero. A resolver
+# that had not read config would answer this endpoint with the SAME rule and zeros — which is
+# precisely the conflation the accessor exists to expose.
+st, vs_risk = call("GET", "/risk/api/facility-types/cache", actor="credit.ops")
+vs_risk = must(st, vs_risk, "risk resolver status")
+check("the authored alias for this run is counted in the vocabulary the resolver holds",
+      vs_risk["aliasCount"] >= 1 and vs_risk["notFacilityTypeCount"] >= 1, json.dumps(vs_risk))
+
+# ---- B. invalidate describes what the NEXT lookup will use -------------------------------------
+st, inv = call("POST", "/risk/api/facility-types/cache/invalidate", actor="credit.ops")
+inv = must(st, inv, "invalidate risk resolver")
+check("invalidate no longer answers a bare {invalidated:true} — it reports the state the next "
+      "lookup will actually use, which is the whole reason for calling it",
+      inv.get("invalidated") is True and "loaded" in inv and "canonicalCount" in inv
+      and inv.get("resolutionRule") == "LITERAL_THEN_CANONICAL",
+      json.dumps(inv))
+
+# ---- C. PEER_PRICING was the FIFTH facility-type-keyed consumer, and it was unconverted ---------
+# The shipped PEER_PRICING records are keyed by SEGMENT only, so asserting against them would be
+# tautological — the same flaw the audit found in G's CCF assertions. A facility-type-keyed record
+# has to be AUTHORED for this to test anything.
+#
+# EVERY KEY BELOW IS PER-RUN STAMPED, and that is not tidiness — it is the difference between a
+# suite that passes and one that keeps passing. A master record CANNOT be deleted on this platform
+# (MasterController exposes submit / approve / reject and no delete), so anything this section
+# authors under a SHARED key is permanent and global: it would change what every later suite prices
+# for that (segment, grade, product), and on the NEXT run it would already exist and pre-empt the
+# canonical-fallback probe. The first version of this section did exactly that under
+# MID_CORPORATE:BBB:LETTER_OF_CREDIT and duly failed on its second run with
+# matchedKey=MID_CORPORATE:BBB:LC — the "passes only on a virgin database" defect this programme
+# has already been caught by once.
+#
+# So the probe builds its own product: a stamped CANONICAL type with its own FACILITY_MASTER row
+# (so it classifies and prices like an ordinary term loan) and a stamped ALIAS of it. No other
+# suite prices these types, and no previous run's records can collide with this run's.
+PEER_SEG, PEER_GRADE = "MID_CORPORATE", "BBB"
+PEER_CANON = f"HXPC{STAMP}"
+PEER_ALIAS = f"HXPA{STAMP}"
+vocab_peer = json.loads(json.dumps(vocab))
+vocab_peer.setdefault("canonical", []).append(PEER_CANON)
+vocab_peer.setdefault("aliases", {})[PEER_ALIAS] = PEER_CANON
+author_master("FACILITY_TYPE_REGISTRY", "default", vocab_peer,
+              f"stamped peer product {PEER_CANON} with alias {PEER_ALIAS}")
+author_master("FACILITY_MASTER", PEER_CANON,
+              {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "LONG_TERM"},
+              f"FACILITY_MASTER row for {PEER_CANON}")
+r_peer = resolve(PEER_ALIAS)
+check(f"{PEER_ALIAS} resolves as an ALIAS of the stamped canonical {PEER_CANON}",
+      r_peer.get("status") == "ALIAS" and r_peer.get("canonicalCode") == PEER_CANON, str(r_peer))
+
+CANON_KEY = f"{PEER_SEG}:{PEER_GRADE}:{PEER_CANON}"
+author_master("PEER_PRICING", CANON_KEY,
+              {"allInRateBps": 987, "source": f"R10G-CANON-{STAMP}"},
+              "PEER_PRICING under the CANONICAL product name")
+
+
+def peer_of(facility_type):
+    """Open and price a standalone RAROC case that differs ONLY in facilityType."""
+    body = {"counterpartyName": f"Alias Peer {facility_type} Ltd", "jurisdiction": "IN-RBI",
+            "segment": PEER_SEG, "sector": "MANUFACTURING", "facilityType": facility_type,
+            "requestedAmount": float(DEAL_AMOUNT), "currency": "INR", "tenorMonths": 60,
+            "collateralType": "PROPERTY", "collateralValue": float(DEAL_AMOUNT), "secured": True,
+            "repaymentProfile": "AMORTISING", "moratoriumMonths": 0,
+            "assumedGrade": PEER_GRADE, "ratingSource": "QUOTED", "assumedDscr": 0,
+            "dueDiligenceDone": True}
+    st, c = call("POST", "/risk/api/raroc-cases", {"inputs": body}, actor="pricing.alias")
+    c = must(st, c, f"open peer case ({facility_type})")
+    st, pr = call("POST", f"/risk/api/raroc-cases/{c['caseRef']}/price", actor="pricing.alias")
+    pr = must(st, pr, f"price peer case ({facility_type})")
+    return ((pr.get("pricingDetail") or {}).get("peer") or {})
+
+
+peer_canon = peer_of(PEER_CANON)
+peer_alias = peer_of(PEER_ALIAS)
+check("the CANONICAL product name matches the authored facility-type-keyed PEER_PRICING record",
+      peer_canon.get("available") is True and peer_canon.get("matchedKey") == CANON_KEY,
+      json.dumps(peer_canon)[:240])
+check("and so does its ALIAS — it reaches a benchmark authored under the CANONICAL name instead "
+      "of silently degrading to the broader segment record (a wrong DEFAULT, not an error)",
+      peer_alias.get("available") is True and peer_alias.get("matchedKey") == CANON_KEY,
+      json.dumps(peer_alias)[:240])
+check("...and both therefore quote the SAME benchmark rate for one product under two names",
+      peer_canon.get("peerRate") == peer_alias.get("peerRate")
+      and peer_canon.get("source") == peer_alias.get("source"),
+      f"{peer_canon.get('peerRate')} / {peer_alias.get('peerRate')}")
+
+# The other half of LITERAL_THEN_CANONICAL: an alias must never SHADOW an authored literal.
+LITERAL_KEY = f"{PEER_SEG}:{PEER_GRADE}:{PEER_ALIAS}"
+author_master("PEER_PRICING", LITERAL_KEY,
+              {"allInRateBps": 1234, "source": f"R10G-LITERAL-{STAMP}"},
+              "PEER_PRICING under the ALIAS name itself")
+peer_literal = peer_of(PEER_ALIAS)
+check("once a literal record exists under the alias's OWN name it WINS — literal first, canonical "
+      "only as fallback, an alias never shadowing an authored literal",
+      peer_literal.get("matchedKey") == LITERAL_KEY
+      and peer_literal.get("source") == f"R10G-LITERAL-{STAMP}",
+      json.dumps(peer_literal)[:240])
+check("...while the canonical name still resolves to its own record, unaffected by the literal",
+      peer_of(PEER_CANON).get("matchedKey") == CANON_KEY, CANON_KEY)
+
+
 # ============================================================ 11. CLOSING INVARIANTS
 print("\n== 11. CLOSING INVARIANTS — resolution picks a KEY, it never produces a FIGURE ==")
 
