@@ -492,6 +492,43 @@ if FAC_TERM_R in NODE_R and FAC_CC_R in NODE_R:
           f"TERM out={_tl.get('outstanding')} drawn={_tl.get('cumulativeDrawn')}")
 
 
+# ---- the MIXED group: one NON-BASE deal and one BASE deal, both drawn on -----------------------
+# Built HERE for the reason the FX fixture above states, and which cost a regression cycle to
+# relearn: section 13 asserts the certified MIS composition is byte-identical across the suite, so a
+# deal booked LATER moves totalEad and fails that invariant for a reason that has nothing to do with
+# the roll-up. The assertions that use this fixture live in section 12b; only the CREATION belongs
+# up here.
+grp_mx, GROUP_MX = group("RAROC Rollup Mixed Group")
+cp_mx_u = counterparty("Raroc Mixed FX Ltd", "RRMX-U")
+cp_mx_i = counterparty("Raroc Mixed Base Ltd", "RRMX-I")
+tag(cp_mx_u, grp_mx)
+tag(cp_mx_i, grp_mx)
+
+deal_mx_u = application(cp_mx_u, FX_NATIVE, 60, currency=FX_CCY)   # unprovable basis
+deal_mx_i = application(cp_mx_i, 30_000_000.0, 60)                 # INR: wholly provable
+for r in (deal_mx_u, deal_mx_i):
+    spread(r)
+    rate_capital_price(r)
+    book(r)
+    must(*call("POST", f"/limits/api/limits/build/{r}", actor="credit.ops"), f"limit tree {r}")
+
+# Draw on BOTH so each side has a real numerator — a withheld ratio must be distinguishable from
+# "nothing drawn", which is the whole point of the null-versus-zero split in variance().
+for ref, cp in ((deal_mx_u, cp_mx_u), (deal_mx_i, cp_mx_i)):
+    st, nds = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
+    nds = must(st, nds, f"nodes {ref}")
+    leaf = next(n for n in nds if n.get("facilityRef"))
+    amt = int(float(leaf["baseAmount"] or leaf["sanctionedAmount"]) * 0.25)
+    st, ur = call("POST", "/limits/api/limits/utilise",
+                  {"cif": cp["reference"], "productProcessor": "FINACLE",
+                   "actions": [{"lineId": leaf["reference"], "action": "UTILISE", "amount": amt,
+                                "currency": "INR", "transactionRef": f"RAROC-MIX-{cp['reference']}"}]},
+                  actor="product.processor")
+    ur = must(st, ur, f"utilise {ref}")
+    check(f"drawdown recorded on the mixed group's {ref} leaf", ur["results"][0]["success"],
+          str(ur["results"][0]))
+
+
 # ============================================ 2. authoritative snapshot BEFORE any roll-up
 
 print("\n== 2. Snapshot the authoritative figures BEFORE the roll-up runs ==")
@@ -1453,36 +1490,6 @@ else:
 # "1" while four levels went quiet. `drawdownUnprovableFacilities` is now published at every level,
 # and the last two assertions here are what make that distinction falsifiable.
 print("\n== 12b. one unprovable facility withholds the ratio up the whole mixed group ==")
-
-grp_mx, GROUP_MX = group("RAROC Rollup Mixed Group")
-cp_mx_u = counterparty("Raroc Mixed FX Ltd", "RRMX-U")
-cp_mx_i = counterparty("Raroc Mixed Base Ltd", "RRMX-I")
-tag(cp_mx_u, grp_mx)
-tag(cp_mx_i, grp_mx)
-
-deal_mx_u = application(cp_mx_u, FX_NATIVE, 60, currency=FX_CCY)   # unprovable basis
-deal_mx_i = application(cp_mx_i, 30_000_000.0, 60)                 # INR: wholly provable
-for r in (deal_mx_u, deal_mx_i):
-    spread(r)
-    rate_capital_price(r)
-    book(r)
-    must(*call("POST", f"/limits/api/limits/build/{r}", actor="credit.ops"), f"limit tree {r}")
-
-# Draw on BOTH so each side has a real numerator — a withheld ratio must be distinguishable from
-# "nothing drawn", which is the whole point of the null-versus-zero split in variance().
-for ref, cp in ((deal_mx_u, cp_mx_u), (deal_mx_i, cp_mx_i)):
-    st, nds = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
-    nds = must(st, nds, f"nodes {ref}")
-    leaf = next(n for n in nds if n.get("facilityRef"))
-    amt = int(float(leaf["baseAmount"] or leaf["sanctionedAmount"]) * 0.25)
-    st, ur = call("POST", "/limits/api/limits/utilise",
-                  {"cif": cp["reference"], "productProcessor": "FINACLE",
-                   "actions": [{"lineId": leaf["reference"], "action": "UTILISE", "amount": amt,
-                                "currency": "INR", "transactionRef": f"RAROC-MIX-{cp['reference']}"}]},
-                  actor="product.processor")
-    ur = must(st, ur, f"utilise {ref}")
-    check(f"drawdown recorded on the mixed group's {ref} leaf", ur["results"][0]["success"],
-          str(ur["results"][0]))
 
 # The INR member ON ITS OWN is fully provable — establishes that the null below is the MIXING, not
 # a property of this fixture's INR deal.
