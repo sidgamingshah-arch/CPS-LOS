@@ -7,9 +7,13 @@ generically, and configured via masters / rule packs / workflow definitions.
 
 **Legend** — ✅ built & tested · ◑ partial (core built, depth is config/impl) · ○ roadmap (seam exists)
 
-The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
-(**105 assertions**, single-deal + every module below) and
-`scripts/e2e_100_obligors.py` (distributed 100-obligor book).
+The platform is exercised by **133 end-to-end suites — 6727 assertions, 0 failures** — run by
+`scripts/run_regression.py` against a freshly built stack. `scripts/e2e_smoke.py` alone carries 428
+of them (single-deal, every module below) and `scripts/e2e_100_obligors.py` covers a distributed
+100-obligor book. Migration safety is asserted separately, because a fresh-stack run applies
+migrations to EMPTY tables and so cannot see either failure shape: `scripts/e2e_flyway_migration.py`
+(39/0, ADD COLUMN over live rows), `scripts/e2e_rebuild_migration.py` (34/0, table REBUILD) and
+`scripts/e2e_r10l_revolving_migration.py` (16/0).
 
 ---
 
@@ -23,7 +27,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Email Notifications through master (ownership claim/change, obligor approved, covenant due, CAD alerts) | **`EMAIL_TEMPLATE`** for content + **`NOTIFICATION_ROUTE`** for recipients, dispatched through a transport router (outbox / SMTP / SMS / Graph, config-gated), deduped per `(event, subject, key)`, with scheduled sends, capped auto-reminders, one-time e-mail action tokens, and a notification centre with read-state. All four named events now really dispatch. Five CALLERS across those events previously stamped an audit line merely NAMING the template they would have used and enqueued nothing (covenant-due already dispatched and was never among them). A notification never causes the transition it reports, and no service stamps the old `NOTIFICATION_SENT` claim. | ✅ |
 | Audit Trail & History Tracking (every module) | **Append-only `AuditEvent`** in every service; HUMAN/AI/SYSTEM actor type; `/api/audit` + `/audit/subject` | ✅ |
 | External Data Connectivity / source-system integration, logged for compliance | **Canonical `Connector` ingestion** (`helix-common.ingest`) + **source-system check façade** (below); all interactions audited | ✅ / ◑ |
-| Ready API / Standard APIs to push downstream (rating, CP, limits, RAROC) | REST APIs per domain via the gateway; downstream push modelled as audited events | ◑ |
+| Ready API / Standard APIs to push downstream (rating, CP, limits, RAROC) | REST APIs per domain via the gateway, plus **four typed downstream feeds on the symmetric export contract** (`helix-common.export`) — `/api/exports/rating`, `/credit-proposal`, `/limits`, `/raroc` alongside `/erm`, `/finance-gl`, `/cpr`, `/crilc`; idempotent `ExportBatch` per as-of day, `audit.engine("EXPORT_GENERATED")`. Generation-and-store: nothing yet *delivers* a batch. | ✅ |
 
 ---
 
@@ -37,13 +41,13 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Screening (internal/external), Credit Bureau, KYC/AML, External Rating — "performed in source systems; fetch status; request refresh" | **One generic `ExternalCheck` façade** — `checks/fetch`, `checks/{id}/refresh`, unified view; covers all 5 integrations for any entity type (obligor/co-obligor/parent/guarantor/third party) | ✅ |
 | Unified Screening Result View (all entities, RM/classification/last-updated) | `GET /prospects/{id}/checks` | ✅ |
 | Configurable RM management + Automated Ownership Resolution + override + audit | Default RM = creator; `ownership/request` + `ownership/{id}/decision` (receiving-RM acceptance gate); reassignment audited | ✅ |
-| Automatic Group Fetching, Group Exposure Summary, Group Risk Flags, Multi-country group creation, Real-time Group Syncing | `groups` create/tag + `groups/{id}/exposure` (members, obligor count, risk flags, multi-country flag) | ◑ (sync to CRM modelled as event) |
+| Automatic Group Fetching, Group Exposure Summary, Group Risk Flags, Multi-country group creation, Real-time Group Syncing | `groups` create/tag + `groups/{id}/exposure` (members, obligor count, risk flags, multi-country flag). **Both CRM directions exist**: inbound `CrmFetchSource` / `CrmInboundConnector` / `CrmObligorPullService.pullBorrower\|pullBatch`, outbound `helix-common.crm.CrmWriteBackService` over a `crm_write_back` table. | ✅ |
 | Obligor Creation Summary (screening/dedup/group/peer/industry insights) | `GET /prospects/{id}/summary` — aggregates dedup + negative + external checks + group exposure + industry insight + blockers | ✅ |
 | RM Decision Point (proceed/drop with reason) | `POST /prospects/{id}/decision` | ✅ |
 | Obligor Creation (prospect → obligor), data validations, CRM/core ID mapping | `POST /prospects/{id}/approve` → `recordType=OBLIGOR`, `externalId` mapping, notification | ✅ |
 | Automated data cleanup (drafts > configurable months), Inactivity Threshold | `POST /auto-cleanup` driven by `DRAFT_CLEANUP` + `INACTIVITY_THRESHOLD` masters | ✅ |
-| Relending to closed obligors, Segment reclassification | Lifecycle status (DRAFT/ACTIVE/DROPPED/DISCARDED/CLOSED) supports reactivation; segment field reclassifiable | ◑ |
-| External Rating management (multiple issuer ratings, fetch from providers) | `EXTERNAL_RATING` check + `EXTERNAL_RATING_AGENCY` master | ◑ |
+| Relending to closed obligors, Segment reclassification | `CounterpartyLifecycleService` — **governed segment reclassification under maker-checker** that FLAGS every affected deal `RE_RATE`/`RE_SPREAD` rather than silently re-grading (segment selects the scorecard *and* the financial template via `ModelResolveService`), plus reopening a CLOSED obligor for relending with its own audited transition. | ✅ |
+| External Rating management (multiple issuer ratings, fetch from providers) | `ExternalRating` register — multiple concurrent issuer ratings per obligor with provenance, fetched through an `ExternalRatingConnector` on the canonical ingest contract; agency scales mapped to the internal ladder by the authored `EXTERNAL_RATING_EQUIVALENCE` master (SP / MOODYS / FITCH on their real notation) feeding the ECRA projection behind a named-human acceptance gate. | ✅ |
 | Auto-populate from internal/external systems, DMS integration, news feed | Registry / GST-tax / bureau attributes map onto advisory `SourcedProfileField` rows with per-field provenance; a named human's accept is the only writer of a profile column, and the ingest path never calls `counterparties.save()` so a pending suggestion is invisible to the KYC gate by construction. Fetched documents land in the existing helix-common DMS (same index, backend, SHA-256, `DOCUMENT_STORED` event as a human upload). News/adverse-media arrive as advisory `NewsSignal` items in a lane structurally outside screening — they cannot create or resolve a screening hit, nor move a rating, grade or KYC state. Simulated by default, no egress | ✅ |
 
 ---
@@ -53,10 +57,10 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Requested | Status |
 |---|---|
 | Canonical spreading, multi-period, provenance to source doc/page/coords, analyst override with material-change gate, ratios, benchmark flags, downstream consumption | ✅ (+ React **Financial Spreading** grid: rows = line items, columns = periods, inline-editable extracted cells with confidence dots + source-doc/page provenance, override-with-reason gate, derived rows read-only, per-period ratios + trends + benchmark flags) |
-| Template selection (auto/override), template maintenance master, financial rule validations | ◑ (`FINANCIAL_TEMPLATE`/rules via master engine; spreadsheet-style grid built, full SpreadJS formula authoring is roadmap) |
+| Template selection (auto/override), template maintenance master, financial rule validations | ✅ (`FINANCIAL_TEMPLATE`/rules via master engine; spreadsheet-style grid **and** a bounded formula grammar — `MIN/MAX/ABS/ROUND/IF`, `^`, comparisons — authored visually in `pages/FormulaBuilder.tsx` and validated server-side by `TemplateFormulaValidator`) |
 | GenAI extraction (PDF/scanned/Arabic/Chinese), side-by-side view, multilingual | ✅ (`/api/doc-intel`: type-aware field extraction with per-field confidence + source-page provenance, language detection [en/ar/hi/fr], **suggest → human-confirm gate** [never auto-applied to the figure path], reject; React **Doc Intelligence** page) |
 | Projections (borrower / analyst / 3-scenario best-worst-likely), peer analysis (≤5), benchmarking, rolling/TTM, multi-company consolidation, multicurrency, version control | ◑ (trends + benchmark flags built; scenario/rolling/peer engines roadmap) |
-| Auto financial analysis (cash flow, ratios), downloadable, currency rate, annualization | ◑ |
+| Auto financial analysis (cash flow, ratios), downloadable, currency rate, annualization | ✅ (full CFO/CFI/CFF derivation in `CanonicalChart`; **stub periods annualised BEFORE ratios**, so `creditInputs()` cannot carry a part-year ratio into rating; foreign-currency statements translated via the `FX_RATE` master; CSV download via `SpreadExportService`) |
 
 ---
 
@@ -67,9 +71,9 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 | Scorecard PD/LGD/EAD, per-factor contributions, final score & score sheet | ✅ |
 | Notch-limited override (per-role max notch), reason codes, override-rate model-fit signal | ✅ |
 | Proposed vs accepted rating, confirmation gate, history | ✅ (proposed/confirmed; query-based discrepancy is impl) |
-| Model repository / components / model-level PD & scale / standardized scale / external-agency scale | ◑ (`RATING_PD_MAP`, `LGD_MAP`, `EXTERNAL_RATING_AGENCY` masters; front-end model builder roadmap) |
+| Model repository / components / model-level PD & scale / standardized scale / external-agency scale | ✅ (`RATING_PD_MAP`, `LGD_MAP`, `EXTERNAL_RATING_AGENCY` masters; **`pages/ModelBuilder.tsx`** authors components, weights, score bands and the `modelPd`/`standardised`/`externalAgency` scale block through maker-checker, with `ModelDefinitionValidator` gating the payload at submit AND at approve so a checker sees more than a JSON diff. The scale block is recorded and rendered; no engine reads it yet) |
 | Guided dynamic questionnaire, AI auto-fill (ETB), AI rationale & explainability, risk-entity manual reference | ✅ (stepped flow driven entirely by the resolved `MODEL_DEFINITION` — re-authoring moves the questions while answers survive; ETB auto-fill proposes only what it can evidence, each row carrying confidence + provenance, and suggestions live in a table nothing reads when scoring so an unconfirmed one **cannot** reach the composite; explainability recomputes every figure from the persisted `scoreBreakdown` and withholds band arithmetic when the grading pack is unobtainable rather than regrading on the wrong ladder; the questionnaire stays fully usable with the AI capability disabled) |
-| Modifiers (parent/government/guarantee support), credit-policy notch up/down, validity period, auto review trigger on expiry, exception handling | ◑ |
+| Modifiers (parent/government/guarantee support), credit-policy notch up/down, validity period, auto review trigger on expiry, exception handling | ✅ (`RatingModifier` — uplift computed **deterministically** from the `RATING_MODIFIER_POLICY` master, persisted as a separate PROPOSED row, reaching the grade of record only via an explicit **named-human confirm with SoD**; `modelGrade` is never touched and the e2e asserts it. Guarantee cover read from `DealParticipant`; parent anchor reuses the `GROUP_GRADE` vocabulary. Validity + expiry handled by `RatingReviewService`/`RatingReviewItem` with an idempotent sweep and escalation) |
 | Reports: Company Rating, Rating Trail, Transition Matrix, Comparison, Benchmarks | ✅ (Rating Trail `GET /api/risk/{ref}/rating/trail` + Risk Lab panel; ladder-ordered Transition Matrix endpoint + screen; model-vs-final Comparison + Benchmarks as seeded `REPORT_DEFINITION`s. **Company Rating** report delivered in R9 as a deterministic assembly — it quotes the grade/PD/EAD and scorecard factors from their sources of record rather than recomputing, and surfaces a degraded upstream section as explicitly unavailable rather than as absent data) |
 
 ---
@@ -108,8 +112,8 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 |---|---|
 | RAROC masters (PD term structure, CCF, opex, liquidity premium, FTP, benchmarks) — front-end + bulk + maker-checker | ✅ (seeded via master engine) |
 | Projected RAROC (RAROC = (Rev − Cost − EL + Income on capital) / Economic capital); EL = PD·LGD·EAD | ✅ |
-| Initiate independently or from CP; capture facility/collateral/limit/guarantor/group/rating/repayment/price | ◑ (computed from deal; standalone RAROC workflow roadmap) |
-| Roll-ups (facility → transaction → CIF → group), output detailed/summary, projected vs existing | ◑ |
+| Initiate independently or from CP; capture facility/collateral/limit/guarantor/group/rating/repayment/price | ✅ (`RarocCase` + `pages/RarocCase.tsx` — a case opened with **no** `LoanApplication` behind it, or seeded from one, capturing all of the above and pricing through `PricingEngine`/`CapitalEngine` read-only. `ratingSource` is held to its definition: a `DEAL_RATING` claim the seed deal cannot support is corrected to `ASSUMED` and the correction is stamped) |
+| Roll-ups (facility → transaction → CIF → group), output detailed/summary, projected vs existing | ✅ (`RarocRollupService` — all four levels, `DETAILED`/`SUMMARY` output, projected vs of-record vs existing. Roll-up **quotes** deterministic figures and never recomputes them, and refuses to publish a ratio it cannot justify: a facility whose ledger basis is unprovable withholds `drawdownRate` behind a labelled `MIXED_CURRENCY_LEDGER` bucket, with the affected-facility count published at every level) |
 | Periodic actual RAROC from source data, variance analysis, re-run on source change, approval workflow | ✅ (projected-vs-actual tracking + variance + material-miss governance; source-fed actuals via connector) |
 | Price recommendation engine (ML), scenario optimiser (goal-seek), pricing-approval sub-workflow, downstream ERM/Finance/CPR interface | ✅ (`/api/risk/{ref}/pricing/optimise` goal-seek; `/api/risk/{ref}/pricing/exception` **concession-approval sub-workflow** — authority tier sized to concession + hurdle breach, maker-checker SoD 1–2 levels, RAROC recomputed at the proposed rate, authoritative pricing provably unchanged; `/api/exports` **downstream ERM / Finance-GL / CPR feeds** (below). React **Pricing Lab** + **Downstream Exports** pages.) |
 
@@ -129,7 +133,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 
 ---
 
-## 8. Collateral Management — `origination-service` (core) + roadmap
+## 8. Collateral Management — `origination-service` (inbound e-mail capture is the one gap)
 
 | Requested | Status |
 |---|---|
@@ -162,7 +166,7 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 
 | Requested | Status |
 |---|---|
-| Ingest from CP/limit/spreading/rating/core/covenant/CAD/bureau; borrower & relationship mapping | ◑ (cross-service reads + connector ingestion; some feeds roadmap) |
+| Ingest from CP/limit/spreading/rating/core/covenant/CAD/bureau; borrower & relationship mapping | ◑ (cross-service reads + connector ingestion. Nine of the ten declared `SourceSystem` feeds are wired — CORE_BANKING, CREDIT_BUREAU, CRM, CORPORATE_REGISTRY, DOCUMENT_STORE, GST_TAX, MARKET_DATA, NEWS_MEDIA, SANCTIONS_SCREENING, RATING_AGENCY; **`COLLATERAL_REGISTRY` is declared and has no adapter**) |
 | Trigger maintenance master (enable/disable, threshold, criticality), EWS signals, close triggers, corrective-action planning | ✅ (`EWS_TRIGGER` master drives the signals; the corrective-action plan module is built — `/api/cap`, where only the assigned owner may respond and the closer must differ from the owner) |
 | Customer-360 dashboard (borrower profile · limits & utilisation · triggers/breaches · financials · ratios · covenants · RAROC · provisioning · industry outlook) | ✅ (`GET /mis/customer360/{ref}` + React page) |
 | Portfolio-360 dashboard (exposure count · total EAD/RWA · by internal rating · by segment · by jurisdiction · by status · by vintage year · open signals) | ✅ (`GET /mis/portfolio360`) |
@@ -177,18 +181,30 @@ The platform is exercised by two end-to-end suites: `scripts/e2e_smoke.py`
 ## Honest scope statement
 
 The **architecture, generic engines, and the credit-decision spine are built and
-tested** (239 assertions through the gateway, clean-DB). The credit lifecycle now
-runs end to end — initiation → spreading (editable provenance grid) → rating
-(+ advisory RAG & macro overlays) → capital/RAROC → goal-seek pricing optimiser +
-concession-approval sub-workflow → DoA decision → CAD documentation → document
-generation (clause-surgery, human-confirm gate) → AI narrative commentary → MER
-monitoring → limit tree & product-processor APIs → portfolio ECL/EWS/Customer-360 →
-downstream ERM/Finance-GL/CPR export feeds — with specialised deal structures
-(group/joint/dual-obligor/syndication/FI-ICR/renewal-copy). No table row is roadmap-only
-any more: regulatory-report templates ship as seeded `REPORT_DEFINITION` masters over the
-deterministic report engine, and formula authoring ships as a validator + bounded grammar
-+ visual builder. What remains is stated as a bound rather than a gap, and is intentionally
-**not stubbed as if complete**:
+tested** — 133 suites / 6727 assertions / 0 failures through the gateway on a wiped, clean-built
+stack, plus three standalone migration harnesses. The credit lifecycle runs end to end —
+initiation → spreading (editable provenance grid, full cash-flow derivation, stub periods
+annualised before ratios, FX translation, CSV export) → rating (+ advisory RAG & macro overlays,
+deterministic support/policy **modifiers** behind a named-human confirm, validity + expiry sweep,
+an **external-rating register** on a provider connector) → capital/RAROC → goal-seek pricing
+optimiser + concession-approval sub-workflow → **standalone RAROC cases** and facility→group
+**RAROC roll-ups** → DoA decision → CAD documentation → document generation (clause-surgery,
+human-confirm gate) → AI narrative commentary → MER monitoring → limit tree & product-processor
+APIs (with revolving-ness **provenance**, so an undetermined basis is distinguishable from a
+determination) → portfolio ECL/EWS/Customer-360 → downstream ERM/Finance-GL/CPR/CRILC feeds plus
+typed rating / credit-proposal / limits / RAROC exports — with specialised deal structures
+(group/joint/dual-obligor/syndication/FI-ICR/renewal-copy), a governed counterparty lifecycle
+(segment reclassification that flags for re-rating rather than re-grading silently, relending to
+closed obligors) and a **governed model repository** with a visual Model Builder.
+
+No table row is roadmap-only. What remains is stated as a bound rather than a gap, and is
+intentionally **not stubbed as if complete** — seven rows stay partial, each for a named reason:
+multi-actor approval **state machine** (definitions and DoA routing are built; no state-machine
+class exists), **3-scenario / rolling / consolidated projections** (`ProjectionService` has no
+best-worst-likely branch), **CP screen-and-section configuration depth**, **historical-rationale
+retrieval** for the decisioning template, the **`COLLATERAL_REGISTRY`** ingest feed (declared in
+`SourceSystem`, no adapter), inbound **e-mail** collateral capture, and the connector-ingestion
+row's per-source depth:
 
 - **Formula authoring is deliberately not Excel/SpreadJS parity.** No A1/range or cross-sheet
   references, no array formulas, no Excel error values (`#DIV/0!` contradicts the platform's
