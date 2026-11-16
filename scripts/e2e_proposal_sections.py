@@ -118,7 +118,7 @@ def rated_deal(suffix, amount, periods):
     die_if_none("application", app)
     ref = app["reference"]
     call("POST", f"/origination/api/applications/{ref}/spread", {"periods": periods}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")

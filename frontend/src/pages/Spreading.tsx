@@ -29,8 +29,18 @@ const SAMPLE_PERIODS = {
   ],
 };
 
-function confTone(c: number) {
+// A cell's confidence is MEASURED or ABSENT. Absent is every derived line (a deterministic
+// computation is not a measurement) and any input line whose source stated none; the API sends
+// null for it. A hollow dot says "nothing was measured here" — colouring it red would report an
+// unscored cell as a low-confidence one, which is the same lie the server used to tell by storing
+// 0.9 / 1.0. A stated 0.0 is a measurement and still reads red.
+function confTone(c: number | null | undefined) {
+  if (c == null) return "transparent";
   return c >= 0.85 ? "var(--ok)" : c >= 0.6 ? "var(--warn)" : "var(--bad)";
+}
+
+function confTitle(c: number | null | undefined) {
+  return c == null ? "no extraction confidence stated" : `confidence ${(c * 100).toFixed(0)}%`;
 }
 
 export default function Spreading() {
@@ -149,8 +159,11 @@ export default function Spreading() {
         )}
         {ref && (
           <div className="gate" style={{ marginTop: 8 }}>
-            Provenance dot colour = extraction confidence (green ≥ 0.85, amber ≥ 0.6, red below). Hover a cell for source
+            Provenance dot colour = extraction confidence (green ≥ 0.85, amber ≥ 0.6, red below); a HOLLOW dot means no
+            confidence was ever stated — every derived line, and any input line whose source did not score it. Hover a cell for source
             document · page. Overridden cells carry a badge; material overrides flip the deal back to DRAFT and re-gate confirmation.
+            &nbsp;<strong>Confirm spread</strong> is a maker-checker gate: the analyst who entered this version — or overrode a cell
+            standing on it — is refused (403), so switch the actor selector to the checker.
             &nbsp;<strong>Populate grid from confirmed extraction</strong> maps a confirmed extraction's figures into a DRAFT — never auto-confirmed.
           </div>
         )}
@@ -256,8 +269,12 @@ export default function Spreading() {
                         return (
                           <td key={p.periodId} className="num">
                             <div style={{ display: "flex", alignItems: "center", gap: 6, justifyContent: "flex-end" }}>
-                              <span title={`confidence ${(c.confidence * 100).toFixed(0)}%`}
-                                style={{ width: 7, height: 7, borderRadius: 999, background: confTone(c.confidence), flex: "0 0 auto" }} />
+                              <span title={confTitle(c.confidence)}
+                                style={{
+                                  width: 7, height: 7, borderRadius: 999,
+                                  background: confTone(c.confidence), flex: "0 0 auto",
+                                  border: c.confidence == null ? "1px solid var(--line)" : "none",
+                                }} />
                               <input
                                 defaultValue={Math.round(c.value).toLocaleString()}
                                 title={`${c.sourceDocument || "—"} · ${c.sourcePage || ""}`}

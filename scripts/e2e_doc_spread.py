@@ -196,7 +196,7 @@ check("the source extraction row is unchanged after populating the grid (still C
       same is not None and same["status"] == "CONFIRMED" and same["fields"] == cext["fields"], str(same and same.get("status")))
 
 # authoritative gate is set ONLY by the separate spread/confirm
-st, conf = call("POST", f"/origination/api/applications/{refA}/spread/confirm", actor="analyst.user")
+st, conf = call("POST", f"/origination/api/applications/{refA}/spread/confirm", actor="credit.officer")
 conf = must(st, conf, "confirm spread A")
 check("the authoritative figure is set only on the separate human spread/confirm (spreadConfirmed=true)",
       conf["spreadConfirmed"] is True, str(conf.get("spreadConfirmed")))

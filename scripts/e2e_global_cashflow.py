@@ -108,7 +108,7 @@ def member(suffix, rev, cogs, opex, intexp, cpltd, cfo):
         period("FY2024", rev, cogs, opex, intexp, cpltd, cfo),
         period("FY2023", rev * 0.9, cogs * 0.9, opex * 0.9, intexp * 1.1, cpltd * 1.1, cfo * 0.9),
     ]}, actor="analyst.user")[:2], "spread")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")[:2], "confirm")
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2], "confirm")
     return cp["id"], ref
 
 

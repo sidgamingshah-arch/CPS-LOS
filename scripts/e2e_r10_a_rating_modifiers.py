@@ -234,7 +234,7 @@ def rated_deal(suffix, amount=40_000_000, segment=SEGMENT):
     ref = must(st, app, f"app {suffix}")["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user"),
          f"spread {suffix}")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user"),
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"),
          f"spread confirm {suffix}")
     # Rating is BLOCKED (409) before the spread is analyst-confirmed — confirm first or rate fails.
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")

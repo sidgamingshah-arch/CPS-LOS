@@ -186,7 +186,7 @@ check("EBITDA derived in latest period",
 st, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 check("rating blocked before spread confirm", st == 409, f"{st}")
 
-st, app = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+st, app = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 check("spread confirmed", st == 200 and app["spreadConfirmed"], f"{st}")
 
 print("== 5. Rating ==")

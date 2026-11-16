@@ -117,7 +117,7 @@ call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
     per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
     per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
 ]}, actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 st, rated = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 rated = must(st, rated, "rate")
 check("deal rated (scorecard model grade recorded)", rated.get("modelGrade") is not None, str(rated))

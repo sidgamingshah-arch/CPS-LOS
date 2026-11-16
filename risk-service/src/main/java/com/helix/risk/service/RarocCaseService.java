@@ -499,7 +499,11 @@ public class RarocCaseService {
                 // specialised lending); a prospect has no spread, so the case declares it.
                 Map.of("DSCR", c.getAssumedDscr()),
                 Map.of(),
-                facilities, collaterals);
+                facilities, collaterals,
+                // Annualisation footing: a standalone case has NO spread and no reporting period, so
+                // nothing states one. Null, not 12 / 1.0 — the case is not asserting that its
+                // declared DSCR was measured over a full year.
+                null, null);
     }
 
     /** Seed from an application's credit-inputs snapshot (read-only; the deal is never written). */

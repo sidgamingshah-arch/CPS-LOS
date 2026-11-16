@@ -160,7 +160,7 @@ print(f"  engine ->  trends (computed in {sp['presentationCurrency']}): "
 if sp.get("benchmarkFlags"):
     print(f"  engine ->  flags: {' · '.join(sp['benchmarkFlags'])}")
 
-st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.ravi")
+st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 ok(st, _, "confirm spread")
 print("  human ->   spread CONFIRMED by analyst.ravi (gates rating)")
 

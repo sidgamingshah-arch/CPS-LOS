@@ -87,7 +87,7 @@ st, _ = call("POST", f"/origination/api/applications/{ref}/spread", {"periods": 
         "LONG_TERM_DEBT": line(1.2e9), "CURRENT_PORTION_LTD": line(0.2e9),
         "NET_WORTH": line(2.8e9), "CFO": line(0.7e9)}}]}, actor="analyst.user")
 must(st, _, "spread")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
 

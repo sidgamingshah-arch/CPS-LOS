@@ -396,7 +396,7 @@ def setup_deal(orig, risk):
     doc_id = doc["id"]
     st, _ = call(orig, "POST", f"/api/applications/{ref}/spread", {"periods": sample_periods()}, actor="analyst.user")
     assert st == 200, f"spread {st}"
-    call(orig, "POST", f"/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call(orig, "POST", f"/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call(risk, "POST", f"/api/risk/{ref}/rate", actor="analyst.user")
     call(risk, "POST", f"/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call(risk, "POST", f"/api/risk/{ref}/capital", actor="credit.ops")

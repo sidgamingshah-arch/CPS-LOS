@@ -180,7 +180,15 @@ public final class Dtos {
     // ---- responses ----
 
     public record CellView(Long id, String taxonomyKey, String label, boolean derived, double value,
-                           double extractedValue, double confidence, String sourceDocument, String sourcePage,
+                           double extractedValue,
+                           /** The extraction confidence a human or an extractor STATED for this cell,
+                            *  or {@code null} when none was ever stated — which is the case for every
+                            *  DERIVED line (a deterministic computation is not a measurement) and for
+                            *  any input line whose caller omitted it. Boxed on purpose: publishing a
+                            *  stand-in number here would present an unmeasured cell as a measured one
+                            *  in the grid and in the CSV's "Confidence" column. {@code 0.0} is a
+                            *  stated confidence, not an absent one. */
+                           Double confidence, String sourceDocument, String sourcePage,
                            String sourceCoordinates, boolean overridden, Double overrideValue,
                            String overrideReason, boolean materialOverride, String overriddenBy) {
     }

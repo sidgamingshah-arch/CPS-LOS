@@ -133,7 +133,7 @@ st, _ = call("POST", f"/origination/api/applications/{ref}/spread", {"periods": 
         "NET_WORTH": {"value": 2.3e9, "sourceDocument": "manual", "confidence": 1.0},
         "CFO": {"value": 0.55e9, "sourceDocument": "manual", "confidence": 1.0}}}]},
     actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 st_rate, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 check("deterministic rating works while AI off", st_rate == 200, f"{st_rate}")
 

@@ -84,7 +84,7 @@ def price_deal(facility_type, tenor_months, currency="INR"):
             "NET_WORTH": {"value": 2.3e9, "sourceDocument": "m", "confidence": 1.0},
             "CFO": {"value": 0.55e9, "sourceDocument": "m", "confidence": 1.0}}}]},
          actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="analyst.user")
     st, pricing = call("POST", f"/risk/api/risk/{ref}/pricing", actor="analyst.user")

@@ -291,7 +291,9 @@ export default function DealWorkspace({ reference }: { reference: string }) {
         {!latest ? <div className="muted">No spread yet — auto-spread the sample financials.</div> : (
           <>
             {a.spreadConfirmed ? <Badge kind="ok">Confirmed — may feed rating/capital/pricing</Badge>
-              : <div className="gate">HITL gate: the analyst must confirm the spread before it feeds rating. A material override re-opens this gate.</div>}
+              : <div className="gate">HITL gate: a SECOND human must confirm the spread before it feeds rating — the
+                analyst who entered it (or overrode a cell on it) is refused, maker ≠ checker. Switch the actor
+                selector to the checker. A material override re-opens this gate.</div>}
             {an.benchmarkFlags?.length > 0 && <div className="alert err" style={{ marginTop: 10 }}>{an.benchmarkFlags.join(" · ")}</div>}
             <div className="grid cols-2" style={{ marginTop: 12 }}>
               <div>
