@@ -180,7 +180,7 @@ def make_fi(name, regno, country, confirm_rating=True, tag_fi_icr=True):
     st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
                  {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
     must(st, _, f"spread for {ref}")
-    st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     must(st, _, f"spread confirm for {ref}")
 
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")

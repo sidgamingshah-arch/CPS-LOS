@@ -112,7 +112,7 @@ def new_deal(suffix, amount):
 
 def rate_confirm(ref):
     call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     st, r = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     r = must(st, r, "rate")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")

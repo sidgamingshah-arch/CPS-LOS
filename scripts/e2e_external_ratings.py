@@ -143,7 +143,7 @@ def new_deal(tag, cp_id, cp_ref, amount=40_000_000):
     app = must(st, app, f"create application {tag}")
     ref = app["reference"]
     call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     return ref
 
 

@@ -153,7 +153,7 @@ st, analysis = call("POST", f"/origination/api/applications/{ref}/spread", {"per
     period("FY2023", 4.0e9, 2.6e9, 0.75e9, 0.16e9, 0.14e9, 0.09e9, 4.9e9, 2.0e9, 0.45e9,
            1.25e9, 0.5e9, 1.05e9, 0.18e9, 2.2e9, 0.55e9)]}, actor="analyst.user")
 must(st, analysis, "spread")
-st, appc = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+st, appc = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 appc = must(st, appc, "spread confirm")
 check("spread confirmed", appc["spreadConfirmed"] is True)
 

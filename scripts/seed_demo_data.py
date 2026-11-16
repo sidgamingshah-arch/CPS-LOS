@@ -454,7 +454,7 @@ def run_lifecycle(cp, b, stop_at, stats, existing=False):
     if stop_at == "SPREADING":
         return "SPREADING"   # parked: spread posted but NOT confirmed
 
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.bot")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.bot")
     if st != 200:

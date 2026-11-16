@@ -131,7 +131,7 @@ st, analysis = call("POST", f"/origination/api/applications/{ref}/spread", {"per
     actor="analyst.user")
 check("spread generated from keyed figures", st == 200 and len(analysis["periods"]) == 2, f"{st}")
 check("ratios computed deterministically", "DSCR" in analysis["periods"][0]["ratios"], "")
-st, app = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+st, app = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 check("spread confirmed (human gate)", st == 200 and app["spreadConfirmed"], f"{st}")
 
 print("\n-- 4. Rating (deterministic scorecard) --")

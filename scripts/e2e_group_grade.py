@@ -93,7 +93,7 @@ def member(suffix, amount, grade):
         period("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         period("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     st, ov = call("POST", f"/risk/api/risk/{ref}/rating/override",
                   {"proposedGrade": grade, "reasonCode": "GROUP_SUPPORT", "note": "e2e group grade",

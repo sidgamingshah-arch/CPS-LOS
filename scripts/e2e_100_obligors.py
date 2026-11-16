@@ -241,7 +241,7 @@ def lifecycle(cp, segment, stressed, existing, stats: Stats):
     if st != 200:
         stats.errors.append(f"spread {ref}: {st}")
         return
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.bot")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 
     st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.bot")
     if st != 200:

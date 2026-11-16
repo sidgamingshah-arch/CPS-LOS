@@ -130,7 +130,7 @@ call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         "NET_WORTH": {"value": 1.9e9, "sourceDocument": "m", "confidence": 1.0},
         "CFO": {"value": 0.45e9, "sourceDocument": "m", "confidence": 1.0}}}]},
      actor="analyst.user")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
 
 st, facs_before = call("GET", f"/origination/api/applications/{ref}/facilities")

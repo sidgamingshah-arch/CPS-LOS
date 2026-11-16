@@ -94,7 +94,7 @@ def fresh_deal_with_pricing(suffix):
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
     must(st, _, "spread")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/capital", actor="risk.officer")

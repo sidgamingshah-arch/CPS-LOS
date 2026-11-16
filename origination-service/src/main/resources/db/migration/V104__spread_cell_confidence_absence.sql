@@ -1,0 +1,43 @@
+-- Confidence honesty on the financial spread: an UNSCORED cell must not read as a measured one.
+--
+-- WHAT CHANGED IN THE CODE. spread_cells.confidence used to be fabricated in two places:
+--   * an input line whose caller omitted a confidence was stored as 0.9 (LineInput.confidence is a
+--     boxed Double precisely so the caller can decline to state one), and
+--   * EVERY derived line (GROSS_PROFIT, EBITDA, EBIT, PBT, PAT, TOTAL_DEBT, WORKING_CAPITAL,
+--     DEBT_SERVICE, the cash-flow statement, and every template-authored extra derived line) was
+--     stored as 1.0 regardless of the confidence of the inputs it was computed from — so EBITDA
+--     built out of a 0.31-confidence revenue exported as CERTAIN in the same CSV column as
+--     genuinely measured cells.
+-- Both now store the ABSENT sentinel (-1.0), and every read boundary — the CellView display DTO
+-- and the CSV "Confidence" column — publishes null / an empty cell for it.
+--
+-- WHY A SENTINEL AND NOT NULL. The column is `confidence float not null` in the V1 baseline, and
+-- SQLite cannot relax a NOT NULL in place: that needs a create-copy-drop-rename table REBUILD,
+-- which silently loses every index on the table and the id high-water mark. A confidence is a
+-- probability in [0, 1], so -1 is outside the domain and cannot collide with a stated value. It
+-- deliberately is NOT 0.0: a stated 0.0 means "scored, and all but certainly wrong", which is a
+-- different claim from "nobody scored this". An absent figure must never read as a zero one.
+--
+-- WHAT THIS MIGRATION DOES. It corrects the rows already on disk, for DERIVED cells only. Every
+-- derived cell's 1.0 was written by the engine and never stated by a caller, so rewriting it to the
+-- absent sentinel DERIVES the correction from how the row was produced rather than inventing a
+-- value — the same reasoning V103 used when it left the annualisation columns null rather than
+-- backfilling 12 / 1.0 into periods nobody had measured.
+--
+-- WHAT IT DELIBERATELY DOES NOT DO. An INPUT cell holding 0.9 is ambiguous on disk: a caller who
+-- stated 0.9 and a caller who stated nothing produced byte-identical rows. There is no way to
+-- derive which, so those rows are left exactly as they are rather than being rewritten on a guess.
+-- They keep reading as a measured 0.9; only spreads entered from this version on record absence
+-- truthfully. Nothing gates on confidence (it has one display reader and one export column), so no
+-- figure, ratio, grade or price moves either way.
+--
+-- Shape: a pure UPDATE. No DDL, so no index is dropped and no id changes; re-running it on an
+-- already-corrected database is a no-op because the rows no longer match the predicate. On a fresh
+-- database spread_cells is empty and this updates nothing.
+--
+-- `derived = 1` is the integer form the sqlite-jdbc driver writes for a Java boolean (the same form
+-- V103's `stub_period boolean DEFAULT 0 NOT NULL` assumes). It is also the FAIL-SAFE spelling: were
+-- the column ever holding something else, the predicate matches nothing and the migration is a
+-- no-op, whereas `derived <> 0` would match every row — in SQLite a TEXT value compares greater
+-- than any INTEGER, so 'false' <> 0 is true.
+UPDATE spread_cells SET confidence = -1.0 WHERE derived = 1 AND confidence >= 0;

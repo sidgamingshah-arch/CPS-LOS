@@ -472,7 +472,7 @@ st, _sp = call("POST", f"/origination/api/applications/{ref_prj}/spread",
                {"periods": [{"label": "FY2024", "gaap": "IND_AS", "currency": "INR",
                              "lines": base_lines()}]}, actor="analyst.user")
 must(st, _sp, "projection deal spread")
-call("POST", f"/origination/api/applications/{ref_prj}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref_prj}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref_prj}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref_prj}/rating/confirm", actor="credit.officer")
 st, pv = call("GET", f"/risk/api/risk/{ref_prj}/projection")

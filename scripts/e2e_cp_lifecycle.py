@@ -233,7 +233,7 @@ def rate_and_price(ref):
     """Drive a deal to a confirmed rating + booked capital + pricing, so the invariants have a subject."""
     st, sp = call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user")
     must(st, sp, "spread")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user"),
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"),
          "spread confirm")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
     must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"),

@@ -135,7 +135,7 @@ def setup_deal(name, reg_no, segment, decide=True):
 
     call("POST", f"/origination/api/applications/{ref}/spread",
          {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     st, _ = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     check(f"[{segment}] rated", st == 200, f"{st}")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")

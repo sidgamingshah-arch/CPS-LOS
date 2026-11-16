@@ -139,7 +139,7 @@ must(*call("POST", f"/origination/api/applications/{REF}/spread", {"periods": [
     per("FY2024", 4.0e9, 2.4e9, 0.65e9, 0.10e9, 5.0e9, 2.2e9, 0.6e9, 1.2e9, 0.40e9, 0.9e9, 2.5e9, 0.75e9),
     per("FY2023", 3.6e9, 2.2e9, 0.62e9, 0.11e9, 4.6e9, 2.0e9, 0.5e9, 1.2e9, 0.42e9, 0.95e9, 2.2e9, 0.68e9),
 ]}, actor="analyst.user"), "spread")
-must(*call("POST", f"/origination/api/applications/{REF}/spread/confirm", actor="analyst.user"), "spread confirm")
+must(*call("POST", f"/origination/api/applications/{REF}/spread/confirm", actor="credit.officer"), "spread confirm")
 must(*call("POST", f"/risk/api/risk/{REF}/rate", actor="analyst.user"), "rate")
 call("POST", f"/risk/api/risk/{REF}/rating/confirm", actor="credit.officer")
 must(*call("POST", f"/risk/api/risk/{REF}/capital", actor="credit.ops"), "capital")

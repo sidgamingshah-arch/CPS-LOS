@@ -149,7 +149,7 @@ def period(label):
 st, _ = call("POST", f"/origination/api/applications/{ref}/spread",
              {"periods": [period("FY2024"), period("FY2023")]}, actor="analyst.user")
 check("spread generated", st == 200, f"{st}")
-call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
 call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")

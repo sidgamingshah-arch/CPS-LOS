@@ -91,6 +91,35 @@ public class OriginationService {
     private static final Set<String> SPREAD_VERSION_SOURCES = Set.of("MANUAL", "DOC_INTEL", "RESUBMISSION");
 
     /**
+     * Sentinel written into {@code spread_cells.confidence} for a cell that has NO extraction
+     * confidence at all. It exists because the column is {@code float NOT NULL} (V1 baseline) and
+     * SQLite cannot relax a NOT NULL without a table rebuild, so absence has to be encoded inside
+     * the column's own domain.
+     *
+     * <p>A confidence is a probability in {@code [0, 1]}; {@code -1} is outside that domain and can
+     * therefore never collide with a stated one. In particular {@code 0.0} stays available and keeps
+     * its own meaning — "scored, and all but certainly wrong" — which is NOT the same statement as
+     * "nobody scored this". An absent figure must never read as a zero one, nor a zero as absent.
+     *
+     * <p>Read it through {@link #statedConfidence(SpreadCell)}, never directly: every read boundary
+     * (the {@link CellView} display DTO and the CSV export) must publish {@code null} / an empty
+     * cell for an unscored line rather than a number.
+     */
+    private static final double CONFIDENCE_ABSENT = -1.0;
+
+    /**
+     * The confidence a human or an extractor actually STATED for this cell, or {@code null} when
+     * none was ever stated (see {@link #CONFIDENCE_ABSENT}).
+     *
+     * <p>This is the single reader of the raw column. It exists so that "no confidence" travels to
+     * every consumer as absence instead of being rendered as a plausible-looking measurement.
+     */
+    private static Double statedConfidence(SpreadCell c) {
+        double raw = c.getConfidence();
+        return raw < 0 ? null : raw;
+    }
+
+    /**
      * The deal STRUCTURE (facilities / collaterals / sublimits) may be freely edited or deleted only
      * during the pre-sanction structuring phase. Once the proposal is submitted for approval or
      * sanctioned, the structure of record is frozen and any change must go through the governed
@@ -767,7 +796,26 @@ public class OriginationService {
                 cell.setDerived(false);
                 cell.setExtractedValue(in.value());
                 cell.setValue(in.value());
-                cell.setConfidence(in.confidence() == null ? 0.9 : in.confidence());
+                // ABSENT STAYS ABSENT. LineInput.confidence is a boxed Double precisely so a caller
+                // can decline to state one; substituting 0.9 turned that silence into a
+                // high-looking measurement that nobody made, and printed it in the export's
+                // "Confidence" column beside genuinely measured ones. Nothing gates on confidence,
+                // so this changes no figure — it stops the platform asserting a measurement it does
+                // not have.
+                //
+                // The domain is checked rather than assumed, so CONFIDENCE_ABSENT's "outside [0,1]"
+                // guarantee is STRUCTURAL: without this, a caller-stated -0.5 (or a NaN) would land
+                // in the sentinel's range and a SCORED cell would publish as unscored. Rejected,
+                // never clamped — silently moving a stated confidence is the same class of lie.
+                Double stated = in.confidence();
+                if (stated != null && !(stated >= 0.0 && stated <= 1.0)) {
+                    throw ApiException.badRequest(
+                            ("Line %s on period %s states confidence %s — a confidence is a "
+                            + "probability in 0..1. Omit the field entirely to state none; it is "
+                            + "recorded as absent rather than guessed at.")
+                                    .formatted(key, p.label(), stated));
+                }
+                cell.setConfidence(stated == null ? CONFIDENCE_ABSENT : stated);
                 cell.setSourceDocument(in.sourceDocument());
                 cell.setSourcePage(in.sourcePage());
                 cell.setSourceCoordinates(in.coordinates());
@@ -807,9 +855,16 @@ public class OriginationService {
                 cell.setTaxonomyKey(d.getKey());
                 cell.setLabel(CanonicalTaxonomy.label(d.getKey()));
                 cell.setDerived(true);
+                // NO CONFIDENCE ON A DERIVED LINE. A derived line is a deterministic computation,
+                // not a measurement, so an extraction confidence is not an attribute it has: EBITDA
+                // built out of a 0.31-confidence revenue used to export as CERTAIN (1.0) in the same
+                // column as measured cells. The alternative — propagating the inputs' confidences
+                // through an invented formula — would still be published as if it were measured, so
+                // absence is the only honest answer. What the engine CAN state about a derived line
+                // (that it is deterministic and reproducible) is already carried by derived = true.
+                cell.setConfidence(CONFIDENCE_ABSENT);
                 cell.setExtractedValue(d.getValue());
                 cell.setValue(d.getValue());
-                cell.setConfidence(1.0);
                 cells.save(cell);
             }
             // Template extra derived lines — formulas over the canonical inputs + derived
@@ -838,7 +893,9 @@ public class OriginationService {
                 cell.setDerived(true);
                 cell.setExtractedValue(v);
                 cell.setValue(v);
-                cell.setConfidence(1.0);
+                // Same rule as the canonical derived lines above: a template-authored formula is a
+                // deterministic computation over other cells, so it has no measured confidence.
+                cell.setConfidence(CONFIDENCE_ABSENT);
                 cells.save(cell);
             }
         }
@@ -983,10 +1040,16 @@ public class OriginationService {
                 }
                 continue;
             }
+            // The field's OWN confidence, passed through exactly as the extractor stated it —
+            // including not at all. Substituting the extraction's document-level overallConfidence
+            // for a field the extractor never scored attributes a measurement to a figure that does
+            // not have one (and, since overallConfidence is a primitive, would write a bare 0.0 for
+            // an extraction that states none). The document-level number is already recorded on the
+            // DocExtraction row and on this method's audit detail, where it is true.
             Double conf = extractConfidence(e.getValue());
             lines.put(canonical, new SpreadRequest.LineInput(
                     value, "extraction#" + ext.getId(), extractPage(e.getValue()), "ai-extraction",
-                    conf == null ? ext.getOverallConfidence() : conf));
+                    conf));
         }
         if (lines.isEmpty()) {
             throw ApiException.badRequest(
@@ -1546,31 +1609,103 @@ public class OriginationService {
         }
     }
 
+    /**
+     * The analyst confirm-gate: the single transition that RELEASES a spread's figures to rating,
+     * capital and pricing.
+     *
+     * <p><b>Segregation of duties.</b> The checker must not be a MAKER of any figure standing on
+     * this spread. Until this gate carried that rule, one person could type a revenue and, in the
+     * next request, make it the figure the grade is computed from; the platform guarded a GENERATED
+     * DOCUMENT more strictly than the figures that drive the grade (compare
+     * {@code DocGenService.confirm}, which has always refused maker == checker).
+     *
+     * <p>Two kinds of actor author a figure here, and both count:
+     * <ul>
+     *   <li>the author of the LATEST {@link SpreadVersion} — the version this call stamps as
+     *       confirmed. So re-spreading under a second analyst legitimately lets the first one check
+     *       it, and a resubmission by the checker needs a different checker again.</li>
+     *   <li>every actor who has OVERRIDDEN a cell that is still standing. An override rewrites the
+     *       effective value a ratio is computed from, which is exactly as consequential as typing
+     *       it in the first place, and {@link #overrideCell} records no version row — so keying on
+     *       the version alone would have let an overrider confirm their own figure change. The set
+     *       resets naturally per version: {@link #spread} deletes every period and cell before
+     *       rebuilding, so only overrides made against the CURRENT grid are in it.</li>
+     * </ul>
+     *
+     * <p>A spread with NO version row at all cannot demonstrate segregation (the maker is unknown),
+     * so it is refused rather than waved through: the version timeline is written best-effort inside
+     * {@link #spread}, and treating its absence as "no maker, therefore no conflict" would turn a
+     * failed history write into a way past the gate. Re-posting the spread writes a fresh version
+     * row, so a transient history-write failure is recoverable; a deterministic one leaves the deal
+     * unconfirmable until it is fixed, which the WARN logged below exists to make diagnosable.
+     *
+     * <p><b>Completeness is NOT checked here.</b> The only completeness rule this method could
+     * enforce today is "at least one period exists", which it does. A real one ("the latest period carries the lines this regime requires
+     * before a grade may be computed") needs a governed list of mandatory taxonomy keys, and the
+     * resolved {@code FINANCIAL_TEMPLATE} master has no such entry — it carries extra input lines,
+     * derived formulas, ratio formulas and the extraction map, none of which says what is
+     * mandatory. Hard-coding a list of required keys in Java would put a regime-specific value in
+     * code, which this codebase forbids, and would reject legitimate partial spreads (the doc-intel
+     * DRAFT starts with whatever a statement actually yielded). The honest fix is a
+     * {@code mandatoryLines} entry on the FINANCIAL_TEMPLATE payload plus a reader on
+     * {@code FinancialTemplateClient}; it is proposed, not implemented, because both of those live
+     * outside this change.
+     */
     @Transactional
     public LoanApplication confirmSpread(String reference, String actor) {
         LoanApplication app = get(reference);
         if (periods.findByApplicationIdOrderByOrdinalAsc(app.getId()).isEmpty()) {
             throw ApiException.badRequest("Nothing to confirm — no spread exists for this application");
         }
+        List<SpreadVersion> all = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
+        SpreadVersion latest = all.isEmpty() ? null : all.get(all.size() - 1);
+        String maker = latest == null ? null : latest.getCreatedBy();
+        if (maker == null || maker.isBlank()) {
+            // Not externally triggerable: spread() records the version for every path that creates
+            // periods, and spread_versions has existed since the V1 baseline. It is reachable only
+            // if that best-effort write was swallowed, which is worth seeing in the log.
+            log.warn("Spread confirm refused for {}: periods exist but no spread version records "
+                    + "their author, so segregation of duties cannot be established", reference);
+            throw ApiException.forbiddenAutonomy(
+                    ("Cannot confirm the spread for %s: no spread version records who entered it, so "
+                    + "this confirmation cannot be shown to come from a second human. Re-post the "
+                    + "spread to restore the version timeline, then confirm it.").formatted(reference));
+        }
+        if (maker.equalsIgnoreCase(actor)) {
+            throw ApiException.forbiddenAutonomy(
+                    ("Confirmer '%s' entered spread version %d for %s — the confirmation that "
+                    + "releases these figures to rating, capital and pricing must come from a "
+                    + "second human; maker must differ from checker")
+                            .formatted(actor, latest.getVersionNo(), reference));
+        }
+        // An override rewrites the effective value downstream reads, so its author is a maker too.
+        for (SpreadCell c : cells.findByApplicationId(app.getId())) {
+            if (c.isOverridden() && c.getOverriddenBy() != null
+                    && c.getOverriddenBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy(
+                        ("Confirmer '%s' overrode %s on this spread of %s — the human who changed a "
+                        + "figure cannot be the human who releases it to rating, capital and "
+                        + "pricing; maker must differ from checker")
+                                .formatted(actor, c.getTaxonomyKey(), reference));
+            }
+        }
+
         app.setSpreadConfirmed(true);
         applications.save(app);
         // Confirmation is a SINGLE authoritative pointer: clear it on every prior version,
         // then stamp only the latest — so the timeline never shows two "confirmed" versions
         // after a re-confirm. History only; the gate itself is the spreadConfirmed flag above.
-        List<SpreadVersion> all = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
-        SpreadVersion latest = null;
         for (SpreadVersion v : all) {
             if (v.isConfirmed()) { v.setConfirmed(false); v.setConfirmedBy(null); v.setConfirmedAt(null); }
-            latest = v;
         }
-        if (latest != null) {
-            latest.setConfirmed(true);
-            latest.setConfirmedBy(actor);
-            latest.setConfirmedAt(Instant.now());
-        }
+        latest.setConfirmed(true);
+        latest.setConfirmedBy(actor);
+        latest.setConfirmedAt(Instant.now());
         spreadVersions.saveAll(all);
         audit.human(actor, "SPREAD_CONFIRMED", "Application", reference,
-                "Analyst confirmed the spread; it may now feed rating, capital and pricing", Map.of());
+                "Checker confirmed the spread entered by '%s' (version %d); it may now feed rating, "
+                        .formatted(maker, latest.getVersionNo()) + "capital and pricing",
+                Map.of("maker", maker, "checker", actor, "versionNo", latest.getVersionNo()));
         return app;
     }
 
@@ -1869,7 +2004,7 @@ public class OriginationService {
 
     private CellView toView(SpreadCell c) {
         return new CellView(c.getId(), c.getTaxonomyKey(), c.getLabel(), c.isDerived(), c.getValue(),
-                c.getExtractedValue(), c.getConfidence(), c.getSourceDocument(), c.getSourcePage(),
+                c.getExtractedValue(), statedConfidence(c), c.getSourceDocument(), c.getSourcePage(),
                 c.getSourceCoordinates(), c.isOverridden(), c.getOverrideValue(), c.getOverrideReason(),
                 c.isMaterialOverride(), c.getOverriddenBy());
     }
