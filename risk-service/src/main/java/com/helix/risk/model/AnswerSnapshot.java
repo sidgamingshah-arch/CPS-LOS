@@ -104,6 +104,10 @@ public class AnswerSnapshot {
      *                    {@code questionKey -> recommended value}. Read by nothing deterministic.
      * @param recommendedKeys every question key carrying an unadopted recommendation, scalar and
      *                    iterative alike — the set the confirm gate refuses on
+     * @param disposedBy  the named human who REJECTED the recommendation that was in a slot,
+     *                    {@code questionKey -> actor}. Read from value-less rows too, exactly like
+     *                    {@code adoptedBy} and for the same reason — a rejected recommendation
+     *                    leaves no value but must leave its accountability
      * @param adoptedBy   the named human who adopted an AI recommendation into a slot,
      *                    {@code questionKey -> actor}; absent when the slot was never AI-sourced.
      *                    The ONE map read from value-less rows too, so a key can appear here while
@@ -114,7 +118,19 @@ public class AnswerSnapshot {
                         Map<String, String> rationale, Map<String, Integer> iterCounts,
                         Map<String, List<Map<String, Object>>> iterItems,
                         Map<String, String> recommended, Set<String> recommendedKeys,
-                        Map<String, String> adoptedBy) {
+                        Map<String, String> adoptedBy, Map<String, String> disposedBy) {
+
+        /**
+         * The named human who DISPOSED of a machine recommendation in this slot, whichever way
+         * they decided — the adopter, or the rejecter. One map, because the confirm-time
+         * segregation of duties treats the two acts identically: each makes that human the maker
+         * for a slot a machine spoke to first.
+         */
+        public Map<String, String> disposers() {
+            Map<String, String> all = new LinkedHashMap<>(adoptedBy);
+            all.putAll(disposedBy);
+            return all;
+        }
 
         /** The value sitting in a question's slot, answer or recommendation, for rendering only. */
         public String slotValue(String questionKey) {
@@ -137,18 +153,21 @@ public class AnswerSnapshot {
         Map<String, String> recommended = new LinkedHashMap<>();
         Set<String> recommendedKeys = new LinkedHashSet<>();
         Map<String, String> adoptedBy = new LinkedHashMap<>();
+        Map<String, String> disposedBy = new LinkedHashMap<>();
 
         // group iterative item fields by (questionKey, itemIndex)
         Map<String, TreeMap<Integer, Map<String, Object>>> iter = new LinkedHashMap<>();
         for (ModelAnswer a : answers.findByInstanceIdOrderByIdAsc(instanceId)) {
             // A VALUE-LESS row is an ABSENT answer, not an empty one. Such a row exists only to
             // carry provenance a deletion would destroy: when a named human empties a slot they had
-            // adopted an AI recommendation into, the row stays behind holding `adoptedBy`, because
-            // that stamp is the whole of the confirm-time segregation of duties and deleting it
-            // would hand one actor both halves of the maker-checker pair. It enters NO evaluator
+            // adopted an AI recommendation into, or REJECTS the recommendation that was sitting in
+            // one, the row stays behind holding `adoptedBy` / `disposedBy`, because those stamps
+            // are the whole of the confirm-time segregation of duties and deleting one would hand
+            // one actor both halves of the maker-checker pair. It enters NO evaluator
             // input — not scalar, not recommended, not the iterative counts — so "unanswered" is
             // what every deterministic reader sees, and no null is ever put into a value map.
             if (a.getAdoptedBy() != null) adoptedBy.put(a.getQuestionKey(), a.getAdoptedBy());
+            if (a.getDisposedBy() != null) disposedBy.put(a.getQuestionKey(), a.getDisposedBy());
             if (a.getValueText() == null || a.getValueText().isBlank()) continue;
             boolean recommendation = isRecommendation(a.getSource());
             if (a.getSource() != null) source.put(a.getQuestionKey(), a.getSource());
@@ -178,6 +197,6 @@ public class AnswerSnapshot {
             iterItems.put(e.getKey(), items);
         }
         return new State(scalar, source, rationale, iterCounts, iterItems,
-                recommended, recommendedKeys, adoptedBy);
+                recommended, recommendedKeys, adoptedBy, disposedBy);
     }
 }

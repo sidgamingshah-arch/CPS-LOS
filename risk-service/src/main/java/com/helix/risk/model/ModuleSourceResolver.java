@@ -1,5 +1,6 @@
 package com.helix.risk.model;
 
+import com.helix.common.taxonomy.StandardRatios;
 import com.helix.risk.dto.CreditInputsDto;
 import com.helix.risk.entity.Rating;
 import org.springframework.stereotype.Component;
@@ -50,14 +51,21 @@ import java.util.Locale;
  * namespaces — stated here once, for both consumers. RATING and DEAL are unaffected: they are
  * owned elsewhere and do not come from the spread.</p>
  *
- * <p>KNOWN RESIDUAL (upstream, not fixable here): {@code StandardRatios} publishes the same
- * {@code 0.0} for a genuinely-zero numerator and for an UNDEFINED ratio, because
- * {@code safeDiv(num, den, 0.0)} falls back to {@code 0.0} on a ~0 denominator. So a confirmed
- * spread with zero EBITDA also reports {@code NET_LEVERAGE = 0.0}. No consumer can tell the two
- * apart, and this resolver deliberately does not guess: re-deriving the denominator here would
- * give a deterministic figure a second owner. The fix belongs to {@code StandardRatios} (omit, or
- * flag, a ratio whose denominator is undefined) and its own javadoc already notes that changing
- * the convention moves real figures and needs its own governed change.</p>
+ * <h2>…and a ratio whose denominator is undefined is ABSENT, not zero either</h2>
+ * <p>{@code StandardRatios} publishes the same {@code 0.0} for a genuinely-zero ratio and for an
+ * UNDEFINED one, because {@code safeDiv(num, den, 0.0)} falls back to {@code 0.0} on a ~0
+ * denominator — so a confirmed spread with zero EBITDA reports {@code NET_LEVERAGE = 0.0} exactly
+ * like a borrower with no debt at all. Treating that as a figure is the inverse of the bug above
+ * and worse in consequence: it puts the WEAKEST balance sheet in the book in the BEST leverage
+ * band, and on a {@code ratingModelOfRecord} definition that band reaches the authoritative grade.
+ *
+ * <p>So the RATIO namespace additionally consults {@link StandardRatios#undefinedKeys} — which is
+ * where the knowledge belongs, beside the ratio definitions, so that this resolver still never
+ * recomputes a figure or owns a denominator. An undefined ratio resolves to {@code null} and the
+ * parameter is left unanswered; for a MANDATORY parameter that means a human must answer it before
+ * the scorecard can be confirmed, which is the correct outcome when the figure does not exist.
+ * The ratio VALUES published by {@code StandardRatios} are untouched, so no existing grade,
+ * covenant norm or price moves.</p>
  */
 @Component
 public class ModuleSourceResolver {
@@ -76,7 +84,17 @@ public class ModuleSourceResolver {
             case "RATIO": {
                 // Presence on the KEY, not the value — a published 0.0 ratio is a real figure.
                 if (in.ratios() == null) return null;
-                Double v = in.ratios().get(key.toUpperCase(Locale.ROOT));
+                String k = key.toUpperCase(Locale.ROOT);
+                // ...UNLESS the published 0.0 is safeDiv's fallback rather than a figure. A
+                // borrower with real debt and zero EBITDA has leverage that is not a number, and
+                // quoting it as 0.0 would score the weakest balance sheet in the book in the BEST
+                // leverage band. StandardRatios owns which figure is each ratio's denominator and
+                // is asked; re-deriving it here would give a deterministic figure a second owner.
+                // An undefined ratio is ABSENT, so the parameter is left unanswered — which, for a
+                // mandatory parameter, means the scorecard cannot be confirmed until a human
+                // answers it, instead of being confirmed on a fallback nobody chose.
+                if (StandardRatios.undefinedKeys(in.latestFinancials()).contains(k)) return null;
+                Double v = in.ratios().get(k);
                 return v == null ? null : num(v);
             }
             case "TREND": {

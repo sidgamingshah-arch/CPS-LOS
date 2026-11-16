@@ -1,6 +1,7 @@
 package com.helix.common.taxonomy;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -107,6 +108,71 @@ public final class StandardRatios {
         r.put("CASH_CONVERSION", round(safeDiv(cfoUsed, ebitda, 0.0)));
         r.put("FCF_TO_DEBT", round(safeDiv(freeCashFlow, totalDebt, 0.0)));
         return r;
+    }
+
+    /**
+     * The standard ratios whose value in {@link #compute}'s output is the {@code safeDiv}
+     * FALLBACK rather than a figure, because their denominator is ~0 on this chart.
+     *
+     * <h2>Why this exists</h2>
+     * <p>{@code compute} must keep publishing every key in {@link #KEYS} — that key set is an
+     * enforced invariant, and a consumer that key-tests for presence would otherwise see a
+     * borrower's leverage parameter vanish. But {@code safeDiv(num, den, 0.0)} returns the same
+     * {@code 0.0} for a ratio that is genuinely zero and for one that is UNDEFINED, and those two
+     * mean opposite things about a credit: a borrower with no debt has {@code NET_LEVERAGE = 0.0}
+     * and belongs in the BEST leverage band, while a borrower with real debt and zero EBITDA has
+     * leverage that is not a number at all — and reading that as {@code 0.0} puts the weakest
+     * balance sheet in the book in the same band as the strongest.</p>
+     *
+     * <p>So the fact lives HERE, next to the definitions, rather than being re-derived by each
+     * consumer: this class owns which figure is each ratio's denominator, and a consumer that
+     * re-derived it would become a second owner of a deterministic figure's definition. Callers
+     * ask; they do not recompute. The ratio VALUES are untouched — no existing grade, covenant
+     * norm or price moves because this method exists — it only lets a consumer tell a fallback
+     * from a figure.</p>
+     *
+     * <h2>What is deliberately NOT included</h2>
+     * <p>The {@link #coverage} ratios (INTEREST_COVERAGE, DSCR, CFO_DSCR). Their ~0-denominator
+     * behaviour is an explicit, documented CONVENTION rather than a fallback — 99.0 for a
+     * positive numerator ("no interest due => effectively uncapped"), 0.0 otherwise, which lands
+     * in the WORST band and is the conservative direction. Calling those undefined would suppress
+     * a parameter that today answers correctly.</p>
+     *
+     * <p>Authored FINANCIAL_TEMPLATE ratios are also out of scope: this method speaks only for the
+     * standard set it defines. A template ratio's denominator is authored config, and its own
+     * evaluator owns that question.</p>
+     *
+     * @param f the same reported/annualised chart passed to {@link #compute}. The answer is
+     *          invariant under annualisation: a denominator is zero on the reported footing
+     *          exactly when it is zero on the annualised one, because the factor is positive.
+     */
+    public static Set<String> undefinedKeys(Map<String, Double> f) {
+        if (f == null) return Set.of();
+        Set<String> undefined = new LinkedHashSet<>();
+        if (zero(f, "REVENUE")) {
+            undefined.add("EBITDA_MARGIN");
+            undefined.add("NET_MARGIN");
+        }
+        if (zero(f, "EBITDA")) {
+            undefined.add("GROSS_LEVERAGE");
+            undefined.add("NET_LEVERAGE");
+            undefined.add("CASH_CONVERSION");
+        }
+        if (zero(f, "CURRENT_LIABILITIES")) undefined.add("CURRENT_RATIO");
+        if (zero(f, "NET_WORTH")) {
+            undefined.add("GEARING");
+            undefined.add("RETURN_ON_EQUITY");
+        }
+        if (zero(f, "TOTAL_DEBT")) {
+            undefined.add("CFO_TO_DEBT");
+            undefined.add("FCF_TO_DEBT");
+        }
+        return undefined;
+    }
+
+    /** The same ~0 test {@link #safeDiv} applies to the denominator, on the same chart. */
+    private static boolean zero(Map<String, Double> f, String key) {
+        return Math.abs(f.getOrDefault(key, 0.0)) < 0.0001;
     }
 
     /**

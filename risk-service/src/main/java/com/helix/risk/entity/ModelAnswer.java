@@ -82,6 +82,20 @@ public class ModelAnswer {
     @Column(length = 80)
     private String adoptedBy;
 
+    /**
+     * The named human who REJECTED the machine recommendation that occupied this slot, or null
+     * when none was rejected here. The counterpart to {@link #adoptedBy}: between them they record
+     * that a human DISPOSED of a machine's proposal for this question, whichever way they decided.
+     *
+     * <p>Both bind the same segregation of duties at model confirm, because both describe the same
+     * act. A human who takes a machine's number and a human who throws it away and types their own
+     * have each made themselves the maker for a slot the machine spoke to first; the composite that
+     * slot feeds still needs a second human to check it. Recording only the adoption left the
+     * rejection route open: discard, re-type the recommended value, confirm alone.</p>
+     */
+    @Column(length = 80)
+    private String disposedBy;
+
     /** For module-sourced or model-recommended answers: why this value/score (traceability). */
     @Column(length = 600)
     private String rationale;

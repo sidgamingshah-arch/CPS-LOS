@@ -54,6 +54,16 @@ DELETE FROM ingestion_records
                   AND earlier.idempotency_key = ingestion_records.idempotency_key
                   AND earlier.id < ingestion_records.id);
 
--- Deliberately NOT "IF NOT EXISTS": if a name clash ever did exist, silently skipping would leave
--- the guarantee unenforced while reporting success, which is the exact defect this closes.
-CREATE UNIQUE INDEX uq_ingest_source_key ON ingestion_records (source, idempotency_key);
+-- "IF NOT EXISTS" is required, not a convenience. The adopted-deployment path in CLAUDE.md
+-- re-stamps a populated database at its baseline and re-applies everything above it, so this
+-- migration legitimately re-runs against a database whose table ALREADY carries the index --
+-- which is exactly what scripts/e2e_r10l_revolving_migration.py does, and without this clause
+-- the duplicate-name error aborts startup there.
+--
+-- Skipping cannot leave the guarantee silently unenforced, which was the original worry: the
+-- index name is owned by this migration alone, and IngestionGuaranteeCheck.probe() reads the
+-- catalogue at runtime and answers NOT_ENFORCED for an index that is missing, non-unique,
+-- partial, or on the wrong columns. A skip that left the wrong shape in place is therefore
+-- reported by the probe and fails the first section of e2e_ingest_idempotency -- the check
+-- lives where it can see the truth, instead of in a DDL clause that can only see a name.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ingest_source_key ON ingestion_records (source, idempotency_key);

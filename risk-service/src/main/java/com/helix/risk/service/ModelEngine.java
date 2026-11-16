@@ -281,13 +281,36 @@ public class ModelEngine {
                                                 + " recommendation(s)"
                                         : "%s (%.1f)".formatted(view.compositeBand(), view.compositeScore()),
                                 rating == null ? "n/a" : rating.getFinalGrade()),
-                Map.of("engine", "standalone-heuristic-scoring", "modelCall", false,
-                        "moduleFilled", moduleFilled, "standaloneRecommended", standaloneRecommended,
-                        "humanAnswersPreserved", humanPreserved,
-                        "composite", view.compositeScore(), "band", view.compositeBand(),
-                        "compositeHeld", view.compositeHeld(),
-                        "heldQuestions", view.heldQuestions(), "advisory", true));
+                suggestDetail(view, moduleFilled, standaloneRecommended, humanPreserved));
         return view;
+    }
+
+    /**
+     * The MODEL_SUGGESTED detail. A LinkedHashMap rather than {@code Map.of}, which caps at ten
+     * pairs — and silently so, by failing to compile only once the eleventh is added, which is a
+     * poor place to discover that a governance field had to be dropped to fit.
+     */
+    private static Map<String, Object> suggestDetail(ModelView view, int moduleFilled,
+                                                     int standaloneRecommended, int humanPreserved) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("engine", "standalone-heuristic-scoring");
+        d.put("modelCall", false);
+        // The governed capability that AUTHORISED this call, so the event can still be joined back
+        // to the AI_GOVERNANCE master that permitted it. The call is gated on MODEL_SCORING, and
+        // switching the stamp from audit.ai to audit.engine must not cost that link: "no model was
+        // called" and "this ran under the capability that may call one" are both true, and both
+        // needed — without the key, an auditor can no longer tell which governed capability a
+        // SYSTEM-stamped event ran under.
+        d.put("capability", AiCapability.MODEL_SCORING.name());
+        d.put("moduleFilled", moduleFilled);
+        d.put("standaloneRecommended", standaloneRecommended);
+        d.put("humanAnswersPreserved", humanPreserved);
+        d.put("composite", view.compositeScore());
+        d.put("band", view.compositeBand());
+        d.put("compositeHeld", view.compositeHeld());
+        d.put("heldQuestions", view.heldQuestions());
+        d.put("advisory", true);
+        return d;
     }
 
     /** The option whose score is nearest the recommended 0-100 (for standalone dropdown scoring). */
@@ -365,15 +388,23 @@ public class ModelEngine {
     }
 
     /**
-     * Reject one or more recommendations with a mandatory reason. The rows are removed, so the
+     * Reject one or more recommendations with a mandatory reason. The VALUES are removed, so the
      * questions read UNANSWERED again — a discarded recommendation leaves no value behind, which
-     * is the only honest outcome (a rejected AI value must not linger as an answer).
+     * is the only honest outcome (a rejected machine value must not linger as an answer) — but the
+     * ROWS are kept, value-less, stamped with {@code disposedBy}.
      *
-     * <p>Reaches UNADOPTED recommendations only. It deletes rows, and an adopted row carries the
-     * {@code adoptedBy} stamp the confirm-time segregation of duties rests on — letting this
-     * endpoint delete one would reopen the exact round trip {@link #clearRow} exists to close
-     * (discard, re-type the recommended value, confirm alone). An adopted value is changed by
-     * answering the question, which keeps the stamp.</p>
+     * <p>That is the difference between this gate working and merely appearing to. Deleting the
+     * row erases the fact that a machine ever proposed a value for the question, and the actor who
+     * rejected it can then re-type the machine's own number as their own answer and confirm the
+     * composite alone: the grade of record moves on the machine's figure with no second human. The
+     * surviving stamp is what {@link #confirm} reads to refuse that, and it binds the rejecter
+     * exactly as {@code adoptedBy} binds the adopter — because taking a machine's number and
+     * throwing it away in favour of your own are the same act for this purpose. Each makes you the
+     * maker for a slot the machine spoke to first.</p>
+     *
+     * <p>Reaches LIVE recommendations only. An adopted row is not a target (deleting its stamp is
+     * the same hole), and neither is a row already disposed of (re-disposing would move the stamp
+     * onto a second actor and hand the first a clean confirm).</p>
      */
     @Transactional
     public ModelView discard(String reference, List<String> questionKeys, String reason, String actor) {
@@ -389,8 +420,18 @@ public class ModelEngine {
         List<String> discarded = new ArrayList<>();
         for (ModelAnswer a : targets) {
             discarded.add(a.getQuestionKey());
-            existing.remove(a);
-            answers.delete(a);
+            // The row SURVIVES its own rejection, value-less and stamped. It must: deleting it
+            // would destroy the only record that a machine proposed a value here, and one actor
+            // could then discard, re-type the machine's number as their own answer and confirm the
+            // composite alone. AnswerSnapshot reads a value-less row as an ABSENT answer, so the
+            // question reads unanswered to every deterministic evaluator exactly as a deleted row
+            // did -- a rejected machine value leaves no value behind, which is the honest outcome
+            // -- while the accountability for rejecting it stays on the row.
+            a.setValueText(null);
+            a.setValueNum(null);
+            a.setDisposedBy(actor);
+            a.setRationale(truncate("DISCARDED by " + actor + ": " + reason));
+            answers.save(a);
         }
         recompute(wf, def);
         wf.setStatus("DRAFT");
@@ -416,8 +457,7 @@ public class ModelEngine {
      */
     private List<ModelAnswer> recommendationTargets(String reference, List<ModelAnswer> existing,
                                                     List<String> questionKeys) {
-        java.util.function.Predicate<ModelAnswer> wanted = a ->
-                AnswerSnapshot.isRecommendation(a.getSource());
+        java.util.function.Predicate<ModelAnswer> wanted = ModelEngine::holdsLiveRecommendation;
         java.util.Set<ModelAnswer> targets = new java.util.LinkedHashSet<>();
         if (questionKeys == null || questionKeys.isEmpty()) {
             for (ModelAnswer a : existing) {
@@ -488,8 +528,18 @@ public class ModelEngine {
                                     reference, reference));
         }
         // ---- segregation of duties on the AI boundary ----
-        // Adoption is where an AI value becomes credit-consequential; confirmation is where the
-        // composite becomes capable of being the grade of record. One human may not do both.
+        // Disposing of a machine recommendation is where its value becomes credit-consequential;
+        // confirmation is where the composite becomes capable of being the grade of record. One
+        // human may not do both.
+        //
+        // Read from disposers(), the union of adoptedBy and disposedBy, because ADOPTING a
+        // recommendation and REJECTING it to answer in its place are the same act for this purpose:
+        // each makes that human the maker for a slot a machine spoke to first. Binding only the
+        // adopter left the whole gate walkable in three calls — discard (or, before it was
+        // refused, blank) the recommendation, re-type the machine's own number as your own answer,
+        // confirm alone — which moved the grade of record on a machine's figure with no second
+        // human. The stamps now survive every exit from the slot, so there is no order of calls
+        // that empties one without leaving the actor on it.
         //
         // Scoped to EXACTLY the set that can reach the composite: a question this definition still
         // defines, that is currently VISIBLE, and that is SCORED with a positive weight — the same
@@ -499,7 +549,7 @@ public class ModelEngine {
         // dropped question's row is reachable by no endpoint) would be a permanent lockout bought
         // for no governance at all.
         List<String> selfAdopted = new ArrayList<>();
-        for (var e : st.adoptedBy().entrySet()) {
+        for (var e : st.disposers().entrySet()) {
             if (!actor.equalsIgnoreCase(e.getValue())) continue;
             ModelDefs.Question q = def.question(e.getKey());
             if (q == null || !q.scored() || q.weight() <= 0) continue;
@@ -508,8 +558,10 @@ public class ModelEngine {
         }
         if (!selfAdopted.isEmpty()) {
             throw ApiException.forbiddenAutonomy(
-                    ("Actor '%s' adopted the AI recommendation(s) on %s and may not also confirm the "
-                            + "composite they feed — a different named human must confirm this model")
+                    ("Actor '%s' disposed of the machine recommendation(s) on %s — adopting one or "
+                            + "rejecting it and answering in its place are the same act here — and may "
+                            + "not also confirm the composite they feed; a different named human must "
+                            + "confirm this model")
                             .formatted(actor, String.join(", ", selfAdopted)));
         }
 
@@ -567,7 +619,9 @@ public class ModelEngine {
         /** The row was removed (blank value) — it held an answer, so there is nothing to report. */
         CLEARED,
         /** Refused: an AI recommendation may not overwrite a named human's answer. */
-        REFUSED_HUMAN_OWNED
+        REFUSED_HUMAN_OWNED,
+        /** Refused: a blank may not silently empty a slot that holds machine provenance. */
+        REFUSED_BLANK_OVER_PROVENANCE
     }
 
     /**
@@ -618,8 +672,9 @@ public class ModelEngine {
                             && java.util.Objects.equals(r.getItemFieldKey(), a.itemFieldKey()))
                     .findFirst().orElse(null);
             if (refusesHumanOwned(row, source)) return Write.REFUSED_HUMAN_OWNED;
-            boolean heldRow = row != null && AnswerSnapshot.isRecommendation(row.getSource());
+            boolean heldRow = holdsLiveRecommendation(row);
             if (blank) {
+                if (refuseBlankOverAiProvenance(row, q)) return Write.REFUSED_BLANK_OVER_PROVENANCE;
                 clearRow(row, existing);
                 return Write.CLEARED;
             }
@@ -644,8 +699,9 @@ public class ModelEngine {
                 .filter(r -> r.getQuestionKey().equals(q.key()) && r.getItemIndex() == null)
                 .findFirst().orElse(null);
         if (refusesHumanOwned(row, source)) return Write.REFUSED_HUMAN_OWNED;
-        boolean heldRow = row != null && AnswerSnapshot.isRecommendation(row.getSource());
+        boolean heldRow = holdsLiveRecommendation(row);
         if (blank) {
+            if (refuseBlankOverAiProvenance(row, q)) return Write.REFUSED_BLANK_OVER_PROVENANCE;
             clearRow(row, existing);
             return Write.CLEARED;
         }
@@ -698,9 +754,46 @@ public class ModelEngine {
      * closed, and a governance rule that 400s that write would break a flow it has no quarrel
      * with.</p>
      */
+    /** True when this slot currently holds a machine recommendation nobody has disposed of yet. */
+    private static boolean holdsLiveRecommendation(ModelAnswer row) {
+        return row != null
+                && AnswerSnapshot.isRecommendation(row.getSource())
+                && row.getValueText() != null && !row.getValueText().isBlank();
+    }
+
+    /**
+     * Whether a BLANK write must be refused because the slot holds machine provenance a deletion
+     * would destroy. Named in {@link #upsert}'s contract, and now actually enforced.
+     *
+     * <p>Two distinct rows are protected, for one reason. A row carrying {@code adoptedBy} or
+     * {@code disposedBy} holds the stamp the confirm-time segregation of duties rests on. A row
+     * holding a LIVE recommendation holds the only evidence that a machine proposed a value for
+     * this question at all. Deleting either, which is what emptying the slot used to do, reopens
+     * the same round trip: blank the recommendation, re-type the machine's own number as your own
+     * answer, and confirm the composite alone — the grade of record moving on a machine's figure
+     * with no second human and nothing on the trail to show a machine was ever involved. The blank
+     * was not even audited, so the rejection of a machine output was invisible while its sanctioned
+     * route demanded a reason.</p>
+     *
+     * <p>The exit is therefore {@link #discard}, which takes a mandatory reason, stamps
+     * {@code disposedBy} and audits the rejection. This is a refusal, not a silent no-op: a caller
+     * that meant to clear the slot gets told which call does it.</p>
+     */
+    private boolean refuseBlankOverAiProvenance(ModelAnswer row, ModelDefs.Question q) {
+        if (row == null) return false;
+        if (row.getAdoptedBy() == null && row.getDisposedBy() == null && !holdsLiveRecommendation(row)) {
+            return false;
+        }
+        throw ApiException.forbiddenAutonomy(
+                ("Cannot clear '%s' by writing a blank: the slot carries machine provenance that a "
+                        + "deletion would destroy, and a rejected recommendation must stay visible on "
+                        + "the trail. POST /model/discard with a reason to reject it, or answer the "
+                        + "question with a value.").formatted(q.key()));
+    }
+
     private void clearRow(ModelAnswer row, List<ModelAnswer> existing) {
         if (row == null) return;
-        if (row.getAdoptedBy() != null) {
+        if (row.getAdoptedBy() != null || row.getDisposedBy() != null) {
             row.setValueText(null);
             row.setValueNum(null);
             answers.save(row);

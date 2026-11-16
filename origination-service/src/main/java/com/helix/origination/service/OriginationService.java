@@ -1286,18 +1286,40 @@ public class OriginationService {
         // deterministic figure the template-line refresh above exists to prevent.
         derivedIncomplete |= recomputeSucceedingPeriod(cell.getPeriodId(), app);
 
-        if (material || derivedIncomplete) {
-            // Material change invalidates prior confirmation — re-confirmation required (PRD §4 HITL gate).
+        // ANY override of a confirmed spread clears the confirmation — not only a material one.
+        //
+        // Materiality decides whether a REASON is required. It cannot decide whether a SECOND
+        // HUMAN is required, for two independent reasons:
+        //   * The confirmation on file was given against different numbers. Whoever confirmed
+        //     released THESE figures, and they are no longer these figures. The person overriding
+        //     is by definition a maker, so leaving the flag set hands one actor both halves of the
+        //     pair that confirmSpread's own SoD check exists to keep apart.
+        //   * Materiality cannot see the effect it is supposed to bound. It is measured per-cell
+        //     against that cell's ORIGINAL extracted value, so it is blind to compounding: several
+        //     individually sub-threshold overrides of the INPUTS to a derived line move the derived
+        //     figure — and the ratios and the grade computed from it — without any single edit
+        //     reading as material. A threshold on the input is not a threshold on the output.
+        //
+        // This is the difference between a CHECK and a GUARANTEE. confirmSpread asks "is this
+        // confirmer also a maker?" at confirm time, which a call order walks straight past by
+        // confirming first and overriding second. Clearing the flag here means there is no order
+        // in which a changed figure reaches rating, capital or pricing while still carrying a
+        // confirmation: every downstream read gates on spreadConfirmed, and the only way back to
+        // true runs through confirmSpread, whose maker-set now includes this override's author.
+        boolean wasConfirmed = app.isSpreadConfirmed();
+        if (wasConfirmed) {
             app.setSpreadConfirmed(false);
             applications.save(app);
         }
         audit.human(actor, "SPREAD_CELL_OVERRIDDEN", "SpreadCell", String.valueOf(cellId),
                 "%s overridden %.2f -> %.2f%s".formatted(cell.getTaxonomyKey(), extracted, req.value(),
-                        material ? " (MATERIAL — re-confirmation required)"
+                        wasConfirmed ? (material ? " (MATERIAL — re-confirmation required)"
                                 : derivedIncomplete ? " (derived refresh incomplete — re-confirmation required)"
+                                : " (spread was confirmed — re-confirmation required)")
                                 : ""),
                 Map.of("taxonomyKey", cell.getTaxonomyKey(), "material", material, "from", extracted,
-                        "to", req.value(), "derivedRefreshIncomplete", derivedIncomplete));
+                        "to", req.value(), "derivedRefreshIncomplete", derivedIncomplete,
+                        "confirmationCleared", wasConfirmed));
         return toView(cell);
     }
 
