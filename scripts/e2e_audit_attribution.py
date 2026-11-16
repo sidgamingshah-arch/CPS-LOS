@@ -33,6 +33,10 @@ WHAT WOULD HAVE TO BREAK (every assertion is falsifiable — see each check):
     debt-free deal's `leverage` answer None / score None and sections 2 and 3 fail.
   * Section 1 pins the published ratio at exactly 0.0, so section 2 cannot pass
     vacuously on a deal whose leverage merely happens to be non-zero.
+  * Removing the StandardRatios.undefinedKeys() consultation from ModuleSourceResolver
+    makes the zero-EBITDA borrower's mandatory `leverage` answer "0" and score 90 -- the
+    BEST leverage band -- and section 2c fails. Section 2c's contrast check fails instead
+    if the fix is over-applied and the genuine zero stops resolving.
   * Dropping the spreadConfirmed gate from ModuleSourceResolver makes a deal with NO
     financials at all auto-answer mandatory `leverage` as "0" in the best band, and
     section 2b fails.
@@ -117,7 +121,7 @@ def events(ref, event_type):
 # ============================================================ 0. FIXTURES
 # Created HERE, before any assertion, so nothing a later section snapshots is
 # invalidated by a deal booked underneath it.
-print("== 0. Fixtures: a leveraged borrower and a DEBT-FREE borrower ==")
+print("== 0. Fixtures: leveraged · DEBT-FREE · unspread · ZERO-EBITDA borrowers ==")
 
 
 def cell(v):
@@ -158,8 +162,10 @@ def deal(tag, periods):
     ref = must(st, app, f"application {tag}")["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread",
                {"periods": periods}, actor="analyst.user"), f"spread {tag}")
+    # A SECOND human confirms: confirmSpread enforces maker != checker, and analyst.user
+    # authored the spread above. Releasing figures to rating is a two-human act.
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm",
-               actor="analyst.user"), f"spread confirm {tag}")
+               actor="credit.officer"), f"spread confirm {tag}")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {tag}")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     return ref
@@ -203,6 +209,18 @@ REF_BARE = bare_deal("BARE")
 REF_ZERO = deal("ZERO", [
     period("FY2024", 5e9, 3.2e9, 0.9e9, 0.0, 0.0, 0.7e9, 2.5e9, 1.5e9, 3.4e9, 0.0, 0.0),
     period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.0, 0.0, 0.6e9, 2.3e9, 1.45e9, 3.0e9, 0.0, 0.0),
+])
+
+# The THIRD probe, and the inverse hazard: REAL DEBT with ZERO EBITDA. Revenue exactly
+# equals COGS + operating expenses, so the derived EBITDA is 0 while TOTAL_DEBT is 1.7e9.
+# NET_LEVERAGE is then debt / 0 -- not a number at all -- and StandardRatios.safeDiv
+# publishes its 0.0 FALLBACK for it, which is byte-identical to the genuine zero the
+# debt-free borrower above publishes. Reading that as a figure awards the BEST leverage
+# band to the weakest balance sheet in the book, and on a ratingModelOfRecord definition
+# that band reaches the authoritative grade. Section 2c proves it is treated as ABSENT.
+REF_UNDEF = deal("UNDEF", [
+    period("FY2024", 5e9, 3.2e9, 1.8e9, 1.7e9, 0.1e9, 0.2e9, 2.5e9, 1.5e9, 1.2e9, 0.15e9, 0.2e9),
+    period("FY2023", 4.5e9, 2.9e9, 1.6e9, 1.8e9, 0.1e9, 0.2e9, 2.3e9, 1.45e9, 1.1e9, 0.16e9, 0.22e9),
 ])
 
 # Authoritative figures snapshotted BEFORE any advisory / pre-fill activity, so the
@@ -305,10 +323,66 @@ check("`dscr` is NOT answered from it either", dscr_bare.get("answer") is None,
 must(*call("POST", f"/risk/api/risk/{REF_BARE}/model/answer",
            {"answers": [{"questionKey": "mgmt_quality", "value": "Strong"},
                         {"questionKey": "business_profile", "value": "Diversified / resilient"}]},
-           actor="credit.officer"), "hand-answer BARE")
+           actor="risk.analyst"), "hand-answer BARE")
+# The heuristic recommendations on the standalone parameters must be DISPOSED OF first, or
+# confirm answers 403 on the autonomy boundary and this section would read that refusal as
+# its own. Note that the hand-answers ABOVE are themselves disposals -- writing a human value
+# over a slot holding a machine recommendation is an adoption, whichever endpoint is used --
+# which is why risk.analyst makes every answer here and credit.officer only ever checks. The
+# human who disposes of a machine recommendation may not also sign the composite it feeds.
+call("POST", f"/risk/api/risk/{REF_BARE}/model/adopt", {}, actor="risk.analyst")
 st, conf_bare = call("POST", f"/risk/api/risk/{REF_BARE}/model/confirm", actor="credit.officer")
 check("an unspread deal's scorecard cannot be confirmed (mandatory leverage unavailable)",
-      st == 400, f"HTTP {st} {conf_bare}")
+      st == 400 and "leverage" in json.dumps(conf_bare, default=str).lower(),
+      f"HTTP {st} {conf_bare}")
+
+
+# ============== 2c. an UNDEFINED ratio is absent too -- the inverse of DEFECT B
+print("== 2c. A ratio whose DENOMINATOR is zero is ABSENT, not the best band ==")
+# Having stopped collapsing a genuine 0 to null, the resolver must not start quoting
+# safeDiv's FALLBACK as a figure. The two cases are indistinguishable in the published
+# ratio map -- both read 0.0 -- so the resolver asks StandardRatios.undefinedKeys(),
+# which owns which figure is each ratio's denominator. Nothing is recomputed here.
+st, ci_undef = call("GET", f"/origination/api/applications/{REF_UNDEF}/credit-inputs")
+ci_undef = must(st, ci_undef, "credit-inputs UNDEF")
+# NON-VACUITY, in two parts: the conflation this section guards against must really exist
+# upstream (the published ratio is 0.0), and the denominator must really be zero while the
+# debt is real -- otherwise 2c could pass on a deal that simply has low leverage.
+check("origination publishes NET_LEVERAGE 0.0 for the zero-EBITDA borrower too",
+      (ci_undef.get("ratios") or {}).get("NET_LEVERAGE") == 0.0,
+      str((ci_undef.get("ratios") or {}).get("NET_LEVERAGE")))
+check("...and it is a zero DENOMINATOR over REAL debt, not a zero numerator",
+      abs((ci_undef.get("latestFinancials") or {}).get("EBITDA", -1)) < 1
+      and (ci_undef.get("latestFinancials") or {}).get("TOTAL_DEBT", 0) > 1e8,
+      f"EBITDA={(ci_undef.get('latestFinancials') or {}).get('EBITDA')} "
+      f"TOTAL_DEBT={(ci_undef.get('latestFinancials') or {}).get('TOTAL_DEBT')}")
+check("and the spread IS confirmed, so spreadConfirmed is not what suppresses it",
+      ci_undef.get("spreadConfirmed") is True, str(ci_undef.get("spreadConfirmed")))
+
+st, sg_undef = call("POST", f"/risk/api/risk/{REF_UNDEF}/model/suggest", actor="risk.analyst")
+sg_undef = must(st, sg_undef, "suggest UNDEF")
+lev_undef = q(sg_undef, "leverage")
+# THE assertion. Pre-fix this answered "0" and scored 90 -- the strongest leverage band --
+# for a borrower with real debt and no earnings to service it from.
+check("`leverage` is NOT answered from an UNDEFINED ratio",
+      lev_undef.get("answer") is None and lev_undef.get("score") is None,
+      f"answer={lev_undef.get('answer')!r} score={lev_undef.get('score')}")
+check("and it is certainly not scored in the BEST leverage band",
+      lev_undef.get("score") != 90.0, str(lev_undef.get("score")))
+# THE CONTRAST that proves this is not a revert of DEFECT B's fix: the genuine zero from
+# the debt-free borrower still answers and still scores 90. One of these two deals
+# publishes 0.0 because the number IS zero and the other because the number does not
+# exist, and only the first is a figure.
+check("the GENUINE zero still answers and still scores the best band (DEFECT B stays fixed)",
+      lev_zero.get("answer") == "0" and lev_zero.get("score") == 90.0,
+      f"answer={lev_zero.get('answer')!r} score={lev_zero.get('score')}")
+# CURRENT_RATIO's denominator is current liabilities, which this borrower genuinely has,
+# so the suppression is per-ratio and not a blanket "this deal resolves nothing".
+cr_undef = q(sg_undef, "current_ratio")
+if cr_undef is not None and (cr_undef.get("source") or "").startswith("RATIO:"):
+    check("a ratio whose denominator IS present still resolves on the same deal",
+          cr_undef.get("answer") is not None,
+          f"answer={cr_undef.get('answer')!r}")
 
 
 # ============================================================ 3. the consequence
@@ -321,7 +395,11 @@ print("== 3. DEFECT B's consequence: the MANDATORY gate is reachable for a clean
 must(*call("POST", f"/risk/api/risk/{REF_ZERO}/model/answer",
            {"answers": [{"questionKey": "mgmt_quality", "value": "Strong"},
                         {"questionKey": "business_profile", "value": "Diversified / resilient"}]},
-           actor="credit.officer"), "hand-answer ZERO")
+           actor="risk.analyst"), "hand-answer ZERO")
+# Same autonomy boundary as 2b: the heuristic recommendations are adopted by risk.analyst,
+# leaving credit.officer free to be the second human who confirms.
+must(*call("POST", f"/risk/api/risk/{REF_ZERO}/model/adopt", {}, actor="risk.analyst"),
+     "adopt ZERO recommendations")
 st, conf_zero = call("POST", f"/risk/api/risk/{REF_ZERO}/model/confirm", actor="credit.officer")
 check("the debt-free borrower's model CAN be confirmed (mandatory leverage answered)",
       st == 200 and isinstance(conf_zero, dict) and conf_zero.get("status") == "CONFIRMED",
