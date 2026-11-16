@@ -1293,14 +1293,24 @@ function ModelCard({ refValue, grade, model }: {
     );
   }
 
+  // Every question whose slot holds an unadopted AI RECOMMENDATION — the set a named human has to
+  // act on before the model can be confirmed. Deliberately NOT `heldQuestions`, which is only what
+  // withholds the COMPOSITE: a recommendation on a hidden question holds no figure but still blocks
+  // confirmation, so a screen driven by the narrower list would leave the flow with no way forward.
+  const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
+
   // Section-level weights → the unified XAI factor model. The composite is a
   // deterministic weighted roll-up of these sections; shown here as explainability.
   const modelFactors: XaiFactor[] = (v.sections || []).map((s: any) => ({
     label: s.label,
     subScore: s.sectionScore != null ? fmt.num(s.sectionScore, 1) : undefined,
     weight: `${(s.weight * 100).toFixed(0)}%`,
-    contribution: s.sectionScore != null ? fmt.num(s.sectionScore * s.weight, 1) : undefined,
-    tag: s.sectionBand ? { label: s.sectionBand, kind: bandKindOf(s.sectionBand) } : undefined,
+    // A HELD section scored only the questions that are not awaiting a human, so its mean is a
+    // partial figure — shown, but never as a weighted contribution to a composite that does not exist.
+    contribution: s.sectionHeld || s.sectionScore == null
+      ? undefined : fmt.num(s.sectionScore * s.weight, 1),
+    tag: s.sectionHeld ? { label: "HELD", kind: "warn" }
+      : s.sectionBand ? { label: s.sectionBand, kind: bandKindOf(s.sectionBand) } : undefined,
   }));
 
   return (
@@ -1315,15 +1325,46 @@ function ModelCard({ refValue, grade, model }: {
           onClick={() => run(() => models.suggest(refValue, actor), "Auto-scored — module params pulled, standalone params model-scored; review & confirm")}>
           Auto-score
         </Button>
-        <Stat label="Composite" value={`${(v.compositeScore ?? 0).toFixed(1)}/100`} />
+        <Stat label="Composite"
+          value={v.compositeHeld ? "HELD" : `${(v.compositeScore ?? 0).toFixed(1)}/100`} />
         <Badge kind={bandKindOf(v.compositeBand)}>{v.compositeBand}</Badge>
         <Badge kind={v.status === "CONFIRMED" ? "ok" : "warn"}>{v.status}</Badge>
         <Badge kind="ok">grade {grade ?? v.authoritativeGrade ?? "—"} · UNCHANGED</Badge>
+        {heldKeys.length > 0 && (
+          <Button kind="subtle" busy={busy} disabled={busy}
+            onClick={() => run(() => models.adopt(refValue, heldKeys, actor),
+              `Adopted ${heldKeys.length} AI recommendation(s) — now human-owned and scored`)}>
+            Adopt {heldKeys.length} recommendation(s)
+          </Button>
+        )}
+        {heldKeys.length > 0 && (
+          <Button kind="subtle" busy={busy} disabled={busy}
+            onClick={() => {
+              const reason = window.prompt("Discard the AI recommendation(s) — reason?");
+              if (!reason) return;
+              run(() => models.discard(refValue, heldKeys, reason, actor),
+                `Discarded ${heldKeys.length} AI recommendation(s) — no answer written`);
+            }}>
+            Discard
+          </Button>
+        )}
         <Button kind="subtle" busy={busy} disabled={busy || !v.valid}
           onClick={() => run(() => models.confirm(refValue, actor), "Model confirmed")}>
           Confirm model
         </Button>
       </div>
+
+      {/* An AI recommendation is not an answer: it is not scored, and the composite is WITHHELD
+          (not quietly computed from the rest) until a named human adopts or discards each one. */}
+      {heldKeys.length > 0 && (
+        <div className="alert info" style={{ marginBottom: 10 }}>
+          {v.compositeHeld
+            ? `Composite withheld — ${heldKeys.length} AI recommendation(s) await a named human: `
+            : `${heldKeys.length} AI recommendation(s) await a named human before this model can be confirmed: `}
+          {heldKeys.join(" · ")}. Adopting one makes it a HUMAN answer and scores it; a different
+          human must then confirm the model.
+        </div>
+      )}
 
       {!v.valid && (v.errors || []).length > 0 && (
         <div className="alert err" style={{ marginBottom: 10 }}>
@@ -1370,7 +1411,13 @@ function ModelCard({ refValue, grade, model }: {
                     {q.answerSource && <span className="muted" style={{ fontSize: 11, marginLeft: 4 }}>{q.answerSource}</span>}</td>
                   <td><QuestionInput q={q} disabled={busy || isModule} onAnswer={submit} /></td>
                   <td className="num">{q.weight ? (q.weight * 100).toFixed(0) + "%" : "—"}</td>
-                  <td className="num">{q.score == null ? "—" : q.score.toFixed(0)}</td>
+                  {/* A held slot holds a RECOMMENDATION, so it has no score — say HELD, with what
+                      adopting it would score, rather than a bare dash that reads like "unanswered". */}
+                  <td className="num">{q.held
+                    ? <span title="AI recommendation — not scored until a named human adopts it">
+                        HELD{q.recommendedScore == null ? "" : ` (${q.recommendedScore.toFixed(0)})`}
+                      </span>
+                    : q.score == null ? "—" : q.score.toFixed(0)}</td>
                 </tr>
               ); })}
             </tbody>

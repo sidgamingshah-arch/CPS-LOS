@@ -1,6 +1,8 @@
 package com.helix.risk.api;
 
+import com.helix.risk.dto.ModelDtos.AdoptRequest;
 import com.helix.risk.dto.ModelDtos.AnswerRequest;
+import com.helix.risk.dto.ModelDtos.DiscardRequest;
 import com.helix.risk.dto.ModelDtos.ModelView;
 import com.helix.risk.service.ModelEngine;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,7 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
  * Configurable scoring-model API — resolves the right model for a deal, renders
  * the typed questionnaire (visibility rules, master-driven options, iterative
  * groups), captures answers, scores a weighted composite, and human-confirms.
- * Advisory throughout: the composite never moves the authoritative grade.
+ *
+ * <p>The AI pre-fill (/suggest) produces RECOMMENDATIONS, which are not answers: they are not
+ * scored, and /confirm refuses (403) until a named human has adopted or discarded each one. That
+ * matters because a MODEL_DEFINITION flagged {@code ratingModelOfRecord} promotes a CONFIRMED
+ * composite to the authoritative grade — see {@link com.helix.risk.service.ModelEngine}.</p>
  */
 @RestController
 @RequestMapping("/api/risk")
@@ -50,6 +56,23 @@ public class ModelController {
     public ModelView suggest(@PathVariable String reference,
                              @RequestHeader(value = "X-Actor", defaultValue = "risk.analyst") String actor) {
         return engine.suggest(reference, actor);
+    }
+
+    /** The named-human gate: take ownership of the AI recommendation(s) so they can be scored. */
+    @PostMapping("/{reference}/model/adopt")
+    public ModelView adopt(@PathVariable String reference,
+                           @RequestBody(required = false) AdoptRequest req,
+                           @RequestHeader("X-Actor") String actor) {
+        return engine.adopt(reference, req == null ? null : req.questionKeys(), actor);
+    }
+
+    /** Reject the AI recommendation(s) with a mandatory reason; no answer is written. */
+    @PostMapping("/{reference}/model/discard")
+    public ModelView discard(@PathVariable String reference,
+                             @RequestBody DiscardRequest req,
+                             @RequestHeader("X-Actor") String actor) {
+        return engine.discard(reference, req == null ? null : req.questionKeys(),
+                req == null ? null : req.reason(), actor);
     }
 
     @PostMapping("/{reference}/model/confirm")

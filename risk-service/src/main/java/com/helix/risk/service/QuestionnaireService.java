@@ -366,7 +366,7 @@ public class QuestionnaireService {
     QuestionnaireView build(ModelInstance wf, InstanceDefinition.Resolved r) {
         ModelDefs.Def def = r.def();
         AnswerSnapshot.State st = snapshots.of(wf.getId());
-        Scorer.Result scored = Scorer.score(def, st.scalar(), options::resolve);
+        Scorer.Result scored = Scorer.score(def, st, options::resolve);
         ConstraintValidator.Result valid = ConstraintValidator.validate(def, st.scalar(), st.iterCounts());
 
         Map<String, Scorer.SectionScore> bySection = new LinkedHashMap<>();

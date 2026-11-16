@@ -18,12 +18,15 @@ import com.helix.risk.dto.RiskDtos.OverrideStats;
 import com.helix.risk.dto.RiskDtos.RiskSummary;
 import com.helix.risk.dto.RulePackDto;
 import com.helix.risk.entity.CapitalResult;
+import com.helix.risk.entity.ModelAnswer;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
 import com.helix.risk.entity.RatingModifier;
+import com.helix.risk.model.AnswerSnapshot;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.repo.CapitalResultRepository;
+import com.helix.risk.repo.ModelAnswerRepository;
 import com.helix.risk.repo.ModelInstanceRepository;
 import com.helix.risk.repo.PricingResultRepository;
 import com.helix.risk.repo.RatingRepository;
@@ -92,6 +95,12 @@ public class RiskService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final ModelInstanceRepository modelInstances;
+    /**
+     * The model instance's answer rows. Held for ONE purpose: {@link #modelOfRecordInstance} must
+     * be able to see whether an AI-sourced answer is still on an instance before its composite is
+     * allowed to become the authoritative grade. Read-only from here.
+     */
+    private final ModelAnswerRepository modelAnswers;
     private final ModelDefinitionClient modelDefinitions;
 
     /**
@@ -133,7 +142,8 @@ public class RiskService {
                        OriginationClient origination,
                        RatingRepository ratings, CapitalResultRepository capitalResults,
                        PricingResultRepository pricingResults, ActorDirectory roles, AuditService audit,
-                       ModelInstanceRepository modelInstances, ModelDefinitionClient modelDefinitions,
+                       ModelInstanceRepository modelInstances, ModelAnswerRepository modelAnswers,
+                       ModelDefinitionClient modelDefinitions,
                        RatingHistoryService ratingHistory,
                        com.helix.risk.repo.RatingModifierRepository ratingModifiers,
                        @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -154,6 +164,7 @@ public class RiskService {
         this.roles = roles;
         this.audit = audit;
         this.modelInstances = modelInstances;
+        this.modelAnswers = modelAnswers;
         this.modelDefinitions = modelDefinitions;
         this.ratingHistory = ratingHistory;
         this.ratingModifiers = ratingModifiers;
@@ -278,6 +289,24 @@ public class RiskService {
      * The confirmed model instance IFF the deal's resolved MODEL_DEFINITION is the rating model of
      * record and a CONFIRMED instance with a computed composite exists; else null (scorecard fallback).
      * Resilient: any resolve/parse/repo failure -> null (never blocks the deterministic figure path).
+     *
+     * <p>This is the ONE place a scoring-model composite becomes a credit-consequential figure, so
+     * it is also where the AI boundary is closed for good. Three independent facts have to hold,
+     * and the instance is refused unless all three do:</p>
+     * <ol>
+     *   <li>a named human CONFIRMED it — and {@code ModelEngine.confirm} refuses (403) while any
+     *       AI recommendation is unadopted, and refuses the adopter as the confirmer;</li>
+     *   <li>its composite is greater than zero — and the scorer WITHHOLDS the composite while any
+     *       scored question carries an unadopted recommendation, so such an instance has no figure
+     *       to promote;</li>
+     *   <li><b>no AI-sourced answer row remains on it.</b> Read from the rows rather than inferred,
+     *       because (1) and (2) were both evaluated when the instance was last written: an instance
+     *       confirmed BEFORE AI answers were excluded from the scored set sits in the database
+     *       already CONFIRMED and already carrying a non-zero composite computed from AI values,
+     *       and only looking at the rows can see that. This is the check that makes "AI never
+     *       produces a credit-consequential figure" true of data already on disk, and not merely of
+     *       data written from here on.</li>
+     * </ol>
      */
     private ModelInstance modelOfRecordInstance(String reference, CreditInputsDto in) {
         try {
@@ -285,6 +314,15 @@ public class RiskService {
             if (rm == null || !ModelDefs.parse(rm.payload()).ratingModelOfRecord()) return null;
             ModelInstance mi = modelInstances.findByApplicationReference(reference).orElse(null);
             if (mi == null || !"CONFIRMED".equals(mi.getStatus()) || mi.getCompositeScore() <= 0) return null;
+            List<ModelAnswer> aiSourced = modelAnswers.findByInstanceIdAndSourceOrderByIdAsc(
+                    mi.getId(), AnswerSnapshot.SOURCE_AI);
+            if (!aiSourced.isEmpty()) {
+                log.warn("model instance {} for {} still carries {} AI-sourced answer(s) {}; refusing it "
+                                + "as the grade of record — scorecard fallback",
+                        mi.getId(), reference, aiSourced.size(),
+                        aiSourced.stream().map(ModelAnswer::getQuestionKey).toList());
+                return null;
+            }
             return mi;
         } catch (Exception e) {
             log.warn("model-of-record resolution failed for {} ({}); scorecard fallback", reference, e.getMessage());
