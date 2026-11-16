@@ -48,7 +48,13 @@ public class ModelAnswer {
 
     private Double valueNum;
 
-    /** Where the answer came from: SYSTEM (module-sourced) | AI (model-recommended) | HUMAN (entered). */
+    /**
+     * Where the answer came from: SYSTEM (read verbatim from the figure another module owns) |
+     * HEURISTIC (scored by StandaloneScorer — a deterministic Java function, NOT a model call) |
+     * HUMAN (entered or confirmed by a named person). There is deliberately no {@code AI} value:
+     * nothing on this path calls a model, and labelling a heuristic "AI" would make the screen,
+     * the API and the audit trail all assert a model decision that never happened.
+     */
     @Column(length = 10)
     private String source;
 

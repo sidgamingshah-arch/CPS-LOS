@@ -437,15 +437,27 @@ check("authoritative grade / PD / model score byte-identical after auto-fill",
       (g1, p1, s1) == (grade0, pd0, score0), f"{(grade0, pd0, score0)} -> {(g1, p1, s1)}")
 st, aud = call("GET", f"/risk/api/audit/subject?type=Application&id={ref}")
 aud = must(st, aud, "audit after autofill")
-ai_sugs = [e for e in aud if e["eventType"] == "QUESTIONNAIRE_SUGGESTED"]
-ai_runs = [e for e in aud if e["eventType"] == "QUESTIONNAIRE_AUTOFILLED"]
-check("every suggestion is stamped as an AI event",
-      len(ai_sugs) >= 3 and all(e["actorType"] == "AI" for e in ai_sugs),
-      f"{len(ai_sugs)} {[e['actorType'] for e in ai_sugs][:3]}")
-check("the run itself is an AI event naming the capability",
-      len(ai_runs) == 1 and ai_runs[0]["actorType"] == "AI"
-      and "questionnaire-autofill" in ai_runs[0]["actor"],
-      str(ai_runs[:1]))
+sug_ev = [e for e in aud if e["eventType"] == "QUESTIONNAIRE_SUGGESTED"]
+run_ev = [e for e in aud if e["eventType"] == "QUESTIONNAIRE_AUTOFILLED"]
+# ATTRIBUTION. Auto-fill is ADVISORY but it is NOT AI: the evidence ladder copies the
+# borrower's prior CONFIRMED answers, reads live datapoints the owning modules published
+# and derives a labelled inference from a prior grade — all deterministic Java over
+# records on file, with no LlmClient anywhere on the path. These were stamped audit.ai,
+# which recorded actorType=AI for a records lookup. "Advisory" and "AI-generated" are
+# different claims and the trail must only make the one that is true; the human gate
+# below is what matters for governance, and it is unchanged.
+check("every suggestion is on the trail", len(sug_ev) >= 3, f"{len(sug_ev)}")
+check("no suggestion is attributed to AI (nothing here calls a model)",
+      not any(e["actorType"] == "AI" for e in sug_ev),
+      f"{[e['actorType'] for e in sug_ev][:3]}")
+check("every suggestion is stamped as a deterministic engine event",
+      len(sug_ev) >= 3 and all(e["actorType"] == "SYSTEM" for e in sug_ev),
+      f"{len(sug_ev)} {[e['actorType'] for e in sug_ev][:3]}")
+check("the run itself is a deterministic event naming the capability in its detail",
+      len(run_ev) == 1 and run_ev[0]["actorType"] == "SYSTEM"
+      and (run_ev[0].get("detail") or {}).get("engine") == "questionnaire-autofill"
+      and (run_ev[0].get("detail") or {}).get("modelCall") is False,
+      str(run_ev[:1]))
 
 
 print("== 11. The human gate: confirm / reject a suggestion ==")

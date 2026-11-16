@@ -195,8 +195,11 @@ public class ModelEngine {
                     StandaloneScorer.Recommendation rec = standaloneScorer.recommend(q, in, gradeStrength);
                     String value = q.dropdown() ? closestOption(q, rec.score()) : null;
                     if (value != null) {
+                        // HEURISTIC, not AI: StandaloneScorer is a deterministic Java function over
+                        // the deal's own figures — no model is called — so the answer's provenance
+                        // must not read "AI" on the screen or in the API any more than in the trail.
                         upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
-                                "AI", rec.rationale());
+                                "HEURISTIC", rec.rationale());
                         standaloneScored++;
                     }
                 }
@@ -206,12 +209,19 @@ public class ModelEngine {
         wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
-        audit.ai("model-scoring", "MODEL_SUGGESTED", "Application", reference,
-                ("Auto-scored: %d module-sourced + %d standalone parameter(s); advisory composite %s (%.1f) "
-                        + "— authoritative grade %s unchanged")
+        // ATTRIBUTION: both halves of this pre-fill are deterministic — module-sourced parameters
+        // are read verbatim from the figure their owning module published, and standalone
+        // parameters are scored by StandaloneScorer, a Java heuristic. NO MODEL IS CALLED on this
+        // path, so the append-only trail records SYSTEM/engine. Stamping audit.ai here would
+        // fabricate evidence of a model decision that never happened — the one thing the
+        // HUMAN / AI / SYSTEM trail exists to make impossible.
+        audit.engine("MODEL_SUGGESTED", "Application", reference,
+                ("Auto-scored deterministically: %d module-sourced + %d heuristic-scored parameter(s); "
+                        + "advisory composite %s (%.1f) — authoritative grade %s unchanged. No model call.")
                         .formatted(moduleFilled, standaloneScored, view.compositeBand(), view.compositeScore(),
                                 rating == null ? "n/a" : rating.getFinalGrade()),
-                Map.of("moduleFilled", moduleFilled, "standaloneScored", standaloneScored,
+                Map.of("engine", "standalone-heuristic-scoring", "modelCall", false,
+                        "moduleFilled", moduleFilled, "standaloneScored", standaloneScored,
                         "composite", view.compositeScore(), "band", view.compositeBand(), "advisory", true));
         return view;
     }

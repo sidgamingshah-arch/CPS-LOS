@@ -215,12 +215,17 @@ lev = q(sg, "leverage")
 check("module param (leverage) auto-pulled from the spreading ratio + scored",
       lev.get("answer") is not None and lev.get("score") is not None and lev.get("answerSource") == "SYSTEM",
       f"answer={lev.get('answer')} score={lev.get('score')} src={lev.get('answerSource')}")
-# Standalone param (mgmt_quality) scored by the model's recommender with a rationale (AI source).
+# Standalone param (mgmt_quality) scored by StandaloneScorer with a rationale. The
+# provenance reads HEURISTIC, not AI: the recommender is a deterministic Java function
+# over the deal's own figures (key.contains(...) plus fixed additive weights) and calls
+# no model, so neither the screen, the API nor the audit trail may claim one did.
 mgmt = q(sg, "mgmt_quality")
-check("standalone param (mgmt_quality) model-scored with an AI rationale",
+check("standalone param (mgmt_quality) heuristic-scored with a grounded rationale",
       mgmt.get("answer") is not None and mgmt.get("score") is not None
-      and mgmt.get("answerSource") == "AI" and bool(mgmt.get("rationale")),
+      and mgmt.get("answerSource") == "HEURISTIC" and bool(mgmt.get("rationale")),
       f"answer={mgmt.get('answer')} src={mgmt.get('answerSource')} rationale={str(mgmt.get('rationale'))[:60]}")
+check("the heuristic answer is NOT labelled AI anywhere the user can see it",
+      mgmt.get("answerSource") != "AI", str(mgmt.get("answerSource")))
 check("standalone rationale is grounded (cites grade/ratios)",
       mgmt.get("rationale") and ("grade" in mgmt["rationale"].lower() or "ratio" in mgmt["rationale"].lower()),
       str(mgmt.get("rationale")))
