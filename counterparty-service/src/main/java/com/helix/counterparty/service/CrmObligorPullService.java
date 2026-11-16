@@ -103,6 +103,12 @@ public class CrmObligorPullService {
 
         // 1) Idempotency on the CRM id — re-pull returns the already-created counterparty.
         var prior = guard.priorIngestion(SourceSystem.CRM, guardKey);
+        // Set only on the defensive fall-through below: this pull is re-applying a delivery whose
+        // recorded subject has vanished, so the EXISTING ingestion row must be re-pointed at the
+        // new subject rather than written again. (source, idempotencyKey) is unique in the
+        // database, so a second insert for this key is refused — correctly: one delivery keeps one
+        // record. See IngestionGuard.rebind, which is scoped to exactly this case.
+        boolean rebindVanishedSubject = false;
         if (prior.isPresent()) {
             Counterparty existing = counterparties.findByReference(prior.get().getCanonicalRef()).orElse(null);
             if (existing != null) {
@@ -110,6 +116,7 @@ public class CrmObligorPullService {
                         "Idempotent re-pull — counterparty already created from this CRM id");
             }
             // canonicalRef no longer resolvable — fall through and recreate defensively.
+            rebindVanishedSubject = true;
         }
 
         // 2) Dedup against identifiers BEFORE creating — link/enrich a match instead of duplicating.
@@ -118,8 +125,12 @@ public class CrmObligorPullService {
             Counterparty matched = counterparties.findById(dedup.matches().get(0).id())
                     .orElseThrow(() -> ApiException.notFound("dedup match no longer present"));
             crmIngestion.ingest(matched.getId(), envelope, actor);   // attach CRM provenance to the existing one
-            guard.record(SourceSystem.CRM, guardKey, matched.getReference(),
-                    "CRM pull linked to existing counterparty (dedup) crmId=" + crmId);
+            String dedupSummary = "CRM pull linked to existing counterparty (dedup) crmId=" + crmId;
+            if (rebindVanishedSubject) {
+                guard.rebind(SourceSystem.CRM, guardKey, matched.getReference(), dedupSummary);
+            } else {
+                guard.record(SourceSystem.CRM, guardKey, matched.getReference(), dedupSummary);
+            }
             audit.human(actor, "CRM_BORROWER_PULLED", "Counterparty", matched.getReference(),
                     "CRM borrower crmId=%s linked to existing counterparty (dedup %d match(es)) — no duplicate created"
                             .formatted(crmId, dedup.matchCount()),
@@ -137,8 +148,12 @@ public class CrmObligorPullService {
         // 4) Negative check — flag but NEVER auto-approve; a human decides.
         boolean negativeHit = negativeHit(prospect);
 
-        guard.record(SourceSystem.CRM, guardKey, prospect.getReference(),
-                "CRM pull created governed prospect crmId=" + crmId);
+        String createSummary = "CRM pull created governed prospect crmId=" + crmId;
+        if (rebindVanishedSubject) {
+            guard.rebind(SourceSystem.CRM, guardKey, prospect.getReference(), createSummary);
+        } else {
+            guard.record(SourceSystem.CRM, guardKey, prospect.getReference(), createSummary);
+        }
         audit.human(actor, "CRM_BORROWER_PULLED", "Counterparty", prospect.getReference(),
                 "Pulled CRM borrower crmId=%s -> governed PROSPECT %s (negativeHit=%s) — human still promotes to obligor"
                         .formatted(crmId, prospect.getLegalName(), negativeHit),
