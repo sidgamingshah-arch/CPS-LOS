@@ -48,9 +48,31 @@ public class ModelAnswer {
 
     private Double valueNum;
 
-    /** Where the answer came from: SYSTEM (module-sourced) | AI (model-recommended) | HUMAN (entered). */
+    /**
+     * Where the value came from: SYSTEM (module-sourced) | AI (model-recommended) | HUMAN (entered).
+     *
+     * <p><b>This field is load-bearing, not a label.</b> {@code AI} means the row holds a
+     * <em>recommendation</em>, not an answer: {@link com.helix.risk.model.AnswerSnapshot} routes it
+     * into the advisory {@code recommended} projection and it never appears in the {@code scalar}
+     * map that {@link com.helix.risk.model.Scorer},
+     * {@link com.helix.risk.model.VisibilityEvaluator} and
+     * {@link com.helix.risk.model.ConstraintValidator} consume. So an AI value cannot score, cannot
+     * drive a visibility rule and cannot satisfy a mandatory question — the same structural
+     * guarantee the questionnaire gets from {@link QuestionnaireSuggestion} living in its own
+     * table, expressed here as a second projection of one table.</p>
+     */
     @Column(length = 10)
     private String source;
+
+    /**
+     * The named human who ADOPTED an AI recommendation into this slot, or null when the value was
+     * never AI-sourced. Set by the single upsert choke point whenever a HUMAN value replaces an
+     * {@code AI} one — whichever endpoint the human used — so the adoption cannot be laundered by
+     * taking a different call order. Drives the segregation of duties at model confirm: the human
+     * who adopted an AI recommendation may not also sign the composite it feeds.
+     */
+    @Column(length = 80)
+    private String adoptedBy;
 
     /** For module-sourced or model-recommended answers: why this value/score (traceability). */
     @Column(length = 600)

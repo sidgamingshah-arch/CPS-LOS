@@ -6,8 +6,10 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -21,9 +23,34 @@ import java.util.TreeMap;
  * mapping would be free to drift — which for a credit-consequential score is a real
  * hazard (the questionnaire's completeness/visibility view would stop agreeing with the
  * engine's own scoring). Read-only: it never writes and never audits.</p>
+ *
+ * <h2>AI rows are a SECOND PROJECTION, not part of the answer set</h2>
+ * <p>A {@code source = "AI"} row holds a <b>recommendation</b>, not an answer. This reader
+ * routes such rows into {@link State#recommended()} and <b>never</b> into
+ * {@link State#scalar()} / {@link State#iterCounts()} / {@link State#iterItems()} — the
+ * three maps every deterministic evaluator reads. That is the whole guarantee, and it is a
+ * property of the DATA FLOW rather than of a check somewhere: there is no code path along
+ * which an AI value reaches the scorer, the visibility grammar or the mandatory-question
+ * validator, because the map they are handed does not contain it. It is the same structural
+ * shape the guided questionnaire gets from keeping its suggestions in their own table
+ * ({@code questionnaire_suggestions}), expressed here as two projections of one table —
+ * which is what lets the engine render a recommendation beside the slot it is recommended
+ * for without that recommendation counting as an answer.</p>
+ *
+ * <p>A named human ADOPTS a recommendation (ModelEngine {@code adopt}, or simply answering
+ * the question), at which point the row is rewritten {@code source = "HUMAN"} with
+ * {@code adoptedBy} stamped and it enters {@code scalar} like any other human answer. That
+ * human act is the only way an AI recommendation ever reaches a figure.</p>
  */
 @Component
 public class AnswerSnapshot {
+
+    /** {@link ModelAnswer#getSource()} value marking a row as an AI recommendation. */
+    public static final String SOURCE_AI = "AI";
+    /** {@link ModelAnswer#getSource()} value marking a row as a named human's own answer. */
+    public static final String SOURCE_HUMAN = "HUMAN";
+    /** {@link ModelAnswer#getSource()} value marking a row as a module-sourced datapoint. */
+    public static final String SOURCE_SYSTEM = "SYSTEM";
 
     private final ModelAnswerRepository answers;
 
@@ -31,16 +58,48 @@ public class AnswerSnapshot {
         this.answers = answers;
     }
 
+    /** True for the provenance that makes a row a recommendation rather than an answer. */
+    public static boolean isRecommendation(String source) {
+        return SOURCE_AI.equalsIgnoreCase(source);
+    }
+
     /**
-     * @param scalar     answered non-iterative questions, {@code questionKey -> value}
-     * @param source     where each scalar answer came from (HUMAN | AI | SYSTEM)
-     * @param rationale  per-answer rationale for AI / module-sourced values
-     * @param iterCounts per-ITERATIVE-question row count
-     * @param iterItems  per-ITERATIVE-question rows, each a field map plus {@code _index}
+     * @param scalar      answered non-iterative questions, {@code questionKey -> value}.
+     *                    <b>HUMAN and SYSTEM rows only</b> — see the class javadoc. This is the
+     *                    map handed to {@link Scorer}, {@link VisibilityEvaluator} and
+     *                    {@link ConstraintValidator}.
+     * @param source      where the value in each slot came from (HUMAN | AI | SYSTEM), over ALL
+     *                    rows including recommendations, so a renderer can label the slot
+     * @param rationale   per-slot rationale for AI / module-sourced values, over ALL rows
+     * @param iterCounts  per-ITERATIVE-question row count (recommendations excluded)
+     * @param iterItems   per-ITERATIVE-question rows, each a field map plus {@code _index}
+     *                    (recommendations excluded)
+     * @param recommended unadopted AI recommendations on scalar questions,
+     *                    {@code questionKey -> recommended value}. Read by nothing deterministic.
+     * @param recommendedKeys every question key carrying an unadopted recommendation, scalar and
+     *                    iterative alike — the set the confirm gate refuses on
+     * @param adoptedBy   the named human who adopted an AI recommendation into a slot,
+     *                    {@code questionKey -> actor}; absent when the slot was never AI-sourced.
+     *                    The ONE map read from value-less rows too, so a key can appear here while
+     *                    the question reads unanswered everywhere else — that is a slot a human
+     *                    adopted and later emptied, and the stamp outliving the value is the point
      */
     public record State(Map<String, String> scalar, Map<String, String> source,
                         Map<String, String> rationale, Map<String, Integer> iterCounts,
-                        Map<String, List<Map<String, Object>>> iterItems) {
+                        Map<String, List<Map<String, Object>>> iterItems,
+                        Map<String, String> recommended, Set<String> recommendedKeys,
+                        Map<String, String> adoptedBy) {
+
+        /** The value sitting in a question's slot, answer or recommendation, for rendering only. */
+        public String slotValue(String questionKey) {
+            String v = scalar.get(questionKey);
+            return v != null ? v : recommended.get(questionKey);
+        }
+
+        /** True when this question's slot holds an unadopted AI recommendation. */
+        public boolean held(String questionKey) {
+            return recommendedKeys.contains(questionKey);
+        }
     }
 
     public State of(Long instanceId) {
@@ -49,15 +108,34 @@ public class AnswerSnapshot {
         Map<String, String> rationale = new LinkedHashMap<>();
         Map<String, Integer> iterCounts = new LinkedHashMap<>();
         Map<String, List<Map<String, Object>>> iterItems = new LinkedHashMap<>();
+        Map<String, String> recommended = new LinkedHashMap<>();
+        Set<String> recommendedKeys = new LinkedHashSet<>();
+        Map<String, String> adoptedBy = new LinkedHashMap<>();
 
         // group iterative item fields by (questionKey, itemIndex)
         Map<String, TreeMap<Integer, Map<String, Object>>> iter = new LinkedHashMap<>();
         for (ModelAnswer a : answers.findByInstanceIdOrderByIdAsc(instanceId)) {
+            // A VALUE-LESS row is an ABSENT answer, not an empty one. Such a row exists only to
+            // carry provenance a deletion would destroy: when a named human empties a slot they had
+            // adopted an AI recommendation into, the row stays behind holding `adoptedBy`, because
+            // that stamp is the whole of the confirm-time segregation of duties and deleting it
+            // would hand one actor both halves of the maker-checker pair. It enters NO evaluator
+            // input — not scalar, not recommended, not the iterative counts — so "unanswered" is
+            // what every deterministic reader sees, and no null is ever put into a value map.
+            if (a.getAdoptedBy() != null) adoptedBy.put(a.getQuestionKey(), a.getAdoptedBy());
+            if (a.getValueText() == null || a.getValueText().isBlank()) continue;
+            boolean recommendation = isRecommendation(a.getSource());
+            if (a.getSource() != null) source.put(a.getQuestionKey(), a.getSource());
+            if (a.getRationale() != null) rationale.put(a.getQuestionKey(), a.getRationale());
+            if (recommendation) recommendedKeys.add(a.getQuestionKey());
             if (a.getItemIndex() == null) {
-                scalar.put(a.getQuestionKey(), a.getValueText());
-                if (a.getSource() != null) source.put(a.getQuestionKey(), a.getSource());
-                if (a.getRationale() != null) rationale.put(a.getQuestionKey(), a.getRationale());
-            } else {
+                // THE SPLIT: a recommendation never enters the map the evaluators read.
+                if (recommendation) {
+                    recommended.put(a.getQuestionKey(), a.getValueText());
+                } else {
+                    scalar.put(a.getQuestionKey(), a.getValueText());
+                }
+            } else if (!recommendation) {
                 iter.computeIfAbsent(a.getQuestionKey(), k -> new TreeMap<>())
                         .computeIfAbsent(a.getItemIndex(), k -> new LinkedHashMap<>())
                         .put(a.getItemFieldKey() == null ? "value" : a.getItemFieldKey(), a.getValueText());
@@ -73,6 +151,7 @@ public class AnswerSnapshot {
             }
             iterItems.put(e.getKey(), items);
         }
-        return new State(scalar, source, rationale, iterCounts, iterItems);
+        return new State(scalar, source, rationale, iterCounts, iterItems,
+                recommended, recommendedKeys, adoptedBy);
     }
 }

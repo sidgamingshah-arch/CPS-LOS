@@ -139,7 +139,7 @@ public class QuestionnaireAutofillService {
         ModelDefs.Def def = r.def();
         AnswerSnapshot.State st = snapshots.of(wf.getId());
         Rating current = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
-        double compositeBefore = Scorer.score(def, st.scalar(), options::resolve).composite();
+        double compositeBefore = Scorer.score(def, st, options::resolve).composite();
 
         Evidence ev = gather(reference, wf, in);
 
@@ -190,7 +190,7 @@ public class QuestionnaireAutofillService {
         // Proof, recomputed rather than asserted: no answer was written, so the deterministic
         // composite and the authoritative grade/PD cannot have moved.
         AnswerSnapshot.State after = snapshots.of(wf.getId());
-        double compositeAfter = Scorer.score(def, after.scalar(), options::resolve).composite();
+        double compositeAfter = Scorer.score(def, after, options::resolve).composite();
         Rating post = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         boolean gradeUnchanged = grade(current) == null
                 ? grade(post) == null

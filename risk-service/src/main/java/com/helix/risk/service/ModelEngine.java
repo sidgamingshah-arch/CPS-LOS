@@ -40,16 +40,42 @@ import java.util.Map;
  * validates min/max/mandatory constraints, and computes a deterministic weighted
  * composite -> band.
  *
- * <p>Governance, identical to the qualitative scorecard it replaces: the optional
- * AI {@code /suggest} pre-fill is gated by the {@code MODEL_SCORING} capability
- * (off-switch); a named human answers/confirms; and the composite is purely
- * advisory — it never mutates the authoritative grade (asserted by the e2e).</p>
+ * <h2>Why the composite's provenance matters</h2>
+ * <p>The composite is normally advisory. But a MODEL_DEFINITION flagged
+ * {@code ratingModelOfRecord: true} promotes a CONFIRMED instance's composite to the
+ * <b>authoritative grade</b> (see {@code RiskService.rate}). So on that path the composite
+ * is credit-consequential, and the AI {@code /suggest} pre-fill must not be able to reach
+ * it without a named human. Three mechanisms, in descending order of strength:</p>
+ * <ol>
+ *   <li><b>Structural.</b> {@code /suggest} writes an AI value as {@code source = "AI"}, and
+ *       {@link AnswerSnapshot} routes such a row into its advisory {@code recommended}
+ *       projection — never into the {@code scalar} map {@link Scorer},
+ *       {@link VisibilityEvaluator} and {@link ConstraintValidator} read. An AI value
+ *       therefore cannot score, cannot open or close a conditional question, and cannot
+ *       satisfy a mandatory one. There is no call order that changes this, because there is
+ *       no call that hands those evaluators the AI value.</li>
+ *   <li><b>Structural.</b> While any scored, visible question still carries an unadopted
+ *       recommendation the scorer <b>withholds the composite</b> ({@code 0} /
+ *       {@link Scorer#BAND_HELD}). {@code RiskService.modelOfRecordInstance} requires a
+ *       composite greater than zero, so such an instance cannot be the grade of record even
+ *       if every check below were removed.</li>
+ *   <li><b>Checks, at the human gate.</b> {@link #confirm} refuses with
+ *       {@code forbiddenAutonomy} (403 — this is an autonomy boundary, not a bad request)
+ *       while any recommendation is outstanding, and enforces segregation of duties: the
+ *       human who ADOPTED a recommendation may not also sign the composite it feeds.</li>
+ * </ol>
+ * <p>The named human adopts via {@link #adopt} (or by answering the question), which
+ * rewrites the row {@code HUMAN} with {@code adoptedBy} stamped — the one act by which a
+ * recommendation ever reaches a figure — or rejects it via {@link #discard}.</p>
  */
 @Service
 public class ModelEngine {
 
     private static final List<String> GRADE_LADDER =
             List.of("AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D");
+
+    /** Max length of {@code model_answers.rationale} — an adoption note is truncated to fit. */
+    private static final int RATIONALE_MAX = 600;
 
     private final ModelInstanceRepository instances;
     private final ModelAnswerRepository answers;
@@ -150,20 +176,39 @@ public class ModelEngine {
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
+        List<String> adoptedHere = new ArrayList<>();
         for (AnswerInput a : inputs == null ? List.<AnswerInput>of() : inputs) {
             if (a.questionKey() == null) continue;
             ModelDefs.Question q = def.question(a.questionKey());
             if (q == null) throw ApiException.badRequest("Unknown question '" + a.questionKey() + "'");
-            upsert(wf, existing, def, q, a, actorType, null);   // human entry — no system rationale
+            // human entry — no system rationale; an adoption keeps the recommendation's own.
+            if (upsert(wf, existing, def, q, a, actorType, actor, null) == Write.ADOPTED) {
+                adoptedHere.add(q.key());
+            }
         }
         recompute(wf, def);
         wf.setStatus("DRAFT");
         instances.save(wf);
+        // Answering OVER an outstanding recommendation IS an adoption, whichever endpoint was used.
+        // Stamping it here as well as in adopt() is what stops the adoption — and so the
+        // confirm-time segregation of duties that depends on it — being laundered by a caller who
+        // prefers the plain answer endpoint. (The other direction, emptying such a slot, is refused
+        // outright and has to go through discard() with a reason.)
+        if (!adoptedHere.isEmpty()) {
+            auditAdoption(actor, reference, wf, adoptedHere, "answered directly over the recommended value");
+        }
         return build(wf, r);
     }
 
     // ============================================================ suggest (AI advisory, governed)
 
+    /**
+     * Produces the governed AI pre-fill. Module-sourced parameters are pulled from the deal's
+     * own live datapoints and land as real {@code SYSTEM} answers (a deterministic copy of an
+     * authoritative figure). Standalone judgmental parameters are RECOMMENDED: they land as
+     * {@code AI} rows, which {@link AnswerSnapshot} keeps out of the answer set entirely, so
+     * this call cannot move the composite on its own — it withholds it instead.
+     */
     @Transactional
     public ModelView suggest(String reference, String actor) {
         ModelInstance wf = instance(reference);
@@ -177,7 +222,7 @@ public class ModelEngine {
         double gradeStrength = gradeStrength(rating == null ? null : rating.getFinalGrade());
 
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
-        int moduleFilled = 0, standaloneScored = 0;
+        int moduleFilled = 0, standaloneRecommended = 0, humanPreserved = 0;
         for (ModelDefs.Section s : def.sections()) {
             for (ModelDefs.Question q : s.questions()) {
                 if (q.iterative() || !q.scored()) continue;
@@ -187,17 +232,22 @@ public class ModelEngine {
                     String value = moduleSource.resolve(src.ref(), in, rating);
                     if (value == null) continue;
                     if (q.dropdown() && !matchesAnOption(q, value)) continue;   // categorical mismatch — skip
-                    upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
-                            "SYSTEM", "Sourced from " + src.ref());
-                    moduleFilled++;
+                    // A module refresh overwrites whatever sits in the slot, human value included:
+                    // the datapoint's owner is the module that computes it (see refusesHumanOwned).
+                    if (upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
+                            AnswerSnapshot.SOURCE_SYSTEM, null, "Sourced from " + src.ref())
+                            == Write.WRITTEN) {
+                        moduleFilled++;
+                    }
                 } else {
-                    // STANDALONE — not fed by another module: score it with the advisory recommender.
+                    // STANDALONE — not fed by another module: recommend it with the advisory scorer.
                     StandaloneScorer.Recommendation rec = standaloneScorer.recommend(q, in, gradeStrength);
                     String value = q.dropdown() ? closestOption(q, rec.score()) : null;
                     if (value != null) {
-                        upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
-                                "AI", rec.rationale());
-                        standaloneScored++;
+                        Write w = upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
+                                AnswerSnapshot.SOURCE_AI, null, rec.rationale());
+                        if (w == Write.REFUSED_HUMAN_OWNED) humanPreserved++;
+                        else if (w == Write.WRITTEN) standaloneRecommended++;
                     }
                 }
             }
@@ -207,12 +257,19 @@ public class ModelEngine {
         instances.save(wf);
         ModelView view = build(wf, r);
         audit.ai("model-scoring", "MODEL_SUGGESTED", "Application", reference,
-                ("Auto-scored: %d module-sourced + %d standalone parameter(s); advisory composite %s (%.1f) "
-                        + "— authoritative grade %s unchanged")
-                        .formatted(moduleFilled, standaloneScored, view.compositeBand(), view.compositeScore(),
+                ("Auto-scored: %d module-sourced answer(s) + %d standalone recommendation(s), "
+                        + "%d human answer(s) preserved; composite %s — authoritative grade %s unchanged")
+                        .formatted(moduleFilled, standaloneRecommended, humanPreserved,
+                                view.compositeHeld()
+                                        ? "HELD pending human adoption of " + view.heldQuestions().size()
+                                                + " recommendation(s)"
+                                        : "%s (%.1f)".formatted(view.compositeBand(), view.compositeScore()),
                                 rating == null ? "n/a" : rating.getFinalGrade()),
-                Map.of("moduleFilled", moduleFilled, "standaloneScored", standaloneScored,
-                        "composite", view.compositeScore(), "band", view.compositeBand(), "advisory", true));
+                Map.of("moduleFilled", moduleFilled, "standaloneRecommended", standaloneRecommended,
+                        "humanAnswersPreserved", humanPreserved,
+                        "composite", view.compositeScore(), "band", view.compositeBand(),
+                        "compositeHeld", view.compositeHeld(),
+                        "heldQuestions", view.heldQuestions(), "advisory", true));
         return view;
     }
 
@@ -234,17 +291,211 @@ public class ModelEngine {
         return false;
     }
 
-    // ============================================================ confirm (human gate)
+    // ============================================ adopt / discard (the named-human gate)
 
+    /**
+     * THE HUMAN GATE on the AI pre-fill: a named human takes ownership of one or more
+     * recommendations, which rewrites each row {@code HUMAN} with {@code adoptedBy} stamped and
+     * lets it enter the answer set (and so the composite). An empty/absent {@code questionKeys}
+     * adopts every outstanding recommendation. Reverts the instance to DRAFT, exactly as any
+     * other answer does, so a previously-signed composite is never silently moved.
+     *
+     * <p>A recommendation whose question the model no longer defines is SKIPPED and reported rather
+     * than thrown on — the same shape the questionnaire's batch confirm uses, and for the same
+     * reason: a caller adopting "everything outstanding" must not have its valid adoptions undone
+     * by one stale key it can do nothing about. Such a key is cleared with {@link #discard}.</p>
+     */
     @Transactional
-    public ModelView confirm(String reference, String actor) {
-        if (actor == null || actor.isBlank()) {
-            throw ApiException.forbiddenAutonomy("A named human actor is required to confirm the model");
+    public ModelView adopt(String reference, List<String> questionKeys, String actor) {
+        requireNamedHuman(actor, "adopt a model recommendation");
+        ModelInstance wf = instance(reference);
+        Resolved r = current(wf);
+        ModelDefs.Def def = r.def();
+        List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
+        List<ModelAnswer> targets = recommendationTargets(reference, existing, questionKeys);
+        List<String> adopted = new ArrayList<>();
+        List<String> undefined = new ArrayList<>();
+        for (ModelAnswer a : targets) {
+            ModelDefs.Question q = def.question(a.getQuestionKey());
+            if (q == null) {
+                undefined.add(a.getQuestionKey());
+                continue;
+            }
+            upsert(wf, existing, def, q,
+                    new AnswerInput(q.key(), a.getItemIndex(), a.getItemFieldKey(), a.getValueText()),
+                    AnswerSnapshot.SOURCE_HUMAN, actor, null);
+            adopted.add(q.key());
+        }
+        if (adopted.isEmpty()) {
+            // Every target was stale. Saying so beats reporting a successful adoption of nothing.
+            throw ApiException.conflict("The model no longer defines " + String.join(", ", undefined)
+                    + " — re-resolve the model, or discard the recommendation(s) with a reason");
+        }
+        recompute(wf, def);
+        wf.setStatus("DRAFT");
+        instances.save(wf);
+        ModelView view = build(wf, r);
+        auditAdoption(actor, reference, wf, adopted, "adopted the recommended value");
+        if (!undefined.isEmpty()) {
+            audit.human(actor, "MODEL_RECOMMENDATION_SKIPPED", "Application", reference,
+                    ("%d recommendation(s) on %s were left outstanding because the model no longer "
+                            + "defines them [%s] — discard them to clear the confirm gate")
+                            .formatted(undefined.size(), wf.getModelKey(), String.join(", ", undefined)),
+                    Map.of("modelKey", wf.getModelKey(), "questionKeys", undefined,
+                            "instanceId", wf.getId()));
+        }
+        return view;
+    }
+
+    /**
+     * Reject one or more recommendations with a mandatory reason. The rows are removed, so the
+     * questions read UNANSWERED again — a discarded recommendation leaves no value behind, which
+     * is the only honest outcome (a rejected AI value must not linger as an answer).
+     *
+     * <p>Reaches UNADOPTED recommendations only. It deletes rows, and an adopted row carries the
+     * {@code adoptedBy} stamp the confirm-time segregation of duties rests on — letting this
+     * endpoint delete one would reopen the exact round trip {@link #clearRow} exists to close
+     * (discard, re-type the recommended value, confirm alone). An adopted value is changed by
+     * answering the question, which keeps the stamp.</p>
+     */
+    @Transactional
+    public ModelView discard(String reference, List<String> questionKeys, String reason, String actor) {
+        requireNamedHuman(actor, "discard a model recommendation");
+        if (reason == null || reason.isBlank()) {
+            throw ApiException.badRequest("A reason is mandatory to discard a model recommendation");
         }
         ModelInstance wf = instance(reference);
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
+        List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
+        List<ModelAnswer> targets = recommendationTargets(reference, existing, questionKeys);
+        List<String> discarded = new ArrayList<>();
+        for (ModelAnswer a : targets) {
+            discarded.add(a.getQuestionKey());
+            existing.remove(a);
+            answers.delete(a);
+        }
+        recompute(wf, def);
+        wf.setStatus("DRAFT");
+        instances.save(wf);
+        ModelView view = build(wf, r);
+        auditDiscard(actor, reference, wf, discarded, reason);
+        return view;
+    }
+
+    /**
+     * The AI-provenance rows named by {@code questionKeys}, or all of them.
+     *
+     * <p>An ADOPTED row is never a target, for either gate. {@link #adopt} must not re-target one,
+     * or a second actor could "adopt" the first actor's row, move {@code adoptedBy} onto themselves
+     * and hand the original adopter a clean confirm; {@link #discard} must not, or deleting the row
+     * would erase the stamp outright. Both are the same maker-checker pair the stamp exists to keep
+     * apart.</p>
+     *
+     * <p>Collected into a NEW list before any caller mutates {@code existing}, and de-duplicated by
+     * row identity: an ITERATIVE question legitimately has several rows under one key (so naming
+     * that key must take all of them), while a key repeated in the request must not make one row
+     * count twice in the audited total.</p>
+     */
+    private List<ModelAnswer> recommendationTargets(String reference, List<ModelAnswer> existing,
+                                                    List<String> questionKeys) {
+        java.util.function.Predicate<ModelAnswer> wanted = a ->
+                AnswerSnapshot.isRecommendation(a.getSource());
+        java.util.Set<ModelAnswer> targets = new java.util.LinkedHashSet<>();
+        if (questionKeys == null || questionKeys.isEmpty()) {
+            for (ModelAnswer a : existing) {
+                if (wanted.test(a)) targets.add(a);
+            }
+        } else {
+            for (String key : questionKeys) {
+                boolean found = false;
+                for (ModelAnswer a : existing) {
+                    if (a.getQuestionKey().equals(key) && wanted.test(a)) {
+                        targets.add(a);
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    throw ApiException.notFound("No model recommendation for '" + key
+                            + "' on " + reference);
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            throw ApiException.conflict("No model recommendation on " + reference);
+        }
+        return new ArrayList<>(targets);
+    }
+
+    private void auditDiscard(String actor, String reference, ModelInstance wf,
+                              List<String> keys, String reason) {
+        audit.human(actor, "MODEL_RECOMMENDATION_DISCARDED", "Application", reference,
+                "Discarded %d model recommendation(s) on %s [%s]: %s — no answer written"
+                        .formatted(keys.size(), wf.getModelKey(), String.join(", ", keys), reason),
+                Map.of("modelKey", wf.getModelKey(), "questionKeys", keys,
+                        "reason", reason, "instanceId", wf.getId()));
+    }
+
+    private void auditAdoption(String actor, String reference, ModelInstance wf,
+                               List<String> keys, String how) {
+        audit.human(actor, "MODEL_RECOMMENDATION_ADOPTED", "Application", reference,
+                "%s %s %d model recommendation(s) on %s [%s] — now HUMAN-owned and scorable"
+                        .formatted(actor, how, keys.size(), wf.getModelKey(), String.join(", ", keys)),
+                Map.of("modelKey", wf.getModelKey(), "questionKeys", keys,
+                        "instanceId", wf.getId(), "adoptedBy", actor));
+    }
+
+    // ============================================================ confirm (human gate)
+
+    @Transactional
+    public ModelView confirm(String reference, String actor) {
+        requireNamedHuman(actor, "confirm the model");
+        ModelInstance wf = instance(reference);
+        Resolved r = current(wf);
+        ModelDefs.Def def = r.def();
         AnswerSnapshot.State st = snapshots.of(wf.getId());
+
+        // ---- the autonomy boundary, checked BEFORE the constraints ----
+        // An outstanding recommendation is not a malformed request, it is an AI output nobody has
+        // taken responsibility for — 403, and reported ahead of the constraint errors it causes
+        // (an un-adopted recommendation leaves its question UNANSWERED, so a bare 400 "required"
+        // would send the analyst looking for the wrong thing).
+        List<String> outstanding = outstandingRecommendations(st);
+        if (!outstanding.isEmpty()) {
+            throw ApiException.forbiddenAutonomy(
+                    ("Model cannot be confirmed while %d AI recommendation(s) are unadopted: %s. "
+                            + "A named human must POST /api/risk/%s/model/adopt or "
+                            + "/api/risk/%s/model/discard for each one — an AI-sourced value is never "
+                            + "scored, and the composite stays withheld until none remain.")
+                            .formatted(outstanding.size(), String.join(", ", outstanding),
+                                    reference, reference));
+        }
+        // ---- segregation of duties on the AI boundary ----
+        // Adoption is where an AI value becomes credit-consequential; confirmation is where the
+        // composite becomes capable of being the grade of record. One human may not do both.
+        //
+        // Scoped to EXACTLY the set that can reach the composite: a question this definition still
+        // defines, that is currently VISIBLE, and that is SCORED with a positive weight — the same
+        // three conditions Scorer uses to fold a question into the figure. An adopted value on a
+        // question the model dropped, hid, or gives no weight influences no figure, so there is
+        // nothing left to segregate, and barring that human for good (the stamp is sticky, and a
+        // dropped question's row is reachable by no endpoint) would be a permanent lockout bought
+        // for no governance at all.
+        List<String> selfAdopted = new ArrayList<>();
+        for (var e : st.adoptedBy().entrySet()) {
+            if (!actor.equalsIgnoreCase(e.getValue())) continue;
+            ModelDefs.Question q = def.question(e.getKey());
+            if (q == null || !q.scored() || q.weight() <= 0) continue;
+            if (!VisibilityEvaluator.visible(q.visibleWhen(), st.scalar())) continue;
+            selfAdopted.add(e.getKey());
+        }
+        if (!selfAdopted.isEmpty()) {
+            throw ApiException.forbiddenAutonomy(
+                    ("Actor '%s' adopted the AI recommendation(s) on %s and may not also confirm the "
+                            + "composite they feed — a different named human must confirm this model")
+                            .formatted(actor, String.join(", ", selfAdopted)));
+        }
+
         ConstraintValidator.Result v = ConstraintValidator.validate(def, st.scalar(), st.iterCounts());
         if (!v.valid()) {
             throw ApiException.badRequest("Model cannot be confirmed — unmet constraints: "
@@ -256,16 +507,51 @@ public class ModelEngine {
         wf.setConfirmedAt(Instant.now());
         instances.save(wf);
         audit.human(actor, "MODEL_CONFIRMED", "ModelInstance", String.valueOf(wf.getId()),
-                "Confirmed model %s — composite %s (%.1f); advisory, authoritative grade unchanged"
+                "Confirmed model %s — composite %s (%.1f); no AI-sourced answer in the scored set"
                         .formatted(wf.getModelKey(), wf.getCompositeBand(), wf.getCompositeScore()),
                 Map.of("modelKey", wf.getModelKey(), "composite", wf.getCompositeScore(),
                         "band", wf.getCompositeBand()));
         return build(wf, r);
     }
 
+    /**
+     * EVERY question key still carrying an unadopted recommendation — visible or hidden, scored or
+     * not, and including a key this definition no longer defines.
+     *
+     * <p>The scope is deliberately total, and deliberately the same scope
+     * {@code RiskService.modelOfRecordInstance} refuses an instance on. Three gates guard this
+     * boundary and they have to agree: if {@link #confirm} let a hidden or dropped recommendation
+     * through, the instance would confirm cleanly and then have its grade-of-record promotion
+     * refused on the rows with nothing but a log line to show for it — the feature silently dead
+     * for a reason no screen states. Every key here is clearable: {@link #discard} removes any
+     * recommendation row unconditionally, and {@link #adopt} takes any whose question the model
+     * still defines.</p>
+     */
+    private List<String> outstandingRecommendations(AnswerSnapshot.State st) {
+        return List.copyOf(st.recommendedKeys());
+    }
+
+    private static void requireNamedHuman(String actor, String what) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy("A named human actor is required to " + what);
+        }
+    }
+
     // ============================================================ internals
 
     private record Resolved(int version, ModelDefs.Def def) { }
+
+    /** What one {@link #upsert} did — the caller needs to know an adoption happened. */
+    private enum Write {
+        /** The value was written (new row, or an overwrite of a non-human value). */
+        WRITTEN,
+        /** A HUMAN value replaced an outstanding AI recommendation: an adoption. */
+        ADOPTED,
+        /** The row was removed (blank value) — it held an answer, so there is nothing to report. */
+        CLEARED,
+        /** Refused: an AI recommendation may not overwrite a named human's answer. */
+        REFUSED_HUMAN_OWNED
+    }
 
     /**
      * Resolves the currently-active definition for this instance's selector and
@@ -280,9 +566,29 @@ public class ModelEngine {
         return new Resolved(rm.version(), ModelDefs.parse(rm.payload()));
     }
 
-    private void upsert(ModelInstance wf, List<ModelAnswer> existing, ModelDefs.Def def,
-                        ModelDefs.Question q, AnswerInput a, String source, String rationale) {
+    /**
+     * The single choke point through which every {@code model_answers} write passes — answer,
+     * suggest, adopt and the guided questionnaire alike. Three governance rules live here rather
+     * than at the callers, so no new call order can route around them:
+     * <ul>
+     *   <li>an {@code AI} value never overwrites a named human's answer: a re-run of the pre-fill
+     *       must not quietly replace a credit judgement someone signed for. A {@code SYSTEM}
+     *       module refresh is NOT barred — see {@link #refusesHumanOwned}.</li>
+     *   <li>a HUMAN value landing on an {@code AI} row is an ADOPTION: {@code adoptedBy} is
+     *       stamped with the actor and the recommendation's own rationale is kept as provenance.
+     *       {@code adoptedBy} is then STICKY — a later human edit of the same slot does not erase
+     *       it, so the confirm-time segregation of duties cannot be shaken off by re-typing the
+     *       value. Only a fresh recommendation overwriting the slot clears the stamp.</li>
+     *   <li>a BLANK may not empty a slot carrying AI provenance — see
+     *       {@link #refuseBlankOverAiProvenance}. Deleting the row would delete the stamp with it,
+     *       so that exit is routed through {@link #discard}, which demands a reason.</li>
+     * </ul>
+     */
+    private Write upsert(ModelInstance wf, List<ModelAnswer> existing, ModelDefs.Def def,
+                         ModelDefs.Question q, AnswerInput a, String source, String actor,
+                         String rationale) {
         boolean blank = a.value() == null || a.value().isBlank();
+        boolean human = AnswerSnapshot.SOURCE_HUMAN.equalsIgnoreCase(source);
         if (q.iterative()) {
             if (a.itemIndex() == null) {
                 throw ApiException.badRequest("Iterative question '" + q.key()
@@ -294,10 +600,14 @@ public class ModelEngine {
                             && eq(r.getItemIndex(), a.itemIndex())
                             && java.util.Objects.equals(r.getItemFieldKey(), a.itemFieldKey()))
                     .findFirst().orElse(null);
+            if (refusesHumanOwned(row, source)) return Write.REFUSED_HUMAN_OWNED;
+            boolean heldRow = row != null && AnswerSnapshot.isRecommendation(row.getSource());
             if (blank) {
-                if (row != null) { answers.delete(row); existing.remove(row); }
-                return;
+                clearRow(row, existing);
+                return Write.CLEARED;
             }
+            boolean adopting = human && heldRow;
+            if (adopting) requireNamedHuman(actor, "adopt the model recommendation on '" + q.key() + "'");
             if (row == null) {
                 row = new ModelAnswer();
                 row.setInstanceId(wf.getId());
@@ -308,18 +618,22 @@ public class ModelEngine {
                 existing.add(row);
             }
             row.setValueText(a.value());
-            row.setSource(source);
+            applyProvenance(row, source, actor, rationale, adopting);
             answers.save(row);
-            return;
+            return adopting ? Write.ADOPTED : Write.WRITTEN;
         }
         // Scalar question: one row keyed by questionKey (itemIndex null).
         ModelAnswer row = existing.stream()
                 .filter(r -> r.getQuestionKey().equals(q.key()) && r.getItemIndex() == null)
                 .findFirst().orElse(null);
+        if (refusesHumanOwned(row, source)) return Write.REFUSED_HUMAN_OWNED;
+        boolean heldRow = row != null && AnswerSnapshot.isRecommendation(row.getSource());
         if (blank) {
-            if (row != null) { answers.delete(row); existing.remove(row); }
-            return;
+            clearRow(row, existing);
+            return Write.CLEARED;
         }
+        boolean adopting = human && heldRow;
+        if (adopting) requireNamedHuman(actor, "adopt the model recommendation on '" + q.key() + "'");
         if (row == null) {
             row = new ModelAnswer();
             row.setInstanceId(wf.getId());
@@ -329,14 +643,81 @@ public class ModelEngine {
         }
         row.setValueText(a.value());
         try { row.setValueNum(Double.parseDouble(a.value())); } catch (Exception ignored) { row.setValueNum(null); }
-        row.setSource(source);
-        row.setRationale(rationale);
+        applyProvenance(row, source, actor, rationale, adopting);
         answers.save(row);
+        return adopting ? Write.ADOPTED : Write.WRITTEN;
+    }
+
+    /**
+     * Whether this write must be refused because it would replace a named human's answer with an
+     * AI RECOMMENDATION. Scoped to the AI source on purpose, and not to "every non-human source":
+     * a {@code SYSTEM} write is a module refresh, a deterministic copy of a datapoint whose ONE
+     * owner is the module that computes it (a spread ratio, the authoritative grade), and refusing
+     * it would let one hand-typed value shadow that owner's figure on the slot for good. Only an
+     * AI value is barred, because only an AI value has no owner but the model.
+     */
+    private static boolean refusesHumanOwned(ModelAnswer row, String source) {
+        return row != null
+                && AnswerSnapshot.isRecommendation(source)
+                && AnswerSnapshot.SOURCE_HUMAN.equalsIgnoreCase(row.getSource());
+    }
+
+    /**
+     * Empties a slot. The row is DELETED, except when it carries {@code adoptedBy} — then it is
+     * kept with a null value, which {@link AnswerSnapshot} reads as an absent answer exactly like a
+     * missing row.
+     *
+     * <p>That exception is the one thing standing between the segregation of duties and a trivial
+     * round trip. {@code adoptedBy} lives on the row, so deleting the row deletes the stamp:
+     * adopt, blank, type the same value again, and one actor would hold both halves of the
+     * maker-checker pair with nothing on the trail to say the AI value had been laundered. Keeping
+     * the empty row costs one dormant record and makes the stamp survive everything except a fresh
+     * recommendation landing on the slot (which makes it unadopted again, so whoever adopts it next
+     * is stamped in turn) or an explicit model re-resolve, which clears every answer on the
+     * instance and starts the whole questionnaire over.</p>
+     *
+     * <p>Note what this deliberately does NOT do: refuse the blank. The guided questionnaire
+     * legitimately writes a blank to retire a dependent answer its own visibility rule has just
+     * closed, and a governance rule that 400s that write would break a flow it has no quarrel
+     * with.</p>
+     */
+    private void clearRow(ModelAnswer row, List<ModelAnswer> existing) {
+        if (row == null) return;
+        if (row.getAdoptedBy() != null) {
+            row.setValueText(null);
+            row.setValueNum(null);
+            answers.save(row);
+            return;
+        }
+        answers.delete(row);
+        existing.remove(row);
+    }
+
+    /** Stamps source / rationale / adoptedBy on a row being written. Reads before it writes. */
+    private void applyProvenance(ModelAnswer row, String source, String actor,
+                                 String rationale, boolean adopting) {
+        String priorRationale = row.getRationale();
+        row.setSource(source);
+        if (adopting) {
+            String carried = rationale != null ? rationale : priorRationale;
+            row.setRationale(truncate("ADOPTED by " + actor
+                    + " from the model recommendation" + (carried == null ? "" : ": " + carried)));
+            row.setAdoptedBy(actor);
+        } else {
+            row.setRationale(rationale);
+            // A fresh recommendation is nobody's adoption; any other write leaves the stamp alone
+            // (it is sticky — see the method javadoc on upsert).
+            if (AnswerSnapshot.isRecommendation(source)) row.setAdoptedBy(null);
+        }
+    }
+
+    private static String truncate(String s) {
+        return s.length() <= RATIONALE_MAX ? s : s.substring(0, RATIONALE_MAX - 1) + "…";
     }
 
     private void recompute(ModelInstance wf, ModelDefs.Def def) {
         AnswerSnapshot.State st = snapshots.of(wf.getId());
-        Scorer.Result r = Scorer.score(def, st.scalar(), optionResolver::resolve);
+        Scorer.Result r = Scorer.score(def, st, optionResolver::resolve);
         wf.setCompositeScore(r.composite());
         wf.setCompositeBand(r.band());
     }
@@ -347,7 +728,7 @@ public class ModelEngine {
         // Refresh the pinned version so it reflects the definition actually used (never stale).
         if (wf.getModelVersion() != r.version()) wf.setModelVersion(r.version());
         AnswerSnapshot.State st = snapshots.of(wf.getId());
-        Scorer.Result scored = Scorer.score(def, st.scalar(), optionResolver::resolve);
+        Scorer.Result scored = Scorer.score(def, st, optionResolver::resolve);
         ConstraintValidator.Result valid = ConstraintValidator.validate(def, st.scalar(), st.iterCounts());
 
         Map<String, Scorer.SectionScore> bySection = new LinkedHashMap<>();
@@ -393,9 +774,23 @@ public class ModelEngine {
                     qv.put("itemFields", fields);
                     qv.put("items", st.iterItems().getOrDefault(q.key(), List.of()));
                 } else {
-                    qv.put("answer", st.scalar().get(q.key()));
+                    boolean held = st.held(q.key());
+                    // `answer` is the value sitting in the slot — which, while `held` is true, is a
+                    // RECOMMENDATION and not an answer. `answerSource` has always said which; `held`
+                    // now says it in one field, and `recommendedValue`/`recommendedScore` give a
+                    // strict reader the AI side on its own. The strict answer is
+                    // `held ? null : answer`, and `score` is null for a held slot because the
+                    // scorer refuses it — never 0, which would read as a scored zero.
+                    qv.put("answer", st.slotValue(q.key()));
                     qv.put("answerSource", st.source().get(q.key()));
                     qv.put("rationale", st.rationale().get(q.key()));
+                    qv.put("held", held);
+                    qv.put("recommendedValue", held ? st.recommended().get(q.key()) : null);
+                    // What the composite WOULD see if a human adopted it — advisory preview only.
+                    qv.put("recommendedScore", held
+                            ? Scorer.questionScore(q, st.recommended().get(q.key()), optionResolver::resolve)
+                            : null);
+                    qv.put("adoptedBy", st.adoptedBy().get(q.key()));
                 }
                 Scorer.QuestionScore qsc = qScores.get(q.key());
                 qv.put("score", qsc == null ? null : qsc.score());
@@ -407,17 +802,28 @@ public class ModelEngine {
             sv.put("label", s.label());
             sv.put("weight", s.weight());
             sv.put("sectionScore", ss == null ? null : ss.score());
-            sv.put("sectionBand", ss == null ? "N/A" : ss.band());
+            sv.put("sectionBand", ss == null ? Scorer.BAND_NOT_SCORED : ss.band());
+            sv.put("sectionHeld", ss != null && ss.held());
             sv.put("questions", questions);
             sections.add(sv);
         }
 
         Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(wf.getApplicationReference()).orElse(null);
         String grade = rating == null ? null : rating.getFinalGrade();
+        // The composite reported is the PERSISTED one — the figure every other consumer reads,
+        // including the grade-of-record path. It is never written back from here: a render must not
+        // move a figure a named human signed, which is what re-persisting a freshly computed
+        // composite on a CONFIRMED instance would do the moment the MODEL_DEFINITION was edited.
+        // Every mutating path recomputes before building, so on those paths the two agree; where
+        // they cannot (a GET against a definition that moved under a confirmed instance) the held
+        // flags below report the recomputation's verdict alongside the signed figure rather than
+        // quietly replacing it, and `RiskService.modelOfRecordInstance` refuses such an instance on
+        // its rows.
         return new ModelView(wf.getApplicationReference(), wf.getModelKey(), wf.getModelVersion(),
                 def.displayName(), wf.getStatus(), wf.getCompositeScore(), wf.getCompositeBand(),
                 true, valid.valid(), valid.answeredCount(), valid.errors(), sections, grade, true,
-                wf.getConfirmedBy());
+                wf.getConfirmedBy(), scored.held(), scored.heldQuestions(),
+                outstandingRecommendations(st), def.ratingModelOfRecord());
     }
 
     private String sectionKeyOf(ModelDefs.Def def, String questionKey) {

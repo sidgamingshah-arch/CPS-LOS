@@ -561,6 +561,12 @@ export const models = {
     call<any>(`/risk/api/risk/${ref}/model/answer`, "POST", { answers }, actor),
   suggest: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/model/suggest`, "POST", undefined, actor),
+  // The named-human gate on the AI pre-fill. A suggested value is a RECOMMENDATION: it is not
+  // scored and the composite stays withheld until a human adopts it here (or discards it).
+  adopt: (ref: string, questionKeys: string[], actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/model/adopt`, "POST", { questionKeys }, actor),
+  discard: (ref: string, questionKeys: string[], reason: string, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/model/discard`, "POST", { questionKeys, reason }, actor),
   confirm: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/model/confirm`, "POST", undefined, actor),
   // resolve a definition by selector (config-service), for the builder's preview/test
