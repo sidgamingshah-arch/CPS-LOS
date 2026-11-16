@@ -15,6 +15,14 @@ import java.time.Instant;
 /**
  * Records each accepted ingestion so replays are idempotent (PRD §8). Unique on
  * (source, idempotencyKey): a repeated payload is recognised and not re-applied.
+ *
+ * <p>MAINTENANCE NOTE — the {@code @UniqueConstraint} below is DOCUMENTATION, not enforcement.
+ * Hibernate issues no DDL in this platform ({@code ddl-auto: none}; Flyway owns the schema), so
+ * for a long while this annotation was the whole of the "idempotent on (source, idempotencyKey)"
+ * guarantee the connector contract advertises, and no service's physical schema refused a second
+ * row. The index is created per service by {@code V<n>__ingest_idempotency_unique.sql}: a NEW
+ * service that maps this entity needs that migration too, or it inherits the same fiction.
+ * {@link IngestionGuaranteeCheck} reads the catalogue back and says which of the two is true.
  */
 @Entity
 @Table(name = "ingestion_records",
