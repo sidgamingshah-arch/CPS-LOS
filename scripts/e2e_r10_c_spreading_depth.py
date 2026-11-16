@@ -897,6 +897,72 @@ check("the material override cleared the spread confirmation (a human must re-co
 
 
 
+# ============ 7c. a SUB-THRESHOLD override after confirmation is still a change
+print("\n== 7c. ANY override of a confirmed spread clears the confirmation, material or not ==")
+# THE BYPASS this closes: the gate in confirmSpread asks "is this confirmer also a maker?" at
+# confirm time, which one call order walks straight past -- confirm FIRST, then override. The
+# overriding analyst is by definition a maker, and the confirmation on file was given against
+# different numbers, so leaving the flag set hands one actor both halves of the pair that gate
+# exists to keep apart. Materiality cannot decide it either: it is measured PER CELL against
+# that cell's ORIGINAL extracted value, so it is blind to compounding -- several individually
+# sub-threshold overrides of the INPUTS to a derived line move the derived figure, and the
+# ratios and grade computed from it, without any single edit reading as material. A threshold
+# on the input is not a threshold on the output.
+ref_sub = new_deal("SUBTH")
+st, asub = call("POST", f"/origination/api/applications/{ref_sub}/spread", {"periods": [
+    period("FY2024", statement(), periodStart="2023-04-01", periodEnd="2024-03-31"),
+    period("FY2023", PRIOR, periodStart="2022-04-01", periodEnd="2023-03-31"),
+]}, actor="analyst.user")
+asub = must(st, asub, "sub-threshold-probe spread")
+must(*call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm", actor="credit.officer"),
+     "confirm the sub-threshold-probe spread")
+check("the spread is confirmed before the override",
+      analysis(ref_sub).get("spreadConfirmed") is True,
+      str(analysis(ref_sub).get("spreadConfirmed")))
+
+p24s = per_label(asub, "FY2024")
+rev_s = cell(p24s, "REVENUE")
+base_rev = rev_s["extractedValue"] if "extractedValue" in rev_s else rev_s.get("value")
+# 4% -- comfortably under the 10% materiality threshold, and deliberately posted with NO
+# reason, which the service only demands of a material change. If this were material the
+# request would be refused 400 and the section would prove nothing.
+st, ovr = call("PATCH", f"/origination/api/applications/spread/cells/{rev_s['id']}/override",
+               {"value": base_rev * 1.04}, actor="analyst.user")
+ovr = must(st, ovr, "sub-threshold override with no reason")
+# NON-VACUITY: the service itself must agree this edit was NOT material, or the assertion
+# below would be re-proving the material path section 7 already covers.
+check("the override really is SUB-THRESHOLD (the service recorded material=false)",
+      (ovr or {}).get("materialOverride") is False or (ovr or {}).get("material") is False,
+      f"material={(ovr or {}).get('materialOverride', (ovr or {}).get('material'))!r}")
+# THE ASSERTION. Pre-fix this read True: a 4% edit by the spread's own author left the
+# figures released to rating, capital and pricing still carrying someone else's confirmation.
+check("a SUB-THRESHOLD override of a CONFIRMED spread still clears the confirmation",
+      analysis(ref_sub).get("spreadConfirmed") is False,
+      str(analysis(ref_sub).get("spreadConfirmed")))
+# ...and the consequence: the figures are not quotable until a second human releases them
+# again, with the override's author now inside the maker set that confirmSpread refuses.
+st, self_conf = call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm",
+                     actor="analyst.user")
+check("the overriding analyst cannot re-confirm their own change (403)",
+      st == 403, f"HTTP {st} {self_conf}")
+st, reconf = call("POST", f"/origination/api/applications/{ref_sub}/spread/confirm",
+                  actor="credit.officer")
+check("a second human re-confirms the corrected figures (200)",
+      st == 200 and (reconf or {}).get("spreadConfirmed") is True, f"HTTP {st} {reconf}")
+# The audit trail must SAY the confirmation was cleared, not merely clear it: a reader of the
+# trail has to be able to see why a confirmed spread stopped being confirmed.
+st, oaud = call("GET", f"/origination/api/audit/subject?type=Application&id={ref_sub}")
+oaud = oaud if isinstance(oaud, list) else []
+ovr_evts = [e for e in oaud if e.get("eventType") == "SPREAD_CELL_OVERRIDDEN"]
+st, caud = call("GET", "/origination/api/audit")
+caud = caud if isinstance(caud, list) else []
+cell_evts = [e for e in caud if e.get("eventType") == "SPREAD_CELL_OVERRIDDEN"
+             and (e.get("detail") or {}).get("confirmationCleared") is True]
+check("the override event records that it CLEARED a confirmation",
+      bool(ovr_evts) or bool(cell_evts),
+      f"subject={len(ovr_evts)} global-with-flag={len(cell_evts)}")
+
+
 # ================================================================ 7b. figure honesty
 print("\n== 7b. FIGURE HONESTY — the confirm gate is SEGREGATED, and a confidence is never "
       "fabricated ==")

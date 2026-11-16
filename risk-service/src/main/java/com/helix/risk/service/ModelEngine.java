@@ -765,25 +765,31 @@ public class ModelEngine {
      * Whether a BLANK write must be refused because the slot holds machine provenance a deletion
      * would destroy. Named in {@link #upsert}'s contract, and now actually enforced.
      *
-     * <p>Two distinct rows are protected, for one reason. A row carrying {@code adoptedBy} or
-     * {@code disposedBy} holds the stamp the confirm-time segregation of duties rests on. A row
-     * holding a LIVE recommendation holds the only evidence that a machine proposed a value for
-     * this question at all. Deleting either, which is what emptying the slot used to do, reopens
-     * the same round trip: blank the recommendation, re-type the machine's own number as your own
-     * answer, and confirm the composite alone — the grade of record moving on a machine's figure
-     * with no second human and nothing on the trail to show a machine was ever involved. The blank
-     * was not even audited, so the rejection of a machine output was invisible while its sanctioned
-     * route demanded a reason.</p>
+     * <p>A row holding a LIVE recommendation holds the only evidence that a machine proposed a
+     * value for this question at all, and emptying the slot DELETED it — silently, and with no
+     * audit event — which reopened the whole round trip: blank the recommendation, re-type the
+     * machine's own number as your own answer, confirm the composite alone. The grade of record
+     * then moved on a machine's figure with no second human and nothing on the trail to show a
+     * machine had ever been involved, while the sanctioned route out demanded a written reason.</p>
+     *
+     * <p>A row already stamped {@code adoptedBy} or {@code disposedBy} is NOT refused, because
+     * {@link #clearRow} already keeps it: the stamp survives the blanking, so there is nothing
+     * left to protect it from. Emptying such a slot is a legitimate act — the questionnaire does
+     * it when a question is retired — and refusing it would cost that for no governance.</p>
      *
      * <p>The exit is therefore {@link #discard}, which takes a mandatory reason, stamps
      * {@code disposedBy} and audits the rejection. This is a refusal, not a silent no-op: a caller
      * that meant to clear the slot gets told which call does it.</p>
      */
     private boolean refuseBlankOverAiProvenance(ModelAnswer row, ModelDefs.Question q) {
-        if (row == null) return false;
-        if (row.getAdoptedBy() == null && row.getDisposedBy() == null && !holdsLiveRecommendation(row)) {
-            return false;
-        }
+        // Scoped to a LIVE recommendation, and deliberately not to every row carrying machine
+        // provenance. A row stamped adoptedBy / disposedBy is already SAFE to blank: clearRow
+        // keeps it, value-less, and the stamp survives -- which is what lets the questionnaire
+        // legitimately empty a slot whose question has been retired without that erasing the
+        // maker-checker pair. Refusing those too would break a legitimate act for no governance:
+        // the thing this guard exists to prevent is the DELETION of the only evidence that a
+        // machine proposed a value, and only an undisposed recommendation's row is deleted.
+        if (!holdsLiveRecommendation(row)) return false;
         throw ApiException.forbiddenAutonomy(
                 ("Cannot clear '%s' by writing a blank: the slot carries machine provenance that a "
                         + "deletion would destroy, and a rejected recommendation must stay visible on "

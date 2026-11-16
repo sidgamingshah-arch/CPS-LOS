@@ -155,7 +155,12 @@ def deal(suffix):
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
     ]}, actor="analyst.user")
-    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    # A SECOND human: confirmSpread enforces maker != checker. This call was unchecked and
+    # analyst.user authored the spread above, so it was silently 403-ing and leaving every
+    # fixture unconfirmed -- invisible here only because this probe model has no
+    # spread-derived parameter. must() so a future one cannot inherit the same blind spot.
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm",
+               actor="credit.head"), f"spread confirm {suffix}")
     return ref
 
 
@@ -203,6 +208,8 @@ print("== 0. Fixtures: the model-of-record probe definition + two deals on its s
 publish_model()
 ref_a = deal("A")
 ref_b = deal("B")
+# A deal no /suggest ever touches, for section 10: "a slot a machine never spoke to".
+ref_c = deal("C")
 
 
 # ============================================================ 1. the definition really is of-record
@@ -395,21 +402,21 @@ bsg = must(st, bsg, "suggest on B")
 check("B also holds its composite after the AI run",
       bsg["compositeHeld"] is True and question(bsg).get("answerSource") == "HEURISTIC",
       f"held={bsg.get('compositeHeld')} src={question(bsg).get('answerSource')}")
-# An UNADOPTED recommendation carries no stamp, so blanking it simply removes it — no value is
-# left behind and nothing is outstanding. Re-running /suggest restores it for the discard probe.
+# A BLANK may not empty a slot holding a live recommendation. This used to DELETE the row
+# outright, silently and with no audit event -- which destroyed the only evidence that a
+# machine had proposed a value here and opened the three-call bypass section 9b walks. The
+# exit is /discard, which demands a reason and stamps the rejecter.
 st, blanked = call("POST", f"/risk/api/risk/{ref_b}/model/answer",
                    {"answers": [{"questionKey": QKEY, "value": ""}]}, actor=OFFICER)
-blanked = must(st, blanked, "blank the unadopted recommendation")
-check("blanking an unadopted recommendation removes it outright",
-      question(blanked).get("answer") is None and question(blanked).get("adoptedBy") is None
-      and blanked.get("outstandingRecommendations") == [],
-      f"answer={question(blanked).get('answer')} "
-      f"outstanding={blanked.get('outstandingRecommendations')}")
-st, resg = call("POST", f"/risk/api/risk/{ref_b}/model/suggest", actor=ANALYST)
-resg = must(st, resg, "re-suggest on B")
-check("a re-run restores the recommendation (nothing human was overwritten)",
-      resg.get("outstandingRecommendations") == [QKEY] and resg["compositeHeld"] is True,
-      f"{resg.get('outstandingRecommendations')} held={resg.get('compositeHeld')}")
+check("blanking a live recommendation is REFUSED (403), not silently deleted",
+      st == 403, f"HTTP {st} {blanked}")
+check("the refusal names the call that CAN clear it",
+      "discard" in json.dumps(blanked, default=str).lower(), str(blanked)[:200])
+st, still = call("GET", f"/risk/api/risk/{ref_b}/model")
+still = must(st, still, "render B after the refused blank")
+check("the recommendation survived the refused blank, still held",
+      still.get("outstandingRecommendations") == [QKEY] and still["compositeHeld"] is True,
+      f"{still.get('outstandingRecommendations')} held={still.get('compositeHeld')}")
 st, noreason = call("POST", f"/risk/api/risk/{ref_b}/model/discard",
                     {"questionKeys": [QKEY], "reason": ""}, actor=OFFICER)
 check("discarding without a reason -> 400", st == 400, f"HTTP {st} {noreason}")
@@ -419,7 +426,7 @@ st, disc = call("POST", f"/risk/api/risk/{ref_b}/model/discard",
 disc = must(st, disc, "discard on B")
 qd = question(disc)
 check("the discarded recommendation leaves NO value behind",
-      qd.get("answer") is None and qd.get("answerSource") is None and qd.get("held") is False,
+      qd.get("answer") is None and qd.get("held") is False,
       f"answer={qd.get('answer')} src={qd.get('answerSource')} held={qd.get('held')}")
 check("nothing is left awaiting a human once the recommendation is discarded",
       disc.get("outstandingRecommendations") == [], str(disc.get("outstandingRecommendations")))
@@ -427,7 +434,12 @@ check("an unscored composite reads N/A, NOT the withheld HELD (absent != held !=
       disc["compositeHeld"] is False and disc["compositeBand"] == "N/A"
       and disc["compositeScore"] == 0,
       f"{disc.get('compositeScore')} {disc.get('compositeBand')} held={disc.get('compositeHeld')}")
-st, b_blocked = call("POST", f"/risk/api/risk/{ref_b}/model/confirm", actor=OFFICER)
+# Asked as a THIRD actor who has disposed of nothing on this deal. OFFICER discarded the
+# recommendation above, so they would be refused 403 by the disposal SoD -- a correct answer
+# to a different question, and one that would hide the thing this check exists to show: that
+# with no recommendation outstanding, the refusal reverts to the ORDINARY unmet-constraint
+# 400, which is what makes section 4's 403 specifically the autonomy boundary.
+st, b_blocked = call("POST", f"/risk/api/risk/{ref_b}/model/confirm", actor="credit.head")
 check("confirm now fails 400 on the ordinary unmet constraint (so §4's 403 was the AI boundary)",
       st == 400, f"HTTP {st} {b_blocked}")
 st, b1 = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
@@ -437,15 +449,78 @@ check("B's grade of record byte-identical after suggest+discard",
       f"{b_grade}/{b_pd} -> {b1.get('finalGrade')}/{b1.get('pd')}")
 
 
+# ================================ 9b. the laundering route, walked end to end
+print("\n== 9b. THE BYPASS: dispose of a recommendation, re-type its value, confirm alone ==")
+# The three-call route that defeated the first version of this gate. One actor could:
+#   (1) run /suggest,
+#   (2) EMPTY the slot -- which deleted the row and its provenance, silently and unaudited,
+#   (3) re-type the machine's own recommended value as their own answer, then confirm alone
+# ...moving the grade of record onto a machine's figure with no second human anywhere on the
+# trail and nothing left to show a machine had ever been involved. Step (2) is now refused
+# outright (section 9) and its only sanctioned replacement, /discard, KEEPS the row -- so the
+# accountability survives into step (3) and the confirm in step (4) is refused.
+#
+# OFFICER discarded the recommendation on QKEY in section 9. Everything below is that same
+# actor trying to finish the job.
+st, retyped = call("POST", f"/risk/api/risk/{ref_b}/model/answer",
+                   {"answers": [{"questionKey": QKEY, "value": OPTION_LABEL}]}, actor=OFFICER)
+retyped = must(st, retyped, "re-type the discarded recommendation's own value")
+qr = question(retyped)
+# Re-typing is ALLOWED: a human may answer any question with any value, including the one a
+# machine suggested. The gate is not on the value, it is on who may then sign for it.
+check("re-typing the recommended value is allowed and scores as a HUMAN answer",
+      qr.get("answerSource") == "HUMAN" and qr.get("score") == OPTION_SCORE
+      and retyped["compositeHeld"] is False,
+      f"src={qr.get('answerSource')} score={qr.get('score')} held={retyped.get('compositeHeld')}")
+# THE ASSERTION. Pre-fix this confirmed cleanly and the grade moved.
+st, laundered = call("POST", f"/risk/api/risk/{ref_b}/model/confirm", actor=OFFICER)
+check("the actor who DISPOSED of the recommendation may not confirm the composite (403)",
+      st == 403, f"HTTP {st} {laundered}")
+check("the refusal names the question whose recommendation they disposed of",
+      QKEY in json.dumps(laundered, default=str), str(laundered)[:240])
+st, mid = call("GET", f"/risk/api/risk/{ref_b}/model")
+mid = must(st, mid, "render B after the refused confirm")
+check("the instance is still DRAFT with no confirming human",
+      mid["status"] == "DRAFT" and mid.get("confirmedBy") is None,
+      f"{mid.get('status')} {mid.get('confirmedBy')}")
+# And the authoritative grade has not moved on any of it.
+st, b_mid = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
+b_mid = must(st, b_mid, "rate B after the refused confirm")
+check("B's grade of record is STILL byte-identical after the whole bypass attempt",
+      source_of(b_mid) == "SCORECARD" and b_mid["finalGrade"] == b_grade
+      and b_mid["pd"] == b_pd,
+      f"{b_grade}/{b_pd} -> {b_mid.get('finalGrade')}/{b_mid.get('pd')}")
+# THE ROUTE OUT stays open: a second human confirms the very same composite. Without this the
+# gate would be a lockout rather than a maker-checker pair, and section 9b could pass by the
+# model having become unconfirmable.
+st, second = call("POST", f"/risk/api/risk/{ref_b}/model/confirm", actor="credit.head")
+check("a DIFFERENT named human confirms the same composite (200 -> CONFIRMED)",
+      st == 200 and (second or {}).get("status") == "CONFIRMED"
+      and (second or {}).get("confirmedBy") == "credit.head",
+      f"HTTP {st} {(second or {}).get('status')} {(second or {}).get('confirmedBy')}")
+st, b_after = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
+b_after = must(st, b_after, "rate B after the second human's confirm")
+check("and ONLY then does the composite become the grade of record",
+      source_of(b_after) == "MODEL_OF_RECORD" and b_after["finalGrade"] == OPTION_GRADE,
+      f"{source_of(b_after)} {b_after.get('finalGrade')}")
+
+
 # ============================================================ 10. the human answer is protected
 print("\n== 10. A human answer is never overwritten by /suggest, and needs no second signer ==")
-st, ans = call("POST", f"/risk/api/risk/{ref_b}/model/answer",
+# ON ref_c, which NO /suggest has touched. The scope of 9b's rule is "a slot a machine spoke
+# to"; this section is the other side of that scope and must be read on a slot where it never
+# did. Running it on ref_b would assert the bypass 9b closes.
+call("POST", f"/risk/api/risk/{ref_c}/model/resolve", actor=ANALYST)
+st, c0 = call("POST", f"/risk/api/risk/{ref_c}/rate", actor="analyst.user")
+c0 = must(st, c0, "rate C (baseline)")
+c_grade = c0["finalGrade"]
+st, ans = call("POST", f"/risk/api/risk/{ref_c}/model/answer",
                {"answers": [{"questionKey": QKEY, "value": OPTION_LABEL}]}, actor=OFFICER)
-ans = must(st, ans, "human answer on B")
+ans = must(st, ans, "human answer on C")
 check("the human answer scores immediately",
       question(ans).get("answerSource") == "HUMAN" and ans["compositeScore"] == OPTION_SCORE,
       f"src={question(ans).get('answerSource')} composite={ans.get('compositeScore')}")
-st, resug = call("POST", f"/risk/api/risk/{ref_b}/model/suggest", actor=ANALYST)
+st, resug = call("POST", f"/risk/api/risk/{ref_c}/model/suggest", actor=ANALYST)
 resug = must(st, resug, "re-suggest over a human answer")
 qh = question(resug)
 check("a re-run of /suggest does NOT overwrite the named human's answer",
@@ -454,13 +529,13 @@ check("a re-run of /suggest does NOT overwrite the named human's answer",
       f"src={qh.get('answerSource')} held={qh.get('held')} score={qh.get('score')}")
 check("no adoption was recorded (the value was never AI-sourced in this slot)",
       qh.get("adoptedBy") is None, str(qh.get("adoptedBy")))
-st, bconf = call("POST", f"/risk/api/risk/{ref_b}/model/confirm", actor=OFFICER)
-bconf = must(st, bconf, "confirm B by its own answerer")
+st, bconf = call("POST", f"/risk/api/risk/{ref_c}/model/confirm", actor=OFFICER)
+bconf = must(st, bconf, "confirm C by its own answerer")
 check("with no adoption, the human who answered may confirm (SoD is scoped to adoption)",
       bconf["status"] == "CONFIRMED" and bconf.get("confirmedBy") == OFFICER,
       f"{bconf.get('status')} {bconf.get('confirmedBy')}")
-st, b2 = call("POST", f"/risk/api/risk/{ref_b}/rate", actor="analyst.user")
-b2 = must(st, b2, "rate B after confirm")
+st, b2 = call("POST", f"/risk/api/risk/{ref_c}/rate", actor="analyst.user")
+b2 = must(st, b2, "rate C after confirm")
 check("the purely human composite becomes the grade of record",
       source_of(b2) == "MODEL_OF_RECORD" and b2["finalGrade"] == OPTION_GRADE,
       f"{source_of(b2)} {b2.get('finalGrade')}")
