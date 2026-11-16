@@ -49,17 +49,25 @@ public class ModelAnswer {
     private Double valueNum;
 
     /**
-     * Where the value came from: SYSTEM (module-sourced) | AI (model-recommended) | HUMAN (entered).
+     * Where the value came from: SYSTEM (read verbatim from the figure another module owns) |
+     * HEURISTIC (scored by StandaloneScorer — a deterministic Java function, NOT a model call) |
+     * AI (recommended by a genuine model call) | HUMAN (entered or confirmed by a named person).
      *
-     * <p><b>This field is load-bearing, not a label.</b> {@code AI} means the row holds a
-     * <em>recommendation</em>, not an answer: {@link com.helix.risk.model.AnswerSnapshot} routes it
-     * into the advisory {@code recommended} projection and it never appears in the {@code scalar}
-     * map that {@link com.helix.risk.model.Scorer},
-     * {@link com.helix.risk.model.VisibilityEvaluator} and
-     * {@link com.helix.risk.model.ConstraintValidator} consume. So an AI value cannot score, cannot
-     * drive a visibility rule and cannot satisfy a mandatory question — the same structural
-     * guarantee the questionnaire gets from {@link QuestionnaireSuggestion} living in its own
-     * table, expressed here as a second projection of one table.</p>
+     * <p><b>This field is load-bearing, not a label.</b> Both machine provenances —
+     * {@code HEURISTIC} and {@code AI} — mean the row holds a <em>recommendation</em>, not an
+     * answer: {@link com.helix.risk.model.AnswerSnapshot} routes such a row into the advisory
+     * {@code recommended} projection and it never appears in the {@code scalar} map that
+     * {@link com.helix.risk.model.Scorer}, {@link com.helix.risk.model.VisibilityEvaluator} and
+     * {@link com.helix.risk.model.ConstraintValidator} consume. So a machine-proposed value cannot
+     * score, cannot drive a visibility rule and cannot satisfy a mandatory question.</p>
+     *
+     * <p>{@code HEURISTIC} and {@code AI} are kept apart for one reason only: what the audit trail
+     * is allowed to say. StandaloneScorer calls no model, so its output is stamped
+     * {@code audit.engine} with {@code modelCall: false} — recording {@code actorType = AI} there
+     * would assert a model decision that never happened, which is the one thing the
+     * HUMAN / AI / SYSTEM trail exists to make impossible. They are NOT kept apart for scoring:
+     * determinism makes a value reproducible, not authorised, and neither was proposed by a
+     * human.</p>
      */
     @Column(length = 10)
     private String source;

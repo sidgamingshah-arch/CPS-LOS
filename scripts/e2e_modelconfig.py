@@ -223,14 +223,22 @@ check("module param (leverage) auto-pulled from the spreading ratio + scored",
       lev.get("answer") is not None and lev.get("score") is not None
       and lev.get("answerSource") == "SYSTEM" and lev.get("held") is False,
       f"answer={lev.get('answer')} score={lev.get('score')} src={lev.get('answerSource')}")
-# Standalone param (mgmt_quality) RECOMMENDED by the model's recommender, with a rationale.
+# Standalone param (mgmt_quality) RECOMMENDED by StandaloneScorer, with a rationale.
+# TWO separate guarantees are asserted here and they are independent of each other:
+#   * PROVENANCE reads HEURISTIC, not AI — the recommender is a deterministic Java function over
+#     the deal's own figures (key.contains(...) plus fixed additive weights) and calls no model,
+#     so neither the screen, the API nor the audit trail may claim one did.
+#   * It is still HELD — being deterministic makes a value reproducible, not authorised. Nobody
+#     proposed it, so it stays out of the scored set until a named human adopts it.
 mgmt = q(sg, "mgmt_quality")
-check("standalone param (mgmt_quality) carries an AI recommendation, NOT a score",
-      mgmt.get("answerSource") == "AI" and mgmt.get("held") is True
+check("standalone param (mgmt_quality) carries a HEURISTIC recommendation, NOT a score",
+      mgmt.get("answerSource") == "HEURISTIC" and mgmt.get("held") is True
       and mgmt.get("score") is None and mgmt.get("recommendedValue") is not None
       and bool(mgmt.get("rationale")),
       f"src={mgmt.get('answerSource')} held={mgmt.get('held')} score={mgmt.get('score')} "
       f"rec={mgmt.get('recommendedValue')}")
+check("the heuristic recommendation is NOT labelled AI anywhere the user can see it",
+      mgmt.get("answerSource") != "AI", str(mgmt.get("answerSource")))
 check("the recommendation still previews what adopting it WOULD score",
       isinstance(mgmt.get("recommendedScore"), (int, float)), str(mgmt.get("recommendedScore")))
 check("standalone rationale is grounded (cites grade/ratios)",

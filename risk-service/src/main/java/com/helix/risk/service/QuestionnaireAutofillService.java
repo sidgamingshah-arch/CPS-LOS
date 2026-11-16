@@ -49,8 +49,14 @@ import java.util.Map;
  *       unconfirmed suggestion cannot reach the composite — and the authoritative grade / PD
  *       are byte-identical before and after a run (the result echoes both, and the e2e asserts
  *       it).</li>
- *   <li>Every suggestion is stamped {@code audit.ai("questionnaire-autofill", ...)}, plus one
- *       run-level event.</li>
+ *   <li>Every suggestion is stamped {@code audit.engine(...)}, plus one run-level event, and each
+ *       carries {@code engine = "questionnaire-autofill"} in its detail. It is {@code audit.engine}
+ *       and NOT {@code audit.ai} because nothing on this path calls a model: the evidence ladder
+ *       copies the borrower's prior CONFIRMED answers, reads live datapoints the owning modules
+ *       published, and derives a clearly-labelled inference from a prior grade — all deterministic
+ *       Java over records already on file. A suggestion is still ADVISORY and still requires the
+ *       human gate below; advisory and AI-generated are not the same claim, and the trail must
+ *       only ever make the one that is true.</li>
  *   <li>A named human confirms (or rejects) each one via {@link QuestionnaireService} —
  *       {@code audit.human}. That confirmation is the only path from suggestion to figure.</li>
  *   <li>The capability is gated by the existing {@code MODEL_SCORING} AI off-switch. Turning AI
@@ -61,7 +67,10 @@ import java.util.Map;
 @Service
 public class QuestionnaireAutofillService {
 
-    /** The AI capability key stamped on every advisory suggestion. */
+    /**
+     * The deterministic engine name recorded in the detail of every advisory suggestion. Named
+     * for the capability, not for a model — no model is called anywhere on this path.
+     */
     private static final String CAPABILITY = "questionnaire-autofill";
 
     /** Confidence by evidence class — highest for a copied confirmed answer / a live datapoint. */
@@ -196,17 +205,20 @@ public class QuestionnaireAutofillService {
                 ? grade(post) == null
                 : grade(current).equals(grade(post));
 
-        audit.ai(CAPABILITY, "QUESTIONNAIRE_AUTOFILLED", "Application", reference,
+        audit.engine("QUESTIONNAIRE_AUTOFILLED", "Application", reference,
                 ("Auto-fill over %s v%d: %d advisory suggestion(s), %d question(s) without evidence "
                         + "(borrower %s, %d prior application(s)) — ADVISORY, authoritative grade %s "
                         + "and composite %.1f unchanged until a human confirms")
                         .formatted(wf.getModelKey(), r.version(), made.size(), skipped,
                                 ev.etb() ? "EXISTING-TO-BANK" : "NEW-TO-BANK", ev.priorApplications(),
                                 grade(post) == null ? "n/a" : grade(post), compositeAfter),
-                Map.of("modelKey", wf.getModelKey(), "existingToBank", ev.etb(),
-                        "priorApplications", ev.priorApplications(), "suggested", made.size(),
-                        "skipped", skipped, "evidence", ev.summary(), "advisory", true,
-                        "compositeBefore", compositeBefore, "compositeAfter", compositeAfter));
+                Map.ofEntries(Map.entry("engine", CAPABILITY), Map.entry("modelCall", false),
+                        Map.entry("modelKey", wf.getModelKey()), Map.entry("existingToBank", ev.etb()),
+                        Map.entry("priorApplications", ev.priorApplications()),
+                        Map.entry("suggested", made.size()), Map.entry("skipped", skipped),
+                        Map.entry("evidence", ev.summary()), Map.entry("advisory", true),
+                        Map.entry("compositeBefore", compositeBefore),
+                        Map.entry("compositeAfter", compositeAfter)));
 
         return new AutofillResult(reference, ev.etb(), ev.priorApplications(), made.size(), skipped,
                 ev.summary(), notes, made.stream().map(QuestionnaireService::toView).toList(),
@@ -476,11 +488,13 @@ public class QuestionnaireAutofillService {
             s.setPdSnapshot(current.getPd());
         }
         QuestionnaireSuggestion saved = suggestions.save(s);
-        audit.ai(CAPABILITY, "QUESTIONNAIRE_SUGGESTED", "Application", wf.getApplicationReference(),
-                ("Advisory auto-fill for '%s' = '%s' (confidence %.2f, evidence %s: %s) — "
-                        + "not scored until a named human confirms")
+        audit.engine("QUESTIONNAIRE_SUGGESTED", "Application", wf.getApplicationReference(),
+                ("Advisory auto-fill for '%s' = '%s' (confidence %.2f, evidence %s: %s) — derived "
+                        + "deterministically from records on file, no model call; not scored until "
+                        + "a named human confirms")
                         .formatted(questionKey, String.valueOf(value), confidence, kind, String.valueOf(ref)),
-                Map.of("questionKey", questionKey, "value", String.valueOf(value),
+                Map.of("engine", CAPABILITY, "modelCall", false,
+                        "questionKey", questionKey, "value", String.valueOf(value),
                         "confidence", confidence, "provenanceKind", kind,
                         "provenanceRef", String.valueOf(ref), "advisory", true));
         return saved;

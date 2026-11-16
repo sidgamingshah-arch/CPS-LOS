@@ -18,7 +18,8 @@ WHAT IS ASSERTED, and what would have to break for each to fail:
   1. The probe definition really is `ratingModelOfRecord` — asserted on the resolved payload
      AND on the rendered model view. Without this the rest of the suite could pass against a
      merely-advisory model and prove nothing; if the flag stops being honoured the check fails.
-  2. `/suggest` really does produce an AI recommendation on the scored question (source AI,
+  2. `/suggest` really does produce a machine recommendation on the scored question (source
+     HEURISTIC — StandaloneScorer calls no model, and the trail says so,
      a recommended value, a grounded rationale). This is the non-vacuity guard: if the
      recommender ever stopped firing, sections 4-5 would be trivially true, so they are
      fenced by this.
@@ -228,7 +229,7 @@ check("the scorecard grade is NOT the probe model's grade (so a leak would be vi
 check("baseline carries a real PD", isinstance(pd0, (int, float)) and pd0 > 0, str(pd0))
 
 
-# ============================================================ 3. the AI recommendation
+# ============================================================ 3. the machine recommendation
 print("\n== 3. /suggest produces an AI RECOMMENDATION — not an answer, and no composite ==")
 st, view = call("POST", f"/risk/api/risk/{ref_a}/model/resolve", actor=ANALYST)
 view = must(st, view, "resolve model on A")
@@ -241,8 +242,8 @@ st, sg = call("POST", f"/risk/api/risk/{ref_a}/model/suggest", actor=ANALYST)
 sg = must(st, sg, "suggest on A")
 qa = question(sg)
 # NON-VACUITY: the recommender really did fire on the scored question.
-check("the scored question carries an AI-sourced recommendation",
-      qa.get("answerSource") == "AI" and qa.get("recommendedValue") == OPTION_LABEL
+check("the scored question carries a machine-sourced recommendation",
+      qa.get("answerSource") == "HEURISTIC" and qa.get("recommendedValue") == OPTION_LABEL
       and bool(qa.get("rationale")),
       f"src={qa.get('answerSource')} rec={qa.get('recommendedValue')} "
       f"rationale={str(qa.get('rationale'))[:60]}")
@@ -258,19 +259,28 @@ check("the withheld composite NAMES the question holding it (absent, not zero)",
       sg.get("heldQuestions") == [QKEY], str(sg.get("heldQuestions")))
 check("and the same question is listed as awaiting a named human",
       sg.get("outstandingRecommendations") == [QKEY], str(sg.get("outstandingRecommendations")))
-check("the model is not valid for confirmation (an AI value satisfies no mandatory question)",
+check("the model is not valid for confirmation (a recommendation satisfies no mandatory question)",
       sg.get("valid") is False and any("Credit view" in e for e in sg.get("errors") or []),
       f"valid={sg.get('valid')} errors={sg.get('errors')}")
-ai_events = [e for e in events(ref_a) if e.get("eventType") == "MODEL_SUGGESTED"]
-check("the suggest run is stamped on the trail as an AI act",
-      len(ai_events) >= 1 and all(e.get("actorType") == "AI" for e in ai_events),
-      str([(e.get("actorType")) for e in ai_events]))
+# ATTRIBUTION, asserted here so this suite cannot be satisfied by mislabelling the trail. The
+# recommender is StandaloneScorer, a deterministic Java function that calls no model, so
+# MODEL_SUGGESTED is SYSTEM/engine with modelCall false. The HOLD above is what governs the
+# figure; this check governs what the trail is allowed to claim happened. Both, not either.
+sug_events = [e for e in events(ref_a) if e.get("eventType") == "MODEL_SUGGESTED"]
+check("the suggest run is on the trail, attributed to the deterministic engine and NOT to AI",
+      len(sug_events) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in sug_events)
+      and all((e.get("detail") or {}).get("modelCall") is False for e in sug_events),
+      str([(e.get("actor"), e.get("actorType")) for e in sug_events]))
+check("the trail states the composite is HELD pending a named human",
+      all((e.get("detail") or {}).get("compositeHeld") is True for e in sug_events),
+      str([(e.get("detail") or {}).get("compositeHeld") for e in sug_events]))
 
 
 # ============================================================ 4. the autonomy boundary at confirm
-print("\n== 4. /model/confirm refuses the pure-AI instance with 403 (autonomy, not 400) ==")
+print("\n== 4. /model/confirm refuses the un-adopted instance with 403 (autonomy, not 400) ==")
 st, blocked = call("POST", f"/risk/api/risk/{ref_a}/model/confirm", actor=OFFICER)
-check("confirm on a pure-AI instance -> 403 forbiddenAutonomy", st == 403, f"HTTP {st} {blocked}")
+check("confirm on an un-adopted instance -> 403 forbiddenAutonomy", st == 403, f"HTTP {st} {blocked}")
 check("the refusal names the unadopted recommendation",
       QKEY in json.dumps(blocked, default=str), str(blocked)[:200])
 st, after = call("GET", f"/risk/api/risk/{ref_a}/model")
@@ -383,7 +393,7 @@ call("POST", f"/risk/api/risk/{ref_b}/model/resolve", actor=ANALYST)
 st, bsg = call("POST", f"/risk/api/risk/{ref_b}/model/suggest", actor=ANALYST)
 bsg = must(st, bsg, "suggest on B")
 check("B also holds its composite after the AI run",
-      bsg["compositeHeld"] is True and question(bsg).get("answerSource") == "AI",
+      bsg["compositeHeld"] is True and question(bsg).get("answerSource") == "HEURISTIC",
       f"held={bsg.get('compositeHeld')} src={question(bsg).get('answerSource')}")
 # An UNADOPTED recommendation carries no stamp, so blanking it simply removes it — no value is
 # left behind and nothing is outstanding. Re-running /suggest restores it for the discard probe.

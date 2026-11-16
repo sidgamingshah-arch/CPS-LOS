@@ -24,8 +24,9 @@ import java.util.TreeMap;
  * hazard (the questionnaire's completeness/visibility view would stop agreeing with the
  * engine's own scoring). Read-only: it never writes and never audits.</p>
  *
- * <h2>AI rows are a SECOND PROJECTION, not part of the answer set</h2>
- * <p>A {@code source = "AI"} row holds a <b>recommendation</b>, not an answer. This reader
+ * <h2>Machine-proposed rows are a SECOND PROJECTION, not part of the answer set</h2>
+ * <p>A {@code source = "AI"} or {@code source = "HEURISTIC"} row holds a <b>recommendation</b>,
+ * not an answer. This reader
  * routes such rows into {@link State#recommended()} and <b>never</b> into
  * {@link State#scalar()} / {@link State#iterCounts()} / {@link State#iterItems()} — the
  * three maps every deterministic evaluator reads. That is the whole guarantee, and it is a
@@ -45,8 +46,15 @@ import java.util.TreeMap;
 @Component
 public class AnswerSnapshot {
 
-    /** {@link ModelAnswer#getSource()} value marking a row as an AI recommendation. */
+    /** {@link ModelAnswer#getSource()} value marking a row as a genuine model recommendation. */
     public static final String SOURCE_AI = "AI";
+    /**
+     * {@link ModelAnswer#getSource()} value marking a row as scored by a deterministic Java
+     * heuristic ({@link StandaloneScorer}) rather than by a model call. Treated as a
+     * RECOMMENDATION exactly like {@link #SOURCE_AI} — see {@link #isRecommendation} — because
+     * what makes a value need a human is that no human proposed it, not which kind of machine did.
+     */
+    public static final String SOURCE_HEURISTIC = "HEURISTIC";
     /** {@link ModelAnswer#getSource()} value marking a row as a named human's own answer. */
     public static final String SOURCE_HUMAN = "HUMAN";
     /** {@link ModelAnswer#getSource()} value marking a row as a module-sourced datapoint. */
@@ -58,9 +66,27 @@ public class AnswerSnapshot {
         this.answers = answers;
     }
 
-    /** True for the provenance that makes a row a recommendation rather than an answer. */
+    /**
+     * True for the provenance that makes a row a RECOMMENDATION rather than an answer.
+     *
+     * <p>Both machine provenances qualify, and the distinction between them is deliberately not
+     * load-bearing here. {@link #SOURCE_AI} is a model recommendation; {@link #SOURCE_HEURISTIC}
+     * is {@link StandaloneScorer}, a deterministic Java function over the deal's own figures with
+     * no model call anywhere in it. They differ in what the audit trail must say — claiming a
+     * model acted when none did is fabricated evidence, so the heuristic path stamps
+     * {@code audit.engine} with {@code modelCall: false} — but they do NOT differ in what the
+     * scorer may consume. The reason a machine-proposed value is held out of the answer set is
+     * that <em>no human proposed it</em>; a Java heuristic over {@code gradeStrength} is no more a
+     * credit judgement someone made than a model's output is. Being deterministic makes it
+     * reproducible, not authorised.</p>
+     *
+     * <p>Widening this one predicate is what gives a heuristic row every governance rule the
+     * engine already applies to a model recommendation: it stays out of {@code scalar}, it cannot
+     * satisfy a mandatory question, it withholds the composite, it may not overwrite a human
+     * answer, and a human writing over it is recorded as an adoption.</p>
+     */
     public static boolean isRecommendation(String source) {
-        return SOURCE_AI.equalsIgnoreCase(source);
+        return SOURCE_AI.equalsIgnoreCase(source) || SOURCE_HEURISTIC.equalsIgnoreCase(source);
     }
 
     /**

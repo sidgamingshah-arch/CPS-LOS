@@ -14,9 +14,21 @@ import java.util.List;
  * a 0-100 score + a rationale grounded on the deal's authoritative grade and the
  * spread-derived ratios, so every recommendation is explainable, never invented.
  *
- * <p>Deterministic LLM stand-in at the platform boundary (same posture as the
- * other AI surfaces). Advisory only — a human reviews/overrides, and the score
- * never moves the authoritative grade.</p>
+ * <h2>THIS IS NOT AN AI CAPABILITY — attribute it accordingly</h2>
+ * <p>Every branch below is a Java {@code String.contains(..)} on the question key plus fixed
+ * additive weights over figures already on the deal. No model is called, no prompt is sent, and
+ * nothing here depends on {@code helix.llm.*}: it is a pure, reproducible function of
+ * {@code (question key, CreditInputsDto, gradeStrength)}. Its output must therefore be stamped
+ * {@code audit.engine(..)} ({@code actorType = SYSTEM}), <b>never</b> {@code audit.ai(..)}. On a
+ * platform whose central claim is that the append-only trail distinguishes HUMAN / AI / SYSTEM, a
+ * false AI attribution is worse than none — it manufactures evidence of a model decision that
+ * never happened, and an examiner would read it as proof of exactly the thing the platform
+ * promises does not occur. Recorded capability names on this path must not imply a model either.
+ * If this is ever genuinely replaced by a model call, the attribution moves back to
+ * {@code audit.ai(..)} <i>in the same change</i>.</p>
+ *
+ * <p>Advisory only — a human reviews/overrides, and the score never moves the authoritative
+ * grade.</p>
  */
 @Component
 public class StandaloneScorer {
@@ -49,6 +61,17 @@ public class StandaloneScorer {
             s += apply(drivers, "LARGE_CORPORATE".equalsIgnoreCase(in.segment())
                     || "MID_CORPORATE".equalsIgnoreCase(in.segment()), +8, -5, "segment " + in.segment());
         } else if (key.contains("financial") || key.contains("liquidity") || key.contains("flexibility")) {
+            // NOTE on the `> 0` guards below — they are LOAD-BEARING, not sloppiness, and they are
+            // deliberately NOT changed to a presence test the way ModuleSourceResolver's were.
+            // in.ratio(..) collapses absent to 0.0, and unlike the resolver this method has no
+            // spreadConfirmed gate, so for a deal with no spread it sees the all-zero degenerate
+            // ratio set that StandardRatios.compute(Map.of()) emits. The guards are what stop that
+            // set from scoring. The cost is the ABSENT-vs-ZERO inversion in miniature: a borrower
+            // whose CURRENT_RATIO or DSCR is genuinely 0 escapes its penalty, and one whose net
+            // leverage is genuinely 0 forgoes its +8. Removing the guards would trade that for the
+            // worse error of scoring a deal with no financials at all, so the honest fix is upstream
+            // (StandardRatios must distinguish an undefined ratio from a zero one) and not here —
+            // see ModuleSourceResolver's KNOWN RESIDUAL note. Reported, deliberately not guessed.
             double cr = in.ratio("CURRENT_RATIO");
             double dscr = in.ratio("DSCR");
             double lev = in.ratio("NET_LEVERAGE");
@@ -69,7 +92,7 @@ public class StandaloneScorer {
         }
         double clamped = Math.max(0, Math.min(100, s));
         String prompt = q.source() != null && q.source().prompt() != null ? q.source().prompt() : null;
-        String rationale = "Recommended %.0f/100 for '%s' driven by: %s. Grounded in the deal's authoritative grade and spread-derived ratios; advisory only.%s"
+        String rationale = "Recommended %.0f/100 for '%s' driven by: %s. Grounded in the deal's authoritative grade and spread-derived ratios — deterministic heuristic, no model was called; advisory only.%s"
                 .formatted(clamped, q.label(),
                         drivers.isEmpty() ? "baseline (no strong signals)" : String.join("; ", drivers),
                         prompt == null ? "" : " [per model prompt]");

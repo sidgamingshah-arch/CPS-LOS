@@ -217,10 +217,15 @@ public class ProjectionService {
                         + "industry feed / peer statistics / historical trend (PROJECTION_TEMPLATE).",
                 "Deterministic RNG seeded from the deal reference — the same deal reproduces the same bands.",
                 "Advisory only: the authoritative rating / capital / pricing are not read into or moved by this simulation.");
-        audit.ai("monte-carlo-projection", "MONTE_CARLO_SIMULATED", "Application", reference,
-                "Ran %d Monte-Carlo iterations (%s v%d): final-year DSCR P50 %.2f, P(DSCR<1) %.1f%%"
+        // ATTRIBUTION: a seeded Monte-Carlo simulation is a DETERMINISTIC computation — the notes
+        // above say so ("the same deal reproduces the same bands") and the suite asserts it. No
+        // model is called anywhere in this method, so the trail records SYSTEM/engine, not AI.
+        audit.engine("MONTE_CARLO_SIMULATED", "Application", reference,
+                ("Ran %d Monte-Carlo iterations (%s v%d): final-year DSCR P50 %.2f, P(DSCR<1) %.1f%% "
+                        + "— deterministic seeded simulation, no model call")
                         .formatted(iters, t.templateKey(), t.version(), percentile(dscr, 0.50), breachProb * 100),
-                Map.of("iterations", iters, "seed", seed, "dscrP50", percentile(dscr, 0.50),
+                Map.of("engine", "monte-carlo-projection", "modelCall", false,
+                        "iterations", iters, "seed", seed, "dscrP50", percentile(dscr, 0.50),
                         "breachProbability", breachProb, "templateKey", t.templateKey()));
 
         return new MonteCarloView(reference, t.templateKey(), t.version(), t.horizonYears(), iters, seed, true,

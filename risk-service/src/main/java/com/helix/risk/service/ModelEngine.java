@@ -206,7 +206,8 @@ public class ModelEngine {
      * Produces the governed AI pre-fill. Module-sourced parameters are pulled from the deal's
      * own live datapoints and land as real {@code SYSTEM} answers (a deterministic copy of an
      * authoritative figure). Standalone judgmental parameters are RECOMMENDED: they land as
-     * {@code AI} rows, which {@link AnswerSnapshot} keeps out of the answer set entirely, so
+     * {@code HEURISTIC} rows (a Java heuristic, not a model call), which
+     * {@link AnswerSnapshot} keeps out of the answer set entirely, so
      * this call cannot move the composite on its own — it withholds it instead.
      */
     @Transactional
@@ -244,8 +245,14 @@ public class ModelEngine {
                     StandaloneScorer.Recommendation rec = standaloneScorer.recommend(q, in, gradeStrength);
                     String value = q.dropdown() ? closestOption(q, rec.score()) : null;
                     if (value != null) {
+                        // HEURISTIC, not AI: StandaloneScorer is a deterministic Java function
+                        // over the deal's own figures — no model is called — so neither the screen,
+                        // the API nor the trail may call this an AI answer. It is still a
+                        // RECOMMENDATION (AnswerSnapshot.isRecommendation covers both machine
+                        // provenances), so it stays out of the scored set and withholds the
+                        // composite until a named human adopts it: nobody proposed this value.
                         Write w = upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
-                                AnswerSnapshot.SOURCE_AI, null, rec.rationale());
+                                AnswerSnapshot.SOURCE_HEURISTIC, null, rec.rationale());
                         if (w == Write.REFUSED_HUMAN_OWNED) humanPreserved++;
                         else if (w == Write.WRITTEN) standaloneRecommended++;
                     }
@@ -256,16 +263,26 @@ public class ModelEngine {
         wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
-        audit.ai("model-scoring", "MODEL_SUGGESTED", "Application", reference,
-                ("Auto-scored: %d module-sourced answer(s) + %d standalone recommendation(s), "
-                        + "%d human answer(s) preserved; composite %s — authoritative grade %s unchanged")
+        // ATTRIBUTION: no model is called anywhere on this path. Module-sourced parameters are
+        // read verbatim from the figure their owning module published, and standalone parameters
+        // are scored by StandaloneScorer, a Java heuristic. So the append-only trail records
+        // SYSTEM/engine; stamping audit.ai here would fabricate evidence of a model decision that
+        // never happened. Note what this does NOT soften: the recommendations are still held out
+        // of the answer set and the composite is still WITHHELD until a named human adopts each
+        // one. Honest attribution and the human gate are separate guarantees, and the detail below
+        // carries both so the trail shows a reader exactly what is still awaiting a person.
+        audit.engine("MODEL_SUGGESTED", "Application", reference,
+                ("Auto-scored deterministically: %d module-sourced answer(s) + %d heuristic "
+                        + "recommendation(s), %d human answer(s) preserved; composite %s — "
+                        + "authoritative grade %s unchanged. No model call.")
                         .formatted(moduleFilled, standaloneRecommended, humanPreserved,
                                 view.compositeHeld()
                                         ? "HELD pending human adoption of " + view.heldQuestions().size()
                                                 + " recommendation(s)"
                                         : "%s (%.1f)".formatted(view.compositeBand(), view.compositeScore()),
                                 rating == null ? "n/a" : rating.getFinalGrade()),
-                Map.of("moduleFilled", moduleFilled, "standaloneRecommended", standaloneRecommended,
+                Map.of("engine", "standalone-heuristic-scoring", "modelCall", false,
+                        "moduleFilled", moduleFilled, "standaloneRecommended", standaloneRecommended,
                         "humanAnswersPreserved", humanPreserved,
                         "composite", view.compositeScore(), "band", view.compositeBand(),
                         "compositeHeld", view.compositeHeld(),
