@@ -68,6 +68,17 @@ public class ModelAnswer {
      * HUMAN / AI / SYSTEM trail exists to make impossible. They are NOT kept apart for scoring:
      * determinism makes a value reproducible, not authorised, and neither was proposed by a
      * human.</p>
+     *
+     * <p><b>Rows written before this distinction existed are deliberately NOT backfilled.</b> They
+     * read {@code AI}, and on today's code every one of them was almost certainly produced by
+     * StandaloneScorer, so {@code HEURISTIC} would be the truthful label — but "almost certainly"
+     * is not a basis for rewriting a provenance. If any earlier version ever did route a genuine
+     * model output through this column, a blanket rewrite would erase a TRUE attribution of a model
+     * decision, which is the same class of error as the false one being fixed and the worse
+     * direction to get wrong. Nothing is lost by leaving them: both values are recommendations to
+     * {@link com.helix.risk.model.AnswerSnapshot#isRecommendation}, so every gate treats the old
+     * rows exactly as it treats new ones, and the only residue is a cosmetic split in how two
+     * historical rows describe themselves. A provenance you cannot verify is not one to restate.</p>
      */
     @Column(length = 10)
     private String source;

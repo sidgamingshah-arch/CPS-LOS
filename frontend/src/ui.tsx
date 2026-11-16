@@ -64,11 +64,19 @@ export function statusTone(status?: string): string {
   return "info";
 }
 
-export function Button({ children, onClick, kind = "", disabled, busy }: {
-  children: React.ReactNode; onClick?: () => void; kind?: string; disabled?: boolean; busy?: boolean;
+export function Button({ children, onClick, kind = "", disabled, busy, title }: {
+  children: React.ReactNode; onClick?: () => void; kind?: string; disabled?: boolean;
+  busy?: boolean;
+  /**
+   * Hover text. Worth having on the shared control rather than per-screen: a DISABLED button
+   * explains nothing by itself, and the most common reason to disable one here is a governance
+   * gate ("a named human must adopt or discard N recommendation(s) first") that the user can
+   * act on once they know it.
+   */
+  title?: string;
 }) {
   return (
-    <button className={`btn ${kind}`} onClick={onClick} disabled={disabled || busy}>
+    <button className={`btn ${kind}`} onClick={onClick} disabled={disabled || busy} title={title}>
       {busy ? "Working…" : children}
     </button>
   );

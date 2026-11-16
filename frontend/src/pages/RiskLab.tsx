@@ -1348,7 +1348,16 @@ function ModelCard({ refValue, grade, model }: {
             Discard
           </Button>
         )}
-        <Button kind="subtle" busy={busy} disabled={busy || !v.valid}
+        {/* Gated on the OUTSTANDING RECOMMENDATIONS as well as on `valid`, because those are two
+            different refusals and only one of them shows up in `valid`. A recommendation on a
+            question that is hidden, unscored or no longer defined leaves `valid` true while the
+            server still answers 403 on the autonomy boundary -- so the button rendered live and
+            was guaranteed to fail, for a reason the card right below it was already explaining. */}
+        <Button kind="subtle" busy={busy}
+          disabled={busy || !v.valid || heldKeys.length > 0}
+          title={heldKeys.length > 0
+            ? `A named human must adopt or discard ${heldKeys.length} recommendation(s) first`
+            : !v.valid ? "Unmet constraints" : "Confirm this model"}
           onClick={() => run(() => models.confirm(refValue, actor), "Model confirmed")}>
           Confirm model
         </Button>

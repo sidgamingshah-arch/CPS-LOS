@@ -236,6 +236,25 @@ public class RiskService {
         // Always written, count 0 included, so that an absent block (a row scored before this
         // provenance existed) can never be mistaken for a withdrawal-free scoring run.
         breakdown.put("supersededModifiers", withdrawn.detail());
+        // The FOOTING the ratios behind this grade were computed on. Origination publishes the
+        // ratio set on an ANNUALISED basis -- a six-month stub's flows scaled x2.0 -- because those
+        // are the ratios the grade and the covenant norms are set against. A grade derived that way
+        // is a materially different statement from one derived from a full audited year, and
+        // nothing on the rating said which it was: risk-service received latestPeriodMonths and
+        // latestAnnualisationFactor and then read neither, so the provenance stopped at the service
+        // boundary and the credit paper could not explain its own figures.
+        //
+        // Always written, unknown included, under the same discipline as the block above: an absent
+        // key must never be mistakable for "this grade came off a clean full year". `known` false is
+        // a deal whose spread predates the provenance, which is a different fact from a factor of
+        // 1.0, and conflating the two is exactly the absent-is-not-zero error this codebase keeps
+        // paying for elsewhere.
+        Map<String, Object> footing = new LinkedHashMap<>();
+        footing.put("known", in.annualisationKnown());
+        footing.put("periodMonths", in.latestPeriodMonths());
+        footing.put("annualisationFactor", in.latestAnnualisationFactor());
+        footing.put("annualised", in.annualised());
+        breakdown.put("ratioFooting", footing);
 
         Rating rating = new Rating();
         rating.setApplicationReference(reference);
@@ -303,9 +322,11 @@ public class RiskService {
      *       because (1) and (2) were both evaluated when the instance was last written: an instance
      *       confirmed BEFORE AI answers were excluded from the scored set sits in the database
      *       already CONFIRMED and already carrying a non-zero composite computed from AI values,
-     *       and only looking at the rows can see that. This is the check that makes "AI never
-     *       produces a credit-consequential figure" true of data already on disk, and not merely of
-     *       data written from here on.</li>
+     *       and only looking at the rows can see that. This is the check that makes "a machine
+     *       never produces a credit-consequential figure" true of data already on disk, and not
+     *       merely of data written from here on — so it tests the PREDICATE
+     *       ({@link AnswerSnapshot#isRecommendation}) and not one source string, which is what
+     *       keeps it honest across a change to what the machine sources are called.</li>
      * </ol>
      */
     private ModelInstance modelOfRecordInstance(String reference, CreditInputsDto in) {
@@ -314,13 +335,24 @@ public class RiskService {
             if (rm == null || !ModelDefs.parse(rm.payload()).ratingModelOfRecord()) return null;
             ModelInstance mi = modelInstances.findByApplicationReference(reference).orElse(null);
             if (mi == null || !"CONFIRMED".equals(mi.getStatus()) || mi.getCompositeScore() <= 0) return null;
-            List<ModelAnswer> aiSourced = modelAnswers.findByInstanceIdAndSourceOrderByIdAsc(
-                    mi.getId(), AnswerSnapshot.SOURCE_AI);
-            if (!aiSourced.isEmpty()) {
-                log.warn("model instance {} for {} still carries {} AI-sourced answer(s) {}; refusing it "
-                                + "as the grade of record — scorecard fallback",
-                        mi.getId(), reference, aiSourced.size(),
-                        aiSourced.stream().map(ModelAnswer::getQuestionKey).toList());
+            // EVERY machine provenance, tested through AnswerSnapshot.isRecommendation rather than
+            // by querying one source string. A query for "AI" alone would have gone quietly blind
+            // the moment /suggest started writing HEURISTIC -- which is the truthful label for
+            // StandaloneScorer, since it calls no model -- and this is the one layer that is
+            // evaluated when the instance is READ rather than when it is written, so it is exactly
+            // the layer that must still be right about rows some earlier version put on disk. A
+            // value-less row is not a carrier: it holds provenance for a slot that is now empty.
+            List<ModelAnswer> machineSourced = modelAnswers.findByInstanceIdOrderByIdAsc(mi.getId())
+                    .stream()
+                    .filter(a -> AnswerSnapshot.isRecommendation(a.getSource()))
+                    .filter(a -> a.getValueText() != null && !a.getValueText().isBlank())
+                    .toList();
+            if (!machineSourced.isEmpty()) {
+                log.warn("model instance {} for {} still carries {} machine-sourced answer(s) {} [{}]; "
+                                + "refusing it as the grade of record — scorecard fallback",
+                        mi.getId(), reference, machineSourced.size(),
+                        machineSourced.stream().map(ModelAnswer::getQuestionKey).toList(),
+                        machineSourced.stream().map(ModelAnswer::getSource).distinct().toList());
                 return null;
             }
             return mi;
