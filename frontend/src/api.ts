@@ -619,8 +619,10 @@ export const docs = {
     call<any>(`/decision/api/docs/${id}/clauses/${encodeURIComponent(clauseRef)}/edit`, "POST", body, actor),
   confirm: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/docs/${id}/confirm`, "POST", body, actor),
-  withdraw: (id: number, actor: string) =>
-    call<any>(`/decision/api/docs/${id}/withdraw`, "POST", undefined, actor),
+  // A confirm-locked document needs a reason (>= 10 chars) and a third named human —
+  // neither its generator nor its confirmer may unwind the sign-off. A DRAFT needs neither.
+  withdraw: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/docs/${id}/withdraw`, "POST", body, actor),
 };
 
 // ---- AI narrative commentary ----
