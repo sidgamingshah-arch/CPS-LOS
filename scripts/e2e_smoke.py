@@ -1217,6 +1217,94 @@ st, lock = call("POST", f"/decision/api/docs/{doc_id}/clauses/covenants/edit",
                 {"text": "should be blocked"}, actor="cad.officer")
 check("confirmed doc is locked from clause edits (409)", lock is not None and st == 409, f"{st}")
 
+print("== 38b. Withdrawal authority — unwinding a confirm-lock needs MORE than confirming did ==")
+# Confirmation above was a two-human act (cad.officer generated, credit.officer confirmed).
+# Withdrawal destroys the product of that act, so NEITHER party to it may perform the unwind —
+# otherwise whichever of the two moves last undoes the other unilaterally and the maker-checker
+# requirement is decorative. A confirmed document is withdrawn by a THIRD named human, with a
+# recorded reason. A DRAFT is different: nothing has been signed off, so anyone named may bin it.
+WD_REASON = "counterparty withdrew the mandate; this letter was confirmed in error"
+# (a) The confirmer may not reverse their own sign-off (the platform's R9-G precedent).
+st, w_self = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {"reason": WD_REASON},
+                  actor="credit.officer")
+check("the confirmer cannot withdraw the document they confirmed (SoD, 403)",
+      st == 403 and "may not also" in ((w_self or {}).get("message") or ""), f"{st} {w_self}")
+# (b) THE DEFECT: withdraw had no SoD at all, so the GENERATOR could unwind a different
+#     human's confirmation unilaterally. forbiddenAutonomy (403) — not a generic 400.
+st, w_maker = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {"reason": WD_REASON},
+                   actor="cad.officer")
+check("the generator cannot withdraw a document another human confirmed (403 autonomy, not 400)",
+      st == 403 and "two-human act" in ((w_maker or {}).get("message") or ""), f"{st} {w_maker}")
+# (c) A human gate must name a human: an unnamed actor is refused in the SERVICE (403), not
+#     bounced by header binding (400) and not silently defaulted to a fabricated principal.
+st, w_anon = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {"reason": WD_REASON}, actor="")
+check("an unnamed actor cannot withdraw a document (403, not 400)",
+      st == 403 and "named actor" in ((w_anon or {}).get("message") or ""), f"{st} {w_anon}")
+# The three refusals must have left the authoritative record exactly as the confirmation left it.
+st, still = call("GET", f"/decision/api/docs/{doc_id}")
+check("every refused withdrawal left the document CONFIRMED and unwithdrawn",
+      st == 200 and still["status"] == "CONFIRMED" and still["confirmedBy"] == "credit.officer"
+      and still.get("withdrawnBy") is None and still.get("withdrawnAt") is None
+      and still.get("withdrawReason") is None,
+      f"{still.get('status')} / {still.get('withdrawnBy')} / {still.get('withdrawReason')}")
+# (d) Even the right human must say WHY — a completed sign-off is never silently unwound.
+st, w_bare = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {}, actor="credit.head")
+check("a confirmed document is not withdrawn without a recorded reason (409)",
+      st == 409 and "reason" in ((w_bare or {}).get("message") or ""), f"{st} {w_bare}")
+st, w_token = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {"reason": "oops"}, actor="credit.head")
+check("a token reason is refused too (409)", st == 409, f"{st} {w_token}")
+# (e) THE ROUTE OUT: a document confirmed in error is not trapped — a third named human
+#     withdraws it, and the unwind is recorded on the row itself.
+st, w_ok = call("POST", f"/decision/api/docs/{doc_id}/withdraw", {"reason": WD_REASON}, actor="credit.head")
+check("a THIRD named human may withdraw the confirmed document (200 -> WITHDRAWN)",
+      st == 200 and w_ok["status"] == "WITHDRAWN" and w_ok["withdrawnBy"] == "credit.head"
+      and w_ok["withdrawReason"] == WD_REASON and w_ok.get("withdrawnAt") is not None, f"{st} {w_ok}")
+check("the unwound sign-off is still named on the record (generator AND confirmer survive)",
+      w_ok["generatedBy"] == "cad.officer" and w_ok["confirmedBy"] == "credit.officer"
+      and w_ok.get("confirmedAt") is not None,
+      f"{w_ok.get('generatedBy')} / {w_ok.get('confirmedBy')}")
+# (f) WITHDRAWN is terminal: a second withdrawal cannot overwrite who unwound it, or why.
+st, w_again = call("POST", f"/decision/api/docs/{doc_id}/withdraw",
+                   {"reason": "a second bite at the very same cherry"}, actor="cad.l1")
+check("a WITHDRAWN document cannot be withdrawn again (409)",
+      st == 409 and "already WITHDRAWN" in ((w_again or {}).get("message") or ""), f"{st} {w_again}")
+st, wfinal = call("GET", f"/decision/api/docs/{doc_id}")
+check("the first withdrawer and reason survive the refused re-withdrawal",
+      wfinal["withdrawnBy"] == "credit.head" and wfinal["withdrawReason"] == WD_REASON,
+      f"{wfinal.get('withdrawnBy')} / {wfinal.get('withdrawReason')}")
+# (g) The unwind is an audited HUMAN act that names the sign-off it destroyed — and the three
+#     refusals above stamped NOTHING (exactly one DOCUMENT_WITHDRAWN for this document).
+st, wd_aud = call("GET", f"/decision/api/audit/subject?type=GeneratedDocument&id={doc_id}")
+wd_evts = [e for e in (wd_aud or []) if e.get("eventType") == "DOCUMENT_WITHDRAWN"]
+check("exactly one DOCUMENT_WITHDRAWN, stamped HUMAN by the withdrawer",
+      st == 200 and len(wd_evts) == 1 and wd_evts[0]["actor"] == "credit.head"
+      and wd_evts[0]["actorType"] == "HUMAN",
+      f"{st} {[(e.get('actor'), e.get('actorType')) for e in wd_evts]}")
+wd_detail = (wd_evts[0].get("detail") or {}) if wd_evts else {}
+check("the withdrawal event records WHOSE sign-off was unwound, and why",
+      wd_detail.get("unwoundSignOff") is True and wd_detail.get("withdrawnFrom") == "CONFIRMED"
+      and wd_detail.get("confirmedBy") == "credit.officer"
+      and wd_detail.get("generatedBy") == "cad.officer" and wd_detail.get("reason") == WD_REASON,
+      str(wd_detail))
+# (h) A DRAFT carries no sign-off, so its own generator may withdraw it with no reason. This is
+#     the half of the rule that keeps it a GATE and not a ban: the route out stays open.
+st, draft2 = call("POST", f"/decision/api/docs/applications/{ref}/generate",
+                  {"templateKey": "FACILITY_AGREEMENT", "variables": {}}, actor="cad.officer")
+check("a second document generates in DRAFT", st == 200 and draft2["status"] == "DRAFT", f"{st}")
+doc2_id = draft2["id"]
+st, wd2 = call("POST", f"/decision/api/docs/{doc2_id}/withdraw", {}, actor="cad.officer")
+check("a DRAFT may be withdrawn by its own generator, with no reason (200)",
+      st == 200 and wd2["status"] == "WITHDRAWN" and wd2["withdrawnBy"] == "cad.officer", f"{st} {wd2}")
+check("an ABSENT withdrawal reason is recorded as absent, not as an empty string",
+      wd2.get("withdrawReason") is None and wd2.get("confirmedBy") is None,
+      f"{wd2.get('withdrawReason')!r} / {wd2.get('confirmedBy')!r}")
+st, wd2_aud = call("GET", f"/decision/api/audit/subject?type=GeneratedDocument&id={doc2_id}")
+wd2_evts = [e for e in (wd2_aud or []) if e.get("eventType") == "DOCUMENT_WITHDRAWN"]
+check("a draft withdrawal is stamped as unwinding NO sign-off",
+      len(wd2_evts) == 1 and (wd2_evts[0].get("detail") or {}).get("unwoundSignOff") is False
+      and (wd2_evts[0].get("detail") or {}).get("withdrawnFrom") == "DRAFT",
+      str([e.get("detail") for e in wd2_evts]))
+
 print("== 39. AI narrative commentary (grounded · advisory · human-confirm) ==")
 sections = ["industry_outlook", "management_quality", "financial_commentary",
             "structure_commentary", "risk_commentary"]

@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Document generation (PRD: template-driven proposal/facility-letter generation
@@ -36,11 +37,26 @@ import java.util.Map;
  * Confirmation records human accountability for the final wording; the document is
  * never auto-issued and is governance-only — it does <b>not</b> alter spreads,
  * rating, capital, or limits.
+ *
+ * <p>The lifecycle is {@code DRAFT → CONFIRMED → (WITHDRAWN)}. Clause surgery is DRAFT-only;
+ * confirmation is a two-human act (maker &ne; checker); and withdrawal — the only transition that
+ * unwinds that act — is gated to match, see {@link #withdraw}.
  */
 @Service
 public class DocGenService {
 
     private static final List<String> ALLOWED_STATUS = List.of("DRAFT", "CONFIRMED", "ISSUED", "WITHDRAWN");
+
+    /**
+     * Statuses in which the document carries a completed human confirm-lock. Deliberately the same
+     * set as {@code DocumentVersionService.LOCKED_STATUSES} and
+     * {@code DocumentExecutionService.ENROLLABLE_SOURCE_STATUS}: one definition of "this document
+     * has been signed off" across the document lifecycle.
+     */
+    private static final Set<String> CONFIRM_LOCKED_STATUS = Set.of("CONFIRMED", "ISSUED");
+
+    /** Minimum withdrawal reason for a confirm-locked document; mirrors R9-G's supersede reason. */
+    private static final int MIN_WITHDRAW_REASON = 10;
 
     private final GeneratedDocumentRepository docs;
     private final UpstreamClient upstream;
@@ -399,8 +415,18 @@ public class DocGenService {
 
     // --------------------------------------------------- lifecycle
 
+    /**
+     * The human confirm-lock: a named human other than the generator accepts the final wording
+     * (maker &ne; checker, {@code 403} otherwise). A BLANK actor is refused — a name-equality SoD
+     * check is satisfied by an unnamed actor ({@code "".equalsIgnoreCase("cad.officer")} is false),
+     * so without this the two-human act could be completed anonymously and {@code audit.human}
+     * would stamp an empty name over it.
+     */
     @Transactional
     public GeneratedDocument confirm(Long docId, String comment, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to confirm a document");
+        }
         GeneratedDocument d = get(docId);
         if (!"DRAFT".equals(d.getStatus())) {
             throw ApiException.conflict("Document is " + d.getStatus());
@@ -420,13 +446,106 @@ public class DocGenService {
         return saved;
     }
 
+    /**
+     * Withdraws a document — the one transition that unwinds the confirm-lock.
+     *
+     * <h2>Who may withdraw, and why</h2>
+     * Confirmation is a <b>two-human act</b>: {@link #confirm} refuses a confirmer who is also the
+     * generator ({@code 403}). Withdrawal destroys the product of that joint act, so it may not be
+     * available to <b>either</b> party to it — otherwise the two-human requirement is decorative,
+     * since whichever of the two moves last can unilaterally undo the other. The rule is therefore:
+     *
+     * <ul>
+     *   <li><b>DRAFT</b> — any named actor may withdraw. Nothing human-gated has happened yet; a
+     *       draft is an audited AI-drafted suggestion, and withdrawing a stale one is housekeeping.
+     *       No reason is required.</li>
+     *   <li><b>CONFIRMED / ISSUED</b> — a THIRD named human: neither the confirmer nor the
+     *       generator ({@code 403} {@link ApiException#forbiddenAutonomy} for either), plus a
+     *       {@code reason} of at least {@value #MIN_WITHDRAW_REASON} characters ({@code 409}
+     *       otherwise). Withdrawing a confirmed document needs <b>strictly more</b> authority than
+     *       the confirmation did: the confirmation named two humans, so the unwind brings a third,
+     *       and the whole generate → confirm → withdraw round trip is three distinct names.</li>
+     *   <li><b>WITHDRAWN</b> — terminal ({@code 409}). Re-withdrawing would overwrite the recorded
+     *       withdrawer and reason and stamp a second {@code DOCUMENT_WITHDRAWN}, as if the document
+     *       had been signed off and unwound twice.</li>
+     * </ul>
+     *
+     * <p>A document confirmed in error is <b>not</b> trapped: this is a route out, not a
+     * prohibition — merely a named, reasoned, audited one. The alternative route (R9-G's governed
+     * supersede in {@code DocumentVersionService.commit}, which re-documents the deal under its own
+     * {@code supersedeReason} and its own SoD) is unaffected.</p>
+     *
+     * <p>Authority is checked BEFORE the reason: an actor who may not perform the act at all is told
+     * so whether or not they supplied a justification. (R9-G orders the two the other way round
+     * because there the presence of a reason is what selects the gate.)</p>
+     *
+     * <p>This also gates a lock bypass: a version chain's locked state is read from the LIVE source
+     * document's status, so an ungated withdraw let the GENERATOR flip a CONFIRMED source to
+     * WITHDRAWN alone and then regenerate over it with no {@code supersedeReason} and no second
+     * human — unwinding the R9-G gate from the side. That path now costs a third named human and a
+     * recorded reason. It is <b>gated, not eliminated</b>: a legitimately withdrawn source still
+     * leaves its chain reading unlocked, so a later {@code commit} supersedes it without R9-G's own
+     * reason. Whether a withdrawn source should keep its chain locked is
+     * {@code DocumentVersionService}'s call, not this one's — reported, not silently assumed.</p>
+     *
+     * <p>Nothing here moves an authoritative figure: withdrawal changes a document's status and
+     * writes no rating, pricing, limit or exposure.</p>
+     */
     @Transactional
-    public GeneratedDocument withdraw(Long docId, String actor) {
+    public GeneratedDocument withdraw(Long docId, String reason, String actor) {
+        if (actor == null || actor.isBlank()) {
+            // A human gate must name a human: audit.human with a blank actor makes the trail lie,
+            // and a blank actor also slides past every name-equality SoD check below.
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a document");
+        }
         GeneratedDocument d = get(docId);
+        if ("WITHDRAWN".equals(d.getStatus())) {
+            throw ApiException.conflict("Document " + docId + " is already WITHDRAWN"
+                    + (d.getWithdrawnBy() == null ? "" : " (by " + d.getWithdrawnBy() + ")"));
+        }
+        String trimmed = reason == null || reason.isBlank() ? null : reason.strip();
+        boolean locked = CONFIRM_LOCKED_STATUS.contains(d.getStatus());
+        String priorStatus = d.getStatus();
+        String confirmedBy = d.getConfirmedBy();
+        if (locked) {
+            if (actor.equalsIgnoreCase(confirmedBy)) {
+                throw ApiException.forbiddenAutonomy(("'%s' confirmed document %d (%s) and may not also "
+                        + "withdraw it — reversing a completed sign-off requires a different named human")
+                        .formatted(actor, docId, priorStatus));
+            }
+            if (actor.equalsIgnoreCase(d.getGeneratedBy())) {
+                throw ApiException.forbiddenAutonomy(("'%s' generated document %d, which %s confirmed, and may "
+                        + "not withdraw it — confirmation was a two-human act and neither party may unwind it "
+                        + "alone; a third named human must withdraw a confirmed document")
+                        .formatted(actor, docId, String.valueOf(confirmedBy)));
+            }
+            if (trimmed == null || trimmed.length() < MIN_WITHDRAW_REASON) {
+                throw ApiException.conflict(("Document %d is confirm-LOCKED (%s by %s) and will not be silently "
+                        + "withdrawn — pass a reason of at least %d characters to record why a completed "
+                        + "sign-off is being unwound")
+                        .formatted(docId, priorStatus, String.valueOf(confirmedBy), MIN_WITHDRAW_REASON));
+            }
+        }
         d.setStatus("WITHDRAWN");
+        d.setWithdrawnBy(actor);
+        d.setWithdrawnAt(Instant.now());
+        d.setWithdrawReason(trimmed);
         GeneratedDocument saved = docs.save(d);
+        // Absent facts are OMITTED, never stringified: a draft withdrawal has no confirmer and no
+        // reason, and a trail that said confirmedBy="null" would be asserting one.
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("templateKey", d.getTemplateKey());
+        meta.put("withdrawnFrom", priorStatus);
+        meta.put("unwoundSignOff", locked);
+        if (d.getGeneratedBy() != null) meta.put("generatedBy", d.getGeneratedBy());
+        if (confirmedBy != null) meta.put("confirmedBy", confirmedBy);
+        if (trimmed != null) meta.put("reason", trimmed);
         audit.human(actor, "DOCUMENT_WITHDRAWN", "GeneratedDocument", String.valueOf(docId),
-                "Withdrew " + d.getTitle(), Map.of());
+                locked
+                        ? "Withdrew %s — unwound the %s sign-off by %s".formatted(
+                                d.getTitle(), priorStatus, String.valueOf(confirmedBy))
+                        : "Withdrew draft " + d.getTitle(),
+                meta);
         return saved;
     }
 
