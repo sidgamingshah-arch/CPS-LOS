@@ -41,6 +41,17 @@ WHAT IS ASSERTED, and what would have to break for each to fail:
   7. SoD: the human who adopted may not also confirm (403). Section 10 proves this is scoped to
      ADOPTION — a purely human-answered model is still confirmable by the analyst who answered it.
   8. `/suggest` never overwrites a named human's answer (section 10).
+  9. NO CALL ORDER SILENTLY MOVES THE GRADE OF RECORD (section 8b, docs/KNOWN-DEFECTS.md D4).
+     Every mutating path set status = "DRAFT" unconditionally, so running Auto-score on the
+     CONFIRMED instance section 8 just made the grade of record set it back to DRAFT and the next
+     `/rate` dropped the authoritative grade to the scorecard — silently, with the old confirmedBy
+     still reported. Now `/suggest` and `/resolve` REFUSE 409 on a CONFIRMED instance (an
+     engine-stamped refresh cannot carry accountability for destroying a sign-off, and `/resolve`
+     carries no `X-Actor` at all), while a named human's own `/answer` / `/adopt` / `/discard`
+     clears the sign-off and stamps `MODEL_CONFIRMATION_WITHDRAWN` against them. Asserted in both
+     directions: the refusals leave grade/pd/modelScore byte-identical, and the audited withdrawal
+     really does drop the grade to the scorecard — so the refusals are load-bearing, not decorative,
+     and no deal is trapped (Auto-score works again once the confirmation is withdrawn).
 
 REPEATABILITY (this suite must pass twice against one database):
   * The MODEL_DEFINITION is authored under a FIXED recordKey with a FIXED selector. Master
@@ -387,6 +398,105 @@ check("the provenance names the confirming human and the model",
       mor.get("confirmedBy") == OFFICER and mor.get("modelKey") == MODEL_KEY, str(mor))
 check("the grade actually MOVED (so section 5's 'unchanged' was a governed unchanged)",
       r2["finalGrade"] != grade0, f"{grade0} -> {r2.get('finalGrade')}")
+
+
+# ================================= 8b. D4: no call order silently unwinds the grade of record
+# THE DEFECT (docs/KNOWN-DEFECTS.md D4): every mutating path in ModelEngine set status = "DRAFT"
+# UNCONDITIONALLY. Running Auto-score on the CONFIRMED instance section 8 just proved is the grade
+# of record therefore set it back to DRAFT, RiskService.modelOfRecordInstance stopped promoting the
+# composite (it promotes only while the instance reads CONFIRMED), and the next /rate dropped the
+# authoritative grade back to the scorecard. No warning, no refusal, and the screen that triggered
+# it reported "auto-scored". The instance even kept reporting its old confirmedBy, so the API showed
+# a DRAFT model signed by a human who had signed something else.
+#
+# ref_a is CONFIRMED and MODEL_OF_RECORD at exactly this point, which is the state the defect needs
+# and no earlier section leaves behind — so this runs here rather than in the fixture block, and it
+# books no deal (nothing a later section snapshots moves underneath it).
+print("\n== 8b. D4: /suggest and /resolve cannot silently unwind a CONFIRMED model of record ==")
+signed_grade, signed_pd, signed_score = r2["finalGrade"], r2["pd"], r2["modelScore"]
+
+st, unwind = call("POST", f"/risk/api/risk/{ref_a}/model/suggest", actor=ANALYST)
+# 409, not 403: the caller is not exceeding an autonomy boundary, the TARGET is in a state this
+# call may not act on. Pre-fix this was 200 and the grade of record moved.
+check("Auto-score on a CONFIRMED model-of-record instance is REFUSED 409",
+      st == 409, f"HTTP {st} {unwind}")
+check("the refusal names the human whose sign-off it would have destroyed",
+      st == 409 and OFFICER in json.dumps(unwind, default=str), str(unwind)[:300])
+check("and names the route out (a named human's own act on the instance)",
+      st == 409 and "model/answer" in json.dumps(unwind, default=str), str(unwind)[:300])
+
+st, after_refusal = call("GET", f"/risk/api/risk/{ref_a}/model")
+after_refusal = must(st, after_refusal, "read A after the refused auto-score")
+check("the refused call left the instance CONFIRMED by the same human",
+      after_refusal.get("status") == "CONFIRMED" and after_refusal.get("confirmedBy") == OFFICER,
+      f"{after_refusal.get('status')} {after_refusal.get('confirmedBy')}")
+
+# THE assertion the defect would fail: re-rating after the refused call must still read the model
+# of record, byte-identical. Pre-fix this read SCORECARD with a different grade and PD.
+st, r3 = call("POST", f"/risk/api/risk/{ref_a}/rate", actor="analyst.user")
+r3 = must(st, r3, "rate A after the refused auto-score")
+check("the grade of record is STILL the model of record (it did not fall back to the scorecard)",
+      source_of(r3) == "MODEL_OF_RECORD", str(source_of(r3)))
+check("finalGrade / pd / modelScore byte-identical to the signed composite",
+      r3["finalGrade"] == signed_grade and r3["pd"] == signed_pd and r3["modelScore"] == signed_score,
+      f"{signed_grade}/{signed_pd}/{signed_score} -> {r3['finalGrade']}/{r3['pd']}/{r3['modelScore']}")
+
+# /resolve is refused for a STRONGER reason: it deletes every answer the confirmation was given
+# against AND takes no X-Actor at all, so there is no name an unwind could be recorded against.
+st, rr = call("POST", f"/risk/api/risk/{ref_a}/model/resolve", actor=ANALYST)
+check("re-resolving a CONFIRMED instance is REFUSED 409 too", st == 409, f"HTTP {st} {rr}")
+st, still_conf = call("GET", f"/risk/api/risk/{ref_a}/model")
+check("re-resolve left the answers and the confirmation standing",
+      st == 200 and still_conf.get("status") == "CONFIRMED"
+      and question(still_conf).get("answer") == OPTION_LABEL,
+      f"{still_conf.get('status')} answer={question(still_conf).get('answer')}")
+
+# ---- the route out: a NAMED HUMAN may unwind it, and that is an audited, governed act.
+# This is the design choice the fix makes and justifies in code: /suggest and /resolve REFUSE
+# (an engine-stamped refresh cannot carry accountability for destroying a sign-off, and /resolve
+# has no actor at all), while answer/adopt/discard — which are already named-human acts — RECORD
+# the unwind instead of performing it silently. The platform's own precedent is
+# OriginationService.overrideCell clearing spreadConfirmed, one notch louder because what moves
+# here is the grade of record itself.
+st, withdrawn = call("POST", f"/risk/api/risk/{ref_a}/model/answer",
+                     {"answers": [{"questionKey": QKEY, "value": OPTION_LABEL}]}, actor=ANALYST)
+withdrawn = must(st, withdrawn, "named human re-answers the confirmed instance")
+check("a named human's own answer DOES take the instance back to DRAFT (no deal is trapped)",
+      withdrawn.get("status") == "DRAFT", str(withdrawn.get("status")))
+check("and the stale sign-off is CLEARED, not left standing on a DRAFT instance",
+      withdrawn.get("confirmedBy") is None, str(withdrawn.get("confirmedBy")))
+
+st, wev = call("GET", "/risk/api/audit?eventType=MODEL_CONFIRMATION_WITHDRAWN&limit=200")
+wev = [e for e in (wev if isinstance(wev, list) else [])
+       if (e.get("detail") or {}).get("applicationReference") == ref_a]
+check("the unwind is on the append-only trail as its own event type",
+      len(wev) >= 1, f"{len(wev)} MODEL_CONFIRMATION_WITHDRAWN events for {ref_a}")
+check("it is a named-HUMAN act, attributed to the human who caused it",
+      len(wev) >= 1 and all(e.get("actorType") == "HUMAN" and e.get("actor") == ANALYST for e in wev),
+      str([(e.get("actor"), e.get("actorType")) for e in wev]))
+check("it records WHOSE sign-off was withdrawn and the composite that was signed",
+      len(wev) >= 1 and all((e.get("detail") or {}).get("previousConfirmedBy") == OFFICER
+                            and (e.get("detail") or {}).get("confirmationCleared") is True
+                            and (e.get("detail") or {}).get("signedComposite") == float(OPTION_SCORE)
+                            for e in wev),
+      str([e.get("detail") for e in wev][:1]))
+check("it states the consequence an examiner needs: the grade falls back to the scorecard",
+      len(wev) >= 1
+      and all((e.get("detail") or {}).get("gradeOfRecordFallsBackToScorecard") is True for e in wev),
+      str([(e.get("detail") or {}).get("gradeOfRecordFallsBackToScorecard") for e in wev]))
+
+# The consequence is REAL, not just narrated — which is also what proves the refusals above were
+# load-bearing rather than decorative: this is exactly what /suggest used to do silently.
+st, r4 = call("POST", f"/risk/api/risk/{ref_a}/rate", actor="analyst.user")
+r4 = must(st, r4, "rate A after the audited withdrawal")
+check("after the AUDITED withdrawal the grade of record does fall back to the scorecard",
+      source_of(r4) == "SCORECARD" and r4["finalGrade"] != signed_grade,
+      f"{source_of(r4)} {r4.get('finalGrade')} (was {signed_grade})")
+
+# ...and the door is not one-way: with the confirmation cleared, Auto-score works again.
+st, resug_a = call("POST", f"/risk/api/risk/{ref_a}/model/suggest", actor=ANALYST)
+check("with the confirmation withdrawn, Auto-score is allowed again (409 was state, not a ban)",
+      st == 200, f"HTTP {st} {resug_a}")
 
 
 # ============================================================ 9. discard: no answer, no movement

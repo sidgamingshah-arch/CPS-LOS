@@ -1606,6 +1606,48 @@ public class OriginationService {
      * always wins (a template can augment, never redefine, the credit ratio language) — a
      * collision is logged rather than left invisible, and config-service now rejects one at
      * authoring time. An unparseable formula fails naming the template and the ratio key.
+     *
+     * <h2>An authored ratio whose denominator is ~0 is ABSENT, not zero</h2>
+     * <p>{@code StandardRatios.undefinedKeys} gave the STANDARD set an undefined-vs-zero story:
+     * a consumer can tell {@code safeDiv}'s fallback from a figure, so a borrower with real debt
+     * and zero EBITDA no longer answers a leverage parameter in the BEST band. An authored ratio
+     * had no such story — {@code FormulaEvaluator} applies the same {@code safeDiv} convention
+     * inside the formula, so {@code "PROMOTER_NET_WORTH / TOTAL_DEBT"} published {@code 0.0} for a
+     * borrower with no debt (cover that is infinite, the strongest case) exactly as it did for one
+     * whose promoter net worth is genuinely nil (no cover at all, the weakest). Indistinguishable,
+     * and in the same direction that made the standard-set defect consequential.
+     *
+     * <p>So {@link com.helix.common.formula.FormulaEvaluator#evalRoundedFigure} is asked whether
+     * the figure it just produced rests on a substitution, and an undefined ratio is simply NOT
+     * PUBLISHED. That lands on the same consumer behaviour as the standard set's {@code null},
+     * through the presence test every consumer already applies — {@code ModuleSourceResolver}
+     * key-tests {@code in.ratios()} and leaves the parameter unanswered, which for a MANDATORY
+     * parameter means a human must answer it before the scorecard can be confirmed. No contract
+     * changed and no configuration was invented to get there.
+     *
+     * <p>Why OMIT here where {@code StandardRatios} keeps publishing: the standard set's key list
+     * is an enforced invariant ({@code StandardRatios.KEYS} is self-checked against what
+     * {@code compute} emits), so dropping a key there would break consumers that rely on the set
+     * being complete — which is the whole reason the answer had to be a separate method. The
+     * authored set has no such invariant: a template's ratios are whatever it declares, already
+     * vary by resolved template, and are already absent for any deal whose template does not
+     * declare them. Absence is therefore already a state every consumer handles.
+     *
+     * <h2>What this does NOT close</h2>
+     * <p>The authored DERIVED LINES evaluated by {@code evaluateTemplateDerived} have the same
+     * exposure and are deliberately left: a derived line goes into the CHART, and every chart
+     * consumer reads it with {@code getOrDefault(key, 0.0)}, so for a derived line "absent" and
+     * "zero" are already the same value downstream by construction. Giving those the distinction
+     * needs an {@code undefinedKeys}-shaped side channel on the chart itself and is a larger,
+     * separate change — not something omission here can buy.
+     *
+     * <p>Nor does it let a template DECLARE its own convention (an authored ratio that wants to
+     * publish, say, 99.0 for an uncapped coverage the way {@code StandardRatios.coverage} does).
+     * That would need a new field on the {@code FINANCIAL_TEMPLATE} payload and so a governed
+     * master change with maker-checker behind it; it is not invented here. An author who wants a
+     * specific value for the zero-denominator case can already write it today, explicitly and
+     * visibly, as {@code IF(TOTAL_DEBT > 0, PROMOTER_NET_WORTH / TOTAL_DEBT, 99)} — which the
+     * evaluator correctly reports as DEFINED, because it discounts the untaken branch.
      */
     private void mergeTemplateRatios(com.helix.origination.client.FinancialTemplateClient.FinancialTemplate tmpl,
                                      Map<String, Double> values, Map<String, Double> ratios, String reference) {
@@ -1621,7 +1663,20 @@ public class OriginationService {
                 continue;
             }
             try {
-                ratios.put(r.key(), com.helix.common.formula.FormulaEvaluator.evalRounded(r.formula(), values));
+                var figure = com.helix.common.formula.FormulaEvaluator
+                        .evalRoundedFigure(r.formula(), values);
+                if (figure.undefined()) {
+                    // Not an anomaly — a sparse early period legitimately has no denominator — so
+                    // debug, for the same reason the collision above is debug: this runs per period
+                    // on every /analysis and /credit-inputs read. The OMISSION is the signal, and
+                    // it is visible in the response itself rather than only in a log.
+                    log.debug("Template {} ratio '{}' is undefined on {} — its formula \"{}\" rests "
+                                    + "on a ~0 denominator for this period, so it is OMITTED rather "
+                                    + "than published as 0.0 (absent, not zero)",
+                            tmpl.templateKey(), r.key(), reference, r.formula());
+                    continue;
+                }
+                ratios.put(r.key(), figure.value());
             } catch (RuntimeException ex) {
                 throw ApiException.badRequest(
                         ("FINANCIAL_TEMPLATE '%s' ratio '%s' has an invalid formula \"%s\" (%s) — fix the "

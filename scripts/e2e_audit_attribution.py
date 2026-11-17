@@ -426,6 +426,16 @@ check("the event records the engine that ran, and records that no model was call
       all((e.get("detail") or {}).get("engine") == "standalone-heuristic-scoring"
           and (e.get("detail") or {}).get("modelCall") is False for e in sug_ev),
       str([(e.get("detail") or {}).get("engine") for e in sug_ev]))
+# ...and the GOVERNED CAPABILITY is named, not merely present. A SYSTEM-stamped event must still
+# be joinable back to the AI_GOVERNANCE master that authorised it: "no model was called" and "this
+# ran under the capability that may call one" are both true and an examiner needs both. Asserting
+# the NAME, not just the key's presence, is what makes this a positive assertion rather than the
+# absence of "AI" — it fails if the capability link is dropped while switching the stamp, and it
+# fails if audit.ai is ever restored on this no-model run (actorType would read AI above).
+check("the SYSTEM-stamped event still names the governed capability that authorised it",
+      len(sug_ev) >= 1
+      and all((e.get("detail") or {}).get("capability") == "MODEL_SCORING" for e in sug_ev),
+      str([(e.get("detail") or {}).get("capability") for e in sug_ev]))
 
 # The per-answer provenance must tell the same story as the trail: StandaloneScorer is
 # a Java heuristic, so neither the screen nor the API may label its answer "AI".
