@@ -81,13 +81,20 @@ public class ScreeningService {
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("hitCount", generated.size());
-        if (!llmModels.isEmpty()) {
+        // ATTRIBUTION: this run's OWN observation. `llmModels` is appended to in hit(...) above and
+        // ONLY when llmRationale returned a usable draft; with no model configured every hit takes
+        // the `rationaleSource = NONE` branch (no canned text is fabricated), so an empty list means
+        // nothing but deterministic Java ran and AI would be a false stamp. Read AFTER the hits are
+        // generated, never inferred from configuration. Match detection, scores, severity and
+        // dispositions are deterministic on BOTH branches — only the rationale TEXT is ever drafted.
+        boolean modelDrafted = !llmModels.isEmpty();
+        if (modelDrafted) {
             // Only the advisory rationale TEXT was model-drafted; match detection, scores, severity
             // and dispositions stay 100% deterministic. Record which model, for the audit trail.
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModels.get(llmModels.size() - 1));
         }
-        audit.ai("screening-engine", "SCREENING_RUN", "Counterparty", cp.getReference(),
+        audit.advisory(modelDrafted, "screening-engine", "SCREENING_RUN", "Counterparty", cp.getReference(),
                 "Generated %d screening hit(s) for disposition".formatted(generated.size()), detail);
         return generated;
     }

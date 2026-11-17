@@ -32,7 +32,10 @@ import java.util.stream.Collectors;
  * ownership resolution / group fetching"). Suggestions are advisory — the human
  * still calls {@code POST /counterparties/{id}/group/{groupId}} to actually tag,
  * which stamps {@code audit.human(...)}. This service only stamps
- * {@code audit.ai("group-identification", ...)} when it produces a suggestion.
+ * {@code audit.advisory(modelDrafted, "group-identification", ...)} when it produces a
+ * suggestion — stamped AI only when an advisory model actually drafted a rationale on that
+ * run, and SYSTEM/engine (with the capability retained on the detail) when the deterministic
+ * signals stood alone, which is the shipped {@code provider=none} default.
  *
  * <p>Scoring is a transparent fuzzy heuristic (no trained model) blending:
  * shared registration-number prefix, name-token jaccard, shared country/sector,
@@ -170,11 +173,21 @@ public class GroupIdentificationService {
         detail.put("siblings", siblingOut.size());
         detail.put("topScore", result.topScore());
         detail.put("advisory", true);
-        if (!llmModels.isEmpty()) {
+        // ATTRIBUTION: this run's OWN observation of whether a model answered. `llmModels` is
+        // appended to inside draftGroupRationales / draftSiblingRationales above, and ONLY on a
+        // usable LlmResult — so an empty list means every rationale fell back to the deterministic
+        // signals and nothing but Java ran. It is read AFTER those calls, never inferred from which
+        // provider is configured. Stamping AI unconditionally (as this did) fabricated evidence of
+        // a model decision on the shipped provider=none default. Note what this does NOT soften:
+        // the candidates, similarity scores, recommendation and topScore were always deterministic,
+        // and a named human still tags the group.
+        boolean modelDrafted = !llmModels.isEmpty();
+        if (modelDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModels.get(llmModels.size() - 1));
         }
-        audit.ai("group-identification", "GROUP_SUGGESTED", "Counterparty", subject.getReference(),
+        audit.advisory(modelDrafted, "group-identification", "GROUP_SUGGESTED", "Counterparty",
+                subject.getReference(),
                 "Suggested %d group(s) + %d ungrouped sibling(s); recommendation=%s; top=%.3f"
                         .formatted(groupOut.size(), siblingOut.size(), recommendation, result.topScore()),
                 detail);

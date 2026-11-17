@@ -120,13 +120,22 @@ public class UboService {
         // maths, UBO flags and the graph are authoritative and untouched — only the accompanying
         // explanation text changes. Provider 'none' (default) → the deterministic message.
         LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference);
-        if (r.usable()) {
+        // ATTRIBUTION: r.usable() is this run's OWN observation — llmNarrative returns a non-usable
+        // result when the provider is not configured, the call failed, or the text came back empty,
+        // and the summary then stays the deterministic `template`. Read AFTER the call, never
+        // inferred from configuration. The event's summary IS the drafted narrative on the model
+        // branch, so the two agree about the same output; on the fallback branch the summary is
+        // deterministic Java and SYSTEM/engine is the honest stamp. Either way the ownership maths,
+        // UBO flags and the graph itself are authoritative and were never model-touched.
+        boolean modelDrafted = r.usable();
+        if (modelDrafted) {
             message = r.text().strip();
             detail.put("llmDrafted", true);
             detail.put("llmModel", r.model());
         }
 
-        audit.ai("ubo-graph-resolver", "UBO_RESOLVED", "Counterparty", reference, message, detail);
+        audit.advisory(modelDrafted, "ubo-graph-resolver", "UBO_RESOLVED", "Counterparty", reference,
+                message, detail);
         return result;
     }
 

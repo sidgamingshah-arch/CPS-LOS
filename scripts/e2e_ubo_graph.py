@@ -119,5 +119,32 @@ check("node-only GET /ubo still returns a plain JSON array (back-compat)",
 check("node-only GET /ubo carries no edges key (unchanged shape)",
       isinstance(only, list) and all(isinstance(n, dict) and "nodeKey" in n for n in only), str(only))
 
+# ------------------------------------------------------------------ D. honest advisory attribution
+# The resolver may append an advisory LLM NARRATIVE to the UBO_RESOLVED summary when a bank has
+# configured a model. With none configured (the regression default) the summary is the deterministic
+# template and nothing but Java ran, so the append-only trail must say SYSTEM/engine — not AI, which
+# would manufacture evidence of a model decision that never happened. The capability stays on the
+# detail so an examiner can still join the event to the governed capability. Asserted with all(),
+# not any(): restoring an unconditional audit.ai on this no-model run fails this check.
+st, uaud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={cp['reference']}")
+uaud = must(st, uaud, "get ubo audit trail")
+ubo_ev = [e for e in uaud if e.get("eventType") == "UBO_RESOLVED"]
+check("UBO_RESOLVED is attributed SYSTEM/engine when no model drafted the narrative",
+      len(ubo_ev) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in ubo_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in ubo_ev[:3]]))
+check("UBO_RESOLVED keeps capability=ubo-graph-resolver + modelCall false, and claims no llmDrafted",
+      len(ubo_ev) >= 1
+      and all((e.get("detail") or {}).get("capability") == "ubo-graph-resolver"
+              and (e.get("detail") or {}).get("modelCall") is False
+              and "llmDrafted" not in (e.get("detail") or {}) for e in ubo_ev),
+      str([(e.get("detail") or {}) for e in ubo_ev[:1]]))
+# The authoritative figures are untouched by the attribution change: the same UBO flag and the same
+# deterministic ownership maths that section A asserted are still what the trail describes.
+check("the deterministic UBO facts the event reports match the resolved graph (uboCount=1)",
+      len(ubo_ev) >= 1 and (ubo_ev[0].get("detail") or {}).get("uboCount") == 1
+      and (ubo_ev[0].get("detail") or {}).get("hasCycle") is False,
+      str((ubo_ev[0].get("detail") if ubo_ev else {})))
+
 print(f"\n== UBO combined graph e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)

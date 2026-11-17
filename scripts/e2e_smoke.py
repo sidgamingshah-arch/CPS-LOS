@@ -1495,8 +1495,20 @@ check("group suggestion exposes per-candidate reasoning signals",
       all(len(g.get("signals") or []) >= 1 for g in (sugg.get("groupMatches") or [])),
       f"signals={[g.get('signals') for g in (sugg.get('groupMatches') or [])]}")
 st, ca = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={sib_a['reference']}")
-check("group identification stamped as an AI event",
-      st == 200 and any(e.get("eventType") == "GROUP_SUGGESTED" for e in (ca or [])), f"{st}")
+# CORRECTED (the label claimed "AI" while only asserting the event EXISTS). Group identification is
+# a deterministic fuzzy heuristic; a model only ever appends an advisory rationale sentence, and
+# with provider=none (what this suite runs under) none is called — so the honest stamp is
+# SYSTEM/engine, with capability=group-identification kept on the detail so the event still joins
+# back to the governed capability. Strengthened, not weakened: it now pins the attribution and the
+# capability name, so restoring an unconditional audit.ai on this no-model run fails here.
+check("group identification stamped as a governed advisory event (SYSTEM/engine, no model called)",
+      st == 200 and any(e.get("eventType") == "GROUP_SUGGESTED"
+                        and e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+                        and (e.get("detail") or {}).get("capability") == "group-identification"
+                        and (e.get("detail") or {}).get("modelCall") is False
+                        for e in (ca or [])),
+      f"{st} " + str([(e.get("eventType"), e.get("actorType"), (e.get("detail") or {}).get("modelCall"))
+                      for e in (ca or []) if e.get("eventType") == "GROUP_SUGGESTED"]))
 
 # 43c. Human still tags — bring Meridian (cp_id, has live application) and the two siblings into grp
 call("POST", f"/counterparty/api/initiation/counterparties/{cp_id}/group/{grp['id']}", actor="rm.alice")
