@@ -352,12 +352,20 @@ def audit_events(base, subject_type, subject_id):
     return arr if isinstance(arr, list) else []
 
 
-def audit_detail(base, subject_type, subject_id, event_type):
-    """Most-recent (detail, summary) for the given event type on a subject (or (None, None))."""
+def audit_event(base, subject_type, subject_id, event_type):
+    """Most-recent WHOLE event of this type on a subject (or None) — carries actor/actorType."""
     for e in audit_events(base, subject_type, subject_id):
         if e.get("eventType") == event_type:
-            return (e.get("detail") or {}), (e.get("summary") or "")
-    return None, None
+            return e
+    return None
+
+
+def audit_detail(base, subject_type, subject_id, event_type):
+    """Most-recent (detail, summary) for the given event type on a subject (or (None, None))."""
+    e = audit_event(base, subject_type, subject_id, event_type)
+    if e is None:
+        return None, None
+    return (e.get("detail") or {}), (e.get("summary") or "")
 
 
 # ---------------------------------------------------------------- deal fixture ------------
@@ -497,16 +505,47 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         else:
             baseline[key] = value
 
-    def aud(name, base, stype, sid, event):
-        detail, summary = audit_detail(base, stype, sid, event)
+    def aud(name, base, stype, sid, event, capability=None):
+        """
+        Assert the LLM keys on an advisory event's audit detail.
+
+        `capability` opts the event into the stricter ATTRIBUTION contract, for the sites that
+        now stamp via AuditService.advisory(llmDrafted, ..): the actorType must FOLLOW the branch
+        that actually ran. Configured -> AI, actor = the capability. Provider 'none' -> SYSTEM,
+        actor "engine" -> because nothing but deterministic Java executed, and stamping AI for
+        that run would manufacture evidence of a model decision that never happened. Both branches
+        must still carry `capability` (so a SYSTEM event joins back to its AI_GOVERNANCE record)
+        and an explicit `modelCall`. Omit `capability` for an event whose site has not been
+        converted — those keep the pre-existing llm-keys-only assertion unchanged.
+        """
+        ev = audit_event(base, stype, sid, event)
+        detail = (ev.get("detail") or {}) if ev is not None else None
+        summary = (ev.get("summary") or "") if ev is not None else None
         if conf:
             check(f"configured: {name} audit stamped llmDrafted+llmModel",
                   detail is not None and detail.get("llmDrafted") is True and detail.get("llmModel") == "mock-llm-model",
                   f"detail={detail}")
+            if capability:
+                check(f"configured: {name} ({event}) is stamped AI/{capability} with modelCall=true",
+                      ev is not None and ev.get("actorType") == "AI" and ev.get("actor") == capability
+                      and detail.get("modelCall") is True and detail.get("capability") == capability,
+                      f"actor={None if ev is None else ev.get('actor')}/"
+                      f"{None if ev is None else ev.get('actorType')} detail={detail}")
         else:
             check(f"none: {name} audit carries NO llm keys",
                   detail is not None and "llmDrafted" not in detail and "llmModel" not in detail,
                   f"detail={detail}")
+            if capability:
+                # THE no-model attribution contract. This fails if anyone restores audit.ai on a
+                # run where no model answered: actorType would read AI and actor the capability.
+                check(f"none: {name} ({event}) is stamped SYSTEM/engine, NOT AI",
+                      ev is not None and ev.get("actorType") == "SYSTEM" and ev.get("actor") == "engine",
+                      f"actor={None if ev is None else ev.get('actor')}/"
+                      f"{None if ev is None else ev.get('actorType')}")
+                check(f"none: {name} ({event}) records modelCall=false and keeps capability={capability}",
+                      detail is not None and detail.get("modelCall") is False
+                      and detail.get("capability") == capability,
+                      f"detail={detail}")
         return detail, summary
 
     # ---- counterparty: screening-rationale (prose; one LLM call per hit) ----
@@ -680,7 +719,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     factors = (rag or {}).get("factors") or {}
     prose("rag-narrative", factors.get("narrative"))
     inv("rag band + 0-100 score", "rag", ((rag or {}).get("band"), rnd((rag or {}).get("score"))))
-    aud("rag-narrative", risk, "Application", ref, "RAG_ASSESSED")
+    aud("rag-narrative", risk, "Application", ref, "RAG_ASSESSED", capability="rag-scoring")
 
     # ---- risk: macro-narrative (prose replaces MacroImpactAssessment.rationale) ----
     macro_body = {"scenarioName": "Adverse-2026", "interestRateBps": 150, "gdpGrowthDeltaPct": -1.5,
@@ -694,7 +733,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     inv("macro stressedPd/pdDeltaBps/direction/notch", "macro",
         (rnd((macro or {}).get("stressedPd")), rnd((macro or {}).get("pdDeltaBps")),
          (macro or {}).get("direction"), rnd((macro or {}).get("notchEstimate"))))
-    aud("macro-narrative", risk, "Application", ref, "MACRO_IMPACT_ASSESSED")
+    aud("macro-narrative", risk, "Application", ref, "MACRO_IMPACT_ASSESSED", capability="macro-impact")
 
     # ---- risk: pricing-narrative (prose on recommended.breakdown; goal-seek numbers fixed) ----
     c0 = mock_calls()
@@ -709,7 +748,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         (rnd((opt or {}).get("baselineRate")), rnd((opt or {}).get("baselineRaroc")), (opt or {}).get("achievable"),
          recommended.get("name"), rnd(recommended.get("rate")), rnd(recommended.get("raroc")),
          rnd(recommended.get("feeBps")), rnd(recommended.get("lgdAfterCollateral"))))
-    aud("pricing-narrative", risk, "Application", ref, "PRICING_OPTIMISED")
+    aud("pricing-narrative", risk, "Application", ref, "PRICING_OPTIMISED", capability="pricing-optimiser")
 
     # ---- portfolio: ews-narrative (prose replaces each EwsSignal.rationale) ----
     st, exp = call(pf, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 95}, actor="credit.ops")
@@ -723,7 +762,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("ews-narrative", (dpd_sig or {}).get("rationale"))
     inv("ews signalType/severity/score/proposedAction", "ews",
         sorted([(s.get("signalType"), s.get("severity"), rnd(s.get("score")), s.get("proposedAction")) for s in (sigs or [])]))
-    aud("ews-narrative", pf, "Application", ref, "EWS_SCAN")
+    aud("ews-narrative", pf, "Application", ref, "EWS_SCAN", capability="ews-agent")
 
     # ---- decision: cpt-draft (prose woven into the CPT markdown) ----
     cpt_id, cpt_ref = make_counterparty(cpt, "CPT", "Vertex Planning Client Ltd", "U72200MH2016PLC222001", sector="IT")
@@ -853,10 +892,24 @@ def advisory_outage(ports, ctx):
     st, rag = call(risk, "POST", f"/api/risk/{ref}/rag", None, actor="risk.analyst")
     check("fail-soft: rag-narrative falls back (no narrative key added to factors)",
           st == 200 and "narrative" not in ((rag or {}).get("factors") or {}), f"{st}")
+    # ATTRIBUTION ON FALLBACK. This phase is the sharp case: a model IS configured, so a flag that
+    # was derived from configuration (or computed before the call and never updated when the call
+    # failed) would read true and stamp AI — for a run in which the provider returned 5xx and only
+    # deterministic Java produced the output. The flag must track what ACTUALLY happened.
+    rag_ev = audit_event(risk, "Application", ref, "RAG_ASSESSED")
+    check("fail-soft: RAG_ASSESSED on an OUTAGE is stamped SYSTEM/engine, not AI",
+          rag_ev is not None and rag_ev.get("actorType") == "SYSTEM" and rag_ev.get("actor") == "engine"
+          and (rag_ev.get("detail") or {}).get("modelCall") is False,
+          f"{None if rag_ev is None else (rag_ev.get('actor'), rag_ev.get('actorType'), rag_ev.get('detail'))}")
 
     st, sigs = call(pf, "POST", f"/api/portfolio/exposures/{ref}/ews/scan", None, actor="portfolio.manager")
     check("fail-soft: ews-narrative falls back to the deterministic rationale (no marker)",
           st == 200 and sigs and all(MARKER not in (s.get("rationale") or "") for s in sigs), f"{st}")
+    ews_ev = audit_event(pf, "Application", ref, "EWS_SCAN")
+    check("fail-soft: EWS_SCAN on an OUTAGE is stamped SYSTEM/engine, not AI",
+          ews_ev is not None and ews_ev.get("actorType") == "SYSTEM" and ews_ev.get("actor") == "engine"
+          and (ews_ev.get("detail") or {}).get("modelCall") is False,
+          f"{None if ews_ev is None else (ews_ev.get('actor'), ews_ev.get('actorType'), ews_ev.get('detail'))}")
 
     st, cands = call(dec, "POST", f"/api/covenants/intel/{ref}/extract",
                      {"text": "The borrower shall maintain a DSCR of at least 1.40x, tested quarterly."},

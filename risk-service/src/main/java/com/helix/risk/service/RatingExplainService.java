@@ -214,6 +214,12 @@ public class RatingExplainService {
                     ex.finalGrade(), ex.pd(), true, ex);
         }
         String prose = res.text().strip();
+        // ATTRIBUTION: audit.ai is correct here and must NOT be rewritten to audit.advisory(..).
+        // The `if (!res.usable()) return ..` immediately above is the fallback branch, and it
+        // returns BEFORE this stamp — so the only way to reach this line is a model having answered
+        // usably. On the shipped `provider: none` default the method returns the deterministic
+        // summary with aiDrafted=false and stamps no audit event at all; there is no second,
+        // model-free output on this path for the SYSTEM branch to describe.
         audit.ai("rating-explain", "RATING_EXPLANATION_NARRATED", "Application", reference,
                 ("AI drafted an advisory narrative over the deterministic rating explanation "
                         + "(grade %s, score %.2f) — prose only; every figure is the deterministic one"
