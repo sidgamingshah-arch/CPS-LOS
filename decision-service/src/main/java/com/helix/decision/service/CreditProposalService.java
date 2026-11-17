@@ -139,13 +139,20 @@ public class CreditProposalService {
         // the confirm gate are unchanged. Provider 'none' (default) → no section, markdown/html
         // byte-identical to today.
         LlmResult proposalDraft = llmNarrative(env, rs, covs, dec);
-        boolean llmDrafted = proposalDraft.usable();
+        // The executive narrative is only ONE of the model calls this method can make: the
+        // qualitative section builders (borrower background, industry outlook, key risks, ESG) each
+        // call advisoryNarrative while rendering BELOW. The run's own observation of "did a model
+        // contribute to this document" is therefore collected across all of them, not read off the
+        // executive call alone — otherwise a run whose executive call failed while a section call
+        // succeeded would record model-drafted prose as if no model had run.
+        ModelUse modelUse = new ModelUse();
+        if (proposalDraft.usable()) modelUse.mark(proposalDraft.model());
 
         Md md = new Md();
         md.h1("Credit proposal · " + env.applicationReference());
         md.muted("Prepared by Helix · grounded in platform data · awaiting named human review and sign-off");
         md.spacer();
-        if (llmDrafted) {
+        if (proposalDraft.usable()) {
             md.h2("Executive narrative (AI-drafted, advisory)");
             md.line(proposalDraft.text().strip());
         }
@@ -153,7 +160,7 @@ public class CreditProposalService {
         // Assemble ONLY the resolved format's sections, in that order, via the keyed builders.
         // When the format does not list a standalone `sublimits` section, the sublimits block is
         // rendered inline right after the facilities table — exactly as the universal layout did.
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -189,11 +196,16 @@ public class CreditProposalService {
         propDetail.put("format", fmt.code());
         propDetail.put("facilities", env.facilities() == null ? 0 : env.facilities().size());
         propDetail.put("collaterals", env.collaterals() == null ? 0 : env.collaterals().size());
+        boolean llmDrafted = modelUse.used();
         if (llmDrafted) {
             propDetail.put("llmDrafted", true);
-            propDetail.put("llmModel", proposalDraft.model());
+            propDetail.put("llmModel", modelUse.model());
         }
-        audit.ai("proposal-generator", "CREDIT_PROPOSAL_GENERATED", "Application", reference,
+        // ATTRIBUTION: AI only when a model actually drafted prose into THIS document — the executive
+        // narrative or one of the qualitative sections. Every figure, table and citation is rendered
+        // deterministically in both branches, and on the shipped default (provider 'none') not one
+        // model call succeeds, so the trail records SYSTEM/engine with the capability retained.
+        audit.advisory(llmDrafted, "proposal-generator", "CREDIT_PROPOSAL_GENERATED", "Application", reference,
                 "Generated credit proposal v%d (%s format, %d sections, grounded)"
                         .formatted(version, fmt.code(), p.getSections().size()),
                 propDetail);
@@ -232,18 +244,21 @@ public class CreditProposalService {
         ResolvedFormat fmt = resolveFormat(format, env.segment());
 
         LlmResult proposalDraft = llmNarrative(env, rs, covs, dec);
-        boolean llmDrafted = proposalDraft.usable();
+        // Same accounting as generate(): the preview's llmDrafted must cover the section builders'
+        // model calls too, not just the executive narrative.
+        ModelUse modelUse = new ModelUse();
+        if (proposalDraft.usable()) modelUse.mark(proposalDraft.model());
 
         Md md = new Md();
         md.h1("Credit proposal · " + env.applicationReference());
         md.muted("Prepared by Helix · grounded in platform data · awaiting named human review and sign-off");
         md.spacer();
-        if (llmDrafted) {
+        if (proposalDraft.usable()) {
             md.h2("Executive narrative (AI-drafted, advisory)");
             md.line(proposalDraft.text().strip());
         }
 
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -261,10 +276,10 @@ public class CreditProposalService {
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
 
-        // NO proposals.save(...), NO audit.ai(CREDIT_PROPOSAL_GENERATED) — render-only.
+        // NO proposals.save(...), NO CREDIT_PROPOSAL_GENERATED audit stamp — render-only.
         return new ProposalPreview(reference, fmt.code(), fmt.label(),
                 fmt.sections().stream().map(Section::title).toList(),
-                md.markdown(), md.html(), citations, llmDrafted);
+                md.markdown(), md.html(), citations, modelUse.used());
     }
 
     @Transactional(readOnly = true)
@@ -284,12 +299,15 @@ public class CreditProposalService {
      * {@link CreditProposal} with {@code applicationReference = "GRP:" + groupRef}
      * so versioning/history reuse the existing repository, and the figures are
      * <em>quoted</em> from each member's upstream services — never invented and
-     * never mutated. Stamped {@code audit.ai("proposal-generator", ...)}.
+     * never mutated. The assembly itself calls no model, so it is stamped
+     * {@code audit.engine("GROUP_CREDIT_PROPOSAL_GENERATED", ...)} with the governed capability on
+     * the detail; any model rewording of the rollup narrative is attributed on the sibling
+     * {@code GROUP_INSIGHTS_GENERATED} event for the same group.
      */
     @Transactional
     public CreditProposal generateForGroup(String groupReference, String actor) {
         // The insights service already fetches group + exposure + per-member envelope/risk
-        // and stamps audit.ai("GROUP_INSIGHTS_GENERATED"). Re-fetching them here doubles
+        // and stamps GROUP_INSIGHTS_GENERATED itself. Re-fetching them here doubles
         // the cross-service round-trips AND double-stamps the audit trail, so we read
         // everything we need off the insights record.
         GroupInsights insights = groupInsights.insights(groupReference, actor);
@@ -436,14 +454,27 @@ public class CreditProposalService {
         p.setFormat("STANDARD");
         p.setGeneratedBy(actor);
         CreditProposal saved = proposals.save(p);
-        audit.ai("proposal-generator", "GROUP_CREDIT_PROPOSAL_GENERATED", "Group", insights.groupReference(),
+        // ATTRIBUTION: this method calls NO model. It reads the already-produced GroupInsights and
+        // renders them into markdown/html with the deterministic Md builder — there is no LlmClient
+        // call and no llmDrafted on this path, under any configuration. So it is SYSTEM/engine
+        // outright. The one string here that a model MAY have reworded is insights.narrative(), and
+        // that model call is attributed where it happened: GroupInsightsService stamps
+        // GROUP_INSIGHTS_GENERATED on this same Group subject, via audit.advisory, immediately above
+        // this call. An examiner therefore still sees the AI act on the group's trail when there was
+        // one — without this assembly claiming to be one when there was not.
+        Map<String, Object> groupDetail = new LinkedHashMap<>();
+        groupDetail.put("version", version);
+        groupDetail.put("memberCount", insights.memberCount());
+        groupDetail.put("membersWithApplication", insights.membersWithApplication());
+        groupDetail.put("membersBelowHurdle", insights.membersBelowHurdle());
+        groupDetail.put("advisory", true);
+        groupDetail.put("capability", "proposal-generator");
+        groupDetail.put("modelCall", false);
+        groupDetail.put("narrativeSource", "GROUP_INSIGHTS_GENERATED");
+        audit.engine("GROUP_CREDIT_PROPOSAL_GENERATED", "Group", insights.groupReference(),
                 "Generated combined group proposal v%d for %s — %d member(s), %d with application"
                         .formatted(version, nv(insights.groupName()), insights.memberCount(), insights.membersWithApplication()),
-                Map.of("version", version,
-                        "memberCount", insights.memberCount(),
-                        "membersWithApplication", insights.membersWithApplication(),
-                        "membersBelowHurdle", insights.membersBelowHurdle(),
-                        "advisory", true));
+                groupDetail);
         return saved;
     }
 
@@ -453,7 +484,32 @@ public class CreditProposalService {
      *  is DESCRIPTIVE borrower master data (extended profile) — best-effort and may be null; it is
      *  never a figure source and never alters an authoritative value. */
     private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec,
-                       Map<String, Object> profile) {
+                       Map<String, Object> profile, ModelUse modelUse) {
+    }
+
+    /**
+     * One run's own observation of whether a model actually drafted prose into the document being
+     * assembled. The section builders run AFTER the caller has made the executive-narrative call, so
+     * the caller cannot know the answer up front — it collects it here as each advisory narrative
+     * lands. Deliberately mutable and deliberately not a figure: it carries the attribution the
+     * {@code CREDIT_PROPOSAL_GENERATED} stamp needs and nothing else.
+     */
+    private static final class ModelUse {
+        private boolean used;
+        private String model;
+
+        void mark(String m) {
+            used = true;
+            if (model == null && m != null && !m.isBlank()) model = m;
+        }
+
+        boolean used() {
+            return used;
+        }
+
+        String model() {
+            return model;
+        }
     }
 
     /** Dispatch a stable section key to its builder. Unknown keys are skipped (forward-compatible). */
@@ -791,7 +847,7 @@ public class CreditProposalService {
                         + " / " + nv(env.segment()) + "; proposed exposure "
                         + money(env.totalProposedAmount(), env.currency()) + " over " + env.tenorMonths() + " months.",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("Company & management narrative to be completed by the RM (no AI narrative provider configured).");
     }
 
@@ -813,7 +869,7 @@ public class CreditProposalService {
                 "Give a brief, balanced sector view (demand-supply, regulation, key headwinds/tailwinds) for the borrower's segment.",
                 "Segment: " + nv(env.segment()) + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("Sector outlook not available — no SECTOR_OUTLOOK master seeded and no AI narrative provider configured. Attach the industry-scenario annexure manually.");
     }
 
@@ -887,7 +943,11 @@ public class CreditProposalService {
                 "Given the derived risk flags, suggest standard mitigants (covenants, security, monitoring). Do not add new risks or figures.",
                 "Risk flags: " + (risks.isEmpty() ? "none material" : String.join("; ", risks)) + ".",
                 env.applicationReference());
-        if (n.usable()) { md.line("**Mitigants (advisory):**"); md.line(n.text().strip()); }
+        if (n.usable()) {
+            ctx.modelUse().mark(n.model());
+            md.line("**Mitigants (advisory):**");
+            md.line(n.text().strip());
+        }
     }
 
     /** Perfection / CERSAI detail — envelope collateral perfection status + local perfection cases/steps. */
@@ -1124,7 +1184,7 @@ public class CreditProposalService {
                 "Borrower: " + nv(env.counterpartyName()) + "; segment: " + nv(env.segment())
                         + "; jurisdiction: " + nv(env.jurisdiction()) + ".",
                 env.applicationReference());
-        if (n.usable()) md.line(n.text().strip());
+        if (n.usable()) { ctx.modelUse().mark(n.model()); md.line(n.text().strip()); }
         else md.muted("ESG assessment not available — no ESG annexure attached and no AI narrative provider configured.");
     }
 

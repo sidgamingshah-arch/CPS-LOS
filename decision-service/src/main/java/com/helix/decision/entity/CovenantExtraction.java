@@ -19,11 +19,12 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * An AI-extracted covenant candidate parsed from credit-proposal free text
+ * A machine-extracted covenant candidate parsed from credit-proposal free text
  * (PRD §7, "extraction of covenant definitions and thresholds"). Advisory and
  * never auto-applied: a human confirms it, which materialises a real
  * {@link Covenant} and stamps {@code audit.human}. The extractor stamps
- * {@code audit.ai("covenant-extraction", ...)}.
+ * {@code audit.advisory(llmDrafted, "covenant-extraction", ...)} — AI when a model proposed the
+ * candidates, SYSTEM/engine when the deterministic clause parser did.
  */
 @Entity
 @Table(name = "covenant_extractions", indexes = {

@@ -50,7 +50,8 @@ import java.util.regex.Pattern;
  *
  * No authoritative figure is mutated — the recomputation reads the deterministic
  * spread ratios; the extractor only proposes. AI outputs are stamped
- * {@code audit.ai(...)}; the confirm gates stamp {@code audit.human(...)}.
+ * {@code audit.advisory(llmDrafted, ...)} — AI when a model produced the output, SYSTEM/engine
+ * when the deterministic parser/recompute did; the confirm gates stamp {@code audit.human(...)}.
  */
 @Service
 public class CovenantIntelligenceService {
@@ -163,7 +164,10 @@ public class CovenantIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmResult.model());
         }
-        audit.ai("covenant-extraction", "COVENANT_EXTRACTED", "Application", reference,
+        // ATTRIBUTION: AI only when llmExtract actually returned model-proposed candidates on THIS
+        // run. On the shipped default (provider 'none') llmExtract returns null and every candidate
+        // comes from the deterministic clause parser, so the trail records SYSTEM/engine.
+        audit.advisory(llmDrafted, "covenant-extraction", "COVENANT_EXTRACTED", "Application", reference,
                 "Extracted %d covenant candidate(s) from CP free text".formatted(out.size()),
                 detail);
         return out;
@@ -456,7 +460,11 @@ public class CovenantIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmCert.model());
         }
-        audit.ai("covenant-certificate", "CERTIFICATE_ASSESSED", "Application", reference,
+        // ATTRIBUTION: AI only when the LLM overlay actually ran on THIS assessment. The recompute,
+        // the covenant mapping, the taxonomy-mismatch flag and the agreement are deterministic in
+        // both branches; on the shipped default (provider 'none') llmAssistCertificate returns null
+        // and nothing but Java ran, so the trail records SYSTEM/engine.
+        audit.advisory(llmDrafted, "covenant-certificate", "CERTIFICATE_ASSESSED", "Application", reference,
                 "Assessed %d certificate line(s); %d disagree with recomputation%s".formatted(
                         out.size(), disagreements, tail),
                 detail);

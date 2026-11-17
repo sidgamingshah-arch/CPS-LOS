@@ -106,7 +106,10 @@ public class CommentaryService {
         if (llmDrafted) {
             detail.put("llmDrafted", true);
         }
-        audit.ai("proposal-commentary", "COMMENTARY_DRAFTED", "Application", reference,
+        // ATTRIBUTION: AI only when llmDraft returned usable model prose on THIS run. On the
+        // shipped default (provider 'none') the narrative is the deterministic draftXxx composer
+        // output, so the trail records SYSTEM/engine rather than claiming a model wrote it.
+        audit.advisory(llmDrafted, "proposal-commentary", "COMMENTARY_DRAFTED", "Application", reference,
                 "Drafted '%s' commentary (advisory, %d bullet point(s))".formatted(s, bullets.size()), detail);
         return saved;
     }
