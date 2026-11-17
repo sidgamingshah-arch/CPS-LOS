@@ -228,6 +228,32 @@ check("suggestion is advisory + PENDING + carries the parsed fields",
 check("suggestion sourceType records the doc type (KYC_ID)", newest.get("sourceType") == "KYC_ID",
       str(newest.get("sourceType")))
 
+# ATTRIBUTION on the one rewritten site that had no assertion anywhere. PROFILE_PREFILL_SUGGESTED
+# was flipped from audit.ai to audit.engine because counterparty-service calls no model and
+# structurally cannot (the class injects only AuditService and AiGovernanceClient) -- but with no
+# suite asserting it, restoring audit.ai here would have passed the entire 137-suite gate in
+# silence. A fix nothing would notice reverting is not a closed defect.
+st, sug_aud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={CP_REF}")
+sug_aud = sug_aud if isinstance(sug_aud, list) else []
+prefill_ev = [e for e in sug_aud if e.get("eventType") == "PROFILE_PREFILL_SUGGESTED"]
+check("the advisory prefill is on the counterparty's trail at all",
+      len(prefill_ev) >= 1, str(sorted({e.get("eventType") for e in sug_aud})))
+check("PROFILE_PREFILL_SUGGESTED is stamped SYSTEM/'engine', NOT AI — this service calls no model",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in prefill_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in prefill_ev]))
+# The capability is asserted BY NAME: audit.engine stamps the actor as the literal "engine", so
+# without it a SYSTEM advisory event is anonymous and no longer joins to its AI_GOVERNANCE master.
+check("...and it still names its governed capability and records modelCall false",
+      all((e.get("detail") or {}).get("capability") == "borrower-profile-prefill"
+          and (e.get("detail") or {}).get("modelCall") is False for e in prefill_ev),
+      str([(e.get("detail") or {}) for e in prefill_ev][:1]))
+# modelCall:false is a claim about THIS act in THIS service, not about the provenance of the field
+# VALUES -- which came from a DocExtraction upstream that may well have been model-drafted. The
+# event must therefore still carry the resolvable hop to that extraction's own attribution.
+check("the event keeps the resolvable hop to the upstream extraction's own attribution",
+      all((e.get("detail") or {}).get("sourceRef") for e in prefill_ev),
+      str([(e.get("detail") or {}).get("sourceRef") for e in prefill_ev]))
+
 st, profAfter = call("GET", f"/counterparty/api/counterparties/by-reference/{CP_REF}/profile")
 profAfter = must(st, profAfter, "profile after")
 check("INVARIANT: borrower profile completeness UNCHANGED (suggestion wrote no profile field)",
