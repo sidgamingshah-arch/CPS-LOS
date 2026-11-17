@@ -116,9 +116,21 @@ public class ModelEngine {
         return instances.findByApplicationReference(reference).orElseGet(() -> resolveInternal(reference, null));
     }
 
-    /** Explicit (re)resolve — re-points the instance's pinned model + clears answers (in place). */
+    /**
+     * Explicit (re)resolve — re-points the instance's pinned model + clears answers (in place).
+     *
+     * <p>REFUSED on a CONFIRMED instance (see {@link #refuseConfirmedUnwind}). Re-resolving deletes
+     * every answer the confirmation was given against and returns the instance to DRAFT, which on a
+     * {@code ratingModelOfRecord} definition drops the grade of record back to the scorecard — and
+     * this endpoint takes no {@code X-Actor} at all, so there is no named human the unwind could be
+     * recorded against. A sign-off is unwound by a named human or not at all.</p>
+     */
     @Transactional
     public ModelView resolve(String reference, String sectorOverride) {
+        refuseConfirmedUnwind(instances.findByApplicationReference(reference).orElse(null), reference,
+                "re-resolving the model",
+                "it deletes every answer the confirmation was given against, and this endpoint "
+                        + "carries no X-Actor to record the unwind against");
         resolveInternal(reference, sectorOverride);
         return render(reference);
     }
@@ -186,8 +198,10 @@ public class ModelEngine {
                 adoptedHere.add(q.key());
             }
         }
+        // Before the recompute, so the withdrawal event can quote the composite that was SIGNED
+        // rather than the one this answer just produced.
+        toDraft(wf, reference, actor, "answered a question on it");
         recompute(wf, def);
-        wf.setStatus("DRAFT");
         instances.save(wf);
         // Answering OVER an outstanding recommendation IS an adoption, whichever endpoint was used.
         // Stamping it here as well as in adopt() is what stops the adoption — and so the
@@ -217,6 +231,16 @@ public class ModelEngine {
         if (in == null) throw ApiException.notFound("No credit inputs for " + reference);
         // The off-switch: the AI pre-fill is a governed capability (jurisdiction-overridable).
         governance.enforce(AiCapability.MODEL_SCORING, in.jurisdiction());
+        // ...and the one-way door on a signed composite. Auto-score used to set the instance back to
+        // DRAFT unconditionally, so running it on a CONFIRMED ratingModelOfRecord instance unwound
+        // the confirmation and the next /rate quietly dropped the authoritative grade from the model
+        // of record to the scorecard — no warning, no refusal, and a screen that reported "auto-scored"
+        // while the grade of record moved underneath it. See refuseConfirmedUnwind for why THIS call
+        // refuses rather than recording the unwind: it is the one mutating path with no named human
+        // behind it.
+        refuseConfirmedUnwind(wf, reference, "auto-scoring the model",
+                "it re-populates machine-sourced rows, which /confirm then refuses until a named "
+                        + "human has adopted or discarded each one");
         Resolved r = current(wf);
         ModelDefs.Def def = r.def();
         Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
@@ -260,6 +284,8 @@ public class ModelEngine {
             }
         }
         recompute(wf, def);
+        // Already DRAFT: refuseConfirmedUnwind above guarantees this call never reaches a CONFIRMED
+        // instance, so this is an assertion of the state rather than a transition out of one.
         wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
@@ -337,7 +363,9 @@ public class ModelEngine {
      * THE HUMAN GATE on the AI pre-fill: a named human takes ownership of one or more
      * recommendations, which rewrites each row {@code HUMAN} with {@code adoptedBy} stamped and
      * lets it enter the answer set (and so the composite). An empty/absent {@code questionKeys}
-     * adopts every outstanding recommendation. Reverts the instance to DRAFT, exactly as any
+     * adopts every outstanding recommendation. Reverts the instance to DRAFT via {@link #toDraft},
+     * which — if that UNWINDS a confirmation — clears the sign-off and records
+     * {@code MODEL_CONFIRMATION_WITHDRAWN} against this named human, exactly as any
      * other answer does, so a previously-signed composite is never silently moved.
      *
      * <p>A recommendation whose question the model no longer defines is SKIPPED and reported rather
@@ -371,8 +399,8 @@ public class ModelEngine {
             throw ApiException.conflict("The model no longer defines " + String.join(", ", undefined)
                     + " — re-resolve the model, or discard the recommendation(s) with a reason");
         }
+        toDraft(wf, reference, actor, "adopted a machine recommendation on it");
         recompute(wf, def);
-        wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
         auditAdoption(actor, reference, wf, adopted, "adopted the recommended value");
@@ -433,8 +461,8 @@ public class ModelEngine {
             a.setRationale(truncate("DISCARDED by " + actor + ": " + reason));
             answers.save(a);
         }
+        toDraft(wf, reference, actor, "discarded a machine recommendation on it");
         recompute(wf, def);
-        wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
         auditDiscard(actor, reference, wf, discarded, reason);
@@ -598,6 +626,127 @@ public class ModelEngine {
      */
     private List<String> outstandingRecommendations(AnswerSnapshot.State st) {
         return List.copyOf(st.recommendedKeys());
+    }
+
+    // =================================== unwinding a confirmation (the grade-of-record door)
+
+    /**
+     * Takes the instance back to DRAFT, and — when that UNWINDS a confirmation — clears the
+     * sign-off and records it as a named-human act.
+     *
+     * <h2>The defect this closes</h2>
+     * <p>Every mutating path here set {@code status = "DRAFT"} unconditionally and left
+     * {@code confirmedBy} / {@code confirmedAt} standing. On a {@code ratingModelOfRecord}
+     * definition that is not a status flag, it is the authoritative grade:
+     * {@code RiskService.modelOfRecordInstance} promotes the composite only while the instance reads
+     * CONFIRMED, so the next {@code /rate} silently fell back to the scorecard — while the instance
+     * still reported the old confirmer, so the screen and the API both showed a DRAFT model signed by
+     * a human who had signed something else.</p>
+     *
+     * <h2>Why these paths record it rather than refusing</h2>
+     * <p>{@link #answer}, {@link #adopt} and {@link #discard} are named-human acts that already
+     * stamp HUMAN events, and the revert itself is the SAFE direction: it stops a composite being
+     * the grade of record after its inputs changed. The defect was the silence, not the revert. So
+     * this follows the platform's own precedent for the same situation one layer down —
+     * {@code OriginationService.overrideCell} clears {@code spreadConfirmed} on any override of a
+     * confirmed spread and says so on the event ({@code confirmationCleared}) — one notch louder,
+     * with its own event type, because what moves here is the grade of record itself. Re-confirming
+     * runs the full gate again, including the segregation of duties on every adopter.</p>
+     *
+     * <p>{@link #suggest} and {@link #resolve} are refused instead, by
+     * {@link #refuseConfirmedUnwind}; the comments there say why.</p>
+     *
+     * <p>Call this BEFORE {@code recompute(..)} so the event quotes the composite that was signed.</p>
+     */
+    private void toDraft(ModelInstance wf, String reference, String actor, String how) {
+        boolean wasConfirmed = "CONFIRMED".equals(wf.getStatus());
+        String confirmedBy = wf.getConfirmedBy();
+        Instant confirmedAt = wf.getConfirmedAt();
+        double signedComposite = wf.getCompositeScore();
+        String signedBand = wf.getCompositeBand();
+        wf.setStatus("DRAFT");
+        if (!wasConfirmed) return;
+        wf.setConfirmedBy(null);
+        wf.setConfirmedAt(null);
+        audit.human(actor, "MODEL_CONFIRMATION_WITHDRAWN", "ModelInstance", String.valueOf(wf.getId()),
+                // The deal REFERENCE is in the summary, not only in the detail: the subject here is
+                // the instance, and /api/audit's free-text `q` searches the summary, the subject id
+                // and the actor — so without it this event cannot be found by the deal it moved.
+                ("%s %s on %s — the confirmation %s gave to composite %s (%.1f) on model %s is "
+                        + "WITHDRAWN and the instance is back to DRAFT. If this definition is the "
+                        + "rating model of record, the authoritative grade falls back to the "
+                        + "deterministic scorecard until a different named human confirms it again.")
+                        .formatted(actor, how, reference, confirmedBy == null ? "(unknown)" : confirmedBy,
+                                signedBand, signedComposite, wf.getModelKey()),
+                withdrawalDetail(wf, reference, actor, how, confirmedBy, confirmedAt,
+                        signedComposite, signedBand));
+    }
+
+    /**
+     * The MODEL_CONFIRMATION_WITHDRAWN detail. A LinkedHashMap for the same reason
+     * {@link #suggestDetail} is one: {@code Map.of} caps at ten pairs and this detail is already at
+     * ten, so the eleventh governance field would fail to compile rather than fit — a poor place
+     * to discover that one had to be dropped.
+     */
+    private static Map<String, Object> withdrawalDetail(ModelInstance wf, String reference,
+                                                        String actor, String how,
+                                                        String confirmedBy, Instant confirmedAt,
+                                                        double signedComposite, String signedBand) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        // The subject is the INSTANCE, so the deal reference is not otherwise on the event: an
+        // examiner pulling /api/audit/subject for the application would not see this withdrawal
+        // without it.
+        d.put("applicationReference", reference);
+        d.put("modelKey", wf.getModelKey());
+        d.put("instanceId", wf.getId());
+        d.put("withdrawnBy", actor);
+        d.put("how", how);
+        d.put("previousConfirmedBy", confirmedBy == null ? "" : confirmedBy);
+        d.put("previousConfirmedAt", confirmedAt == null ? "" : confirmedAt.toString());
+        d.put("signedComposite", signedComposite);
+        d.put("signedBand", signedBand == null ? "" : signedBand);
+        d.put("confirmationCleared", true);
+        d.put("gradeOfRecordFallsBackToScorecard", true);
+        return d;
+    }
+
+    /**
+     * Refuses (409) a call that would unwind a CONFIRMED instance with nobody to hold responsible.
+     *
+     * <h2>Why {@link #suggest} and {@link #resolve} refuse where the human paths record</h2>
+     * <ul>
+     *   <li><b>{@code /suggest}</b> is deliberately NOT a named-human act. Its own event is
+     *       {@code audit.engine} / {@code actorType = SYSTEM} — correctly, since no model is called
+     *       and nothing but deterministic Java runs — and the actor on the request is a header
+     *       DEFAULT ({@code risk.analyst}), not a signature. An engine-stamped refresh cannot carry
+     *       accountability for destroying a human's sign-off, and the screen presents the button as
+     *       "Auto-score", not "withdraw the grade of record". It would also unwind the confirmation
+     *       and write fresh machine recommendations in ONE call, leaving the instance unconfirmable
+     *       until a human disposes of each one — the deal would be worse off than before the click,
+     *       for a click that reads as a refresh.</li>
+     *   <li><b>{@code /resolve}</b> deletes every answer the confirmation was given against and
+     *       takes no {@code X-Actor} at all — there is literally no name to record.</li>
+     * </ul>
+     *
+     * <p>Neither refusal traps a deal. The route out of CONFIRMED is a named human's own act on the
+     * instance ({@code /model/answer}, {@code /adopt}, {@code /discard}), which clears the
+     * confirmation and stamps {@code MODEL_CONFIRMATION_WITHDRAWN} against them; after that both
+     * calls work normally. {@code 409} rather than {@code 403}: the caller is not exceeding an
+     * autonomy boundary, the target is in a state this call may not act on.</p>
+     */
+    private static void refuseConfirmedUnwind(ModelInstance wf, String reference, String what, String why) {
+        if (wf == null || !"CONFIRMED".equals(wf.getStatus())) return;
+        throw ApiException.conflict(
+                ("The scoring model on %s is CONFIRMED by %s, and %s would set it back to DRAFT: %s. "
+                        + "On a rating-model-of-record definition the confirmed composite IS the "
+                        + "authoritative grade, so that would move the grade of record back to the "
+                        + "scorecard without a named human withdrawing the sign-off. A named human "
+                        + "must clear the confirmation first — POST /api/risk/%s/model/answer (or "
+                        + "/adopt, /discard), which records MODEL_CONFIRMATION_WITHDRAWN against them "
+                        + "— and then %s is allowed again.")
+                        .formatted(reference,
+                                wf.getConfirmedBy() == null ? "(unknown)" : wf.getConfirmedBy(),
+                                what, why, reference, what));
     }
 
     private static void requireNamedHuman(String actor, String what) {

@@ -62,7 +62,12 @@ which branch ran, which is a precondition for a recorded-provider lane meaning a
 
 ## D2 — `StandaloneScorer`'s `> 0` guards are now redundant and hide the fix beneath them
 
-**Severity: low.**
+**Severity: low. CLOSED** — guards dropped; availability is now tested as `spreadConfirmed` + key
+presence + `StandardRatios.undefinedKeys`, exactly the rule `ModuleSourceResolver` applies to a
+`RATIO:*` parameter. Reopening it fails `scripts/e2e_ratingmodel.py` section 5, which scores two
+deals that both publish `CURRENT_RATIO = 0.0` and asserts the genuine zero takes its -15 while the
+undefined one contributes nothing — and that the two therefore recommend different scores, where
+pre-fix they were identical.
 
 `StandardRatios.undefinedKeys()` now lets a consumer tell safeDiv's fallback from a figure, which is
 the remedy unit 2's verifier proposed for the undefined-vs-zero conflation. The `> 0` guards inside
@@ -74,7 +79,21 @@ either way, which is why it is low rather than a correctness item.
 
 ## D3 — authored `FINANCIAL_TEMPLATE` ratios have no undefined-denominator story
 
-**Severity: low, but it is the same shape as a defect that was high.**
+**Severity: low, but it is the same shape as a defect that was high. CLOSED (in part — see below).**
+`FormulaEvaluator.evalRoundedFigure` now reports whether a published figure rests on a substituted
+fallback, observed at evaluation time rather than re-derived from the formula, and discounting a
+substitution inside the untaken branch of an `IF` so that the one formula shape which HANDLES the
+zero case is not reported as the undefined one. `OriginationService.mergeTemplateRatios` OMITS an
+undefined authored ratio instead of publishing `0.0`, which lands on the presence test every
+consumer already applies. Reopening it fails `scripts/e2e_fintemplate.py` section 3b.
+
+Still open, and deliberately not invented here: a template cannot DECLARE its own convention for
+the zero-denominator case (the `coverage()` 99.0 analogue). That needs a new field on the
+`FINANCIAL_TEMPLATE` payload and therefore a governed master change. An author can already write
+the intent explicitly today as `IF(TOTAL_DEBT > 0, PROMOTER_NET_WORTH / TOTAL_DEBT, 99)`. The
+authored DERIVED LINES are also untouched: a derived line goes into the CHART, every chart consumer
+reads it with `getOrDefault(key, 0.0)`, so there "absent" and "zero" are already the same value and
+omission buys nothing — that needs an `undefinedKeys`-shaped side channel on the chart itself.
 
 `StandardRatios.undefinedKeys()` speaks only for the standard set it defines. A template ratio's
 denominator is authored config, and its own evaluator owns that question — so an authored ratio with
@@ -86,7 +105,15 @@ low. That is a property of current configuration, not of the code.
 
 ## D4 — `/model/suggest` resets a CONFIRMED instance to DRAFT unconditionally
 
-**Severity: medium. Pre-existing; re-confirmed by unit 1's verifier.**
+**Severity: medium. CLOSED.** `/suggest` and `/resolve` now REFUSE 409 on a CONFIRMED instance:
+neither can carry accountability for destroying a sign-off (`/suggest` is `audit.engine`/SYSTEM by
+design and its actor is a header default, not a signature; `/resolve` takes no `X-Actor` at all).
+`answer` / `adopt` / `discard` — already named-human acts — instead CLEAR the sign-off and stamp
+`MODEL_CONFIRMATION_WITHDRAWN` (HUMAN) naming whose confirmation was withdrawn, the composite that
+was signed, and that the grade of record falls back to the scorecard. No deal is trapped: the
+refusals lift once a named human withdraws. Reopening it fails `scripts/e2e_model_of_record_gate.py`
+section 8b, which asserts both directions — the refusals leave grade/pd/modelScore byte-identical,
+and the audited withdrawal really does drop the grade to the scorecard.
 
 Running Auto-score on an already-confirmed `ratingModelOfRecord` instance silently sets it back to
 DRAFT, so the next `/rate` drops the authoritative grade from the model of record back to the
