@@ -128,8 +128,8 @@ public class DocGenService {
      * authoritative rating / pricing figures — followed by a figure-provenance appendix that names
      * the source of record for every substituted value.
      *
-     * <p>The pack supplies FIGURES only; it never drafts prose. Any AI-drafted clause text keeps
-     * its existing advisory badge, {@code audit.ai} stamp and human-confirm gate, and can neither
+     * <p>The pack supplies FIGURES only; it never drafts prose. Any model-polished clause text keeps
+     * its existing advisory badge, {@code audit.advisory} stamp and human-confirm gate, and can neither
      * supply nor alter one of these figures. Passing {@code pack == null} is exactly
      * {@link #generate}, so every existing caller is byte-identical.</p>
      */
@@ -217,11 +217,21 @@ public class DocGenService {
         detail.put("templateKey", templateKey);
         detail.put("clauses", order.size());
         detail.put("advisory", true);
+        // ATTRIBUTION: generation calls NO model, ever. Every clause body comes from
+        // renderTemplateClause over the DOC_TEMPLATE_MASTER payload with deterministic variable
+        // substitution, and the pre-populated schedules carry the DataPack's own figures; there is
+        // no LlmClient call and no llmDrafted anywhere on this path (the only model call in this
+        // service is llmPolishClause, reached solely from addClause). So this is SYSTEM/engine
+        // outright — audit.ai manufactured evidence of a model decision that cannot occur here under
+        // ANY configuration. The governed capability stays on the detail so the event still joins
+        // back to the AI_GOVERNANCE record that authorises document generation.
+        detail.put("capability", "doc-generator");
+        detail.put("modelCall", false);
         if (pack != null) {
             detail.put("prepopulated", true);
             detail.put("prepopulatedFields", pack.fields().size());
         }
-        audit.ai("doc-generator", "DOCUMENT_GENERATED", "Application", reference,
+        audit.engine("DOCUMENT_GENERATED", "Application", reference,
                 "Generated %s from template %s (%d clauses) — DRAFT, human-confirm required"
                         .formatted(d.getTitle(), templateKey, order.size()),
                 detail);
@@ -345,7 +355,10 @@ public class DocGenService {
             clauseDetail.put("llmDrafted", true);
             clauseDetail.put("llmModel", llmModel);
         }
-        audit.ai("doc-generator", "DOCUMENT_CLAUSE_ADDED", "GeneratedDocument", String.valueOf(docId),
+        // ATTRIBUTION: AI only when the LLM polish actually rewrote the analyst's custom text on
+        // THIS run. A clause taken from TNC_MASTER never reaches a model at all, and on the shipped
+        // default (provider 'none') the custom text is used verbatim — both record SYSTEM/engine.
+        audit.advisory(llmDrafted, "doc-generator", "DOCUMENT_CLAUSE_ADDED", "GeneratedDocument", String.valueOf(docId),
                 "Added clause '%s' from %s".formatted(clauseRef, source),
                 clauseDetail);
         return saved;

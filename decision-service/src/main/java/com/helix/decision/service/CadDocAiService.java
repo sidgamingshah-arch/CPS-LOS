@@ -47,7 +47,8 @@ import java.util.regex.Pattern;
  *
  * <p><b>Governance.</b> {@code governance.enforce(CAD_DOC_AI, jurisdiction)} gates the run;
  * the finding is a separate {@link CadDocVerification} entity ({@code advisory=true}, DRAFT)
- * stamped {@code audit.ai("cad-doc-ai", ...)}; a named human {@code accept}/{@code reject}s it,
+ * stamped {@code audit.advisory(llmDrafted, "cad-doc-ai", ...)} — AI only when a model actually
+ * contributed, SYSTEM/engine for the deterministic default; a named human {@code accept}/{@code reject}s it,
  * stamping {@code audit.human(...)}. The AI <b>never</b> moves the {@link ChecklistItem} to
  * COMPLIED — the human still sets the item status through the existing CAD workflow. It is
  * fail-soft: no LLM configured (the default) → deterministic finding, never a crash.</p>
@@ -145,7 +146,13 @@ public class CadDocAiService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", saved.getLlmModel());
         }
-        audit.ai(CAP, "CAD_DOC_VERIFIED", "CadItem", String.valueOf(itemId),
+        // ATTRIBUTION: AI only when a model actually contributed to THIS finding. The signature
+        // comparison and the regex field extraction are deterministic Java; the LLM overlays set
+        // llmDrafted ONLY after a usable model answer changed the output (llmPropertyOverlay leaves
+        // it false when the model answered but filled nothing, which is correct — the recorded
+        // finding is then entirely deterministic). On the shipped default (provider 'none') nothing
+        // but Java runs, so the trail records SYSTEM/engine with the capability on the detail.
+        audit.advisory(saved.isLlmDrafted(), CAP, "CAD_DOC_VERIFIED", "CadItem", String.valueOf(itemId),
                 "%s check on '%s' -> %s (%.2f) — advisory, item status unchanged (%s)".formatted(
                         saved.getVerificationType(), item.getDescription(), saved.getVerdict(),
                         saved.getConfidence(), item.getStatus()),

@@ -214,7 +214,11 @@ public class ClientPlanningTemplateService {
             cptDetail.put("llmDrafted", true);
             cptDetail.put("llmModel", cptDraft.model());
         }
-        audit.ai("cpt-generator", "CPT_GENERATED", "Counterparty", counterpartyReference,
+        // ATTRIBUTION: AI only when a model actually drafted the executive narrative on THIS run.
+        // Every structured field (exposure, weighted PD/RAROC, wallet sizing, nudges) is assembled
+        // deterministically in both branches; on the shipped default (provider 'none') no narrative
+        // section is added at all, so the trail records SYSTEM/engine with the capability retained.
+        audit.advisory(llmDrafted, "cpt-generator", "CPT_GENERATED", "Counterparty", counterpartyReference,
                 "Generated CPT v%d for %s — %d application(s), %d nudge(s)"
                         .formatted(version, cp.legalName(), apps.size(), nudges.size()),
                 cptDetail);

@@ -1572,13 +1572,28 @@ check("AUTHORITATIVE rating + pricing UNCHANGED by group insights / combined CP"
       f"{before_grade}/{before_rate} -> "
       f"{after_rs['rating']['finalGrade']}/{after_rs['pricing']['recommendedRate']}")
 
-# 43i. Audit — group-level AI events stamped
+# 43i. Audit — group-level governed-advisory events stamped.
+# Under the shipped default (config/llm.yml `provider: ${HELIX_LLM_PROVIDER:none}`) no model answers:
+# the group narrative comes from the deterministic composer and the combined proposal is pure
+# assembly over the already-produced insights. So both are SYSTEM/'engine' with modelCall false and
+# the governed capability on the detail — not actorType AI, which would assert a model decision that
+# never happened on this run.
 st, gaudit = call("GET", f"/decision/api/audit/subject?type=Group&id={grp['reference']}")
-check("group insights + combined proposal stamped as AI events",
+check("group insights + combined proposal stamped on the group's trail",
       st == 200
       and any(e.get("eventType") == "GROUP_INSIGHTS_GENERATED" for e in (gaudit or []))
       and any(e.get("eventType") == "GROUP_CREDIT_PROPOSAL_GENERATED" for e in (gaudit or [])),
       f"{st} types={[e.get('eventType') for e in (gaudit or [])]}")
+_gov_group = [e for e in (gaudit or [])
+              if e.get("eventType") in ("GROUP_INSIGHTS_GENERATED", "GROUP_CREDIT_PROPOSAL_GENERATED")]
+check("both are SYSTEM/'engine' with modelCall false and their capability named (no false AI stamp)",
+      len(_gov_group) >= 2
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+              and (e.get("detail") or {}).get("modelCall") is False
+              and (e.get("detail") or {}).get("capability") in ("group-insights", "proposal-generator")
+              for e in _gov_group),
+      str([(e.get("eventType"), e.get("actorType"), e.get("actor"),
+            (e.get("detail") or {}).get("capability")) for e in _gov_group]))
 
 print("== 44. Covenant intelligence: extract-from-CP · certificate assessment (advisory) ==")
 # 44a. Extract covenant candidates from credit-proposal free text
@@ -1607,7 +1622,7 @@ check("INTEREST_COVERAGE candidate parsed (>=, 3.0)",
       str(by_metric.get("INTEREST_COVERAGE")))
 check("each candidate carries reasoning signals", all(len(e.get("signals") or []) >= 1 for e in ext))
 st, exaud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
-check("extraction stamped as AI event",
+check("extraction stamped as a governed-advisory event",
       any(e.get("eventType") == "COVENANT_EXTRACTED" for e in (exaud or [])), f"{st}")
 
 # 44b. Human gate: confirm NET_LEVERAGE with an edited (deliberately tight) threshold; reject INTEREST_COVERAGE
@@ -1658,7 +1673,7 @@ check("borrower 'Complied' DISAGREES with deterministic recompute (NET_LEVERAGE 
       and by_sys["NET_LEVERAGE"]["agreement"] is False,
       str(by_sys.get("NET_LEVERAGE")))
 st, assaud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
-check("certificate assessment stamped as AI event",
+check("certificate assessment stamped as a governed-advisory event",
       any(e.get("eventType") == "CERTIFICATE_ASSESSED" for e in (assaud or [])), "")
 # recomputeAvailable must surface on the entity so API consumers can tell
 # 'parser-only' from 'recomputed and agreed'.
@@ -2028,7 +2043,7 @@ check("CPT cites the upstream services (grounding)",
           ("counterparty", "applications", "riskPerApp", "audit")),
       str(cpt1.get("citations")))
 st, cpt_aud = call("GET", f"/decision/api/audit/subject?type=Counterparty&id={cp['reference']}")
-check("CPT generation stamped as AI event (decision-service audit)",
+check("CPT generation stamped as a governed-advisory event (decision-service audit)",
       st == 200 and any(e.get("eventType") == "CPT_GENERATED" for e in (cpt_aud or [])),
       f"{st} types={[e.get('eventType') for e in (cpt_aud or [])]}")
 

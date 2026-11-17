@@ -28,8 +28,9 @@ import java.util.Map;
 /**
  * Group decisioning insights — aggregates the deterministic figures (rating,
  * exposure, RAROC) of every group member without mutating any of them, and
- * drafts an advisory narrative. Stamped {@code audit.ai("group-insights", ...)}
- * so the trail records this as an AI-assisted advisory output.
+ * drafts an advisory narrative. Stamped {@code audit.advisory(llmDrafted, "group-insights", ...)}
+ * — AI when a model drafted the narrative, SYSTEM/engine when the deterministic composer did,
+ * so the trail records what actually ran rather than claiming a model decision either way.
  */
 @Service
 public class GroupInsightsService {
@@ -178,7 +179,12 @@ public class GroupInsightsService {
             giDetail.put("llmDrafted", true);
             giDetail.put("llmModel", groupDraft.model());
         }
-        audit.ai("group-insights", "GROUP_INSIGHTS_GENERATED", "Group", group.reference(),
+        // ATTRIBUTION: AI only when a model actually drafted the narrative on THIS run. With the
+        // shipped default (config/llm.yml provider 'none') llmNarrative returns an unusable result,
+        // every figure and the narrative itself come from the deterministic composers above, and the
+        // trail records SYSTEM/engine — stamping AI would fabricate a model decision. The governed
+        // capability stays on the detail of BOTH branches (see AuditService.advisory).
+        audit.advisory(llmDrafted, "group-insights", "GROUP_INSIGHTS_GENERATED", "Group", group.reference(),
                 "Insights for group %s — %d member(s), %d with application, %d below hurdle, %d overridden"
                         .formatted(group.name(), members.size(), withApp, belowHurdle, overridden),
                 giDetail);

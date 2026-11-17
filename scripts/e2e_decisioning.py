@@ -283,6 +283,31 @@ try:
     check("advisory invariant: decision outcome unchanged by letter generation",
           dec_after["outcome"] == "CONDITIONAL_APPROVE", str(dec_after.get("outcome")))
 
+    # ---- ATTRIBUTION: document generation calls no model, so it may not claim one ----
+    # DocGenService.generateInternal renders DOC_TEMPLATE_MASTER clause bodies with deterministic
+    # variable substitution. There is no LlmClient call on that path under ANY configuration (the
+    # service's only model call is the clause polish in addClause), yet the event was stamped
+    # audit.ai — manufacturing evidence of a model decision that cannot happen here. These checks
+    # fail the moment audit.ai is restored on this path.
+    st, gen_aud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+    gen_aud = must(st, gen_aud, "audit trail for the sanction-letter deal")
+    gen_ev = [e for e in gen_aud if e.get("eventType") == "DOCUMENT_GENERATED"]
+    check("the document generation is on the deal's trail at all", len(gen_ev) >= 1,
+          str([e.get("eventType") for e in gen_aud]))
+    check("DOCUMENT_GENERATED is stamped SYSTEM/'engine' — generation never calls a model",
+          all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in gen_ev),
+          str([(e.get("actor"), e.get("actorType")) for e in gen_ev]))
+    check("DOCUMENT_GENERATED still names its governed capability and records modelCall false",
+          all((e.get("detail") or {}).get("capability") == "doc-generator"
+              and (e.get("detail") or {}).get("modelCall") is False for e in gen_ev),
+          str([(e.get("detail") or {}).get("capability") for e in gen_ev]))
+    # Anti-vacuity: the same trail must still DISCRIMINATE — the named-human confirm/decision acts
+    # on this deal are HUMAN, so "no AI" above is not passing because actorType is blank or absent.
+    check("the same trail carries named-HUMAN acts, so the SYSTEM stamp is a real distinction",
+          any(e.get("actorType") == "HUMAN" and bool(e.get("actor")) for e in gen_aud)
+          and all(e.get("actorType") in ("HUMAN", "AI", "SYSTEM", "EXTERNAL") for e in gen_aud),
+          str(sorted({str(e.get("actorType")) for e in gen_aud})))
+
     st, self_conf = call("POST", f"/decision/api/docs/{letter['id']}/confirm", actor="cad.officer")
     check("generator cannot confirm own sanction letter (maker != checker) -> 403", st == 403, f"{st}")
     st, conf = call("POST", f"/decision/api/docs/{letter['id']}/confirm", actor="credit.officer")

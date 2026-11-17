@@ -449,8 +449,10 @@ public class IcrCountryReviewService {
         IcrCountryReview r = review(reviewRef);
         List<IcrReviewLine> ls = lines.findByReviewIdOrderByOrdinalAsc(r.getId());
         StringBuilder sb = new StringBuilder();
+        // The header must not claim AI either: no model is called on this path, so "AI-generated"
+        // was the same false attribution the audit stamp carried, on the surface a reader sees.
         sb.append("COUNTRY ICR REVIEW — ").append(r.getCountry())
-                .append(" (DRAFT · AI-generated · ADVISORY · non-binding)\n")
+                .append(" (DRAFT · SYSTEM-ASSEMBLED, no model call · ADVISORY · non-binding)\n")
                 .append("As of ").append(r.getAsOfDate()).append(" · review ").append(r.getReviewRef()).append("\n\n");
         Object overall = r.getCountryAssessment() == null ? null : r.getCountryAssessment().get("overallLimit");
         Object outstanding = r.getCountryAssessment() == null ? null : r.getCountryAssessment().get("outstanding");
@@ -486,11 +488,18 @@ public class IcrCountryReviewService {
         r.setCommentaryStatus(IcrCountryReview.CommentaryStatus.DRAFT);
         r.setCommentaryConfirmedBy(null);
         reviews.save(r);
-        audit.ai("icr-country-commentary", "ICR_COMMENTARY_DRAFTED", "IcrCountryReview", r.getReviewRef(),
+        // ATTRIBUTION: this narrative is assembled by the StringBuilder above and nothing else. This
+        // service imports no LlmClient at all, so there is no model call on this path under any
+        // configuration — the narrative's own closing line already says "no figure here was produced
+        // by a model". SYSTEM/engine outright; audit.ai asserted an AI act that never existed. The
+        // governed capability stays on the detail so the event is still joinable to its
+        // AI_GOVERNANCE record and is not an anonymous SYSTEM event.
+        audit.engine("ICR_COMMENTARY_DRAFTED", "IcrCountryReview", r.getReviewRef(),
                 "Advisory country ICR narrative drafted for %s (%d FI(s)) — advisory, no figure moved"
                         .formatted(r.getCountry(), r.getFiCount()),
                 Map.of("advisory", true, "requestedBy", actor == null ? "" : actor,
-                        "country", r.getCountry(), "fiCount", r.getFiCount()));
+                        "country", r.getCountry(), "fiCount", r.getFiCount(),
+                        "capability", "icr-country-commentary", "modelCall", false));
         return view(r.getReviewRef());
     }
 

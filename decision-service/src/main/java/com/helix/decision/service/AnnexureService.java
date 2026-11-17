@@ -135,6 +135,12 @@ public class AnnexureService {
                     Map.of("sections", merged.keySet()));
         }
         if (!aiSections.isEmpty()) {
+            // ATTRIBUTION: this stamp stays audit.ai, and that is provable rather than assumed.
+            // aiSections is non-empty ONLY if draftEmptySections added a key, which requires
+            // llm.enabled() (it returns immediately otherwise) AND a non-blank llmDraft return, which
+            // is `r.usable() ? r.text().strip() : null`. There is no deterministic fallback that can
+            // populate the list, so the event cannot exist unless a model genuinely answered: on the
+            // shipped default (provider 'none') no ANNEXURE_AI_DRAFTED event is written at all.
             audit.ai("cam-annexure", "ANNEXURE_AI_DRAFTED", SUBJECT, ref,
                     "AI drafted %d annexure section(s) (advisory, author-reviewed before submit)"
                             .formatted(aiSections.size()),

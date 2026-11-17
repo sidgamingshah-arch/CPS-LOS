@@ -14,12 +14,15 @@ This suite proves:
   A. OPEN — a CAD case opens with its master-driven checklist (items PENDING).
 
   B. SIGNATURE verify — an advisory finding is returned (MATCH for a matching specimen,
-     MISMATCH for a different name), advisory=true + DRAFT, and the AI run stamps an audit AI
-     event on the checklist item. The item status is UNCHANGED by the AI run.
+     MISMATCH for a different name), advisory=true + DRAFT, and the run stamps a governed-advisory
+     audit event on the checklist item. Under the shipped default configuration no model answers,
+     so that event is SYSTEM/'engine' with modelCall false and the capability named on its detail —
+     NOT actorType AI, which would be evidence of a model decision that never happened. The item
+     status is UNCHANGED by the run.
 
   C. PROPERTY_DOC verify — key title fields are extracted from the doc text (COMPLETE when all
      mandatory fields are present, INCOMPLETE + missingFields when some are absent). Advisory,
-     DRAFT, audit AI stamped, item status unchanged.
+     DRAFT, governed-advisory audit stamped, item status unchanged.
 
   D. HUMAN GATE — a human ACCEPTS the finding (audit HUMAN event); the checklist item status is
      STILL unchanged by the accept. The human then COMPLIES the item through the normal CAD
@@ -129,12 +132,33 @@ check("non-matching signatory -> advisory verdict MISMATCH", mism["verdict"] == 
 check("checklist item STILL PENDING after a MISMATCH finding (AI never complies)",
       item_status(case_id, sig_item_id) == "PENDING")
 
-# audit: the AI run stamped an AI event on the checklist item.
+# audit: the verification run stamped a governed-advisory event on the checklist item.
+#
+# This suite runs under the SHIPPED default configuration (config/llm.yml `provider:
+# ${HELIX_LLM_PROVIDER:none}` -> NoneLlmClient), so no model answers: the signature comparison is
+# the deterministic name match and the LLM second opinion is a silent no-op. The run therefore
+# records actorType SYSTEM / actor "engine" with modelCall false, and asserting "AI" here was
+# asserting a model decision that never happened. What must NOT be lost is the governed capability
+# the run executed under, so that an examiner can still join this SYSTEM event back to the
+# AI_GOVERNANCE record that authorised it — that is asserted by NAME below.
 st, aud = call("GET", f"/decision/api/audit/subject?type=CadItem&id={sig_item_id}")
 aud = must(st, aud, "audit for sig item")
 ai_events = [e for e in aud if e.get("eventType") == "CAD_DOC_VERIFIED"]
-check("signature AI run stamped an audit AI event (actorType AI)",
-      len(ai_events) >= 1 and any(e.get("actorType") == "AI" for e in ai_events), str(ai_events[:1]))
+check("the verification run is on the checklist item's trail at all",
+      len(ai_events) >= 1, str(ai_events[:1]))
+check("no-model verification run is stamped SYSTEM/'engine' — never AI (false AI attribution)",
+      len(ai_events) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in ai_events),
+      str([(e.get("actor"), e.get("actorType")) for e in ai_events]))
+check("the SYSTEM stamp still names the governed capability 'cad-doc-ai' and records modelCall false",
+      len(ai_events) >= 1
+      and all((e.get("detail") or {}).get("capability") == "cad-doc-ai"
+              and (e.get("detail") or {}).get("modelCall") is False for e in ai_events),
+      str([(e.get("detail") or {}).get("capability") for e in ai_events]))
+check("and it carries NO llmDrafted/llmModel claim, because no model drafted it",
+      all("llmDrafted" not in (e.get("detail") or {}) and "llmModel" not in (e.get("detail") or {})
+          for e in ai_events),
+      str([(e.get("detail") or {}) for e in ai_events][:1]))
 
 # ============================================================ C. property/title-doc verification
 print("\n== C. Title/property-document verification — field extraction + completeness ==")

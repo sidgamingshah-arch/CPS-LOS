@@ -38,7 +38,9 @@ Asserts:
   4. the country-level assessment is quoted verbatim from limit-service's country limit.
   5. THE INVARIANT — running a review (and drafting + confirming its advisory narrative) moves
      NO authoritative figure: every FI's rating, limit tree and exposure are byte-identical.
-  6. the narrative is AI-drafted (actorType AI), advisory, and human-confirmed.
+  6. the narrative is system-assembled (actorType SYSTEM / actor 'engine', modelCall false, with
+     the governed capability named on the detail — NOT actorType AI: nothing on this path calls a
+     model), advisory, and human-confirmed.
   7. a proposal must state an outcome for EVERY reviewed FI (an omission or a stranger is
      refused) and each FI carries its OWN authority band.
   8. ESCALATION — the COMBINED exposure crosses a higher DoA band than any single FI's band.
@@ -403,6 +405,13 @@ check("the narrative quotes the country and the tagged FI count",
       "SG" in (v1["review"]["commentary"] or "")
       and "3 financial institution" in (v1["review"]["commentary"] or ""),
       (v1["review"]["commentary"] or "")[:200])
+# No model is called anywhere on this path (the service imports no LlmClient), so the narrative
+# must not advertise itself as AI-generated either — the header claimed exactly that while the
+# closing line of the same narrative said no figure was produced by a model.
+check("the narrative makes NO AI-generated claim about itself (it is system-assembled)",
+      "AI-generated" not in (v1["review"]["commentary"] or "")
+      and "no model call" in (v1["review"]["commentary"] or ""),
+      (v1["review"]["commentary"] or "")[:160])
 st, v1 = call("POST", f"/decision/api/icr/reviews/{R1}/commentary/confirm", actor="credit.officer")
 v1 = must(st, v1, "confirm commentary")
 check("the narrative is human-confirmed",
@@ -682,9 +691,21 @@ types1 = [e["eventType"] for e in ev1]
 check("the review run is stamped HUMAN",
       any(e["eventType"] == "ICR_COUNTRY_REVIEW_RUN" and e["actorType"] == "HUMAN" for e in ev1),
       str(types1))
-check("the advisory narrative is stamped AI",
-      any(e["eventType"] == "ICR_COMMENTARY_DRAFTED" and e["actorType"] == "AI" for e in ev1),
-      str(types1))
+# The advisory narrative is assembled by a StringBuilder in IcrCountryReviewService.draftCommentary;
+# that service imports no LlmClient at all, so NO model is called on this path under ANY
+# configuration — the narrative's own closing line already says so. It is therefore stamped
+# SYSTEM/'engine', not AI: stamping AI manufactured evidence of a model decision that cannot occur.
+# What the stamp must still carry is the governed capability, so this SYSTEM event is not anonymous
+# and remains joinable to the AI_GOVERNANCE record; that is asserted by NAME.
+drafted_ev = [e for e in ev1 if e["eventType"] == "ICR_COMMENTARY_DRAFTED"]
+check("the advisory narrative draft is on the trail at all", len(drafted_ev) >= 1, str(types1))
+check("the advisory narrative is stamped SYSTEM/'engine' — never AI, because no model is called",
+      all(e["actorType"] == "SYSTEM" and e.get("actor") == "engine" for e in drafted_ev),
+      str([(e.get("actor"), e["actorType"]) for e in drafted_ev]))
+check("the narrative draft names its governed capability 'icr-country-commentary', modelCall false",
+      all((e.get("detail") or {}).get("capability") == "icr-country-commentary"
+          and (e.get("detail") or {}).get("modelCall") is False for e in drafted_ev),
+      str([(e.get("detail") or {}) for e in drafted_ev][:1]))
 check("the narrative confirmation is stamped HUMAN",
       any(e["eventType"] == "ICR_COMMENTARY_CONFIRMED" and e["actorType"] == "HUMAN" for e in ev1),
       str(types1))
@@ -713,10 +734,22 @@ decided_event = next(e for e in ev2 if e["eventType"] == "ICR_RENEWAL_DECIDED")
 check("the sanction event states the PARTIAL outcome and the per-FI counts",
       "BLOCKED" in decided_event["summary"] and "PARTIAL" in decided_event["summary"],
       decided_event["summary"])
-check("every ICR_* audit event is HUMAN or AI — never an anonymous SYSTEM",
-      all(e["actorType"] in ("HUMAN", "AI") for e in ev1 + ev2
-          if e["eventType"].startswith("ICR_")),
-      str({e["eventType"]: e["actorType"] for e in ev1 + ev2 if e["eventType"].startswith("ICR_")}))
+# The point of this check is that no ICR_* event is an ANONYMOUS act — every one of them is either
+# a named human or a machine act whose governed capability is on the record. Correcting the
+# narrative draft from AI to SYSTEM does not weaken that: a SYSTEM event is allowed here ONLY if it
+# names the capability it ran under, which is strictly more than "actorType in (HUMAN, AI)" asked of
+# an AI-stamped event before. An anonymous SYSTEM event — no capability on its detail — still fails.
+icr_ev = [e for e in ev1 + ev2 if e["eventType"].startswith("ICR_")]
+check("every ICR_* audit event is a named human, or a machine act that names its capability",
+      len(icr_ev) >= 1
+      and all((e["actorType"] == "HUMAN" and bool(e.get("actor")))
+              or (e["actorType"] == "SYSTEM" and bool((e.get("detail") or {}).get("capability")))
+              for e in icr_ev),
+      str({e["eventType"]: (e["actorType"], (e.get("detail") or {}).get("capability"))
+           for e in icr_ev}))
+check("no ICR_* audit event claims AI — nothing on this path calls a model",
+      not any(e["actorType"] == "AI" for e in icr_ev),
+      str({e["eventType"]: e["actorType"] for e in icr_ev if e["actorType"] == "AI"}))
 
 
 print(f"\n== ICR country review: {PASS} passed, {FAIL} failed ==")
