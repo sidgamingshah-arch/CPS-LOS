@@ -517,6 +517,14 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         must still carry `capability` (so a SYSTEM event joins back to its AI_GOVERNANCE record)
         and an explicit `modelCall`. Omit `capability` for an event whose site has not been
         converted — those keep the pre-existing llm-keys-only assertion unchanged.
+
+        EVERY advisory event in this suite is now opted in. That matters more than it looks: this
+        is the ONLY suite in the repo that runs with a model CONFIGURED, so it is the only place
+        the `advisory(true, ..)` branch can be observed at all. Without the opt-in, the whole gate
+        proved just one half of the contract — that a no-model run stamps SYSTEM — and a
+        regression that stamped SYSTEM even when a model DID answer would have passed everything.
+        Under-claiming is a trail lie in the same way over-claiming is: it hides a real model
+        decision instead of inventing one.
         """
         ev = audit_event(base, stype, sid, event)
         detail = (ev.get("detail") or {}) if ev is not None else None
@@ -560,7 +568,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("screening-rationale", (hits[0].get("aiRationale") if hits else None))
     inv("screening match score/severity/disposition", "screening",
         sorted([(h.get("listSource"), rnd(h.get("matchScore")), h.get("severity"), h.get("disposition")) for h in (hits or [])]))
-    aud("screening-rationale", cpt, "Counterparty", scr_ref, "SCREENING_RUN")
+    aud("screening-rationale", cpt, "Counterparty", scr_ref, "SCREENING_RUN", capability="screening-engine")
 
     # ---- counterparty: group-identification (prose appended to each candidate's signals) ----
     fam = [make_counterparty(cpt, f"FAM{i}", nm, "U27100MH2020PLC900000", sector="STEEL")
@@ -579,7 +587,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     inv("group topScore/recommendation/sibling scores", "group",
         ((gs or {}).get("recommendation"), rnd((gs or {}).get("topScore")),
          sorted(rnd(s.get("score")) for s in sibs)))
-    aud("group-identification", cpt, "Counterparty", fam_refs[0], "GROUP_SUGGESTED")
+    aud("group-identification", cpt, "Counterparty", fam_refs[0], "GROUP_SUGGESTED", capability="group-identification")
 
     # ---- counterparty: ubo-narrative (prose replaces the UBO_RESOLVED audit summary) ----
     ubo_id, ubo_ref = make_counterparty(cpt, "UBO", "Pinnacle UBO Test Ltd", "U74999MH2018PLC888001")
@@ -614,7 +622,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
               dclass.get("classifiedType") == "OTHER", dclass.get("classifiedType"))
     inv("doc-classify confidence + needsReview", "docclassify",
         (rnd(dclass.get("classificationConfidence")), dclass.get("needsReview")))
-    aud("doc-classify", orig, "Application", light, "DOCUMENT_CLASSIFIED")
+    aud("doc-classify", orig, "Application", light, "DOCUMENT_CLASSIFIED", capability="document-intelligence")
 
     # ---- origination: spreading-extract (json; advisory candidate lines on the audit only) ----
     c0 = mock_calls()
@@ -640,7 +648,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     called("language-normalise", c0, c1)
     prose("language-normalise", (nz or {}).get("rewritten"))
     inv("normalise target register", "normalise", (nz or {}).get("target"))
-    aud("language-normalise", orig, "Text", "n/a", "TEXT_NORMALISED")
+    aud("language-normalise", orig, "Text", "n/a", "TEXT_NORMALISED", capability="language-normalisation")
 
     # ---- origination: translation (prose; only when src != tgt) ----
     c0 = mock_calls()
@@ -653,7 +661,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("translation", (tr or {}).get("translated"))
     inv("translation source/target/confidence", "translate",
         ((tr or {}).get("sourceLanguage"), (tr or {}).get("targetLanguage"), rnd((tr or {}).get("confidence"))))
-    aud("translation", orig, "Text", "n/a", "TEXT_TRANSLATED")
+    aud("translation", orig, "Text", "n/a", "TEXT_TRANSLATED", capability="translation")
 
     # ---- origination: doc-checks (prose; redraft finding messages, verdict/codes fixed) ----
     # Dedicated declared-type doc so its classifiedType is deterministic (LLM classify skipped),
@@ -671,7 +679,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("doc-checks", " ".join(f.get("message", "") for f in findings) if findings else None)
     inv("doc-checks passed verdict + finding level/code", "docchecks",
         ((chk or {}).get("passed"), sorted([(f.get("level"), f.get("code")) for f in findings])))
-    aud("doc-checks", orig, "Application", light, "DOC_CHECKED")
+    aud("doc-checks", orig, "Application", light, "DOC_CHECKED", capability="document-checks")
 
     # ---- origination: collateral-extract (json; wrapped fields, stays SUGGESTED) ----
     val_text = ("Valuation report: market value INR 550,000,000 as at 31-03-2025; valuer M/s Acme Valuers; "
@@ -689,7 +697,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         check("none: collateral-extract deterministic regex fields (no marker)", MARKER not in json.dumps(cfields), "marker leaked")
     check(f"{tag}: collateral-extract stays a SUGGESTED extraction (human confirm gate intact)",
           (cex or {}).get("status") == "SUGGESTED", (cex or {}).get("status"))
-    aud("collateral-extract", orig, "Application", ref, "COLLATERAL_EXTRACTED")
+    aud("collateral-extract", orig, "Application", ref, "COLLATERAL_EXTRACTED", capability="collateral-extraction")
 
     # ---- origination: collateral-monitor (prose narrative on the revaluation audit) ----
     st, coll = call(orig, "POST", f"/api/applications/{ref}/collaterals",
@@ -776,7 +784,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("cpt-draft", cpt_md)
     check(f"{tag}: cpt markdown stays grounded in the client name", "Vertex Planning Client Ltd" in (cpt_md or ""),
           (cpt_md or "")[:80])
-    aud("cpt-draft", dec, "Counterparty", cpt_ref, "CPT_GENERATED")
+    aud("cpt-draft", dec, "Counterparty", cpt_ref, "CPT_GENERATED", capability="cpt-generator")
 
     # ---- decision: proposal-draft (prose woven into the proposal markdown; sections fixed) ----
     c0 = mock_calls()
@@ -787,7 +795,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     _, prop = call(dec, "GET", f"/api/decisions/{ref}/credit-proposal")
     prose("proposal-draft", (prop or {}).get("markdown"))
     inv("proposal sections list", "proposal", (prop or {}).get("sections"))
-    aud("proposal-draft", dec, "Application", ref, "CREDIT_PROPOSAL_GENERATED")
+    aud("proposal-draft", dec, "Application", ref, "CREDIT_PROPOSAL_GENERATED", capability="proposal-generator")
 
     # ---- decision: group-insights (prose narrative; member figures + group grade fixed) ----
     gref = make_group_with_members(cpt)
@@ -799,7 +807,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("group-insights", (gi or {}).get("narrative"))
     inv("group insights memberCount/weightedPd/groupGrade", "groupinsights",
         ((gi or {}).get("memberCount"), (gi or {}).get("weightedAveragePd"), (gi or {}).get("groupGrade")))
-    aud("group-insights", dec, "Group", gref, "GROUP_INSIGHTS_GENERATED")
+    aud("group-insights", dec, "Group", gref, "GROUP_INSIGHTS_GENERATED", capability="group-insights")
 
     # ---- decision: covenant-extract (json; candidates validated + stay a DRAFT suggestion) ----
     cov_text = "The borrower shall maintain a DSCR of at least 1.40x, tested quarterly."
@@ -819,7 +827,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     check(f"{tag}: covenant-extract stays an advisory DRAFT (human confirm materialises the covenant)",
           all(c.get("status") == "DRAFT" for c in cands) and all(str(c.get("extractedBy") or "").startswith("ai:") for c in cands),
           f"{[(c.get('status'), c.get('extractedBy')) for c in cands]}")
-    aud("covenant-extract", dec, "Application", ref, "COVENANT_EXTRACTED")
+    aud("covenant-extract", dec, "Application", ref, "COVENANT_EXTRACTED", capability="covenant-extraction")
 
     # ---- decision: covenant-certificate (json; overlays borrower-reported fields only) ----
     cert_text = "DSCR complied at 1.85x for the quarter."
@@ -837,7 +845,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
               dscr_line is not None and not has_marker(dscr_line.get("reportedLabel")), f"{dscr_line}")
     inv("certificate systemMetric + taxonomyMismatch (deterministic recompute)", "cert",
         None if dscr_line is None else (dscr_line.get("systemMetric"), dscr_line.get("taxonomyMismatch")))
-    aud("covenant-certificate", dec, "Application", ref, "CERTIFICATE_ASSESSED")
+    aud("covenant-certificate", dec, "Application", ref, "CERTIFICATE_ASSESSED", capability="covenant-certificate")
 
     # ---- decision: docgen-clause (prose; polishes the analyst's custom clause text) ----
     st, gen = call(dec, "POST", f"/api/docs/applications/{ref}/generate",
@@ -857,7 +865,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     else:
         check("none: docgen-clause uses the analyst custom text verbatim (no marker)",
               clause.get("text") == clause_text, f"{clause.get('text')!r}")
-    aud("docgen-clause", dec, "GeneratedDocument", str(docgen_id), "DOCUMENT_CLAUSE_ADDED")
+    aud("docgen-clause", dec, "GeneratedDocument", str(docgen_id), "DOCUMENT_CLAUSE_ADDED", capability="doc-generator")
 
     if conf:
         figs_after = authoritative(orig, risk, ref)
