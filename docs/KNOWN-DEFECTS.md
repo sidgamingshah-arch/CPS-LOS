@@ -9,9 +9,42 @@ Ordered by consequence, not by effort.
 
 ---
 
-## D1 — `audit.ai` is stamped on ~20 paths where, in the shipped default configuration, no model is called
+## D1 — `audit.ai` stamped where, on the shipped default configuration, no model is called
 
-**Severity: high — it is the platform's central claim.**
+**Severity: high — it is the platform's central claim. CLOSED.**
+
+**53 `audit.ai` call sites across six services became 5.** Each survivor stays `audit.ai` on
+proof, not assumption: its event is written only inside a branch that a usable `LlmResult` is
+required to enter, so on `provider: none` the event is not written at all. `WorkflowEngine` and
+`WorkItemService` are the exception worth knowing — their `audit.ai` is selected by the CALLER'S
+declared actor type, and rewriting it to SYSTEM would contradict the `WorkflowTransition` row and
+the stage's `completedByType`, erasing a real AI act. Under-claiming is a trail lie too.
+
+Everything else routes through one new primitive, `AuditService.advisory(modelCalled, capability,
+…)`, which follows the branch that actually ran and keeps `capability` AND `modelCall` on the
+detail of BOTH branches — `audit.engine` stamps the actor as the literal `"engine"`, so the naive
+rewrite would have silently dropped the governed capability and left a SYSTEM advisory event that
+no longer joins to the AI_GOVERNANCE master that permitted it.
+
+**What makes this verified rather than merely done.** The round's first pass proved only half the
+contract — that a no-model run stamps SYSTEM. Nothing proved that `advisory(true, …)` yields AI
+when a model genuinely answers, so a regression that stamped SYSTEM *even on a real model call*
+would have passed all 137 suites. `scripts/e2e_llm.py` is the only suite in the repo that runs with
+a provider CONFIGURED; all seventeen of its advisory events are now opted into its attribution
+contract, which asserts both branches (configured → `actorType` AI, actor = the capability,
+`modelCall` true; `none` → SYSTEM/`engine`, `modelCall` false, capability retained).
+
+Three further gaps closed with it, each found by a refutation lens rather than by the gate:
+`CreditProposalService.preview` made up to five real model calls against a named deal and wrote NO
+audit event at all; `FACILITY_ROUTED_FROM_DOC` — the one site whose class changed unconditionally,
+on every run and every provider — was asserted nowhere; and three `run_regression.py` manifest
+descriptions still CERTIFIED events as AI that are now SYSTEM, which the regression report
+reproduces verbatim into a regulator-facing artefact.
+
+Reopening any of it fails `e2e_llm` (279), `e2e_doc_routing` (32), `e2e_proposal_format` (53),
+`e2e_audit_attribution`, or one of the twelve service suites the units amended.
+
+<details><summary>The defect as originally found (kept for the record)</summary>
 
 `config/llm.yml:43` ships `provider: ${HELIX_LLM_PROVIDER:none}`, and `NoneLlmClient` is what every
 capability resolves to by default. Each of these services' advisory paths branches on whether a
@@ -57,6 +90,10 @@ product most needs proven — that a real model's output cannot reach a figure o
 unproven by construction and cannot be proven by this suite set as configured. Closing that needs a
 CI lane with a real or recorded provider. Note the dependency: D1's fix makes the trail honest about
 which branch ran, which is a precondition for a recorded-provider lane meaning anything.
+
+---
+
+</details>
 
 ---
 
@@ -115,8 +152,49 @@ refusals lift once a named human withdraws. Reopening it fails `scripts/e2e_mode
 section 8b, which asserts both directions — the refusals leave grade/pd/modelScore byte-identical,
 and the audited withdrawal really does drop the grade to the scorecard.
 
+<details><summary>The defect as originally found (kept for the record)</summary>
+
 Running Auto-score on an already-confirmed `ratingModelOfRecord` instance silently sets it back to
 DRAFT, so the next `/rate` drops the authoritative grade from the model of record back to the
 scorecard. No warning, no refusal, and the screen that triggered it says nothing. Either the call
 should refuse on a CONFIRMED instance, or it should state plainly that it is unwinding a
 confirmation — which is a governed act and currently reads as a refresh.
+
+</details>
+
+
+---
+
+## D5 — every advisory-invariant assertion in the gate has only ever run with no model in the loop
+
+**Severity: medium. OPEN — and it is now the most significant thing on this list.**
+
+`config/llm.yml` ships `provider: none`, so the 137-suite gate exercises the DETERMINISTIC FALLBACK
+of every advisory path. What those assertions prove is that the fallback leaves authoritative
+figures untouched. The thing the product most needs proven — that a REAL model's output cannot
+reach a figure of record — is unproven by construction and cannot be proven by this suite set as
+configured.
+
+D1's closure changes what it would take. Before it, a recorded-provider lane would have been close
+to meaningless: every advisory event was stamped AI regardless, so the trail could not distinguish
+"a model answered" from "the fallback ran", and a lane with a real provider would have asserted the
+same strings as a lane without one. Now `modelCall` and `actorType` genuinely follow the branch,
+and `e2e_llm.py` already drives all seventeen capabilities against a mock provider and asserts both
+branches — so the remaining work is to run a lane with a RECORDED (or real) provider and assert the
+figure invariants there, not to build the observability from scratch.
+
+What it needs: a CI lane setting `HELIX_LLM_PROVIDER` to a recorded-cassette client, the cassettes
+themselves, and the existing advisory-invariant assertions re-run under it. The assertions do not
+need rewriting; they need a second configuration to run in.
+
+## D6 — the CLAUDE.md recipe for checking a deployed `helix-common` silently returns nothing
+
+**Severity: low, but it misleads in the worst direction.** CLAUDE.md documents
+
+    unzip -p <svc>/target/<svc>.jar BOOT-INF/lib/helix-common-0.1.0.jar > /tmp/hc.jar
+    unzip -p /tmp/hc.jar com/helix/common/<pkg>/<Class>.class | javap -p /dev/stdin | grep <method>
+
+to confirm which `helix-common` a service actually embeds. Piping a class file to `javap` through
+`/dev/stdin` produces NO output in this environment — so the check reads as "my change was not
+deployed" exactly when it was, which is the opposite of the conclusion the recipe exists to let you
+draw safely. Extract to a real file instead and `javap` that. Fixed in CLAUDE.md.

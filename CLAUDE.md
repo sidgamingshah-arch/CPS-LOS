@@ -44,7 +44,11 @@ deployed:
 
 ```bash
 unzip -p <svc>/target/<svc>.jar BOOT-INF/lib/helix-common-0.1.0.jar > /tmp/hc.jar
-unzip -p /tmp/hc.jar com/helix/common/<pkg>/<Class>.class | javap -p /dev/stdin | grep <yourMethod>
+# Extract to a FILE. Piping a class to `javap -p /dev/stdin` prints NOTHING here, so the check
+# reads as "my change was not deployed" exactly when it WAS — the opposite of the conclusion this
+# recipe exists to let you draw safely.
+mkdir -p /tmp/hcx && (cd /tmp/hcx && unzip -o -q /tmp/hc.jar 'com/helix/common/<pkg>/<Class>.class' \
+  && javap -p com/helix/common/<pkg>/<Class>.class | grep <yourMethod>)
 ```
 Run one in isolation: `SERVER_PORT=8088 java -jar limit-service/target/limit-service.jar`.
 
