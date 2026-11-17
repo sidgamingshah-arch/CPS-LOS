@@ -1057,7 +1057,14 @@ public class OriginationService {
             // DocExtraction row and on this method's audit detail, where it is true.
             Double conf = extractConfidence(e.getValue());
             lines.put(canonical, new SpreadRequest.LineInput(
-                    value, "extraction#" + ext.getId(), extractPage(e.getValue()), "ai-extraction",
+                    // Cell-level provenance follows what actually produced the value. It was the
+                    // literal "ai-extraction" on every cell, on the very method whose own comment
+                    // declares it "calls NO model on any path" — so every drafted spread cell
+                    // claimed an AI origin for a deterministic mapping out of a confirmed
+                    // extraction. The extraction row records who extracted it; this reads that
+                    // rather than asserting.
+                    value, "extraction#" + ext.getId(), extractPage(e.getValue()),
+                    extractionWasModelDrafted(ext) ? "ai-extraction" : "engine-extraction",
                     conf));
         }
         if (lines.isEmpty()) {
@@ -1244,6 +1251,27 @@ public class OriginationService {
             // Never propagate: the spread is committed; the timeline is best-effort.
             log.warn("Spread version timeline write failed for {} (non-fatal): {}", reference, e.getMessage());
         }
+    }
+
+    /**
+     * Whether a MODEL actually drafted this extraction's fields, read from the row rather than
+     * assumed.
+     *
+     * <p>{@code DocExtraction.model} is the only persisted signal: the deterministic branches of
+     * {@code DocIntelligenceService.extract} set {@code doc-intel-v1} / {@code doc-intel-ocr-v1},
+     * and the drafted branch sets the LLM's own model id. {@code aiStatus} would be the obvious
+     * field to read and cannot be: it is {@code @Transient}, carried on the response only, so it is
+     * null by the time any other service loads the row.</p>
+     *
+     * <p>A prefix test is admittedly a weak contract for a governance-relevant fact, and it is
+     * recorded here as such: the robust fix is a persisted boolean on the extraction, which belongs
+     * to whoever next touches that entity and its migration. Until then this errs toward
+     * {@code engine}, which under-claims rather than over-claims — the safer direction for a
+     * provenance stamp, and the one that cannot invent a model decision.</p>
+     */
+    private static boolean extractionWasModelDrafted(DocExtraction ext) {
+        String m = ext == null ? null : ext.getModel();
+        return m != null && !m.isBlank() && !m.startsWith("doc-intel");
     }
 
     @Transactional(readOnly = true)

@@ -111,8 +111,11 @@ public final class StandardRatios {
     }
 
     /**
-     * The standard ratios whose value in {@link #compute}'s output is the {@code safeDiv}
-     * FALLBACK rather than a figure, because their denominator is ~0 on this chart.
+     * The standard ratios whose value in {@link #compute}'s output does not mean what the ratio's
+     * name says — because their denominator on this chart is either ~0 (so the value is
+     * {@code safeDiv}'s FALLBACK rather than a figure) or NEGATIVE (so the measure's ordering is
+     * inverted). See {@link #zero} for why the sign matters and why it is tested on the
+     * denominator rather than on the ratio.
      *
      * <h2>Why this exists</h2>
      * <p>{@code compute} must keep publishing every key in {@link #KEYS} — that key set is an
@@ -170,9 +173,25 @@ public final class StandardRatios {
         return undefined;
     }
 
-    /** The same ~0 test {@link #safeDiv} applies to the denominator, on the same chart. */
+    /**
+     * True when this ratio's denominator is ~0 (safeDiv substitutes its fallback) OR NEGATIVE.
+     *
+     * <h2>Why a negative denominator also makes the ratio unusable</h2>
+     * <p>A ratio over a negative denominator <b>inverts its own ordering</b>. NET_LEVERAGE is a
+     * "lower is better" measure, so a borrower with real net debt and NEGATIVE EBITDA produces a
+     * negative ratio that compares as the LOWEST leverage in the book — the weakest balance sheet
+     * scoring as the strongest. The arithmetic is correct and the meaning is inverted, which is the
+     * worst combination because nothing downstream looks wrong.</p>
+     *
+     * <p>The test is deliberately on the DENOMINATOR and not on the ratio's sign, because a
+     * negative NET_LEVERAGE is sometimes genuinely excellent: a borrower holding more cash than
+     * debt has a negative numerator, and with positive EBITDA that is a real, strong figure which
+     * must keep scoring as one. Only the denominator's sign decides whether the measure still
+     * means what its name says.</p>
+     */
     private static boolean zero(Map<String, Double> f, String key) {
-        return Math.abs(f.getOrDefault(key, 0.0)) < 0.0001;
+        double v = f.getOrDefault(key, 0.0);
+        return Math.abs(v) < 0.0001 || v < 0.0;
     }
 
     /**

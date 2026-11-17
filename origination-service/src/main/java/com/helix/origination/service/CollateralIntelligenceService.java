@@ -242,7 +242,12 @@ public class CollateralIntelligenceService {
         e.setMissingMandatory(missing);
         e.setSignals(signals);
         e.setOverallConfidence(Math.round(overall * 100.0) / 100.0);
-        e.setExtractedBy("ai:collateral-extraction");
+        // Follows the SAME llmDrafted observation the audit stamp below uses. It was the literal
+        // "ai:collateral-extraction" on every run, including the regex-only one — so the API
+        // response, and anything rendered from it, named an AI as the extractor of fields no model
+        // had seen. Correcting the audit stamp while leaving this hard-coded would have moved the
+        // false claim from the trail to the record the trail is about.
+        e.setExtractedBy(llmDrafted ? "ai:collateral-extraction" : "engine:collateral-extraction");
         CollateralExtraction saved = extractions.save(e);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("documentKind", kind);
@@ -288,8 +293,16 @@ public class CollateralIntelligenceService {
             throw ApiException.badRequest("Cannot confirm: marketValue missing — supply one in the confirm body");
         }
         String valuationDate = pick(edits == null ? null : edits.valuationDate(), stringField(f, "valuationDate", null));
+        // valuationSource lands on the AUTHORITATIVE Collateral record, so its default matters more
+        // than the extraction's own: a persisted collateral naming an AI as the source of its
+        // valuation, on a run where only a regex matched a number out of a PDF, is a false
+        // provenance on a figure that feeds LTV and capital. The extraction knows who extracted it
+        // — ask the row rather than assuming — and when no valuer was named the honest answer names
+        // the extraction, not a model.
+        String extractorProvenance = e.getExtractedBy() != null
+                ? e.getExtractedBy() : "engine:collateral-extraction";
         String valuationSource = pick(edits == null ? null : edits.valuationSource(),
-                stringField(f, "valuerName", "ai:collateral-extraction"));
+                stringField(f, "valuerName", extractorProvenance));
         String owner = pick(edits == null ? null : edits.owner(), stringField(f, "registeredOwner", null));
         String location = pick(edits == null ? null : edits.location(), stringField(f, "addressLine", null));
         String perfectionStatus = pick(edits == null ? null : edits.perfectionStatus(), "IN_PROGRESS");

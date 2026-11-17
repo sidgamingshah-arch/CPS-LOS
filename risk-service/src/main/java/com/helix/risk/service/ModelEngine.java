@@ -189,18 +189,38 @@ public class ModelEngine {
         ModelDefs.Def def = r.def();
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
         List<String> adoptedHere = new ArrayList<>();
+        boolean changed = false;
         for (AnswerInput a : inputs == null ? List.<AnswerInput>of() : inputs) {
             if (a.questionKey() == null) continue;
             ModelDefs.Question q = def.question(a.questionKey());
             if (q == null) throw ApiException.badRequest("Unknown question '" + a.questionKey() + "'");
             // human entry — no system rationale; an adoption keeps the recommendation's own.
-            if (upsert(wf, existing, def, q, a, actorType, actor, null) == Write.ADOPTED) {
-                adoptedHere.add(q.key());
-            }
+            Write w = upsert(wf, existing, def, q, a, actorType, actor, null);
+            if (w == Write.ADOPTED) adoptedHere.add(q.key());
+            if (w == Write.WRITTEN || w == Write.ADOPTED || w == Write.CLEARED) changed = true;
         }
-        // Before the recompute, so the withdrawal event can quote the composite that was SIGNED
-        // rather than the one this answer just produced.
-        toDraft(wf, reference, actor, "answered a question on it");
+        // ONLY when this call actually wrote something. The loop above can legitimately write
+        // nothing — an empty or absent `answers` list, or every entry carrying a null questionKey —
+        // and calling toDraft unconditionally made `POST /model/answer {"answers":[]}` on a
+        // CONFIRMED instance clear the sign-off, drop the grade of record back to the scorecard,
+        // and stamp a HUMAN MODEL_CONFIRMATION_WITHDRAWN whose summary says the actor "answered a
+        // question on it" when they answered nothing. That is both halves of what this round exists
+        // to prevent at once: a silent movement of the grade of record, and an append-only trail
+        // asserting a named-human act that did not happen. A no-op request must be a no-op.
+        if (changed) {
+            // requireNamedHuman HERE as well as on the header, at the choke point rather than at
+            // the door: withdrawing a sign-off is a named-human act, and this is the only mutating
+            // path in the engine that could previously reach it with a defaulted actor. The
+            // refuseConfirmedUnwind javadoc rejects /suggest for exactly this reason, so applying
+            // the rule to one door and not the other was the diff contradicting itself.
+            if ("CONFIRMED".equals(wf.getStatus())) {
+                requireNamedHuman(actor, "withdraw the confirmation on " + reference
+                        + " by answering a question on it");
+            }
+            // Before the recompute, so the withdrawal event can quote the composite that was SIGNED
+            // rather than the one this answer just produced.
+            toDraft(wf, reference, actor, "answered a question on it");
+        }
         recompute(wf, def);
         instances.save(wf);
         // Answering OVER an outstanding recommendation IS an adoption, whichever endpoint was used.

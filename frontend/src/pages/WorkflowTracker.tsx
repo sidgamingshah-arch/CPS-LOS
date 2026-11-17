@@ -80,8 +80,14 @@ export default function WorkflowTracker() {
   }, [view]);
 
   async function advance(stage: WorkflowStage) {
-    const actorType = stage.humanGate || stage.autonomy === "D" ? "HUMAN"
-                    : stage.aiAllowed ? "AI" : "SYSTEM";
+    // A PERSON just clicked this button, so the act is HUMAN. `aiAllowed` is a PERMISSION —
+    // "an AI agent may advance this stage" — not an observation that one did, and mapping it to
+    // actorType "AI" made the append-only trail record an AI act for every human click on an
+    // AI-permitted stage, with the clicking human's own username standing in as the AI capability.
+    // That is the false-AI attribution this platform exists to make impossible, reached through
+    // the shipped UI on the default configuration. An AI agent that genuinely advances a stage
+    // calls the API directly and declares itself; the Advance button cannot do that on its behalf.
+    const actorType = "HUMAN";
     try {
       setBusy(true);
       await workflow.advance(selected!, stage.stageKey, actorType,

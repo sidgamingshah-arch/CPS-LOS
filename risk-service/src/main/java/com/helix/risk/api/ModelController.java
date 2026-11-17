@@ -48,7 +48,14 @@ public class ModelController {
     @PostMapping("/{reference}/model/answer")
     public ModelView answer(@PathVariable String reference,
                             @RequestBody AnswerRequest req,
-                            @RequestHeader(value = "X-Actor", defaultValue = "risk.analyst") String actor) {
+                            // REQUIRED, like confirm/adopt/discard below and unlike its previous
+                            // default of "risk.analyst". This endpoint can WITHDRAW the sign-off on
+                            // a rating model of record, which is a named-human act; a defaulted
+                            // actor would stamp MODEL_CONFIRMATION_WITHDRAWN as HUMAN against a
+                            // header fallback, i.e. attribute to a person an act no person
+                            // performed. /suggest keeps its default only because it is now REFUSED
+                            // outright on a CONFIRMED instance and so can never unwind anything.
+                            @RequestHeader("X-Actor") String actor) {
         return engine.answer(reference, req == null ? null : req.answers(), "HUMAN", actor);
     }
 

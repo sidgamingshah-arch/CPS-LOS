@@ -303,16 +303,33 @@ public class WorkflowEngine {
             // at all — it reads no helix.llm.* property and calls no model on any path — so there
             // is no runtime "did a model answer" observation to branch on. What selects this branch
             // is normalizeActorType(actorTypeRaw, actor), i.e. the CALLER'S OWN declaration that an
-            // AI agent completed the stage, validated against {HUMAN, AI, SYSTEM}; the platform's
-            // configuration never yields "AI" by itself, so the shipped `provider: none` default
-            // cannot reach this line. Rewriting it to engine/SYSTEM would be a fresh falsification
-            // in the opposite direction: it would contradict the WorkflowTransition row and the
-            // stage's completedByType, both of which persist the same declared AI actorType two
-            // statements above, and would erase a real AI act from the trail. Note the governance
-            // gates stay upstream: a humanGate stage and an autonomy-[D] stage both 403 an AI actor.
+            // AI agent completed the stage, validated against {HUMAN, AI, SYSTEM}. Rewriting it to
+            // engine/SYSTEM would be a fresh falsification in the opposite direction: it would
+            // contradict the WorkflowTransition row and the stage's completedByType, both of which
+            // persist the same declared AI actorType two statements above, and would erase a real
+            // AI act. The governance gates stay upstream: a humanGate stage and an autonomy-[D]
+            // stage both 403 an AI actor.
+            //
+            // WHAT THIS BRANCH IS NOT. An earlier version of this comment claimed the shipped
+            // default "cannot reach this line". That was FALSE, and the platform's own UI was the
+            // counter-example: WorkflowTracker derived actorType from the stage's `aiAllowed`
+            // PERMISSION flag, so every human click on an AI-permitted stage arrived here and was
+            // stamped as an AI act carrying the clicking human's username as the capability. The UI
+            // now sends HUMAN for a human click, which is where that had to be fixed — a caller's
+            // declaration is only as true as its callers, and this one was asserting a permission.
+            //
+            // Because this branch rests entirely on an assertion the service cannot verify, the
+            // detail says so. `declaredByCaller` marks the attribution as ASSERTED rather than
+            // observed, which is the honest distinction between this event and an advisory stamp
+            // where the service watched a model answer; and the actor is carried under
+            // `declaredAgent` because audit.ai puts it in the capability position, where a
+            // person-shaped username reads as a capability name and should be readable as what it
+            // is. A caller that declares AI is accountable for that declaration.
             audit.ai(actor, "WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
-                    "Stage " + targetStageKey + " completed by AI",
-                    Map.of("stageKey", targetStageKey));
+                    "Stage " + targetStageKey + " completed by a caller-declared AI agent ("
+                            + actor + ")",
+                    Map.of("stageKey", targetStageKey, "declaredByCaller", true,
+                            "declaredAgent", actor, "observedModelCall", false));
         } else {
             audit.engine("WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
                     "Stage " + targetStageKey + " completed",
