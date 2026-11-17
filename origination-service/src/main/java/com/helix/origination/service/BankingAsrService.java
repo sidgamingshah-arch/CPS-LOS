@@ -202,7 +202,12 @@ public class BankingAsrService {
         detail.put("applicationRef", saved.getApplicationRef());
         detail.put("advisory", true);
         detail.put("llmDrafted", llmDrafted);
-        audit.ai("banking-asr-summary", "BANKING_ASR_SUMMARISED", "Application", saved.getApplicationRef(),
+        // ATTRIBUTION: llmDrafted is r.usable() evaluated AFTER safeComplete returned, so it is this
+        // run's own observation of whether a model answered. When it is false the persisted
+        // advisorySummary is templateSummary(a) — pure string assembly over the computed metrics — and
+        // summaryModel is the literal "banking-asr-summary-v1", so there is no model act to attribute.
+        audit.advisory(llmDrafted, "banking-asr-summary", "BANKING_ASR_SUMMARISED",
+                "Application", saved.getApplicationRef(),
                 "Drafted advisory account-conduct summary for %s — advisory, metrics unchanged"
                         .formatted(saved.getAsrRef()), detail);
         return saved;

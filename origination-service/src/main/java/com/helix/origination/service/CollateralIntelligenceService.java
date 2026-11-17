@@ -256,7 +256,11 @@ public class CollateralIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("collateral-extraction", "COLLATERAL_EXTRACTED", "Application", reference,
+        // ATTRIBUTION: llmDrafted is set only inside the lr.usable() + non-empty-parse branch above,
+        // AFTER llmExtractCollateral returned — this run's own observation. With provider=none (the
+        // shipped default) the fields are the deterministic per-kind regex parse, so the event is
+        // SYSTEM/engine; the capability stays on the detail either way.
+        audit.advisory(llmDrafted, "collateral-extraction", "COLLATERAL_EXTRACTED", "Application", reference,
                 "Extracted %s from %s — %d field(s), %d missing-mandatory"
                         .formatted(KIND_TO_COLLATERAL_TYPE.get(kind), kind, fields.size(), missing.size()),
                 detail);
@@ -474,7 +478,12 @@ public class CollateralIntelligenceService {
             // DETERMINISTIC source-system figure, not an AI output -> SYSTEM/engine on the trail.
             audit.engine("COLLATERAL_REVALUED", subjectType(app), subjectId(app, collateralId), summary, detail);
         } else {
-            audit.ai("collateral-monitor", "COLLATERAL_REVALUED", subjectType(app),
+            // ATTRIBUTION: llmDrafted is this run's own observation — false unless narrativeAllowed
+            // AND llmRevalNarrative returned usable text, in which case the summary IS the model's
+            // prose. It is also false when the governed capability is switched off (narrativeAllowed
+            // folds in governance.isEnabled), which is itself a run in which no model executed. The
+            // LTV maths, the severity ladder and the human apply-gate are deterministic either way.
+            audit.advisory(llmDrafted, "collateral-monitor", "COLLATERAL_REVALUED", subjectType(app),
                     subjectId(app, collateralId), summary, detail);
         }
         return saved;

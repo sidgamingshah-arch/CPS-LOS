@@ -207,16 +207,35 @@ redraft = must(st, redraft, "re-run from-extraction A")
 check("re-running from-extraction resets the deal to DRAFT (advisory, never authoritative)",
       redraft["spreadConfirmed"] is False, str(redraft.get("spreadConfirmed")))
 
-# audit: SPREAD_DRAFTED_FROM_EXTRACTION stamped as an AI event; DOC_EXTRACTED present
+# audit: SPREAD_DRAFTED_FROM_EXTRACTION + DOC_EXTRACTED are both present and both honestly
+# attributed. spreadFromExtraction calls NO model on any path — it maps the CONFIRMED extraction's
+# stored fields through EXTRACTION_TO_TAXONOMY / the FINANCIAL_TEMPLATE master's extractionMap — so
+# its event is SYSTEM/engine unconditionally. DOC_EXTRACTED is two-branch, and under the shipped
+# default provider (`none`) the no-model branch runs, so it too reads SYSTEM/engine here. Both
+# previously asserted actorType == "AI"; on this configuration nothing but deterministic Java ran.
 st, aud = call("GET", f"/origination/api/audit/subject?type=Application&id={refA}")
 aud = must(st, aud, "audit subject A")
 drafted = [e for e in aud if e.get("eventType") == "SPREAD_DRAFTED_FROM_EXTRACTION"]
-check("populating the grid stamped an AI SPREAD_DRAFTED_FROM_EXTRACTION audit event",
-      any(e.get("actorType") == "AI" for e in drafted), str(drafted[:1]))
-check("the AI event records it stayed advisory (spreadConfirmed=false in the detail)",
+check("populating the grid stamped a SPREAD_DRAFTED_FROM_EXTRACTION audit event",
+      len(drafted) >= 1, str(len(drafted)))
+check("...attributed to the deterministic engine (SYSTEM/'engine') — the mapping calls no model",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in drafted),
+      str([(e.get("actor"), e.get("actorType")) for e in drafted]))
+check("...and it still names the governed capability + records modelCall=false",
+      all((e.get("detail") or {}).get("capability") == "financial-spreading"
+          and (e.get("detail") or {}).get("modelCall") is False for e in drafted),
+      str([(e.get("detail") or {}) for e in drafted][:1]))
+check("the event records it stayed advisory (spreadConfirmed=false in the detail)",
       any((e.get("detail") or {}).get("spreadConfirmed") is False for e in drafted), str(drafted[:1]))
-check("the deal also carries the DOC_EXTRACTED AI event (extraction provenance)",
-      any(e.get("eventType") == "DOC_EXTRACTED" and e.get("actorType") == "AI" for e in aud), "")
+ext_evs = [e for e in aud if e.get("eventType") == "DOC_EXTRACTED"]
+check("the deal also carries the DOC_EXTRACTED event (extraction provenance)",
+      len(ext_evs) >= 1, str(len(ext_evs)))
+check("...stamped SYSTEM/engine with modelCall=false — no provider is configured, so no model drafted "
+      "these fields",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+          and (e.get("detail") or {}).get("modelCall") is False
+          and (e.get("detail") or {}).get("capability") == "document-intelligence" for e in ext_evs),
+      str([(e.get("actor"), e.get("actorType"), (e.get("detail") or {}).get("modelCall")) for e in ext_evs]))
 
 # ============================================================ C. guards
 print("\n== C. Guards: cross-deal / unknown id / non-financial extraction ==")

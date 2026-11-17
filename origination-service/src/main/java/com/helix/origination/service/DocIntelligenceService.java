@@ -176,7 +176,13 @@ public class DocIntelligenceService {
         if (llmDrafted) {
             detail.put("llmDrafted", true);
         }
-        audit.ai("document-intelligence", "DOC_EXTRACTED", "Application", ref,
+        // ATTRIBUTION: llmDrafted above is this run's OWN observation — it is set from
+        // lo.extraction() != null AFTER llmExtract returned, so a provider that is absent, errored or
+        // replied unusably leaves it false and the fields are the content parser's / the template's.
+        // On the shipped default (provider=none) that is every run, so audit.ai here recorded a model
+        // decision that never happened. advisory() routes to AI only when a model actually answered
+        // and keeps the capability on the detail of both branches.
+        audit.advisory(llmDrafted, "document-intelligence", "DOC_EXTRACTED", "Application", ref,
                 "Extracted %d field(s) from %s (%s, conf %.2f) — suggestion, human confirm required"
                         .formatted(fields.size(), doc.getFileName(), lang, conf), detail);
         return saved;
@@ -527,7 +533,17 @@ public class DocIntelligenceService {
         detail.put("facilityReference", created.getReference());
         detail.put("facilityType", facilityType);
         detail.put("amount", amount);
-        audit.ai("document-intelligence", "FACILITY_ROUTED_FROM_DOC", "Application", ref,
+        // ATTRIBUTION: this event describes the ROUTING, not the extraction. routeFacility calls no
+        // model on any path — it reads the already-CONFIRMED extraction's STORED fields and maps them
+        // onto a ProposedFacility via numField / strField / normaliseFacilityType plus the
+        // application's own fallbacks. Whether a model drafted those FIELDS is recorded on the
+        // extraction's own DOC_EXTRACTED event, where it is true; claiming it again here would
+        // attribute a SECOND, separate model act that never happened. So SYSTEM/engine — with the
+        // governed capability kept on the detail so the event still joins back to the AI_GOVERNANCE
+        // master that permitted the run (audit.engine stamps the actor as the literal "engine").
+        detail.put("capability", "document-intelligence");
+        detail.put("modelCall", false);
+        audit.engine("FACILITY_ROUTED_FROM_DOC", "Application", ref,
                 "Draft facility %s suggested from confirmed extraction #%d (document %s)"
                         .formatted(created.getReference(), ext.getId(), ext.getDocumentId()), detail);
         markRouted(ext.getId(), "FACILITY_DRAFT", created.getReference());
@@ -668,7 +684,10 @@ public class DocIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("language-normalisation", "TEXT_NORMALISED", "Text", "n/a",
+        // ATTRIBUTION: llmDrafted is set from r.usable() AFTER llmNormalise returned, so it is this
+        // run's own observation; provider=none (the shipped default) leaves the deterministic
+        // toLegal/toPlain rewrite in place and the event is SYSTEM/engine, not AI.
+        audit.advisory(llmDrafted, "language-normalisation", "TEXT_NORMALISED", "Text", "n/a",
                 "Rewrote %d chars → %s register (advisory)".formatted(text.length(), tgt), detail);
         return new NormaliseResponse(tgt, text, out, notes, true);
     }
@@ -703,7 +722,10 @@ public class DocIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("translation", "TEXT_TRANSLATED", "Text", "n/a",
+        // ATTRIBUTION: llmDrafted is this run's own observation (r.usable() after llmTranslate), and
+        // it is additionally false whenever src.equals(tgt) — that path never even attempts a call and
+        // returns the text verbatim, so it could not have been a model act.
+        audit.advisory(llmDrafted, "translation", "TEXT_TRANSLATED", "Text", "n/a",
                 "Translated %s→%s (advisory, %.2f)".formatted(src, tgt, conf), detail);
         return new TranslateResponse(src, tgt, text, translated, conf, true);
     }
@@ -769,7 +791,11 @@ public class DocIntelligenceService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("document-checks", "DOC_CHECKED", "Application", ref,
+        // ATTRIBUTION: llmDrafted is set inside the redraft loop, from r.usable() per finding, so it
+        // is true only if the model actually reworded at least one message on THIS run. The detection
+        // (which findings exist, their level + code) and the passed verdict are deterministic either
+        // way, so with provider=none nothing about this event is a model output.
+        audit.advisory(llmDrafted, "document-checks", "DOC_CHECKED", "Application", ref,
                 "%d finding(s) on %s — advisory".formatted(findings.size(), doc.getFileName()), detail);
         return new DocCheckResponse(docId, doc.getClassifiedType(), passed, findings, true);
     }

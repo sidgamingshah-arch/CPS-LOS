@@ -258,12 +258,27 @@ check("no mandatory fields missing (marketValue/valuationDate/valuerName/address
       (ex.get("missingMandatory") or []) == [], str(ex.get("missingMandatory")))
 extraction_id = ex["id"]
 
-# The extract stamps an AI (advisory) audit event.
+# The extract stamps a GOVERNED-ADVISORY audit event. extract() sets llmDrafted from
+# lr.usable() AFTER llmExtractCollateral returned; with the shipped default provider (`none`) that is
+# false and the fields are the deterministic per-kind regex parse (asserted above: marketValue is the
+# number read out of the PDF text). So the trail reads SYSTEM/engine, names the capability, and
+# records modelCall=false. This suite previously asserted actorType == "AI", which claimed a model
+# drafted fields that a regex drafted.
 st, evs = call("GET", f"/origination/api/audit/subject?type=Application&id={ref}")
 evs = evs or []
-check("COLLATERAL_EXTRACTED stamped as an AI (advisory) event",
-      any(e.get("eventType") == "COLLATERAL_EXTRACTED" and e.get("actorType") == "AI" for e in evs),
-      str([(e.get("eventType"), e.get("actorType")) for e in evs][:8]))
+cext_evs = [e for e in evs if e.get("eventType") == "COLLATERAL_EXTRACTED"]
+check("COLLATERAL_EXTRACTED stamped SYSTEM/engine — the regex parse drafted these fields, not a model",
+      len(cext_evs) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in cext_evs),
+      str([(e.get("eventType"), e.get("actor"), e.get("actorType")) for e in evs][:8]))
+check("COLLATERAL_EXTRACTED still names the governed capability and records modelCall=false",
+      len(cext_evs) >= 1
+      and all((e.get("detail") or {}).get("capability") == "collateral-extraction"
+              and (e.get("detail") or {}).get("modelCall") is False for e in cext_evs),
+      str([(e.get("detail") or {}) for e in cext_evs][:1]))
+check("COLLATERAL_EXTRACTED is still marked advisory (the human confirm gate is what materialises it)",
+      len(cext_evs) >= 1 and all((e.get("detail") or {}).get("advisory") is True for e in cext_evs),
+      str([(e.get("detail") or {}).get("advisory") for e in cext_evs]))
 
 
 # ============================================================ 3. ADVISORY INVARIANT
