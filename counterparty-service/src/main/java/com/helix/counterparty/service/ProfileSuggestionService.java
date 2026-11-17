@@ -44,7 +44,20 @@ public class ProfileSuggestionService {
         this.audit = audit;
     }
 
-    /** Persist an advisory prefill suggestion for the counterparty (PENDING). Stamps an AI audit event. */
+    /**
+     * Persist an advisory prefill suggestion for the counterparty (PENDING). Stamps a SYSTEM /
+     * {@code engine} audit event carrying the governed capability and {@code modelCall: false}:
+     * this service calls no model and structurally cannot, so claiming AI here would manufacture
+     * evidence of a model decision that never happened.
+     *
+     * <p>Note what {@code modelCall: false} does and does not say. It is a statement about THIS
+     * ACT, in this service — not about the provenance of the field VALUES, which arrive from a
+     * confirmed DocExtraction upstream in origination-service and may well have been model-drafted
+     * there. The detail carries {@code sourceType} and a resolvable {@code sourceRef}
+     * ({@code APP-REF#extractionId}) precisely so that the extraction's own attribution is one hop
+     * away. Stamping AI here instead would both claim a call this service cannot make and
+     * double-count origination's.</p>
+     */
     @Transactional
     public ProfileFieldSuggestion suggest(String reference, String sourceType, String sourceRef,
                                           Map<String, Object> fields, String actor) {
