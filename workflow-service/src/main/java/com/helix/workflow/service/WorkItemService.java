@@ -918,6 +918,18 @@ public class WorkItemService {
         String summary = "Task %s opened for %s (%s)".formatted(wi.getTaskType(), wi.getSubjectRef(), wi.getStatus());
         Map<String, Object> detail = Map.of("taskRef", wi.getTaskRef(), "queueKey", str(wi.getQueueKey()),
                 "assignee", str(wi.getAssignee()), "subjectRef", str(wi.getSubjectRef()));
+        // ATTRIBUTION: like WorkflowEngine's stage stamp, this dispatches on a DECLARED actorType,
+        // not on any observation of a model — workflow-service has no LlmClient dependency and
+        // calls no model anywhere — so it is not the llmDrafted defect and must not be rewritten to
+        // audit.advisory(..). The AI arm is in fact currently UNREACHABLE: both callers of
+        // WorkItemService.create pin the actorType themselves — TaskController.derivedActorType
+        // returns only SYSTEM or HUMAN and deliberately overwrites whatever the request body sent
+        // ("a request body cannot forge SYSTEM/AI over the public HTTP boundary"), and
+        // WorkflowEngine.fireStageEntryHook hard-codes "SYSTEM". So no path, on any configuration,
+        // reaches audit.ai here, and the shipped default cannot manufacture an AI task-creation.
+        // The arm is kept rather than deleted precisely so that a future trusted in-process AI
+        // caller is attributed explicitly instead of falling into the `default -> engine` arm and
+        // being silently recorded as SYSTEM, which is the mis-attribution in the other direction.
         switch (actorType) {
             case "HUMAN" -> audit.human(actor, "TASK_CREATED", "WorkItem", wi.getTaskRef(), summary, detail);
             case "AI" -> audit.ai(actor, "TASK_CREATED", "WorkItem", wi.getTaskRef(), summary, detail);

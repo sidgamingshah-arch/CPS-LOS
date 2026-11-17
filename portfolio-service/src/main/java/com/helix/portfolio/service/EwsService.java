@@ -138,7 +138,13 @@ public class EwsService {
         } else {
             detail = Map.of("signalCount", saved.size());
         }
-        audit.ai("ews-agent", "EWS_SCAN", "Application", exp.getApplicationReference(),
+        // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
+        // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
+        // a configured model only REWRITES each signal's rationale prose. `llmDrafted` is this
+        // run's own observation (set true only when llmEwsNarrative returned a narrative for at
+        // least one signal), so a scan on the shipped `provider: none` default — which is every
+        // scan in the regression and the demo — is stamped SYSTEM/engine, not AI.
+        audit.advisory(llmDrafted, "ews-agent", "EWS_SCAN", "Application", exp.getApplicationReference(),
                 "Scan raised %d signal(s); flags only — no autonomous reclassification".formatted(saved.size()),
                 detail);
         // A SEVERE/HIGH signal is worth notifying the desk about — deterministic, SYSTEM-actor

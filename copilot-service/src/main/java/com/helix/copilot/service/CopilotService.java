@@ -72,8 +72,18 @@ public class CopilotService {
 
         // 1) Guardrail: never execute credit-consequential actions.
         if (isAction(q)) {
-            audit.ai("copilot:" + persona, "COPILOT_ASK", "Application", ref,
-                    "Refused credit-consequential action request", Map.of("intent", "ACTION_BLOCKED", "role", role.name()));
+            // ATTRIBUTION: no model is reachable from here. This guardrail fires on isAction(q), a
+            // fixed String.contains(..) scan of ACTION_PHRASES, and returns immediately — before
+            // intent detection, before retrieval and before groundedRewrite, the only place in this
+            // service that touches an LlmClient. So the refusal is deterministic Java on EVERY
+            // configuration, not just the shipped default, and there is no two-branch flag to
+            // consult: audit.engine outright. `capability` is kept on the detail so the SYSTEM event
+            // still joins back to the COPILOT record in the AI_GOVERNANCE master that gated it, and
+            // `modelCall` makes the absence of a model call explicit rather than merely implied.
+            audit.engine("COPILOT_ASK", "Application", ref,
+                    "Refused credit-consequential action request",
+                    Map.of("intent", "ACTION_BLOCKED", "role", role.name(),
+                            "capability", "copilot:" + persona, "modelCall", false));
             return new CopilotAnswer(persona, role.name(), Intent.ACTION_BLOCKED.name(),
                     "I can't perform credit-consequential actions — those require a named human at the right authority.",
                     false, true,
@@ -91,8 +101,14 @@ public class CopilotService {
                     false, null, List.of());
         }
         if (!PersonaScope.allows(role, intent)) {
-            audit.ai("copilot:" + persona, "COPILOT_SCOPE_REFUSED", "Application", ref,
-                    "Out-of-scope topic %s for role %s".formatted(intent, role), Map.of("intent", intent.name()));
+            // ATTRIBUTION: no model is reachable from here either. The refusal is PersonaScope.allows
+            // (a static role→intent table lookup) and returns before retrieval and before
+            // groundedRewrite, so no model is called on any configuration. audit.engine outright,
+            // with the governed capability and the explicit modelCall=false kept on the detail.
+            audit.engine("COPILOT_SCOPE_REFUSED", "Application", ref,
+                    "Out-of-scope topic %s for role %s".formatted(intent, role),
+                    Map.of("intent", intent.name(), "capability", "copilot:" + persona,
+                            "modelCall", false));
             return new CopilotAnswer(persona, role.name(), intent.name(),
                     "That topic is outside your role's data scope.", false, true,
                     "%s is not in scope for %s. In scope: %s.".formatted(intent, role, String.join(", ", scope)),
@@ -148,7 +164,14 @@ public class CopilotService {
         if (llmDrafted) {
             detail.put("llmDrafted", true);
         }
-        audit.ai("copilot:" + persona, "COPILOT_ASK", "Application", ref,
+        // ATTRIBUTION: two-branch. Intent detection, scope enforcement, retrieval and the grounding
+        // envelope are all deterministic; a configured model only rephrases already-grounded facts
+        // (see groundedRewrite). `llmDrafted` is this run's own observation (drafted != c — identity,
+        // so it is true only when groundedRewrite actually substituted model prose), so on the
+        // shipped `provider: none` default the copilot's answers are stamped SYSTEM/engine. The
+        // copilot is read-only and non-binding, so this is purely a trail-truth correction: nothing
+        // about scope, grounding, citations or the refusal behaviour changes.
+        audit.advisory(llmDrafted, "copilot:" + persona, "COPILOT_ASK", "Application", ref,
                 "Answered %s (grounded=%s)".formatted(intent, drafted.grounded()), detail);
         return new CopilotAnswer(persona, role.name(), intent.name(), drafted.text(), drafted.grounded(), false, null,
                 drafted.suggestedAction(), drafted.citations(), scope);

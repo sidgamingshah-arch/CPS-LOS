@@ -298,6 +298,18 @@ public class WorkflowEngine {
                     Map.of("stageKey", targetStageKey,
                             "nextStageKey", next == null ? "" : next.getStageKey()));
         } else if ("AI".equals(actorType)) {
+            // ATTRIBUTION: this is NOT the llmDrafted defect and must not be rewritten to
+            // audit.advisory(..) or audit.engine(..). workflow-service has no LlmClient dependency
+            // at all — it reads no helix.llm.* property and calls no model on any path — so there
+            // is no runtime "did a model answer" observation to branch on. What selects this branch
+            // is normalizeActorType(actorTypeRaw, actor), i.e. the CALLER'S OWN declaration that an
+            // AI agent completed the stage, validated against {HUMAN, AI, SYSTEM}; the platform's
+            // configuration never yields "AI" by itself, so the shipped `provider: none` default
+            // cannot reach this line. Rewriting it to engine/SYSTEM would be a fresh falsification
+            // in the opposite direction: it would contradict the WorkflowTransition row and the
+            // stage's completedByType, both of which persist the same declared AI actorType two
+            // statements above, and would erase a real AI act from the trail. Note the governance
+            // gates stay upstream: a humanGate stage and an autonomy-[D] stage both 403 an AI actor.
             audit.ai(actor, "WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
                     "Stage " + targetStageKey + " completed by AI",
                     Map.of("stageKey", targetStageKey));

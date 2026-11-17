@@ -188,5 +188,64 @@ check("RM scope still includes the help intents", "DEFINITIONAL" in rm_scope["sc
       str(rm_scope["scope"]))
 
 
+# ============================================================ F. trail attribution (no false AI)
+print("\n== F. Audit attribution: a no-model copilot run is SYSTEM, never AI ==")
+# The copilot is read-only and non-binding, so its attribution is purely a question of whether the
+# trail tells the truth. config/llm.yml ships `provider: ${HELIX_LLM_PROVIDER:none}`, so unless this
+# suite is deliberately run with a model configured, NOTHING but deterministic Java executes on an
+# ask: intent detection, PersonaScope, retrieval and the grounding envelope are all deterministic,
+# and groundedRewrite (the only LlmClient touch-point in the service) returns the original answer.
+# Stamping actorType=AI for those runs manufactured evidence of a model decision that never
+# happened. These assertions FAIL if audit.ai is restored on any of the three copilot stamps.
+#
+# Sections A-E above already produced every event this reads; nothing is seeded here.
+st, trail = call("GET", "/copilot/api/audit")
+trail = must(st, trail, "copilot audit trail")
+MODEL_CONFIGURED = any((e.get("detail") or {}).get("llmDrafted") is True
+                       or (e.get("detail") or {}).get("modelCall") is True for e in trail)
+if MODEL_CONFIGURED:
+    print("  INFO  a model is configured for this run — skipping the no-model attribution contract")
+else:
+    asks = [e for e in trail if e.get("eventType") == "COPILOT_ASK"]
+    blocked = [e for e in asks if (e.get("detail") or {}).get("intent") == "ACTION_BLOCKED"]
+    answered = [e for e in asks if (e.get("detail") or {}).get("intent") != "ACTION_BLOCKED"]
+    refused = [e for e in trail if e.get("eventType") == "COPILOT_SCOPE_REFUSED"]
+
+    check("the asks from sections A/C are on the trail", len(answered) >= 10 and len(blocked) >= 4,
+          f"answered={len(answered)} blocked={len(blocked)}")
+    check("the out-of-scope refusals from section B are on the trail", len(refused) >= 2, f"{len(refused)}")
+
+    # 1. The answered asks (the two-branch site: advisory(llmDrafted, ..)).
+    check("every answered COPILOT_ASK is stamped SYSTEM/engine, NOT AI",
+          all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in answered),
+          str(sorted({(e.get("actor"), e.get("actorType")) for e in answered})))
+    check("every answered COPILOT_ASK records modelCall=false",
+          all((e.get("detail") or {}).get("modelCall") is False for e in answered),
+          str([(e.get("detail") or {}).get("modelCall") for e in answered[:3]]))
+
+    # 2. The two guardrail stamps (no model is reachable from either — audit.engine outright).
+    check("every ACTION_BLOCKED guardrail stamp is SYSTEM, NOT AI",
+          len(blocked) >= 1 and all(e.get("actorType") == "SYSTEM" for e in blocked),
+          str(sorted({(e.get("actor"), e.get("actorType")) for e in blocked})))
+    check("every COPILOT_SCOPE_REFUSED stamp is SYSTEM, NOT AI",
+          all(e.get("actorType") == "SYSTEM" for e in refused),
+          str(sorted({(e.get("actor"), e.get("actorType")) for e in refused})))
+    check("both guardrail stamps record modelCall=false",
+          all((e.get("detail") or {}).get("modelCall") is False for e in blocked + refused),
+          str([(e.get("eventType"), (e.get("detail") or {}).get("modelCall")) for e in (blocked + refused)[:3]]))
+
+    # 3. SYSTEM attribution must NOT cost the governed-capability link: an auditor has to be able to
+    #    join the engine-stamped event back to the COPILOT record in the AI_GOVERNANCE master.
+    check("every copilot event still names its governed capability (persona-qualified)",
+          all(str((e.get("detail") or {}).get("capability") or "").startswith("copilot:")
+              for e in asks + refused),
+          str(sorted({str((e.get("detail") or {}).get("capability")) for e in asks + refused})))
+
+    # 4. Nothing in copilot-service may be AI-stamped on a no-model run, including events this
+    #    suite does not name explicitly.
+    ai = [(e.get("eventType"), e.get("actor")) for e in trail if e.get("actorType") == "AI"]
+    check("NO copilot audit event is attributed to AI on a no-model run", not ai, str(sorted(set(ai))))
+
+
 print(f"\n== Copilot broad e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)
