@@ -323,6 +323,35 @@ check("facility extraction routed to FACILITY_DRAFT",
       must(st, exts, "fac exts")[0].get("routedTarget") == "FACILITY_DRAFT",
       str(exts[0].get("routedTarget")))
 
+# ATTRIBUTION on the one site whose class changed UNCONDITIONALLY — on every run and every
+# provider, not just on the no-model default. FACILITY_ROUTED_FROM_DOC went from audit.ai to
+# audit.engine because ROUTING an already-confirmed extraction into a draft facility is a
+# deterministic mapping: the model act, if any, happened earlier and is recorded on that
+# extraction's own DOC_EXTRACTED event, where llmDrafted is true. Claiming it again here would
+# attribute a SECOND model act that never happened. Nothing asserted this before or after, so
+# restoring audit.ai would have passed the whole gate in silence.
+st, fac_aud = call("GET", f"/origination/api/audit/subject?type=Application&id={fac_ref}")
+fac_aud = fac_aud if isinstance(fac_aud, list) else []
+routed_ev = [e for e in fac_aud if e.get("eventType") == "FACILITY_ROUTED_FROM_DOC"]
+check("the routing act is on the deal's trail at all",
+      len(routed_ev) >= 1, str(sorted({e.get("eventType") for e in fac_aud})))
+check("FACILITY_ROUTED_FROM_DOC is SYSTEM/'engine' — routing is a deterministic mapping",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in routed_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in routed_ev]))
+check("...and it names the governed capability, with modelCall false (no SECOND model act)",
+      all((e.get("detail") or {}).get("capability") == "document-intelligence"
+          and (e.get("detail") or {}).get("modelCall") is False for e in routed_ev),
+      str([(e.get("detail") or {}) for e in routed_ev][:1]))
+# The real model act -- if one happened -- belongs to the EXTRACTION, and this assertion is what
+# makes the line above a division of labour rather than a disappearance: routing claims no model,
+# because the extraction is where the claim lives.
+extract_ev = [e for e in fac_aud if e.get("eventType") == "DOC_EXTRACTED"]
+check("the extraction it routed carries the model-claim instead (that is where it belongs)",
+      len(extract_ev) >= 1
+      and all("modelCall" in (e.get("detail") or {}) or "llmDrafted" in (e.get("detail") or {})
+              for e in extract_ev),
+      str([(e.get("detail") or {}).get("modelCall") for e in extract_ev]))
+
 
 # ============================================================ 4. VALUATION_REPORT -> collateral extraction
 print("\n== 4. VALUATION_REPORT: confirm -> SUGGESTED CollateralExtraction (no Collateral until human confirm) ==")

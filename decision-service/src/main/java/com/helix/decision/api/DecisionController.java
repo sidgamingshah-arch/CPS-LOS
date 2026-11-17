@@ -179,7 +179,11 @@ public class DecisionController {
     @GetMapping("/{reference}/credit-proposal/preview")
     public CreditProposalService.ProposalPreview previewProposal(
             @PathVariable String reference,
-            @RequestParam(required = false) String format) {
-        return proposals.preview(reference, format);
+            @RequestParam(required = false) String format,
+            // Optional, and deliberately not defaulted: this GET invokes real model calls against a
+            // named deal and is now audited for that, but the frontend sends no X-Actor when there
+            // is no identity, and fabricating a principal to fill the column would be its own lie.
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return proposals.preview(reference, format, actor);
     }
 }

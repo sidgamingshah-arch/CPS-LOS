@@ -227,8 +227,8 @@ public class CreditProposalService {
      * only the persistence + version bump + audit stamp are skipped. Powers the Credit-Proposal
      * screen's side-by-side format compare so comparing formats never spams proposal versions.
      */
-    @Transactional(readOnly = true)
-    public ProposalPreview preview(String reference, String format) {
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -276,7 +276,32 @@ public class CreditProposalService {
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
 
-        // NO proposals.save(...), NO CREDIT_PROPOSAL_GENERATED audit stamp — render-only.
+        // NO proposals.save(...) and NO CREDIT_PROPOSAL_GENERATED stamp — this persists no
+        // proposal version, which is the whole point of a preview.
+        //
+        // But it is NOT unaudited. This path makes up to five real model calls against a NAMED
+        // deal's data, and it previously wrote nothing at all — an advisory path with no stamp is
+        // worse than one with a wrong stamp, because a wrong stamp is at least discoverable. The
+        // trail could not answer "was a model ever run against this borrower?", only "was a
+        // proposal generated?", and those are different questions.
+        //
+        // Stamped under its OWN event type so it can never be mistaken for a generate: a reader
+        // counting CREDIT_PROPOSAL_GENERATED events still gets the count of persisted versions.
+        // audit.advisory follows the branch that actually ran, exactly as generate() does, so a
+        // preview on the shipped provider=none default reads SYSTEM/engine with modelCall false.
+        // The method was readOnly; it is now writable solely so this row can commit (AuditService
+        // joins the caller's transaction by design and must not use REQUIRES_NEW on a one-
+        // connection SQLite pool). It still writes no domain row.
+        //
+        // The actor is optional and not defaulted: the frontend deliberately sends no X-Actor when
+        // there is no identity rather than fabricating a principal, and inventing one here to fill
+        // the column would be the same class of lie this round exists to remove.
+        audit.advisory(modelUse.used(), "proposal-generator", "CREDIT_PROPOSAL_PREVIEWED",
+                "Application", reference,
+                ("Previewed the %s credit proposal (render-only — no version persisted)%s")
+                        .formatted(fmt.code(), modelUse.used() ? ", narrative model-drafted" : ""),
+                Map.of("format", fmt.code(), "persisted", false, "advisory", true,
+                        "requestedBy", actor == null || actor.isBlank() ? "unattributed" : actor));
         return new ProposalPreview(reference, fmt.code(), fmt.label(),
                 fmt.sections().stream().map(Section::title).toList(),
                 md.markdown(), md.html(), citations, modelUse.used());

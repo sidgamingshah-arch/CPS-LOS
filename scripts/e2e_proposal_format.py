@@ -305,6 +305,36 @@ n_mid = len(versions_mid or [])
 check("preview created NO new proposal version (version count unchanged)",
       n_mid == n_before, f"before={n_before} after-preview={n_mid}")
 
+# ...but it is NOT unaudited. Preview makes up to five real model calls against a NAMED deal and
+# used to write nothing at all: the trail could answer "was a proposal generated?" and not "was a
+# model ever run against this borrower?", which are different questions. An advisory path with no
+# stamp is worse than one with a wrong stamp, because a wrong stamp is at least discoverable.
+st, prev_aud = call("GET", f"/decision/api/audit/subject?type=Application&id={ref_a}")
+prev_aud = prev_aud if isinstance(prev_aud, list) else []
+prev_ev = [e for e in prev_aud if e.get("eventType") == "CREDIT_PROPOSAL_PREVIEWED"]
+check("each preview is stamped on the deal's trail (2 previews above -> 2 events)",
+      len(prev_ev) >= 2, f"{len(prev_ev)} CREDIT_PROPOSAL_PREVIEWED of "
+                         f"{sorted({e.get('eventType') for e in prev_aud})}")
+# Its OWN event type, so a reader counting CREDIT_PROPOSAL_GENERATED still gets the number of
+# persisted versions and a preview can never be mistaken for one.
+check("the preview stamp is a DISTINCT event type, never counted as a generate",
+      all(e.get("eventType") != "CREDIT_PROPOSAL_GENERATED" for e in prev_ev)
+      and all((e.get("detail") or {}).get("persisted") is False for e in prev_ev),
+      str([(e.get("eventType"), (e.get("detail") or {}).get("persisted")) for e in prev_ev]))
+# Attribution follows the branch that actually ran, exactly as generate() does. On the shipped
+# provider=none default nothing but deterministic Java executed, so SYSTEM/engine with
+# modelCall=false -- and the governed capability is retained so the event still joins back to its
+# AI_GOVERNANCE record (audit.engine stamps the actor as the literal "engine").
+check("preview attribution follows the branch that ran: SYSTEM/engine, modelCall false",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+          and (e.get("detail") or {}).get("modelCall") is False
+          and (e.get("detail") or {}).get("capability") == "proposal-generator" for e in prev_ev),
+      str([(e.get("actor"), e.get("actorType"), (e.get("detail") or {}).get("modelCall"))
+           for e in prev_ev]))
+check("the preview records WHICH format was rendered",
+      {"PROJECT_FINANCE", "STANDARD"} <= {(e.get("detail") or {}).get("format") for e in prev_ev},
+      str(sorted({(e.get("detail") or {}).get("format") for e in prev_ev})))
+
 # ...while generate DOES persist a new version (the real action still works).
 st, gen = call("POST", f"/decision/api/decisions/{ref_a}/credit-proposal/generate",
                {"format": "PROJECT_FINANCE"}, actor="analyst.user")
