@@ -375,7 +375,11 @@ public class OriginationService {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModel);
         }
-        audit.ai("document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
+        // ATTRIBUTION: llmDrafted is set only inside the r.usable() + parseDocumentType != null
+        // branch, which is itself reached only when the keyword classifier was UNSURE. So it is false
+        // for every auto-routed document even with a provider configured, and false for all of them
+        // with provider=none — the label is then the deterministic keyword classifier's.
+        audit.advisory(llmDrafted, "document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
                 "Classified %s as %s (%.2f)%s".formatted(req.fileName(), classifiedType, c.confidence(),
                         saved.isNeedsReview() ? " — routed to review" : " — auto-routed"),
                 detail);
@@ -940,7 +944,12 @@ public class OriginationService {
                 detail.put("aiCandidateLines", aiCandidateLines);
             }
         }
-        audit.ai("financial-spreading", "SPREAD_GENERATED", "Application", reference,
+        // ATTRIBUTION: llmDrafted is set from r.usable() AFTER llmSpreadingSuggest returned. The
+        // persisted cells and the returned SpreadAnalysis are deterministic on BOTH branches — the
+        // model only ever contributes the advisory candidate-line count carried on this event's own
+        // detail. With provider=none there is no candidate draft at all, so nothing on this event is
+        // a model output and it must not read AI.
+        audit.advisory(llmDrafted, "financial-spreading", "SPREAD_GENERATED", "Application", reference,
                 "Spread %d period(s), %d source lines into the canonical chart%s%s%s".formatted(
                         req.periods().size(), lineCount,
                         multiCurrency ? " (normalised to " + presentationCurrency + ")" : "",
@@ -1085,7 +1094,17 @@ public class OriginationService {
         detail.put("financialTemplate", tmpl.templateKey());
         detail.put("mappingSource", templateMapped ? "TEMPLATE_MASTER" : "BUILT_IN");
         detail.put("spreadConfirmed", result.spreadConfirmed());   // false — human confirm still required
-        audit.ai("financial-spreading", "SPREAD_DRAFTED_FROM_EXTRACTION", "Application", reference,
+        // ATTRIBUTION: spreadFromExtraction calls NO model on any path. It reads a CONFIRMED
+        // DocExtraction's stored fields and maps them onto canonical taxonomy keys through
+        // EXTRACTION_TO_TAXONOMY overlaid with the FINANCIAL_TEMPLATE master's extractionMap — a
+        // governed lookup table, not a model — then delegates to spread(), which stamps its own
+        // SPREAD_GENERATED carrying that run's model attribution. Whether a model drafted the source
+        // FIELDS is already on the extraction's DOC_EXTRACTED event. So SYSTEM/engine, with the
+        // capability kept on the detail (audit.engine stamps the actor as the literal "engine", which
+        // would otherwise drop the link back to the AI_GOVERNANCE master that permitted the run).
+        detail.put("capability", "financial-spreading");
+        detail.put("modelCall", false);
+        audit.engine("SPREAD_DRAFTED_FROM_EXTRACTION", "Application", reference,
                 "Pre-filled a DRAFT spread from confirmed extraction #%d (%d line(s) mapped) — analyst confirm still required"
                         .formatted(ext.getId(), lines.size()), detail);
         return result;

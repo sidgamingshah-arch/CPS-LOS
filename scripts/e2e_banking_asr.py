@@ -17,8 +17,11 @@ Asserts:
   4. The parent application's authoritative rating (modelGrade / finalGrade / pd) is
      byte-identical before vs after the advisory run.
   5. confirm flips DRAFT -> CONFIRMED (records the actor); re-confirm -> 409.
-  6. audit: BANKING_ASR_COMPUTED is SYSTEM, BANKING_ASR_SUMMARISED is AI,
-     BANKING_ASR_CONFIRMED is HUMAN.
+  6. audit: BANKING_ASR_COMPUTED is SYSTEM, BANKING_ASR_CONFIRMED is HUMAN, and
+     BANKING_ASR_SUMMARISED is SYSTEM/engine with modelCall=false + the governed
+     capability on its detail — under the shipped default (config/llm.yml
+     provider=none) no model answers, so the advisory summary is the deterministic
+     template and the trail must not claim an AI act.
 """
 import json
 import sys
@@ -206,7 +209,7 @@ st, b = call("POST", f"/origination/api/banking-asr/{asr_ref}/confirm", {}, acto
 check("re-confirm a CONFIRMED ASR -> 409", st == 409, f"{st} {b}")
 
 
-print("\n== 6. audit provenance (SYSTEM compute, AI summary, HUMAN confirm) ==")
+print("\n== 6. audit provenance (SYSTEM compute, SYSTEM/engine advisory summary, HUMAN confirm) ==")
 st, aud = call("GET", f"/origination/api/audit/subject?type=Application&id={aref}")
 aud = must(st, aud, "audit subject")
 computed = [e for e in aud if e.get("eventType") == "BANKING_ASR_COMPUTED"]
@@ -214,8 +217,33 @@ summarised = [e for e in aud if e.get("eventType") == "BANKING_ASR_SUMMARISED"]
 confirmed = [e for e in aud if e.get("eventType") == "BANKING_ASR_CONFIRMED"]
 check("BANKING_ASR_COMPUTED stamped SYSTEM",
       len(computed) >= 1 and all(e.get("actorType") == "SYSTEM" for e in computed), str(computed[:1]))
-check("BANKING_ASR_SUMMARISED stamped AI",
-      len(summarised) >= 1 and all(e.get("actorType") == "AI" for e in summarised), str(summarised[:1]))
+# THE ATTRIBUTION ASSERTION. summary() calls the governed LlmClient and sets llmDrafted from
+# r.usable() AFTER the call; with the shipped default provider (`none`) NoneLlmClient returns
+# notConfigured(), so llmDrafted is false, the persisted advisorySummary is templateSummary() —
+# deterministic Java — and summaryModel is the literal "banking-asr-summary-v1". This suite
+# previously asserted actorType == "AI" here, which certified a model decision that never happened
+# on the configuration the suite itself runs under. The run is still ADVISORY and still governed, so
+# the capability must survive the correction: `all three` of these must hold together, and restoring
+# audit.ai on a no-model run breaks every one of them (actorType would read AI, actor would read the
+# capability name instead of "engine", and modelCall/capability would be absent from the detail).
+check("BANKING_ASR_SUMMARISED stamped SYSTEM/engine — no model answered on this run",
+      len(summarised) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in summarised),
+      str([(e.get("actor"), e.get("actorType")) for e in summarised]))
+check("BANKING_ASR_SUMMARISED still names the governed capability it ran under",
+      len(summarised) >= 1
+      and all((e.get("detail") or {}).get("capability") == "banking-asr-summary" for e in summarised),
+      str([(e.get("detail") or {}).get("capability") for e in summarised]))
+check("BANKING_ASR_SUMMARISED records that no model was called (modelCall + llmDrafted both false)",
+      len(summarised) >= 1
+      and all((e.get("detail") or {}).get("modelCall") is False
+              and (e.get("detail") or {}).get("llmDrafted") is False for e in summarised),
+      str([(e.get("detail") or {}) for e in summarised][:1]))
+# Anti-vacuity: the checks above are all `== SYSTEM` / `is False`, which a MISSING key or a missing
+# event would satisfy for the wrong reason on the `all()` form. The trail must really discriminate.
+check("the ASR's own trail carries BOTH the deterministic acts and the named-human confirm",
+      {"SYSTEM", "HUMAN"} <= {e.get("actorType") for e in (computed + summarised + confirmed)},
+      str(sorted({str(e.get("actorType")) for e in (computed + summarised + confirmed)})))
 check("BANKING_ASR_CONFIRMED stamped HUMAN",
       len(confirmed) >= 1 and all(e.get("actorType") == "HUMAN" for e in confirmed), str(confirmed[:1]))
 

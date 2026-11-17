@@ -218,13 +218,22 @@ latest = max(vers, key=lambda v: v["versionNo"]) if vers else {}
 check("the auto-drafted spread version is source DOC_INTEL",
       latest.get("source") == "DOC_INTEL", str(latest.get("source")))
 
-# audit: SPREAD_DRAFTED_FROM_EXTRACTION AI event, mapped against the TEMPLATE master
+# audit: SPREAD_DRAFTED_FROM_EXTRACTION, mapped against the TEMPLATE master. The mapping is the
+# whole point of this suite and it is a governed LOOKUP TABLE, not a model: spreadFromExtraction
+# calls no LLM on any path, so the event is SYSTEM/engine while still naming the capability it ran
+# under. Asserting actorType == "AI" here (as this suite did) claimed a model performed the very
+# template-master lookup the section goes on to prove was deterministic.
 st, aud = call("GET", f"/origination/api/audit/subject?type=Application&id={ref1}")
 aud = must(st, aud, "audit subject A")
 drafted = [e for e in aud if e.get("eventType") == "SPREAD_DRAFTED_FROM_EXTRACTION"]
-check("auto-draft stamped an AI SPREAD_DRAFTED_FROM_EXTRACTION event",
-      any(e.get("actorType") == "AI" for e in drafted), str(drafted[:1]))
-check("the AI event records the mapping came from the TEMPLATE master (fin-default)",
+check("auto-draft stamped a SPREAD_DRAFTED_FROM_EXTRACTION event",
+      len(drafted) >= 1, str(len(drafted)))
+check("...attributed to the deterministic engine (SYSTEM/'engine'), naming the capability, modelCall=false",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+          and (e.get("detail") or {}).get("capability") == "financial-spreading"
+          and (e.get("detail") or {}).get("modelCall") is False for e in drafted),
+      str([(e.get("actor"), e.get("actorType"), (e.get("detail") or {}).get("modelCall")) for e in drafted]))
+check("the event records the mapping came from the TEMPLATE master (fin-default)",
       any((e.get("detail") or {}).get("mappingSource") == "TEMPLATE_MASTER"
           and (e.get("detail") or {}).get("financialTemplate") == "fin-default" for e in drafted),
       str([e.get("detail") for e in drafted][:1]))
