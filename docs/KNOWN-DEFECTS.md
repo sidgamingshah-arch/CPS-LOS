@@ -13,7 +13,7 @@ Ordered by consequence, not by effort.
 
 **Severity: high — it is the platform's central claim. CLOSED.**
 
-**53 `audit.ai` call sites across six services became 5.** Each survivor stays `audit.ai` on
+**39 `audit.ai` call sites across six services became 5.** (An earlier version of this line said 53. That counted javadoc and comment mentions of `audit.ai(..)` alongside real calls — `git grep -c` does not know the difference and neither did I. This file exists to be exact, so: 53 matching LINES, 39 of them calls.) Each survivor stays `audit.ai` on
 proof, not assumption: its event is written only inside a branch that a usable `LlmResult` is
 required to enter, so on `provider: none` the event is not written at all. `WorkflowEngine` and
 `WorkItemService` are the exception worth knowing — their `audit.ai` is selected by the CALLER'S
