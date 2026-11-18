@@ -18,6 +18,8 @@ import com.helix.decision.entity.ConditionPrecedent;
 import com.helix.decision.entity.Disbursement;
 import com.helix.decision.repo.ConditionPrecedentRepository;
 import com.helix.decision.repo.DisbursementRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -52,6 +54,8 @@ import java.util.Map;
  */
 @Service
 public class ConditionPrecedentService {
+
+    private static final Logger log = LoggerFactory.getLogger(ConditionPrecedentService.class);
 
     private final ConditionPrecedentRepository repo;
     private final DisbursementRepository disbursements;
@@ -132,7 +136,20 @@ public class ConditionPrecedentService {
                     applicationReference, f.reference());
             if (!existing.isEmpty()) continue;
             MasterRecordDto pack = pickPack(cpMasters, f.facilityType(), jurisdiction);
-            if (pack == null) continue;
+            if (pack == null) {
+                // Recorded, not skipped in silence. This facility now cannot be drawn (the gate
+                // fails closed on an empty register) and NOTHING anywhere said why: the seed walked
+                // past it without an event, so the trail showed a seeded deal with a facility that
+                // was never considered. The gate's own blocker names the same cause.
+                audit.engine("CP_NO_TEMPLATE", "Application", applicationReference,
+                        "No CP_MASTER template declares a condition for facility %s (type %s) — "
+                        .formatted(f.reference(), f.facilityType())
+                        + "zero conditions precedent seeded, so drawdown stays blocked",
+                        Map.of("facilityRef", f.reference(),
+                                "facilityType", f.facilityType() == null ? "" : f.facilityType(),
+                                "items", 0));
+                continue;
+            }
             List<CpTemplateReader.Item> declared = CpTemplateReader.read(pack.payload());
             int skippedForCounterparty = 0;
             int seededHere = 0;
@@ -703,12 +720,79 @@ public class ConditionPrecedentService {
         boolean seeded = !all.isEmpty();
         boolean canDrawdown = seeded && mandatoryOpen == 0;
         if (!seeded) {
-            blockers.add(new CpBlocker("CP_REGISTER_NOT_SEEDED",
-                    "Condition-precedent register not seeded",
-                    "No conditions precedent exist for this facility, so the pre-disbursement gate "
-                    + "cannot be evidenced. Seed the register from the CP_MASTER template for this "
-                    + "facility type before authorising drawdown."));
+            blockers.add(emptyRegisterBlocker(applicationReference, facilityRef));
         }
         return new CpGateResult(facilityRef, canDrawdown, mandatoryOpen, mandatoryTotal, blockers);
+    }
+
+    /**
+     * Why this facility's register is empty, said truthfully.
+     *
+     * <p>An empty register blocks drawdown either way — that is deliberate, and it is not what this
+     * method decides. What it decides is the REASON, and there are three different ones:
+     * <ul>
+     *   <li><b>Never seeded.</b> A template resolves and declares conditions that apply to this
+     *       deal's counterparty type, and the register is empty because nobody ran the seed. "Seed
+     *       the register" is the remedy, and it works.</li>
+     *   <li><b>Seeded, and legitimately empty.</b> The template declares conditions, none of which
+     *       apply to this counterparty type — the (facility type × counterparty type) keying working
+     *       exactly as authored. Re-seeding produces zero again, forever, so telling the desk to
+     *       seed is a remedy that cannot be followed; the fix is an authoring one.</li>
+     *   <li><b>No template at all.</b> Nothing to seed from. The remedy is to author a CP_MASTER
+     *       record for the facility type, which is a different act by a different person.</li>
+     * </ul>
+     * The seed already knew the difference and recorded it (CP_SEEDED quotes declaredItems and
+     * notApplicableToCounterpartyType, CP_NO_TEMPLATE says there was nothing to read); the gate was
+     * the one reader that collapsed all three into "seed the register from the CP_MASTER template",
+     * which for two of the three is factually false about the shape in front of it.
+     *
+     * <p>Resolution needs the deal envelope and the master list, so it is attempted ONLY on the
+     * empty-register path and never on the normal one, and a failure to reach either falls back to
+     * the generic reason rather than turning a gate READ into an upstream error.</p>
+     */
+    private CpBlocker emptyRegisterBlocker(String applicationReference, String facilityRef) {
+        CpConfigResolution r;
+        try {
+            r = configFor(applicationReference, facilityRef);
+        } catch (RuntimeException e) {
+            log.warn("CP gate could not resolve the template for {}/{} ({}); reporting the generic "
+                    + "unseeded reason", applicationReference, facilityRef, e.toString());
+            return notSeededBlocker();
+        }
+        if ("NONE".equals(r.resolution())) {
+            return new CpBlocker("CP_NO_TEMPLATE_FOR_FACILITY_TYPE",
+                    "No CP_MASTER template for facility type " + r.facilityType(),
+                    "No CP_MASTER record declares a single condition for facility type "
+                    + r.facilityType() + ", so there is nothing to seed and the pre-disbursement "
+                    + "gate cannot be evidenced. Author a CP_MASTER record keyed " + r.facilityType()
+                    + " (or its canonical type) through maker-checker, then seed the register — "
+                    + "re-running the seed against the templates that exist today would seed zero "
+                    + "again.");
+        }
+        if (r.declaredItems() > 0 && r.applicableItems() == 0) {
+            return new CpBlocker("CP_TEMPLATE_DECLARES_NOTHING_FOR_COUNTERPARTY_TYPE",
+                    "CP_MASTER " + r.resolvedRecordKey() + " declares no condition for counterparty "
+                    + "type " + (r.counterpartyType() == null ? "(unstated)" : r.counterpartyType()),
+                    "CP_MASTER " + r.resolvedRecordKey() + " declares " + r.declaredItems()
+                    + " condition(s), none of which applies to counterparty type "
+                    + (r.counterpartyType() == null
+                            ? "(unstated on this deal — a SCOPED screen cannot apply to a deal whose "
+                              + "segment is unknown)"
+                            : r.counterpartyType())
+                    + ", so this register is empty as authored and re-seeding would seed zero again. "
+                    + "Amend the template through maker-checker — declare the condition unscoped, or "
+                    + "add a screen scoped to this counterparty type — or record the deal's segment, "
+                    + "and then seed.");
+        }
+        return notSeededBlocker();
+    }
+
+    /** The register really has not been seeded, and seeding it really is the remedy. */
+    private static CpBlocker notSeededBlocker() {
+        return new CpBlocker("CP_REGISTER_NOT_SEEDED",
+                "Condition-precedent register not seeded",
+                "No conditions precedent exist for this facility, so the pre-disbursement gate "
+                + "cannot be evidenced. Seed the register from the CP_MASTER template for this "
+                + "facility type before authorising drawdown.");
     }
 }

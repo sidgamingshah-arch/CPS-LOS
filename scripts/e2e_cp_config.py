@@ -40,7 +40,8 @@ WHAT IS ASSERTED
  4. ONE RECORD, ONE ANSWER (the HIGH finding) — every declared axis reaches the seeded row
     verbatim, and the config-side tallies equal the register-side tallies: non-editable count,
     pre-populated count, on-request count, items carrying a target. A flat template's rows carry the
-    DEFAULT screen/section key.
+    DEFAULT screen/section key. Section 7b runs the SAME reconciliation over the STRUCTURED shape,
+    which is where the two readers had drifted apart again.
 
  5. THE CONTROL EXISTS SERVER-SIDE — amending a condition the template declared non-editable is 403
     (it was a silent 200 while the consumer forced editable=true); amending an editable one is 200
@@ -58,6 +59,33 @@ WHAT IS ASSERTED
     Both directions are asserted, against a fixture that contains a row each filter really excludes
     — a bucket asserted at count 0 proves nothing.
 
+7b. A SCREEN CARRYING BOTH `sections` AND `items` — the two-answers defect, rebuilt in the
+    structured shape and now closed. The consumer parsed a screen's own items unconditionally while
+    the authoring gate parsed them ONLY when the screen declared no sections, so a mixed screen
+    seeded conditions precedent the gate's tallies, the checker's review and the screens tree all
+    omitted — a drawdown blocker a checker approved without ever seeing it; and where the declared
+    sections were empty, the SAME record was REFUSED for declaring "not one usable condition" the
+    consumer read perfectly well. The shape is LEGAL (both classes document it as the additive,
+    migrate-one-screen-at-a-time authoring), so the fix is that both sides honour it. Asserted as a
+    field-for-field reconciliation over a template whose screen carries both, PLUS the checker
+    actually seeing the screen-level condition in the tree, PLUS the inverse direction (empty
+    sections beside a screen-level item is accepted) against the still-live negative control in
+    section 1 (no condition anywhere is still NO_CONDITIONS).
+
+7c. ONE CODE, TWO DISJOINT COUNTERPARTY SCOPES — the per-counterparty variant of one condition
+    (the obvious use of the facility-type x counterparty-type shape) is accepted, an SME deal seeds
+    the SME wording and a LARGE_CORPORATE deal seeds the corporate wording. Both directions, against
+    a fixture where the old global de-duplication seeded the large-corporate deal NOTHING. The
+    negative direction is in section 1: two declarations whose scopes CAN intersect are still
+    refused, and so is the flat duplicate.
+
+7d. AN EMPTY REGISTER STILL BLOCKS, AND NOW SAYS WHICH KIND OF EMPTY — a template that declares
+    conditions none of which apply to this counterparty type, a facility type with no template at
+    all, and a register nobody seeded are three different causes with three different remedies. The
+    gate collapsed all three into "seed the register from the CP_MASTER template", which for two of
+    the three is a remedy that cannot be followed. canDrawdown is false in every case; only the
+    reason moved.
+
  8. R10-G SURVIVES — the alias-aware LITERAL_THEN_CANONICAL lookup still reaches a template authored
     under the canonical type from a facility typed with its alias, an AUTHORED literal under the
     alias's own name still wins over it, and an EMPTY literal (the payload that used to shadow a
@@ -68,13 +96,21 @@ WHAT IS ASSERTED
     TERM_LOAN deal still seeds the TERM_LOAN codes; the IN-RBI override still wins; re-seeding is
     still idempotent; and a shipped record's rows read the DOCUMENTED defaults for the axes it does
     not declare (editable=true / NOT_APPLICABLE / targetDays=null) rather than invented values.
+    Also THE THIRD READER: the facility-type reconciliation counted `payload["items"]` directly, so
+    a purely STRUCTURED template counted zero and raised a hard ISSUE saying the type seeds no
+    conditions precedent — about a record the consumer seeds perfectly well, and an issue that would
+    have broken e2e_facility_vocabulary's "reconciliation is clean" assertion. The count now comes
+    from the authoring gate, asserted on a canonical type whose template is structured only, with
+    the shipped flat corpus asserted to count exactly as before.
 
 10. ATTRIBUTION, PER BRANCH — CP_SEEDED is SYSTEM, CP_ADDED / CP_AMENDED / CP_WITHDRAWN are HUMAN
     and name the actor, and NO CP event is ever stamped AI. There is no model on this path, which is
     exactly why the AI-stamped set must be asserted EMPTY while the event set is asserted NON-EMPTY
     — `all([])` is True, and that is how a test for a deleted event class dies quietly. The
-    CP_SEEDED count is also asserted to be THIS facility's count, not the running total across every
-    facility the seed walked.
+    CP_SEEDED count is also asserted to be THIS facility's count, not the running total across
+    every facility the seed walked — against a deal carrying THREE facilities whose seeded counts
+    are deliberately different (4 / 3 / none), because on a one-facility deal the accumulator bug
+    and the per-facility fix produce the identical number and the assertion proves nothing.
 
 11. CLOSING INVARIANT — the authoritative rating / booked capital / pricing of record are
     byte-identical across the whole run. Configuring a register decides which conditions exist; it
@@ -88,6 +124,14 @@ NOT ASSERTED, AND WHY (an honest gap is worth more than a tautology)
     pending record" cannot be written against a reachable state, and one written against a reachable
     state would pass on broken code too. Section 3 asserts what IS reachable: the checker can SEE
     the findings.
+  * THE ERROR-PATH ASYMMETRY BETWEEN THE TWO READERS, deliberately. Where the authoring gate
+    raises an ERROR it also DROPS what it could not read (an item whose `mandatory` is not a
+    boolean, a section whose key repeats its sibling's), while the consumer stays TOTAL and reads
+    those items with the documented default — because a record authored before the gate existed can
+    be ACTIVE today, and a condition visibly missing from a register the gate fails closed on is
+    safer than one that never appears. So the two sides agree on every payload the gate ACCEPTS,
+    which is the invariant, and diverge only on payloads no one can author any more. Asserting the
+    divergence would be asserting the fallback, not the contract.
   * THE CONSUMER-SIDE EMPTY-TEMPLATE GUARD. `pickForKey` refuses to treat a template declaring no
     usable condition as a literal hit. Behind the authoring gate (section 8) such a payload can no
     longer be authored, so the guard is defence in depth for records that predate the gate and is
@@ -118,6 +162,9 @@ FLAT_TYPE = f"HXCPFLAT{STAMP}"        # flat template, every axis DECLARED
 STRUCT_TYPE = f"HXCPSTRU{STAMP}"      # structured template, two screens, one SME-scoped
 CANON_TYPE = f"HXCPCAN{STAMP}"        # stamped canonical product (alias target)
 ALIAS_TYPE = f"HXCPALI{STAMP}"        # stamped alias of CANON_TYPE
+MIXED_TYPE = f"HXCPMIX{STAMP}"        # a screen carrying BOTH sections and items
+SCOPED_TYPE = f"HXCPSCO{STAMP}"       # ONE code under two disjointly-scoped screens
+NOTMPL_TYPE = f"HXCPNONE{STAMP}"      # a facility type with NO CP_MASTER record at all
 
 DEAL_AMOUNT = 60_000_000
 
@@ -251,14 +298,77 @@ STRUCT_PAYLOAD = {"screens": [
 ]}
 author("CP_MASTER", STRUCT_TYPE, STRUCT_PAYLOAD, f"structured CP template {STRUCT_TYPE}")
 
+# ---- the MIXED template: a screen carrying BOTH sections and its own items ----------------------
+# This is the shape the authoring gate used to read differently from the consumer. Every condition
+# here is UNSCOPED, so counterparty narrowing cannot explain any difference between the two sides —
+# a disagreement can only be the parse.
+#   COMMON/LEGAL   CP-C1  mandatory, NON-EDITABLE, target 7
+#   COMMON/DEFAULT CP-C2  mandatory, editable, PRE_POPULATED, target 9   <- screen-level, beside LEGAL
+#   HALFMIGR/DFLT  CP-C3  advisory, editable, ON_REQUEST                 <- screen-level, sections empty
+#   DEFAULT/DFLT   CP-C4  mandatory, editable, target 30                 <- top-level flat remainder
+MIXED_PAYLOAD = {"screens": [
+    {"key": "COMMON", "title": "Applies to every counterparty", "sections": [
+        {"key": "LEGAL", "title": "Legal documentation", "items": [
+            item("CP-C1", "Executed facility agreement", mandatory=True, editable=False, target=7),
+        ]},
+    ], "items": [
+        item("CP-C2", "Security perfection certificate", mandatory=True, editable=True,
+             populate="PRE_POPULATED", target=9),
+    ]},
+    {"key": "HALFMIGRATED", "title": "Section not written yet", "sections": [
+        {"key": "NOTHINGYET", "title": "To be filled in", "items": []},
+    ], "items": [
+        item("CP-C3", "RM site visit note", mandatory=False, editable=True, populate="ON_REQUEST"),
+    ]},
+], "items": [
+    item("CP-C4", "Board resolution", mandatory=True, editable=True, target=30),
+]}
+author("CP_MASTER", MIXED_TYPE, MIXED_PAYLOAD,
+       f"mixed-screen CP template {MIXED_TYPE} (a screen declaring BOTH sections and items must be "
+       f"ACCEPTED — it is the additive, migrate-one-screen-at-a-time authoring both sides document)")
+
+# ---- the SCOPED template: ONE code, two screens whose scopes cannot intersect -------------------
+# The per-counterparty variant of one condition. No deal's register can ever hold both declarations,
+# so the duplicate-code refusal's stated collapse cannot happen for this shape — and the consumer's
+# template-global de-duplication used to drop the LARGE_CORPORATE declaration before any counterparty
+# narrowing, seeding a large-corporate deal NOTHING at all for the code. Deliberately carries NO
+# unscoped condition, so a MID_CORPORATE deal of this type seeds zero rows: that is section 7d's
+# legitimately-empty register.
+SCOPED_PAYLOAD = {"screens": [
+    {"key": "SMEONLY", "title": "SME", "counterpartyTypes": ["SME"], "sections": [
+        {"key": "SMEDOCS", "title": "SME documentation", "items": [
+            item("CP-D1", "Proprietor/partner personal guarantee", mandatory=True, editable=False,
+                 target=10),
+        ]},
+    ]},
+    {"key": "LARGEONLY", "title": "Large corporate", "counterpartyTypes": ["LARGE_CORPORATE"],
+     "sections": [
+        {"key": "LARGEDOCS", "title": "Group documentation", "items": [
+            item("CP-D1", "Parent corporate guarantee (group wording)", mandatory=True,
+                 editable=True, target=45),
+        ]},
+    ]},
+]}
+author("CP_MASTER", SCOPED_TYPE, SCOPED_PAYLOAD,
+       f"per-counterparty CP template {SCOPED_TYPE} (ONE code under two DISJOINTLY-scoped screens "
+       f"must be ACCEPTED — no register can hold both, so the collapse the duplicate-code refusal "
+       f"describes cannot happen for this shape)")
+
 # ---- the alias pair for section 8 ---------------------------------------------------------------
 st, vocab_rec = call("GET", "/config/api/masters/FACILITY_TYPE_REGISTRY/default")
 vocab = dict((must(st, vocab_rec, "FACILITY_TYPE_REGISTRY/default") or {}).get("payload") or {})
 vocab = json.loads(json.dumps(vocab))
 vocab.setdefault("canonical", []).append(CANON_TYPE)
+# SCOPED_TYPE is declared a canonical PRODUCT as well, because the facility-type reconciliation is a
+# THIRD reader of the CP_MASTER payload and only a vocabulary entry puts a template in front of it.
+# Its template is purely STRUCTURED (screens, no top-level `items`), which is the shape that reader
+# used to count as zero — raising a hard ISSUE saying the type "seeds ZERO conditions precedent" and
+# "the pre-disbursement gate can never be satisfied" about a record the consumer seeds perfectly
+# well, and breaking e2e_facility_vocabulary's "reconciliation is clean" assertion with it.
+vocab["canonical"].append(SCOPED_TYPE)
 vocab.setdefault("aliases", {})[ALIAS_TYPE] = CANON_TYPE
 author("FACILITY_TYPE_REGISTRY", "default", vocab,
-       f"stamped product {CANON_TYPE} with alias {ALIAS_TYPE}")
+       f"stamped products {CANON_TYPE} (with alias {ALIAS_TYPE}) and {SCOPED_TYPE}")
 ALIAS_TRIPLE = {"classification": "FUND_BASED", "type": "NON_REVOLVING", "category": "LONG_TERM"}
 author("FACILITY_MASTER", CANON_TYPE, ALIAS_TRIPLE, f"FACILITY_MASTER row for {CANON_TYPE}")
 # The alias needs its OWN FACILITY_MASTER row, carrying the IDENTICAL triple. Two reasons, and the
@@ -269,6 +379,9 @@ author("FACILITY_MASTER", CANON_TYPE, ALIAS_TRIPLE, f"FACILITY_MASTER row for {C
 # e2e_facility_vocabulary's "reconciliation is clean" assertion — breaking a sibling suite on every
 # later run. Identical triple, so the alias stays a pure synonym and collapsing it moves no figure.
 author("FACILITY_MASTER", ALIAS_TYPE, dict(ALIAS_TRIPLE), f"FACILITY_MASTER row for {ALIAS_TYPE}")
+# A canonical type with no FACILITY_MASTER row is itself a reconciliation ISSUE, so declaring
+# SCOPED_TYPE canonical obliges this row — the same good-citizenship the alias pair above pays for.
+author("FACILITY_MASTER", SCOPED_TYPE, dict(ALIAS_TRIPLE), f"FACILITY_MASTER row for {SCOPED_TYPE}")
 # Populated CANONICAL template; its codes are deliberately disjoint from every other fixture's.
 author("CP_MASTER", CANON_TYPE, {"items": [
     item("CP-CANON-1", "Canonical-template condition", mandatory=True, editable=True, target=21),
@@ -349,10 +462,35 @@ ref_alias, fac_alias = deal("alias", ALIAS_TYPE)
 # (opening a deal reads no CP template; only seeding does), so no fixture is created mid-suite.
 ref_lit, fac_lit = deal("literal", ALIAS_TYPE)
 ref_tl, fac_tl = deal("termloan", "TERM_LOAN")
+
+
+def add_facility(reference, facility_type, label):
+    """A SECOND (or third) facility on an existing deal. Section 10's per-facility CP_SEEDED count
+    cannot be falsified on a one-facility deal — the accumulator and the per-facility figure are the
+    same number there — so the mixed deal deliberately carries three facilities whose seeded counts
+    differ."""
+    st, f = call("POST", f"/origination/api/applications/{reference}/facilities",
+                 {"facilityType": facility_type, "amount": DEAL_AMOUNT / 2, "currency": "INR",
+                  "tenorMonths": 36, "purpose": "second tranche"}, actor="rm.user")
+    return must(st, f, label)["reference"]
+
+
+# The mixed-shape deal carries THREE facilities, on purpose: MIXED_TYPE seeds 4, STRUCT_TYPE seeds 3
+# for a MID_CORPORATE counterparty, and NOTMPL_TYPE has no CP_MASTER record at all and seeds none.
+# Three different counts on one deal is what makes section 10's per-facility claim falsifiable and
+# gives section 7d its no-template gate reason.
+ref_mix, fac_mix = deal("mixed", MIXED_TYPE, segment="MID_CORPORATE")
+fac_mix_struct = add_facility(ref_mix, STRUCT_TYPE, "second facility on the mixed deal")
+fac_mix_none = add_facility(ref_mix, NOTMPL_TYPE, "template-less facility on the mixed deal")
+# One template, three counterparty types: the SME wording, the corporate wording, and neither.
+ref_sco_sme, fac_sco_sme = deal("scopedsme", SCOPED_TYPE, segment="SME")
+ref_sco_lge, fac_sco_lge = deal("scopedlge", SCOPED_TYPE, segment="LARGE_CORPORATE")
+ref_sco_mid, fac_sco_mid = deal("scopedmid", SCOPED_TYPE, segment="MID_CORPORATE")
 det0_flat = det_snapshot(ref_flat)
 det0_tl = det_snapshot(ref_tl)
 print(f"    deals: flat={ref_flat} mid={ref_mid} sme={ref_sme} alias={ref_alias} "
-      f"literal={ref_lit} tl={ref_tl}")
+      f"literal={ref_lit} tl={ref_tl} mixed={ref_mix} scoped={ref_sco_sme}/{ref_sco_lge}/"
+      f"{ref_sco_mid}")
 
 
 def register(reference, facility_ref=None):
@@ -365,6 +503,12 @@ def register(reference, facility_ref=None):
 
 def by_code(rows):
     return {r["code"]: r for r in rows}
+
+
+def blocker_codes(gate_body):
+    """The gate's blocker codes. A list, never an index — an empty blocker list must read as a
+    FAILED assertion, not as an IndexError that stops the suite before the sections below it."""
+    return [b.get("code") for b in (gate_body or {}).get("blockers") or []]
 
 
 def analyse(payload, record_key=None):
@@ -398,9 +542,34 @@ REFUSALS = [
      {"screens": [{"key": "S1", "counterpartyTypes": ["SME"], "sections": [
          {"key": "SEC1", "counterpartyTypes": ["LARGE_CORPORATE"],
           "items": [item("CP-DEAD", "Unreachable condition")]}]}]}),
+    # THE NEGATIVE DIRECTION of the scoped duplicate rule (section 7c is the positive one). A code
+    # declared twice is refused wherever the two scopes CAN reach one deal — overlapping scopes, and
+    # an unscoped declaration beside a scoped one, because unscoped reaches every counterparty type.
+    # Without these two rows, 7c's acceptance would be indistinguishable from deleting the check.
+    ("one code under two OVERLAPPING counterparty scopes", "ITEM_CODE_DUPLICATE",
+     {"screens": [
+         {"key": "A", "counterpartyTypes": ["SME", "MID_CORPORATE"], "sections": [
+             {"key": "A1", "items": [item("CP-OVER", "First")]}]},
+         {"key": "B", "counterpartyTypes": ["MID_CORPORATE"], "sections": [
+             {"key": "B1", "items": [item("CP-OVER", "Second")]}]}]}),
+    ("one code declared UNSCOPED and again under a scoped screen", "ITEM_CODE_DUPLICATE",
+     {"screens": [
+         {"key": "COMMON", "sections": [
+             {"key": "C1", "items": [item("CP-WIDE", "Applies to everyone")]}]},
+         {"key": "SMEONLY", "counterpartyTypes": ["SME"], "sections": [
+             {"key": "S1", "items": [item("CP-WIDE", "SME variant")]}]}]}),
+    # The two axes that ARE the control were the two whose TYPE was never checked: a non-boolean
+    # resolved through the fallback to the PERMISSIVE value, with no error and no warning, so an
+    # author who declared a frozen condition with a mistyped literal shipped an amendable one.
+    ("a non-boolean 'editable'", "EDITABLE_NOT_BOOLEAN",
+     {"items": [{"code": "CP-EDIT0", "title": "Frozen?", "mandatory": True, "editable": 0}]}),
+    ("a non-boolean 'mandatory'", "MANDATORY_NOT_BOOLEAN",
+     {"items": [{"code": "CP-MANDN", "title": "Blocker?", "mandatory": "N"}]}),
 ]
-for label, code, payload in REFUSALS:
-    st, body = submit(f"HXCPBAD{STAMP}{code[:6]}", payload)
+for row, (label, code, payload) in enumerate(REFUSALS):
+    # Keyed by ROW, not by finding code: two rows share a code, and a key collision would make a
+    # failure read as "already submitted" rather than as the refusal that did not happen.
+    st, body = submit(f"HXCPBAD{STAMP}R{row}", payload)
     check(f"refused at submit: {label}", st == 400 and code in msg(body),
           f"HTTP {st} {msg(body)[:200]}")
     # The finding must also be readable BEFORE submitting — that is what an authoring screen shows.
@@ -458,6 +627,29 @@ st, body = submit(f"HXCPWARN{STAMP}", unusual)
 check("...and a warned template still submits 200 — a warning blocks nothing",
       st == 200, f"HTTP {st} {msg(body)[:200]}")
 warned_id = (body or {}).get("id")
+
+# BOTH DIRECTIONS on the two axes section 1 now type-checks. Refusing a legitimate spelling is the
+# same defect as permitting an illegitimate one, so the string spelling must still be READ (not
+# merely tolerated — the tally proves it resolved to FALSE), and an explicit null must count as the
+# axis UNDECLARED rather than as a refusal or as a silent declaration of the default.
+st, a_strbool = analyse({"items": [{"code": "CP-STRBOOL", "title": "String spelling",
+                                    "mandatory": "true", "editable": "false"}]})
+a_strbool = must(st, a_strbool, "analyse the string spelling of the boolean axes")
+check("the STRING spelling of a boolean axis is still accepted AND still read: 'editable':'false' "
+      "counts as non-editable, it is not refused and not coerced to the permissive default",
+      not a_strbool["errors"] and a_strbool.get("nonEditableCount") == 1
+      and a_strbool.get("mandatoryCount") == 1,
+      f"errors={finding_codes(a_strbool, 'errors')} "
+      f"nonEditable={a_strbool.get('nonEditableCount')}")
+st, a_nullax = analyse({"items": [{"code": "CP-NULLAX", "title": "Explicit null",
+                                   "mandatory": True, "editable": None}]})
+a_nullax = must(st, a_nullax, "analyse an explicitly null axis")
+check("an explicitly NULL axis is the axis UNDECLARED, not a refusal: no error, and the checker is "
+      "told the mandatory condition declares no editable axis",
+      not a_nullax["errors"]
+      and "EDITABLE_AXIS_NOT_DECLARED" in finding_codes(a_nullax, "warnings"),
+      f"errors={finding_codes(a_nullax, 'errors')} "
+      f"warnings={finding_codes(a_nullax, 'warnings')}")
 
 # ============================================================ 3. the checker reads findings
 print("\n== 3. A checker sees a FINDING LIST, not a JSON diff ==")
@@ -576,8 +768,26 @@ check("amending an EDITABLE condition succeeds and records who amended it, when,
       amended.get("title") == "Executed facility agreement (amended)"
       and amended.get("targetDays") == 21 and amended.get("amendedBy") == "cad.maker"
       and amended.get("amendedAt"), json.dumps(amended)[:300])
-check("...and the mandatory axis is NOT amendable: it is unchanged, and the request has no field "
-      "for it at all", amended.get("mandatory") is True, str(amended.get("mandatory")))
+# THE MANDATORY AND EDITABLE AXES ARE NOT REACHABLE THROUGH AMEND. Asserted by SENDING them.
+# Re-reading `mandatory` after an amend whose body was {title, targetDays, note} proves nothing —
+# nothing in that request could have moved it, so the check passed on the fixed code and on any
+# broken code equally. Sending the axes is the discriminator: Jackson drops unknown properties, so
+# today this is "nothing to amend" (400) and the row is untouched; the day someone adds the
+# component to AmendCpRequest and wires it, the request becomes a real change (200, mandatory=false)
+# and BOTH halves of this go red.
+st, body = call("POST", f"/decision/api/cps/{a2['id']}/amend",
+                {"mandatory": False, "editable": False}, actor="cad.maker")
+check("an amend request carrying ONLY 'mandatory' and 'editable' changes nothing — the two axes "
+      "that are the configuration have no field on the amend path at all",
+      st == 400, f"HTTP {st} {msg(body)[:220]}")
+after_axes = by_code(register(ref_flat, fac_flat)).get("CP-A2", {})
+check("...and the row still reads the axes its CP_MASTER template declared — mandatory TRUE and "
+      "editable TRUE, where the request asked for false on both, so each half is a real "
+      "discriminator rather than a value the request already agreed with",
+      after_axes.get("mandatory") is True and after_axes.get("editable") is True,
+      json.dumps(after_axes)[:260])
+check("...and the earlier amendment that DID change something left mandatory alone too",
+      amended.get("mandatory") is True, str(amended.get("mandatory")))
 
 st, body = call("POST", f"/decision/api/cps/{a2['id']}/amend", {}, actor="cad.maker")
 check("an amendment that changes nothing is refused 400 rather than written as an empty act",
@@ -759,6 +969,244 @@ check("and config-service's narrowed count agrees with the consumer's on BOTH co
       f"{scr_mid.get('applicableItemCount')}/{cfg_mid.get('applicableItems')} "
       f"{scr_sme.get('applicableItemCount')}/{cfg_sme.get('applicableItems')}")
 
+# ============================================================ 7b. the mixed screen
+print("\n== 7b. A screen carrying BOTH sections and items — one record, one answer ==")
+
+# THE BLOCKER, head on. The consumer parsed a screen's own `items` unconditionally; this gate parsed
+# them ONLY when the screen declared no `sections`. A screen carrying both therefore seeded
+# conditions precedent that the gate's tallies, the checker's review and the screens tree all
+# omitted — and where the declared sections were empty, the SAME record was refused for declaring
+# "not one usable condition" the consumer read perfectly well. Two answers, in both directions, from
+# one governed record.
+st, a_mixed = analyse(MIXED_PAYLOAD, MIXED_TYPE)
+a_mixed = must(st, a_mixed, "analyse the mixed-screen template")
+check("a screen declaring BOTH sections and its own items is ACCEPTED — it is the additive, "
+      "migrate-one-screen-at-a-time authoring both classes document, not a shape to refuse",
+      not a_mixed["errors"], json.dumps(a_mixed["errors"])[:300])
+check("...and it is PARSED: four conditions, across the section, the two screens' own items and the "
+      "flat remainder. The gate used to count TWO of the four and tally the other two as nothing",
+      a_mixed.get("itemCount") == 4 and a_mixed.get("screenCount") == 3
+      and a_mixed.get("sectionCount") == 5,
+      json.dumps({k: a_mixed.get(k) for k in ("itemCount", "screenCount", "sectionCount")}))
+
+mixed_screens = {sc.get("key"): sc for sc in a_mixed.get("screens") or []}
+common_codes = {sec.get("key"): [i.get("code") for i in sec.get("items") or []]
+                for sec in (mixed_screens.get("COMMON") or {}).get("sections") or []}
+check("the CHECKER SEES the screen-level condition in the tree they approve from, as its own "
+      "DEFAULT section beside the declared one — the governance harm was a drawdown blocker "
+      "approved by a checker who was never shown it",
+      common_codes.get("LEGAL") == ["CP-C1"] and common_codes.get("DEFAULT") == ["CP-C2"],
+      str(common_codes))
+
+must(*call("POST", f"/decision/api/cps/{ref_mix}/seed", actor="credit.ops"),
+     "seed the mixed-shape deal")
+mix_rows = by_code(register(ref_mix, fac_mix))
+check("the register holds all four — from the section, from each screen's own items, and from the "
+      "flat remainder",
+      set(mix_rows) == {"CP-C1", "CP-C2", "CP-C3", "CP-C4"}, str(sorted(mix_rows)))
+check("each condition carries the screen and section it was declared under, so a register built "
+      "from a mixed screen still joins back to the template on both sides",
+      {"CP-C1", "CP-C2", "CP-C3", "CP-C4"} <= set(mix_rows)
+      and mix_rows["CP-C1"].get("screenKey") == "COMMON"
+      and mix_rows["CP-C1"].get("sectionKey") == "LEGAL"
+      and mix_rows["CP-C2"].get("screenKey") == "COMMON"
+      and mix_rows["CP-C2"].get("sectionKey") == "DEFAULT"
+      and mix_rows["CP-C3"].get("screenKey") == "HALFMIGRATED"
+      and mix_rows["CP-C4"].get("screenKey") == "DEFAULT",
+      str({c: (r.get("screenKey"), r.get("sectionKey")) for c, r in mix_rows.items()}))
+check("and the screen-level condition's DECLARED axes are the register's — mandatory, "
+      "PRE_POPULATED, target 9 — where the authoring side used to tally it as nothing at all",
+      "CP-C2" in mix_rows and mix_rows["CP-C2"].get("mandatory") is True
+      and mix_rows["CP-C2"].get("populateMode") == "PRE_POPULATED"
+      and mix_rows["CP-C2"].get("targetDays") == 9,
+      json.dumps(mix_rows.get("CP-C2"))[:300])
+
+# THE RECONCILIATION, in the STRUCTURED shape. Section 4 runs this over the flat shape; the header's
+# "field for field" was a flat-only claim until this existed, which is exactly how the two readers
+# drifted apart again inside the pair of files built to stop them.
+mix_reg = list(mix_rows.values())
+mix_reg_tally = {
+    "itemCount": len(mix_reg),
+    "mandatoryCount": sum(1 for r in mix_reg if r.get("mandatory")),
+    "editableCount": sum(1 for r in mix_reg if r.get("editable")),
+    "nonEditableCount": sum(1 for r in mix_reg if not r.get("editable")),
+    "prePopulatedCount": sum(1 for r in mix_reg if r.get("populateMode") == "PRE_POPULATED"),
+    "onRequestCount": sum(1 for r in mix_reg if r.get("populateMode") == "ON_REQUEST"),
+    "withTargetDaysCount": sum(1 for r in mix_reg if r.get("targetDays") is not None),
+}
+mix_cfg_tally = {k: a_mixed.get(k) for k in mix_reg_tally}
+check("the AUTHORING SUMMARY and the SEEDED REGISTER agree on every axis in the STRUCTURED shape "
+      "too — one governed record, one answer, in the shape that actually has screens",
+      mix_reg_tally == mix_cfg_tally, f"config={mix_cfg_tally} register={mix_reg_tally}")
+check("...and not by coincidence: the mixed template declares a non-editable, a pre-populated, an "
+      "on-request and three targeted conditions, so every tally is a different non-zero number",
+      mix_cfg_tally["nonEditableCount"] == 1 and mix_cfg_tally["prePopulatedCount"] == 1
+      and mix_cfg_tally["onRequestCount"] == 1 and mix_cfg_tally["withTargetDaysCount"] == 3
+      and mix_cfg_tally["mandatoryCount"] == 3, json.dumps(mix_cfg_tally))
+
+st, scr_mix = call("GET",
+                   f"/config/api/cp-config/screens/{MIXED_TYPE}?counterpartyType=MID_CORPORATE")
+scr_mix = must(st, scr_mix, "screens for the mixed template")
+st, cfg_mix = call("GET", f"/decision/api/cps/{ref_mix}/config?facilityRef={fac_mix}")
+cfg_mix = must(st, cfg_mix, "resolved config for the mixed facility")
+check("the third reader agrees too: the narrowed authoring count, the consumer's applicable count "
+      "and the seeded row count are one number",
+      scr_mix.get("applicableItemCount") == cfg_mix.get("applicableItems") == len(mix_reg) == 4,
+      f"screens={scr_mix.get('applicableItemCount')} "
+      f"consumer={cfg_mix.get('applicableItems')} register={len(mix_reg)}")
+
+# THE INVERSE DIRECTION. The same divergence refused a record the consumer read: empty sections
+# beside a screen-level condition reached itemCount == 0 and was told it declared "not one usable
+# condition".
+inverse_shape = {"screens": [{"key": "S1", "sections": [{"key": "SEC", "items": []}],
+                              "items": [item("CP-ONLY", "The only condition", mandatory=True)]}]}
+st, a_inv = analyse(inverse_shape)
+a_inv = must(st, a_inv, "analyse empty sections beside a screen-level item")
+check("the INVERSE direction: a screen whose declared sections are empty but which carries a "
+      "condition of its own is NOT refused — it declares one, and the consumer always seeded it",
+      not a_inv["errors"] and a_inv.get("itemCount") == 1,
+      f"errors={finding_codes(a_inv, 'errors')} items={a_inv.get('itemCount')}")
+st, body = submit(f"HXCPINV{STAMP}", inverse_shape)
+check("...and it submits 200 through the governed path", st == 200, f"HTTP {st} {msg(body)[:200]}")
+st, a_truly_empty = analyse({"screens": [{"key": "S1", "sections": [{"key": "SEC", "items": []}]}]})
+a_truly_empty = must(st, a_truly_empty, "analyse a screens payload with no condition anywhere")
+check("...while the negative control still holds: the SAME shape with no condition ANYWHERE is "
+      "still refused NO_CONDITIONS, so the acceptance above is the parse fixed and not the check "
+      "deleted",
+      "NO_CONDITIONS" in finding_codes(a_truly_empty, "errors"),
+      str(finding_codes(a_truly_empty, "errors")))
+
+# ============================================================ 7c. one code, two disjoint scopes
+print("\n== 7c. One code, two DISJOINT counterparty scopes — both directions ==")
+
+st, a_scoped = analyse(SCOPED_PAYLOAD, SCOPED_TYPE)
+a_scoped = must(st, a_scoped, "analyse the per-counterparty template")
+check("ONE condition code declared under two screens whose counterparty scopes cannot intersect is "
+      "ACCEPTED: the collapse the duplicate-code refusal describes cannot happen for a shape no "
+      "register can ever hold both halves of",
+      not a_scoped["errors"] and a_scoped.get("itemCount") == 2,
+      f"errors={finding_codes(a_scoped, 'errors')} items={a_scoped.get('itemCount')}")
+
+must(*call("POST", f"/decision/api/cps/{ref_sco_sme}/seed", actor="credit.ops"),
+     "seed the SME deal of the per-counterparty template")
+must(*call("POST", f"/decision/api/cps/{ref_sco_lge}/seed", actor="credit.ops"),
+     "seed the LARGE_CORPORATE deal of the per-counterparty template")
+sco_sme_rows = by_code(register(ref_sco_sme, fac_sco_sme))
+sco_lge_rows = by_code(register(ref_sco_lge, fac_sco_lge))
+check("the SME deal seeds the SME wording of the code — non-editable, target 10, under SMEONLY",
+      set(sco_sme_rows) == {"CP-D1"} and sco_sme_rows["CP-D1"].get("targetDays") == 10
+      and sco_sme_rows["CP-D1"].get("editable") is False
+      and sco_sme_rows["CP-D1"].get("screenKey") == "SMEONLY",
+      json.dumps(sco_sme_rows)[:320])
+check("and the LARGE_CORPORATE deal seeds the CORPORATE wording of the SAME code — editable, "
+      "target 45, under LARGEONLY. This is the direction that used to seed NOTHING: a "
+      "template-global first-declaration-wins dropped it before any counterparty narrowing, so the "
+      "surviving declaration was the one that does not apply to this deal",
+      set(sco_lge_rows) == {"CP-D1"} and sco_lge_rows["CP-D1"].get("targetDays") == 45
+      and sco_lge_rows["CP-D1"].get("editable") is True
+      and sco_lge_rows["CP-D1"].get("screenKey") == "LARGEONLY",
+      json.dumps(sco_lge_rows)[:320])
+check("...and the two registers really hold DIFFERENT conditions under the one code, so neither "
+      "direction can be passing by holding the other's row",
+      "CP-D1" in sco_sme_rows and "CP-D1" in sco_lge_rows
+      and sco_sme_rows["CP-D1"].get("title") != sco_lge_rows["CP-D1"].get("title"),
+      f"{sco_sme_rows.get('CP-D1', {}).get('title')} / "
+      f"{sco_lge_rows.get('CP-D1', {}).get('title')}")
+
+scr_sco = {}
+for cpty in ("SME", "LARGE_CORPORATE", "MID_CORPORATE"):
+    st, one = call("GET", f"/config/api/cp-config/screens/{SCOPED_TYPE}?counterpartyType={cpty}")
+    scr_sco[cpty] = must(st, one, f"screens for {SCOPED_TYPE}/{cpty}")
+st, scr_sco_all = call("GET", f"/config/api/cp-config/screens/{SCOPED_TYPE}")
+scr_sco_all = must(st, scr_sco_all, f"unnarrowed screens for {SCOPED_TYPE}")
+check("the authoring read narrows the SAME way the consumer does, on all three types: one condition "
+      "for SME, one for LARGE_CORPORATE, and none for a MID_CORPORATE the template never mentions",
+      scr_sco["SME"].get("applicableItemCount") == 1
+      and scr_sco["LARGE_CORPORATE"].get("applicableItemCount") == 1
+      and scr_sco["MID_CORPORATE"].get("applicableItemCount") == 0,
+      str({k: v.get("applicableItemCount") for k, v in scr_sco.items()}))
+check("...and the MID_CORPORATE zero is the NARROWING and not an empty record: unnarrowed, the same "
+      "endpoint reports both declarations of the code — a count of zero that would also be zero "
+      "with the filter deleted would prove nothing",
+      scr_sco_all.get("applicableItemCount") == 2
+      and scr_sco_all.get("declaredItemCount") == 2,
+      f"unnarrowed={scr_sco_all.get('applicableItemCount')}/"
+      f"{scr_sco_all.get('declaredItemCount')}")
+sco_cfgs = [
+    must(*call("GET", f"/decision/api/cps/{ref_sco_sme}/config?facilityRef={fac_sco_sme}"),
+         "resolved config for the SME scoped deal"),
+    must(*call("GET", f"/decision/api/cps/{ref_sco_lge}/config?facilityRef={fac_sco_lge}"),
+         "resolved config for the LARGE_CORPORATE scoped deal"),
+]
+check("...and the declared-vs-applicable split says the same on the consumer's side: two declared, "
+      "one applicable, for each of the two types the template does cover",
+      len(sco_cfgs) == 2
+      and all(c.get("declaredItems") == 2 and c.get("applicableItems") == 1 for c in sco_cfgs),
+      str([(c.get("declaredItems"), c.get("applicableItems")) for c in sco_cfgs]))
+
+# ============================================================ 7d. which KIND of empty
+print("\n== 7d. An empty register still blocks — and now says WHICH kind of empty ==")
+
+# Three different causes, three different remedies, and the gate used to give all three the same
+# one. canDrawdown is false in every case — that is the fail-closed design and it does not move;
+# only the reason does. All three directions are asserted, including the one where the original
+# message was right, so this cannot be the blocker merely renamed.
+must(*call("POST", f"/decision/api/cps/{ref_sco_mid}/seed", actor="credit.ops"),
+     "seed the MID_CORPORATE deal of the per-counterparty template")
+sco_mid_rows = register(ref_sco_mid, fac_sco_mid)
+cfg_sco_mid = must(*call("GET", f"/decision/api/cps/{ref_sco_mid}/config"
+                                f"?facilityRef={fac_sco_mid}"),
+                   "resolved config for the MID_CORPORATE scoped deal")
+check("a MID_CORPORATE deal of the per-counterparty template seeds ZERO of the TWO conditions the "
+      "template declares — the configuration working, not the seed failing: the same endpoint seeded "
+      "the SME and LARGE_CORPORATE deals of this very template two checks ago",
+      sco_mid_rows == [] and cfg_sco_mid.get("declaredItems") == 2
+      and cfg_sco_mid.get("applicableItems") == 0
+      and cfg_sco_mid.get("resolvedRecordKey") == SCOPED_TYPE,
+      f"rows={sco_mid_rows} cfg={json.dumps(cfg_sco_mid)[:220]}")
+st, gate_cpty = call("GET", f"/decision/api/cps/gate/{ref_sco_mid}/{fac_sco_mid}")
+gate_cpty = must(st, gate_cpty, "gate over the legitimately-empty register")
+cpty_blockers = gate_cpty.get("blockers") or []
+cpty_codes = blocker_codes(gate_cpty)
+check("drawdown is still BLOCKED on an empty register — fail-closed is the control, and the reason "
+      "below is the only thing that moved",
+      gate_cpty.get("canDrawdown") is False, json.dumps(gate_cpty)[:240])
+check("...and the reason is no longer 'seed the register from the CP_MASTER template', a remedy "
+      "that would re-seed zero forever: it names the template, how many conditions it declares and "
+      "the counterparty type none of them applies to",
+      cpty_codes == ["CP_TEMPLATE_DECLARES_NOTHING_FOR_COUNTERPARTY_TYPE"]
+      and SCOPED_TYPE in str(cpty_blockers) and "MID_CORPORATE" in str(cpty_blockers),
+      json.dumps(cpty_blockers)[:400])
+
+st, gate_none = call("GET", f"/decision/api/cps/gate/{ref_mix}/{fac_mix_none}")
+gate_none = must(st, gate_none, "gate over a facility with no CP_MASTER template")
+none_blockers = gate_none.get("blockers") or []
+none_codes = blocker_codes(gate_none)
+check("a facility type with NO CP_MASTER record at all is a DIFFERENT cause with a different "
+      "remedy — author a template, which is another person's act — and the gate now says so",
+      gate_none.get("canDrawdown") is False
+      and none_codes == ["CP_NO_TEMPLATE_FOR_FACILITY_TYPE"]
+      and NOTMPL_TYPE in str(none_blockers), json.dumps(none_blockers)[:400])
+
+# THE OTHER DIRECTION. A register that really has not been seeded, from a template that really does
+# declare conditions applicable to this deal, must still get the original message — it is TRUE for
+# that shape, and seeding really is the remedy. ref_tl is not seeded until section 9.
+st, gate_unseeded = call("GET", f"/decision/api/cps/gate/{ref_tl}/{fac_tl}")
+gate_unseeded = must(st, gate_unseeded, "gate over a genuinely unseeded register")
+unseeded_blockers = gate_unseeded.get("blockers") or []
+unseeded_codes = blocker_codes(gate_unseeded)
+check("and a register that genuinely has NOT been seeded, from a template that does declare "
+      "conditions for this deal, still reads CP_REGISTER_NOT_SEEDED and is still told to seed — "
+      "that reason is true for THAT shape, so the three are distinguished rather than renamed",
+      gate_unseeded.get("canDrawdown") is False
+      and unseeded_codes == ["CP_REGISTER_NOT_SEEDED"]
+      and "Seed the register" in str(unseeded_blockers),
+      json.dumps(unseeded_blockers)[:400])
+all_three = cpty_codes + none_codes + unseeded_codes
+check("...and the three reasons are three DIFFERENT codes, so a passing assertion on one of them "
+      "cannot be another wearing its clothes",
+      len(all_three) == 3 and len(set(all_three)) == 3, str(all_three))
+
 # ============================================================ 8. R10-G survives
 print("\n== 8. LITERAL_THEN_CANONICAL still applies, and an EMPTY literal can no longer shadow ==")
 
@@ -822,10 +1270,11 @@ check("and the trace now says LITERAL for the same facility type that said CANON
 st, recon = call("GET", "/config/api/facility-types/reconciliation")
 recon = must(st, recon, "facility-type reconciliation")
 mine_issues = [i for i in recon.get("issues") or []
-               if CANON_TYPE in str(i) or ALIAS_TYPE in str(i)]
-check("this suite's own stamped canonical type and alias leave NO reconciliation issue behind — "
-      "both carry a FACILITY_MASTER row with the identical triple and a CP template of their own",
+               if CANON_TYPE in str(i) or ALIAS_TYPE in str(i) or SCOPED_TYPE in str(i)]
+check("this suite's own stamped canonical types and alias leave NO reconciliation issue behind — "
+      "each carries a FACILITY_MASTER row with the identical triple and a CP template of its own",
       not mine_issues, str(mine_issues))
+
 mine_obs = [o for o in recon.get("observations") or []
             if FLAT_TYPE in str(o) or STRUCT_TYPE in str(o)]
 check("...while the two CP-only template keys are reported as OBSERVATIONS, not issues: a CP "
@@ -867,6 +1316,26 @@ check("a shipped record's rows read the DOCUMENTED defaults for the axes it does
                                 and r.get("targetDays") is None for r in tl_rows.values()),
       str({c: (r.get("editable"), r.get("populateMode"), r.get("targetDays"))
            for c, r in list(tl_rows.items())[:4]}))
+# THE THIRD READER OF THE SAME RECORD. The reconciliation counted `payload["items"]` directly, so a
+# purely STRUCTURED template counted zero and was reported as "no usable CP_MASTER template … seeds
+# ZERO conditions precedent" — a statement the consumer's own register refutes two sections above.
+st, reg_all = call("GET", "/config/api/facility-types")
+reg_all = must(st, reg_all, "facility-type registry")
+scoped_entry = next((e for e in reg_all.get("canonical") or []
+                     if e.get("code") == SCOPED_TYPE), None)
+check("the facility-type registry COUNTS a purely structured CP template (no top-level 'items') "
+      "instead of reading it as an empty one — the count comes from the authoring gate, so the "
+      "registry, the authoring summary and the register are one answer and not three",
+      scoped_entry is not None and scoped_entry.get("cpTemplate") is True
+      and scoped_entry.get("cpItems") == 2, json.dumps(scoped_entry)[:300])
+check("...and the flat corpus still counts the same way, so the delegation did not move the shape "
+      "the platform ships",
+      all(e.get("cpItems", 0) >= 1 for e in reg_all.get("canonical") or []
+          if e.get("code") in CANON_SHIPPED)
+      and len([e for e in reg_all.get("canonical") or []
+               if e.get("code") in CANON_SHIPPED]) >= 11,
+      str([(e.get("code"), e.get("cpItems")) for e in reg_all.get("canonical") or []
+           if e.get("code") in CANON_SHIPPED]))
 st, again = call("POST", f"/decision/api/cps/{ref_tl}/seed", actor="credit.ops")
 check("re-seeding is still idempotent — no duplicate rows", st == 200 and len(again) == 0,
       f"HTTP {st} got {len(again or [])} new")
@@ -941,10 +1410,12 @@ check("the amendment is stamped HUMAN, names the actor, and records WHICH fields
       str([(e.get("actor"), e.get("actorType"), (e.get("detail") or {}).get("fields"))
            for e in mine]))
 
-# THE COUNT IN THE SUMMARY IS A CLAIM. It used to quote the accumulator across every facility the
-# seed walked, so a multi-facility deal audited a total as if it were one facility's figure. The
-# structured deals carry one facility each, so the SME deal — which seeds four of four declared —
-# and the MID deal — three of four — are the pair that catch an inflated or deflated count.
+# THE COUNT IN THE SUMMARY IS A CLAIM. What the SME deal (four of four declared) and the MID deal
+# (three of four) discriminate is SEEDED-VERSUS-DECLARED: that the event separates what it wrote from
+# what the template offered and what the counterparty type excluded. They do NOT discriminate the
+# cross-facility accumulator, which this comment used to claim they did — each carries ONE facility,
+# where the accumulator and the per-facility figure are the same number. That claim is asserted
+# below, on a deal that carries three.
 st, sme_trail = call("GET", f"/decision/api/audit/subject?type=Application&id={ref_sme}")
 sme_seed = [e for e in must(st, sme_trail, "SME trail") if e.get("eventType") == "CP_SEEDED"]
 st, mid_trail = call("GET", f"/decision/api/audit/subject?type=Application&id={ref_mid}")
@@ -958,12 +1429,42 @@ check("the CP_SEEDED event reports THIS facility's seeded count, and separately 
       and (mid_seed[0].get("detail") or {}).get("notApplicableToCounterpartyType") == 1,
       f"sme={(sme_seed[0].get('detail') if sme_seed else None)} "
       f"mid={(mid_seed[0].get('detail') if mid_seed else None)}")
+mid_detail = (mid_seed[0].get("detail") or {}) if mid_seed else {}
+sme_detail = (sme_seed[0].get("detail") or {}) if sme_seed else {}
 check("...and the counterparty type it narrowed by is recorded, so the exclusion is explainable "
       "and not just a smaller number",
-      (mid_seed[0].get("detail") or {}).get("counterpartyType") == "MID_CORPORATE"
-      and (sme_seed[0].get("detail") or {}).get("counterpartyType") == "SME",
-      f"{(mid_seed[0].get('detail') or {}).get('counterpartyType')} / "
-      f"{(sme_seed[0].get('detail') or {}).get('counterpartyType')}")
+      mid_detail.get("counterpartyType") == "MID_CORPORATE"
+      and sme_detail.get("counterpartyType") == "SME",
+      f"{mid_detail.get('counterpartyType')} / {sme_detail.get('counterpartyType')}")
+
+# THE CLAIM NEEDS A DEAL WHERE THE TWO NUMBERS DIFFER. Every deal above carries ONE facility, and on
+# a one-facility deal the running accumulator and this facility's own count are the SAME number — so
+# the assertion above, and the comment that advertises it as catching an inflated count, would stay
+# green with the accumulator restored. The mixed deal carries three facilities whose seeded counts
+# are deliberately 4, 3 and none: the accumulator would report 7 for the second.
+st, mix_trail = call("GET", f"/decision/api/audit/subject?type=Application&id={ref_mix}")
+mix_trail = must(st, mix_trail, "mixed-deal trail")
+mix_seed = {}
+for e in mix_trail:
+    if e.get("eventType") == "CP_SEEDED":
+        mix_seed[(e.get("detail") or {}).get("facilityRef")] = (e.get("detail") or {})
+check("a THREE-facility deal writes one CP_SEEDED per facility that resolved a template, each "
+      "quoting ITS OWN seeded count — 4 for the mixed template and 3 for the structured one, where "
+      "the accumulator across the deal would have quoted 7 for the second",
+      len(mix_seed) == 2 and mix_seed.get(fac_mix, {}).get("items") == 4
+      and mix_seed.get(fac_mix_struct, {}).get("items") == 3,
+      str({k: v.get("items") for k, v in mix_seed.items()}))
+check("...and the two counts really do differ, so neither could be passing as the other",
+      mix_seed.get(fac_mix, {}).get("items") != mix_seed.get(fac_mix_struct, {}).get("items"),
+      str({k: v.get("items") for k, v in mix_seed.items()}))
+mix_notmpl = [e for e in mix_trail if e.get("eventType") == "CP_NO_TEMPLATE"
+              and (e.get("detail") or {}).get("facilityRef") == fac_mix_none]
+check("and the facility with NO template is RECORDED rather than walked past in silence — it is "
+      "now undrawable, and the trail used to say nothing at all about why",
+      len(mix_notmpl) == 1 and mix_notmpl[0].get("actorType") == "SYSTEM"
+      and str(mix_notmpl[0].get("actor") or "").strip()
+      and (mix_notmpl[0].get("detail") or {}).get("facilityType") == NOTMPL_TYPE,
+      str([(e.get("actorType"), e.get("detail")) for e in mix_notmpl]))
 
 # ============================================================ 11. closing invariant
 print("\n== 11. CLOSING INVARIANT — configuring a register never produces a figure ==")

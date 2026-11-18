@@ -1,6 +1,7 @@
 package com.helix.decision.service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -33,9 +34,15 @@ import java.util.Set;
  * <ul>
  *   <li>FLAT {@code {"items":[…]}} → one implicit screen / section, both keyed {@link #DEFAULT_KEY}.</li>
  *   <li>STRUCTURED {@code {"screens":[{key,title,counterpartyTypes,sections:[{key,title,
- *       counterpartyTypes,items:[…]}]}]}} — a screen may also carry {@code items} directly.</li>
+ *       counterpartyTypes,items:[…]}]}]}} — a screen may also carry {@code items} directly,
+ *       INCLUDING alongside its own {@code sections}; they are read after the sections, under
+ *       {@link #DEFAULT_KEY}, and scoped by the screen.</li>
  *   <li>BOTH shapes in one payload are additive: the flat remainder is appended under
  *       {@link #DEFAULT_KEY}, so a half-migrated record keeps seeding what has not moved yet.</li>
+ *   <li>One condition CODE may be declared more than once only where the declarations' effective
+ *       counterparty scopes cannot intersect — one code worded differently for an SME and for a
+ *       large corporate. A later declaration whose scope CAN reach a deal an earlier one reaches is
+ *       dropped (first declaration wins), because the register keys on code.</li>
  *   <li>{@code mandatory} default true · {@code editable} default {@link #DEFAULT_EDITABLE} ·
  *       {@code populateMode} default {@link #DEFAULT_POPULATE_MODE} (boolean {@code prePopulate} is
  *       the accepted shorthand) · {@code targetDays} default null.</li>
@@ -87,7 +94,14 @@ public final class CpTemplateReader {
     public static List<Item> read(Map<String, Object> payload) {
         List<Item> out = new ArrayList<>();
         if (payload == null) return out;
-        Set<String> codesSeen = new LinkedHashSet<>();
+        // Every accepted declaration of every code, with the effective counterparty scope it was
+        // accepted under. NOT a flat set of codes: a template-global "first declaration wins" drops
+        // the second declaration BEFORE any counterparty narrowing, so one code worded for SMEs
+        // under an SME-scoped screen and for large corporates under a LARGE_CORPORATE-scoped screen
+        // seeded NOTHING at all for a large-corporate deal — the surviving declaration was the one
+        // that does not apply to it. config-service's authoring gate scopes the same test the same
+        // way; the two had to move together or the record would have two answers again.
+        Map<String, List<List<String>>> codeScopes = new LinkedHashMap<>();
 
         if (payload.get("screens") instanceof List<?> screens) {
             for (Object o : screens) {
@@ -105,15 +119,17 @@ public final class CpTemplateReader {
                         // authoring gate refuses it; here it is simply skipped rather than widened.
                         if (effective == null) continue;
                         readItems(section.get("items"), screenKey,
-                                keyOf(section.get("key"), DEFAULT_KEY), effective, codesSeen, out);
+                                keyOf(section.get("key"), DEFAULT_KEY), effective, codeScopes, out);
                     }
                 }
-                // A screen may carry items directly — one implicit section.
-                readItems(screen.get("items"), screenKey, DEFAULT_KEY, screenTypes, codesSeen, out);
+                // A screen may carry items directly, INCLUDING alongside its own sections — read
+                // after them, so the sections' declarations are the earlier ones. config-service's
+                // gate walks the screen in this same order for the same reason.
+                readItems(screen.get("items"), screenKey, DEFAULT_KEY, screenTypes, codeScopes, out);
             }
         }
         // The flat list: the whole template, or the not-yet-migrated remainder of a structured one.
-        readItems(payload.get("items"), DEFAULT_KEY, DEFAULT_KEY, List.of(), codesSeen, out);
+        readItems(payload.get("items"), DEFAULT_KEY, DEFAULT_KEY, List.of(), codeScopes, out);
         return out;
     }
 
@@ -140,7 +156,8 @@ public final class CpTemplateReader {
     // ============================================================ internals
 
     private static void readItems(Object raw, String screenKey, String sectionKey,
-                                  List<String> counterpartyTypes, Set<String> codesSeen,
+                                  List<String> counterpartyTypes,
+                                  Map<String, List<List<String>>> codeScopes,
                                   List<Item> out) {
         if (!(raw instanceof List<?> list)) return;
         for (Object o : list) {
@@ -151,7 +168,10 @@ public final class CpTemplateReader {
             // Dropped, not defaulted: an unnamed or untitled condition cannot be cleared, waived or
             // shown to the person it blocks. The authoring gate refuses both at submit.
             if (code == null || title == null) continue;
-            if (!codesSeen.add(code.toUpperCase(Locale.ROOT))) continue;   // first declaration wins
+            List<List<String>> seen =
+                    codeScopes.computeIfAbsent(code.toUpperCase(Locale.ROOT), k -> new ArrayList<>());
+            if (collides(seen, counterpartyTypes)) continue;   // first declaration wins, per scope
+            seen.add(counterpartyTypes);
             out.add(new Item(screenKey, sectionKey, counterpartyTypes, code, title,
                     str(m.get("description")),
                     bool(m.get("mandatory"), true),
@@ -159,6 +179,32 @@ public final class CpTemplateReader {
                     populateMode(m),
                     targetDays(m.get("targetDays"))));
         }
+    }
+
+    /**
+     * True when a candidate scope can reach a deal one of the already-accepted scopes also reaches —
+     * i.e. when a register could hold both declarations of the code, which it cannot, because it
+     * keys on code.
+     */
+    private static boolean collides(List<List<String>> accepted, List<String> candidate) {
+        for (List<String> prior : accepted) {
+            if (canIntersect(prior, candidate)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether two declared counterparty scopes can both apply to one counterparty type. An EMPTY
+     * scope is UNSCOPED and applies to every type, so it intersects everything. Mirrors
+     * {@code CpConfigValidator.scopesCanIntersect} — the two must stay identical, which is why the
+     * suite reconciles a template declaring one code under two disjoint scopes on both sides.
+     */
+    private static boolean canIntersect(List<String> a, List<String> b) {
+        if (a == null || a.isEmpty() || b == null || b.isEmpty()) return true;
+        for (String t : a) {
+            if (b.contains(t)) return true;
+        }
+        return false;
     }
 
     /** {@code populateMode} wins over the {@code prePopulate} shorthand; unknown values default. */
