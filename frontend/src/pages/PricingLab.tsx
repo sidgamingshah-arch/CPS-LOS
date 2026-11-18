@@ -579,7 +579,7 @@ export default function PricingLab() {
       {result && (
         <>
           {/* Header stats */}
-          <Card title="Optimisation result" right={<Badge kind="ai">AI · advisory</Badge>}>
+          <Card title="Optimisation result" right={<Badge kind="det">ADVISORY</Badge>}>
             <div className="grid cols-3">
               <Stat
                 label="Achievable"

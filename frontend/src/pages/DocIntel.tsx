@@ -607,7 +607,7 @@ export default function DocIntel() {
               )}
               {checks.advisory && (
                 <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-                  <Badge kind="ai">AI · advisory</Badge> {checks.advisory}
+                  <Badge kind="det">ADVISORY</Badge> {checks.advisory}
                 </div>
               )}
             </>
@@ -677,7 +677,7 @@ export default function DocIntel() {
                 )}
                 {normResult.advisory && (
                   <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    <Badge kind="ai">AI · advisory</Badge> {normResult.advisory}
+                    <Badge kind="det">ADVISORY</Badge> {normResult.advisory}
                   </div>
                 )}
               </div>
@@ -727,7 +727,7 @@ export default function DocIntel() {
                 </div>
                 {transResult.advisory && (
                   <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    <Badge kind="ai">AI · advisory</Badge> {transResult.advisory}
+                    <Badge kind="det">ADVISORY</Badge> {transResult.advisory}
                   </div>
                 )}
               </div>

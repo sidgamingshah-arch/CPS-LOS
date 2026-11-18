@@ -202,6 +202,33 @@ draw safely. Extract to a real file instead and `javap` that. Fixed in CLAUDE.md
 
 ---
 
+## D7 — six advisory DTOs do not expose their own drafting flag, so the UI cannot be honest on both branches
+
+**Severity: low. OPEN, and the remaining residue of D1.**
+
+`doc-intel`'s checks / normalise / translate responses, and the RAG, macro-impact and
+pricing-optimiser advisory outputs, all carry an `advisory` note but **no `llmDrafted` field**. Their
+backends stamp `audit.advisory(llmDrafted, …)`, so the fact is known server-side and simply not
+published — which leaves the screen with no honest way to label the lane per object. Those six chips
+now read `ADVISORY` (true on the shipped `provider: none` default) instead of the hard
+`AI · advisory` they carried, which was false on every default deployment.
+
+That is the best the client can currently do, not the right answer. **The fix is one field per DTO:**
+expose `llmDrafted` beside the existing `advisory` note, and each chip becomes a `ProvenanceBadge
+modelDrafted={…}` which is then correct on BOTH branches rather than on one. Until then the label
+under-claims on a configured deployment — the mirrored defect, knowingly accepted here and written
+down rather than hidden, because the alternative (keeping the AI claim) is wrong far more often.
+
+Verified absent, not assumed: `grep -rn 'llmDrafted' origination-service/src/main/java/com/helix/origination/dto/`
+and the same over `RagAssessment` / `MacroImpactAssessment` return nothing.
+
+Chips that legitimately KEEP their AI badge, because their event only exists when a model answered:
+`RiskNotes` (`RISK_NOTE_AI_DRAFTED`), `RatingExplain` (`RATING_EXPLANATION_NARRATED`), `Annexures`
+(`ANNEXURE_AI_DRAFTED`). `DocGen`'s clause chip and `DealWorkspace`'s extraction chip are already
+per-row conditional on real persisted provenance.
+
+---
+
 ## The lesson this file exists to carry: a list-shaped brief produces list-shaped fixes
 
 Four units, three rounds, one pattern. Every unit fixed the sites it was *named* and left the same

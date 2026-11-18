@@ -485,7 +485,7 @@ export default function RiskLab() {
             <Card
               title="RAG Assessment"
               sub="Statistical scoring of deal-level risk indicators into RED / AMBER / GREEN bands. Advisory overlay — does not modify the authoritative rating."
-              right={<Badge kind="ai">AI · advisory</Badge>}
+              right={<Badge kind="det">ADVISORY</Badge>}
             >
               <div className="btnrow">
                 <Button onClick={handleAssessRag} disabled={!ref || ragBusy} busy={ragBusy}>
@@ -611,7 +611,7 @@ export default function RiskLab() {
             <Card
               title="Macro Impact Assessment"
               sub="Directional overlay estimating PD impact under macro scenario assumptions. Non-binding; never overwrites the authoritative rating."
-              right={<Badge kind="ai">AI · advisory</Badge>}
+              right={<Badge kind="det">ADVISORY</Badge>}
             >
               <div className="btnrow" style={{ marginBottom: 10 }}>
                 <Button
