@@ -854,9 +854,17 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     else:
         check("none: covenant-extract deterministic candidate (no marker)",
               all(MARKER not in (c.get("sourceText") or "") for c in cands), "marker leaked")
+    # The DRAFT half is the governance invariant and holds on both branches. The PROVENANCE half
+    # now follows the branch that actually ran, and is strictly stronger than the old
+    # `startswith("ai:")`: that pinned the literal the service wrote unconditionally, including
+    # from parseClause -- the DETERMINISTIC fallback parser -- so a regex match over clause text was
+    # persisted, and shown on the Covenants screen, as a model extraction. Asserting the correct
+    # prefix per branch is what makes this a revert-detector rather than a tautology.
+    expected_prefix = "ai:" if conf else "engine:"
     check(f"{tag}: covenant-extract stays an advisory DRAFT (human confirm materialises the covenant)",
-          all(c.get("status") == "DRAFT" for c in cands) and all(str(c.get("extractedBy") or "").startswith("ai:") for c in cands),
-          f"{[(c.get('status'), c.get('extractedBy')) for c in cands]}")
+          len(cands) >= 1 and all(c.get("status") == "DRAFT" for c in cands)
+          and all(str(c.get("extractedBy") or "").startswith(expected_prefix) for c in cands),
+          f"expected {expected_prefix!r}: {[(c.get('status'), c.get('extractedBy')) for c in cands]}")
     aud("covenant-extract", dec, "Application", ref, "COVENANT_EXTRACTED", capability="covenant-extraction")
 
     # ---- decision: covenant-certificate (json; overlays borrower-reported fields only) ----
@@ -873,6 +881,17 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     else:
         check("none: covenant-certificate deterministic reported label (no marker)",
               dscr_line is not None and not has_marker(dscr_line.get("reportedLabel")), f"{dscr_line}")
+    # PROVENANCE on the assessment row, which nothing asserted before this. assessedBy was the
+    # unconditional literal "ai:covenant-certificate" — written by parseCertificateLine, the
+    # DETERMINISTIC synonym matcher that runs whenever no model assessed the certificate — so a
+    # compliance officer read a false model attribution next to the deterministic recompute. The
+    # prefix now follows the branch, and asserting it per branch is what makes the fix revertible-
+    # detectable in both directions rather than in neither.
+    check(f"{tag}: the assessment records WHO assessed it, following the branch that ran",
+          len(lines or []) >= 1
+          and all(str(l.get("assessedBy") or "").startswith("ai:" if conf else "engine:")
+                  for l in (lines or [])),
+          f"expected {'ai:' if conf else 'engine:'}: {[l.get('assessedBy') for l in (lines or [])]}")
     inv("certificate systemMetric + taxonomyMismatch (deterministic recompute)", "cert",
         None if dscr_line is None else (dscr_line.get("systemMetric"), dscr_line.get("taxonomyMismatch")))
     aud("covenant-certificate", dec, "Application", ref, "CERTIFICATE_ASSESSED", capability="covenant-certificate")

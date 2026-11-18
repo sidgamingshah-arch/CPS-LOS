@@ -444,6 +444,16 @@ public class CovenantIntelligenceService {
         boolean llmDrafted = llmCert != null;
         if (llmDrafted) {
             applyLlmOverlay(det, llmCert);
+            // The provenance follows the OVERLAY, and is set here rather than in
+            // parseCertificateLine because that parser runs on BOTH branches: it does the
+            // deterministic synonym match and recompute first, and the model then overlays only the
+            // borrower-REPORTED fields on top. So the parser cannot know which branch it is in, and
+            // stamping it there gave every row the engine provenance even when a model had
+            // assessed it — the under-claiming mirror of the "ai:" literal it replaced, which is
+            // exactly what the new per-branch assertion in e2e_llm.py caught.
+            for (CertificateAssessment a : det) {
+                a.setAssessedBy("ai:covenant-certificate");
+            }
         }
 
         List<CertificateAssessment> out = new ArrayList<>();
