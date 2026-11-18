@@ -68,6 +68,16 @@ public class CreditDecision {
     @Column(length = 80)
     private String routedBy;
 
+    /**
+     * The WORKFLOW stage that hosts this decision's multi-actor approval gate, set at routing time
+     * for a committee tier. NULL for every single-approver tier and for every decision routed before
+     * the committee's state moved into {@code WorkflowEngine} — and that null is load-bearing: it is
+     * what tells {@code votes(..)} to read the pre-engine local ledger instead of the engine, and
+     * what tells a vote on an un-gated committee deal to arm the gate first rather than assume one.
+     */
+    @Column(name = "approval_gate_stage_key", length = 40)
+    private String approvalGateStageKey;
+
     /** Named Stage-4 committee tier this deal routed to (from the DOA_MATRIX committee ladder). */
     @Column(length = 120)
     private String committeeLabel;

@@ -124,4 +124,28 @@ public class WorkflowStageState {
      */
     @Column(name = "auto_lapse_to_status", length = 20)
     private String autoLapseToStatus;
+
+    /**
+     * OPTIONAL multi-actor approval quorum. When non-null this stage is an <b>approval gate</b>:
+     * it completes only once {@code approvalQuorum} distinct approving actors have been recorded
+     * against the CURRENT entry of the stage (see {@link com.helix.workflow.entity.WorkflowApproval}),
+     * and every path that would otherwise complete or skip it refuses until then.
+     *
+     * <p>NULL for every stage of every seeded pack and for every stage materialised from a pack,
+     * so the engine's behaviour is byte-identical wherever a gate was not explicitly opened. The
+     * key is NOT readable from the WORKFLOW_DEFINITION payload on purpose: a quorum is a
+     * delegated-authority fact resolved per deal (amount x grade x deviation) by the DoA matrix,
+     * not a property of the lifecycle template.</p>
+     */
+    @Column(name = "approval_quorum")
+    private Integer approvalQuorum;
+
+    /**
+     * OPTIONAL segregation-of-duties exclusion for the approval gate: the one actor who may NOT
+     * record an approval on it (the proposer / router of the deal). Null means no exclusion. The
+     * "no actor approves twice" half of SoD needs no column — it is the uniqueness of
+     * {@code (instance, stage, entryStamp, approver)} in the approval ledger.
+     */
+    @Column(name = "approval_excluded_actor", length = 80)
+    private String approvalExcludedActor;
 }

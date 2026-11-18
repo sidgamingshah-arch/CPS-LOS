@@ -71,3 +71,8 @@ helix:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  decision:
+    # The WORKFLOW_DEFINITION stage that hosts a committee tier's multi-actor approval gate. Both
+    # seeded packs ship APPROVAL ("DoA routing & named-human decision", humanGate=true); a bank whose
+    # pack names it differently points this at their key rather than editing code.
+    approval-gate-stage: ${DECISION_APPROVAL_GATE_STAGE:APPROVAL}
