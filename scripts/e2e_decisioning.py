@@ -275,6 +275,21 @@ try:
           "Decisioning COND Ltd" in html and fac1 in html and "COS-CHARGE" in html,
           f"borrower={'Decisioning COND Ltd' in html} fac={fac1 in html} cond={'COS-CHARGE' in html}")
 
+    # ---- ATTRIBUTION: the PERSISTED BODY may not claim a model either ----
+    # The audit checks below prove the EVENT is honest; this proves the artefact is. DocGenService
+    # .renderHtml used to append "AI-drafted document" into the stored html on every generation, in
+    # a service whose generate path calls no model under any configuration — the same false claim as
+    # an audit.ai stamp, in the place the borrower reads. The footer now follows the document's own
+    # clause rows (a clause is marked llmDrafted only when an addClause polish really ran), so on
+    # this template-only letter it must state the deterministic branch. The non-binding /
+    # human-confirm half is true either way and must survive.
+    check("the sanction letter's footer states it was template-assembled with NO model call",
+          "no model was called" in html and "non-binding until human-confirmed" in html, html[-260:])
+    check("the persisted body makes no AI-authorship claim on a no-model generation",
+          "AI-drafted document" not in html and "AI-polished" not in html, html[-260:])
+    # (The print / PDF wrapper around this same body — its governance chips and flow line — is
+    # asserted by e2e_docpdf, the suite that owns the print endpoints.)
+
     st, risk_after = call("GET", f"/risk/api/risk/{ref}")
     grade_after = must(st, risk_after, "risk after")["rating"]["finalGrade"]
     check("advisory invariant: authoritative grade unchanged by letter generation",
@@ -314,6 +329,25 @@ try:
     conf = must(st, conf, "confirm letter")
     check("a different named human confirms the letter -> CONFIRMED",
           conf["status"] == "CONFIRMED" and conf["confirmedBy"] == "credit.officer", str(conf.get("status")))
+
+    # ---- ATTRIBUTION: the committee note is assembled by a service with no model client ----
+    # DecisionService.committeeNote formats the note from the CreditDecision row; the service
+    # injects no LLM client at all, so no configuration can make it model-written, yet the header
+    # declared itself "AI-generated" to the credit committee — and contradicted the note's own
+    # closing line in the same breath. There is no llmDrafted flag to follow on this path because
+    # nothing could set one, so the claim is gone rather than conditional.
+    st, note = call("GET", f"/decision/api/decisions/{ref}/committee-note", actor="credit.ops")
+    note = must(st, note, "committee note")
+    draft = note.get("draft", "")
+    header = draft.splitlines()[0] if draft else ""
+    check("committee note is served for the decided deal and quotes its figures",
+          len(draft) > 0 and ref in draft and "Decisioning COND Ltd" in draft, draft[:120])
+    check("committee-note header claims no AI authorship (the service cannot call a model)",
+          "AI-generated" not in draft and "AI-drafted" not in draft and "AI-assisted" not in draft, header)
+    check("committee-note header states it is SYSTEM-assembled with no model call",
+          "SYSTEM-ASSEMBLED, no model call" in header, header)
+    check("the note still declares itself a DRAFT needing human edit and sign-off",
+          "DRAFT" in header and "requires human edit and sign-off" in header, header)
 
     # negative: sanction letter only for a DECIDED approval
     uref, _ = rated_deal("UND", 40_000_000)

@@ -61,6 +61,14 @@ public final class GroupDtos {
             List<GroupGradeContribution> groupGradeContributions,
             List<GroupMemberInsight> members,
             String narrative,
+            // Whether a MODEL drafted `narrative` on the run that produced these insights, and which
+            // one. GroupInsightsService observes it (groupDraft.usable()) and its
+            // GROUP_INSIGHTS_GENERATED stamp follows it; it is carried out of the service because
+            // the combined group PROPOSAL embeds `narrative` verbatim into a persisted artefact and
+            // stamps its own event, and had no way to tell whether the prose it was embedding came
+            // from a model. false / null on the shipped provider=none default.
+            boolean narrativeLlmDrafted,
+            String narrativeLlmModel,
             boolean advisory) {
     }
 

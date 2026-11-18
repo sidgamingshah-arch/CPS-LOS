@@ -95,6 +95,10 @@ public class CommentaryService {
         c.setSources(sources);
         c.setConfidence(rs == null ? 0.65 : 0.78);
         c.setAdvisory(true);
+        // The run's own observation, persisted for the renderer that weaves CONFIRMED commentary
+        // into the credit proposal (CreditProposalService#renderConfirmedCommentary) long after this
+        // request is gone. `advisory` is true either way and says nothing about model involvement.
+        c.setLlmDrafted(llmDrafted);
         c.setStatus("DRAFT");
         c.setDraftedBy(actor);
         ProposalCommentary saved = repo.save(c);

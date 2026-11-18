@@ -341,6 +341,13 @@ public class DocGenService {
         }
         Map<String, Object> row = clauseRow(title, text, source);
         row.put("addedBy", actor);
+        // The run's own observation, persisted on the row so the RENDERED body and the print/PDF
+        // chip can follow it instead of asserting AI unconditionally. Only set when a model really
+        // answered on THIS run; absent otherwise, so an un-polished clause reads as what it is.
+        if (llmDrafted) {
+            row.put("llmDrafted", true);
+            if (llmModel != null) row.put("llmModel", llmModel);
+        }
         d.getClauses().put(clauseRef, row);
         List<String> order = new ArrayList<>(d.getClauseOrder());
         int pos = req.position() == null ? order.size() : Math.max(0, Math.min(order.size(), req.position()));
@@ -847,7 +854,18 @@ public class DocGenService {
                     .append(escape(String.valueOf(row.getOrDefault("source", "template"))))
                     .append("</small></p></section>");
         }
-        sb.append("<footer><small>AI-drafted document — non-binding until human-confirmed.</small></footer>");
+        // ATTRIBUTION: generation calls no model (see generate(), above): every clause body is a
+        // DOC_TEMPLATE_MASTER / TNC_MASTER text with deterministic variable substitution. The ONLY
+        // model text that can reach this body is an addClause polish that actually ran, which stamps
+        // llmDrafted on its clause row. The footer follows that observation rather than claiming
+        // "AI-drafted" into the PERSISTED html on every run — the half a client reads. The
+        // non-binding/human-confirm half is true on both branches and stays.
+        sb.append("<footer><small>")
+                .append(d.isModelAuthored()
+                        ? "Contains AI-polished clause text (advisory) — non-binding until human-confirmed."
+                        : "Assembled from the approved template — no model was called — "
+                          + "non-binding until human-confirmed.")
+                .append("</small></footer>");
         sb.append("</article>");
         return sb.toString();
     }
