@@ -180,7 +180,13 @@ public class WorkItemService {
             created.add(saved);
             idx++;
         }
-        audit.human(actor == null ? "system" : actor, "TASK_FANOUT", "WorkItemGroup", groupId,
+        // ATTRIBUTION (defect fixed): this stamped a NAMED-HUMAN act unconditionally — with the
+        // literal "system" as the actor name when X-Actor was blank — while every WorkItemEvent
+        // row minted in the loop above carries `actorType`, which TaskController derives
+        // server-side and pins to SYSTEM for a system principal. A fan-out driven by a system
+        // integration was therefore recorded as a person's act on the one record an examiner
+        // reads. The stamp now follows the type those rows carry.
+        stampActed(actorType, actor, "TASK_FANOUT", "WorkItemGroup", groupId,
                 "Fanned out %d %s task(s) with join %s".formatted(created.size(), req.taskType(), policy),
                 Map.of("joinGroupId", groupId, "joinPolicy", policy, "count", created.size(),
                         "subjectRef", req.subjectRef()));
@@ -269,8 +275,13 @@ public class WorkItemService {
         }
         wi.setStatus("COMPLETED");
         WorkItem saved = items.save(wi);
-        appendEvent(ref, "COMPLETED", actor, normalizeActorType(null, actor), note);
-        audit.human(actor == null ? "system" : actor, "TASK_COMPLETED", "WorkItem", ref,
+        // `systemMirror` above is the giveaway: this method KNOWS the mirror-complete path is a
+        // system principal closing a task that holds no human assignee (TaskClient posts the
+        // dedupeKey as "system"), writes SYSTEM onto the WorkItemEvent row for exactly that case —
+        // and then stamped audit.human for it anyway, naming "system" as the human.
+        String completedByType = normalizeActorType(null, actor);
+        appendEvent(ref, "COMPLETED", actor, completedByType, note);
+        stampActed(completedByType, actor, "TASK_COMPLETED", "WorkItem", ref,
                 "Completed " + wi.getTaskType() + " for " + wi.getSubjectRef(),
                 Map.of("subjectRef", str(wi.getSubjectRef()), "slaBreached", wi.isSlaBreached()));
 
@@ -305,7 +316,8 @@ public class WorkItemService {
         }
         wi.setStatus("SENT_BACK");
         WorkItem original = items.save(wi);
-        appendEvent(taskRef, "SENT_BACK", actor, normalizeActorType(null, actor), note);
+        String sentBackByType = normalizeActorType(null, actor);
+        appendEvent(taskRef, "SENT_BACK", actor, sentBackByType, note);
 
         // Open a REWORK task back to the originator (or the queue if unknown), reworkCycle+1.
         int cycle = wi.getReworkCycle() + 1;
@@ -332,13 +344,15 @@ public class WorkItemService {
             rw.setStatus("OPEN");
         }
         WorkItem rework = items.save(rw);
-        appendEvent(rework.getTaskRef(), "CREATED", actor, normalizeActorType(null, actor),
+        appendEvent(rework.getTaskRef(), "CREATED", actor, sentBackByType,
                 "Rework cycle " + cycle + " from " + wi.getTaskRef());
         if (!blank(originator)) {
-            appendEvent(rework.getTaskRef(), "ASSIGNED", actor, normalizeActorType(null, actor),
+            appendEvent(rework.getTaskRef(), "ASSIGNED", actor, sentBackByType,
                     "Returned to originator " + originator);
         }
-        audit.human(actor, "TASK_SENT_BACK", "WorkItem", taskRef,
+        // Three WorkItemEvent rows above carry the derived actorType; the stamp said HUMAN
+        // regardless. A system principal that owns the task (its assignee) can reach this path.
+        stampActed(sentBackByType, actor, "TASK_SENT_BACK", "WorkItem", taskRef,
                 "Sent back %s; opened rework %s (cycle %d)".formatted(wi.getTaskType(), rework.getTaskRef(), cycle),
                 Map.of("reworkTaskRef", rework.getTaskRef(), "reworkCycle", cycle, "reason", str(note)));
         return new SendBackResult(original, rework);
@@ -365,8 +379,12 @@ public class WorkItemService {
         }
         wi.setStatus("WITHDRAWN");
         WorkItem saved = items.save(wi);
-        appendEvent(taskRef, "WITHDRAWN", actor, normalizeActorType(null, actor), note);
-        audit.human(actor, "TASK_WITHDRAWN", "WorkItem", taskRef,
+        // isCreator is the system arm here: a stage-entry / TaskClient mirror has createdBy
+        // "system", so the system principal that opened it may withdraw it — and did so as a
+        // "HUMAN" on the trail while the event row beside it said SYSTEM.
+        String withdrawnByType = normalizeActorType(null, actor);
+        appendEvent(taskRef, "WITHDRAWN", actor, withdrawnByType, note);
+        stampActed(withdrawnByType, actor, "TASK_WITHDRAWN", "WorkItem", taskRef,
                 "Withdrew " + wi.getTaskType() + " for " + wi.getSubjectRef(), Map.of("reason", str(note)));
         return saved;
     }
@@ -952,6 +970,36 @@ public class WorkItemService {
             sb.append(alphabet.charAt(ThreadLocalRandom.current().nextInt(alphabet.length())));
         }
         return sb.toString();
+    }
+
+    /**
+     * Stamp an act under the actorType this method already persisted on its WorkItem / WorkItemEvent
+     * rows, so the audit trail cannot contradict them. Four paths here stamped {@code audit.human}
+     * unconditionally — recording a named-human act for work a SYSTEM principal performed (a
+     * sweep, a stage-entry hook, a TaskClient mirror-complete), each contradicting a SYSTEM
+     * actorType written on a row in the same transaction. Under-claiming is the same defect
+     * mirrored, so the HUMAN and AI arms are kept rather than collapsing everything to engine.
+     *
+     * <p>{@code audit.engine} replaces the actor with the literal "engine", so the SYSTEM arm
+     * carries the real principal on the detail instead of losing it.</p>
+     */
+    private void stampActed(String actorType, String actor, String eventType, String subjectType,
+                            String subjectId, String summary, Map<String, Object> detail) {
+        switch (actorType == null ? "SYSTEM" : actorType) {
+            case "HUMAN" -> audit.human(actor, eventType, subjectType, subjectId, summary, detail);
+            case "AI" -> audit.ai(actor, eventType, subjectType, subjectId, summary,
+                    withPrincipal(detail, actor));
+            default -> audit.engine(eventType, subjectType, subjectId, summary,
+                    withPrincipal(detail, actor));
+        }
+    }
+
+    /** Copy of {@code detail} carrying the acting principal (Map.of(..) is immutable + null-hostile). */
+    private static Map<String, Object> withPrincipal(Map<String, Object> detail, String actor) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        if (detail != null) d.putAll(detail);
+        d.put("principal", blank(actor) ? "system" : actor);
+        return d;
     }
 
     private String normalizeActorType(String raw, String actor) {
