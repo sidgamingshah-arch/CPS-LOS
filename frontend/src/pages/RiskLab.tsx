@@ -75,7 +75,7 @@ function ScoringApproval({ approval, confirmed, busy, actor, onApprove }: {
   return (
     <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border, #e5e7eb)" }}>
       <div className="inline" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-        <GovFlow ai="AI SCORES" human="HUMAN APPROVES" note="deterministic figure · human gate" />
+        <GovFlow lane="deterministic" ai="SCORECARD SCORES" human="HUMAN APPROVES" note="deterministic figure · human gate" />
         <Badge kind="info">Routed to {authority}</Badge>
         <Badge kind={approvalStatusKind(status)}>{status}</Badge>
         {!required && <Badge>approval not required</Badge>}

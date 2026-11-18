@@ -9,7 +9,7 @@
  *
  * Governance: this screen NEVER computes or mutates a figure. Every figure is
  * quoted verbatim from the deterministic engines (DeterministicBadge); the AI
- * summary is clearly tagged advisory (AiBadge); the decision itself is a named
+ * summary is clearly tagged advisory; the decision itself is a named
  * human action bound to `decision.decide` at the required authority (HumanBadge).
  * The signature GovSplit frame shows the AI advisory view beside the authoritative
  * rating of record, marked UNCHANGED — so advisory-vs-authoritative is unambiguous.
@@ -18,7 +18,7 @@ import { useMemo, useState } from "react";
 import { origination, risk, decision, commentary, mis, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field,
+  Badge, Button, Card, DeterministicBadge, EmptyState, Field,
   GovSplit, GradeBadge, HumanBadge, Select, Stat, Unchanged, statusTone, useAsync,
 } from "../ui";
 
@@ -162,7 +162,7 @@ export default function DecisionCockpit() {
             sub="One glance: the AI credit view on the left, the authoritative rating & pricing of record on the right — untouched by anything AI produces."
           >
             <GovSplit
-              advisoryLabel="AI credit summary (advisory)"
+              advisoryLabel="Credit summary (advisory)"
               advisory={
                 leadComment ? (
                   <div>
@@ -173,9 +173,9 @@ export default function DecisionCockpit() {
                     </div>
                   </div>
                 ) : proposal ? (
-                  <span className="muted">AI-drafted credit proposal v{proposal.version} available below — advisory, grounded in this deal's figures.</span>
+                  <span className="muted">Credit proposal v{proposal.version} available below — advisory, grounded in this deal's figures.</span>
                 ) : (
-                  <span className="muted">No AI commentary or proposal drafted yet. Decide on the deterministic figures on the right.</span>
+                  <span className="muted">No commentary or proposal drafted yet. Decide on the deterministic figures on the right.</span>
                 )
               }
               authLabel="Authoritative rating & pricing"
@@ -350,9 +350,9 @@ export default function DecisionCockpit() {
 
           {/* ── AI credit summary (advisory) ────────────────────────────── */}
           <Card
-            title="AI credit summary"
-            sub="AI-drafted, grounded in this deal's figures. Advisory & non-binding — every figure it quotes is deterministic and unchanged; the decision remains a named human action."
-            right={<AiBadge label="AI · ADVISORY" />}
+            title="Credit summary"
+            sub="Assembled from this deal's figures — deterministic on the shipped default; a configured model adds an executive narrative section, which the rendered proposal labels where it appears. Advisory & non-binding — every figure it quotes is deterministic and unchanged; the decision remains a named human action."
+            right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}
           >
             {proposal ? (
               <>

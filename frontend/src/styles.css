@@ -307,6 +307,9 @@ h1, h2, h3, h4 { margin: 0 0 .4rem; font-weight: 600; letter-spacing: -0.02em; c
 .badge.bad  { background: #f8e0e4; color: #8c0019; }
 .badge.info { background: var(--light-blue-soft); color: var(--ocean-7); }
 .badge.ai   { background: #f1e6f2; color: #6a1c70; }
+/* Deterministic lane for the plain Badge, matching .gov-badge.det — so a chip over a
+   deterministic engine's output can stop borrowing the purple AI colour. */
+.badge.det  { background: var(--det-soft); color: var(--ocean-7); }
 .badge.grade { font-weight: 700; min-width: 40px; justify-content: center; font-family: var(--font-mono); }
 
 /* ============================ Tables ====================================== */

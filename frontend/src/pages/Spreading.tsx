@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
 /**
  * SpreadJS-style financial spreading grid (PRD spreading UI). Rows are taxonomy line
@@ -153,8 +153,8 @@ export default function Spreading() {
         </div>
         {ref && (
           <div style={{ marginTop: 10 }}>
-            <GovFlow ai="AI EXTRACTS" human="ANALYST CONFIRMS"
-              note="A confirmed doc-intel extraction pre-fills a DRAFT spread; the analyst still confirms it before it feeds rating." />
+            <GovFlow lane="deterministic" ai="DOC-INTEL EXTRACTS" human="ANALYST CONFIRMS"
+              note="A confirmed doc-intel extraction pre-fills a DRAFT spread; the analyst still confirms it before it feeds rating. Extraction is deterministic unless a model is configured - see Doc Intelligence for the per-document status." />
           </div>
         )}
         {ref && (
@@ -379,7 +379,7 @@ function TemplateCard({ t }: { t: any }) {
           )}
         </div>
         <div>
-          <h4 style={{ margin: "4px 0" }}>Extraction mapping <AiBadge label="AI EXTRACTS" /></h4>
+          <h4 style={{ margin: "4px 0" }}>Extraction mapping <DeterministicBadge label="MASTER-DRIVEN" /></h4>
           <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
             Doc-intel field name → canonical taxonomy key. A confirmed extraction is mapped against
             this master to pre-fill a DRAFT spread; the built-in default applies for any field the

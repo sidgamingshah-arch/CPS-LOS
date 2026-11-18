@@ -10,10 +10,10 @@ import { useEffect, useMemo, useState } from "react";
 import { counterparty, cpt as cptApi, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge,
   Badge,
   Button,
   Card,
+  DeterministicBadge,
   EmptyState,
   Field,
   GovFlow,
@@ -99,7 +99,7 @@ export default function Cpt() {
           rating, capital and pricing are <b>not</b> mutated by this module.
         </>} /></h3>
         <div className="gb-chips">
-          <span className="gb-chip"><b>AI · ADVISORY</b> wallet sizing + nudges</span>
+          <span className="gb-chip"><b>DETERMINISTIC · ADVISORY</b> wallet sizing + nudges</span>
           <span className="gb-chip"><b>HUMAN-GATED</b> RM sign-off</span>
           <span className="gb-chip"><b>DETERMINISTIC FIGURES</b> grade · capital · pricing · unchanged</span>
         </div>
@@ -108,7 +108,8 @@ export default function Cpt() {
       {/* ── Counterparty selector + generate ── */}
       <Card title="Counterparty"
         sub="Pick the obligor or prospect and generate the CPT. Optional trend override drives the MOST_LIKELY wallet scenario."
-        right={<GovFlow ai="AI DRAFTS" human="RM CONFIRMS" />}>
+        right={<GovFlow lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"
+          note="deterministic rollup + heuristic wallet sizing; a configured model adds only a prose narrative" />}>
         <div className="grid cols-2">
           <Field label="Counterparty">
             <Select value={ref} onChange={setRef} placeholder="— select counterparty —"
@@ -143,7 +144,7 @@ export default function Cpt() {
           <EmptyState
             glyph="◷"
             title={`No CPT for ${ref} yet`}
-            sub="Click Generate CPT above to draft the plan. The AI assembles the snapshot, wallet sizing and nudges; the RM signs off — rating, capital and pricing are never mutated."
+            sub="Click Generate CPT above to draft the plan. The engine assembles the snapshot, wallet sizing and nudges deterministically; the RM signs off — rating, capital and pricing are never mutated."
           />
         </Card>
       )}
@@ -152,7 +153,7 @@ export default function Cpt() {
         <>
           {/* Snapshot */}
           <Card title="Client snapshot"
-            right={<><AiBadge label="AI · ADVISORY rollup" /> <Unchanged label="MEMBER FIGURES UNCHANGED" /></>}>
+            right={<><DeterministicBadge label="DETERMINISTIC rollup" /> <Unchanged label="MEMBER FIGURES UNCHANGED" /></>}>
             <div className="grid cols-3">
               <Stat label="Latest grade" value={t.latestGrade ?? "—"} />
               <Stat label="Weighted PD" value={t.weightedAveragePd == null ? "—" : fmt.pct(t.weightedAveragePd, 3)} />
@@ -246,7 +247,7 @@ export default function Cpt() {
 
           {/* Completeness nudges */}
           <Card title="Completeness nudges (RM action items)"
-            right={<AiBadge label="AI · advisory" />}>
+            right={<DeterministicBadge label="DETERMINISTIC · advisory" />}>
             {(t.completenessNudges ?? []).length === 0 ? (
               <div className="muted">All standard completeness checks passed.</div>
             ) : (

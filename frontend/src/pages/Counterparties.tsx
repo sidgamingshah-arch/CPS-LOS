@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { config, counterparty, documents, fmt, initiation, masters, profileSuggestions, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, CodeSelect, DatePicker, DeterministicBadge, EmptyState, EntityPicker, type EntityPickerItem,
+  Badge, Button, Card, CodeSelect, DatePicker, DeterministicBadge, EmptyState, EntityPicker, type EntityPickerItem,
   Field, GovFlow, humanize, InfoDot, Modal, MultiFileInput, type MultiFileStatus, QuickCreate, Select, SimChip,
   statusTone, Tabs, Unchanged, useAsync, Workspace,
 } from "../ui";
@@ -549,14 +549,19 @@ function CreateForm({ onClose, onDone, actor, notify, onboardingJurisdictions }:
       footer={<><Button kind="subtle" onClick={onClose}>Cancel</Button>
         <Button onClick={submit} busy={busy} disabled={!f.legalName || !f.rmId}>Onboard</Button></>}
     >
-      {/* AI EXTRACTS → HUMAN CONFIRMS: optional doc upload that pre-fills the identity fields.
-          Advisory only — nothing is committed until the human reviews and clicks Onboard. */}
-      <div className="card" style={{ margin: "0 0 12px", background: "var(--ai-soft)", borderStyle: "dashed" }}>
+      {/* PARSER EXTRACTS → HUMAN CONFIRMS: optional doc upload that pre-fills the identity fields.
+          Advisory only — nothing is committed until the human reviews and clicks Onboard.
+          ATTRIBUTION: the backend is counterparty-service's DocFieldExtractionService, which has no
+          LlmClient and stamps audit.engine — text comes out of PDFBox (or a UTF-8 decode) and every
+          field is a deterministic label/regex match. This card used to claim "AI EXTRACTS" three
+          lines above body copy that correctly called it "the deterministic parser", contradicting
+          itself on screen. The deterministic copy was the true half, so the lane follows it. */}
+      <div className="card" style={{ margin: "0 0 12px", background: "var(--det-soft)", borderStyle: "dashed" }}>
         <div className="flexbetween" style={{ alignItems: "flex-start" }}>
           <div>
             <div className="flexbetween" style={{ gap: 8, justifyContent: "flex-start" }}>
               <b style={{ fontSize: 13 }}>Autofill from a document</b>
-              <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="trade licence · MOA · AOA — advisory, editable, never auto-committed" />
+              <GovFlow lane="deterministic" ai="PARSER EXTRACTS" human="HUMAN CONFIRMS" note="trade licence · MOA · AOA — advisory, editable, never auto-committed" />
             </div>
             <div className="sub" style={{ marginTop: 4 }}>
               Upload one or more trade licences / MOA / AOA (PDF or text). The deterministic parser
@@ -595,7 +600,10 @@ function CreateForm({ onClose, onDone, actor, notify, onboardingJurisdictions }:
           if (chips.length === 0) return null;
           return (
             <div className="prov-chips" style={{ marginTop: 8 }}>
-              <AiBadge label="ALSO DETECTED · advisory (not stored)" />
+              {/* Same deterministic parser as the card above (DocFieldExtractionService, no
+                  LlmClient, audit.engine) - these are the fields it recognised but has no
+                  onboarding input for. Advisory, not stored; never a model output. */}
+              <DeterministicBadge label="ALSO DETECTED · advisory (not stored)" />
               {chips.map((c) => (
                 <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v.length > 40 ? c.v.slice(0, 40) + "…" : c.v}</span>
               ))}
@@ -694,7 +702,7 @@ function PullBorrowerForm({ onClose, onDone, actor, notify }: {
       footer={<><Button kind="subtle" onClick={onClose}>Close</Button>
         <Button onClick={submit} busy={busy}>Pull from CRM</Button></>}
     >
-      <GovFlow ai="CRM PULL" human="HUMAN PROMOTES → OBLIGOR"
+      <GovFlow lane="deterministic" ai="CRM PULL" human="HUMAN PROMOTES → OBLIGOR"
         note="dedup · negative-check · idempotency · audit all fire" />
       <div className="spacer" />
       <Field label="CRM borrower id" hint="Leave blank to pull the default sample borrower.">
@@ -760,7 +768,7 @@ function AutoFetch({ id, actor, notify }: { id: number; actor: string; notify: (
   return (
     <Card title="Auto data fetch"
       sub="Pull credit-bureau + CRM data from source systems."
-      right={<span className="btnrow"><SimChip title="Bureau + CRM pulls are simulated stand-ins by default (no external system). Live connectors wire in at deployment." /><AiBadge label="ADVISORY INPUT" /></span>}>
+      right={<span className="btnrow"><SimChip title="Bureau + CRM pulls are simulated stand-ins by default (no external system). Live connectors wire in at deployment." /><DeterministicBadge label="ADVISORY INPUT" /></span>}>
       <div className="prov-chips" style={{ marginBottom: 4 }}>
         <span className="prov-chip">Advisory input <InfoDot text="Fetched data is an advisory INPUT carrying provenance. A pull never moves the authoritative rating, pricing or CDD figure of record." /></span>
         <Unchanged label="FIGURES OF RECORD · UNCHANGED" />
@@ -922,12 +930,18 @@ function ProfileSuggestions({ reference, onApply, actor, notify }: {
     try { await profileSuggestions.dismiss(s.id, actor); notify("Suggestion dismissed"); sugg.reload(); }
     catch (e: any) { notify(e.message, true); } finally { setBusyId(null); }
   };
+  // ATTRIBUTION: these rows are produced by counterparty-service's ProfileSuggestionService,
+  // which injects NO LlmClient and stamps audit.engine (actorType SYSTEM, actor "engine") - it
+  // cannot call a model under ANY configuration; the fields arrive already extracted and are only
+  // re-keyed onto borrower-profile field names. So the AI claim here was not merely half-right on
+  // the shipped default, it was false outright, and it is removed rather than made conditional.
+  // The HUMAN APPLIES half is untouched: that gate is real (audit.human on apply/dismiss).
   return (
-    <Card title="Suggested from documents (AI)"
+    <Card title="Suggested from documents"
       sub="Advisory borrower-profile prefills from confirmed document extractions - a named human applies each."
-      right={<AiBadge />}>
-      <GovFlow ai="AI SUGGESTS" human="HUMAN APPLIES"
-        note="KYC / constitution / UBO / bank / bureau / tax docs - advisory, human-gated" />
+      right={<DeterministicBadge label="DETERMINISTIC - ADVISORY" />}>
+      <GovFlow lane="deterministic" ai="PARSER SUGGESTS" human="HUMAN APPLIES"
+        note="KYC / constitution / UBO / bank / bureau / tax docs - deterministic re-key, advisory, human-gated" />
       {sugg.loading && <div className="loading" />}
       <div className="grid" style={{ gap: 8, marginTop: 8 }}>
         {items.map((s: any) => {
@@ -1663,7 +1677,7 @@ function Detail({ id, onChange, actor, notify }: {
                 <div>
                   <div className="flexbetween" style={{ gap: 8, justifyContent: "flex-start" }}>
                     <b style={{ fontSize: 13 }}>Autofill profile from a document</b>
-                    <GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="KYB doc · advisory · editable · nothing auto-committed" />
+                    <GovFlow lane="deterministic" ai="PARSER EXTRACTS" human="HUMAN CONFIRMS" note="KYB doc · advisory · editable · nothing auto-committed" />
                   </div>
                   <div className="sub" style={{ marginTop: 4 }}>
                     Upload one or more KYB documents (PDF or text). The parser suggests identity,
@@ -1692,7 +1706,9 @@ function Detail({ id, onChange, actor, notify }: {
                 if (chips.length === 0) return null;
                 return (
                   <div className="prov-chips" style={{ marginTop: 8 }}>
-                    <AiBadge label="ALSO DETECTED · advisory (no profile field)" />
+                    {/* `profileDetected` is set from counterparty.extractDoc - the deterministic
+                        DocFieldExtractionService parser, audit.engine - not from any model. */}
+                    <DeterministicBadge label="ALSO DETECTED · advisory (no profile field)" />
                     {chips.map((c) => <span key={c.k} className="prov-chip" title={c.v}>{c.label} · {c.v}</span>)}
                   </div>
                 );

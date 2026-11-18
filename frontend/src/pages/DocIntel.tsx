@@ -620,14 +620,14 @@ export default function DocIntel() {
       {/* ── Language tools ── */}
       <Card
         title="Language tools"
-        sub="Normalise contract or financial text to a target register, or translate a snippet. Both are AI-generated advisory outputs — not saved to any deal record unless you copy the text manually."
+        sub="Normalise contract or financial text to a target register, or translate a snippet. Both are deterministic rewrites on the shipped default, and model-drafted only where an external provider is configured and answers — advisory either way, and not saved to any deal record unless you copy the text manually."
       >
         <div className="grid cols-2">
 
           {/* Normalise */}
           <div>
             <h4>
-              Normalise language <Badge kind="ai">AI · advisory</Badge>
+              Normalise language <Badge kind="det">engine · advisory</Badge>
             </h4>
             <Field label="Text to normalise">
               <textarea
@@ -687,7 +687,7 @@ export default function DocIntel() {
           {/* Translate */}
           <div>
             <h4>
-              Translate <Badge kind="ai">AI · advisory</Badge>
+              Translate <Badge kind="det">engine · advisory</Badge>
             </h4>
             <Field label="Text to translate">
               <textarea

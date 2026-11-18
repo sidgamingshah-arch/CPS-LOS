@@ -1184,8 +1184,21 @@ st, tncs = call("GET", "/decision/api/docs/tnc-clauses")
 check("TNC clauses listed from TNC_MASTER", st == 200 and len(tncs) >= 1, f"{st}")
 st, gendoc = call("POST", f"/decision/api/docs/applications/{ref}/generate",
                   {"templateKey": "FACILITY_AGREEMENT", "variables": {}}, actor="cad.officer")
-check("document generated in DRAFT (AI suggestion)",
+check("document generated in DRAFT (template-rendered suggestion)",
       st == 200 and gendoc["status"] == "DRAFT" and gendoc["advisory"] and len(gendoc["clauseOrder"]) >= 5, f"{st}")
+# The screen's INPUT, pinned. DocGenService.generate calls no model under ANY configuration, so
+# the Doc Generation screen no longer claims "AI DRAFTS" over it; the only AI badge left on that
+# screen is per-clause, keyed on " · llm-polished" appearing in a clause's own `source`, which
+# addClause appends solely when llmPolishClause returned usable text for THAT clause. Nothing
+# generate() produces may carry it — if it ever did, the borrower-facing screen would start
+# attributing template substitution to a model.
+gen_sources = [str((gendoc["clauses"] or {}).get(c, {}).get("source") or "")
+               for c in gendoc["clauseOrder"]]
+check("no generated clause claims a model polished it",
+      len(gen_sources) >= 5 and all("llm-polished" not in s for s in gen_sources),
+      str([s for s in gen_sources if "llm-polished" in s]))
+check("every generated clause names a real deterministic source instead",
+      len(gen_sources) >= 5 and all(s.strip() != "" for s in gen_sources), str(gen_sources))
 check("generated HTML grounded with the borrower",
       "Meridian Steel" in gendoc["html"] or cp["legalName"].split()[0] in gendoc["html"], "")
 doc_id = gendoc["id"]

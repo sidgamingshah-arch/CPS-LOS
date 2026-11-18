@@ -437,12 +437,14 @@ export default function RatingQuestionnaire() {
             </div>
           </Card>
 
-          {/* AI auto-fill — the ONLY AI surface on this screen */}
+          {/* Evidence-ladder auto-fill. NOT an AI surface: QuestionnaireAutofillService calls no
+              model (audit.engine, "engine": "questionnaire-autofill"); it proposes only answers it
+              can evidence from data the platform already holds, and a human confirms each. */}
           {autofillEnabled ? (
             <Card
               title="Auto-fill from what we already know (Existing-To-Bank)"
               sub="Proposes answers it can evidence from prior confirmed questionnaires, prior ratings, booked exposure and the confirmed spread."
-              right={<GovFlow ai="AI SUGGESTS" human="HUMAN CONFIRMS"
+              right={<GovFlow lane="deterministic" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"
                               note="advisory until confirmed · never scored unconfirmed" />}
             >
               <div className="inline" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>

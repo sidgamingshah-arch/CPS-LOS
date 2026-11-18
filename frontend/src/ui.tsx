@@ -194,11 +194,26 @@ export function Unchanged({ label = "UNCHANGED" }: { label?: string }) {
   return <span className="unchanged"><span className="gdot" aria-hidden="true" />{label}</span>;
 }
 
-/** AI-drafts → human-confirms flow indicator for suggest/confirm screens. */
-export function GovFlow({ ai, human, note }: { ai: string; human: string; note?: string }) {
+/**
+ * Suggests → human-confirms flow indicator for suggest/confirm screens.
+ *
+ * `lane` names WHICH producer the left half is. It defaults to "ai", but a great many
+ * suggest→confirm screens in this product are fed by a DETERMINISTIC engine — a parser, a
+ * master-data catalogue, a template renderer — that calls no model on the shipped
+ * `provider: none` default (several call none under ANY configuration, having no LlmClient
+ * at all). Rendering those through the AI lane is the same false claim as an `audit.ai`
+ * stamp on a run no model touched, only in the place an RM or an examiner actually reads;
+ * note that AiBadge also carries the title "AI-generated · advisory · non-binding", so a
+ * relabelled AiBadge would still assert AI to a screen reader and on hover. `lane="deterministic"`
+ * renders the left half as a DeterministicBadge so the engine names itself. The HUMAN half is
+ * unchanged in both lanes — the human gate is real either way.
+ */
+export function GovFlow({ ai, human, note, lane = "ai" }:
+  { ai: string; human: string; note?: string; lane?: "ai" | "deterministic" }) {
   return (
     <div className="gov-flow">
-      <AiBadge label={ai} /> <span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
+      {lane === "deterministic" ? <DeterministicBadge label={ai} /> : <AiBadge label={ai} />}
+      {" "}<span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
   );
