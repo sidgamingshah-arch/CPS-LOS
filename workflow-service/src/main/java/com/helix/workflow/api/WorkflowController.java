@@ -3,6 +3,7 @@ package com.helix.workflow.api;
 import com.helix.common.web.ApiException;
 import com.helix.workflow.entity.WorkflowInstance;
 import com.helix.workflow.entity.WorkflowStageState;
+import com.helix.workflow.service.ActorTypeResolver;
 import com.helix.workflow.service.WorkflowEngine;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,14 +22,22 @@ import java.util.Map;
 public class WorkflowController {
 
     private final WorkflowEngine engine;
+    private final ActorTypeResolver actorTypes;
 
-    public WorkflowController(WorkflowEngine engine) {
+    public WorkflowController(WorkflowEngine engine, ActorTypeResolver actorTypes) {
         this.engine = engine;
+        this.actorTypes = actorTypes;
     }
 
     public record MaterialiseRequest(String applicationReference, String jurisdiction, String segment) {
     }
 
+    /**
+     * {@code actorType} is accepted for BACKWARD COMPATIBILITY and as a cross-check only — it is
+     * never persisted. The engine derives the type from the request's principal
+     * ({@link ActorTypeResolver}); a declaration that contradicts that derivation is refused with
+     * 403 rather than silently ignored, so a forgery attempt is loud instead of invisible.
+     */
     public record AdvanceRequest(String stageKey, String actorType, String note) {
     }
 
@@ -67,8 +76,13 @@ public class WorkflowController {
         if (body == null || body.stageKey() == null) {
             throw ApiException.badRequest("stageKey is required");
         }
-        return engine.advance(applicationReference, body.stageKey(),
-                body.actorType(), body.note(), actor);
+        // THE FORGERY VECTOR, CLOSED. body.actorType() used to be passed straight through and
+        // persisted onto completedByType / the transition row / the audit trail, so any caller
+        // could stamp "AI" on an ordinary (non-gated) stage with no credential and no model. The
+        // body no longer reaches the trail at all: the engine derives the type from the principal,
+        // and a declaration that disagrees is refused here.
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.advance(applicationReference, body.stageKey(), body.note(), actor);
     }
 
     @PostMapping("/instances/{ref}/stages/{key}/record")
@@ -76,9 +90,15 @@ public class WorkflowController {
                                     @PathVariable("key") String stageKey,
                                     @RequestBody(required = false) AdvanceRequest body,
                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
-        String actorType = body == null ? null : body.actorType();
+        // Same rule as advance(): the declared actorType is cross-checked and discarded, never
+        // persisted. helix-common's WorkflowClient.record(..) still SENDS one (no production caller
+        // uses that method today — only materialise() is wired), so a strangler caller that sends a
+        // type disagreeing with its own principal now gets a 403 it logs and skips: the stage goes
+        // unrecorded rather than recorded under a false actorType. Such a caller should stop sending
+        // actorType; the server derives it.
         String note = body == null ? null : body.note();
-        return engine.record(applicationReference, stageKey, actorType, note, actor);
+        actorTypes.rejectUnprovenClaim(body == null ? null : body.actorType(), actor);
+        return engine.record(applicationReference, stageKey, note, actor);
     }
 
     @PostMapping("/instances/{ref}/stages/{key}/block")

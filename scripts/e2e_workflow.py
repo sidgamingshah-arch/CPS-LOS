@@ -7,14 +7,22 @@ humanGate / autonomy guard contract.
 Non-negotiable invariant: the authoritative risk-grade and pricing
 are byte-identical before vs. after a full advance sweep — the
 workflow tracker never mutates a credit-consequential figure.
+
+Second invariant (§§9-11): actorType is the SERVER's reading of the request's
+principal, never a field the caller fills in. A body-declared actorType used to
+be persisted verbatim onto completedByType, the append-only WorkflowTransition
+row and the audit trail, and the humanGate / autonomy=D guards only covered the
+GATED stages — so "AI" was forgeable on every ordinary one.
 """
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
+SUF = str(int(time.time() * 1000))[-7:]
 
 
 def call(method, path, body=None, actor=None):
@@ -100,6 +108,49 @@ def fresh_deal_with_pricing(suffix):
     call("POST", f"/risk/api/risk/{ref}/capital", actor="risk.officer")
     call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
     return ref
+
+
+# ---- fixtures -------------------------------------------------------------------------
+# A run-stamped AI-agent principal. It is recognised SERVER-SIDE through the maker-checker
+# governed ACTOR_ROLE master (roles: [AI_AGENT]) — the only way a caller can be recorded as AI
+# on this surface now that the request body cannot declare its own actorType (§§9-10).
+AI_AGENT = f"ai.agent.wf{SUF}"
+
+
+def seed_ai_agent_principal():
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": AI_AGENT,
+                    "payload": {"displayName": f"Workflow AI agent {SUF}", "roles": ["AI_AGENT"]}},
+                   actor="wf.actor.maker")
+    rec = must(st, rec, "submit the AI_AGENT ACTOR_ROLE record")
+    # maker != checker, like every other master gate in the suite set.
+    st, ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="wf.actor.checker")
+    must(st, ok, "approve the AI_AGENT ACTOR_ROLE record")
+    st, inv = call("POST", "/workflow/api/governance/rbac/cache/invalidate")
+    must(st, inv, "invalidate the workflow-service ACTOR_ROLE cache")
+
+
+def materialise(ref):
+    st, m = call("POST", "/workflow/api/workflow/instances",
+                 {"applicationReference": ref, "jurisdiction": "IN-RBI",
+                  "segment": "MID_CORPORATE"}, actor="rm.user")
+    return must(st, m, f"materialise {ref}")
+
+
+def stage_of(ref, key):
+    st, v = call("GET", f"/workflow/api/workflow/instances/{ref}")
+    v = must(st, v, f"view {ref}")
+    return next(s for s in v["stages"] if s["stageKey"] == key)
+
+
+def wf_audit(ref):
+    st, a = call("GET", f"/workflow/api/audit/subject?type=WorkflowInstance&id={ref}")
+    return must(st, a, f"audit trail for {ref}")
+
+
+def transitions_of(ref, kind):
+    v = must(*call("GET", f"/workflow/api/workflow/instances/{ref}"), f"view {ref}")
+    return [t for t in v["transitions"] if t["kind"] == kind]
 
 
 print("== 1. Materialise: pull the WORKFLOW_DEFINITION pack and create stages ==")
@@ -278,6 +329,171 @@ st, _ = call("POST", f"/workflow/api/workflow/instances/{ref2}/advance",
 check("unknown stage on advance -> 400/404", st in (400, 404), f"{st}")
 st, _ = call("GET", "/workflow/api/workflow/instances/NO-SUCH-APP")
 check("view of unknown instance -> 404", st == 404, f"{st}")
+
+
+print("== 9. FORGERY ARM: a body-declared actorType never reaches the trail ==")
+seed_ai_agent_principal()
+FREF = f"WF-FORGE-{SUF}"
+materialise(FREF)
+intake = stage_of(FREF, "INTAKE")
+# INTAKE is where the seeded RBI mid-corp pack starts and is ORDINARY: autonomy=A, humanGate=false.
+# §2 only ever posted a forged actorType at a GATED stage, where the humanGate guard 403s it for an
+# unrelated reason — so this arm, the one that actually wrote the forged value, was never exercised.
+check("the pack's opening stage is ORDINARY (no humanGate, autonomy != D) — the forgeable arm",
+      intake.get("humanGate") is False and intake.get("autonomy") != "D"
+      and intake["status"] == "IN_PROGRESS",
+      f"gate={intake.get('humanGate')} autonomy={intake.get('autonomy')} {intake.get('status')}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{FREF}/advance",
+               {"stageKey": "INTAKE", "actorType": "AI", "note": "bot did it"}, actor="rm.user")
+check("a declared AI actorType on an ORDINARY stage -> 403 (was: 200, and AI in the trail)",
+      st == 403, f"{st} {err}")
+intake = stage_of(FREF, "INTAKE")
+check("the refused forgery left the stage untouched (no AI completedByType)",
+      intake["status"] == "IN_PROGRESS" and intake.get("completedByType") is None,
+      f"{intake.get('status')} {intake.get('completedByType')}")
+# The mirror direction: a named human may not hide behind a declared SYSTEM either.
+st, err = call("POST", f"/workflow/api/workflow/instances/{FREF}/advance",
+               {"stageKey": "INTAKE", "actorType": "SYSTEM", "note": "engine did it"}, actor="rm.user")
+check("a named human declaring SYSTEM is refused too — under-claiming is the same defect",
+      st == 403, f"{st} {err}")
+# The legitimate call carries NO actorType at all: the server derives it from the principal.
+st, adv = call("POST", f"/workflow/api/workflow/instances/{FREF}/advance",
+               {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user")
+must(st, adv, "advance INTAKE with no declared actorType")
+intake = stage_of(FREF, "INTAKE")
+check("with NO actorType in the body the stage still completes, derived HUMAN from the principal",
+      intake["status"] == "COMPLETE" and intake["completedByType"] == "HUMAN"
+      and intake["completedBy"] == "rm.user",
+      f"{intake.get('status')} {intake.get('completedByType')} {intake.get('completedBy')}")
+faud = wf_audit(FREF)
+fadv = [e for e in faud if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"]
+check("the advance is stamped HUMAN and names the acting principal",
+      len(fadv) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "rm.user" for e in fadv),
+      str([(e.get("actor"), e.get("actorType")) for e in fadv]))
+check("NOTHING on this instance's trail claims AI — the refused forgeries left no trace",
+      len(faud) >= 1 and all(e["actorType"] != "AI" for e in faud),
+      str([(e.get("eventType"), e.get("actorType")) for e in faud]))
+
+
+print("== 10. The AI arm is EARNED: an ACTOR_ROLE-recognised agent, not a body field ==")
+AREF = f"WF-AIAGENT-{SUF}"
+materialise(AREF)
+# Same endpoint, same ordinary stage, NO actorType in the body — only the principal differs.
+st, adv = call("POST", f"/workflow/api/workflow/instances/{AREF}/advance",
+               {"stageKey": "INTAKE", "note": "agent intake"}, actor=AI_AGENT)
+must(st, adv, "advance INTAKE as the directory-recognised AI agent")
+aintake = stage_of(AREF, "INTAKE")
+check("a principal the ACTOR_ROLE master grants AI_AGENT is recorded AI (not HUMAN)",
+      aintake["completedByType"] == "AI" and aintake["completedBy"] == AI_AGENT,
+      f"{aintake.get('completedByType')} {aintake.get('completedBy')}")
+aadv = [e for e in wf_audit(AREF) if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"]
+check("the audit stamp agrees with the stage row: AI, naming the agent principal",
+      len(aadv) >= 1 and all(e["actorType"] == "AI" and e["actor"] == AI_AGENT for e in aadv),
+      str([(e.get("actor"), e.get("actorType")) for e in aadv]))
+# workflow-service injects no LlmClient and calls no model on any path, so an AI stamp here means
+# "an AI-agent principal acted", never "a model answered". The event has to say which.
+check("the AI event states the narrower claim it can support (observedModelCall false)",
+      len(aadv) >= 1 and all(e["detail"].get("aiAgentPrincipal") is True
+                             and e["detail"].get("observedModelCall") is False for e in aadv),
+      str([e.get("detail") for e in aadv]))
+# The gate is unchanged for a RECOGNISED agent — that is the whole governance promise.
+gated = next(s for s in must(*call("GET", f"/workflow/api/workflow/instances/{AREF}"),
+                             "view AI instance")["stages"] if s.get("humanGate"))
+st, err = call("POST", f"/workflow/api/workflow/instances/{AREF}/advance",
+               {"stageKey": gated["stageKey"], "note": "agent tries the gate"}, actor=AI_AGENT)
+check("a genuine AI agent still cannot satisfy a humanGate stage -> 403", st == 403, f"{st} {err}")
+
+
+print("== 11. record() stamps who recorded — not 'engine' for everyone ==")
+RREF = f"WF-RECORD-{SUF}"
+materialise(RREF)
+# SPREADING: autonomy=C, humanGate=false. record() has no ordering guard, so a non-current stage
+# is fine; the point is the ATTRIBUTION of the stamp it writes.
+st, rec = call("POST", f"/workflow/api/workflow/instances/{RREF}/stages/SPREADING/record",
+               {"note": "spread recorded"}, actor="analyst.user")
+must(st, rec, "record SPREADING as a named human")
+spreading = stage_of(RREF, "SPREADING")
+check("the stage row records the named human who recorded it",
+      spreading["status"] == "COMPLETE" and spreading["completedByType"] == "HUMAN"
+      and spreading["completedBy"] == "analyst.user",
+      f"{spreading.get('completedByType')} {spreading.get('completedBy')}")
+rec_human = [e for e in wf_audit(RREF) if e["eventType"] == "WORKFLOW_STAGE_RECORDED"
+             and e["detail"].get("stageKey") == "SPREADING"]
+check("the audit stamp matches that row instead of claiming SYSTEM/engine for every recorder",
+      len(rec_human) >= 1
+      and all(e["actorType"] == "HUMAN" and e["actor"] == "analyst.user" for e in rec_human),
+      str([(e.get("actor"), e.get("actorType")) for e in rec_human]))
+# The SYSTEM arm of the same method is unchanged — a system principal is still engine/SYSTEM.
+st, rec = call("POST", f"/workflow/api/workflow/instances/{RREF}/stages/CAPITAL_PROJECTION/record",
+               {"note": "projected"}, actor="engine.workflow")
+must(st, rec, "record CAPITAL_PROJECTION as a system principal")
+rec_sys = [e for e in wf_audit(RREF) if e["eventType"] == "WORKFLOW_STAGE_RECORDED"
+           and e["detail"].get("stageKey") == "CAPITAL_PROJECTION"]
+check("a system principal's recorded stage stays SYSTEM, carrying the principal on the detail",
+      len(rec_sys) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "engine.workflow" for e in rec_sys),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in rec_sys]))
+
+
+print("== 12. block / send-back / withdraw stamp the principal too, both directions ==")
+# §6 blocks as a named human, where the old hard-coded audit.human(..) happened to be true. The
+# SYSTEM principal is the arm that was false: the transition row carried SYSTEM while the audit
+# trail recorded a HUMAN literally named "system" (and send-back hard-coded "HUMAN" on the row
+# itself). Both arms are asserted here so neither direction can be reverted unnoticed.
+BREF = f"WF-BLOCK-{SUF}"
+materialise(BREF)
+st, adv = call("POST", f"/workflow/api/workflow/instances/{BREF}/advance",
+               {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user")
+must(st, adv, "advance INTAKE on the block-arm instance")
+st, blk = call("POST", f"/workflow/api/workflow/instances/{BREF}/stages/KYC_CDD/block",
+               {"reason": "awaiting UBO docs"}, actor="system.ops-sweep")
+must(st, blk, "block as a system principal")
+
+btx = transitions_of(BREF, "BLOCKED")
+check("the BLOCKED transition row records SYSTEM for a system principal",
+      len(btx) >= 1
+      and all(t["actorType"] == "SYSTEM" and t["actor"] == "system.ops-sweep" for t in btx),
+      str([(t.get("actor"), t.get("actorType")) for t in btx]))
+bev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_STAGE_BLOCKED"]
+check("the block stamp agrees with that row instead of naming 'system' as a human",
+      len(bev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "system.ops-sweep" for e in bev),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in bev]))
+# Control arm: a named human unblocking is still a named-human act.
+st, unb = call("POST", f"/workflow/api/workflow/instances/{BREF}/stages/KYC_CDD/unblock",
+               None, actor="cad.ops")
+must(st, unb, "unblock as a named human")
+uev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_STAGE_UNBLOCKED"]
+check("a named human's unblock is still stamped HUMAN and names them",
+      len(uev) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "cad.ops" for e in uev),
+      str([(e.get("actor"), e.get("actorType")) for e in uev]))
+# send-back wrote actorType "HUMAN" onto the row unconditionally — for a system principal too.
+st, sb = call("POST", f"/workflow/api/workflow/instances/{BREF}/send-back",
+              {"toStageKey": "INTAKE", "note": "ops returned the deal"}, actor="system.ops-sweep")
+must(st, sb, "send-back as a system principal")
+sbtx = transitions_of(BREF, "SENT_BACK")
+check("the SENT_BACK row is no longer hard-coded HUMAN for a system principal",
+      len(sbtx) >= 1
+      and all(t["actorType"] == "SYSTEM" and t["actor"] == "system.ops-sweep" for t in sbtx),
+      str([(t.get("actor"), t.get("actorType")) for t in sbtx]))
+sbev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_SENT_BACK"]
+check("the send-back stamp matches it (SYSTEM/engine, principal on the detail)",
+      len(sbev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "system.ops-sweep" for e in sbev),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in sbev]))
+st, wd = call("POST", f"/workflow/api/workflow/instances/{BREF}/withdraw",
+              {"note": "ops cancelled the deal"}, actor="system.ops-sweep")
+wd = must(st, wd, "withdraw as a system principal")
+check("the instance is WITHDRAWN", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
+wev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_WITHDRAWN"]
+check("a system principal's withdraw is stamped SYSTEM/engine, not as a human",
+      len(wev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "system.ops-sweep" for e in wev),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in wev]))
 
 
 print(f"\n== workflow engine e2e: {PASS} passed, {FAIL} failed ==")

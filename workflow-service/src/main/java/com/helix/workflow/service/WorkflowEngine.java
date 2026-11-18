@@ -38,7 +38,9 @@ import java.util.Map;
  *   <li>Ordering — target must be the current IN_PROGRESS stage or the next
  *       PENDING one; no skipping a stage whose {@code humanGate=true}.</li>
  *   <li>Named human on gates — {@code humanGate=true} stages require a
- *       {@code HUMAN} actorType; blank/{@code SYSTEM}/{@code AI} is 403.</li>
+ *       {@code HUMAN} actorType; blank/{@code SYSTEM}/{@code AI} is 403. That actorType is
+ *       DERIVED from the request's principal by {@link ActorTypeResolver} and never declared
+ *       by the caller, so the gate cannot be talked around with a body field.</li>
  *   <li>Autonomy honoured — {@code autonomy=A} stages may be completed by
  *       {@code AI}/{@code SYSTEM}; {@code D} or any {@code humanGate} demands
  *       {@code HUMAN}.</li>
@@ -46,10 +48,10 @@ import java.util.Map;
  *       never credit figures. (Verified by e2e.)</li>
  * </ol>
  *
- * <p>{@link #record(String, String, String, String, String)} is the lower-bar
+ * <p>{@link #record(String, String, String, String)} is the lower-bar
  * strangler path: domain services CALL this to assert "X happened" without
  * having to satisfy the strict ordering check. The full guard contract runs on
- * {@link #advance(String, String, String, String, String)}.</p>
+ * {@link #advance(String, String, String, String)}.</p>
  */
 @Service
 public class WorkflowEngine {
@@ -61,6 +63,13 @@ public class WorkflowEngine {
     private final WorkflowTransitionRepository transitions;
     private final DefinitionClient definitions;
     private final AuditService audit;
+
+    /**
+     * Server-side authority on WHAT KIND of actor acted. Every actorType in this engine comes from
+     * here and from the request's principal — never from a caller-supplied field (see
+     * {@link ActorTypeResolver} for the forgery vector this closes).
+     */
+    private final ActorTypeResolver actorTypes;
 
     /**
      * Optional case-management mirror. When a stage declares a {@code queueKey},
@@ -89,7 +98,7 @@ public class WorkflowEngine {
 
     public WorkflowEngine(WorkflowInstanceRepository instances, WorkflowStageStateRepository stages,
                           WorkflowTransitionRepository transitions, DefinitionClient definitions,
-                          AuditService audit,
+                          AuditService audit, ActorTypeResolver actorTypes,
                           @Autowired(required = false) WorkItemService workItems,
                           PlatformTransactionManager txManager,
                           @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled) {
@@ -98,6 +107,7 @@ public class WorkflowEngine {
         this.transitions = transitions;
         this.definitions = definitions;
         this.audit = audit;
+        this.actorTypes = actorTypes;
         this.workItems = workItems;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
@@ -202,7 +212,7 @@ public class WorkflowEngine {
 
     @Transactional
     public WorkflowInstance advance(String applicationReference, String targetStageKey,
-                                     String actorTypeRaw, String note, String actor) {
+                                     String note, String actor) {
         WorkflowInstance wf = require(applicationReference);
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus());
@@ -229,8 +239,9 @@ public class WorkflowEngine {
             }
         }
 
-        // 2 & 3. Guard contract on the target stage itself.
-        String actorType = normalizeActorType(actorTypeRaw, actor);
+        // 2 & 3. Guard contract on the target stage itself. The actorType is the SERVER's
+        // reading of the principal, not the caller's declaration about itself.
+        String actorType = actorTypes.derive(actor);
         if (target.isHumanGate() && !"HUMAN".equals(actorType)) {
             throw ApiException.forbiddenAutonomy(
                     "Stage " + targetStageKey + " is human-gated — actor must be HUMAN, got " + actorType);
@@ -292,49 +303,36 @@ public class WorkflowEngine {
         tx.setNote(note);
         transitions.save(tx);
 
-        if ("HUMAN".equals(actorType)) {
-            audit.human(actor, "WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
-                    "Stage " + targetStageKey + " completed; entered " + (next == null ? "(end)" : next.getStageKey()),
-                    Map.of("stageKey", targetStageKey,
-                            "nextStageKey", next == null ? "" : next.getStageKey()));
-        } else if ("AI".equals(actorType)) {
-            // ATTRIBUTION: this is NOT the llmDrafted defect and must not be rewritten to
-            // audit.advisory(..) or audit.engine(..). workflow-service has no LlmClient dependency
-            // at all — it reads no helix.llm.* property and calls no model on any path — so there
-            // is no runtime "did a model answer" observation to branch on. What selects this branch
-            // is normalizeActorType(actorTypeRaw, actor), i.e. the CALLER'S OWN declaration that an
-            // AI agent completed the stage, validated against {HUMAN, AI, SYSTEM}. Rewriting it to
-            // engine/SYSTEM would be a fresh falsification in the opposite direction: it would
-            // contradict the WorkflowTransition row and the stage's completedByType, both of which
-            // persist the same declared AI actorType two statements above, and would erase a real
-            // AI act. The governance gates stay upstream: a humanGate stage and an autonomy-[D]
-            // stage both 403 an AI actor.
-            //
-            // WHAT THIS BRANCH IS NOT. An earlier version of this comment claimed the shipped
-            // default "cannot reach this line". That was FALSE, and the platform's own UI was the
-            // counter-example: WorkflowTracker derived actorType from the stage's `aiAllowed`
-            // PERMISSION flag, so every human click on an AI-permitted stage arrived here and was
-            // stamped as an AI act carrying the clicking human's username as the capability. The UI
-            // now sends HUMAN for a human click, which is where that had to be fixed — a caller's
-            // declaration is only as true as its callers, and this one was asserting a permission.
-            //
-            // Because this branch rests entirely on an assertion the service cannot verify, the
-            // detail says so. `declaredByCaller` marks the attribution as ASSERTED rather than
-            // observed, which is the honest distinction between this event and an advisory stamp
-            // where the service watched a model answer; and the actor is carried under
-            // `declaredAgent` because audit.ai puts it in the capability position, where a
-            // person-shaped username reads as a capability name and should be readable as what it
-            // is. A caller that declares AI is accountable for that declaration.
-            audit.ai(actor, "WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
-                    "Stage " + targetStageKey + " completed by a caller-declared AI agent ("
-                            + actor + ")",
-                    Map.of("stageKey", targetStageKey, "declaredByCaller", true,
-                            "declaredAgent", actor, "observedModelCall", false));
-        } else {
-            audit.engine("WORKFLOW_STAGE_ADVANCED", "WorkflowInstance", applicationReference,
-                    "Stage " + targetStageKey + " completed",
-                    Map.of("stageKey", targetStageKey));
-        }
+        // ATTRIBUTION. The three arms of stampActed(..) are not three guesses about the same act:
+        // actorType is the SERVER's reading of the principal (ActorTypeResolver), and the SAME
+        // value is on the stage's completedByType and on the WorkflowTransition row written just
+        // above, so the audit trail and the domain rows can no longer disagree about who acted.
+        //
+        // Its AI arm is NOT the llmDrafted defect and must not be rewritten to audit.advisory(..):
+        // workflow-service injects no LlmClient, reads no helix.llm.* property and calls no model
+        // on any path, so there is no "did a model answer" observation to branch on. What selects
+        // it is the ACTOR_ROLE master declaring this principal an AI agent — a governed,
+        // maker-checker fact resolved server-side, no longer the caller's own say-so about itself
+        // (the body-declared actorType that used to select it was forgeable on every ordinary
+        // stage). The event's detail states the narrower claim explicitly: an AI agent acted,
+        // observedModelCall=false. Rewriting this arm to engine/SYSTEM would be the opposite-
+        // direction falsification — it would contradict those two rows and erase a real AI act.
+        //
+        // WHAT THIS BRANCH IS NOT. An earlier comment here claimed the shipped default "cannot
+        // reach this line". That was FALSE, and the platform's own UI was the counter-example:
+        // WorkflowTracker derived actorType from the stage's `aiAllowed` PERMISSION flag, so every
+        // human click on an AI-permitted stage was stamped an AI act carrying the clicking human's
+        // username. The UI now sends HUMAN for a human click; this resolver is why it no longer
+        // matters what it sends.
+        //
+        // The governance gates stay upstream and are unchanged: a humanGate stage and an
+        // autonomy-[D] stage both 403 an AI actor — including a directory-recognised one.
+        stampActed(actorType, actor, "WORKFLOW_STAGE_ADVANCED", applicationReference,
+                "Stage " + targetStageKey + " completed"
+                        + ("HUMAN".equals(actorType) ? "" : " by " + actorType + " principal " + actor)
+                        + "; entered " + (next == null ? "(end)" : next.getStageKey()),
+                Map.of("stageKey", targetStageKey,
+                        "nextStageKey", next == null ? "" : next.getStageKey()));
         return wf;
     }
 
@@ -348,7 +346,7 @@ public class WorkflowEngine {
      */
     @Transactional
     public WorkflowInstance record(String applicationReference, String stageKey,
-                                    String actorTypeRaw, String note, String actor) {
+                                    String note, String actor) {
         WorkflowInstance wf = require(applicationReference);
         WorkflowStageState stage = stages.findByInstanceIdAndStageKey(wf.getId(), stageKey)
                 .orElseThrow(() -> ApiException.badRequest("Stage '" + stageKey + "' not on this workflow"));
@@ -356,7 +354,7 @@ public class WorkflowEngine {
             // Already recorded — idempotent.
             return wf;
         }
-        String actorType = normalizeActorType(actorTypeRaw, actor);
+        String actorType = actorTypes.derive(actor);
         if (stage.isHumanGate() && !"HUMAN".equals(actorType)) {
             throw ApiException.forbiddenAutonomy(
                     "Stage " + stageKey + " is human-gated — cannot record as " + actorType);
@@ -401,7 +399,12 @@ public class WorkflowEngine {
         tx.setNote(note);
         transitions.save(tx);
 
-        audit.engine("WORKFLOW_STAGE_RECORDED", "WorkflowInstance", applicationReference,
+        // ATTRIBUTION (defect fixed): this stamped audit.engine() — actor "engine", actorType
+        // SYSTEM — for EVERY recorded stage, including one a named human recorded, while the
+        // WorkflowTransition row and the stage's completedByType persisted the real actorType in
+        // the SAME transaction. One act, two contradictory records, and the audit trail — the one
+        // an examiner reads — held the false one. The stamp now follows the type those rows carry.
+        stampActed(actorType, actor, "WORKFLOW_STAGE_RECORDED", applicationReference,
                 "Recorded " + stageKey + " by " + actorType,
                 Map.of("stageKey", stageKey, "actorType", actorType));
         return wf;
@@ -427,11 +430,13 @@ public class WorkflowEngine {
         tx.setToStageKey(stageKey);
         tx.setKind("BLOCKED");
         tx.setActor(actor);
-        tx.setActorType(normalizeActorType(null, actor));
+        String blockedByType = actorTypes.derive(actor);
+        tx.setActorType(blockedByType);
         tx.setNote(reason);
         transitions.save(tx);
-        audit.human(actor == null ? "system" : actor, "WORKFLOW_STAGE_BLOCKED",
-                "WorkflowInstance", applicationReference,
+        // Same contradiction record() carried: audit.human(..) regardless of the actorType on the
+        // transition row written in this transaction, passing the literal "system" as the HUMAN.
+        stampActed(blockedByType, actor, "WORKFLOW_STAGE_BLOCKED", applicationReference,
                 "Blocked " + stageKey + " — " + reason, Map.of("stageKey", stageKey));
         return s;
     }
@@ -453,10 +458,10 @@ public class WorkflowEngine {
         tx.setToStageKey(stageKey);
         tx.setKind("UNBLOCKED");
         tx.setActor(actor);
-        tx.setActorType(normalizeActorType(null, actor));
+        String unblockedByType = actorTypes.derive(actor);
+        tx.setActorType(unblockedByType);
         transitions.save(tx);
-        audit.human(actor == null ? "system" : actor, "WORKFLOW_STAGE_UNBLOCKED",
-                "WorkflowInstance", applicationReference,
+        stampActed(unblockedByType, actor, "WORKFLOW_STAGE_UNBLOCKED", applicationReference,
                 "Unblocked " + stageKey, Map.of("stageKey", stageKey));
         return s;
     }
@@ -543,11 +548,15 @@ public class WorkflowEngine {
         tx.setToStageKey(toStageKey);
         tx.setKind("SENT_BACK");
         tx.setActor(actor);
-        tx.setActorType("HUMAN");
+        // Was hard-coded "HUMAN" (with a matching audit.human) for whoever held X-Actor — true for
+        // the named humans that drive rework, false for a system principal, and asserted either
+        // way. Derived, like every other actorType in this engine.
+        String sentBackByType = actorTypes.derive(actor);
+        tx.setActorType(sentBackByType);
         tx.setNote(note);
         transitions.save(tx);
 
-        audit.human(actor, "WORKFLOW_SENT_BACK", "WorkflowInstance", applicationReference,
+        stampActed(sentBackByType, actor, "WORKFLOW_SENT_BACK", applicationReference,
                 "Sent back from " + from + " to " + toStageKey, Map.of("from", from == null ? "" : from,
                         "toStageKey", toStageKey));
         fireStageEntryHook(applicationReference, target, actor);
@@ -578,11 +587,12 @@ public class WorkflowEngine {
         tx.setToStageKey(null);
         tx.setKind("WITHDRAWN");
         tx.setActor(actor);
-        tx.setActorType(normalizeActorType(null, actor));
+        String withdrawnByType = actorTypes.derive(actor);
+        tx.setActorType(withdrawnByType);
         tx.setNote(note);
         transitions.save(tx);
-        audit.human(actor, "WORKFLOW_WITHDRAWN", "WorkflowInstance",
-                applicationReference, "Withdrew workflow at " + wf.getCurrentStageKey(),
+        stampActed(withdrawnByType, actor, "WORKFLOW_WITHDRAWN", applicationReference,
+                "Withdrew workflow at " + wf.getCurrentStageKey(),
                 Map.of("stageKey", wf.getCurrentStageKey() == null ? "" : wf.getCurrentStageKey()));
         return wf;
     }
@@ -964,15 +974,40 @@ public class WorkflowEngine {
         }
     }
 
-    private String normalizeActorType(String raw, String actor) {
-        if (raw == null || raw.isBlank()) {
-            return (actor == null || actor.isBlank() || actor.equalsIgnoreCase("system"))
-                    ? "SYSTEM" : "HUMAN";
+    /**
+     * Stamp an audit event under the SERVER-DERIVED actorType, so the audit row agrees with the
+     * {@link WorkflowTransition} row and the stage's {@code completedByType} written in the same
+     * transaction. Every site that used to choose a stamp independently of the type it persisted
+     * is routed through here. {@code audit.engine} replaces the actor with the literal "engine",
+     * so the SYSTEM arm carries the real principal on the detail rather than losing it.
+     */
+    private void stampActed(String actorType, String actor, String eventType,
+                            String applicationReference, String summary,
+                            Map<String, Object> detail) {
+        switch (actorType) {
+            case "HUMAN" -> audit.human(actor, eventType, "WorkflowInstance", applicationReference,
+                    summary, detail);
+            case "AI" -> audit.ai(actor, eventType, "WorkflowInstance", applicationReference,
+                    summary, withPrincipal(detail, actor, true));
+            default -> audit.engine(eventType, "WorkflowInstance", applicationReference,
+                    summary, withPrincipal(detail, actor, false));
         }
-        String upper = raw.trim().toUpperCase(Locale.ROOT);
-        if (!"HUMAN".equals(upper) && !"AI".equals(upper) && !"SYSTEM".equals(upper)) {
-            throw ApiException.badRequest("actorType must be HUMAN, AI, or SYSTEM (got " + raw + ")");
+    }
+
+    /** Copy of {@code detail} carrying the acting principal (Map.of(..) is immutable + null-hostile). */
+    private static Map<String, Object> withPrincipal(Map<String, Object> detail, String actor,
+                                                     boolean aiAgent) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        if (detail != null) d.putAll(detail);
+        d.put("principal", actor == null || actor.isBlank() ? "system" : actor);
+        if (aiAgent) {
+            // workflow-service injects no LlmClient and calls no model on any path, so an AI
+            // attribution here NEVER means "a model answered" — it means the ACTOR_ROLE directory
+            // recognises this principal as an AI agent. Say so on the event, rather than leave a
+            // reader to infer the stronger claim.
+            d.put("aiAgentPrincipal", true);
+            d.put("observedModelCall", false);
         }
-        return upper;
+        return d;
     }
 }

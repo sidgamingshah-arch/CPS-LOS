@@ -85,6 +85,15 @@ def make_ooo(actor_key, payload):
     must(st, rec, f"approve ooo {actor_key}")
 
 
+def subject_audit(subject_type, subject_id):
+    # /api/audit/subject queries (subjectType, subjectId) directly and is uncapped; the generic
+    # /api/audit search would scan only the most recent 1000 events of this service, which a long
+    # casework run can overflow.
+    st, a = call("GET", f"/workflow/api/audit/subject?type={subject_type}"
+                        f"&id={urllib.parse.quote(subject_id, safe='')}")
+    return must(st, a, f"audit trail for {subject_type} {subject_id}")
+
+
 _seq = [0]
 
 
@@ -184,6 +193,13 @@ check("non-assignee non-supervisor cannot complete (403)", st == 403, f"{st} {er
 st, done = call("POST", f"/workflow/api/tasks/{tref}/complete", {"note": "done"}, actor=alice)
 done = must(st, done, "complete by assignee")
 check("assignee completes the task", done["task"]["status"] == "COMPLETED", f"{done.get('task')}")
+# ATTRIBUTION control arm (pairs with §12): a NAMED HUMAN closing their own task is a human act,
+# and must still read as one after the system-driven paths stopped claiming to be humans.
+cmp_human = [e for e in subject_audit("WorkItem", tref) if e["eventType"] == "TASK_COMPLETED"]
+check("a named human's completion is stamped HUMAN and names them",
+      len(cmp_human) >= 1
+      and all(e["actorType"] == "HUMAN" and e["actor"] == alice for e in cmp_human),
+      str([(e.get("actor"), e.get("actorType")) for e in cmp_human]))
 # Supervisor can also complete another member's task.
 st, mt2 = create_task(queue_key=MAN_Q, task_type="MAN_REVIEW", actor="rm.user")
 mt2 = must(st, mt2, "manual create 2")
@@ -428,6 +444,86 @@ check("the mirrored task is now COMPLETED when fetched by its ref", view2["statu
 # Proof it truly closed: a second dedupeKey-complete finds no open task -> 404.
 st, err = call("POST", f"/workflow/api/tasks/{enc}/complete", {"note": "again"}, actor="system")
 check("a second dedupeKey-complete no longer resolves an open mirror (404)", st == 404, f"{st} {err}")
+# ATTRIBUTION (the defect this arm exists to catch): the mirror-complete above ran as the system
+# principal "system" — complete() itself calls that case `systemMirror` and writes SYSTEM onto the
+# WorkItemEvent row — and then stamped audit.human("system", ...), recording a named-human act for
+# work no human did. Reverting that makes the next two checks disagree with each other.
+mirror_cmp = [e for e in subject_audit("WorkItem", tref2) if e["eventType"] == "TASK_COMPLETED"]
+check("the system mirror-complete is stamped SYSTEM/engine, not a human named 'system'",
+      len(mirror_cmp) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == "system" for e in mirror_cmp),
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in mirror_cmp]))
+tl2 = must(*call("GET", f"/workflow/api/tasks/{tref2}/timeline"), "mirror timeline")
+tl2_done = [e for e in tl2 if e["event"] == "COMPLETED"]
+check("the task timeline row and the audit stamp now agree on SYSTEM",
+      len(tl2_done) >= 1 and all(e["actorType"] == "SYSTEM" for e in tl2_done),
+      str([(e.get("event"), e.get("actorType")) for e in tl2_done]))
+
+
+print("== 13. System-driven case paths are stamped SYSTEM, not as named humans ==")
+# fan-out, withdraw and send-back each wrote the derived actorType onto their WorkItemEvent rows
+# and then stamped audit.human unconditionally. Each pair below must agree.
+SYS = "system"
+st, sysfo = call("POST", "/workflow/api/tasks/fanout", {
+    "subjectType": "Deal", "subjectRef": f"SYSFAN-{SUF}", "taskType": "SYS_SIGNOFF",
+    "joinPolicy": "ALL",
+    "members": [{"queueKey": RR_Q}, {"queueKey": RR_Q}]}, actor=SYS)
+sysfo = must(st, sysfo, "fan-out as a system principal")
+fo_ev = [e for e in subject_audit("WorkItemGroup", sysfo["joinGroupId"])
+         if e["eventType"] == "TASK_FANOUT"]
+check("a system-driven fan-out is stamped SYSTEM/engine (was: HUMAN named 'system')",
+      len(fo_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in fo_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in fo_ev]))
+# Control arm: a human-driven fan-out is still a human act.
+st, humfo = call("POST", "/workflow/api/tasks/fanout", {
+    "subjectType": "Deal", "subjectRef": f"HUMFAN-{SUF}", "taskType": "HUM_SIGNOFF",
+    "joinPolicy": "ALL",
+    "members": [{"queueKey": RR_Q}, {"queueKey": RR_Q}]}, actor="rm.user")
+humfo = must(st, humfo, "fan-out as a named human")
+hfo_ev = [e for e in subject_audit("WorkItemGroup", humfo["joinGroupId"])
+          if e["eventType"] == "TASK_FANOUT"]
+check("a human-driven fan-out is still stamped HUMAN and names them",
+      len(hfo_ev) >= 1
+      and all(e["actorType"] == "HUMAN" and e["actor"] == "rm.user" for e in hfo_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in hfo_ev]))
+
+# withdraw: a mirror task opened by the system principal may be withdrawn by its creator.
+st, systask = create_task(assignee=SYS, task_type="SYS_MIRROR",
+                          subject_ref=f"SYSWD-{SUF}", actor=SYS)
+systask = must(st, systask, "system-created task")
+st, wd = call("POST", f"/workflow/api/tasks/{systask['taskRef']}/withdraw",
+              {"note": "mirror closed by its originator"}, actor=SYS)
+must(st, wd, "withdraw as the system creator")
+wd_ev = [e for e in subject_audit("WorkItem", systask["taskRef"])
+         if e["eventType"] == "TASK_WITHDRAWN"]
+check("a system principal's withdraw is stamped SYSTEM/engine",
+      len(wd_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in wd_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in wd_ev]))
+
+# send-back: the same, via the assignee arm (a system-owned task sent back by its owner).
+st, sbsys = create_task(assignee=SYS, task_type="SYS_REWORK",
+                        subject_ref=f"SYSSB-{SUF}", actor=SYS)
+sbsys = must(st, sbsys, "system-owned task for send-back")
+st, sb2 = call("POST", f"/workflow/api/tasks/{sbsys['taskRef']}/send-back",
+               {"note": "returned by the system owner"}, actor=SYS)
+must(st, sb2, "send-back as the system owner")
+sb_ev = [e for e in subject_audit("WorkItem", sbsys["taskRef"])
+         if e["eventType"] == "TASK_SENT_BACK"]
+check("a system principal's send-back is stamped SYSTEM/engine",
+      len(sb_ev) >= 1
+      and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
+              and e["detail"].get("principal") == SYS for e in sb_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in sb_ev]))
+sb_rows = [e for e in must(*call("GET", f"/workflow/api/tasks/{sbsys['taskRef']}/timeline"),
+                           "system send-back timeline") if e["event"] == "SENT_BACK"]
+check("its timeline row carries the same SYSTEM actorType the stamp now does",
+      len(sb_rows) >= 1 and all(e["actorType"] == "SYSTEM" for e in sb_rows),
+      str([(e.get("event"), e.get("actorType")) for e in sb_rows]))
 
 
 print(f"\n==== casework e2e: {PASS} passed, {FAIL} failed ====")
