@@ -172,11 +172,27 @@ public class PrintService {
 
     // ------------------------------------------------------------- HTML assembly (unchanged output)
 
-    /** Assemble the print-optimised standalone HTML for a generated document (byte-identical). */
+    /**
+     * Assemble the print-optimised standalone HTML for a generated document.
+     *
+     * <h2>Attribution</h2>
+     * <p>The governance chips and the flow line follow {@link GeneratedDocument#isModelAuthored()}
+     * — whether a model actually wrote any clause text in this document — not {@code advisory},
+     * which is {@code true} on every generated document and so carried no information about model
+     * involvement at all. Document generation calls no model; only an {@code addClause} polish that
+     * really ran can put model prose in the body. A PDF is the most durable artefact the platform
+     * emits, so an "AI-DRAFTED" chip on a deterministically-assembled template is a false claim that
+     * outlives every screen it was copied from.</p>
+     */
     private String documentHtml(GeneratedDocument d, boolean confirmed) {
+        boolean modelAuthored = d.isModelAuthored();
         StringBuilder gov = new StringBuilder();
-        if (d.isAdvisory() && !confirmed) {
-            gov.append(chip("ai", "AI-DRAFTED &middot; ADVISORY"));
+        if (!confirmed) {
+            gov.append(modelAuthored
+                    ? chip("ai", "AI-POLISHED CLAUSE TEXT &middot; ADVISORY")
+                    : chip("det", "TEMPLATE-ASSEMBLED &middot; NO MODEL CALL &middot; ADVISORY"));
+        } else if (modelAuthored) {
+            gov.append(chip("ai", "AI-POLISHED CLAUSE TEXT &middot; ADVISORY"));
         }
         if (confirmed) {
             gov.append(chip("human", "HUMAN-CONFIRMED"));
@@ -196,16 +212,30 @@ public class PrintService {
                     + "named human confirms it (maker &ne; checker) via Document Generation.</div>");
         }
 
+        String assembler = modelAuthored
+                ? "AI POLISHES CLAUSE TEXT"
+                : "TEMPLATE ASSEMBLES (no model call)";
         String flow = confirmed
-                ? "AI ASSEMBLES &rarr; HUMAN CONFIRMS &rarr; RENDERED (figures unchanged)"
-                : "AI ASSEMBLES &rarr; awaiting HUMAN CONFIRM";
+                ? assembler + " &rarr; HUMAN CONFIRMS &rarr; RENDERED (figures unchanged)"
+                : assembler + " &rarr; awaiting HUMAN CONFIRM";
 
         return standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml());
     }
 
-    /** Assemble the print-optimised standalone HTML for a credit proposal (byte-identical). */
+    /**
+     * Assemble the print-optimised standalone HTML for a credit proposal.
+     *
+     * <h2>Attribution</h2>
+     * <p>The AI chip follows {@link CreditProposal#isLlmDrafted()} — the observation the generating
+     * run recorded on the row (its executive narrative or one of the qualitative section builders
+     * actually got prose from a model), the same flag its {@code CREDIT_PROPOSAL_GENERATED} stamp
+     * follows. On the shipped provider=none default every section is rendered by deterministic Java,
+     * so the rendering says so instead of printing "AI-ASSEMBLED" onto a PDF a client keeps.</p>
+     */
     private String proposalHtml(String reference, CreditProposal p, String title) {
-        String gov = chip("ai", "AI-ASSEMBLED &middot; GROUNDED")
+        String gov = (p.isLlmDrafted()
+                        ? chip("ai", "AI-DRAFTED NARRATIVE &middot; GROUNDED")
+                        : chip("det", "DETERMINISTICALLY ASSEMBLED &middot; NO MODEL CALL"))
                 + chip("human", "HUMAN SIGNS")
                 + chip("det", "DETERMINISTIC FIGURES &middot; QUOTED VERBATIM");
 
@@ -219,7 +249,10 @@ public class PrintService {
                 + "authority signs the proposal — AI cannot approve.</div>");
 
         return standalone(title, gov, meta.toString(),
-                "AI ASSEMBLES (grounded) &rarr; HUMAN SIGNS &rarr; RENDERED (figures unchanged)", p.getHtml());
+                (p.isLlmDrafted()
+                        ? "AI DRAFTS NARRATIVE (grounded)"
+                        : "ENGINE ASSEMBLES (grounded, no model call)")
+                        + " &rarr; HUMAN SIGNS &rarr; RENDERED (figures unchanged)", p.getHtml());
     }
 
     /**

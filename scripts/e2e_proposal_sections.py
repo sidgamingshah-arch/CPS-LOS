@@ -241,5 +241,15 @@ check("every event on this trail carries a populated actorType from the known vo
       and all(e.get("actorType") in ("HUMAN", "AI", "SYSTEM", "EXTERNAL") for e in prop_aud),
       str(sorted({str(e.get("actorType")) for e in prop_aud})))
 
+# The same observation must survive onto the ROW, not just the event: the print / PDF renderer
+# reads the stored proposal long after the generating request is gone, and without this it could
+# only guess (it used to print an "AI-ASSEMBLED" chip on every proposal, forever).
+st, prop_row = call("GET", f"/decision/api/decisions/{ref}/credit-proposal")
+die_if_none("latest proposal row", prop_row)
+check("the persisted proposal records llmDrafted=false — no section was model-drafted",
+      prop_row.get("llmDrafted") is False, str(prop_row.get("llmDrafted")))
+# (The print / PDF rendering of this same proposal is asserted by e2e_docpdf, the suite that owns
+# the print endpoints: its chip row must follow this very flag.)
+
 print(f"\n== proposal-sections e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

@@ -1358,8 +1358,26 @@ st, propc = call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generat
 check("proposal regenerated after commentary confirm", st == 200 and "markdown" in (propc or {}), f"{st}")
 pmd = (propc or {}).get("markdown", "")
 snippet = fin["narrative"].strip()[:40]
-check("confirmed AI commentary is woven INTO the credit proposal (not a separate module)",
-      "AI commentary — human-confirmed" in pmd and snippet in pmd, snippet)
+check("confirmed advisory commentary is woven INTO the credit proposal (not a separate module)",
+      "Advisory commentary — human-confirmed" in pmd and snippet in pmd, snippet)
+# ATTRIBUTION of the woven block. It used to print "Advisory narrative drafted by AI and confirmed
+# by a named human" for every CONFIRMED row. On the shipped provider=none default CommentaryService
+# composes that prose with its deterministic draftXxx() builders and stamps COMMENTARY_DRAFTED
+# SYSTEM/engine, so the proposal — the document a client and an examiner actually read — was
+# asserting a model decision the trail already denies. Each block now follows the drafting run's own
+# observation, persisted on the row (ProposalCommentary.llmDrafted). These fail if the
+# unconditional claim comes back.
+check("the commentary row records the no-model observation of the run that drafted it",
+      conf.get("llmDrafted") is False, str(conf.get("llmDrafted")))
+check("the woven block states the narrative was composed deterministically, no model called",
+      "composed deterministically — no model was called" in pmd,
+      pmd[pmd.find("Advisory commentary"):][:320])
+check("the woven block labels the confirmed section with what actually drafted it, and its reviewer",
+      "deterministically composed, confirmed by credit.officer" in pmd,
+      pmd[pmd.find("Advisory commentary"):][:320])
+check("no AI-authorship claim survives anywhere in the proposal's commentary block",
+      "drafted by AI" not in pmd and "AI-drafted, confirmed by" not in pmd,
+      pmd[pmd.find("Advisory commentary"):][:320])
 # The authoritative rating is untouched by weaving in the advisory commentary.
 st, grade_after = call("GET", f"/risk/api/risk/{ref}")
 check("authoritative grade UNCHANGED after commentary woven into proposal",

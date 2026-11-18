@@ -167,7 +167,7 @@ public class GroupInsightsService {
                 exposureByCcy, weightedPd, weightedRaroc, lowestGrade, highestGrade,
                 concentrations, callouts,
                 gg.grade(), gg.method(), gg.basis(), gg.contributions(),
-                members, narrative, true);
+                members, narrative, llmDrafted, llmDrafted ? groupDraft.model() : null, true);
 
         Map<String, Object> giDetail = new LinkedHashMap<>();
         giDetail.put("memberCount", members.size());

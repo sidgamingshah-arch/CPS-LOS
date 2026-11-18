@@ -26,6 +26,9 @@ then TWENTY more advisory capabilities across all five capability-hosting servic
   portfolio    : ews-narrative
   decision     : cpt-draft · proposal-draft · group-insights · covenant-extract ·
                  covenant-certificate · docgen-clause
+                 (+ the combined GROUP PROPOSAL, which is not a capability of its own: it embeds
+                 group-insights' narrative, so its event and its provenance block must follow that
+                 run's observation rather than a constant)
 
 For each the suite proves (a) the model was actually called in CONFIGURED mode (and never in
 DEFAULT mode), (b) the model's text landed in the advisory field (or, for label/json capabilities,
@@ -809,6 +812,33 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         ((gi or {}).get("memberCount"), (gi or {}).get("weightedAveragePd"), (gi or {}).get("groupGrade")))
     aud("group-insights", dec, "Group", gref, "GROUP_INSIGHTS_GENERATED", capability="group-insights")
 
+    # ---- decision: the COMBINED GROUP PROPOSAL embeds that narrative in a PERSISTED artefact ----
+    # generateForGroup runs the insights above as its own first statement and embeds the resulting
+    # narrative verbatim into the document it saves, so its event must follow the same observation.
+    # It used to stamp audit.engine with a hard-coded modelCall:false, which in THIS mode is a false
+    # NEGATIVE: model prose inside a document whose own generation event denies a model was
+    # involved. Only this suite can see that branch, because only this suite configures a provider.
+    c0 = mock_calls()
+    st, gprop = call(dec, "POST", f"/api/decisions/groups/{gref}/combined-proposal/generate",
+                     None, actor="credit.ops")
+    c1 = mock_calls()
+    check(f"{tag}: combined group proposal generated", st == 200 and (gprop or {}).get("markdown"),
+          f"{st} {str(gprop)[:120]}")
+    called("group-proposal", c0, c1)
+    gmd = (gprop or {}).get("markdown") or ""
+    if conf:
+        check("configured: the group proposal embeds the MODEL narrative and names it in its provenance",
+              has_marker(gmd) and "advisory narrative model-drafted by mock-llm-model" in gmd, gmd[-340:])
+        check("configured: the persisted group-proposal row records llmDrafted=true",
+              (gprop or {}).get("llmDrafted") is True, str((gprop or {}).get("llmDrafted")))
+    else:
+        check("none: the group proposal is deterministic and its provenance says no model was called",
+              MARKER not in gmd and "no model was called" in gmd, gmd[-340:])
+        check("none: the persisted group-proposal row records llmDrafted=false",
+              (gprop or {}).get("llmDrafted") is False, str((gprop or {}).get("llmDrafted")))
+    aud("group-proposal", dec, "Group", gref, "GROUP_CREDIT_PROPOSAL_GENERATED",
+        capability="proposal-generator")
+
     # ---- decision: covenant-extract (json; candidates validated + stay a DRAFT suggestion) ----
     cov_text = "The borrower shall maintain a DSCR of at least 1.40x, tested quarterly."
     c0 = mock_calls()
@@ -865,6 +895,22 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     else:
         check("none: docgen-clause uses the analyst custom text verbatim (no marker)",
               clause.get("text") == clause_text, f"{clause.get('text')!r}")
+    # The PERSISTED body must carry the same observation as the stamp: renderHtml's footer used to
+    # say "AI-drafted document" on every render, including the template-only generation above that
+    # calls no model at all. It now follows the clause row, which addClause marks llmDrafted only
+    # when the polish really answered — so this flips with the mode, in both directions.
+    doc_html = (doc2 or {}).get("html") or ""
+    if conf:
+        check("configured: the polished clause row carries llmDrafted + the model, and the footer says AI-polished",
+              clause.get("llmDrafted") is True and clause.get("llmModel") == "mock-llm-model"
+              and "Contains AI-polished clause text" in doc_html,
+              f"{clause.get('llmDrafted')}/{clause.get('llmModel')} {doc_html[-200:]}")
+    else:
+        check("none: the clause row claims no model and the footer says template-assembled, no model call",
+              "llmDrafted" not in clause and "no model was called" in doc_html
+              and "AI-polished" not in doc_html, f"{clause} {doc_html[-200:]}")
+    check(f"{tag}: the footer keeps the human-confirm half of the claim, which is true either way",
+          "non-binding until human-confirmed" in doc_html, doc_html[-200:])
     aud("docgen-clause", dec, "GeneratedDocument", str(docgen_id), "DOCUMENT_CLAUSE_ADDED", capability="doc-generator")
 
     if conf:
