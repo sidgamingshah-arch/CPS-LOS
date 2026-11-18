@@ -194,7 +194,14 @@ def make_deal(tag, *, sector, segment="MID_CORPORATE", facility="TERM_LOAN",
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm",
                actor="credit.officer"), f"confirm spread {tag}")
     must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {tag}")
-    must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"),
+    # `cro`, not `credit.officer`. This fixture deliberately VARIES requestedAmount across its
+    # obligors so the EXPOSURE_BAND selection criterion has something to discriminate on, and the
+    # scoring-approval policy routes the larger exposures to CREDIT_COMMITTEE authority or higher —
+    # so a credit.officer confirm 403s on exactly the deals the suite needs most. The rating's
+    # confirmer is immaterial to precedent retrieval (which reads CreditDecision.rationale and
+    # CommitteeVote.rationale), and `cro` sits above every band this fixture can produce; the rater
+    # is analyst.user, so the maker/checker split still holds.
+    must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="cro"),
          f"confirm rating {tag}")
     return ref, cp
 
@@ -390,7 +397,13 @@ check("every published criterion appears in the response's own selection rule",
       str([c["criterion"] for c in rule]))
 check("each published criterion states its rule and the subject value it compared against",
       len(rule) >= 1 and all(c["rule"] and len(c["rule"]) > 20 and c["subjectValue"] for c in rule),
-      str([c["criterion"] for c in rule if not c.get("rule") or not c.get("subjectValue")]))
+      # The detail must be able to NAME every way the assertion above can fail, including the
+      # length bar — it could only report a MISSING rule, so a rule that was present but too terse
+      # failed with an empty detail and had to be hunted by hand. A failure message that cannot
+      # name the failing item is a defect in the suite.
+      str([(c["criterion"], len(c.get("rule") or ""), c.get("subjectValue")) for c in rule
+           if not c.get("rule") or len(c.get("rule") or "") <= 20 or not c.get("subjectValue")]
+          or f"selectionRule had {len(rule)} entries"))
 
 check("selection is declared deterministic and as a sort, not a relevance rank",
       s["selectionMethod"] == "DETERMINISTIC_ATTRIBUTE_MATCH"
@@ -404,9 +417,24 @@ check("retrieval declares itself decision support, not a decision",
 # No field anywhere in the payload may imply a similarity / relevance score: the platform has no
 # full-text index and no vector store, so a score would be a claim the machinery cannot support.
 # Asserted structurally (any such key fails) rather than by pinning the wording of the disclaimer.
-blob = json.dumps(s).lower()
-banned = [w for w in ("similarityscore", "relevancescore", "semanticscore", "embedding",
-                      "vectorscore", "cosine") if w in blob]
+# Scans the payload's FIELD NAMES, not its prose. The service's own selectionBasis and
+# governanceNote say in words that "no semantic search, no embedding and no vector retrieval is
+# performed" — a denial, and the strongest statement in the response — and a substring scan over
+# serialised values flagged that denial as the violation. A field CALLED similarityScore is the
+# defect; a sentence saying there is no embedding is the fix.
+def _keys(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield str(k).lower()
+            yield from _keys(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _keys(v)
+
+all_keys = set(_keys(s))
+banned = sorted(k for k in all_keys
+                if any(w in k for w in ("similarity", "relevance", "semantic", "embedding",
+                                        "vector", "cosine", "score")) and k != "modelscore")
 check("no field implies similarity / relevance scoring", not banned, f"found={banned}")
 
 # An unrated subject has no grade band, so one of the eleven published criteria cannot be evaluated.

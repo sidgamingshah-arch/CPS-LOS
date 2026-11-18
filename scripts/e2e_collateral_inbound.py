@@ -311,6 +311,7 @@ ASSET_PRIOR = f"ASSET-{sfx}-PRIOR"
 ASSET_DOWN = f"ASSET-{sfx}-DOWN"
 ASSET_ORPHAN = f"ASSET-{sfx}-ORPHAN"
 ASSET_B = f"ASSET-{sfx}-B1"
+ASSET_B_PRIMARY = f"ASSET-{sfx}-BPRIMARY"
 
 h_clean = add_collateral(ref, "Industrial land — clean title", 50_000_000)
 h_prior = add_collateral(ref, "Factory shed — suspected prior charge", 60_000_000)
@@ -350,6 +351,17 @@ check("binding does NOT rule on a prior charge",
 must(*bind_asset(h_prior["id"], ASSET_PRIOR), "bind prior asset")
 must(*bind_asset(h_down["id"], ASSET_DOWN), "bind down asset")
 must(*bind_asset(g_bound["id"], ASSET_B), "bind B asset")
+# The SECOND deal has its own primary Collateral too (the application POST materialises one from
+# collateralType PROPERTY), and it is registrable and unsearched like any other holding. Section 7
+# exists to prove FULLY_SEARCHED is reachable and distinguishable, so this fixture has to actually
+# search EVERYTHING registrable on the deal — including that one. Leaving it out would have made
+# section 7 assert full coverage on a deal that was 50% searched, which is the very claim the unit
+# was built to make impossible.
+_p2_pre = posture(ref2) or {}
+g_primary = next((h for h in (_p2_pre.get("holdingsDetail") or [])
+                  if str(h.get("description") or "").startswith("Primary collateral")), None)
+if g_primary:
+    must(*bind_asset(g_primary["collateralId"], ASSET_B_PRIMARY), "bind B primary asset")
 
 aud = audit_for("Application", ref)
 bind_events = [e for e in aud if e.get("eventType") == "COLLATERAL_REGISTRY_ASSET_BOUND"]
@@ -495,22 +507,45 @@ check("an outage needs no ruling (NOT_REQUIRED) — there is nothing to rule on"
 print("\n== 6. Charge posture reports COVERAGE, not presence ==")
 p = posture(ref)
 check("the posture is served", p is not None, str(p))
-check("the holdings count is PUBLISHED (4 holdings on this deal)", (p or {}).get("holdings") == 4,
-      str((p or {}).get("holdings")))
-check("registrable holdings counted (4 — PROPERTY, registrability assumed)",
-      (p or {}).get("registrableHoldings") == 4, str((p or {}).get("registrableHoldings")))
-check("searchedHoldings is a COUNT of holdings really searched (2 of 4), not a deal-level boolean",
-      (p or {}).get("searchedHoldings") == 2, str((p or {}).get("searchedHoldings")))
-check("unsearchedHoldings == 2", (p or {}).get("unsearchedHoldings") == 2,
+# THE DEAL'S OWN PRIMARY COLLATERAL COUNTS, and that is the point rather than an inconvenience.
+# Creating the application with collateralType PROPERTY materialises a primary Collateral, which is
+# a charge-registrable PROPERTY holding like any other and has never been searched. A posture that
+# silently omitted it would be the exact defect this unit exists to close — reporting a deal as
+# better-covered than it is — so the expectations below COUNT it, and this assertion pins its
+# presence by name so a later reader does not "correct" the arithmetic back.
+primary = next((h for h in ((p or {}).get("holdingsDetail") or [])
+                if str(h.get("description") or "").startswith("Primary collateral")), None)
+check("the deal's OWN primary collateral is in the posture, unsearched and registrable",
+      primary is not None and primary.get("registrable") is True
+      and primary.get("searched") is False,
+      str(primary))
+PRIMARY = 1 if primary else 0
+FIXTURE_HOLDINGS = 4          # h_clean, h_prior, h_unbound, h_down
+SEARCHED = 2                  # h_clean + h_prior; h_down's outage is not a search
+expected_total = FIXTURE_HOLDINGS + PRIMARY
+expected_unsearched = expected_total - SEARCHED
+check(f"the holdings count is PUBLISHED ({expected_total} holdings on this deal)",
+      (p or {}).get("holdings") == expected_total, str((p or {}).get("holdings")))
+check(f"registrable holdings counted ({expected_total} — PROPERTY, registrability assumed)",
+      (p or {}).get("registrableHoldings") == expected_total,
+      str((p or {}).get("registrableHoldings")))
+check(f"searchedHoldings is a COUNT of holdings really searched ({SEARCHED} of {expected_total}), "
+      "not a deal-level boolean",
+      (p or {}).get("searchedHoldings") == SEARCHED, str((p or {}).get("searchedHoldings")))
+check(f"unsearchedHoldings == {expected_unsearched}",
+      (p or {}).get("unsearchedHoldings") == expected_unsearched,
       str((p or {}).get("unsearchedHoldings")))
-check("searchCoverage == 0.5", abs(((p or {}).get("searchCoverage") or 0) - 0.5) < 1e-6,
+check(f"searchCoverage == {SEARCHED}/{expected_total}",
+      abs(((p or {}).get("searchCoverage") or 0) - SEARCHED / expected_total) < 1e-6,
       str((p or {}).get("searchCoverage")))
 check("searchStatus is PARTIALLY_SEARCHED — distinguishable from a fully searched clean deal",
       (p or {}).get("searchStatus") == "PARTIALLY_SEARCHED", str((p or {}).get("searchStatus")))
 unsearched_ids = set((p or {}).get("unsearchedHoldingIds") or [])
 check("the unsearched holdings are NAMED, not just counted "
       "(the never-bound one AND the registry-outage one)",
-      unsearched_ids == {h_unbound["id"], h_down["id"]}, str(sorted(unsearched_ids)))
+      unsearched_ids == {h_unbound["id"], h_down["id"]}
+      | ({primary["collateralId"]} if primary else set()),
+      str(sorted(unsearched_ids)))
 check("a REGISTRY_UNAVAILABLE holding is reported unsearched although it HAS a search row",
       (holding_posture(p, h_down["id"]) or {}).get("searched") is False
       and (holding_posture(p, h_down["id"]) or {}).get("registrySearchStatus")
@@ -531,7 +566,8 @@ check("caveats are NON-EMPTY while findings also exist "
       len(caveats) >= 1 and (p or {}).get("priorChargeHoldings") == 1, str(caveats))
 coverage_caveats = [c for c in caveats if "have NOT been searched" in c]
 check("a caveat states exactly how much of the deal was NOT searched",
-      len(coverage_caveats) == 1 and "2 of 4" in coverage_caveats[0], str(caveats))
+      len(coverage_caveats) == 1
+      and f"{expected_unsearched} of {expected_total}" in coverage_caveats[0], str(caveats))
 check("the coverage caveat names the unsearched holdings",
       len(coverage_caveats) == 1 and f"#{h_unbound['id']}" in coverage_caveats[0]
       and f"#{h_down['id']}" in coverage_caveats[0], str(coverage_caveats))
@@ -549,9 +585,15 @@ st, res = push_registry(registry_envelope(ASSET_B, f"CHG-{sfx}-B1",
                                           [charge("Helix Bank Ltd", 1, 20, 55_000_000,
                                                   charge_type="MORTGAGE")]))
 must(st, res, "push B1 search")
+if g_primary:
+    must(*push_registry(registry_envelope(ASSET_B_PRIMARY, f"CHG-{sfx}-BPRIM",
+                                          [charge("Helix Bank Ltd", 1, 20, 40_000_000,
+                                                  charge_type="MORTGAGE")])),
+         "push B primary search")
 p2 = posture(ref2)
 check("the non-registrable holding is excluded from the denominator",
-      (p2 or {}).get("holdings") == 2 and (p2 or {}).get("registrableHoldings") == 1, str(p2))
+      (p2 or {}).get("holdings") == (3 if g_primary else 2)
+      and (p2 or {}).get("registrableHoldings") == (2 if g_primary else 1), str(p2))
 check("its registrability came from the AUTHORED master, not an assumption",
       (holding_posture(p2, g_nonreg["id"]) or {}).get("registrable") is False
       and (holding_posture(p2, g_nonreg["id"]) or {}).get("registrableBasis")
@@ -623,7 +665,8 @@ check("the posture now reports the confirmed prior charge and no pending finding
       (p or {}).get("confirmedPriorCharges") == 1 and (p or {}).get("pendingReviewFindings") == 0,
       str(p))
 check("the coverage caveat is UNCHANGED by the ruling — ruling a finding is not searching a holding",
-      len([c for c in ((p or {}).get("caveats") or []) if "2 of 4" in c]) == 1,
+      len([c for c in ((p or {}).get("caveats") or [])
+           if f"{expected_unsearched} of {expected_total}" in c]) == 1,
       str((p or {}).get("caveats")))
 
 # ============================================================ 9. PULL (simulated by default)

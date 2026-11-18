@@ -55,7 +55,25 @@ public class InboundMailAttachment {
     private String sha256;
 
     /** The raw attachment bytes, held in quarantine until a named human promotes them. */
-    @Lob
+    /**
+     * The quarantined attachment bytes.
+     *
+     * <p><b>No {@code @Lob}.</b> Hibernate maps {@code @Lob byte[]} to a JDBC BLOB and reads it
+     * back with {@code ResultSet.getBlob()}, which the SQLite JDBC driver does not implement — so
+     * every read of this row failed with "Could not extract column [2] from JDBC ResultSet [not
+     * implemented by SQLite JDBC driver]" and the accept gate 500ed. A plain {@code byte[]} maps to
+     * the same {@code blob} column the migration declares and is read with {@code getBytes()},
+     * which the driver does implement. The {@code @Lob}s elsewhere in this codebase are all on
+     * {@code String} fields (CLOB, read with {@code getString()}), which is why none of them trip
+     * this.</p>
+     *
+     * <p>Note the house precedent this deliberately does not follow: the DMS keeps document content
+     * OUT of the row entirely ({@code StoredDocument} holds metadata and the bytes live in the
+     * document store). That is the better long-term shape here too, and worth taking when the
+     * quarantine buffer grows past small attachments — but it is a bigger change than this seam
+     * needs, and the bytes must survive until the named human either promotes them into the DMS or
+     * discards them.</p>
+     */
     @Column(name = "content")
     private byte[] content;
 

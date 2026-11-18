@@ -433,9 +433,19 @@ public class PrecedentRetrievalService {
             case JURISDICTION_MISMATCH ->
                     "Same regulatory jurisdiction. A decision taken under different rule packs was "
                     + "bound by different limits, capital treatment and delegated authority.";
-            case SEGMENT_MISMATCH -> "Same customer segment.";
-            case SECTOR_MISMATCH -> "Same industry sector.";
-            case FACILITY_TYPE_MISMATCH -> "Same facility type.";
+            case SEGMENT_MISMATCH ->
+                    "Same customer segment. Segment selects both the scoring model and the financial "
+                    + "template a deal was assessed under, so a decision taken in another segment was "
+                    + "reached on a different scorecard and a different chart of accounts.";
+            case SECTOR_MISMATCH ->
+                    "Same industry sector. Sector drives the resolved model and the peer cohort a "
+                    + "borrower was judged against, so the same figures carry different weight in a "
+                    + "different sector.";
+            case FACILITY_TYPE_MISMATCH ->
+                    "Same facility type, matched on the canonical vocabulary so an alias (LC, BG) "
+                    + "meets its canonical form. Facility type decides the conditions precedent, the "
+                    + "credit-conversion factor and the fund/non-fund classification, so a decision "
+                    + "on another product answered a different question.";
             case CURRENCY_MISMATCH ->
                     "Same currency. Amounts are not comparable across currencies, so neither is the "
                     + "size band derived from them.";
