@@ -198,3 +198,40 @@ to confirm which `helix-common` a service actually embeds. Piping a class file t
 `/dev/stdin` produces NO output in this environment — so the check reads as "my change was not
 deployed" exactly when it was, which is the opposite of the conclusion the recipe exists to let you
 draw safely. Extract to a real file instead and `javap` that. Fixed in CLAUDE.md.
+
+
+---
+
+## The lesson this file exists to carry: a list-shaped brief produces list-shaped fixes
+
+Four units, three rounds, one pattern. Every unit fixed the sites it was *named* and left the same
+defect standing **in the same file**, usually within a few lines:
+
+| What was fixed | What was left, where |
+|---|---|
+| `CreditProposalService`'s commentary claim (line 455) | the headline provenance bullet (line 835) asserting "AI-assisted" on **every** proposal in every format |
+| `Committee.tsx`'s `GovFlow` (line 130) | the button on **line 131** reading "Generate sanction letter (AI draft)" |
+| `WorkflowEngine.record()`'s stamp | `materialise`'s, **two methods above the resolver's own helper** |
+| `TaskController`'s "never trust the body" instinct | its own second, divergent copy of the rule |
+| `spreadFromExtraction`'s cell provenance | the period caption `AI-DRAFT`, **nine lines below** the flag that would make it truthful |
+| the collateral `extractedBy` literal | the byte-identical covenant one, in another service |
+
+A false-attribution claim is a **CLASS**, not a set of coordinates. Briefing it as a checklist gets
+the checklist done and nothing more — which is a flaw in the brief, not in the units, and it
+repeated until the brief changed. Sweep the file for the class; cite the list only as examples.
+
+Two corollaries worth keeping:
+
+**An assertion can certify the defect.** `e2e_llm` asserted
+`extractedBy.startswith("ai:")` *unconditionally*, pinning a literal the service wrote on every run
+including from the deterministic fallback parser. It looked like coverage and was locking the lie
+in. An assertion that passes on both the fixed and the broken code is worse than none, because it
+is counted.
+
+**The mirror is the same defect.** Three separate fixes in this round over-corrected into
+under-claiming — hard-coding the deterministic lane on two-branch UI paths, computing a document's
+`llmDrafted` without looking at the commentary woven into it, stamping `engine:` in a parser that
+runs on both branches. Recording SYSTEM for work a model really did hides a real model decision
+exactly as recording AI invents one. Every provenance fix needs an assertion **per branch**, or it
+closes one direction and opens the other. The certificate case proves the rule: the per-branch
+assertion was written minutes before it failed, and what it caught was the fix shipping beside it.
