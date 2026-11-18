@@ -91,11 +91,17 @@ public class WorkflowController {
                                     @RequestBody(required = false) AdvanceRequest body,
                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
         // Same rule as advance(): the declared actorType is cross-checked and discarded, never
-        // persisted. helix-common's WorkflowClient.record(..) still SENDS one (no production caller
-        // uses that method today — only materialise() is wired), so a strangler caller that sends a
-        // type disagreeing with its own principal now gets a 403 it logs and skips: the stage goes
-        // unrecorded rather than recorded under a false actorType. Such a caller should stop sending
-        // actorType; the server derives it.
+        // persisted. The field stays on the request record for BACKWARD COMPATIBILITY with any
+        // out-of-tree caller; helix-common's WorkflowClient.record(..) no longer has an actorType
+        // parameter at all, precisely because that client swallows-and-logs — a caller sending a
+        // type that disagreed with its own principal got a 403 it logged and skipped, so the stage
+        // went UNRECORDED while the call returned normally. The server derives the type; nobody
+        // needs to send it.
+        //
+        // NOT role-gated with ProtectedAction.WORKFLOW_ADVANCE (advance() is — see
+        // WorkflowEngine.requireMayAdvance): record() asserts that a stage HAPPENED, after the
+        // domain service's own gate ran, and its actor is whoever performed that domain act (an
+        // ANALYST who spread the financials, say) rather than the routed approver of the stage.
         String note = body == null ? null : body.note();
         actorTypes.rejectUnprovenClaim(body == null ? null : body.actorType(), actor);
         return engine.record(applicationReference, stageKey, note, actor);

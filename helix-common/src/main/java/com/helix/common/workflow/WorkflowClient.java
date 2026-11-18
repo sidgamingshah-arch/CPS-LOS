@@ -49,12 +49,20 @@ public class WorkflowClient {
         }
     }
 
-    /** Record that a stage happened (best-effort, idempotent on already-COMPLETE). */
-    public void record(String applicationReference, String stageKey, String actorType,
-                       String actor, String note) {
+    /**
+     * Record that a stage happened (best-effort, idempotent on already-COMPLETE).
+     *
+     * <p>There is deliberately NO {@code actorType} parameter. The workflow service derives the
+     * type from the request's principal ({@code ActorTypeResolver}) and REFUSES 403 a declared
+     * type that contradicts that derivation — and this client swallows-and-logs every failure, so
+     * a caller that passed a disagreeing type would have had its stage silently NOT recorded while
+     * its own call returned normally. The parameter existed, no production caller ever set it, and
+     * the only thing it could still do was turn a successful record into an invisible no-op. The
+     * body therefore carries the note alone; {@code X-Actor} is the whole of the identity claim.</p>
+     */
+    public void record(String applicationReference, String stageKey, String actor, String note) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("actorType", actorType);
             body.put("note", note);
             client.post().uri("/api/workflow/instances/{r}/stages/{k}/record",
                             applicationReference, stageKey)

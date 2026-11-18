@@ -159,13 +159,19 @@ public class GroupIdentificationService {
         CounterpartyGroup current = subject.getGroupId() == null ? null
                 : groupById.get(subject.getGroupId());
 
+        // Computed HERE, before the result, so the response can publish the same observation the
+        // audit stamp below uses. `llmModels` is appended to inside draftGroupRationales /
+        // draftSiblingRationales above and ONLY on a usable LlmResult, so it is read after the
+        // calls that could fill it — never inferred from which provider is configured.
+        boolean modelDrafted = !llmModels.isEmpty();
+
         GroupSuggestionResult result = new GroupSuggestionResult(
                 subject.getId(), subject.getReference(), subject.getLegalName(),
                 subject.getGroupId(),
                 current == null ? null : current.getReference(),
                 groupOut, siblingOut, recommendation,
                 topScore,
-                true);
+                true, modelDrafted);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("recommendation", recommendation);
@@ -181,7 +187,6 @@ public class GroupIdentificationService {
         // a model decision on the shipped provider=none default. Note what this does NOT soften:
         // the candidates, similarity scores, recommendation and topScore were always deterministic,
         // and a named human still tags the group.
-        boolean modelDrafted = !llmModels.isEmpty();
         if (modelDrafted) {
             detail.put("llmDrafted", true);
             detail.put("llmModel", llmModels.get(llmModels.size() - 1));

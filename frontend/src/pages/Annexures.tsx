@@ -116,13 +116,20 @@ export default function Annexures() {
       await annexures.updateSections(a.annexureRef, { sections: cellsFromEdits(), aiDraft: true, hint }, actor);
       const refreshed = await annexures.get(a.annexureRef);
       const filled = new Set(aiDrafted);
+      let newly = 0;
       emptyBefore.forEach((k) => {
         const cell: any = (refreshed.sections || {})[k];
         const content = cell && typeof cell === "object" ? cell.content : cell;
-        if (content && String(content).trim()) filled.add(k);
+        if (content && String(content).trim()) { filled.add(k); newly += 1; }
       });
       setAiDrafted(filled);
-      ok("AI drafted empty sections (advisory — review before submit)");
+      // The per-section chip already follows the run (a section comes back filled only when a
+      // model returned text — draftEmptySections has no deterministic fallback), but this toast
+      // announced "AI drafted" unconditionally, including on the shipped provider=none default
+      // where nothing was drafted at all. The message now follows the same observation the chips do.
+      ok(newly > 0
+        ? `AI drafted ${newly} empty section(s) (advisory — review before submit)`
+        : "No model is configured, or it returned nothing — the empty sections are yours to write");
     } catch (e: any) { fail(e); }
   }
   async function submit() {

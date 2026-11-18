@@ -501,6 +501,29 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
             check(f"none: {name} has no LLM marker (deterministic/absent)",
                   (text is None) or (isinstance(text, str) and MARKER not in text), repr(text)[:100])
 
+    def published(name, flag):
+        """
+        The RESPONSE's own `llmDrafted`, asserted per branch (D7).
+
+        The audit detail already follows the branch that ran; what nothing asserted was that the
+        object a SCREEN receives does too. Six advisory responses carried only `advisory` — true on
+        every response, so it says nothing about model involvement — which left the chip no honest
+        way to label the lane and forced it to hard-code one: AI (false on the shipped
+        `provider: none` default) or DETERMINISTIC (false on a configured deployment). Both are the
+        same defect, so both arms are asserted here.
+
+        `flag is False` rather than `not flag` on purpose: the PRE-FIX state is the field being
+        ABSENT, which `.get()` returns as None, and `not None` is True. An assertion that passed on
+        the broken code as well as the fixed code would be counted as coverage while certifying the
+        defect — which is the exact mistake the `extractedBy.startswith("ai:")` assertion made.
+        """
+        if conf:
+            check(f"configured: {name} publishes llmDrafted=true on its OWN response",
+                  flag is True, f"llmDrafted={flag!r}")
+        else:
+            check(f"none: {name} publishes llmDrafted=false (present and false, not absent)",
+                  flag is False, f"llmDrafted={flag!r}")
+
     def inv(name, key, value):
         if conf:
             check(f"configured: {name} byte-identical to the DEFAULT-profile baseline",
@@ -590,6 +613,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     inv("group topScore/recommendation/sibling scores", "group",
         ((gs or {}).get("recommendation"), rnd((gs or {}).get("topScore")),
          sorted(rnd(s.get("score")) for s in sibs)))
+    published("group-identification", (gs or {}).get("llmDrafted"))
     aud("group-identification", cpt, "Counterparty", fam_refs[0], "GROUP_SUGGESTED", capability="group-identification")
 
     # ---- counterparty: ubo-narrative (prose replaces the UBO_RESOLVED audit summary) ----
@@ -651,6 +675,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     called("language-normalise", c0, c1)
     prose("language-normalise", (nz or {}).get("rewritten"))
     inv("normalise target register", "normalise", (nz or {}).get("target"))
+    published("language-normalise", (nz or {}).get("llmDrafted"))
     aud("language-normalise", orig, "Text", "n/a", "TEXT_NORMALISED", capability="language-normalisation")
 
     # ---- origination: translation (prose; only when src != tgt) ----
@@ -664,6 +689,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("translation", (tr or {}).get("translated"))
     inv("translation source/target/confidence", "translate",
         ((tr or {}).get("sourceLanguage"), (tr or {}).get("targetLanguage"), rnd((tr or {}).get("confidence"))))
+    published("translation", (tr or {}).get("llmDrafted"))
     aud("translation", orig, "Text", "n/a", "TEXT_TRANSLATED", capability="translation")
 
     # ---- origination: doc-checks (prose; redraft finding messages, verdict/codes fixed) ----
@@ -682,6 +708,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("doc-checks", " ".join(f.get("message", "") for f in findings) if findings else None)
     inv("doc-checks passed verdict + finding level/code", "docchecks",
         ((chk or {}).get("passed"), sorted([(f.get("level"), f.get("code")) for f in findings])))
+    published("doc-checks", (chk or {}).get("llmDrafted"))
     aud("doc-checks", orig, "Application", light, "DOC_CHECKED", capability="document-checks")
 
     # ---- origination: collateral-extract (json; wrapped fields, stays SUGGESTED) ----
@@ -730,6 +757,14 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     factors = (rag or {}).get("factors") or {}
     prose("rag-narrative", factors.get("narrative"))
     inv("rag band + 0-100 score", "rag", ((rag or {}).get("band"), rnd((rag or {}).get("score"))))
+    published("rag-narrative", (rag or {}).get("llmDrafted"))
+    # RagAssessment is an ENTITY: the flag is a persisted column, so read it back through the
+    # history endpoint the screen actually calls, not only off the POST response.
+    _, rag_hist = call(risk, "GET", f"/api/risk/{ref}/rag")
+    check(f"{tag}: rag history returns the assessment just written",
+          isinstance(rag_hist, list) and len(rag_hist) >= 1, f"{type(rag_hist).__name__} {rag_hist}")
+    published("rag-narrative (persisted column, read back from /rag history)",
+              (rag_hist[0] if isinstance(rag_hist, list) and rag_hist else {}).get("llmDrafted"))
     aud("rag-narrative", risk, "Application", ref, "RAG_ASSESSED", capability="rag-scoring")
 
     # ---- risk: macro-narrative (prose replaces MacroImpactAssessment.rationale) ----
@@ -744,6 +779,12 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     inv("macro stressedPd/pdDeltaBps/direction/notch", "macro",
         (rnd((macro or {}).get("stressedPd")), rnd((macro or {}).get("pdDeltaBps")),
          (macro or {}).get("direction"), rnd((macro or {}).get("notchEstimate"))))
+    published("macro-narrative", (macro or {}).get("llmDrafted"))
+    _, macro_hist = call(risk, "GET", f"/api/risk/{ref}/macro-impact")
+    check(f"{tag}: macro history returns the assessment just written",
+          isinstance(macro_hist, list) and len(macro_hist) >= 1, f"{type(macro_hist).__name__} {macro_hist}")
+    published("macro-narrative (persisted column, read back from /macro-impact history)",
+              (macro_hist[0] if isinstance(macro_hist, list) and macro_hist else {}).get("llmDrafted"))
     aud("macro-narrative", risk, "Application", ref, "MACRO_IMPACT_ASSESSED", capability="macro-impact")
 
     # ---- risk: pricing-narrative (prose on recommended.breakdown; goal-seek numbers fixed) ----
@@ -759,6 +800,7 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         (rnd((opt or {}).get("baselineRate")), rnd((opt or {}).get("baselineRaroc")), (opt or {}).get("achievable"),
          recommended.get("name"), rnd(recommended.get("rate")), rnd(recommended.get("raroc")),
          rnd(recommended.get("feeBps")), rnd(recommended.get("lgdAfterCollateral"))))
+    published("pricing-narrative", (opt or {}).get("llmDrafted"))
     aud("pricing-narrative", risk, "Application", ref, "PRICING_OPTIMISED", capability="pricing-optimiser")
 
     # ---- portfolio: ews-narrative (prose replaces each EwsSignal.rationale) ----
@@ -787,6 +829,24 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     prose("cpt-draft", cpt_md)
     check(f"{tag}: cpt markdown stays grounded in the client name", "Vertex Planning Client Ltd" in (cpt_md or ""),
           (cpt_md or "")[:80])
+    # The PERSISTED provenance column, which Cpt.tsx renders verbatim under "Full CPT". It read
+    # the literal "ai:cpt-generator" on EVERY run, while the same method's rendered provenance
+    # bullet had already been corrected to branch on the narrative — so the column and the artefact
+    # contradicted each other and the screen showed the false one. Asserted as an EQUALITY (not a
+    # startswith) and in both directions, plus the agreement between the two.
+    cpt_gen_by = (cpt_latest or {}).get("generatedBy")
+    if conf:
+        check(f"{tag}: cpt generatedBy follows the run -> ai:cpt-generator",
+              cpt_gen_by == "ai:cpt-generator", f"generatedBy={cpt_gen_by!r}")
+        check(f"{tag}: the rendered provenance bullet AGREES with the column",
+              "AI-assisted narrative" in (cpt_md or ""),
+              "artefact does not claim the AI-assisted narrative the column does")
+    else:
+        check(f"{tag}: cpt generatedBy follows the run -> engine:cpt-generator (NOT 'ai:')",
+              cpt_gen_by == "engine:cpt-generator", f"generatedBy={cpt_gen_by!r}")
+        check(f"{tag}: the rendered provenance bullet AGREES with the column",
+              "no model was called" in (cpt_md or ""),
+              "artefact claims a model while the column says engine:")
     aud("cpt-draft", dec, "Counterparty", cpt_ref, "CPT_GENERATED", capability="cpt-generator")
 
     # ---- decision: proposal-draft (prose woven into the proposal markdown; sections fixed) ----

@@ -31,7 +31,7 @@
 import { useState } from "react";
 import { origination, docIntel, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, MultiFileInput, Select, useAsync, type MultiFileStatus } from "../ui";
+import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, MultiFileInput, ProvenanceBadge, Select, useAsync, type MultiFileStatus } from "../ui";
 
 const FALLBACK_DECLARED_TYPE = "FINANCIAL_STATEMENT";
 
@@ -59,7 +59,10 @@ type NormaliseResponse = {
   original: string;
   rewritten: string;
   notes: string[];
-  advisory: string;
+  advisory: boolean;
+  /** The run's own observation (DocIntelDtos.NormaliseResponse.llmDrafted) — not a guess from
+   *  which provider is configured, and the same flag the TEXT_NORMALISED audit stamp follows. */
+  llmDrafted: boolean;
 };
 type TranslateResponse = {
   sourceLanguage: string;
@@ -67,7 +70,8 @@ type TranslateResponse = {
   original: string;
   translated: string;
   confidence: number;
-  advisory: string;
+  advisory: boolean;
+  llmDrafted: boolean;
 };
 type CheckFinding = { level: "OK" | "INFO" | "WARN" | "ERROR"; code: string; message: string };
 type DocCheckResponse = {
@@ -75,7 +79,10 @@ type DocCheckResponse = {
   classifiedType: string;
   passed: boolean;
   findings: CheckFinding[];
-  advisory: string;
+  advisory: boolean;
+  /** True only when the advisory redraft reworded a finding MESSAGE on this run. `passed` and
+   *  every finding's level/code are deterministic on both branches. */
+  llmDrafted: boolean;
 };
 
 function extractionStatusBadge(status: DocExtraction["status"]) {
@@ -607,7 +614,12 @@ export default function DocIntel() {
               )}
               {checks.advisory && (
                 <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-                  <Badge kind="det">ADVISORY</Badge> {checks.advisory}
+                  {/* Follows THIS response's llmDrafted, so the chip is right on both branches
+                      instead of only on the shipped provider=none default. The detection (which
+                      findings exist, their level + code) and the passed verdict are deterministic
+                      either way; a model may only reword the explanation. */}
+                  <ProvenanceBadge modelDrafted={checks.llmDrafted}
+                    aiLabel="AI-REWORDED · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
                 </div>
               )}
             </>
@@ -677,7 +689,8 @@ export default function DocIntel() {
                 )}
                 {normResult.advisory && (
                   <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    <Badge kind="det">ADVISORY</Badge> {normResult.advisory}
+                    <ProvenanceBadge modelDrafted={normResult.llmDrafted}
+                      aiLabel="AI-REWRITTEN · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
                   </div>
                 )}
               </div>
@@ -727,7 +740,10 @@ export default function DocIntel() {
                 </div>
                 {transResult.advisory && (
                   <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    <Badge kind="det">ADVISORY</Badge> {transResult.advisory}
+                    {/* False whenever source == target: that path returns the text verbatim and
+                        never attempts a call, so it could not have been a model act. */}
+                    <ProvenanceBadge modelDrafted={transResult.llmDrafted}
+                      aiLabel="AI-TRANSLATED · ADVISORY" engineLabel="ADVISORY · GLOSSARY" />
                   </div>
                 )}
               </div>

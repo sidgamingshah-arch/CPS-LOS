@@ -130,7 +130,7 @@ public class PricingOptimiser {
         }
 
         OptimisationResult result = new OptimisationResult(reference, baseline.rate(), baseline.raroc(),
-                target, hurdle, recommended.meetsTarget(), recommended, scenarios, true);
+                target, hurdle, recommended.meetsTarget(), recommended, scenarios, true, llmDrafted);
 
         Map<String, Object> detail;
         if (llmDrafted) {

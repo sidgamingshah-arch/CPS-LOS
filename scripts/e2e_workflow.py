@@ -13,6 +13,15 @@ principal, never a field the caller fills in. A body-declared actorType used to
 be persisted verbatim onto completedByType, the append-only WorkflowTransition
 row and the audit trail, and the humanGate / autonomy=D guards only covered the
 GATED stages — so "AI" was forgeable on every ordinary one.
+
+Third invariant (§4b): WHAT KIND of actor acted is not the same question as WHETHER that actor
+may advance. ProtectedAction.WORKFLOW_ADVANCE existed in helix-common and was enforced NOWHERE
+(`grep -rn WORKFLOW_ADVANCE` hit only the enum), so a second-line principal — COMPLIANCE, say —
+could drive a credit deal through every non-gated stage and be correctly stamped HUMAN the whole
+way. The actorType guards cannot see it: a second-line human IS a human. §4b asserts the gate in
+BOTH directions, and asserts its deliberate scope boundaries (record() is not gated; an AI-agent
+or SYSTEM principal is governed by autonomy, not by a human operational role) so that closing the
+over-permissive direction has not opened an over-RESTRICTIVE one.
 """
 import json
 import sys
@@ -237,14 +246,25 @@ check("INTAKE is COMPLETE with HUMAN actorType + named actor",
 
 print("== 4. Sweep human-gated stages with rotating named humans ==")
 seen_actors = {}
+# Every actor below is a SEEDED ACTOR_ROLE persona that holds a role ProtectedAction
+# .WORKFLOW_ADVANCE permits. That is now load-bearing, not decoration: advance() enforces the
+# gate, and this map previously named "credit.head" and "cad.ops" — neither of which the
+# ACTOR_ROLE master seeds, so both resolved to an EMPTY role set against a healthy directory and
+# would be refused. The seeded holders of those roles are credit.committee (CREDIT_COMMITTEE) and
+# cad.maker (CAD_OPS); §4b asserts the gate directly so this map cannot silently drift back.
+ADVANCE_ACTOR_ROLES = {
+    "rm.user": "RM", "credit.ops": "CREDIT_OPS", "credit.officer": "CREDIT_OFFICER",
+    "credit.committee": "CREDIT_COMMITTEE", "cad.maker": "CAD_OPS",
+}
+
+
 def actor_for(stage_key):
-    # Map stages to plausible named-human actors that exist in the ACTOR_ROLE
-    # master. The point isn't who-by-name but that a HUMAN actor satisfies the
-    # gate; we rotate to also touch the maker-vs-checker neighbourhood.
+    # Map stages to plausible named-human actors that exist in the ACTOR_ROLE master AND hold a
+    # WORKFLOW_ADVANCE role. We rotate to also touch the maker-vs-checker neighbourhood.
     base = {
         "KYC_CDD": "credit.ops", "SPREAD_CONFIRM": "credit.officer",
-        "RATING": "credit.officer", "APPROVAL": "credit.head",
-        "DOCUMENTATION": "cad.ops", "LIMIT_SETUP_BOOKING": "credit.ops",
+        "RATING": "credit.officer", "APPROVAL": "credit.committee",
+        "DOCUMENTATION": "cad.maker", "LIMIT_SETUP_BOOKING": "credit.ops",
         "MONITORING": "credit.officer",
     }
     return base.get(stage_key, "credit.officer")
@@ -260,9 +280,19 @@ for s in remaining:
                  {"stageKey": s["stageKey"], "actorType": actor_type,
                   "note": f"advanced {s['stageKey']}"}, actor=actor)
     if st != 200:
-        # Surface unexpected failure with detail and bail
+        # Surface unexpected failure with detail and bail. A 403 here means the actor map above
+        # named a principal the ACTOR_ROLE directory does not place in a WORKFLOW_ADVANCE role —
+        # which is the gate working, and the map's problem to fix, never the gate's.
         print(f"  ERROR advance {s['stageKey']} as {actor_type}/{actor}: {st} {_}")
         break
+
+# Anti-vacuity for the map above: assert the sweep really did route through named humans whose
+# role the directory recognises, rather than quietly relying on the gate being absent. A count of
+# zero here would also be zero with the whole loop deleted, so the assertion is the NAMES.
+swept_humans = {a for (a, t) in seen_actors.values() if t == "HUMAN"}
+check("every HUMAN actor the sweep used holds a WORKFLOW_ADVANCE role in the ACTOR_ROLE master",
+      len(swept_humans) >= 3 and swept_humans.issubset(set(ADVANCE_ACTOR_ROLES)),
+      f"used={sorted(swept_humans)} permitted={sorted(ADVANCE_ACTOR_ROLES)}")
 
 st, v3 = call("GET", f"/workflow/api/workflow/instances/{ref}")
 v3 = must(st, v3, "view 3")
@@ -276,6 +306,106 @@ check("instance status -> COMPLETED",
 human_completions = sum(1 for s in v3["stages"] if s.get("completedByType") == "HUMAN")
 check("at least 4 stages closed by a HUMAN actor",
       human_completions >= 4, f"{human_completions}")
+
+
+print("== 4b. WORKFLOW_ADVANCE: whether the actor MAY advance, not just what kind it is ==")
+# ProtectedAction.WORKFLOW_ADVANCE shipped in helix-common and was enforced NOWHERE. Everything in
+# §§2-4 and §9 answers "what KIND of principal acted"; none of it answers "may this principal move
+# a credit deal at all". A COMPLIANCE-only actor is a HUMAN, so every guard above waved it through
+# and the trail recorded a correctly-attributed act that should never have been permitted.
+#
+# Both directions are asserted, because refusing a legitimate actor is the same defect mirrored.
+GREF = f"WF-RBAC-{SUF}"
+materialise(GREF)
+g_intake = stage_of(GREF, "INTAKE")
+check("the stage under test is ORDINARY — no humanGate, autonomy != D (so only RBAC can refuse)",
+      g_intake.get("humanGate") is False and g_intake.get("autonomy") != "D"
+      and g_intake["status"] == "IN_PROGRESS",
+      f"gate={g_intake.get('humanGate')} autonomy={g_intake.get('autonomy')} {g_intake.get('status')}")
+
+# ---- (a) refused: the directory recognises these principals and places them outside the action.
+# The status alone is not enough — a 403 could come from the humanGate guard, the autonomy guard or
+# the blank-actor guard. The MESSAGE has to name this gate, or the assertion proves only that
+# something said no.
+for who, why in (("compliance.officer", "second line of defence (COMPLIANCE)"),
+                 ("analyst.user", "recognised, but ANALYST may not ROUTE a deal"),
+                 (f"nobody.unroled.{SUF}", "absent from a healthy ACTOR_ROLE directory")):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{GREF}/advance",
+                   {"stageKey": "INTAKE", "note": "should not be permitted"}, actor=who)
+    check(f"{who} cannot advance an ordinary stage — {why} -> 403",
+          st == 403, f"{st} {err}")
+    check(f"...and the refusal names workflow-advance, not some other guard ({who})",
+          "workflow-advance" in str(err), f"{err}")
+
+g_intake = stage_of(GREF, "INTAKE")
+check("every refused advance left the stage completely untouched",
+      g_intake["status"] == "IN_PROGRESS" and g_intake.get("completedBy") is None
+      and g_intake.get("completedByType") is None,
+      f"{g_intake.get('status')} {g_intake.get('completedBy')} {g_intake.get('completedByType')}")
+gaud = wf_audit(GREF)
+# NOT a bare count of zero: materialise() stamps WORKFLOW_MATERIALISED on this very subject, so the
+# trail is non-empty and the filter is load-bearing — delete it and the assertion fails rather than
+# passing vacuously. The positive control is (b) below, which proves an advance event CAN land here.
+check("the trail exists at all (materialise stamped it), so the filter below means something",
+      len(gaud) >= 1 and any(e["eventType"] == "WORKFLOW_MATERIALISED" for e in gaud),
+      str([e.get("eventType") for e in gaud]))
+check("and NOT ONE advance event reached the append-only trail",
+      not [e for e in gaud if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"],
+      str([(e.get("eventType"), e.get("actor")) for e in gaud]))
+
+# ---- (b) permitted: the SAME stage, the SAME body — only the principal differs. Without this the
+# whole section would pass against a gate that refuses everybody, which is the over-correction.
+st, gadv = call("POST", f"/workflow/api/workflow/instances/{GREF}/advance",
+                {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user")
+must(st, gadv, "advance INTAKE as a principal the directory DOES permit")
+g_intake = stage_of(GREF, "INTAKE")
+check("an RM (a WORKFLOW_ADVANCE role) advances the very stage three others were refused",
+      g_intake["status"] == "COMPLETE" and g_intake["completedBy"] == "rm.user"
+      and g_intake["completedByType"] == "HUMAN",
+      f"{g_intake.get('status')} {g_intake.get('completedBy')} {g_intake.get('completedByType')}")
+gadvs = [e for e in wf_audit(GREF) if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"]
+check("exactly ONE advance reached the trail — the three refusals, none",
+      len(gadvs) == 1 and gadvs[0]["actor"] == "rm.user",
+      str([(e.get("actor"), e.get("actorType")) for e in gadvs]))
+
+# ---- (c) scope boundary: record() is deliberately NOT role-gated. It asserts that a stage
+# HAPPENED, after the domain service's own gate ran, and its actor is whoever performed that domain
+# act. analyst.user is refused above for ADVANCE and must still be able to record the spreading it
+# actually did — gating this too would 403 the analyst for doing the analyst's job, and because
+# WorkflowClient swallows-and-logs it would do so invisibly.
+st, grec = call("POST", f"/workflow/api/workflow/instances/{GREF}/stages/SPREADING/record",
+                {"note": "spread recorded"}, actor="analyst.user")
+must(st, grec, "record SPREADING as the analyst who did it")
+g_spread = stage_of(GREF, "SPREADING")
+check("the SAME principal refused for advance CAN record the stage it performed",
+      g_spread["status"] == "COMPLETE" and g_spread["completedBy"] == "analyst.user"
+      and g_spread["completedByType"] == "HUMAN",
+      f"{g_spread.get('status')} {g_spread.get('completedBy')} {g_spread.get('completedByType')}")
+
+# ---- (d) scope boundary: a SYSTEM principal is not role-gated either. `system.*` / `engine.*` is a
+# NAMESPACE, not a directory record, so the directory has no answer to give — and the autonomy
+# contract is the real control for it, as the second call proves. Denying SYSTEM on an absence of
+# information would break every legitimate system integration.
+SREF = f"WF-RBACSYS-{SUF}"
+materialise(SREF)
+st, sadv = call("POST", f"/workflow/api/workflow/instances/{SREF}/advance",
+                {"stageKey": "INTAKE", "note": "system intake"}, actor="engine.workflow")
+must(st, sadv, "advance an ORDINARY stage as a system principal")
+s_intake = stage_of(SREF, "INTAKE")
+check("a system principal still advances an ordinary stage (role gate does not apply to it)",
+      s_intake["status"] == "COMPLETE" and s_intake["completedByType"] == "SYSTEM",
+      f"{s_intake.get('status')} {s_intake.get('completedByType')}")
+s_gated = next(x for x in must(*call("GET", f"/workflow/api/workflow/instances/{SREF}"),
+                               "view system instance")["stages"] if x.get("humanGate"))
+st, err = call("POST", f"/workflow/api/workflow/instances/{SREF}/advance",
+               {"stageKey": s_gated["stageKey"], "note": "system tries the gate"},
+               actor="engine.workflow")
+check("...and is still refused on a human-gated stage — autonomy is what governs it -> 403",
+      st == 403, f"{st} {err}")
+check("...for the human-gate reason, NOT the role gate (the two guards stay distinguishable)",
+      "human-gated" in str(err) and "workflow-advance" not in str(err), f"{err}")
+# The AI arm of the same carve-out is §10: a directory-recognised AI_AGENT advances INTAKE and is
+# still 403 on a humanGate stage. Not duplicated here.
 
 
 print("== 5. The authoritative invariant: risk grade/pricing unchanged ==")

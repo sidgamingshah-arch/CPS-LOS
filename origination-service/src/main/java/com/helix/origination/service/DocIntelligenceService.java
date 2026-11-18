@@ -710,7 +710,7 @@ public class DocIntelligenceService {
         // toLegal/toPlain rewrite in place and the event is SYSTEM/engine, not AI.
         audit.advisory(llmDrafted, "language-normalisation", "TEXT_NORMALISED", "Text", "n/a",
                 "Rewrote %d chars → %s register (advisory)".formatted(text.length(), tgt), detail);
-        return new NormaliseResponse(tgt, text, out, notes, true);
+        return new NormaliseResponse(tgt, text, out, notes, true, llmDrafted);
     }
 
     @Transactional
@@ -748,7 +748,7 @@ public class DocIntelligenceService {
         // returns the text verbatim, so it could not have been a model act.
         audit.advisory(llmDrafted, "translation", "TEXT_TRANSLATED", "Text", "n/a",
                 "Translated %s→%s (advisory, %.2f)".formatted(src, tgt, conf), detail);
-        return new TranslateResponse(src, tgt, text, translated, conf, true);
+        return new TranslateResponse(src, tgt, text, translated, conf, true, llmDrafted);
     }
 
     // --------------------------------------------------- document checks
@@ -818,7 +818,7 @@ public class DocIntelligenceService {
         // way, so with provider=none nothing about this event is a model output.
         audit.advisory(llmDrafted, "document-checks", "DOC_CHECKED", "Application", ref,
                 "%d finding(s) on %s — advisory".formatted(findings.size(), doc.getFileName()), detail);
-        return new DocCheckResponse(docId, doc.getClassifiedType(), passed, findings, true);
+        return new DocCheckResponse(docId, doc.getClassifiedType(), passed, findings, true, llmDrafted);
     }
 
     // --------------------------------------------------- heuristics (stand-ins for the LLM)
