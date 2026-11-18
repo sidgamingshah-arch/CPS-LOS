@@ -1,6 +1,7 @@
 package com.helix.config.api;
 
 import com.helix.config.entity.MasterRecord;
+import com.helix.config.service.CpConfigValidator;
 import com.helix.config.service.MasterDataService;
 import com.helix.config.service.ModelDefinitionValidator;
 import com.helix.config.service.TemplateFormulaValidator;
@@ -30,23 +31,28 @@ public class MasterController {
     private final MasterDataService masters;
     private final TemplateFormulaValidator formulas;
     private final ModelDefinitionValidator models;
+    private final CpConfigValidator cpConfig;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
-                            ModelDefinitionValidator models) {
+                            ModelDefinitionValidator models, CpConfigValidator cpConfig) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
+        this.cpConfig = cpConfig;
     }
 
     /**
-     * The payload gate for the two master families whose payload IS a deterministic figure path —
-     * formula-carrying templates and scoring-model definitions. Both validators are a no-op for
-     * every other master type, so this is safe to call unconditionally, and both reject (400,
-     * naming the offending key) rather than repair.
+     * The payload gate for the master families whose payload IS a control rather than a label —
+     * formula-carrying templates and scoring-model definitions (the deterministic figure path), and
+     * {@code CP_MASTER} (the pre-disbursement gate's own content: a template that seeds zero
+     * conditions, or two conditions under one code, breaks a drawdown control). Every validator is a
+     * no-op for the types it does not own, so this is safe to call unconditionally, and all of them
+     * reject (400, naming the offending key) rather than repair.
      */
     private void gate(String masterType, String recordKey, Map<String, Object> payload) {
         formulas.validate(masterType, recordKey, payload);
         models.validate(masterType, recordKey, payload);
+        cpConfig.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")
@@ -112,11 +118,13 @@ public class MasterController {
     @PostMapping("/records/{id}/approve")
     public MasterRecord approve(@PathVariable Long id, @RequestParam(required = false) String comment,
                                 @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
-        // The checker's gate too, not only the maker's: a formula-carrying or model-definition
-        // record that was already sitting in the pending queue (submitted before this validation
-        // existed, or by a path that bypassed it) must not be approvable into ACTIVE with a
-        // formula that would silently resolve to 0, or a scorecard that would silently drop
-        // parameters, on the deterministic figure path. A no-op for every other type.
+        // The checker's gate too, not only the maker's: a formula-carrying, model-definition or
+        // CP_MASTER record that was already sitting in the pending queue (submitted before this
+        // validation existed, or by a path that bypassed it) must not be approvable into ACTIVE with
+        // a formula that would silently resolve to 0, a scorecard that would silently drop
+        // parameters, or a CP template that would seed a drawdown gate nothing can satisfy. A no-op
+        // for every other type. The checker's own finding list is GET /api/cp-config/review/{id} —
+        // this refusal is the backstop, not the explanation.
         // Applied only to a record that is genuinely approvable, so the service's own
         // not-pending (409) and maker≠checker (403) answers still take precedence.
         MasterRecord record = masters.get(id);
