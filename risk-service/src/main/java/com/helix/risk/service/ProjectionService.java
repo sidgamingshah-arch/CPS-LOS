@@ -42,6 +42,8 @@ import java.util.Map;
 @Service
 public class ProjectionService {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ProjectionService.class);
+
     private final ProjectionRepository repo;
     private final ProjectionVersionRepository versions;
     private final ProjectionTemplateClient templates;
@@ -641,7 +643,17 @@ public class ProjectionService {
                 if (e.getValue() instanceof Number n) m.put(e.getKey(), n.doubleValue());
                 else if (e.getValue() != null) {
                     try { m.put(e.getKey(), Double.parseDouble(String.valueOf(e.getValue()))); }
-                    catch (Exception ignored) { }
+                    catch (Exception coercionFailed) {
+                        // Not reachable through the API — the endpoint binds Map<String, Double>, so
+                        // Jackson rejects a non-numeric override with a 400 before it is stored — but
+                        // a legacy row could hold one, and falling through SILENTLY would show the
+                        // template default on the analyst's screen as if they had never overridden
+                        // the driver. Dropping it is still the right answer (coercing a word to a
+                        // number would be worse); dropping it without a word is not.
+                        log.warn("Projection driver '{}' on {} holds a non-numeric value ({}) and was "
+                                        + "ignored — the template default applies instead",
+                                e.getKey(), proj.getApplicationReference(), e.getValue());
+                    }
                 }
             }
         }

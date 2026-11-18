@@ -71,6 +71,14 @@ public class ProjectionDepthService {
     public static final String REFUSAL_PARTIAL_COVERAGE = "PARTIAL_LINE_COVERAGE";
     /** Per-line refusal: neither a canonical flow nor a canonical stock, so its nature is undeclared. */
     public static final String REFUSAL_UNCLASSIFIED = "UNCLASSIFIED_LINE";
+    /**
+     * Per-line refusal: a canonical STOCK reported somewhere in the window but NOT in its latest
+     * period, so there is no closing balance to quote it as-at. The flow twin of this condition has
+     * always had a bucket ({@link #REFUSAL_PARTIAL_COVERAGE}); the stock branch used to drop the key
+     * from both maps with no row at all, so a reader could not tell the line had been considered
+     * and declined from never having been seen.
+     */
+    public static final String REFUSAL_STOCK_NOT_AS_AT_LATEST = "NOT_REPORTED_AS_AT_LATEST";
 
     // ---- consolidation vocabulary ----------------------------------------------------------
     public static final String CONSOLIDATION_BASIS = "UN_ELIMINATED_AGGREGATION";
@@ -81,6 +89,14 @@ public class ProjectionDepthService {
     public static final String EXCLUDED_NO_FINANCIALS = "NO_FINANCIALS";
     public static final String EXCLUDED_CURRENCY_UNSTATED = "CURRENCY_UNSTATED";
     public static final String EXCLUDED_CURRENCY_MISMATCH = "CURRENCY_MISMATCH";
+    /**
+     * Refusal: the obligor's group membership could not be ESTABLISHED — either its counterparty
+     * record or the group record it is tagged to was not readable. Distinct from SOLO, which is a
+     * fact about a borrower tagged to no group.
+     */
+    public static final String EXCLUDED_GROUP_UNREADABLE = "GROUP_UNREADABLE";
+    /** The one driver set the projected years are computed on, stated on every response. */
+    public static final String DRIVER_BASIS_OBLIGOR = "OBLIGOR_EFFECTIVE_DRIVERS";
 
     private final ProjectionService projections;
     private final ProjectionTemplateClient templates;
@@ -204,6 +220,13 @@ public class ProjectionDepthService {
      * Governance gate over an authored scenario set. Every failure is a 409 naming the offending
      * code or key: these are configuration errors a human must fix, not runtime conditions to
      * degrade around.
+     *
+     * <p>What it deliberately does NOT refuse: a non-LIKELY scenario whose authored {@code deltas}
+     * map is genuinely EMPTY. That set reports {@code deltas: {}} and every driver in
+     * {@code nonFlexedDrivers}, so a reader can see it flexes nothing — it is a visible authoring
+     * choice ("we model no upside"), not a hidden one. The defect worth refusing was the
+     * INDISTINGUISHABLE case: a map that LOOKED authored and silently arrived here empty, which the
+     * unparsed-delta gate below now closes.</p>
      */
     private void validateScenarios(Template t, String source, List<Scenario> scenarios) {
         Set<String> declaredDrivers = new LinkedHashSet<>();
@@ -226,6 +249,22 @@ public class ProjectionDepthService {
         }
 
         for (Scenario s : scenarios) {
+            if (s.unparsedDeltas() != null && !s.unparsedDeltas().isEmpty()) {
+                // A delta authored as a QUOTED number (or any non-numeric value) is not coerced to
+                // 0.0 by the parser — but dropping it silently left the scenario with an EMPTY
+                // deltas map, which trips none of the checks below: the duplicate, required-code,
+                // undeclared-driver and LIKELY gates all iterate only the deltas that PARSED. So
+                // `{"revenue_growth": "-0.05"}` returned 200 with a WORST grid and finalDscr equal
+                // to the base — a downside that flexes nothing, under a downside label. That is the
+                // same defect the undeclared-driver gate twenty lines below refuses ("the flex would
+                // silently do nothing"), arriving by a mis-TYPED value instead of a wrong NAME, so
+                // it gets the same answer: 409, naming the key.
+                throw ApiException.conflict(("Scenario '%s' in %s for template '%s' authors %s with a "
+                        + "value that is not a number, so the flex cannot be applied and the scenario "
+                        + "would report a grid identical to the base while claiming to have stressed "
+                        + "something. Author the delta as a JSON number, not a string.")
+                        .formatted(s.code(), source, t.templateKey(), s.unparsedDeltas()));
+            }
             for (var e : s.deltas().entrySet()) {
                 if (!declaredDrivers.contains(e.getKey())) {
                     // A delta on an undeclared driver is silently a no-op otherwise: the flex lands
@@ -290,13 +329,17 @@ public class ProjectionDepthService {
      *       per-line coverage test.</li>
      *   <li>per line: {@code DEBT_SERVICE} and any other line that adds a flow to a stock (scaling
      *       it would double-count the stock leg and understate DSCR), any flow line not reported in
-     *       every period of the window, and any line whose flow/stock nature is undeclared.</li>
+     *       every period of the window, any STOCK not reported in the window's LATEST period
+     *       ({@code NOT_REPORTED_AS_AT_LATEST} — there is no closing balance to quote it as-at),
+     *       and any line whose flow/stock nature is undeclared.</li>
      * </ul>
      *
      * <p>Balance-sheet STOCKS are quoted as-at the latest period: a closing balance has no
-     * twelve-month sum, and pro-rating one would invent a figure. {@code flowLines} is {@code null}
-     * — never {@code {}} — when nothing can be stated, because an empty object reads as "the TTM is
-     * zero" and null reads as "there is no TTM".</p>
+     * twelve-month sum, and pro-rating one would invent a figure. BOTH {@code flowLines} and
+     * {@code stockLines} are {@code null} — never {@code {}} — when nothing can be stated, because
+     * an empty object reads as "the TTM is zero" and null reads as "there is no TTM". That rule was
+     * written for {@code flowLines} and applied only to {@code flowLines} for one release, with
+     * {@code Map.of()} passed for the stocks one argument along in the same return statement.</p>
      */
     @Transactional
     public TtmView ttm(String reference) {
@@ -332,15 +375,32 @@ public class ProjectionDepthService {
                         + "origination-service's annualisation is reused, never re-derived here.",
                 "A period only partly inside the window is pro-rated by months; balance-sheet stocks are "
                         + "quoted as-at the latest period, never summed or pro-rated.",
+                "A line this window cannot state is NAMED in refusedLines — a flow missing from any "
+                        + "period of the window and a stock missing from its latest period alike. Neither "
+                        + "is dropped silently, because a key that simply vanishes cannot be told apart "
+                        + "from one that was never reported at all.",
                 "Advisory: the authoritative rating / capital / pricing are not read into or moved by this "
                         + "window."));
+        if (!analysis.spreadConfirmed()) {
+            // STATED, not refused. The window restates this one deal's own periods and aggregates
+            // nothing across entities, so an unconfirmed spread does not make it a fabrication the
+            // way summing an unconfirmed obligor into a group grid would (see `consolidated`). But
+            // the reader has to be told which they are reading, or the figure is quoted beside a
+            // confirmed one with nothing to distinguish them.
+            notes.add("The spread this window was assembled from is NOT confirmed: these are the "
+                    + "analyst's working figures, not a checked spread. Stated rather than refused — "
+                    + "the window restates one deal's own periods and aggregates nothing.");
+        }
 
         if (covered < 12) {
             String detail = shortfallDetail != null ? shortfallDetail
                     : "the spread covers " + covered + " month(s) across " + all.size() + " period(s)";
+            // No stocks either: the window never reached the per-line assembly, so no closing
+            // balance has been READ, let alone declined. null says "there is no figure here";
+            // {} would say "the figure is zero".
             return refusedTtm(reference, TTM_INCOMPLETE_WINDOW, null, covered,
-                    windowViewOf(window, monthsUsedPerPeriod),
-                    List.of(new TtmRefusal("(all)", TTM_INCOMPLETE_WINDOW, detail)), notes);
+                    analysis.spreadConfirmed(), windowViewOf(window, monthsUsedPerPeriod),
+                    List.of(new TtmRefusal("(all)", TTM_INCOMPLETE_WINDOW, detail)), notes, null, null);
         }
 
         // ---- one currency, or nothing.
@@ -349,18 +409,19 @@ public class ProjectionDepthService {
             String c = p.currency() == null ? "" : p.currency().trim();
             if (c.isEmpty()) {
                 return refusedTtm(reference, TTM_MIXED_CURRENCY, null, covered,
-                        windowViewOf(window, monthsUsedPerPeriod),
+                        analysis.spreadConfirmed(), windowViewOf(window, monthsUsedPerPeriod),
                         List.of(new TtmRefusal("(all)", TTM_MIXED_CURRENCY,
-                                "period '" + p.label() + "' states no currency")), notes);
+                                "period '" + p.label() + "' states no currency")), notes, null, null);
             }
             if (currency == null) {
                 currency = c;
             } else if (!currency.equalsIgnoreCase(c)) {
                 return refusedTtm(reference, TTM_MIXED_CURRENCY, null, covered,
-                        windowViewOf(window, monthsUsedPerPeriod),
+                        analysis.spreadConfirmed(), windowViewOf(window, monthsUsedPerPeriod),
                         List.of(new TtmRefusal("(all)", TTM_MIXED_CURRENCY,
                                 "window mixes " + currency + " and " + c
-                                        + " — a trailing sum across currencies is not a figure")), notes);
+                                        + " — a trailing sum across currencies is not a figure")),
+                        notes, null, null);
             }
         }
 
@@ -393,7 +454,18 @@ public class ProjectionDepthService {
             }
             if (isStock) {
                 Double v = latestValues.get(key);
-                if (v != null) stocks.put(key, round2(v));
+                if (v == null) {
+                    // The key set is built from EVERY period of the window, so a stock reported in
+                    // FY2023 and not in FY2024 lands here. It used to VANISH — no entry in either
+                    // map and no refusal row — while a flow in the identical situation got a named
+                    // PARTIAL_LINE_COVERAGE bucket ten lines below. "Name what you cannot state" is
+                    // the contract for both branches of this loop, not one of them.
+                    refusals.add(new TtmRefusal(key, REFUSAL_STOCK_NOT_AS_AT_LATEST,
+                            "reported in the window but not in its latest period ('" + latest.label()
+                                    + "'), so there is no closing balance to quote it as-at"));
+                    continue;
+                }
+                stocks.put(key, round2(v));
                 continue;
             }
             double sum = 0.0;
@@ -418,8 +490,14 @@ public class ProjectionDepthService {
         if (flows.isEmpty()) {
             notes.add("No flow line is reported across the whole window, so there is no trailing figure "
                     + "to state; flowLines is null rather than an empty object.");
+            // The WINDOW is sound on this branch — twelve months, one currency — and the stocks have
+            // already been read as-at the latest period. Withholding them AND reporting {} for them
+            // was the worst of both: a figure that could be stated was not, and the empty object
+            // read as "the balance is zero". They are carried through with their as-at label; when
+            // there are none, null (never {}) says so.
             return refusedTtm(reference, TTM_NO_FULL_COVERAGE_LINES, currency, covered,
-                    windowViewOf(window, monthsUsedPerPeriod), refusals, notes);
+                    analysis.spreadConfirmed(), windowViewOf(window, monthsUsedPerPeriod), refusals, notes,
+                    stocks.isEmpty() ? null : stocks, stocks.isEmpty() ? null : latest.label());
         }
 
         // ATTRIBUTION: arithmetic over origination-service's own annualised figures. No model is
@@ -433,12 +511,19 @@ public class ProjectionDepthService {
                         "flowLines", flows.size(), "refusedLines", refusals.size()));
 
         return new TtmView(reference, TTM_COMPUTED, true, true, currency, covered,
-                windowViewOf(window, monthsUsedPerPeriod), flows, stocks, latest.label(),
+                analysis.spreadConfirmed(), windowViewOf(window, monthsUsedPerPeriod),
+                flows, stocks.isEmpty() ? null : stocks, stocks.isEmpty() ? null : latest.label(),
                 refusals, notes);
     }
 
+    /**
+     * A refused window. {@code stockLines}/{@code stockAsOf} are the closing balances the window DID
+     * manage to read, or both null when it read none — see the note on {@code stockLines} below.
+     */
     private TtmView refusedTtm(String reference, String status, String currency, int covered,
-                               List<TtmPeriod> window, List<TtmRefusal> refusals, List<String> notes) {
+                               boolean spreadConfirmed,
+                               List<TtmPeriod> window, List<TtmRefusal> refusals, List<String> notes,
+                               Map<String, Double> stockLines, String stockAsOf) {
         // ATTRIBUTION: a refusal is still a deterministic outcome of this engine — SYSTEM/engine,
         // modelCall false. It is audited so a reader can see the window was attempted and declined,
         // which is the point of naming the bucket rather than returning an empty grid.
@@ -448,8 +533,11 @@ public class ProjectionDepthService {
                 Map.of("engine", "projection-ttm", "modelCall", false, "status", status,
                         "monthsCovered", covered));
         // flowLines is NULL, never {}. An empty object reads as "the trailing figure is zero".
-        return new TtmView(reference, status, false, true, currency, covered, window,
-                null, Map.of(), null, refusals, notes);
+        // THE SAME RULE APPLIES TO stockLines, one argument along: this used to pass Map.of() in the
+        // very statement whose comment forbids {}, so every refusal reported "the balances are zero"
+        // beside a null stockAsOf. A caller that cannot state a figure says null for it.
+        return new TtmView(reference, status, false, true, currency, covered, spreadConfirmed, window,
+                null, stockLines, stockAsOf, refusals, notes);
     }
 
     private static List<TtmPeriod> windowViewOf(List<OriginationClient.SpreadPeriodDto> window,
@@ -482,7 +570,25 @@ public class ProjectionDepthService {
      * endpoints decision-service's group decisioning and portfolio-service's roll-up already use.
      * risk-service stores no parent field of its own. An obligor tagged to no group is
      * {@code SOLO} — a fact about the borrower. An obligor whose group cannot be READ is not solo,
-     * and is a 502 (see {@link CounterpartyGroupClient}): never a silent solo.</p>
+     * and is a 502 (see {@link CounterpartyGroupClient}): never a silent solo. The 404 door is
+     * closed too — a counterparty record that no longer exists, or a non-null {@code groupId} whose
+     * group is gone or carries no member list, refuses with {@code GROUP_UNREADABLE} rather than
+     * reporting {@code SOLO} and appending "the obligor is tagged to no group", which for a tagged
+     * obligor is the opposite of what was read.</p>
+     *
+     * <h4>One spread standard, both seats</h4>
+     * <p>A sibling whose deal has no CONFIRMED spread is excluded ({@code NO_CONFIRMED_SPREAD}) and
+     * so is the SUBJECT. origination's {@code /credit-inputs} assembles {@code latestFinancials}
+     * from whatever periods exist, confirmed or not, so without this the obligor's working draft was
+     * summed into a group total while a sibling in the identical state was named and excluded.</p>
+     *
+     * <h4>Whose assumptions the projected years use</h4>
+     * <p>ONE driver set — the obligor's effective drivers, stated as {@code driverBasis} and
+     * returned in full as {@code appliedDrivers}. A re-derived ratio has to be evaluated against a
+     * single set of assumptions, so a consolidation cannot honour three analysts' driver overrides
+     * at once. What it CAN do is say so: each included member reports
+     * {@code driverOverridesNotApplied}, naming the drivers where that member's own analyst assumed
+     * something else.</p>
      *
      * <h4>The subject is resolved FIRST</h4>
      * <p>The obligor's own currency and base actuals are established BEFORE any member is examined,
@@ -510,10 +616,19 @@ public class ProjectionDepthService {
                 "Group membership is read from Counterparty.groupId / CounterpartyGroup — the same source "
                         + "decision-service's group decisioning and portfolio-service's roll-up read. "
                         + "risk-service stores no parent field.",
-                "Money lines are summed; a line whose formula references another line of the same "
-                        + "projected year is RE-DERIVED from the consolidated grid, because summing a ratio "
-                        + "is meaningless. Which is which is read from each formula's own identifier set.",
+                "Money lines are summed; a line whose formula references ANOTHER line — in any of the "
+                        + "grammar's three reference forms, <LINE>, prev_<LINE> or base_<LINE> — is "
+                        + "RE-DERIVED from the consolidated grid, because summing a ratio is meaningless "
+                        + "(three members at DSCR 1.5 are not DSCR 4.5). So is a line that references no "
+                        + "line at all, which would otherwise sum a driver-valued margin three times. "
+                        + "Which is which is read from each formula's own identifier set.",
                 "Base-year values are the members' reported actuals, summed as reported.",
+                "Projected years apply ONE driver set — driverBasis names whose — because the "
+                        + "re-derived lines must be evaluated against a single set of assumptions; a "
+                        + "consolidated ratio computed from three different interest rates is not a "
+                        + "figure. Any member whose analyst assumed something different is named on that "
+                        + "member's driverOverridesNotApplied, rather than having their case silently "
+                        + "replaced.",
                 "Advisory: every member's own rating, capital and pricing are untouched."));
         if (subjectFinancials == null || subjectFinancials.isEmpty()) {
             throw ApiException.conflict(("The obligor of %s has no spread financials, so there is nothing to "
@@ -529,13 +644,56 @@ public class ProjectionDepthService {
                     + "every sibling against an unstated currency.")
                     .formatted(reference, EXCLUDED_CURRENCY_UNSTATED));
         }
+        // ONE SPREAD STANDARD, BOTH SEATS. resolveMember excludes any sibling whose deal has no
+        // CONFIRMED spread; the subject used to enter the same grid on an unconfirmed draft, because
+        // nothing on this path read the flag at all and origination's /credit-inputs assembles
+        // latestFinancials from whatever periods exist, confirmed or not. Over-refusing the sibling
+        // and under-refusing the obligor are the same defect in opposite directions, and the lax
+        // side is the dangerous one: it sums an analyst's working figures into a group total while
+        // naming and excluding a sibling for precisely that state. The authoritative path already
+        // answers this way (RiskService refuses to RATE an unconfirmed spread).
+        //
+        // Checked AFTER financials and currency on purpose: a deal with no spread at all is both
+        // unconfirmed and empty, and NO_FINANCIALS is the more specific true statement about it.
+        if (!subject.spreadConfirmed()) {
+            throw ApiException.conflict(("The obligor of %s has an UNCONFIRMED spread, so its figures are "
+                    + "an analyst's working draft. Refused with %s — the same bucket every sibling in "
+                    + "this state is excluded under. Confirm the spread (maker ≠ checker) and re-run.")
+                    .formatted(reference, EXCLUDED_NO_CONFIRMED_SPREAD));
+        }
 
         // ---- (2) group membership.
         CounterpartyGroupClient.CounterpartyDto obligor =
                 counterparties.counterpartyOrNull(subject.counterpartyId());
-        Long groupId = obligor == null ? null : obligor.groupId();
+        if (obligor == null) {
+            // The obligor record itself could not be read (404 — an outage throws 502 inside the
+            // client). groupId is then UNKNOWN, not null: reporting SOLO here would state "the
+            // obligor is tagged to no group" on the strength of a record nobody could read. Same
+            // door, same defect as the dangling-group branch below.
+            throw ApiException.conflict(("Counterparty %d of %s could not be read, so whether this obligor "
+                    + "is tagged to a group is UNKNOWN. Refused with %s rather than reporting %s, which "
+                    + "would state a fact about the borrower on the strength of a record that was not "
+                    + "there.")
+                    .formatted(subject.counterpartyId(), reference, EXCLUDED_GROUP_UNREADABLE, STATUS_SOLO));
+        }
+        Long groupId = obligor.groupId();
         CounterpartyGroupClient.GroupExposureDto group =
                 groupId == null ? null : counterparties.groupExposureOrNull(groupId);
+        if (groupId != null && (group == null || group.members() == null)) {
+            // A NON-NULL groupId whose group record reads 404 (or carries no members array) used to
+            // fall through to SOLO and then append, unconditionally, "the obligor is tagged to no
+            // group — a fact about the borrower". For this obligor that sentence is false: the tag
+            // was read successfully and it is set; only the group behind it was not readable. The
+            // invariant is "untagged -> SOLO (a fact); unreadable -> refuse, never a silent solo",
+            // and the groupId fact is available right here rather than discarded.
+            throw ApiException.conflict(("%s is tagged to group id %d, but that group %s. Refused with %s "
+                    + "rather than reporting %s — a tagged obligor whose group cannot be read is not a "
+                    + "solo borrower, and saying so would state the opposite of what was read.")
+                    .formatted(reference, groupId,
+                            group == null ? "no longer exists in counterparty-service"
+                                    : "returned no member list",
+                            EXCLUDED_GROUP_UNREADABLE, STATUS_SOLO));
+        }
 
         Map<String, Double> subjectBase = projections.baseActuals(t, subject);
         List<ConsolidatedMember> included = new ArrayList<>();
@@ -543,8 +701,12 @@ public class ProjectionDepthService {
         List<Map<String, Double>> memberBases = new ArrayList<>();
         List<List<ProjectionYear>> memberGrids = new ArrayList<>();
 
+        // The subject's own entry: the applied drivers ARE its drivers, so nothing of its analyst's
+        // case is discarded and the list is empty. It is the control for the sibling lists below —
+        // an empty list here and a populated one there is the shape that proves the field reads the
+        // member rather than echoing a constant.
         included.add(new ConsolidatedMember(subject.counterpartyRef(), subject.counterpartyName(),
-                reference, subjectCurrency, subjectBase));
+                reference, subjectCurrency, subjectBase, List.of()));
         memberBases.add(subjectBase);
         memberGrids.add(projections.compute(t, drivers, subjectBase));
 
@@ -579,17 +741,21 @@ public class ProjectionDepthService {
                         + "identifiers — a consolidation cannot guess that")
                         .formatted(t.templateKey(), l.key(), a.error()));
             }
-            Set<String> intra = new LinkedHashSet<>(a.identifiers());
-            intra.retainAll(lineKeys);
-            if (intra.isEmpty()) summed.add(l.key());
+            if (summable(l, a.identifiers(), lineKeys)) summed.add(l.key());
             else rederived.add(l.key());
         }
 
+        // Summed as REPORTED, not rounded. ProjectionService.compute seeds prev from the raw base
+        // actuals, so rounding here gave the re-derived lines a 2-dp base while the summed lines
+        // came out of member grids built on the unrounded one — a grid internally mixing two
+        // base-year precisions, and the cent by which "a solo consolidation reproduces the solo grid
+        // byte-for-byte" stopped being byte-for-byte whenever a spread value carried sub-cent
+        // precision. One base, both paths.
         Map<String, Double> consBase = new LinkedHashMap<>();
         for (Line l : t.lines()) {
             double s = 0.0;
             for (Map<String, Double> b : memberBases) s += b.getOrDefault(l.key(), 0.0);
-            consBase.put(l.key(), round2(s));
+            consBase.put(l.key(), s);
         }
 
         List<ProjectionYear> years = new ArrayList<>();
@@ -618,9 +784,13 @@ public class ProjectionDepthService {
         }
 
         if (STATUS_SOLO.equals(status)) {
-            notes.add("The obligor is tagged to no group, so this is a SOLO basis — a fact about the "
-                    + "borrower, not a failure. A solo consolidation reproduces the solo grid exactly, "
-                    + "which is the proof this path adds no second implementation of the figure path.");
+            notes.add("The obligor's counterparty record was READ and carries no groupId, so this is a "
+                    + "SOLO basis — a fact about the borrower, not a failure. (An unreadable "
+                    + "counterparty record, or a groupId whose group cannot be read, refuses with "
+                    + EXCLUDED_GROUP_UNREADABLE + " instead: this sentence is only ever printed about a "
+                    + "membership that was actually established.) A solo consolidation reproduces the "
+                    + "solo grid exactly, which is the proof this path adds no second implementation of "
+                    + "the figure path.");
         }
 
         Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
@@ -633,15 +803,100 @@ public class ProjectionDepthService {
                 Map.of("engine", "projection-consolidation", "modelCall", false, "status", status,
                         "consolidationBasis", CONSOLIDATION_BASIS, "intercompanyEliminated", false,
                         "includedCount", included.size(), "excludedCount", excluded.size(),
-                        "currency", subjectCurrency));
+                        "currency", subjectCurrency, "driverBasis", DRIVER_BASIS_OBLIGOR,
+                        "rederivedLines", rederived.size()));
 
         return new ConsolidatedView(reference, status, CONSOLIDATION_BASIS, false, true,
                 group == null ? null : (group.group() == null ? null : group.group().reference()),
                 group == null ? null : (group.group() == null ? null : group.group().name()),
                 subjectCurrency, t.templateKey(), t.version(), t.horizonYears(),
+                DRIVER_BASIS_OBLIGOR, new LinkedHashMap<>(drivers),
                 included.size(), excluded.size(), included, excluded,
                 summed, new ArrayList<>(rederived), consBase, years,
                 rating == null ? null : rating.getFinalGrade(), true, notes);
+    }
+
+    // ---- the money / ratio split ------------------------------------------------------------
+
+    /** Prior-projected-year reference prefix in the projection grammar. */
+    private static final String PREV_PREFIX = "prev_";
+    /** Base-year-actual reference prefix in the projection grammar. */
+    private static final String BASE_PREFIX = "base_";
+
+    /**
+     * The LINE a formula identifier refers to, whichever of the grammar's three inter-line forms it
+     * was authored in: {@code <LINE>} (this projected year), {@code prev_<LINE>} (the prior
+     * projected year) and {@code base_<LINE>} (the base-year actual). Returns null for an
+     * identifier that names no line at all — a driver key, or a prefixed name with no matching
+     * line.
+     *
+     * <p>{@link FormulaEvaluator#analyse} collects identifiers as RAW tokens, so {@code prev_CFO}
+     * arrives here spelled {@code prev_CFO} and matches no bare line key. Intersecting the raw set
+     * with the bare keys therefore read only ONE of the three forms the grammar defines — and
+     * config-service's own authoring gate actively steers authors into one of the two it missed
+     * ("move it above, or reference 'prev_&lt;ref&gt;' for the prior year",
+     * {@code TemplateFormulaValidator}). A governed template that declares DSCR before CFO is told
+     * to write {@code prev_CFO / prev_DEBT_SERVICE}, which then read as referencing no line, was
+     * classified a money line, and was SUMMED across members: three members at DSCR 1.5
+     * consolidating to 4.5, the precise arithmetic this split exists to forbid.</p>
+     */
+    private static String referencedLine(String identifier, Set<String> lineKeys) {
+        if (identifier == null) return null;
+        if (lineKeys.contains(identifier)) return identifier;
+        for (String prefix : List.of(PREV_PREFIX, BASE_PREFIX)) {
+            if (identifier.startsWith(prefix)) {
+                String bare = identifier.substring(prefix.length());
+                if (lineKeys.contains(bare)) return bare;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether a line may be SUMMED across members, read from its own formula.
+     *
+     * <p>A line is summable only when it is EXTENSIVE — a quantity of money that genuinely adds up
+     * across entities. The test, over the formula's identifiers normalised through
+     * {@link #referencedLine}: it must reference at least one line, and every line it references
+     * must be ITSELF.</p>
+     *
+     * <ul>
+     *   <li>{@code REVENUE = prev_REVENUE * (1 + revenue_growth)} — a self-recurrence scaled by
+     *       drivers. Extensive: SUMMED.</li>
+     *   <li>{@code INTEREST = prev_DEBT * interest_rate} — references ANOTHER line, so its
+     *       consolidated value is re-derived from the consolidated debt rather than added up. With
+     *       one driver set that is the same number; with a formula that is not linear in that other
+     *       line it is not, and re-deriving is the answer that stays right.</li>
+     *   <li>{@code DSCR = CFO / DEBT_SERVICE}, {@code LAGGED_DSCR = prev_CFO / prev_DEBT_SERVICE},
+     *       {@code MARGIN = base_EBITDA / base_REVENUE} — all RE-DERIVED, in every reference form.
+     *       The middle one is the blocker this rule was rewritten for.</li>
+     *   <li>{@code EBITDA_MARGIN = ebitda_margin} — references NO line. An intensive figure lifted
+     *       straight from a driver would have summed to three times the margin, so a line with no
+     *       line reference at all is re-derived too (re-derivation reproduces the driver).</li>
+     * </ul>
+     *
+     * <p>A literal-only line ({@code FEES = 5000000}) lands in the same branch and is re-derived,
+     * i.e. reported once rather than once per member. That is a deliberate choice between two
+     * unknowables: a flat per-entity money constant and an intensive constant are the same formula,
+     * and an understated money line is a conservative error where an inflated ratio is a
+     * credit-consequential fabrication.</p>
+     *
+     * <p><b>Known limit, stated rather than hidden:</b> a self-recurrence is indistinguishable from
+     * a self-referencing RATIO ({@code DSCR = prev_DSCR * 1.02} would be summed). Separating those
+     * needs a declared nature on the line, which the template grammar does not have; adding an
+     * undeclared-by-default {@code nature} field that config's authoring gate could not validate
+     * would hand authors a foot-gun in exchange. No shipped or authored template in the platform
+     * uses that shape.</p>
+     */
+    private static boolean summable(Line l, Set<String> identifiers, Set<String> lineKeys) {
+        boolean referencesALine = false;
+        for (String id : identifiers) {
+            String ref = referencedLine(id, lineKeys);
+            if (ref == null) continue;
+            referencesALine = true;
+            if (!ref.equals(l.key())) return false;   // references another line -> re-derive
+        }
+        return referencesALine;
     }
 
     /** Either an included member (with its base + grid) or the bucket it was excluded under. */
@@ -686,7 +941,22 @@ public class ProjectionDepthService {
                     "reports in " + currency + "; the obligor reports in " + subjectCurrency);
         }
         Map<String, Double> base = projections.baseActuals(t, ci);
-        return new Included(new ConsolidatedMember(m.reference(), m.name(), pick.reference(), currency, base),
+        // WHOSE ASSUMPTIONS. Every member is projected on the ONE driver set `consolidated` resolved
+        // (the obligor's effective drivers), because the re-derived lines have to be evaluated
+        // against a single set — a consolidated DSCR computed from three different interest rates is
+        // not a figure. That is a defensible choice and an indefensible silence: this member's own
+        // analyst may have overridden a driver on their own projection screen, and projecting them on
+        // the obligor's assumptions discards that case. So the difference is READ and NAMED rather
+        // than left for a reader to discover by comparing two screens. It is the same reasoning the
+        // scenario path applies to deltas ("a scenario must flex what the analyst actually assumed").
+        Map<String, Double> memberOwn = projections.effectiveDriversFor(t, pick.reference());
+        List<String> notApplied = new ArrayList<>();
+        for (var e : memberOwn.entrySet()) {
+            Double applied = drivers.get(e.getKey());
+            if (applied == null || !applied.equals(e.getValue())) notApplied.add(e.getKey());
+        }
+        return new Included(new ConsolidatedMember(m.reference(), m.name(), pick.reference(), currency,
+                base, List.copyOf(notApplied)),
                 base, projections.compute(t, drivers, base), null);
     }
 

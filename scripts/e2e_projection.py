@@ -15,9 +15,10 @@ maker-checker on the template.
 R2-A (projections depth) additionally proves:
   * ROLLING TTM — the window scales origination-service's OWN annualisedValues by
     monthsUsed/12 rather than re-deriving annualisation; a short window, a
-    mixed-currency window and a flow-plus-stock line are REFUSED with named
-    buckets and flowLines is null (never {}); stocks are quoted as-at the latest
-    period.
+    mixed-currency window, a flow-plus-stock line and a stock not reported as-at
+    the latest period are REFUSED with named buckets; BOTH flowLines and
+    stockLines are null (never {}) on a refusal; stocks are quoted as-at the
+    latest period; an unconfirmed spread is STATED on the window, not refused.
   * THREE SCENARIOS — deltas come from config (the PROJECTION_TEMPLATE's own
     scenarios block, else the PROJECTION_SCENARIO_SET master) and from nowhere
     else: with neither present the endpoint 409s rather than defaulting a
@@ -25,15 +26,22 @@ R2-A (projections depth) additionally proves:
     base grid exactly; deltas apply to the analyst's EFFECTIVE drivers; the debt
     path is identical across scenarios because amortisation/tax are not flexed.
   * GROUP CONSOLIDATION — named UN_ELIMINATED_AGGREGATION with
-    intercompanyEliminated false; money lines summed and ratio lines RE-DERIVED;
-    a solo consolidation reproduces the solo grid byte-for-byte; an obligor with
-    no financials is REFUSED rather than returned as an empty grid labelled
-    CONSOLIDATED (and a real foreign-currency sibling is still excluded, so the
-    bucket is live in both directions).
+    intercompanyEliminated false; money lines summed and ratio lines RE-DERIVED,
+    with the split read from each formula's identifiers in ALL THREE of the
+    grammar's reference forms (<LINE>, prev_<LINE>, base_<LINE>) — a ratio
+    authored over prev_ lines must not be summed; the FULL partition is pinned,
+    not a membership test; a solo consolidation reproduces the solo grid
+    byte-for-byte; an obligor with no financials, or with an UNCONFIRMED spread,
+    is REFUSED rather than returned as an empty or draft-built grid labelled
+    CONSOLIDATED (and a real foreign-currency sibling is still excluded, so every
+    bucket is live in both directions); the ONE driver set applied to all members
+    is named, and every member's discarded overrides with it.
   * VERSION CONTROL — a re-run supersedes by pointer; superseding a CONFIRMED
     version needs a written reason (409 without) and a second named human (403);
-    and a NO-OP driver edit does not clear that lock (the lock is a row, not a
-    mutable status field).
+    a NO-OP driver edit does not clear that lock (the lock is a row, not a
+    mutable status field) and writes no event claiming an update that did not
+    happen; a RE-CONFIRM is refused too; and a superseded version keeps the
+    VALUES and drivers it signed, not a live recompute.
 """
 import json
 import random
@@ -198,7 +206,7 @@ def ttm_deal(suffix, periods):
     return ref
 
 
-def proj_template_payload(record_key, sector, scenarios=None, horizon=3):
+def proj_template_payload(record_key, sector, scenarios=None, horizon=3, lead_lines=()):
     """A valid PROJECTION_TEMPLATE pinned to ONE per-run SECTOR.
 
     The sector is the selector axis on purpose: an application's sector is copied from its
@@ -214,7 +222,7 @@ def proj_template_payload(record_key, sector, scenarios=None, horizon=3):
             {"key": "ebitda_margin", "label": "EBITDA margin", "defaultValue": 0.18, "volatility": 0.15},
             {"key": "amortisation_pct", "label": "Amortisation", "defaultValue": 0.15, "volatility": 0.1},
         ],
-        "lines": [
+        "lines": list(lead_lines) + [
             {"key": "REVENUE", "label": "Revenue", "formula": "prev_REVENUE * (1 + revenue_growth)",
              "seedFrom": "REVENUE"},
             {"key": "EBITDA", "label": "EBITDA", "formula": "REVENUE * ebitda_margin",
@@ -244,9 +252,21 @@ def scenario_row(code, label, deltas):
 
 
 def group_member(suffix, group_id, revenue_factor=1.0, currency="INR", spread=True,
-                 application=True):
-    """One group member: counterparty tagged to `group_id`, optionally with a deal + spread."""
-    cp = make_counterparty(f"GRP{suffix}{STAMP}")
+                 application=True, sector="MANUFACTURING", confirm_spread=True, rate=False,
+                 drivers=None):
+    """One group member: counterparty tagged to `group_id`, optionally with a deal + spread.
+
+    `confirm_spread=False` leaves the spread posted but UNCONFIRMED, which is the state the
+    consolidation's NO_CONFIRMED_SPREAD bucket is about — and which it must answer the same way
+    whichever seat the member sits in (sibling or subject).
+
+    `rate=True` rates the deal and confirms the rating, so the consolidation has an authoritative
+    grade to be byte-identical against. Without it `authoritativeGrade` is null for every member and
+    an "unchanged grade" assertion compares None to None.
+
+    `drivers` posts a driver override on this member's OWN projection, so the consolidation's
+    driverOverridesNotApplied disclosure has something to disclose."""
+    cp = make_counterparty(f"GRP{suffix}{STAMP}", sector=sector)
     st, _ = call("POST",
                  f"/counterparty/api/initiation/counterparties/{cp['id']}/group/{group_id}",
                  actor="rm.user")
@@ -259,7 +279,14 @@ def group_member(suffix, group_id, revenue_factor=1.0, currency="INR", spread=Tr
         # FX rate is needed (origination defaults presentation to period 0's own currency). The
         # point of the fixture is the member's native statement currency, not a translation.
         post_spread(ref, [period("FY2024", scaled(FULL_YEAR, revenue_factor), currency=currency,
-                                 months=12)])
+                                 months=12)], confirm=confirm_spread)
+    if rate:
+        call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
+        call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
+    if drivers:
+        st, dv = call("POST", f"/risk/api/risk/{ref}/projection/drivers", {"drivers": drivers},
+                      actor="analyst.user")
+        must(st, dv, f"drivers {suffix}")
     return cp, ref
 
 
@@ -446,6 +473,12 @@ check("a six-month-only spread is INCOMPLETE_WINDOW, not a six-month 'TTM'",
       f"{t_short.get('status')} / {t_short.get('monthsCovered')}")
 check("flowLines is NULL, not {} — an empty object would read as 'the TTM is zero'",
       t_short["flowLines"] is None, repr(t_short.get("flowLines")))
+# THE CLASS TWIN. The same return statement passed Map.of() for the stocks one argument along, so
+# every refusal reported "the balances are zero" (an empty object) beside a null stockAsOf. The rule
+# was written for flowLines and applied only to flowLines.
+check("stockLines is NULL on the same refusal, not {} — the rule is not flowLines-only",
+      t_short["stockLines"] is None and t_short["stockAsOf"] is None,
+      f"{t_short.get('stockLines')!r} as-at {t_short.get('stockAsOf')!r}")
 
 # (d) A window that spans two currencies.
 ttm_mixed = ttm_deal("M", [period("H1-2025", STUB, months=6),
@@ -457,6 +490,62 @@ check("a window spanning two currencies is MIXED_CURRENCY, not a cross-currency 
       f"{t_mix.get('status')}")
 check("mixed-currency refusal also states flowLines null",
       t_mix["flowLines"] is None, repr(t_mix.get("flowLines")))
+check("mixed-currency refusal states stockLines null as well",
+      t_mix["stockLines"] is None and t_mix["stockAsOf"] is None,
+      f"{t_mix.get('stockLines')!r} as-at {t_mix.get('stockAsOf')!r}")
+
+# (e) A STOCK reported in the window but not in its LATEST period. The flow twin of this (a flow
+# missing from one period) has always produced a PARTIAL_LINE_COVERAGE row; the stock branch used to
+# drop the key from both maps with NO refusal at all, so a reader could not tell a line that was
+# considered and declined from one that was never reported. Ten lines apart in the same loop.
+ttm_stock = ttm_deal("K", [period("H1-2025", STUB, months=6, drop=("TOTAL_ASSETS",)),
+                           period("FY2024", PRIOR, months=12)])
+st, t_stk = call("GET", f"/risk/api/risk/{ttm_stock}/projection/ttm")
+t_stk = must(st, t_stk, "ttm stock-dropped")
+stk_refusals = [r for r in t_stk["refusedLines"] if r["line"] == "TOTAL_ASSETS"]
+check("a stock absent from the window's LATEST period is refused NOT_REPORTED_AS_AT_LATEST, not dropped",
+      len(stk_refusals) == 1 and stk_refusals[0]["reason"] == "NOT_REPORTED_AS_AT_LATEST",
+      str([r for r in t_stk["refusedLines"]]))
+check("the refused stock is in NEITHER map (it is named, not silently zeroed)",
+      "TOTAL_ASSETS" not in (t_stk.get("stockLines") or {})
+      and "TOTAL_ASSETS" not in (t_stk.get("flowLines") or {}),
+      f"{(t_stk.get('stockLines') or {}).get('TOTAL_ASSETS')}")
+# The OTHER direction: a stock that IS reported as-at the latest period is still stated. Without
+# this, "refuse the stock" could be satisfied by refusing every stock.
+check("a stock reported as-at the latest period is still STATED on the same response",
+      abs((t_stk.get("stockLines") or {}).get("NET_WORTH", 0) - 2.8e9 * 0.2) < 1.0
+      and t_stk["stockAsOf"] == "H1-2025",
+      f"{(t_stk.get('stockLines') or {}).get('NET_WORTH')} as-at {t_stk.get('stockAsOf')}")
+
+# ADVISORY INVARIANT for the TTM window. Section 8 asserted the flag on nothing: TtmView carries
+# `advisory` and no fixture here was rated, so there was no authoritative grade to be unchanged.
+ttm_rated_cp = make_counterparty(f"TTMR{STAMP}")
+ttm_rated = make_application(ttm_rated_cp)
+post_spread(ttm_rated, [period("FY2024", FULL_YEAR, months=12)])
+call("POST", f"/risk/api/risk/{ttm_rated}/rate", actor="analyst.user")
+call("POST", f"/risk/api/risk/{ttm_rated}/rating/confirm", actor="credit.officer")
+st, g_before = call("GET", f"/risk/api/risk/{ttm_rated}")
+g_before = (must(st, g_before, "risk view before ttm").get("rating") or {}).get("finalGrade")
+st, t_rated = call("GET", f"/risk/api/risk/{ttm_rated}/projection/ttm")
+t_rated = must(st, t_rated, "ttm on a rated deal")
+st, g_after = call("GET", f"/risk/api/risk/{ttm_rated}")
+g_after = (must(st, g_after, "risk view after ttm").get("rating") or {}).get("finalGrade")
+check("ADVISORY INVARIANT: the authoritative grade is byte-identical after the TTM window",
+      g_before is not None and g_after == g_before and t_rated["advisory"] is True,
+      f"{g_before} -> {g_after} (advisory={t_rated.get('advisory')})")
+check("the TTM window states whether the spread it was assembled from is confirmed",
+      t_rated["spreadConfirmed"] is True, str(t_rated.get("spreadConfirmed")))
+# ... and the other direction: an UNCONFIRMED spread is stated as such and still computed, because
+# the window restates one deal's own periods and aggregates nothing across entities.
+ttm_unconf_cp = make_counterparty(f"TTMU{STAMP}")
+ttm_unconf = make_application(ttm_unconf_cp)
+post_spread(ttm_unconf, [period("FY2024", FULL_YEAR, months=12)], confirm=False)
+st, t_unconf = call("GET", f"/risk/api/risk/{ttm_unconf}/projection/ttm")
+t_unconf = must(st, t_unconf, "ttm on an unconfirmed spread")
+check("an unconfirmed spread is NAMED on the window rather than refused or left to be inferred",
+      t_unconf["spreadConfirmed"] is False and t_unconf["status"] == "COMPUTED"
+      and any("NOT confirmed" in n for n in t_unconf["methodologyNotes"]),
+      f"{t_unconf.get('spreadConfirmed')} / {t_unconf.get('status')}")
 
 
 # ==================================================================== R2-A: three scenarios
@@ -587,6 +676,47 @@ st, missing = call("GET", f"/risk/api/risk/{scn_ref}/projection/scenarios")
 check("a set missing a required scenario -> 409 naming what is missing",
       st == 409 and "WORST" in json.dumps(missing), f"{st} {missing}")
 
+# (g) A delta authored as a QUOTED number. The parser does not coerce it (coercing a word to a
+# number would be worse) but it used to DROP the key, leaving WORST with an empty deltas map that
+# trips none of the gates above — they all iterate only the deltas that parsed. The measured result
+# was HTTP 200 with a WORST grid and finalDscr equal to the base: a downside that flexes nothing,
+# published under a downside label. Same defect class as (e), arriving by a mis-TYPED value rather
+# than a wrong NAME, and it must get the same answer.
+author_master("PROJECTION_TEMPLATE", scn_key,
+              proj_template_payload(scn_key, SCN_SECTOR, scenarios=[
+                  scenario_row("LIKELY", "Likely", {}),
+                  scenario_row("BEST", "Best", {"revenue_growth": 0.06}),
+                  scenario_row("WORST", "Worst", {"revenue_growth": "-0.05"})]),
+              "scenario template v6 (string-valued WORST delta)")
+st, typed = call("GET", f"/risk/api/risk/{scn_ref}/projection/scenarios")
+check("a delta authored as a STRING -> 409 (not a WORST column identical to the base)",
+      st == 409, f"{st} {json.dumps(typed)[:300]}")
+check("the mis-typed-delta refusal names the offending key and the scenario",
+      st == 409 and "revenue_growth" in json.dumps(typed) and "WORST" in json.dumps(typed),
+      str(typed)[:300])
+
+# (h) THE OTHER DIRECTION, and the reason (g) is not just "refuse everything": the SAME delta
+# authored as a JSON number is accepted and genuinely moves the grid. Without this pair, (g) would
+# also pass if the endpoint simply 409'd every scenario set.
+author_master("PROJECTION_TEMPLATE", scn_key,
+              proj_template_payload(scn_key, SCN_SECTOR, scenarios=[
+                  scenario_row("LIKELY", "Likely", {}),
+                  scenario_row("BEST", "Best", {"revenue_growth": 0.06}),
+                  scenario_row("WORST", "Worst", {"revenue_growth": -0.05})]),
+              "scenario template v7 (same delta, authored as a number)")
+st, numeric_ok = call("GET", f"/risk/api/risk/{scn_ref}/projection/scenarios")
+numeric_ok = must(st, numeric_ok, "numeric WORST delta accepted")
+n_by_code = {sc_row["code"]: sc_row for sc_row in numeric_ok["scenarios"]}
+check("the SAME delta authored as a number is accepted, and lands in the deltas map",
+      abs(n_by_code["WORST"]["deltas"]["revenue_growth"] + 0.05) < 1e-9,
+      str(n_by_code["WORST"].get("deltas")))
+check("the accepted WORST actually MOVES the grid away from LIKELY (the flex is not a no-op)",
+      len(n_by_code["WORST"]["years"]) >= 1
+      and n_by_code["WORST"]["finalDscr"] < n_by_code["LIKELY"]["finalDscr"]
+      and n_by_code["WORST"]["years"][-1]["values"]["REVENUE"]
+      < n_by_code["LIKELY"]["years"][-1]["values"]["REVENUE"],
+      f"W={n_by_code['WORST'].get('finalDscr')} L={n_by_code['LIKELY'].get('finalDscr')}")
+
 
 # ==================================================================== R2-A: consolidation
 print("\n== 11. Group consolidation: summed money lines, RE-DERIVED ratios, named for what it is ==")
@@ -594,9 +724,17 @@ st, grp = call("POST", "/counterparty/api/initiation/groups",
                {"name": f"Projection Group {STAMP}", "groupRmId": "rm.group", "country": "IN",
                 "multiCountry": False}, actor="rm.user")
 grp = must(st, grp, "group")
-sub_cp, sub_ref = group_member("SUB", grp["id"], revenue_factor=1.0)
+# The SUBJECT is RATED. Without a rating `authoritativeGrade` is null for every member and the
+# advisory assertion at the end of this section compares None to None. (Rating writes no projection
+# figure, so every numeric assertion below is unaffected — this group stays uniform on purpose; the
+# driver-override case needs its own group, section 11b, because it deliberately makes "sum of
+# member grids" and "sum of subject-driver grids" different numbers.)
+sub_cp, sub_ref = group_member("SUB", grp["id"], revenue_factor=1.0, rate=True)
 sib1_cp, sib1_ref = group_member("SIB1", grp["id"], revenue_factor=0.5)
 sib2_cp, sib2_ref = group_member("SIB2", grp["id"], revenue_factor=0.25)
+st, sub_before = call("GET", f"/risk/api/risk/{sub_ref}")
+grade_before_cons = (must(st, sub_before,
+                          "subject risk view before consolidation").get("rating") or {}).get("finalGrade")
 st, cons = call("GET", f"/risk/api/risk/{sub_ref}/projection/consolidated")
 cons = must(st, cons, "consolidated")
 check("status CONSOLIDATED with all three members included",
@@ -624,14 +762,218 @@ check("a RATIO line is NOT summed (three members at DSCR 1.5 are not DSCR 4.5)",
 check("the ratio is RE-DERIVED from the consolidated grid with the template's own formula",
       abs(y1["DSCR"] - y1["CFO"] / y1["DEBT_SERVICE"]) < 0.02,
       f"{y1.get('DSCR')} vs {y1.get('CFO')}/{y1.get('DEBT_SERVICE')}")
-check("the money/ratio split is reported, read from each formula's identifier set",
-      "DSCR" in cons["rederivedLines"] and "REVENUE" in cons["summedLines"]
-      and "DEBT" in cons["summedLines"],
-      f"summed={cons.get('summedLines')} rederived={cons.get('rederivedLines')}")
+# THE WHOLE PARTITION, not a membership test. `"DSCR" in rederivedLines and "REVENUE" in
+# summedLines` passed identically on a hardcoded `Set.of("DSCR")` — and on every numeric assertion
+# in this section too, because the shipped template's lines are linear in the summed inputs and all
+# three fixture members are uniform scalings of one base. Pinning the full partition of proj-corp-v1
+# is what a hand-maintained ratio list cannot reproduce.
+check("the money/ratio split is the FULL partition of the template's lines, read from the formulas",
+      set(cons["summedLines"]) == {"REVENUE", "DEBT"}
+      and set(cons["rederivedLines"]) == {"EBITDA", "INTEREST", "TAX", "PAT", "CAPEX", "CFO",
+                                          "DEBT_SERVICE", "DSCR"},
+      f"summed={sorted(cons.get('summedLines') or [])} "
+      f"rederived={sorted(cons.get('rederivedLines') or [])}")
+check("every template line is classified exactly once (no line falls through either list)",
+      len(cons["summedLines"]) + len(cons["rederivedLines"]) == 10
+      and not (set(cons["summedLines"]) & set(cons["rederivedLines"])),
+      f"{len(cons.get('summedLines') or [])} + {len(cons.get('rederivedLines') or [])}")
+check("the consolidation NAMES the one driver set it applied, and returns it in full",
+      cons["driverBasis"] == "OBLIGOR_EFFECTIVE_DRIVERS"
+      and abs(cons["appliedDrivers"]["revenue_growth"] - 0.10) < 1e-9,
+      f"{cons.get('driverBasis')} / {cons.get('appliedDrivers', {}).get('revenue_growth')}")
+
+# ADVISORY INVARIANT, read rather than asserted of itself. `advisory` and `gradeUnchanged` are
+# hardcoded `true` arguments in the service's own constructor — asserting those alone is asking the
+# service to vouch for its own innocence. The subject is rated, so there is a real grade to compare,
+# and `authoritativeGrade` must BE that grade rather than the null an unrated fixture reported.
 st, sub_after = call("GET", f"/risk/api/risk/{sub_ref}")
-check("ADVISORY INVARIANT: consolidation is advisory and every member's grade is untouched",
-      cons["advisory"] is True and cons["gradeUnchanged"] is True and st == 200,
-      "")
+sub_after = must(st, sub_after, "subject risk view after consolidation")
+grade_after_cons = (sub_after.get("rating") or {}).get("finalGrade")
+check("ADVISORY INVARIANT: the subject's authoritative grade is byte-identical after consolidation",
+      grade_before_cons is not None
+      and grade_after_cons == grade_before_cons
+      and cons["authoritativeGrade"] == grade_before_cons,
+      f"{grade_before_cons} -> {grade_after_cons} "
+      f"(reported {cons.get('authoritativeGrade')})")
+check("consolidation declares itself advisory and the grade preserved",
+      cons["advisory"] is True and cons["gradeUnchanged"] is True,
+      f"{cons.get('advisory')} / {cons.get('gradeUnchanged')}")
+
+
+print("\n== 11b. A ratio authored over prev_ lines is RE-DERIVED, not summed ==")
+# THE BLOCKER THIS SECTION EXISTS FOR. The projection grammar defines THREE inter-line reference
+# forms — <LINE>, prev_<LINE> and base_<LINE> (ProjectionTemplateClient's javadoc; config's
+# TemplateFormulaValidator admits all three into the legal namespace). The consolidation's
+# money/ratio split intersected the formula's RAW identifiers with the BARE line keys, so it read
+# only ONE of them: `prev_CFO / prev_DEBT_SERVICE` matched no line, was classified a money line, and
+# was SUMMED across members — three members at DSCR 2.57 consolidating to 7.71, the precise
+# arithmetic the split exists to forbid.
+#
+# It is worse than an oversight: config-service's authoring gate STEERS authors into the blind form.
+# A line that references a same-year line declared after it is told to "move it above, or reference
+# 'prev_<ref>' for the prior year". This fixture authors exactly what that advice produces — the
+# ratio declared FIRST, referencing prev_ of lines declared after it — which also round-trips the
+# shape through config's maker-checker. Neither the shipped template nor section 11's fixture uses
+# it, which is why a green 7663-assertion gate could not see this.
+LAG_SECTOR = f"PRJLAG{STAMP}"
+lag_key = f"proj-lag-{STAMP}"
+# Four ratio shapes, one template — one per branch of the split:
+#   LAGGED_DSCR    prev_<LINE>  (the blocker; the form config's error message recommends)
+#   BASE_MARGIN    base_<LINE>  (the second form the raw-identifier intersection missed)
+#   MARGIN_ASSUMED no line reference at all — a line whose value IS a driver, which summed to three
+#                  times the margin because "references no line" read as "is a money line"
+#   DSCR           <LINE>       (the one form that already worked — the control)
+# All three are declared ABOVE the lines they reference, which is legal for prev_/base_ and is
+# exactly the shape config's authoring gate tells an author to reach for.
+LAG_LINES = (
+    {"key": "LAGGED_DSCR", "label": "Lagged DSCR (prior year)",
+     "formula": "prev_EBITDA / prev_DEBT_SERVICE"},
+    {"key": "BASE_MARGIN", "label": "Base-year EBITDA margin",
+     "formula": "base_EBITDA / base_REVENUE"},
+    {"key": "MARGIN_ASSUMED", "label": "Assumed margin (driver only)",
+     "formula": "ebitda_margin"},
+)
+author_master("PROJECTION_TEMPLATE", lag_key,
+              proj_template_payload(lag_key, LAG_SECTOR, lead_lines=LAG_LINES),
+              "prev_/base_/driver-only ratio template")
+st, lag_grp = call("POST", "/counterparty/api/initiation/groups",
+                   {"name": f"Projection Group LAG {STAMP}", "groupRmId": "rm.group",
+                    "country": "IN", "multiCountry": False}, actor="rm.user")
+lag_grp = must(st, lag_grp, "group LAG")
+lag_sub_cp, lag_sub = group_member("LAGS", lag_grp["id"], revenue_factor=1.0, sector=LAG_SECTOR)
+lag_s1_cp, lag_s1 = group_member("LAGA", lag_grp["id"], revenue_factor=0.5, sector=LAG_SECTOR)
+lag_s2_cp, lag_s2 = group_member("LAGB", lag_grp["id"], revenue_factor=0.25, sector=LAG_SECTOR)
+st, lag_cons = call("GET", f"/risk/api/risk/{lag_sub}/projection/consolidated")
+lag_cons = must(st, lag_cons, "consolidated over the prev_-ratio template")
+check("the per-run prev_-ratio template is the one that resolved",
+      lag_cons["templateKey"] == lag_key and lag_cons["includedCount"] == 3,
+      f"{lag_cons.get('templateKey')} inc={lag_cons.get('includedCount')}")
+check("a ratio authored over prev_ lines is classified RE-DERIVED",
+      "LAGGED_DSCR" in lag_cons["rederivedLines"]
+      and "LAGGED_DSCR" not in lag_cons["summedLines"],
+      f"summed={sorted(lag_cons.get('summedLines') or [])} "
+      f"rederived={sorted(lag_cons.get('rederivedLines') or [])}")
+check("the whole partition is read from the formulas in ALL THREE reference forms",
+      set(lag_cons["summedLines"]) == {"REVENUE", "DEBT"}
+      and set(lag_cons["rederivedLines"]) == {"LAGGED_DSCR", "BASE_MARGIN", "MARGIN_ASSUMED",
+                                              "EBITDA", "DEBT_SERVICE", "DSCR"},
+      f"summed={sorted(lag_cons.get('summedLines') or [])} "
+      f"rederived={sorted(lag_cons.get('rederivedLines') or [])}")
+
+lag_member_grids = []
+for mref in (lag_sub, lag_s1, lag_s2):
+    st, mv = call("GET", f"/risk/api/risk/{mref}/projection")
+    lag_member_grids.append(must(st, mv, f"member projection {mref}")["years"])
+lag_y1 = lag_cons["years"][0]["values"]
+lag_member_ratio = lag_member_grids[0][0]["values"]["LAGGED_DSCR"]
+lag_summed = sum(g[0]["values"]["LAGGED_DSCR"] for g in lag_member_grids)
+# All three members are uniform scalings of one base, so the prior-year ratio is the SAME number for
+# each of them — which makes the summed answer exactly 3x the right one and the two impossible to
+# confuse. Guarded on a non-zero member ratio: a zero would make both comparisons trivial.
+check("the fixture's prior-year ratio is a real non-zero figure in each member's own grid",
+      lag_member_ratio > 0.5 and len(lag_member_grids) == 3,
+      f"member LAGGED_DSCR={lag_member_ratio}")
+check("THE BLOCKER: the prev_ ratio is NOT summed across members (2.57 x 3 is not 2.57)",
+      abs(lag_y1["LAGGED_DSCR"] - lag_summed) > 0.5,
+      f"consolidated {lag_y1.get('LAGGED_DSCR')} vs summed {lag_summed}")
+check("the prev_ ratio is RE-DERIVED from the consolidated base (same value as each member's)",
+      abs(lag_y1["LAGGED_DSCR"] - lag_member_ratio) < 0.02,
+      f"consolidated {lag_y1.get('LAGGED_DSCR')} vs member {lag_member_ratio}")
+# Guarded against a zero denominator so a bad fixture reports a FAIL rather than a traceback that
+# takes the rest of the suite with it.
+lag_base_ds = lag_cons["baseYear"].get("DEBT_SERVICE") or 0.0
+check("re-deriving it reproduces the template's own formula on the consolidated base",
+      lag_base_ds > 0
+      and abs(lag_y1["LAGGED_DSCR"] - lag_cons["baseYear"]["EBITDA"] / lag_base_ds) < 0.02,
+      f"{lag_y1.get('LAGGED_DSCR')} vs {lag_cons['baseYear'].get('EBITDA')}/{lag_base_ds}")
+# The base_ form and the driver-only line, each with its own 3x discriminator. Both ratios are
+# identical across the three uniformly-scaled members, so summing them is unmistakable.
+lag_base_margin = lag_member_grids[0][0]["values"]["BASE_MARGIN"]
+lag_assumed = lag_member_grids[0][0]["values"]["MARGIN_ASSUMED"]
+check("a ratio authored over base_ lines is RE-DERIVED, not summed",
+      lag_base_margin > 0.01
+      and abs(lag_y1["BASE_MARGIN"] - lag_base_margin) < 0.01
+      and abs(lag_y1["BASE_MARGIN"]
+              - sum(g[0]["values"]["BASE_MARGIN"] for g in lag_member_grids)) > 0.1,
+      f"consolidated {lag_y1.get('BASE_MARGIN')} vs member {lag_base_margin} vs summed "
+      f"{sum(g[0]['values']['BASE_MARGIN'] for g in lag_member_grids)}")
+check("a line whose value IS a driver is RE-DERIVED, not summed to three times the margin",
+      lag_assumed > 0.01
+      and abs(lag_y1["MARGIN_ASSUMED"] - lag_assumed) < 0.01
+      and abs(lag_y1["MARGIN_ASSUMED"]
+              - sum(g[0]["values"]["MARGIN_ASSUMED"] for g in lag_member_grids)) > 0.1,
+      f"consolidated {lag_y1.get('MARGIN_ASSUMED')} vs member {lag_assumed}")
+
+# THE OTHER DIRECTION. Normalising the prefixes must not turn every line into a re-derived one: the
+# money lines still SUM, and a bare same-year ratio is still re-derived as it always was.
+lag_rev_summed = sum(g[0]["values"]["REVENUE"] for g in lag_member_grids)
+check("money lines still SUM after the prefix normalisation (it is not 're-derive everything')",
+      abs(lag_y1["REVENUE"] - lag_rev_summed) < 1.0,
+      f"{lag_y1.get('REVENUE')} vs {lag_rev_summed}")
+lag_y1_ds = lag_y1.get("DEBT_SERVICE") or 0.0
+check("a bare same-year ratio on the same template is still re-derived, not summed",
+      lag_y1_ds > 0
+      and abs(lag_y1["DSCR"] - sum(g[0]["values"]["DSCR"] for g in lag_member_grids)) > 0.5
+      and abs(lag_y1["DSCR"] - lag_y1["EBITDA"] / lag_y1_ds) < 0.02,
+      f"{lag_y1.get('DSCR')} vs {lag_y1.get('EBITDA')}/{lag_y1_ds}")
+
+
+print("\n== 11c. Whose driver assumptions the consolidated years use, said out loud ==")
+# One driver set is applied to every member, because a re-derived ratio cannot be evaluated against
+# three different sets. That is defensible; the silence was not. A sibling whose analyst overrode a
+# driver had their case discarded with no field on the response that would let a reader notice, and
+# the consolidated grid then disagreed with that member's own projection screen.
+DRV_SECTOR = f"PRJDRV{STAMP}"
+drv_key = f"proj-drv-{STAMP}"
+author_master("PROJECTION_TEMPLATE", drv_key, proj_template_payload(drv_key, DRV_SECTOR),
+              "driver-disclosure template")
+st, drv_grp = call("POST", "/counterparty/api/initiation/groups",
+                   {"name": f"Projection Group DRV {STAMP}", "groupRmId": "rm.group",
+                    "country": "IN", "multiCountry": False}, actor="rm.user")
+drv_grp = must(st, drv_grp, "group DRV")
+drv_sub_cp, drv_sub = group_member("DRVS", drv_grp["id"], revenue_factor=1.0, sector=DRV_SECTOR)
+drv_s1_cp, drv_s1 = group_member("DRVA", drv_grp["id"], revenue_factor=0.5, sector=DRV_SECTOR,
+                                 drivers={"revenue_growth": 0.22})
+drv_s2_cp, drv_s2 = group_member("DRVB", drv_grp["id"], revenue_factor=0.25, sector=DRV_SECTOR)
+st, drv_cons = call("GET", f"/risk/api/risk/{drv_sub}/projection/consolidated")
+drv_cons = must(st, drv_cons, "consolidated with a sibling override")
+drv_by_ref = {m["counterpartyRef"]: m for m in drv_cons["included"]}
+check("all three members are included, so the disclosure is about included members",
+      drv_cons["includedCount"] == 3 and len(drv_by_ref) == 3,
+      f"inc={drv_cons.get('includedCount')}")
+check("a sibling whose analyst assumed something else has it DISCLOSED, not silently replaced",
+      "revenue_growth" in (drv_by_ref[drv_s1_cp["reference"]]["driverOverridesNotApplied"] or []),
+      str(drv_by_ref.get(drv_s1_cp["reference"], {}).get("driverOverridesNotApplied")))
+check("a member whose assumptions ARE the applied set discloses nothing (it reads the member, "
+      "not a constant)",
+      drv_by_ref[drv_sub_cp["reference"]]["driverOverridesNotApplied"] == []
+      and drv_by_ref[drv_s2_cp["reference"]]["driverOverridesNotApplied"] == [],
+      f"subject={drv_by_ref.get(drv_sub_cp['reference'], {}).get('driverOverridesNotApplied')} "
+      f"sib2={drv_by_ref.get(drv_s2_cp['reference'], {}).get('driverOverridesNotApplied')}")
+check("the applied driver set is the OBLIGOR's, named and returned",
+      drv_cons["driverBasis"] == "OBLIGOR_EFFECTIVE_DRIVERS"
+      and abs(drv_cons["appliedDrivers"]["revenue_growth"] - 0.08) < 1e-9,
+      f"{drv_cons.get('driverBasis')} / {drv_cons.get('appliedDrivers', {}).get('revenue_growth')}")
+check("a methodologyNote states that ONE driver set was applied and where the difference is named",
+      any("driverBasis" in n for n in drv_cons["methodologyNotes"])
+      and any("driverOverridesNotApplied" in n for n in drv_cons["methodologyNotes"]),
+      str(drv_cons.get("methodologyNotes")))
+# WHICH DEFINITION IS LIVE, pinned numerically. With a sibling override the two candidate meanings
+# of "consolidated revenue" are different numbers, so this is the assertion a uniform-member fixture
+# could not make.
+drv_own_sum = 0.0
+for mref in (drv_sub, drv_s1, drv_s2):
+    st, mv = call("GET", f"/risk/api/risk/{mref}/projection")
+    drv_own_sum += must(st, mv, f"member projection {mref}")["years"][0]["values"]["REVENUE"]
+drv_y1 = drv_cons["years"][0]["values"]
+drv_applied = (drv_cons["baseYear"]["REVENUE"]
+               * (1 + drv_cons["appliedDrivers"]["revenue_growth"]))
+check("the consolidated money line is the members' bases projected on the APPLIED drivers",
+      abs(drv_y1["REVENUE"] - drv_applied) < 1.0,
+      f"{drv_y1.get('REVENUE')} vs {drv_applied}")
+check("and it is NOT the sum of the members' own grids — the difference the disclosure is about",
+      drv_own_sum > 0 and abs(drv_y1["REVENUE"] - drv_own_sum) > 1.0,
+      f"consolidated {drv_y1.get('REVENUE')} vs sum of member grids {drv_own_sum}")
 
 
 print("\n== 12. A SOLO consolidation reproduces the solo grid byte-for-byte ==")
@@ -693,6 +1035,49 @@ check("the consolidated currency is the obligor's own, stated",
       mixed_cons["currency"] == "INR" and mixed_cons["includedCount"] == 2,
       f"{mixed_cons.get('currency')} / {mixed_cons.get('includedCount')}")
 
+# ONE SPREAD STANDARD, BOTH SEATS. A sibling whose deal has no CONFIRMED spread has always been
+# excluded as NO_CONFIRMED_SPREAD; the SUBJECT entered the same grid on an unconfirmed draft,
+# because nothing on that path read the flag and origination's /credit-inputs assembles
+# latestFinancials from whatever periods exist, confirmed or not. Over-refusing the sibling and
+# under-refusing the obligor are the same defect in opposite directions — and `post_spread` defaults
+# to confirm=True, so NEITHER direction had a fixture.
+st, grp4 = call("POST", "/counterparty/api/initiation/groups",
+                {"name": f"Projection Group D {STAMP}", "groupRmId": "rm.group", "country": "IN",
+                 "multiCountry": False}, actor="rm.user")
+grp4 = must(st, grp4, "group D")
+conf_cp, conf_ref = group_member("CONF", grp4["id"], revenue_factor=1.0)
+unconf_cp, unconf_ref = group_member("UNCONF", grp4["id"], revenue_factor=0.5,
+                                     confirm_spread=False)
+st, conf_cons = call("GET", f"/risk/api/risk/{conf_ref}/projection/consolidated")
+conf_cons = must(st, conf_cons, "consolidation with an unconfirmed sibling")
+conf_excl = {e["counterpartyRef"]: e["reason"] for e in conf_cons["excluded"]}
+check("a sibling with a posted-but-UNCONFIRMED spread is excluded as NO_CONFIRMED_SPREAD",
+      conf_excl.get(unconf_cp["reference"]) == "NO_CONFIRMED_SPREAD", str(conf_excl))
+check("the confirmed obligor is still consolidated beside it (not 'refuse everything')",
+      conf_cons["includedCount"] == 1
+      and conf_cp["reference"] in {m["counterpartyRef"] for m in conf_cons["included"]},
+      f"inc={conf_cons.get('includedCount')}")
+# THE MIRROR SEAT: the same member, now the subject of its own consolidation, must get the same
+# answer rather than being admitted on the figures a sibling is excluded for.
+st, unconf_body = call("GET", f"/risk/api/risk/{unconf_ref}/projection/consolidated")
+check("an obligor with an UNCONFIRMED spread refuses its own consolidation (409), not a group grid "
+      "built on a draft",
+      st == 409, f"{st} {json.dumps(unconf_body)[:300]}")
+check("the subject's refusal names the SAME bucket its siblings are excluded under",
+      st == 409 and "NO_CONFIRMED_SPREAD" in json.dumps(unconf_body),
+      str(unconf_body)[:300])
+# ... and once that spread IS confirmed, the same obligor consolidates. Without this the refusal
+# above could be "refuse any obligor", and NO_FINANCIALS at line 13 would be doing all the work.
+st, late_confirm = call("POST", f"/origination/api/applications/{unconf_ref}/spread/confirm",
+                        actor="credit.officer")
+must(st, late_confirm, "late spread confirm")
+st, now_cons = call("GET", f"/risk/api/risk/{unconf_ref}/projection/consolidated")
+now_cons = must(st, now_cons, "consolidation after the spread is confirmed")
+check("confirming the obligor's spread is what unblocks it — the refusal was about the state, "
+      "not the deal",
+      now_cons["status"] == "CONSOLIDATED" and now_cons["includedCount"] == 2,
+      f"{now_cons.get('status')} inc={now_cons.get('includedCount')}")
+
 
 # ==================================================================== R2-A: version control
 print("\n== 14. Version chain: supersede by pointer, and a lock a no-op edit cannot clear ==")
@@ -714,6 +1099,23 @@ check("confirming materialises version 1 as CONFIRMED by the named human",
       str(chain1.get("versions")))
 check("the confirmed version carries the grid it signed",
       len(chain1["versions"][0]["years"]) == 5, str(len(chain1["versions"][0].get("years", []))))
+v1_signed_values = dict(chain1["versions"][0]["years"][0]["values"])
+v1_signed_drivers = dict(chain1["versions"][0]["drivers"])
+
+# THE OTHER HALF OF THE SAME LOCK. The rebuild closed two no-op paths into the supersede gate and
+# this suite asserted one: a second POST /projection/confirm by a different actor used to rewrite
+# confirmedBy/confirmedAt on the working set AND overwrite the CONFIRMED version row's confirmedBy
+# and snapshot — with neither a written reason nor the second-human check that superseding demands.
+st, reconfirm = call("POST", f"/risk/api/risk/{vref}/projection/confirm", actor="risk.analyst")
+check("a SECOND confirm of an already-confirmed projection -> 409 (not a silent re-signature)",
+      st == 409, f"{st} {json.dumps(reconfirm)[:200]}")
+st, chain_after_reconfirm = call("GET", f"/risk/api/risk/{vref}/projection/versions")
+chain_after_reconfirm = must(st, chain_after_reconfirm, "chain after the refused re-confirm")
+check("the refused re-confirm left v1's named human and signed grid exactly as they were",
+      chain_after_reconfirm["versionCount"] == 1
+      and chain_after_reconfirm["versions"][0]["confirmedBy"] == "credit.officer"
+      and chain_after_reconfirm["versions"][0]["years"][0]["values"] == v1_signed_values,
+      str(chain_after_reconfirm["versions"][0].get("confirmedBy")))
 
 st, no_reason = call("POST", f"/risk/api/risk/{vref}/projection/versions", {}, actor="risk.analyst")
 check("superseding a CONFIRMED version with no written reason -> 409", st == 409, f"{st}")
@@ -736,6 +1138,15 @@ check("the supersede records the written reason and the second named human",
       f"{v_by_no[1].get('supersededBy')} / {v_by_no[1].get('supersedeReason')}")
 check("the grid v1 signed survives its own supersession",
       len(v_by_no[1]["years"]) == 5, str(len(v_by_no[1].get("years", []))))
+# A LENGTH CHECK IS NOT A SNAPSHOT CHECK. `len(years) == 5` survives making toView recompute the
+# grid live from the current drivers, and survives captureVersion overwriting the predecessor's
+# snapshot with the new one — i.e. it survives deleting the one property the version chain exists
+# for. The VALUES are what has to still be there.
+check("v1 still reports the VALUES it signed, not a live recompute",
+      len(v1_signed_values) >= 1
+      and v_by_no[1]["years"][0]["values"] == v1_signed_values
+      and v_by_no[1]["drivers"] == v1_signed_drivers,
+      f"{v_by_no[1]['years'][0].get('values')} vs signed {v1_signed_values}")
 
 # THE LOCK. Measured sequence that used to pass: confirm -> supersede refused 409 -> empty driver
 # edit -> supersede succeeds 200. setDrivers set status DRAFT unconditionally, so {"drivers":{}} --
@@ -747,11 +1158,18 @@ st, lconf = call("POST", f"/risk/api/risk/{lref}/projection/confirm", actor="cre
 lconf = must(st, lconf, "confirm lock deal")
 st, _pre = call("POST", f"/risk/api/risk/{lref}/projection/versions", {}, actor="risk.analyst")
 check("baseline: the lock holds before the no-op edit (409)", st == 409, f"{st}")
+lock_events_before = len(audit_events("PROJECTION_DRIVERS_SET", lref))
 st, noop = call("POST", f"/risk/api/risk/{lref}/projection/drivers", {"drivers": {}},
                 actor="analyst.user")
 noop = must(st, noop, "no-op driver edit")
 check("a no-op driver edit leaves the projection CONFIRMED",
       noop["status"] == "CONFIRMED", str(noop.get("status")))
+# The service's own javadoc calls this out as part of the defect: a no-op edit must write no
+# PROJECTION_DRIVERS_SET event, because an event claiming an update that did not happen is a false
+# entry in an append-only trail. No suite read that event type at all.
+check("a no-op driver edit writes NO PROJECTION_DRIVERS_SET event",
+      len(audit_events("PROJECTION_DRIVERS_SET", lref)) == lock_events_before,
+      f"{lock_events_before} -> {len(audit_events('PROJECTION_DRIVERS_SET', lref))}")
 st, after_noop = call("POST", f"/risk/api/risk/{lref}/projection/versions", {}, actor="risk.analyst")
 check("the supersede lock SURVIVES the no-op driver edit (still 409)", st == 409, f"{st}")
 st, real_edit = call("POST", f"/risk/api/risk/{lref}/projection/drivers",
@@ -769,6 +1187,23 @@ check("the governed supersede is the ONLY path that reopens the projection for e
       and any(abs(d["value"] - 0.33) < 1e-9 for d in now_open["drivers"]
               if d["key"] == "revenue_growth"),
       str(now_open.get("status")))
+# ... and the REAL edit that followed DOES write the event, which is the direction that proves the
+# no-op assertion above is not satisfied by never writing one at all.
+check("a REAL driver edit DOES write a PROJECTION_DRIVERS_SET event",
+      len(audit_events("PROJECTION_DRIVERS_SET", lref)) == lock_events_before + 1,
+      f"{lock_events_before} -> {len(audit_events('PROJECTION_DRIVERS_SET', lref))}")
+# The discriminating state this suite used to generate and throw away: revenue_growth is now 0.33 on
+# the working set. The version v1 signed must still say 0.10 and still carry its own grid.
+st, lock_chain = call("GET", f"/risk/api/risk/{lref}/projection/versions")
+lock_chain = must(st, lock_chain, "lock-deal chain after the driver edit")
+lock_v1 = {v["versionNo"]: v for v in lock_chain["versions"]}[1]
+check("the superseded version's DRIVERS are the ones it signed, not the ones now on the deal",
+      abs(lock_v1["drivers"]["revenue_growth"] - 0.10) < 1e-9,
+      str(lock_v1.get("drivers")))
+check("and its grid still reports the figures those drivers produced",
+      len(lock_v1["years"]) == 5
+      and abs(lock_v1["years"][0]["values"]["REVENUE"] - 5e9 * 1.10) < 1.0,
+      f"{lock_v1['years'][0]['values'].get('REVENUE')} vs {5e9 * 1.10}")
 
 
 print("\n== 15. Attribution: one branch each, asserted in both directions ==")

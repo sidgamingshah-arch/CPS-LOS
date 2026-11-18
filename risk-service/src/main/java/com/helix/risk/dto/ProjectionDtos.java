@@ -110,11 +110,22 @@ public class ProjectionDtos {
      * truthful claim when the window is short, mixed-currency, or every line is refused.</p>
      *
      * <p>{@code stockLines} are quoted AS-AT {@code stockAsOf} (the latest period): a closing
-     * balance has no twelve-month sum, so summing or pro-rating one would invent a figure.</p>
+     * balance has no twelve-month sum, so summing or pro-rating one would invent a figure. The
+     * SAME null-never-{} rule governs this map: it is {@code null}, with {@code stockAsOf} null
+     * beside it, when no closing balance could be read. (It was {@code Map.of()} on every refusal
+     * for exactly as long as the rule was written down only for {@code flowLines} — one argument
+     * away in the same return statement.) On a {@code NO_FULL_COVERAGE_LINES} refusal the window
+     * itself is sound, so the stocks ARE stated and {@code stockAsOf} names the period.</p>
+     *
+     * <p>{@code spreadConfirmed} repeats origination-service's own flag for the spread this window
+     * was assembled from. The window is not refused on an unconfirmed spread — it restates one
+     * deal's own periods and invents nothing — but a reader comparing it with a confirmed figure is
+     * entitled to know which they are looking at, so it is stated rather than inferred.</p>
      */
     public record TtmView(String applicationReference, String status, boolean computable,
                           boolean advisory,
                           String currency, int monthsCovered,
+                          boolean spreadConfirmed,
                           List<TtmPeriod> periods,
                           Map<String, Double> flowLines,
                           Map<String, Double> stockLines,
@@ -124,10 +135,21 @@ public class ProjectionDtos {
 
     // ================================================================ R2-A: group consolidation
 
-    /** A group member that WAS consolidated, with the deal its figures came from. */
+    /**
+     * A group member that WAS consolidated, with the deal its figures came from.
+     *
+     * <p>{@code driverOverridesNotApplied} names every driver this member's OWN analyst set to
+     * something other than the value the consolidation computed with (see
+     * {@code ConsolidatedView.driverBasis}). Empty means this member's own assumptions and the
+     * applied set agree. It exists because the alternative — projecting every sibling on the
+     * obligor's drivers and saying nothing — silently discards each sibling analyst's case and
+     * makes the consolidated grid disagree with the member's own projection screen, with no field
+     * on the response that would let a reader notice.</p>
+     */
     public record ConsolidatedMember(String counterpartyRef, String counterpartyName,
                                      String applicationReference, String currency,
-                                     Map<String, Double> baseYear) { }
+                                     Map<String, Double> baseYear,
+                                     List<String> driverOverridesNotApplied) { }
 
     /** A group member that was NOT consolidated, with the named exclusion bucket. */
     public record ExcludedMember(String counterpartyRef, String counterpartyName,
@@ -143,10 +165,16 @@ public class ProjectionDtos {
      *
      * <p>{@code status} is {@code SOLO} (the obligor is tagged to no group — a fact, not a
      * failure), {@code CONSOLIDATED}, or one of the refusals. Money lines are SUMMED; lines whose
-     * formula references another line of the same projected year are RE-DERIVED from the
-     * consolidated grid, because summing a ratio is meaningless (three members at DSCR 1.5 do not
-     * consolidate to 4.5). Which is which is read from each formula's own identifier set, not from
-     * a hand-maintained list that would drift away from the template.</p>
+     * formula references another line are RE-DERIVED from the consolidated grid, because summing a
+     * ratio is meaningless (three members at DSCR 1.5 do not consolidate to 4.5). Which is which is
+     * read from each formula's own identifier set, not from a hand-maintained list that would drift
+     * away from the template — and from ALL THREE of the grammar's inter-line reference forms
+     * ({@code <LINE>}, {@code prev_<LINE>}, {@code base_<LINE>}), not just the bare one.</p>
+     *
+     * <p>{@code driverBasis} names the ONE driver set the projected years were computed on. A
+     * consolidation cannot re-derive a ratio from three different driver sets, so it applies one
+     * and says which; each member's {@code driverOverridesNotApplied} then names what that cost
+     * them.</p>
      */
     public record ConsolidatedView(String applicationReference, String status,
                                    String consolidationBasis, boolean intercompanyEliminated,
@@ -154,6 +182,7 @@ public class ProjectionDtos {
                                    String groupReference, String groupName,
                                    String currency,
                                    String templateKey, int templateVersion, int horizonYears,
+                                   String driverBasis, Map<String, Double> appliedDrivers,
                                    int includedCount, int excludedCount,
                                    List<ConsolidatedMember> included,
                                    List<ExcludedMember> excluded,

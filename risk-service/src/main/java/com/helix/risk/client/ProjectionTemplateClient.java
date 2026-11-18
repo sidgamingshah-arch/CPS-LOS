@@ -47,8 +47,16 @@ public class ProjectionTemplateClient {
      * them config. A bank that authors them on the template it already owns wins; otherwise the
      * governed {@code PROJECTION_SCENARIO_SET} master keyed by template key is used. With neither
      * present the consumer refuses rather than inventing a downside.</p>
+     *
+     * <p>{@code unparsedDeltas} names every delta key whose authored VALUE was present but not a
+     * number (a quoted number, a null, a nested object). Those keys are deliberately not coerced
+     * into {@link #deltas()} — see {@link #parseScenarios(Object)} — and carrying their NAMES out
+     * of the parser is what lets the governance gate refuse them. Dropping them silently is what
+     * turned {@code {"revenue_growth": "-0.05"}} into a WORST case with no deltas at all: a
+     * downside column byte-identical to the base, published under a demand-shock label.</p>
      */
-    public record Scenario(String code, String label, Map<String, Double> deltas) { }
+    public record Scenario(String code, String label, Map<String, Double> deltas,
+                           List<String> unparsedDeltas) { }
 
     public record Template(String templateKey, int version, int horizonYears,
                            List<Driver> drivers, List<Line> lines,
@@ -107,12 +115,18 @@ public class ProjectionTemplateClient {
 
     /**
      * Parses an authored {@code scenarios} block. A row with no {@code code} is skipped (it could
-     * not be referred to); a delta that is not a number is DROPPED rather than coerced, so a
-     * mis-typed delta surfaces as an unknown/absent driver flex at the governance gate instead of
-     * silently becoming 0.0 — the difference between "this scenario does not flex that driver" and
-     * "this scenario flexes it by nothing" is exactly what the LIKELY check is about.
+     * not be referred to); a delta that is not a number is NOT coerced to 0.0 — the difference
+     * between "this scenario does not flex that driver" and "this scenario flexes it by nothing"
+     * is exactly what the LIKELY check is about.
+     *
+     * <p>But not coercing is only half the job. This parser used to claim that "a mis-typed delta
+     * surfaces as an unknown/absent driver flex at the governance gate", and it did not: the key
+     * was dropped from the map entirely, {@code validateScenarios} iterates only what survived
+     * parsing, and a WORST authored as {@code {"revenue_growth": "-0.05"}} therefore passed every
+     * gate with an EMPTY deltas map and returned a stress column identical to the base. The key is
+     * now carried out in {@link Scenario#unparsedDeltas()} so the gate can refuse it by name —
+     * which is what makes the claim above true rather than merely written down.</p>
      */
-    @SuppressWarnings("unchecked")
     static List<Scenario> parseScenarios(Object raw) {
         List<Scenario> out = new ArrayList<>();
         if (!(raw instanceof List<?> rows)) return out;
@@ -121,14 +135,18 @@ public class ProjectionTemplateClient {
             String code = str(m.get("code"));
             if (code == null || code.isBlank()) continue;
             Map<String, Double> deltas = new LinkedHashMap<>();
+            List<String> unparsed = new ArrayList<>();
             if (m.get("deltas") instanceof Map<?, ?> dm) {
                 for (var e : dm.entrySet()) {
                     if (e.getKey() == null) continue;
-                    if (e.getValue() instanceof Number n) deltas.put(String.valueOf(e.getKey()), n.doubleValue());
+                    String key = String.valueOf(e.getKey());
+                    if (e.getValue() instanceof Number n) deltas.put(key, n.doubleValue());
+                    else unparsed.add(key);
                 }
             }
             String label = str(m.get("label"));
-            out.add(new Scenario(code.trim().toUpperCase(), label == null ? code : label, deltas));
+            out.add(new Scenario(code.trim().toUpperCase(), label == null ? code : label, deltas,
+                    List.copyOf(unparsed)));
         }
         return out;
     }
