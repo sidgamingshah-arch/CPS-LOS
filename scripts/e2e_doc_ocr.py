@@ -9,7 +9,13 @@ but content-agnostic template values. This suite proves the capture is now REAL:
     The server stores it in the governed DMS (storedDocId + sha256) and PDFBox parses the bytes —
     the persisted extractedText really CONTAINS the embedded string (method PDFBOX).
   * Classification is content-based (the FINANCIAL_STATEMENT label comes from the text keywords,
-    not the neutral file name).
+    not the neutral file name) — and the classification DECISION gets its own two-branch
+    DOCUMENT_CLASSIFIED event, exactly as the filename-only sibling path has always stamped. The
+    real-upload path can relabel `classifiedType` via llmClassify (a routing-consequential value:
+    it picks the doc-intel extractor), and used to record that only as an `llmDrafted` key inside
+    the HUMAN DOCUMENT_UPLOADED detail — a real model decision with no AI attribution anywhere,
+    the mirror image of a false AI stamp. Both acts are now on the trail, each attributed to the
+    one who performed it.
   * doc-intel extract() derives the fields FROM the text: the `revenue` VALUE == 1250000000, the
     exact number embedded in the PDF — NOT a template constant. The extraction is SUGGESTED and a
     human confirm stamps a HUMAN audit event.
@@ -237,6 +243,61 @@ evs = evs or []
 check("DOCUMENT_UPLOADED audit stamped HUMAN by the uploader",
       any(e.get("eventType") == "DOCUMENT_UPLOADED" and e.get("actorType") == "HUMAN"
           and e.get("actor") == "analyst.user" for e in evs), str([e.get("eventType") for e in evs][:8]))
+
+# ---- TWO ACTS, TWO EVENTS (under-claim guard) ------------------------------------------------
+# uploadDocumentFile() may call llmClassify() when the keyword classifier scores below
+# AUTO_ROUTE_THRESHOLD, and that call CHANGES `classifiedType` — a routing-consequential value
+# (DocIntelligenceService#extract switches the extractor on doc.getClassifiedType()). That model
+# decision used to be recorded ONLY as an `llmDrafted` key inside the detail of the HUMAN
+# DOCUMENT_UPLOADED event: no AI attribution anywhere on the trail, the mirror image of a false AI
+# stamp. The upload path now stamps the same two-branch DOCUMENT_CLASSIFIED its filename-only
+# sibling (POST /{ref}/documents) always has. Reverting the fix removes the event entirely, so
+# these fail rather than silently passing.
+cls_evs = [e for e in evs if e.get("eventType") == "DOCUMENT_CLASSIFIED"
+           and str((e.get("detail") or {}).get("documentId")) == str(doc_id)]
+check("the real-upload path stamps DOCUMENT_CLASSIFIED for the uploaded document at all",
+      len(cls_evs) >= 1,
+      str(sorted({e.get("eventType") for e in evs})))
+# This PDF is typed FINANCIAL_STATEMENT at 0.95 from its CONTENT (asserted above), which is >= the
+# 0.85 auto-route threshold, so llmClassify is never reached on this run -- and on the shipped
+# provider=none default it could not answer anyway. The branch that actually runs is therefore the
+# deterministic one: SYSTEM/'engine', never AI. Asserted exactly, not as "AI or SYSTEM".
+check("DOCUMENT_CLASSIFIED stamped SYSTEM/'engine' — the keyword classifier typed this, not a model",
+      len(cls_evs) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in cls_evs),
+      str([(e.get("actor"), e.get("actorType")) for e in cls_evs]))
+# audit.engine() stamps the actor as the literal "engine", so without the capability on the detail a
+# SYSTEM advisory event is anonymous and no longer joins back to its AI_GOVERNANCE master.
+check("...and it names its governed capability and records modelCall false",
+      len(cls_evs) >= 1
+      and all((e.get("detail") or {}).get("capability") == "document-intelligence"
+              and (e.get("detail") or {}).get("modelCall") is False for e in cls_evs),
+      str([(e.get("detail") or {}) for e in cls_evs][:1]))
+check("...and it carries the classification actually persisted on the Document row",
+      len(cls_evs) >= 1
+      and all((e.get("detail") or {}).get("type") == doc.get("classifiedType")
+              and (e.get("detail") or {}).get("deterministicType") == "FINANCIAL_STATEMENT"
+              and (e.get("detail") or {}).get("confidence") == doc.get("classificationConfidence")
+              and (e.get("detail") or {}).get("needsReview") is False
+              for e in cls_evs),
+      str([(e.get("detail") or {}) for e in cls_evs][:1]))
+# The human act stays intact and stays the human's: it keeps the upload facts, carries NO model
+# attribution of its own, and points at the event that does carry it.
+up_evs = [e for e in evs if e.get("eventType") == "DOCUMENT_UPLOADED"
+          and str((e.get("detail") or {}).get("storedDocId")) == str(doc.get("storedDocId"))]
+check("the HUMAN DOCUMENT_UPLOADED act for this upload is still on the trail",
+      len(up_evs) >= 1
+      and all(e.get("actorType") == "HUMAN" and e.get("actor") == "analyst.user" for e in up_evs),
+      str([(e.get("actor"), e.get("actorType")) for e in up_evs]))
+check("DOCUMENT_UPLOADED no longer buries the model's decision in a human act (no llmDrafted key)",
+      len(up_evs) >= 1 and all("llmDrafted" not in (e.get("detail") or {})
+                               and "llmModel" not in (e.get("detail") or {}) for e in up_evs),
+      str([(e.get("detail") or {}) for e in up_evs][:1]))
+check("...it points at DOCUMENT_CLASSIFIED, where the classification is attributed",
+      len(up_evs) >= 1
+      and all((e.get("detail") or {}).get("classificationEvent") == "DOCUMENT_CLASSIFIED"
+              for e in up_evs),
+      str([(e.get("detail") or {}).get("classificationEvent") for e in up_evs]))
 
 
 # ============================================================ 2. content-derived extraction

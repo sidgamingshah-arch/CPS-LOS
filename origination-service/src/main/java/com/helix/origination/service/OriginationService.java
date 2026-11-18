@@ -397,7 +397,10 @@ public class OriginationService {
      *   <li>classifies from BOTH the filename AND the extracted text (content wins when the name
      *       is unhelpful);</li>
      *   <li>persists the {@link Document} row (classification exactly as the legacy path, plus the
-     *       real-capture columns) and stamps a HUMAN {@code DOCUMENT_UPLOADED} audit event.</li>
+     *       real-capture columns) and stamps TWO events for the two acts that happened: a
+     *       two-branch {@code DOCUMENT_CLASSIFIED} for the classification decision (AI when
+     *       {@code llmClassify} actually relabelled it, SYSTEM/engine otherwise — same shape as the
+     *       sibling {@link #uploadDocument}) and a HUMAN {@code DOCUMENT_UPLOADED} for the upload.</li>
      * </ol>
      * The extracted text is later used by doc-intelligence to derive fields FROM the document; the
      * governance invariant is untouched — extraction stays a SUGGESTED, human-confirmed advisory
@@ -476,11 +479,49 @@ public class OriginationService {
         if (extracted.note() != null) {
             detail.put("extractionNote", extracted.note());
         }
-        if (llmDrafted) {
-            detail.put("llmDrafted", true);
-            detail.put("llmModel", llmModel);
+        // The classification DECISION is attributed on its own DOCUMENT_CLASSIFIED event below —
+        // not as an llmDrafted key buried in this human act's detail. This points a reader of the
+        // upload act at the event that carries that attribution.
+        detail.put("classificationEvent", "DOCUMENT_CLASSIFIED");
+
+        // ---- TWO ACTS, TWO EVENTS -------------------------------------------------------------
+        // (a) The CLASSIFICATION. When the keyword classifier was unsure, llmClassify may have
+        //     replaced `classifiedType` above — a routing-consequential value: the classified type
+        //     decides which doc-intel extractor runs (DocIntelligenceService#extract switches on
+        //     doc.getClassifiedType()) and which checks apply. Recording that only as an
+        //     `llmDrafted` key inside the HUMAN upload event UNDER-CLAIMED a real model decision:
+        //     the trail carried no AI attribution for it anywhere. The sibling filename-only path
+        //     (#uploadDocument) already stamps a two-branch DOCUMENT_CLASSIFIED; this path now
+        //     stamps the same one.
+        //
+        //     ATTRIBUTION: llmDrafted is this method's OWN observation — set only inside the
+        //     r.usable() + parseDocumentType != null branch, itself reached only when the keyword
+        //     classifier scored below AUTO_ROUTE_THRESHOLD. So it is false for every auto-routed
+        //     document even with a provider configured, and false for all of them on the shipped
+        //     provider=none default, where the label is the deterministic classifier's.
+        Map<String, Object> classDetail = new LinkedHashMap<>();
+        classDetail.put("documentId", saved.getId());
+        classDetail.put("fileName", fileName);
+        classDetail.put("storedDocId", stored.getId());
+        if (declaredType != null && !declaredType.isBlank()) {
+            classDetail.put("declaredType", declaredType);
         }
-        // HUMAN accountability for the upload action (the DMS store already stamped DOCUMENT_STORED).
+        classDetail.put("type", classifiedType);
+        classDetail.put("deterministicType", c.type().name());
+        classDetail.put("confidence", c.confidence());
+        classDetail.put("needsReview", saved.isNeedsReview());
+        classDetail.put("classifiedFrom", "FILENAME_AND_CONTENT");
+        if (llmDrafted) {
+            classDetail.put("llmDrafted", true);
+            classDetail.put("llmModel", llmModel);
+        }
+        audit.advisory(llmDrafted, "document-intelligence", "DOCUMENT_CLASSIFIED", "Application", reference,
+                "Classified %s as %s (%.2f)%s".formatted(fileName, classifiedType, c.confidence(),
+                        saved.isNeedsReview() ? " — routed to review" : " — auto-routed"),
+                classDetail);
+
+        // (b) HUMAN accountability for the upload action itself (the DMS store already stamped
+        //     DOCUMENT_STORED). The human really did upload this file, whoever classified it.
         audit.human(actor, "DOCUMENT_UPLOADED", "Application", reference,
                 "Uploaded '%s' (%d bytes, %s%s) classified %s (%.2f)%s".formatted(
                         fileName, bytes.length, extracted.method(),
