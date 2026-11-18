@@ -331,7 +331,12 @@ public class CovenantIntelligenceService {
         e.setConfidence(Math.round(confidence * 100.0) / 100.0);
         e.setSignals(signals);
         e.setGaps(gaps);
-        e.setExtractedBy("ai:covenant-extraction");
+        // parseClause is the DETERMINISTIC fallback parser — it is the branch taken when no model
+        // answered, which on the shipped provider=none default is every run. The "ai:" literal
+        // here was persisted onto the extraction row and read back by the Covenants screen, so a
+        // regex match over clause text was recorded, and shown, as a model extraction. The genuine
+        // model branch is fromLlmCandidate, which keeps "ai:" correctly.
+        e.setExtractedBy("engine:covenant-extraction");
         return e;
     }
 
@@ -593,7 +598,10 @@ public class CovenantIntelligenceService {
         boolean nonPrimary = !matched.text().equalsIgnoreCase(primary);
         boolean canonical = CANONICAL_SECONDARY_SYNONYMS.contains(matched.text().toLowerCase());
         a.setTaxonomyMismatch(nonPrimary && !canonical);
-        a.setAssessedBy("ai:covenant-certificate");
+        // Same shape: parseCertificateLine is the deterministic synonym matcher, the fallback for
+        // when no model assessed the certificate. Recording it as an AI assessment put a false
+        // provenance on the row a compliance officer reads next to the deterministic recompute.
+        a.setAssessedBy("engine:covenant-certificate");
 
         // Map to a system covenant on this metric and recompute deterministically. When the
         // analyst has tied multiple active covenants to the same metric (e.g. an information

@@ -630,7 +630,11 @@ export default function DealWorkspace({ reference }: { reference: string }) {
     const [note, setNote] = useState<string | null>(null);
     return (
       <div style={{ marginTop: 10 }}>
-        <Button kind="subtle" onClick={() => decision.committeeNote(reference).then((r) => setNote(r.draft)).catch((e) => notify(e.message, true))}>Draft committee note (AI)</Button>
+        {/* NOT "(AI)". DecisionService injects no LlmClient at all, so the whole note is a
+           String.formatted template: the claim is false on every deployment, not merely on the
+           provider=none default. The note's own first line already says no model was called, so
+           the button contradicted the output it produces. */}
+        <Button kind="subtle" onClick={() => decision.committeeNote(reference).then((r) => setNote(r.draft)).catch((e) => notify(e.message, true))}>Draft committee note</Button>
         {note && <pre className="trace" style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>{note}</pre>}
       </div>
     );

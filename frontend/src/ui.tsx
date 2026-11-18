@@ -208,15 +208,48 @@ export function Unchanged({ label = "UNCHANGED" }: { label?: string }) {
  * renders the left half as a DeterministicBadge so the engine names itself. The HUMAN half is
  * unchanged in both lanes — the human gate is real either way.
  */
-export function GovFlow({ ai, human, note, lane = "ai" }:
-  { ai: string; human: string; note?: string; lane?: "ai" | "deterministic" }) {
+export function GovFlow({ ai, human, note, lane = "ai", modelDrafted, aiLabel, engineLabel }:
+  {
+    ai: string; human: string; note?: string; lane?: "ai" | "deterministic";
+    /**
+     * The run's OWN observation of whether a model drafted this object, when the API exposes it
+     * (`llmDrafted`, `aiStatus`, `extractedBy`, …). Pass it on any TWO-BRANCH path and the lane
+     * follows the object instead of a guess.
+     *
+     * Why this exists: hard-coding `lane="deterministic"` on a two-branch path trades over-claiming
+     * for UNDER-claiming — a configured deployment then reads DETERMINISTIC over model-drafted
+     * text, which hides a real model decision instead of inventing one. Both directions are the
+     * same defect. `undefined` means the API tells us nothing, and the caller must then say which
+     * lane it is asserting and why, in a comment, rather than picking one silently.
+     */
+    modelDrafted?: boolean | null;
+    /** Left-lane text when a model DID draft it (defaults to `ai`). */
+    aiLabel?: string;
+    /** Left-lane text when it was deterministic (defaults to `ai`). */
+    engineLabel?: string;
+  }) {
+  const resolved: "ai" | "deterministic" =
+    modelDrafted === true ? "ai" : modelDrafted === false ? "deterministic" : lane;
+  const label = resolved === "deterministic" ? (engineLabel ?? ai) : (aiLabel ?? ai);
   return (
     <div className="gov-flow">
-      {lane === "deterministic" ? <DeterministicBadge label={ai} /> : <AiBadge label={ai} />}
+      {resolved === "deterministic" ? <DeterministicBadge label={label} /> : <AiBadge label={label} />}
       {" "}<span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
   );
+}
+
+/**
+ * A provenance chip that follows the object rather than the screen: AI when a model drafted it,
+ * DETERMINISTIC when none did, and an explicitly UNKNOWN chip when the API exposes no flag — which
+ * is the honest third state and the one a hard-coded badge silently removes.
+ */
+export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engineLabel = "DETERMINISTIC · advisory" }:
+  { modelDrafted?: boolean | null; aiLabel?: string; engineLabel?: string }) {
+  if (modelDrafted === true) return <AiBadge label={aiLabel} />;
+  if (modelDrafted === false) return <DeterministicBadge label={engineLabel} />;
+  return <span className="gov-badge" title="This response does not state whether a model drafted it">PROVENANCE NOT STATED</span>;
 }
 
 /** The three-part governance promise, rendered as a slim strip (used in the app shell). */

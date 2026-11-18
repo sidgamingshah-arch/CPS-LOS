@@ -313,7 +313,10 @@ export default function DocGen() {
                   <div className="btnrow">
                     <Badge kind="info">{selectedDoc.templateKey}</Badge>
                     <Badge kind={statusBadgeKind(selectedDoc.status)}>{selectedDoc.status}</Badge>
-                    {isDraft && <Badge kind="ai">AI · advisory</Badge>}
+                    {/* Generation renders a template and calls no model on any path (DocGenService's own
+                        docblock says so); only the separate clause POLISH below is two-branch. The
+                        purple AI chip sat on every DRAFT regardless. */}
+                    {isDraft && <Badge kind="det">DETERMINISTIC · advisory</Badge>}
                   </div>
                 }
               >

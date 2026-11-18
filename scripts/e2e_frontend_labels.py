@@ -279,9 +279,22 @@ print("\n== 4. the design-system primitive the whole correction rides on ==")
 ui = FILES["ui.tsx"]
 check("GovFlow accepts a lane",
       'lane?: "ai" | "deterministic"' in ui, "GovFlow lost its lane prop")
+# Pinned on the two FACTS rather than on one exact expression: that the resolved lane chooses
+# between the two badge components, and that the resolution honours an observed `modelDrafted`
+# rather than only a hard-coded lane. The previous needle quoted the implementation verbatim, so
+# extending GovFlow to take the observation reddened it with no behaviour change — a suite that
+# fails on a refactor it should welcome teaches people to edit the suite.
 check("the deterministic lane renders a DeterministicBadge, NOT a relabelled AiBadge",
-      'lane === "deterministic" ? <DeterministicBadge label={ai} /> : <AiBadge label={ai} />' in ui,
+      '<DeterministicBadge label={label} />' in ui and '<AiBadge label={label} />' in ui
+      and 'resolved === "deterministic"' in ui,
       "GovFlow's deterministic lane no longer renders a DeterministicBadge")
+check("the lane can follow the run's OWN observation, not just a hard-coded prop",
+      'modelDrafted?: boolean | null' in ui
+      and 'modelDrafted === true ? "ai" : modelDrafted === false ? "deterministic" : lane' in ui,
+      "GovFlow cannot be driven by an observed llmDrafted — a two-branch screen can only guess")
+check("an UNKNOWN provenance is its own state, not silently rendered as deterministic",
+      'PROVENANCE NOT STATED' in ui,
+      "ProvenanceBadge collapses 'the API did not say' into a claim")
 check("AiBadge still asserts AI in its title — which is why a relabel alone is not enough",
       'title="AI-generated · advisory · non-binding"' in ui,
       "AiBadge's title changed; re-check every lane=\"deterministic\" decision")
@@ -312,6 +325,18 @@ check("the deterministic lane is in use on the corrected screens",
 ai_users = [rel for rel, src in FILES.items() if "<AiBadge" in src]
 check("the AI lane is still in use where a model genuinely acts",
       len(ai_users) >= 4, f"only {len(ai_users)} page(s) still badge AI: {sorted(ai_users)}")
+
+# THE SELF-COUNT GUARD. Everything above is a loop over needle lists, so emptying those lists
+# runs ZERO label assertions while section 5's own checks still pass — the suite would print
+# "N passed, 0 failed" and exit 0 having tested nothing. Section 5 cannot catch that, because it
+# describes the FILES dict and not the needles. This does: the count is the assertion.
+#
+# Raise this number when you add needles; never lower it to make a run green. If a legitimate
+# removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
+MIN_ASSERTIONS = 57
+check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
+      PASS + FAIL >= MIN_ASSERTIONS,
+      f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")
 
 print(f"\n{'='*70}\n  frontend label attribution: {PASS} passed, {FAIL} failed\n{'='*70}")
 sys.exit(1 if FAIL else 0)

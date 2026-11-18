@@ -176,10 +176,17 @@ export default function CreditProposal() {
 
   return (
     <div className="grid">
-      {/* ── governance header ── */}
+      {/* ── governance header ──
+          The lane follows THIS proposal, not the screen. `llmDrafted` is what the backend observed
+          on the run that produced it, and it is the same fact the generated PDF prints in its own
+          provenance block — so the screen and the document it downloads can no longer disagree,
+          which they did: the header claimed "AI DRAFTS NARRATIVE" while the PDF said no model was
+          called. `undefined` (nothing loaded yet) renders neither claim. */}
       <Card title="Credit Proposal · CAM"
-        sub="Assemble the formal committee memo in a chosen CAM format, compare formats, and download the signed PDF. The AI narrative is advisory; the figures it quotes are deterministic and identical across formats."
-        right={<GovFlow ai="AI DRAFTS NARRATIVE" human="HUMAN APPROVES & SIGNS" note="figures are deterministic" />}>
+        sub="Assemble the formal committee memo in a chosen CAM format, compare formats, and download the signed PDF. Any narrative is advisory; the figures it quotes are deterministic and identical across formats."
+        right={<GovFlow modelDrafted={latest.data ? !!latest.data.llmDrafted : undefined}
+                        aiLabel="AI DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED"
+                        ai="NARRATIVE" human="HUMAN APPROVES & SIGNS" note="figures are deterministic" />}>
         <div className="muted" style={{ fontSize: 13, lineHeight: 1.65 }}>
           A CAM format reshapes only the section <b>layout</b> — the grade, PD, pricing and DSCR are quoted verbatim
           from the engines and are <Unchanged label="IDENTICAL ACROSS FORMATS" />. <DeterministicBadge /> figures are
@@ -231,9 +238,13 @@ export default function CreditProposal() {
           </Card>
 
           {/* ── AI commentary (advisory → human-confirmed) ── */}
-          <Card title="AI commentary (advisory → human-confirmed)"
-            sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below."
-            right={<GovFlow ai="AI DRAFTS" human="HUMAN APPROVES" note="figures untouched — deterministic" />}>
+          {/* "Advisory commentary", not "AI commentary": the drafter is two-branch, so on the
+              shipped provider=none default every section here is composed deterministically. The
+              per-section lane is rendered inside CommentaryPanel from each row's own llmDrafted,
+              which is the only place the fact is actually known. */}
+          <Card title="Advisory commentary (drafted → human-confirmed)"
+            sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below; each entry states whether a model drafted it."
+            right={<GovFlow lane="deterministic" ai="DRAFTED" human="HUMAN APPROVES" note="per-entry provenance below — figures untouched" />}>
             <CommentaryPanel selectedRef={selectedRef} />
           </Card>
 

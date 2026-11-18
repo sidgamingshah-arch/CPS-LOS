@@ -128,7 +128,11 @@ export default function Committee() {
 
       {d && d.status === "DECIDED" && ["APPROVE", "CONDITIONAL_APPROVE"].includes(d.outcome) && (
         <Card title="Sanction letter" right={<GovFlow lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS" note="rendered from DOC_TEMPLATE_MASTER · confirm-lock in Doc Generation" />}>
-          <Button onClick={generateLetter} busy={busy}>Generate sanction letter (AI draft)</Button>
+          {/* NOT "(AI draft)". DocGenService.generate renders from DOC_TEMPLATE_MASTER and calls no
+              model under any configuration — which the GovFlow one line above now says. The button
+              is what a credit officer actually clicks and reads; it was the last thing on this card
+              still claiming a model drafted the letter. */}
+          <Button onClick={generateLetter} busy={busy}>Generate sanction letter</Button>
           {letter && (
             <div style={{ marginTop: 12 }}>
               <div className="sub">
