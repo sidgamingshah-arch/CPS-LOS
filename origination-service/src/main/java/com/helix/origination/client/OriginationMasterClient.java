@@ -203,6 +203,50 @@ public class OriginationMasterClient {
     }
 
     /**
+     * A BOOLEAN flag from the COLLATERAL_MASTER — e.g. {@code chargeRegistrable} — resolved through
+     * the same chain as {@link #ltvThreshold}.
+     *
+     * <p>Returns {@code null} when no record in the chain carries the key, and the caller's contract
+     * for that is deliberate: it must report that the value was ASSUMED rather than authored. The
+     * charge-posture report relies on this — excusing an unsearched holding on the strength of an
+     * unconfigured default would be exactly the over-claim that report exists to prevent, so a
+     * missing flag is surfaced as an assumption, not silently resolved.
+     */
+    public Boolean collateralFlag(String key, String collateralType, String jurisdiction) {
+        for (MasterRecordDto candidate : collateralMasterChain(collateralType, jurisdiction)) {
+            Boolean v = booleanValue(candidate.payload(), key);
+            if (v != null) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Reads {@code key} from a master payload as a boolean. Accepts a real boolean and the string
+     * forms {@code true}/{@code false}/{@code yes}/{@code no}/{@code Y}/{@code N}; anything else is
+     * {@code null} (with a warning) so the chain falls through rather than coercing an unintended
+     * value into {@code false}.
+     */
+    private static Boolean booleanValue(Map<String, Object> payload, String key) {
+        Object raw = payload == null ? null : payload.get(key);
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            String v = s.trim().toLowerCase(Locale.ROOT);
+            if (v.equals("true") || v.equals("yes") || v.equals("y")) {
+                return Boolean.TRUE;
+            }
+            if (v.equals("false") || v.equals("no") || v.equals("n")) {
+                return Boolean.FALSE;
+            }
+            log.warn("COLLATERAL_MASTER {} '{}' is not a boolean; ignoring", key, s);
+        }
+        return null;
+    }
+
+    /**
      * Reads {@code key} from a master payload as a strictly positive number. Anything else —
      * absent, unparseable or non-positive — is {@code null} so the chain falls through. Unlike
      * {@link #positiveFraction} there is no (0,1] ceiling: these values are day counts.

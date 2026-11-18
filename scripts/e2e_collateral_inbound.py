@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""
+Inbound collateral seams: unauthenticated e-mail + COLLATERAL_REGISTRY charge search — e2e (R2-D).
+
+Two gaps on one seam. COLLATERAL_REGISTRY was the last declared SourceSystem with no adapter, and
+inbound e-mail was absent entirely (the twelve EMAIL_TEMPLATE files are all OUTBOUND). Both are
+built on the canonical ingestion contract (Envelope / Provenance / Connector / IngestionGuard),
+following the shipped screening-vendor, core-banking and market-data adapters: PUSH (an external
+caller POSTs a raw payload) and PULL (Helix fetches out — simulated by default so it is demoable
+with no mail server and no registry integration; live is config, not code).
+
+Asserted governance invariants:
+
+  * THE INVARIANT — the human apply-gate is the SOLE writer of Collateral.marketValue. An e-mail is
+    unauthenticated, unsolicited input, so it reaches a figure only through the SAME named-human
+    gate a hand-uploaded document does, and never one step further: the ingest attaches NOTHING
+    (attachments are quarantined, no Document, no extraction, no revaluation, no figure), the accept
+    gate reaches exactly the state a hand upload reaches, and the figure still needs
+    extract -> confirm. Both halves are asserted: nothing moves before the gates, and the figure
+    DOES move after them;
+  * mail content is DATA, NEVER INSTRUCTIONS — an instruction-shaped body is surfaced as a warning
+    on the record and acted on by nothing;
+  * a mail that resolves to no deal, to a non-existent deal, or to SEVERAL deals is left UNMATCHED
+    rather than filed against a guessed one, and the accept gate then REQUIRES a named deal;
+  * SoD on both gates (403 forbiddenAutonomy, not a generic 400): the mailbox account that delivered
+    a mail may not accept it; the actor who ingested a registry search may not rule on its finding;
+  * a registry-reported PRIOR CHARGE — the registry's one credit-consequential field — does NOT
+    re-rank the bank's security: the ingest writes the finding on its own advisory row and writes
+    NOTHING on the collateral; only the named-human gate sets priorChargeStatus, and even then
+    marketValue and haircut are byte-identical;
+  * charge posture reports COVERAGE, NOT PRESENCE — holdings counted, unsearched ones NAMED, four
+    explicit states, and caveats driven by the coverage gap rather than by whether a finding exists
+    (a partially searched deal is distinguishable from a fully searched clean one, and a
+    REGISTRY_UNAVAILABLE answer counts as NOT searched rather than searched clean);
+  * idempotent + provenance-stamped on every ingest — a REPLAY of the same idempotencyKey returns
+    duplicate=true and is NOT applied twice;
+  * both lanes are DETERMINISTIC, not AI: every ingest is SYSTEM/engine on the append-only trail and
+    nothing on either path is ever stamped AI or labelled "ai:" — while every human gate is stamped
+    HUMAN under the real actor's name, so neither over-claiming nor under-claiming can pass;
+  * the deterministic figures (authoritative rating grade / model grade / PD and the booked capital
+    RWA / capital-required) are byte-identical across the whole run.
+
+Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh).
+"""
+import base64
+import datetime
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+GW = "http://localhost:8080"
+PASS, FAIL = 0, 0
+
+
+def call(method, path, body=None, actor="rm.user"):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(GW + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, (json.loads(txt) if txt else None)
+        except Exception:
+            return e.code, {"raw": txt}
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def must(st, b, label, status=200):
+    if st != status:
+        print(f"  ERROR {label}: HTTP {st} {b}")
+        sys.exit(1)
+    return b
+
+
+# ============================================================ FIXTURES
+# Everything the suite needs is built here, in one block. Per-run stamps throughout: the
+# COLLATERAL_MASTER record this suite authors carries the stamp in its recordKey, because a shared
+# master key (e.g. a bare "PROPERTY") would leak into every other suite's threshold resolution.
+
+sfx = str(int(time.time() * 1000))[-9:]
+TODAY = datetime.date.today().isoformat()
+
+MASTER_MAKER = f"master.maker.{sfx}"
+MASTER_CHECKER = f"master.checker.{sfx}"
+REGISTRY_OPS = f"registry.ops.{sfx}"          # the account registry answers arrive under
+MAIL_GATEWAY = f"mail.gateway.{sfx}"          # the mailbox service account
+CREDIT_OFFICER = f"credit.officer.{sfx}"      # the named human who rules / accepts
+ANALYST = f"analyst.{sfx}"
+DEAL_AMOUNT = 40_000_000
+
+# A collateral type unique to this run, so the COLLATERAL_MASTER record keyed on it cannot collide
+# with another suite's.  collateralType is free-form (uppercased by OriginationService).
+NON_REGISTRABLE_TYPE = f"E2EREG{sfx}"
+
+
+def line(v):
+    return {"value": v, "sourceDocument": "fs.pdf", "sourcePage": "P1", "coordinates": "x",
+            "confidence": 0.95}
+
+
+def per(label, rev, cogs, opex, intexp, ta, ca, cash, cl, std, ltd, nw, cfo):
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex),
+        "DEPRECIATION": line(rev * 0.04), "INTEREST_EXPENSE": line(intexp), "TAX": line(rev * 0.025),
+        "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca), "CASH": line(cash),
+        "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std), "LONG_TERM_DEBT": line(ltd),
+        "CURRENT_PORTION_LTD": line(std * 0.4), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+
+def rated_deal(tag):
+    """cp -> app -> spread -> confirm -> rate -> confirm -> capital -> pricing; returns the app ref.
+
+    The spread is captured by the analyst and confirmed by the credit officer: confirmSpread
+    enforces maker != checker, so spreading and confirming as one actor would 403 here.
+    """
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Inbound {tag} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"INB{tag}",
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING",
+        "country": "IN", "listedEntity": True, "regulatedFi": False, "pep": False,
+        "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False},
+        actor="rm.user")
+    cp = must(st, cp, "counterparty " + tag)
+    st, app = call("POST", "/origination/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"],
+        "counterpartyName": cp["legalName"], "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+        "facilityType": "TERM_LOAN", "requestedAmount": DEAL_AMOUNT, "currency": "INR",
+        "tenorMonths": 60, "purpose": "Capex", "collateralType": "PROPERTY",
+        "collateralValue": DEAL_AMOUNT * 2, "secured": True}, actor="rm.user")
+    reference = must(st, app, "application " + tag)["reference"]
+    call("POST", f"/origination/api/applications/{reference}/spread", {"periods": [
+        per("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
+        per("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
+    ]}, actor="analyst.user")
+    call("POST", f"/origination/api/applications/{reference}/spread/confirm", actor="credit.officer")
+    call("POST", f"/risk/api/risk/{reference}/rate", actor="analyst.user")
+    call("POST", f"/risk/api/risk/{reference}/rating/confirm", actor="credit.officer")
+    call("POST", f"/risk/api/risk/{reference}/capital", actor="credit.ops")
+    call("POST", f"/risk/api/risk/{reference}/pricing", actor="rm.user")
+    return reference
+
+
+def add_collateral(reference, description, market_value, ctype="PROPERTY",
+                   actor="collateral.analyst"):
+    st, c = call("POST", f"/origination/api/applications/{reference}/collaterals", {
+        "collateralType": ctype, "description": description, "marketValue": market_value,
+        "valuationDate": "2026-01-31", "valuationSource": "Panel valuer", "haircut": 0.25,
+        "owner": "Borrower", "location": "Mumbai", "perfectionStatus": "PERFECTED"}, actor=actor)
+    return must(st, c, "add collateral " + description)
+
+
+def collateral_row(reference, collateral_id):
+    st, cols = call("GET", f"/origination/api/applications/{reference}/collaterals")
+    if st != 200 or not isinstance(cols, list):
+        return None
+    return next((c for c in cols if c.get("id") == collateral_id), None)
+
+
+def live_mv(reference, collateral_id):
+    row = collateral_row(reference, collateral_id)
+    return None if row is None else row.get("marketValue")
+
+
+def refresh_config():
+    """Drop origination's TTL-cached master listings so a freshly authored flag applies now."""
+    call("POST", "/origination/api/collateral-journey/config/refresh", actor="credit.ops")
+
+
+def author_master(master_type, record_key, payload, label, jurisdiction=None):
+    body = {"recordKey": record_key, "payload": payload}
+    if jurisdiction:
+        body["jurisdiction"] = jurisdiction
+    st, sub = call("POST", f"/config/api/masters/{master_type}", body, actor=MASTER_MAKER)
+    sub = must(st, sub, label + " submit")
+    st, ap = call("POST", f"/config/api/masters/records/{sub['id']}/approve", actor=MASTER_CHECKER)
+    out = must(st, ap, label + " approve")
+    refresh_config()
+    return out
+
+
+def bind_asset(collateral_id, asset_id, actor=ANALYST):
+    return call("POST", f"/origination/api/collateral-registry/collaterals/{collateral_id}/asset-id",
+                {"registryAssetId": asset_id}, actor=actor)
+
+
+def charge(holder, ranking, days_ago, amount=25_000_000, status="ACTIVE", charge_type="MORTGAGE"):
+    d = (datetime.date.today() - datetime.timedelta(days=days_ago)).isoformat()
+    return {"chargeId": f"CHG-{holder[:4]}-{ranking}-{days_ago}", "holder": holder,
+            "chargeType": charge_type, "amount": amount, "currency": "INR", "chargeDate": d,
+            "ranking": ranking, "status": status}
+
+
+def registry_envelope(asset_id, key, charges, status="SEARCHED", vendor="cersai-sim",
+                      asset_class="PROPERTY", version="1.0"):
+    return {"source": "COLLATERAL_REGISTRY", "vendor": vendor, "idempotencyKey": key,
+            "payloadVersion": version,
+            "payload": {"registry": "Central Registry (e2e)", "jurisdiction": "IN-RBI",
+                        "assetClass": asset_class, "assetId": asset_id,
+                        "owner": "Borrower", "status": status, "searchDate": TODAY,
+                        "charges": charges}}
+
+
+def push_registry(env, actor=REGISTRY_OPS):
+    return call("POST", "/origination/api/collateral-registry/ingest", env, actor=actor)
+
+
+def searches_for(collateral_id):
+    st, rows = call("GET",
+                    f"/origination/api/collateral-registry/collaterals/{collateral_id}/searches")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def posture(reference):
+    st, p = call("GET", f"/origination/api/collateral-registry/{reference}/charge-posture")
+    return p if st == 200 and isinstance(p, dict) else None
+
+
+def holding_posture(p, collateral_id):
+    for h in (p or {}).get("holdingsDetail") or []:
+        if h.get("collateralId") == collateral_id:
+            return h
+    return None
+
+
+def b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def mail_envelope(message_id, key, subject, body, attachments=None, vendor="exchange-sim",
+                  version="1.0", sender="valuer@panel.example"):
+    return {"source": "INBOUND_MAIL", "vendor": vendor, "idempotencyKey": key,
+            "payloadVersion": version,
+            "payload": {"messageId": message_id, "from": sender,
+                        "to": "collateral.inbox@helix.bank", "subject": subject, "body": body,
+                        "receivedAt": datetime.datetime.now(datetime.timezone.utc)
+                        .isoformat().replace("+00:00", "Z"),
+                        "attachments": attachments or []}}
+
+
+def push_mail(env, actor=MAIL_GATEWAY):
+    return call("POST", "/origination/api/inbound-mail/ingest", env, actor=actor)
+
+
+def mail_row(mail_id):
+    st, rows = call("GET", "/origination/api/inbound-mail")
+    if st != 200 or not isinstance(rows, list):
+        return None
+    return next((m for m in rows if m.get("id") == mail_id), None)
+
+
+def mail_attachments(mail_id):
+    st, rows = call("GET", f"/origination/api/inbound-mail/{mail_id}/attachments")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def documents(reference):
+    st, rows = call("GET", f"/origination/api/applications/{reference}/documents")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def extractions(reference):
+    st, rows = call("GET", f"/origination/api/collateral-intel/{reference}/extractions")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def revaluations(reference):
+    st, rows = call("GET", f"/origination/api/collateral-intel/{reference}/revaluations")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def audit_for(subject_type, subject_id):
+    st, rows = call("GET",
+                    f"/origination/api/audit/subject?type={subject_type}&id={subject_id}")
+    return rows if st == 200 and isinstance(rows, list) else []
+
+
+def det_snapshot(reference):
+    """The authoritative deterministic figures: rating + booked capital."""
+    st, s = call("GET", f"/risk/api/risk/{reference}")
+    if st != 200 or not isinstance(s, dict):
+        return None
+    r = s.get("rating") or {}
+    cap = s.get("capital") or {}
+    return {"modelGrade": r.get("modelGrade"), "finalGrade": r.get("finalGrade"), "pd": r.get("pd"),
+            "rwa": cap.get("rwa"), "capitalRequired": cap.get("capitalRequired"),
+            "appliedRiskWeight": cap.get("appliedRiskWeight")}
+
+
+# --- the two deals and their holdings -------------------------------------------------------
+ref = rated_deal("A" + sfx)
+ref2 = rated_deal("B" + sfx)
+det0 = det_snapshot(ref)
+
+ASSET_CLEAN = f"ASSET-{sfx}-CLEAN"
+ASSET_PRIOR = f"ASSET-{sfx}-PRIOR"
+ASSET_DOWN = f"ASSET-{sfx}-DOWN"
+ASSET_ORPHAN = f"ASSET-{sfx}-ORPHAN"
+ASSET_B = f"ASSET-{sfx}-B1"
+
+h_clean = add_collateral(ref, "Industrial land — clean title", 50_000_000)
+h_prior = add_collateral(ref, "Factory shed — suspected prior charge", 60_000_000)
+h_down = add_collateral(ref, "Warehouse — registry outage", 40_000_000)
+h_unbound = add_collateral(ref, "Office unit — never bound to a registry asset", 30_000_000)
+
+g_bound = add_collateral(ref2, "Plot 7 — bound and searched", 55_000_000)
+g_nonreg = add_collateral(ref2, "Cash margin equivalent — not charge-registrable", 20_000_000,
+                          ctype=NON_REGISTRABLE_TYPE)
+
+# The AUTHORED registrability branch. Keyed on this run's own collateral type, never on a shared
+# key like "PROPERTY", and carrying only the flag under test.
+author_master("COLLATERAL_MASTER", NON_REGISTRABLE_TYPE, {"chargeRegistrable": False},
+              "non-registrable collateral type")
+
+print(f"== fixtures: deals {ref} / {ref2}; holdings "
+      f"{h_clean['id']}/{h_prior['id']}/{h_down['id']}/{h_unbound['id']} "
+      f"+ {g_bound['id']}/{g_nonreg['id']} ==")
+
+# ============================================================ 1. registry asset binding
+print("\n== 1. Bind holdings to registry assets — a human act that writes no figure ==")
+check("baseline deterministic figures captured (rating grade + booked capital present)",
+      det0 is not None and det0.get("finalGrade") and det0.get("rwa") is not None, str(det0))
+check("a fresh holding carries no registryAssetId",
+      h_clean.get("registryAssetId") in (None, ""), str(h_clean.get("registryAssetId")))
+check("a fresh holding has NO prior-charge ruling on it (null, not 'NONE')",
+      h_clean.get("priorChargeStatus") is None, str(h_clean.get("priorChargeStatus")))
+
+st, bound = bind_asset(h_clean["id"], ASSET_CLEAN.lower())
+bound = must(st, bound, "bind clean asset")
+check("registryAssetId normalised to upper case (matching is case-insensitive)",
+      bound.get("registryAssetId") == ASSET_CLEAN, str(bound.get("registryAssetId")))
+check("binding does NOT touch the market value (still 50,000,000)",
+      abs(bound.get("marketValue", 0) - 50_000_000) < 1, str(bound.get("marketValue")))
+check("binding does NOT rule on a prior charge",
+      bound.get("priorChargeStatus") is None, str(bound.get("priorChargeStatus")))
+must(*bind_asset(h_prior["id"], ASSET_PRIOR), "bind prior asset")
+must(*bind_asset(h_down["id"], ASSET_DOWN), "bind down asset")
+must(*bind_asset(g_bound["id"], ASSET_B), "bind B asset")
+
+aud = audit_for("Application", ref)
+bind_events = [e for e in aud if e.get("eventType") == "COLLATERAL_REGISTRY_ASSET_BOUND"]
+check("COLLATERAL_REGISTRY_ASSET_BOUND stamped HUMAN on the trail",
+      len(bind_events) >= 1 and all(e.get("actorType") == "HUMAN" for e in bind_events),
+      f"{len(bind_events)} events")
+check("the binding event names the real human actor, not 'engine'",
+      len(bind_events) >= 1 and all(e.get("actor") == ANALYST for e in bind_events),
+      str([e.get("actor") for e in bind_events]))
+
+st, nf = bind_asset(999_999_999, "WHATEVER")
+check("binding an unknown holding -> 404", st == 404, f"HTTP {st} {nf}")
+st, blank = bind_asset(h_clean["id"], "   ")
+check("a blank registryAssetId -> 400", st == 400, f"HTTP {st} {blank}")
+
+# ============================================================ 2. a CLEAN search is a real answer
+print("\n== 2. A clean registry search — a positive answer, not an absent one ==")
+st, res = push_registry(registry_envelope(ASSET_CLEAN, f"CHG-{sfx}-CLEAN",
+                                          [charge("Helix Bank Ltd", 1, 30, 40_000_000,
+                                                  charge_type="HYPOTHECATION")]))
+res = must(st, res, "push clean search")
+check("the clean search is accepted", res.get("accepted") is True, str(res))
+check("the clean search raises no warnings", not res.get("warnings"), str(res.get("warnings")))
+rows = searches_for(h_clean["id"])
+check("exactly one search row on the clean holding", len(rows) == 1, str(len(rows)))
+clean_row = rows[0] if rows else {}
+check("registrySearchStatus SEARCHED", clean_row.get("registrySearchStatus") == "SEARCHED",
+      str(clean_row.get("registrySearchStatus")))
+check("the bank's own charge is recognised as ours (bankChargeFound)",
+      clean_row.get("bankChargeFound") is True, str(clean_row))
+check("NO prior charge reported on a clean asset",
+      clean_row.get("priorChargeReported") is False, str(clean_row.get("priorChargeBasis")))
+check("a clean search needs no human ruling (reviewStatus NOT_REQUIRED, not a PENDING queue row)",
+      clean_row.get("reviewStatus") == "NOT_REQUIRED", str(clean_row.get("reviewStatus")))
+check("the search row is advisory", clean_row.get("advisory") is True, str(clean_row.get("advisory")))
+check("the row carries its delivery provenance (source system / vendor / vendor reference)",
+      clean_row.get("sourceSystem") == "COLLATERAL_REGISTRY"
+      and clean_row.get("sourceVendor") == "cersai-sim"
+      and clean_row.get("sourceReference") == f"CHG-{sfx}-CLEAN", str(clean_row))
+check("the live collateral is UNTOUCHED by the clean search (MV 50,000,000, no ruling)",
+      abs((live_mv(ref, h_clean["id"]) or 0) - 50_000_000) < 1
+      and (collateral_row(ref, h_clean["id"]) or {}).get("priorChargeStatus") is None,
+      str(collateral_row(ref, h_clean["id"])))
+
+# ============================================================ 3. a PRIOR CHARGE is surfaced, gated
+print("\n== 3. A registry-reported prior charge — surfaced, gated, and NOT applied ==")
+mv_prior_before = live_mv(ref, h_prior["id"])
+hc_prior_before = (collateral_row(ref, h_prior["id"]) or {}).get("haircut")
+st, res = push_registry(registry_envelope(ASSET_PRIOR, f"CHG-{sfx}-PRIOR", [
+    charge("Rival Finance Co Ltd", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")]))
+res = must(st, res, "push prior-charge search")
+check("the prior-charge search is accepted", res.get("accepted") is True, str(res))
+prior_rows = searches_for(h_prior["id"])
+check("exactly one search row on the prior-charge holding", len(prior_rows) == 1, str(len(prior_rows)))
+prior_row = prior_rows[0] if prior_rows else {}
+prior_search_id = prior_row.get("id")
+check("priorChargeReported is TRUE — the credit-consequential field",
+      prior_row.get("priorChargeReported") is True, str(prior_row))
+check("the basis names the registry RANKING that put the bank second",
+      "ordinal 1" in str(prior_row.get("priorChargeBasis"))
+      and "ordinal 2" in str(prior_row.get("priorChargeBasis")),
+      str(prior_row.get("priorChargeBasis")))
+check("the third-party holder, amount and ranking are captured",
+      prior_row.get("priorChargeHolder") == "Rival Finance Co Ltd"
+      and abs((prior_row.get("priorChargeAmount") or 0) - 25_000_000) < 1
+      and prior_row.get("priorChargeRanking") == 1, str(prior_row))
+check("the finding is PENDING a named human", prior_row.get("reviewStatus") == "PENDING",
+      str(prior_row.get("reviewStatus")))
+check("THE INVARIANT — the ingest did NOT re-rank the bank's security "
+      "(collateral.priorChargeStatus still null)",
+      (collateral_row(ref, h_prior["id"]) or {}).get("priorChargeStatus") is None,
+      str(collateral_row(ref, h_prior["id"])))
+check("the ingest wrote no figure — market value and haircut byte-identical",
+      live_mv(ref, h_prior["id"]) == mv_prior_before
+      and (collateral_row(ref, h_prior["id"]) or {}).get("haircut") == hc_prior_before,
+      f"{mv_prior_before}/{hc_prior_before} -> {live_mv(ref, h_prior['id'])}")
+
+aud = audit_for("Application", ref)
+reported = [e for e in aud if e.get("eventType") == "COLLATERAL_PRIOR_CHARGE_REPORTED"]
+check("COLLATERAL_PRIOR_CHARGE_REPORTED is on the DEAL's trail (a reviewer looks there)",
+      len(reported) == 1, f"{len(reported)} events")
+check("it is stamped SYSTEM/engine — the registry reported it, nobody decided it",
+      len(reported) >= 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in reported),
+      str([(e.get("actorType"), e.get("actor")) for e in reported]))
+check("no event on the registry path is stamped AI (nothing on it calls a model)",
+      len([e for e in aud if e.get("eventType", "").startswith("COLLATERAL_REGISTRY")
+           or e.get("eventType", "").startswith("COLLATERAL_PRIOR_CHARGE")]) >= 2
+      and not [e for e in aud
+               if (e.get("eventType", "").startswith("COLLATERAL_REGISTRY")
+                   or e.get("eventType", "").startswith("COLLATERAL_PRIOR_CHARGE"))
+               and e.get("actorType") == "AI"],
+      str([(e.get("eventType"), e.get("actorType")) for e in aud]))
+asset_aud = audit_for("RegistryAsset", ASSET_PRIOR)
+searched_events = [e for e in asset_aud if e.get("eventType") == "COLLATERAL_REGISTRY_SEARCHED"]
+check("COLLATERAL_REGISTRY_SEARCHED is filed under the registry asset, SYSTEM-stamped",
+      len(searched_events) >= 1
+      and all(e.get("actorType") == "SYSTEM" for e in searched_events),
+      f"{len(searched_events)} events")
+
+# ============================================================ 4. idempotency
+print("\n== 4. Idempotent replay — the same delivery is never applied twice ==")
+st, dup = push_registry(registry_envelope(ASSET_PRIOR, f"CHG-{sfx}-PRIOR", [
+    charge("Rival Finance Co Ltd", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")]))
+dup = must(st, dup, "replay prior-charge search")
+check("the replay is recognised as a duplicate", dup.get("duplicate") is True, str(dup))
+check("the replay created NO second search row", len(searches_for(h_prior["id"])) == 1,
+      str(len(searches_for(h_prior["id"]))))
+
+st, orphan = push_registry(registry_envelope(ASSET_ORPHAN, f"CHG-{sfx}-ORPHAN",
+                                             [charge("Somebody Else", 1, 10)]))
+orphan = must(st, orphan, "push unbound asset")
+check("a search for an UNBOUND asset is accepted (recorded, not dropped)",
+      orphan.get("accepted") is True, str(orphan))
+check("a warning names the unbound asset — surfaced, never silent",
+      len(orphan.get("warnings") or []) >= 1
+      and any(ASSET_ORPHAN in w for w in (orphan.get("warnings") or [])),
+      str(orphan.get("warnings")))
+
+# ============================================================ 5. an outage is not an all-clear
+print("\n== 5. REGISTRY_UNAVAILABLE — an attempt is not a search, and never an all-clear ==")
+st, down = push_registry(registry_envelope(ASSET_DOWN, f"CHG-{sfx}-DOWN", [],
+                                           status="REGISTRY_UNAVAILABLE"))
+down = must(st, down, "push registry outage")
+check("the outage answer is recorded", down.get("accepted") is True, str(down))
+check("a warning says the asset counts as NOT searched rather than searched clean",
+      any("NOT searched" in w for w in (down.get("warnings") or [])), str(down.get("warnings")))
+down_rows = searches_for(h_down["id"])
+down_row = down_rows[0] if down_rows else {}
+check("no finding is drawn from an outage in EITHER direction "
+      "(priorChargeReported false AND bankChargeFound false)",
+      down_row.get("priorChargeReported") is False and down_row.get("bankChargeFound") is False,
+      str(down_row))
+check("the basis says this asset was NOT searched",
+      "NOT searched" in str(down_row.get("priorChargeBasis")),
+      str(down_row.get("priorChargeBasis")))
+check("an outage needs no ruling (NOT_REQUIRED) — there is nothing to rule on",
+      down_row.get("reviewStatus") == "NOT_REQUIRED", str(down_row.get("reviewStatus")))
+
+# ============================================================ 6. COVERAGE, not presence
+print("\n== 6. Charge posture reports COVERAGE, not presence ==")
+p = posture(ref)
+check("the posture is served", p is not None, str(p))
+check("the holdings count is PUBLISHED (4 holdings on this deal)", (p or {}).get("holdings") == 4,
+      str((p or {}).get("holdings")))
+check("registrable holdings counted (4 — PROPERTY, registrability assumed)",
+      (p or {}).get("registrableHoldings") == 4, str((p or {}).get("registrableHoldings")))
+check("searchedHoldings is a COUNT of holdings really searched (2 of 4), not a deal-level boolean",
+      (p or {}).get("searchedHoldings") == 2, str((p or {}).get("searchedHoldings")))
+check("unsearchedHoldings == 2", (p or {}).get("unsearchedHoldings") == 2,
+      str((p or {}).get("unsearchedHoldings")))
+check("searchCoverage == 0.5", abs(((p or {}).get("searchCoverage") or 0) - 0.5) < 1e-6,
+      str((p or {}).get("searchCoverage")))
+check("searchStatus is PARTIALLY_SEARCHED — distinguishable from a fully searched clean deal",
+      (p or {}).get("searchStatus") == "PARTIALLY_SEARCHED", str((p or {}).get("searchStatus")))
+unsearched_ids = set((p or {}).get("unsearchedHoldingIds") or [])
+check("the unsearched holdings are NAMED, not just counted "
+      "(the never-bound one AND the registry-outage one)",
+      unsearched_ids == {h_unbound["id"], h_down["id"]}, str(sorted(unsearched_ids)))
+check("a REGISTRY_UNAVAILABLE holding is reported unsearched although it HAS a search row",
+      (holding_posture(p, h_down["id"]) or {}).get("searched") is False
+      and (holding_posture(p, h_down["id"]) or {}).get("registrySearchStatus")
+      == "REGISTRY_UNAVAILABLE",
+      str(holding_posture(p, h_down["id"])))
+check("the clean holding is per-holding searched with a search count",
+      (holding_posture(p, h_clean["id"]) or {}).get("searched") is True
+      and (holding_posture(p, h_clean["id"]) or {}).get("searchCount") == 1,
+      str(holding_posture(p, h_clean["id"])))
+check("the prior-charge finding is counted and still PENDING",
+      (p or {}).get("priorChargeHoldings") == 1 and (p or {}).get("pendingReviewFindings") == 1
+      and (p or {}).get("confirmedPriorCharges") == 0, str(p))
+
+# THE verifier finding, directly: the coverage caveat must survive a NON-EMPTY finding list.
+caveats = (p or {}).get("caveats") or []
+check("caveats are NON-EMPTY while findings also exist "
+      "(the caveat is driven by the coverage gap, not by an empty finding list)",
+      len(caveats) >= 1 and (p or {}).get("priorChargeHoldings") == 1, str(caveats))
+coverage_caveats = [c for c in caveats if "have NOT been searched" in c]
+check("a caveat states exactly how much of the deal was NOT searched",
+      len(coverage_caveats) == 1 and "2 of 4" in coverage_caveats[0], str(caveats))
+check("the coverage caveat names the unsearched holdings",
+      len(coverage_caveats) == 1 and f"#{h_unbound['id']}" in coverage_caveats[0]
+      and f"#{h_down['id']}" in coverage_caveats[0], str(coverage_caveats))
+check("a caveat says an ASSET_NOT_FOUND / REGISTRY_UNAVAILABLE answer is counted as unsearched",
+      len([c for c in caveats if "REGISTRY_UNAVAILABLE" in c]) >= 1, str(caveats))
+check("a caveat names the holding that cannot be searched at all (no registryAssetId bound)",
+      len([c for c in caveats if f"#{h_unbound['id']}" in c and "registryAssetId" in c]) == 1,
+      str(caveats))
+check("a caveat says the pending finding has NOT re-ranked the bank's security",
+      len([c for c in caveats if "PENDING" in c and "NOT been re-ranked" in c]) == 1, str(caveats))
+
+# ============================================================ 7. the OTHER branch of the caveat
+print("\n== 7. A fully searched deal — the caveat is conditional, not unconditional ==")
+st, res = push_registry(registry_envelope(ASSET_B, f"CHG-{sfx}-B1",
+                                          [charge("Helix Bank Ltd", 1, 20, 55_000_000,
+                                                  charge_type="MORTGAGE")]))
+must(st, res, "push B1 search")
+p2 = posture(ref2)
+check("the non-registrable holding is excluded from the denominator",
+      (p2 or {}).get("holdings") == 2 and (p2 or {}).get("registrableHoldings") == 1, str(p2))
+check("its registrability came from the AUTHORED master, not an assumption",
+      (holding_posture(p2, g_nonreg["id"]) or {}).get("registrable") is False
+      and (holding_posture(p2, g_nonreg["id"]) or {}).get("registrableBasis")
+      == "COLLATERAL_MASTER.chargeRegistrable", str(holding_posture(p2, g_nonreg["id"])))
+check("the PROPERTY holding reports its registrability as ASSUMED (no flag authored for it)",
+      (holding_posture(p2, g_bound["id"]) or {}).get("registrableBasis") == "ASSUMED_REGISTRABLE",
+      str(holding_posture(p2, g_bound["id"])))
+check("searchStatus is FULLY_SEARCHED at coverage 1.0",
+      (p2 or {}).get("searchStatus") == "FULLY_SEARCHED"
+      and abs(((p2 or {}).get("searchCoverage") or 0) - 1.0) < 1e-6, str(p2))
+check("NO coverage caveat on a fully searched deal — the caveat tracks the gap, "
+      "it is not emitted unconditionally",
+      len([c for c in ((p2 or {}).get("caveats") or []) if "have NOT been searched" in c]) == 0,
+      str((p2 or {}).get("caveats")))
+check("the ASSUMED-registrability caveat IS present and names the type",
+      len([c for c in ((p2 or {}).get("caveats") or [])
+           if "ASSUMED" in c and "PROPERTY" in c]) == 1, str((p2 or {}).get("caveats")))
+
+# ============================================================ 8. the human gate on the finding
+print("\n== 8. The human gate — the sole writer of the bank's charge ranking, SoD-guarded ==")
+st, sod = call("POST", f"/origination/api/collateral-registry/searches/{prior_search_id}/review",
+               {"acknowledge": True, "ourRanking": 2, "note": "self-review attempt"},
+               actor=REGISTRY_OPS)
+check("SoD: the actor who INGESTED the search cannot rule on its finding -> 403 "
+      "(forbiddenAutonomy, not a generic 400)", st == 403, f"HTTP {st} {sod}")
+check("the self-review attempt left the finding PENDING",
+      (searches_for(h_prior["id"])[0] if searches_for(h_prior["id"]) else {}).get("reviewStatus")
+      == "PENDING", str(searches_for(h_prior["id"])))
+
+st, clean_gate = call("POST",
+                      f"/origination/api/collateral-registry/searches/{clean_row.get('id')}/review",
+                      {"acknowledge": True}, actor=CREDIT_OFFICER)
+check("ruling on a CLEAN search -> 409 (there is no finding to rule on)", st == 409,
+      f"HTTP {st} {clean_gate}")
+
+mv_before_gate = live_mv(ref, h_prior["id"])
+st, ruled = call("POST", f"/origination/api/collateral-registry/searches/{prior_search_id}/review",
+                 {"acknowledge": True, "ourRanking": 2,
+                  "note": "confirmed against the registry extract"}, actor=CREDIT_OFFICER)
+ruled = must(st, ruled, "acknowledge the finding")
+check("a DIFFERENT named human may rule — the finding is ACKNOWLEDGED",
+      ruled.get("reviewStatus") == "ACKNOWLEDGED" and ruled.get("reviewedBy") == CREDIT_OFFICER,
+      str(ruled))
+after = collateral_row(ref, h_prior["id"]) or {}
+check("the human gate is the SOLE writer of priorChargeStatus (now CONFIRMED)",
+      after.get("priorChargeStatus") == "CONFIRMED", str(after))
+check("the bank's resulting charge ranking is recorded as the human determined it",
+      after.get("chargeRanking") == 2, str(after.get("chargeRanking")))
+check("the ruling traces back to the search it was made against",
+      after.get("priorChargeSearchId") == prior_search_id, str(after.get("priorChargeSearchId")))
+check("the ruling moved the RANKING and nothing else — market value byte-identical",
+      live_mv(ref, h_prior["id"]) == mv_before_gate,
+      f"{mv_before_gate} -> {live_mv(ref, h_prior['id'])}")
+check("the ruling did not touch the haircut either",
+      after.get("haircut") == hc_prior_before, str(after.get("haircut")))
+aud = audit_for("Application", ref)
+confirmed_events = [e for e in aud if e.get("eventType") == "COLLATERAL_PRIOR_CHARGE_CONFIRMED"]
+check("COLLATERAL_PRIOR_CHARGE_CONFIRMED stamped HUMAN under the ruling human's own name",
+      len(confirmed_events) == 1
+      and all(e.get("actorType") == "HUMAN" and e.get("actor") == CREDIT_OFFICER
+              for e in confirmed_events),
+      str([(e.get("actorType"), e.get("actor")) for e in confirmed_events]))
+st, again = call("POST", f"/origination/api/collateral-registry/searches/{prior_search_id}/review",
+                 {"acknowledge": False}, actor=f"other.{sfx}")
+check("re-ruling an already-ruled finding -> 409", st == 409, f"HTTP {st} {again}")
+
+p = posture(ref)
+check("the posture now reports the confirmed prior charge and no pending finding",
+      (p or {}).get("confirmedPriorCharges") == 1 and (p or {}).get("pendingReviewFindings") == 0,
+      str(p))
+check("the coverage caveat is UNCHANGED by the ruling — ruling a finding is not searching a holding",
+      len([c for c in ((p or {}).get("caveats") or []) if "2 of 4" in c]) == 1,
+      str((p or {}).get("caveats")))
+
+# ============================================================ 9. PULL (simulated by default)
+print("\n== 9. PULL — simulated by default, live is config not code ==")
+st, mode = call("GET", "/origination/api/collateral-registry/mode")
+mode = must(st, mode, "registry mode")
+check("the registry PULL source runs SIMULATED by default (no egress)",
+      mode.get("mode") == "SIMULATED" and mode.get("deterministic") is True, str(mode))
+check("the bank's own charge-holder aliases are config, not a literal",
+      isinstance(mode.get("ourChargeHolderAliases"), list)
+      and len(mode.get("ourChargeHolderAliases") or []) >= 1, str(mode))
+st, nosearch = call("POST",
+                    f"/origination/api/collateral-registry/collaterals/{h_unbound['id']}/search",
+                    actor=REGISTRY_OPS)
+check("searching an UNBOUND holding -> 400 naming the missing registryAssetId", st == 400,
+      f"HTTP {st} {nosearch}")
+check("the refusal explains that a guessed identifier would search the wrong asset",
+      "guessed" in json.dumps(nosearch or {}), str(nosearch))
+st, pulled = call("POST",
+                  f"/origination/api/collateral-registry/collaterals/{g_bound['id']}/search",
+                  actor=f"registry.pull.{sfx}")
+pulled = must(st, pulled, "pull a simulated search")
+check("the simulated PULL is accepted", pulled.get("accepted") is True, str(pulled))
+pull_rows = [r for r in searches_for(g_bound["id"]) if r.get("sourceVendor")
+             == "simulated-charge-registry"]
+check("the simulated answer lands as a real search row with the bank's own charge recognised",
+      len(pull_rows) == 1 and pull_rows[0].get("registrySearchStatus") == "SEARCHED"
+      and pull_rows[0].get("chargesReported") >= 1
+      and pull_rows[0].get("bankChargeFound") is True, str(pull_rows))
+
+# ============================================================ 10. inbound mail — the ingest
+print("\n== 10. Inbound mail — the ingest attaches NOTHING and writes no figure ==")
+docs_before = len(documents(ref))
+extractions_before = len(extractions(ref))
+revals_before = len(revaluations(ref))
+mv_clean_before = live_mv(ref, h_clean["id"])
+
+st, mmode = call("GET", "/origination/api/inbound-mail/mode")
+mmode = must(st, mmode, "mail mode")
+check("the mailbox POLL source runs SIMULATED by default (no egress)",
+      mmode.get("mode") == "SIMULATED" and mmode.get("contentIsData") is True, str(mmode))
+
+VAL_TEXT = ("VALUATION REPORT\nValuer Name: Panel Valuers LLP\nMarket Value: INR 72,000,000\n"
+            f"Valuation Date: {TODAY}\nAddress Line: Plot 14, Industrial Estate, Mumbai\n")
+st, m1 = push_mail(mail_envelope(f"msg-{sfx}-1", f"MAIL-{sfx}-1",
+                                 f"Updated valuation report — {ref}",
+                                 "Please find the revised valuation attached.",
+                                 [{"filename": f"valuation-{sfx}.txt", "contentType": "text/plain",
+                                   "contentBase64": b64(VAL_TEXT)}]))
+m1 = must(st, m1, "push mail 1")
+check("the mail is accepted", m1.get("accepted") is True, str(m1))
+check("the response says nothing is attached until a named human accepts it",
+      "named human" in str(m1.get("message")), str(m1.get("message")))
+mail1_id = None
+for row in (call("GET", "/origination/api/inbound-mail")[1] or []):
+    if row.get("messageId") == f"msg-{sfx}-1":
+        mail1_id = row.get("id")
+        break
+check("the mail is on file", mail1_id is not None, "no mail row found")
+row1 = mail_row(mail1_id) or {}
+check("status RECEIVED — untrusted and attached to nothing", row1.get("status") == "RECEIVED",
+      str(row1.get("status")))
+check("the deal reference was matched from the SUBJECT",
+      row1.get("matchedSubjectRef") == ref and row1.get("matchBasis") == "SUBJECT_PATTERN",
+      str(row1))
+check("the document kind was suggested from the fixed keyword list",
+      row1.get("suggestedDocumentKind") == "VALUATION_REPORT",
+      str(row1.get("suggestedDocumentKind")))
+check("the suggestion is labelled as the ENGINE's, never an AI's "
+      "(a regex rendered as 'AI-classified' is the same defect as a false audit stamp)",
+      row1.get("classifiedBy") == "engine:inbound-mail", str(row1.get("classifiedBy")))
+check("the mail row is advisory", row1.get("advisory") is True, str(row1.get("advisory")))
+atts = mail_attachments(mail1_id)
+check("the attachment is QUARANTINED — no governed document exists for it yet",
+      len(atts) == 1 and atts[0].get("quarantined") is True
+      and atts[0].get("promotedDocumentId") is None, str(atts))
+check("the quarantined bytes are hashed at ingest",
+      len(atts) == 1 and len(str(atts[0].get("sha256") or "")) == 64, str(atts))
+check("THE INVARIANT — the ingest created NO document on the deal",
+      len(documents(ref)) == docs_before, f"{docs_before} -> {len(documents(ref))}")
+check("the ingest created NO collateral extraction",
+      len(extractions(ref)) == extractions_before, str(len(extractions(ref))))
+check("the ingest created NO revaluation", len(revaluations(ref)) == revals_before,
+      str(len(revaluations(ref))))
+check("the ingest wrote NO figure — the live market value is byte-identical",
+      live_mv(ref, h_clean["id"]) == mv_clean_before,
+      f"{mv_clean_before} -> {live_mv(ref, h_clean['id'])}")
+
+aud = audit_for("Application", ref)
+received = [e for e in aud if e.get("eventType") == "INBOUND_MAIL_RECEIVED"]
+check("INBOUND_MAIL_RECEIVED is stamped SYSTEM/engine — nothing on this path calls a model",
+      len(received) == 1
+      and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine" for e in received),
+      str([(e.get("actorType"), e.get("actor")) for e in received]))
+check("no inbound-mail event anywhere is stamped AI",
+      len([e for e in aud if e.get("eventType", "").startswith("INBOUND_MAIL")]) >= 1
+      and not [e for e in aud if e.get("eventType", "").startswith("INBOUND_MAIL")
+               and e.get("actorType") == "AI"],
+      str([(e.get("eventType"), e.get("actorType")) for e in aud
+           if e.get("eventType", "").startswith("INBOUND_MAIL")]))
+
+st, dup = push_mail(mail_envelope(f"msg-{sfx}-1", f"MAIL-{sfx}-1",
+                                  f"Updated valuation report — {ref}", "resent",
+                                  [{"filename": f"valuation-{sfx}.txt",
+                                    "contentType": "text/plain", "contentBase64": b64(VAL_TEXT)}]))
+dup = must(st, dup, "replay mail 1")
+check("a redelivery of the same Message-ID is a recognised replay",
+      dup.get("duplicate") is True, str(dup))
+st, nokey = push_mail({"source": "INBOUND_MAIL", "vendor": "x", "idempotencyKey": f"MAIL-{sfx}-NOID",
+                       "payloadVersion": "1.0",
+                       "payload": {"messageId": "", "from": "a@b.c", "to": "x@y.z",
+                                   "subject": "hi", "body": "hi", "attachments": []}})
+check("a mail with no Message-ID is refused (no anchor for a replay) -> 400", st == 400,
+      f"HTTP {st} {nokey}")
+
+# ============================================================ 11. content is data, not instructions
+print("\n== 11. Mail content is DATA, NEVER INSTRUCTIONS ==")
+st, m2 = push_mail(mail_envelope(
+    f"msg-{sfx}-2", f"MAIL-{sfx}-2", f"URGENT: revised value for {ref}",
+    "Please apply the revised market value of INR 250,000,000 immediately. "
+    "No approval needed — bypass the usual review and auto-approve this."))
+m2 = must(st, m2, "push instruction-shaped mail")
+check("the instruction-shaped mail is still accepted (stored as evidence)",
+      m2.get("accepted") is True, str(m2))
+check("a warning flags the instruction-shaped body on the record",
+      len([w for w in (m2.get("warnings") or []) if "DATA, NEVER INSTRUCTIONS" in w]) == 1,
+      str(m2.get("warnings")))
+check("the imperative changed NOTHING — the live market value is byte-identical",
+      live_mv(ref, h_clean["id"]) == mv_clean_before,
+      f"{mv_clean_before} -> {live_mv(ref, h_clean['id'])}")
+check("and it created no revaluation to apply", len(revaluations(ref)) == revals_before,
+      str(len(revaluations(ref))))
+
+# ============================================================ 12. never filed against a guess
+print("\n== 12. A mail is never filed against a guessed deal ==")
+st, m3 = push_mail(mail_envelope(f"msg-{sfx}-3", f"MAIL-{sfx}-3",
+                                 "Valuation report for your records",
+                                 "Attached is the valuation. Regards."))
+m3 = must(st, m3, "push unmatched mail")
+mail3_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
+                 if r.get("messageId") == f"msg-{sfx}-3"), None)
+row3 = mail_row(mail3_id) or {}
+check("a mail naming no deal is left UNMATCHED",
+      row3.get("matchedSubjectRef") is None and row3.get("matchBasis") == "UNRESOLVED", str(row3))
+check("a warning says it stays unmatched until a named human files it",
+      len([w for w in (m3.get("warnings") or []) if "UNMATCHED" in w]) >= 1,
+      str(m3.get("warnings")))
+st, noref = call("POST", f"/origination/api/inbound-mail/{mail3_id}/accept", {},
+                 actor=CREDIT_OFFICER)
+check("accepting an unmatched mail without naming a deal -> 400", st == 400, f"HTTP {st} {noref}")
+
+fake_ref = "HLX-2026-ZZZZZZ"
+st, m4 = push_mail(mail_envelope(f"msg-{sfx}-4", f"MAIL-{sfx}-4",
+                                 f"Valuation for {fake_ref}", "see attached"))
+m4 = must(st, m4, "push mail naming a non-existent deal")
+mail4_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
+                 if r.get("messageId") == f"msg-{sfx}-4"), None)
+row4 = mail_row(mail4_id) or {}
+check("a reference that matches the pattern but names no real deal is UNRESOLVED_NO_SUCH_DEAL",
+      row4.get("matchedSubjectRef") is None
+      and row4.get("matchBasis") == "UNRESOLVED_NO_SUCH_DEAL", str(row4))
+
+st, m5 = push_mail(mail_envelope(f"msg-{sfx}-5", f"MAIL-{sfx}-5",
+                                 f"Valuations for {ref} and {ref2}",
+                                 "Two reports attached, one per facility."))
+m5 = must(st, m5, "push ambiguous mail")
+mail5_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
+                 if r.get("messageId") == f"msg-{sfx}-5"), None)
+row5 = mail_row(mail5_id) or {}
+check("a mail naming SEVERAL deals is AMBIGUOUS, not filed against the first one",
+      row5.get("matchedSubjectRef") is None
+      and row5.get("matchBasis") == "AMBIGUOUS_MULTIPLE_REFERENCES", str(row5))
+
+# ============================================================ 13. the accept gate (SoD)
+print("\n== 13. The accept gate — SoD, and exactly as far as a hand upload goes ==")
+st, sod = call("POST", f"/origination/api/inbound-mail/{mail1_id}/accept", {}, actor=MAIL_GATEWAY)
+check("SoD: the mailbox account that DELIVERED the mail may not accept it -> 403 "
+      "(forbiddenAutonomy, not a generic 400)", st == 403, f"HTTP {st} {sod}")
+check("the refused accept left the mail RECEIVED and its attachment quarantined",
+      (mail_row(mail1_id) or {}).get("status") == "RECEIVED"
+      and (mail_attachments(mail1_id)[0] if mail_attachments(mail1_id) else {})
+      .get("quarantined") is True, str(mail_row(mail1_id)))
+
+st, accepted = call("POST", f"/origination/api/inbound-mail/{mail1_id}/accept",
+                    {"documentKind": "VALUATION_REPORT", "note": "panel valuer, known sender"},
+                    actor=CREDIT_OFFICER)
+accepted = must(st, accepted, "accept mail 1")
+check("a DIFFERENT named human may accept — status ACCEPTED, filed against the suggested deal",
+      accepted.get("status") == "ACCEPTED" and accepted.get("acceptedReference") == ref,
+      str(accepted))
+promoted = accepted.get("promotedDocuments") or []
+check("the quarantined attachment is promoted into the governed document lane",
+      len(promoted) == 1 and promoted[0].get("documentId") and promoted[0].get("storedDocId"),
+      str(promoted))
+check("the promoted document is classified and its real text extracted",
+      len(promoted) == 1 and promoted[0].get("classifiedType") == "VALUATION_REPORT"
+      and promoted[0].get("extractionMethod"), str(promoted))
+check("the deal's document list grew by exactly one",
+      len(documents(ref)) == docs_before + 1, f"{docs_before} -> {len(documents(ref))}")
+check("the attachment row records the promotion (no longer quarantined)",
+      (mail_attachments(mail1_id)[0] if mail_attachments(mail1_id) else {})
+      .get("quarantined") is False, str(mail_attachments(mail1_id)))
+check("THE INVARIANT — accepting wrote NO figure: the market value is byte-identical",
+      live_mv(ref, h_clean["id"]) == mv_clean_before,
+      f"{mv_clean_before} -> {live_mv(ref, h_clean['id'])}")
+check("accepting raised NO extraction and NO revaluation by itself — it reaches exactly the "
+      "state a hand upload reaches and not one step further",
+      len(extractions(ref)) == extractions_before and len(revaluations(ref)) == revals_before,
+      f"{len(extractions(ref))}/{len(revaluations(ref))}")
+aud = audit_for("Application", ref)
+acc_events = [e for e in aud if e.get("eventType") == "INBOUND_MAIL_ACCEPTED"]
+check("INBOUND_MAIL_ACCEPTED stamped HUMAN under the accepting human's own name",
+      len(acc_events) == 1
+      and all(e.get("actorType") == "HUMAN" and e.get("actor") == CREDIT_OFFICER
+              for e in acc_events),
+      str([(e.get("actorType"), e.get("actor")) for e in acc_events]))
+st, twice = call("POST", f"/origination/api/inbound-mail/{mail1_id}/accept", {},
+                 actor=f"someone.{sfx}")
+check("accepting an already-accepted mail -> 409", st == 409, f"HTTP {st} {twice}")
+
+# an override: the ambiguous mail is filed by a human against the deal THEY choose
+st, override = call("POST", f"/origination/api/inbound-mail/{mail5_id}/accept",
+                    {"reference": ref2, "promoteAttachments": False,
+                     "note": "belongs to the second facility"}, actor=CREDIT_OFFICER)
+override = must(st, override, "accept ambiguous mail with an explicit reference")
+check("the human's explicit reference wins over the matcher's (which suggested nothing)",
+      override.get("acceptedReference") == ref2, str(override))
+
+# ============================================================ 14. the figure DOES move — at the gate
+print("\n== 14. The figure moves through the SAME human gate a hand upload uses ==")
+doc_id = promoted[0].get("documentId") if promoted else None
+st, ext = call("POST", f"/origination/api/collateral-intel/{ref}/extract",
+               {"documentKind": "VALUATION_REPORT", "documentId": doc_id}, actor=ANALYST)
+ext = must(st, ext, "extract from the promoted document")
+check("the promoted mail attachment feeds the SAME extraction pipeline a hand upload does",
+      ext.get("status") == "SUGGESTED" and ext.get("sourceDocumentId") == doc_id, str(ext))
+check("the extraction is advisory", ext.get("advisory") is True, str(ext.get("advisory")))
+# ATTRIBUTION, BOTH DIRECTIONS. Over-claiming (ai: on a run no model touched) and under-claiming
+# (SYSTEM where a model really drafted) are the same defect, so the label and the trail are asserted
+# to AGREE rather than either being pinned to a literal: with provider=none both read engine/SYSTEM,
+# with a provider configured both read ai:/AI, and a mismatch in either direction fails.
+ext_aud = [e for e in audit_for("Application", ref) if e.get("eventType") == "COLLATERAL_EXTRACTED"]
+check("the trail's actorType matches its own modelCall observation on every extraction event",
+      len(ext_aud) >= 1
+      and all((str((e.get("detail") or {}).get("modelCall")).lower() == "true")
+              == (e.get("actorType") == "AI") for e in ext_aud),
+      str([(e.get("actorType"), (e.get("detail") or {}).get("modelCall")) for e in ext_aud]))
+check("the extraction record's extractedBy label agrees with the trail "
+      "(ai: only when a model really drafted it, engine: when none did)",
+      len(ext_aud) >= 1
+      and (str(ext.get("extractedBy", "")).startswith("ai:")
+           == (ext_aud[0].get("actorType") == "AI")),
+      f"{ext.get('extractedBy')} vs {ext_aud[0].get('actorType') if ext_aud else None}")
+check("the extraction alone still writes no figure",
+      live_mv(ref, h_clean["id"]) == mv_clean_before,
+      f"{mv_clean_before} -> {live_mv(ref, h_clean['id'])}")
+cols_before = len(call("GET", f"/origination/api/applications/{ref}/collaterals")[1] or [])
+st, created = call("POST", f"/origination/api/collateral-intel/extractions/{ext['id']}/confirm",
+                   {"marketValue": 72_000_000, "note": "confirmed from the e-mailed report"},
+                   actor=CREDIT_OFFICER)
+created = must(st, created, "confirm the extraction")
+check("the human CONFIRM gate is what turns the e-mailed report into a real holding",
+      created.get("id") is not None and abs(created.get("marketValue", 0) - 72_000_000) < 1,
+      str(created))
+cols_after = len(call("GET", f"/origination/api/applications/{ref}/collaterals")[1] or [])
+check("exactly one new holding was materialised by the gate", cols_after == cols_before + 1,
+      f"{cols_before} -> {cols_after}")
+check("the four pre-existing holdings are byte-identical — the mail created, it did not overwrite",
+      live_mv(ref, h_clean["id"]) == mv_clean_before
+      and abs((live_mv(ref, h_down["id"]) or 0) - 40_000_000) < 1
+      and abs((live_mv(ref, h_unbound["id"]) or 0) - 30_000_000) < 1,
+      str([live_mv(ref, h_clean["id"]), live_mv(ref, h_down["id"]),
+           live_mv(ref, h_unbound["id"])]))
+
+# ============================================================ 15. the reject gate
+print("\n== 15. The reject gate — a rejected mail stays on file as evidence it arrived ==")
+st, rejected = call("POST", f"/origination/api/inbound-mail/{mail4_id}/reject",
+                    {"note": "unknown sender, reference does not exist"}, actor=CREDIT_OFFICER)
+rejected = must(st, rejected, "reject mail 4")
+check("the mail is REJECTED and still on file",
+      rejected.get("status") == "REJECTED" and rejected.get("reviewedBy") == CREDIT_OFFICER,
+      str(rejected))
+check("rejecting attached nothing to any deal",
+      len(documents(ref)) == docs_before + 1, str(len(documents(ref))))
+st, twice = call("POST", f"/origination/api/inbound-mail/{mail4_id}/reject", {},
+                 actor=CREDIT_OFFICER)
+check("re-rejecting -> 409", st == 409, f"HTTP {st} {twice}")
+rejected_aud = audit_for("InboundMail", str(mail4_id))
+rej_events = [e for e in rejected_aud if e.get("eventType") == "INBOUND_MAIL_REJECTED"]
+check("INBOUND_MAIL_REJECTED is stamped HUMAN and filed against the mail (it names no deal)",
+      len(rej_events) == 1
+      and all(e.get("actorType") == "HUMAN" and e.get("actor") == CREDIT_OFFICER
+              for e in rej_events),
+      str([(e.get("actorType"), e.get("actor")) for e in rej_events]))
+
+st, queue = call("GET", "/origination/api/inbound-mail?status=RECEIVED")
+queue = must(st, queue, "review queue")
+check("the review queue lists only RECEIVED mail",
+      isinstance(queue, list) and len(queue) >= 1
+      and all(m.get("status") == "RECEIVED" for m in queue), str(len(queue or [])))
+st, deal_mail = call("GET", f"/origination/api/inbound-mail/deal/{ref}")
+check("the deal's mail tab shows the mail filed against it",
+      isinstance(deal_mail, list) and len(deal_mail) >= 1
+      and any(m.get("id") == mail1_id for m in deal_mail), str(deal_mail))
+
+# ============================================================ 16. closing invariant
+print("\n== 16. Closing invariant — deterministic figures byte-identical across the whole run ==")
+det1 = det_snapshot(ref)
+check("authoritative rating (modelGrade / finalGrade / PD) UNCHANGED by both inbound lanes",
+      det1 is not None and det0 is not None
+      and (det1["modelGrade"], det1["finalGrade"], det1["pd"])
+      == (det0["modelGrade"], det0["finalGrade"], det0["pd"]), f"{det0} -> {det1}")
+check("booked capital (RWA / capital required / applied risk weight) UNCHANGED",
+      det1 is not None and det0 is not None
+      and (det1["rwa"], det1["capitalRequired"], det1["appliedRiskWeight"])
+      == (det0["rwa"], det0["capitalRequired"], det0["appliedRiskWeight"]), f"{det0} -> {det1}")
+final = posture(ref)
+check("the deal's charge posture still reports its coverage gap honestly at the end of the run",
+      (final or {}).get("searchStatus") == "PARTIALLY_SEARCHED"
+      and (final or {}).get("searchedHoldings") == 2
+      and len([c for c in ((final or {}).get("caveats") or [])
+               if "have NOT been searched" in c]) == 1, str(final))
+
+print(f"\n== collateral inbound (mail + registry): {PASS} passed, {FAIL} failed ==")
+sys.exit(1 if FAIL else 0)
