@@ -1189,6 +1189,38 @@ export const cps = {
     call<any>(`/decision/api/cps/${id}/waive`, "POST", body, actor),
   reject: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cps/${id}/reject`, "POST", body, actor),
+  // The declared CP configuration behind a facility's register (screens, sections, the four
+  // per-condition axes) plus the resolution trace — LITERAL vs CANONICAL, jurisdiction row,
+  // narrowing counterparty type. Pairs with cpConfig.screens below: one is what the template
+  // DECLARES, the other is what the deal's register was SEEDED from, and they must agree.
+  config: (ref: string, facilityRef: string) =>
+    call<any>(`/decision/api/cps/${ref}/config?facilityRef=${facilityRef}`, "GET"),
+  // Amend is refused 403 when the template declared editable=false; withdraw is refused 403 for a
+  // mandatory or non-editable condition, and for a withdrawer who authored it or who requested an
+  // in-flight drawdown on the facility. A screen should render those as server answers, never
+  // pre-empt them with a disabled button alone.
+  amend: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/cps/${id}/amend`, "POST", body, actor),
+  withdraw: (id: number, body: any, actor: string) =>
+    call<any>(`/decision/api/cps/${id}/withdraw`, "POST", body, actor),
+};
+
+// ---- CP_MASTER authoring: the maker's preview and the CHECKER's finding list ----
+// `review` is the reason this exists: approving a pre-disbursement control from a raw JSON payload
+// is not a control. It returns the same findings the submit gate computed, so a checker sees that
+// two conditions share a code rather than diffing the payload by eye.
+export const cpConfig = {
+  analyse: (body: any) =>
+    call<any>(`/config/api/cp-config/analyse`, "POST", body),
+  review: (id: number) =>
+    call<any>(`/config/api/cp-config/review/${id}`, "GET"),
+  screens: (facilityType: string, counterpartyType?: string, jurisdiction?: string) => {
+    const q = new URLSearchParams();
+    if (counterpartyType) q.set("counterpartyType", counterpartyType);
+    if (jurisdiction) q.set("jurisdiction", jurisdiction);
+    const qs = q.toString();
+    return call<any>(`/config/api/cp-config/screens/${facilityType}${qs ? `?${qs}` : ""}`, "GET");
+  },
 };
 
 // ---- project-finance post-drawdown mechanics: milestones + reserves ----

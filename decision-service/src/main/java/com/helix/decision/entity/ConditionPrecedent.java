@@ -64,13 +64,56 @@ public class ConditionPrecedent {
     @Column(nullable = false)
     private boolean mandatory = true;
 
-    /** OPEN · CLEARED · WAIVED · REJECTED */
+    /**
+     * Whether the desk may amend this condition on the deal — the SECOND configuration axis, read
+     * from the template's own {@code editable} declaration (default true when undeclared).
+     *
+     * <p>Separate from {@link #mandatory} on purpose, and the separation is the control: a mandatory
+     * condition may still be reworded by the desk if the template permits it, and a non-mandatory
+     * one may be frozen. Both axes used to be collapsed — the consumer HARDCODED this to true for
+     * every templated condition while config-service's authoring summary tallied the declared value,
+     * so one governed record carried two answers and the "non-editable must not be amendable" rule
+     * did not exist for any shipped record. This column is the declared value, nothing else.</p>
+     */
+    @Column(nullable = false)
+    private boolean editable = true;
+
+    /**
+     * How evidence reaches this condition: {@code PRE_POPULATED} · {@code ON_REQUEST} ·
+     * {@code NOT_APPLICABLE}. The template's pre-populate toggle, as declared — never assumed.
+     */
+    @Column(nullable = false, length = 20)
+    private String populateMode = "NOT_APPLICABLE";
+
+    /**
+     * The template's authored target to clear, in days from seeding. NULLABLE and deliberately so:
+     * a template that declares no target has no target, and a default would be a fabricated figure
+     * on a register people manage work from.
+     */
+    private Integer targetDays;
+
+    /** The template screen this condition was declared under ({@code DEFAULT} for a flat template). */
+    @Column(length = 60)
+    private String screenKey;
+
+    /** The template section this condition was declared under ({@code DEFAULT} for a flat template). */
+    @Column(length = 60)
+    private String sectionKey;
+
+    /** OPEN · CLEARED · WAIVED · REJECTED · WITHDRAWN */
     @Column(nullable = false, length = 20)
     private String status = "OPEN";
 
     /** TEMPLATE (from CP_MASTER) or CUSTOM (added on the deal). */
     @Column(nullable = false, length = 20)
     private String source = "TEMPLATE";
+
+    /**
+     * The named human who added a CUSTOM condition, so the withdrawal gate has a maker to compare
+     * its checker against. Null for a templated condition — nobody "added" it, config did.
+     */
+    @Column(length = 80)
+    private String addedBy;
 
     /** Pointer to the CAD checklist item id, document id, covenant, etc. */
     @Column(length = 200)
@@ -86,6 +129,15 @@ public class ConditionPrecedent {
     @Column(length = 80) private String rejectedBy;
     @Column(length = 400) private String rejectedReason;
     private Instant rejectedAt;
+
+    @Column(length = 80) private String withdrawnBy;
+    @Column(length = 400) private String withdrawnReason;
+    private Instant withdrawnAt;
+
+    /** Last amendment of an {@code editable} condition — who, when, and what they changed. */
+    @Column(length = 80) private String amendedBy;
+    @Column(length = 400) private String amendedNote;
+    private Instant amendedAt;
 
     @CreationTimestamp
     private Instant createdAt;
