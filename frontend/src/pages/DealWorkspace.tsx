@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt, withdrawalNotice } from "../api";
 import { useApp, isNavEnabled } from "../app-context";
-import { AiBadge, Badge, Button, Card, CodeSelect, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
@@ -646,7 +646,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
     };
     return (
       <div>
-        <div className="flexbetween"><h4>Covenants</h4><Button kind="subtle" onClick={addSuggested}>+ Add AI-suggested covenants</Button></div>
+        <div className="flexbetween"><h4>Covenants</h4><Button kind="subtle" onClick={addSuggested}>+ Add library-suggested covenants</Button></div>
         {covs.length > 0 ? (
           <table><thead><tr><th>Metric</th><th>Test</th><th>Freq</th><th>Severity</th></tr></thead>
             <tbody>{covs.map((c) => (
@@ -1164,7 +1164,7 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
   return (
     <Card title="Covenant intelligence"
       sub="AI extracts covenant definitions + thresholds from CP free text, and reads compliance certificates — flagging taxonomy mismatches and disagreements vs the deterministic spread recompute. Advisory; a human confirms each."
-      right={<GovFlow ai="AI EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
+      right={<GovFlow lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
 
       {/* Extraction from CP free text */}
       <div className="grid cols-2" style={{ alignItems: "start" }}>
@@ -1233,7 +1233,7 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
           )}
           {(assessments.data || []).some((a: any) => a.agreement === false) && (
             <div className="alert err" style={{ marginTop: 8 }}>
-              <AiBadge label="AI · advisory" /> One or more borrower-reported statuses disagree with the deterministic recompute — analyst review required.
+              <DeterministicBadge label="DETERMINISTIC · advisory" /> One or more borrower-reported statuses disagree with the deterministic recompute — analyst review required.
             </div>
           )}
         </div>
@@ -1274,7 +1274,8 @@ function CollateralIntelBlock({ reference, cols, onChange }: { reference: string
   return (
     <Card title="Collateral intelligence"
       sub="Type-aware extraction over a collateral document — upload a file (real DMS store + OCR/PDF text) or paste text — plus LTV-driven revaluation alerts and the charge-Excel export. Advisory; live collateral values move only on human confirm."
-      right={<GovFlow ai="AI EXTRACTS / FLAGS" human="HUMAN CONFIRMS" note="capital projection untouched" />}>
+      right={<GovFlow lane="deterministic" ai="EXTRACTOR READS / FLAGS" human="HUMAN CONFIRMS"
+        note="capital projection untouched · each row below shows whether a model produced it" />}>
 
       {/* Type-aware extraction */}
       <div className="grid cols-2" style={{ alignItems: "start" }}>
@@ -1314,7 +1315,12 @@ function CollateralIntelBlock({ reference, cols, onChange }: { reference: string
               <thead><tr><th>Type · kind</th><th>Fields</th><th>Missing</th><th>Status</th><th></th></tr></thead>
               <tbody>{extractions.data!.map((e: any) => (
                 <tr key={e.id}>
-                  <td>{e.collateralType}<div className="prov" style={{ fontSize: 11 }}>{e.documentKind}</div></td>
+                  <td>{e.collateralType}<div className="prov" style={{ fontSize: 11 }}>{e.documentKind}</div>
+                    {/* extractedBy is written per row by CollateralIntelligenceService from its own
+                        llmDrafted observation, so this chip cannot disagree with the audit stamp. */}
+                    {e.extractedBy === "ai:collateral-extraction"
+                      ? <AiBadge label="AI-EXTRACTED" />
+                      : <DeterministicBadge label="PARSED" />}</td>
                   <td className="num">{Object.keys(e.fields || {}).length}<div className="prov" style={{ fontSize: 11 }}>conf {Math.round((e.overallConfidence || 0) * 100)}%</div></td>
                   <td>{(e.missingMandatory || []).length === 0
                     ? <Badge kind="ok">complete</Badge>
@@ -1360,7 +1366,7 @@ function CollateralIntelBlock({ reference, cols, onChange }: { reference: string
             Capture revaluation
           </Button>
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-            <AiBadge label="AI · advisory" /> Captured values are advisory until a human applies them to the live collateral row.
+            <DeterministicBadge label="ADVISORY · UNAPPLIED" /> Captured values are advisory until a human applies them to the live collateral row.
           </div>
         </div>
         <div>

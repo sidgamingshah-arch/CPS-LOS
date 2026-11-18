@@ -3,20 +3,30 @@
  *
  * Generates formal credit documents (sanction letters, term sheets, facility
  * agreements) from versioned templates held in decision-service. Each document
- * starts as a DRAFT with AI-assembled clauses; the credit officer can add
- * standard T&C clauses from the clause library, remove or inline-edit individual
- * clauses, and preview the full rendered HTML before committing. Nothing becomes
- * binding until a named human hits "Confirm" — that event is recorded in the
- * audit trail with the actor's identity (X-Actor header). Withdrawn documents
- * move to WITHDRAWN and cannot be edited. All AI-produced content carries an
- * explicit advisory label so users understand that the generation step is
- * advisory; the confirm gate is the human accountability checkpoint (PRD §11).
+ * starts as a DRAFT whose clauses are rendered deterministically from the template;
+ * the credit officer can add standard T&C clauses from the clause library, remove or
+ * inline-edit individual clauses, and preview the full rendered HTML before
+ * committing. Nothing becomes binding until a named human hits "Confirm" — that
+ * event is recorded in the audit trail with the actor's identity (X-Actor header).
+ * Withdrawn documents move to WITHDRAWN and cannot be edited; the confirm gate is
+ * the human accountability checkpoint (PRD §11).
+ *
+ * ATTRIBUTION: generation calls NO model, ever, under ANY configuration —
+ * DocGenService.generate renders every clause body from the DOC_TEMPLATE_MASTER payload
+ * with deterministic variable substitution and stamps audit.engine("DOCUMENT_GENERATED")
+ * with modelCall=false; the sanction-letter path is the same method. The service's only
+ * model call is llmPolishClause, reached solely from addClause for a CUSTOM clause, and
+ * only when a provider is configured and answers. So the AI claim belongs on an individual
+ * clause, not on the document — and the per-clause `source` field the API already returns
+ * carries "· llm-polished" exactly on the clauses a model actually touched, which is what
+ * the clause list now labels. A blanket "AI-drafted" on the generate step asserted a model
+ * decision that cannot occur here, in the place a borrower reads.
  */
 
 import { useState } from "react";
 import { origination, docs, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, useAsync } from "../ui";
 
 /** Shape of a generated document as returned by docs.list / docs.generate */
 type GeneratedDocument = {
@@ -209,7 +219,8 @@ export default function DocGen() {
 
       {/* ── Deal selector ── */}
       <Card title="Document Generation" sub="Select a deal to manage its generated documents."
-        right={<GovFlow ai="AI DRAFTS" human="HUMAN CONFIRMS" note="confirmation locks the document" />}>
+        right={<GovFlow lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"
+          note="generation calls no model; confirmation locks the document" />}>
         <Field label="Deal reference">
           <Select value={ref} onChange={(v) => { setRef(v); setSelectedId(null); }} placeholder="— pick a deal —"
             options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
@@ -253,7 +264,7 @@ export default function DocGen() {
               <EmptyState
                 glyph="◰"
                 title="No documents on this deal yet"
-                sub="Generate one above to begin. Drafts are AI-authored; a named human must confirm before the document is locked to the deal."
+                sub="Generate one above to begin. Drafts are rendered from the template and clause library; a named human must confirm before the document is locked to the deal."
               />
             )}
             {(docList.data ?? []).length > 0 && (
@@ -356,6 +367,9 @@ export default function DocGen() {
                                 </td>
                                 <td>
                                   <small className="prov">{cl.source}{cl.addedBy ? ` · added by ${cl.addedBy}` : ""}</small>
+                                  {typeof cl.source === "string" && cl.source.includes("llm-polished")
+                                    ? <AiBadge label="AI-POLISHED" />
+                                    : null}
                                 </td>
                                 {isDraft && (
                                   <td>

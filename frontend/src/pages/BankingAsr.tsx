@@ -218,6 +218,9 @@ function AsrDetail({ asrRef, onChange }: { asrRef: string; onChange: () => void 
   const a = view.data;
   const st: string = a.status;
   const ccy = a.currency;
+  const DETERMINISTIC_SUMMARY_MODEL = "banking-asr-summary-v1";
+  const summaryIsLlm: boolean =
+    !!a.advisorySummary && !!a.summaryModel && a.summaryModel !== DETERMINISTIC_SUMMARY_MODEL;
 
   return (
     <div className="grid">
@@ -263,9 +266,14 @@ function AsrDetail({ asrRef, onChange }: { asrRef: string; onChange: () => void 
         </table>
       </Card>
 
-      <Card title="Advisory summary" right={<AiBadge />}
-        sub="Optional narrative drafted at the AI boundary — advisory, human-confirmed, metrics unchanged.">
-        <GovFlow ai="AI DRAFTS SUMMARY" human="HUMAN CONFIRMS REVIEW"
+      <Card title="Advisory summary"
+        right={summaryIsLlm
+          ? <AiBadge label={`AI-DRAFTED · ${a.summaryModel}`} />
+          : <DeterministicBadge label="TEMPLATE SUMMARY" />}
+        sub="Optional narrative — advisory, human-confirmed, metrics unchanged. A configured model drafts it; otherwise a deterministic template over the same metrics does.">
+        <GovFlow lane={summaryIsLlm ? "ai" : "deterministic"}
+          ai={summaryIsLlm ? "AI DRAFTS SUMMARY" : "TEMPLATE DRAFTS SUMMARY"}
+          human="HUMAN CONFIRMS REVIEW"
           note="the deterministic metrics above are never changed by the narrative" />
         {a.advisorySummary
           ? <p className="prov asr-summary">{a.advisorySummary}</p>

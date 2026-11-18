@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fmt, icrCountryReview } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, EntityPicker, Field,
+  Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, EntityPicker, Field,
   GovFlow, GovSplit, GradeBadge, HumanBadge, Modal, Select, Unchanged, statusTone, useAsync, Workspace,
   type Col,
 } from "../ui";
@@ -17,7 +17,9 @@ import {
  *    counterparty's country of record. Each row shows which pair put it in the review.
  *  · Every figure (country limit, per-FI line, utilisation, rating, expiry) is DETERMINISTIC and
  *    quoted from limit-service / risk-service. Running a review moves nothing.
- *  · The narrative is AI-drafted, ADVISORY, and human-confirmed — beside the unchanged figures.
+ *  · The narrative is engine-assembled (deterministic StringBuilder - this service injects no
+ *    LlmClient, so no model is called under any configuration), ADVISORY, and human-confirmed —
+ *    beside the unchanged figures.
  *  · The renewal is proposed by one named human and sanctioned by another (maker-checker), at the
  *    authority the DOA pack resolves for the COMBINED exposure, floored at the highest single-FI
  *    band so a bulk action can never bypass a line's own authority.
@@ -417,8 +419,8 @@ function ReviewDetail({ reviewRef, onChanged }: { reviewRef: string; onChanged: 
 
       <Card
         title="Country narrative"
-        sub="AI-drafted, advisory, human-confirmed. It quotes the figures beside it and moves none of them."
-        right={<GovFlow ai="AI DRAFTS" human="HUMAN CONFIRMS" note="advisory · non-binding" />}
+        sub="Engine-assembled, advisory, human-confirmed — no model is called on this path. It quotes the figures beside it and moves none of them."
+        right={<GovFlow lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS" note="advisory · non-binding" />}
       >
         <GovSplit
           advisoryLabel={`Country ICR narrative — ${r.commentaryStatus}`}
@@ -444,7 +446,7 @@ function ReviewDetail({ reviewRef, onChanged }: { reviewRef: string; onChanged: 
                 {r.commentaryStatus === "CONFIRMED" && (
                   <Badge kind="ok">confirmed by {r.commentaryConfirmedBy}</Badge>
                 )}
-                <AiBadge label="ADVISORY ONLY" />
+                <DeterministicBadge label="ADVISORY ONLY" />
               </div>
             </>
           }

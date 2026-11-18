@@ -186,8 +186,16 @@ sm = must(st, sm, "summary")
 check("advisory summary populated + advisory=true",
       bool(sm.get("advisorySummary")) and sm.get("advisory") is True, str(sm.get("advisorySummary")))
 check("every metric byte-identical after the advisory summary",
-      all(sm.get(k) == metrics_before[k] for k in METRIC_KEYS),
+      len(METRIC_KEYS) >= 1 and all(sm.get(k) == metrics_before[k] for k in METRIC_KEYS),
       str({k: (metrics_before[k], sm.get(k)) for k in METRIC_KEYS if sm.get(k) != metrics_before[k]}))
+# The screen's INPUT, pinned. The Banking ASR card no longer carries a static AiBadge; it reads
+# summaryModel back off THIS record and badges AI only when it is a real model id, exactly as
+# BankingAsrService chose it from r.usable(). So the literal matters to the UI now, not just to
+# the comment below: on the shipped provider=none default summaryModel MUST be the deterministic
+# sentinel, or the screen would start claiming a model drafted a template summary. Asserted as an
+# equality against the sentinel, never as "is not None" — a missing field must fail, not pass.
+check("summaryModel is the deterministic sentinel on a no-model run (what the UI badges from)",
+      sm.get("summaryModel") == "banking-asr-summary-v1", str(sm.get("summaryModel")))
 
 
 print("\n== 4. authoritative rating byte-identical after the advisory run ==")

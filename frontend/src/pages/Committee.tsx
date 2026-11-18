@@ -7,7 +7,9 @@ import { Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, Select, St
  * Committee Room — quorum voting on a committee-routed decision (D9/committee mode) and the
  * sanction letter that follows an approval. Voting is a named-human process with segregation
  * of duties (the deal's router cannot vote, no member votes twice — enforced server-side); the
- * sanction letter is AI-drafted then human-confirmed. AI never appears in the voter column.
+ * sanction letter is rendered deterministically from the DOC_TEMPLATE_MASTER (DocGenService
+ * calls no model on the generate path) and then human-confirmed. AI never appears in the
+ * voter column.
  */
 export default function Committee() {
   const { ref: ctxRef, actor } = useApp();
@@ -125,7 +127,7 @@ export default function Committee() {
       )}
 
       {d && d.status === "DECIDED" && ["APPROVE", "CONDITIONAL_APPROVE"].includes(d.outcome) && (
-        <Card title="Sanction letter" right={<GovFlow ai="AI DRAFTS" human="HUMAN CONFIRMS" note="confirm-lock in Doc Generation" />}>
+        <Card title="Sanction letter" right={<GovFlow lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS" note="rendered from DOC_TEMPLATE_MASTER · confirm-lock in Doc Generation" />}>
           <Button onClick={generateLetter} busy={busy}>Generate sanction letter (AI draft)</Button>
           {letter && (
             <div style={{ marginTop: 12 }}>

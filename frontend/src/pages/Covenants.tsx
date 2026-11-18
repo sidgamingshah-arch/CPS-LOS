@@ -1,7 +1,9 @@
 /**
  * Covenants — a dedicated workspace over the decision-service covenant surface
  * (previously reachable only inside the Deal Workspace). Pick a deal, then:
- *  - view its covenants (metric · test · frequency · severity) and add AI-suggested ones;
+ *  - view its covenants (metric · test · frequency · severity) and add library-suggested ones
+ *    (from the COVENANT_LIBRARY master - CovenantService has no LlmClient, so these are
+ *    master-data suggestions, never a model output);
  *  - run covenant tests and see the latest observations + breaches (deterministic recompute);
  *  - track the covenant schedule state machine (init · test-due · waiver/extension w/ SoD);
  *  - use AI covenant intelligence: extract covenant defs/thresholds from CP free text and
@@ -13,7 +15,7 @@
 import { useState } from "react";
 import { decision, origination, risk, tracking as covTracking, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
 
 function sevTone(s?: string): string {
   return s === "CRITICAL" || s === "HIGH" ? "bad" : s === "MAJOR" || s === "MEDIUM" ? "warn" : "info";
@@ -51,7 +53,7 @@ export default function Covenants() {
       const sugg = await decision.suggest(grade || "BBB");
       for (const s of sugg) await decision.addCovenant(ref, s, actor);
       covs.reload();
-    }, "Added AI-suggested covenants");
+    }, "Added library-suggested covenants");
 
   const runTests = () =>
     run(async () => { await decision.testCovenants(ref, actor); tests.reload(); }, "Covenants tested");
@@ -60,8 +62,8 @@ export default function Covenants() {
     <div className="grid">
       <Card
         title="Covenants"
-        sub="Financial / information / negative covenants for a deal — definitions, scheduled testing, and AI covenant intelligence. Every borrower-reported status is checked against the deterministic spread recompute."
-        right={<GovFlow ai="AI EXTRACTS / READS" human="HUMAN CONFIRMS" note="deterministic recompute is the arbiter" />}
+        sub="Financial / information / negative covenants for a deal — definitions, scheduled testing, and covenant intelligence. Every borrower-reported status is checked against the deterministic spread recompute."
+        right={<GovFlow lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="deterministic recompute is the arbiter" />}
       >
         <div className="grid cols-2" style={{ alignItems: "end" }}>
           <Field label="Deal">
@@ -103,10 +105,10 @@ export default function Covenants() {
           <Card
             title="Covenants of record"
             sub={covs.loading ? "Loading…" : `${covList.length} covenant(s)`}
-            right={<Button kind="subtle" onClick={addSuggested}>+ Add AI-suggested covenants</Button>}
+            right={<Button kind="subtle" onClick={addSuggested}>+ Add library-suggested covenants</Button>}
           >
             {covList.length === 0 ? (
-              <div className="muted">No covenants yet — add AI-suggested covenants (grounded on the deal grade) or confirm one from the CP text below.</div>
+              <div className="muted">No covenants yet — add library-suggested covenants (from the COVENANT_LIBRARY master, tightened for the deal grade) or confirm one from the CP text below.</div>
             ) : (
               <div className="table-scroll">
                 <table>
@@ -263,8 +265,8 @@ function CovenantIntel({ reference, onConfirmed }: { reference: string; onConfir
   return (
     <Card
       title="Covenant intelligence"
-      sub="AI extracts covenant definitions + thresholds from CP free text, and reads compliance certificates — flagging taxonomy mismatches and disagreements vs the deterministic spread recompute. Advisory; a human confirms each."
-      right={<GovFlow ai="AI EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}
+      sub="Extracts covenant definitions + thresholds from CP free text, and reads compliance certificates — flagging taxonomy mismatches and disagreements vs the deterministic spread recompute. The clause parser runs on the shipped default; a configured model proposes the candidates instead. Advisory; a human confirms each."
+      right={<GovFlow lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}
     >
       {/* Extraction from CP free text */}
       <div className="grid cols-2" style={{ alignItems: "start" }}>
@@ -337,7 +339,7 @@ function CovenantIntel({ reference, onConfirmed }: { reference: string; onConfir
           )}
           {(assessments.data || []).some((a: any) => a.agreement === false) && (
             <div className="alert err" style={{ marginTop: 8 }}>
-              <AiBadge label="AI · advisory" /> One or more borrower-reported statuses disagree with the deterministic recompute — analyst review required.
+              <DeterministicBadge label="DETERMINISTIC · advisory" /> One or more borrower-reported statuses disagree with the deterministic recompute — analyst review required.
             </div>
           )}
         </div>
