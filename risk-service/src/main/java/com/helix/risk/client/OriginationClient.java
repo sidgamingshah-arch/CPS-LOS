@@ -12,8 +12,26 @@ public class OriginationClient {
 
     private final RestClient client;
 
+    /**
+     * A SECOND, timeout-bounded client used only by the R2-A reads below.
+     *
+     * <p>Why not simply put the timeouts on {@link #client}: that one serves the rating, capital
+     * and pricing path, and changing its failure behaviour is a change to those. The new reads,
+     * however, fan out PER GROUP MEMBER inside a {@code @Transactional} method holding the ONLY
+     * connection of a {@code maximum-pool-size: 1} SQLite pool, so a black-holed origination-service
+     * (SYN dropped rather than refused) must fail fast rather than park that connection and queue
+     * every other risk-service request behind it. Same reasoning, and the same numbers, as
+     * {@code PortfolioReadClient}.</p>
+     */
+    private final RestClient boundedClient;
+
     public OriginationClient(@Value("${helix.origination-service.base-url}") String baseUrl) {
         this.client = RestClient.builder().baseUrl(baseUrl).build();
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(java.time.Duration.ofSeconds(2));
+        factory.setReadTimeout(java.time.Duration.ofSeconds(5));
+        this.boundedClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 
     public CreditInputsDto creditInputs(String applicationReference) {
@@ -40,6 +58,100 @@ public class OriginationClient {
         } catch (Exception e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
                     "origination-service unavailable: " + e.getMessage());
+        }
+    }
+
+    // ================================================================ R2-A reads
+
+    /**
+     * One spread period as the rolling-TTM window reads it. {@code annualisedValues} is
+     * origination-service's OWN annualised map — the one the ratios that feed rating and pricing
+     * were computed on — and the TTM scales it rather than re-deriving annualisation of its own.
+     * Every numeric field is boxed: {@code periodMonths} is genuinely null on a spread recorded
+     * before period length was captured, and reading that as 12 would turn "the spread does not
+     * say" into "it was a full year", which is a stronger claim than the data supports.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SpreadPeriodDto(String label, String currency, String periodStart, String periodEnd,
+                                  Integer periodMonths, Boolean stub,
+                                  Double annualisationFactor, String annualisationBasis,
+                                  java.util.Map<String, Double> annualisedValues) {
+    }
+
+    /** origination-service's {@code SpreadAnalysis}, narrowed to the fields the TTM window needs. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SpreadAnalysisDto(String applicationReference, boolean spreadConfirmed,
+                                    java.util.List<SpreadPeriodDto> periods,
+                                    String presentationCurrency, boolean currencyConsistent) {
+    }
+
+    /**
+     * The deal's spread analysis, periods newest-first as origination orders them (ordinal 0 is the
+     * latest). A 404 means the deal does not exist — distinguished from an outage for the same
+     * reason {@link #creditInputs(String)} distinguishes them: a typo and a service failure must
+     * not look identical to the caller.
+     */
+    public SpreadAnalysisDto spreadAnalysis(String applicationReference) {
+        try {
+            SpreadAnalysisDto dto = boundedClient.get()
+                    .uri("/api/applications/{ref}/analysis", applicationReference)
+                    .retrieve()
+                    .body(SpreadAnalysisDto.class);
+            if (dto == null) {
+                throw ApiException.notFound("No spread analysis for " + applicationReference);
+            }
+            return dto;
+        } catch (ApiException e) {
+            throw e;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("No application " + applicationReference + " in origination-service");
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable: " + e.getMessage());
+        }
+    }
+
+    /** One application of a counterparty — enough to pick which deal carries its confirmed spread. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ApplicationRefDto(String reference, String counterpartyRef, String counterpartyName,
+                                    String status, boolean spreadConfirmed) {
+    }
+
+    /**
+     * Every application booked against a counterparty reference.
+     *
+     * <p>A 404 is an empty list (that counterparty simply has no deals — not an outage). Anything
+     * else THROWS: a group consolidation that quietly treated an upstream failure as "this member
+     * has no financials" would exclude a healthy sibling and still label the result CONSOLIDATED,
+     * which is the precise failure mode the consolidation path refuses.</p>
+     */
+    public java.util.List<ApplicationRefDto> applicationsForCounterparty(String counterpartyRef) {
+        try {
+            ApplicationRefDto[] arr = boundedClient.get()
+                    .uri("/api/applications/by-counterparty/{r}", counterpartyRef)
+                    .retrieve()
+                    .body(ApplicationRefDto[].class);
+            return arr == null ? java.util.List.of() : java.util.List.of(arr);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return java.util.List.of();
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for counterparty " + counterpartyRef + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * {@link #creditInputs(String)} that returns {@code null} for a deal that does not exist,
+     * while still THROWING on an outage. The consolidation path needs that distinction per member:
+     * "this sibling's deal is gone" is an exclusion bucket, "origination is down" is a 502 for the
+     * whole request.
+     */
+    public CreditInputsDto creditInputsOrNull(String applicationReference) {
+        try {
+            return creditInputs(applicationReference);
+        } catch (ApiException e) {
+            if (e.getStatus() == org.springframework.http.HttpStatus.NOT_FOUND) return null;
+            throw e;
         }
     }
 }

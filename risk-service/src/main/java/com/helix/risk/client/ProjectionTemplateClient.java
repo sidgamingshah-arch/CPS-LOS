@@ -39,8 +39,24 @@ public class ProjectionTemplateClient {
 
     public record Line(String key, String label, String formula, String seedFrom) { }
 
+    /**
+     * One authored scenario: a code ({@code LIKELY} / {@code BEST} / {@code WORST}) and the
+     * per-driver DELTAS it applies. Deltas are additive on the analyst's effective drivers.
+     *
+     * <p>Scenarios are CONFIG, never Java constants, and they resolve from two places — both of
+     * them config. A bank that authors them on the template it already owns wins; otherwise the
+     * governed {@code PROJECTION_SCENARIO_SET} master keyed by template key is used. With neither
+     * present the consumer refuses rather than inventing a downside.</p>
+     */
+    public record Scenario(String code, String label, Map<String, Double> deltas) { }
+
     public record Template(String templateKey, int version, int horizonYears,
-                           List<Driver> drivers, List<Line> lines) { }
+                           List<Driver> drivers, List<Line> lines,
+                           /** The template's own scenarios block, or an EMPTY list when it
+                            *  declares none — empty means "this source says nothing", which the
+                            *  consumer answers by consulting the scenario-set master, not by
+                            *  defaulting. */
+                           List<Scenario> scenarios) { }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ResolveDto(String recordKey, int version, Map<String, Object> payload) { }
@@ -86,7 +102,35 @@ public class ProjectionTemplateClient {
                         str(m.get("formula")), m.get("seedFrom") == null ? null : str(m.get("seedFrom"))));
             }
         }
-        return new Template(key, version, horizon, drivers, lines);
+        return new Template(key, version, horizon, drivers, lines, parseScenarios(p.get("scenarios")));
+    }
+
+    /**
+     * Parses an authored {@code scenarios} block. A row with no {@code code} is skipped (it could
+     * not be referred to); a delta that is not a number is DROPPED rather than coerced, so a
+     * mis-typed delta surfaces as an unknown/absent driver flex at the governance gate instead of
+     * silently becoming 0.0 — the difference between "this scenario does not flex that driver" and
+     * "this scenario flexes it by nothing" is exactly what the LIKELY check is about.
+     */
+    @SuppressWarnings("unchecked")
+    static List<Scenario> parseScenarios(Object raw) {
+        List<Scenario> out = new ArrayList<>();
+        if (!(raw instanceof List<?> rows)) return out;
+        for (Object o : rows) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            String code = str(m.get("code"));
+            if (code == null || code.isBlank()) continue;
+            Map<String, Double> deltas = new LinkedHashMap<>();
+            if (m.get("deltas") instanceof Map<?, ?> dm) {
+                for (var e : dm.entrySet()) {
+                    if (e.getKey() == null) continue;
+                    if (e.getValue() instanceof Number n) deltas.put(String.valueOf(e.getKey()), n.doubleValue());
+                }
+            }
+            String label = str(m.get("label"));
+            out.add(new Scenario(code.trim().toUpperCase(), label == null ? code : label, deltas));
+        }
+        return out;
     }
 
     /** The template defaults as a plain map (driver key -> value). */

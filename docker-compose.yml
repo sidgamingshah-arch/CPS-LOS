@@ -49,6 +49,7 @@ services:
     environment:
       SERVER_PORT: "8084"
       CONFIG_SERVICE_URL: http://config-service:8081
+      COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       ORIGINATION_SERVICE_URL: http://origination-service:8083
     ports: ["8084:8084"]
     volumes: ["risk-data:/data"]

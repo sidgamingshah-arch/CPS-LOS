@@ -53,4 +53,139 @@ public class ProjectionDtos {
                                   double baseValue, double flexedValue,
                                   List<ProjectionYear> base, List<ProjectionYear> flexed,
                                   double baseFinalDscr, double flexedFinalDscr) { }
+
+    // ================================================================ R2-A: three-scenario proforma
+
+    /**
+     * One governed scenario: the configured per-driver DELTAS, the effective drivers they produce,
+     * and the resulting grid. Deltas are ADDITIVE on the analyst's EFFECTIVE drivers (template
+     * defaults merged with their own overrides) — never on the template default — so a scenario
+     * flexes what the analyst actually assumed.
+     */
+    public record ScenarioView(String code, String label,
+                               Map<String, Double> deltas,
+                               Map<String, Double> effectiveDrivers,
+                               List<ProjectionYear> years,
+                               double finalDscr) { }
+
+    /**
+     * The three-scenario proforma for a deal.
+     *
+     * <p>{@code scenarioSource} names WHICH governed record the deltas came from —
+     * {@code PROJECTION_TEMPLATE} (the template's own {@code scenarios} block) or
+     * {@code PROJECTION_SCENARIO_SET} (the master keyed by template key). There is deliberately no
+     * third value: with neither present the endpoint refuses (409) rather than defaulting, because
+     * a defaulted downside is a fabricated one.</p>
+     *
+     * <p>{@code nonFlexedDrivers} lists the declared drivers that NO scenario moves. The shipped
+     * set leaves amortisation and the tax rate alone on purpose — a contractual amortisation
+     * schedule and a statutory rate are not macro scenarios — and a consequence worth stating is
+     * that the debt path is then identical across scenarios, which is what makes the DSCR ordering
+     * WORST &lt; LIKELY &lt; BEST unambiguous rather than a race between two moving legs.</p>
+     */
+    public record ScenarioSetView(String applicationReference, String templateKey, int templateVersion,
+                                  int horizonYears, boolean advisory,
+                                  String scenarioSource, int scenarioCount,
+                                  List<String> nonFlexedDrivers,
+                                  List<ScenarioView> scenarios,
+                                  List<ProjectionYear> baseYears,
+                                  String authoritativeGrade, boolean gradeUnchanged,
+                                  List<String> methodologyNotes) { }
+
+    // ================================================================ R2-A: rolling TTM
+
+    /** One period that contributed to the rolling window, and how many of its months were used. */
+    public record TtmPeriod(String label, String currency, int periodMonths, int monthsUsed,
+                            double annualisationFactor, String contributionBasis) { }
+
+    /** A line the window could NOT state, and the named reason. */
+    public record TtmRefusal(String line, String reason, String detail) { }
+
+    /**
+     * Rolling trailing-twelve-month figures assembled from origination-service's OWN annualised
+     * period values.
+     *
+     * <p>{@code flowLines} is {@code null} — never an empty map — when nothing can be stated. An
+     * empty object reads as "the TTM is zero"; null reads as "there is no TTM", which is the
+     * truthful claim when the window is short, mixed-currency, or every line is refused.</p>
+     *
+     * <p>{@code stockLines} are quoted AS-AT {@code stockAsOf} (the latest period): a closing
+     * balance has no twelve-month sum, so summing or pro-rating one would invent a figure.</p>
+     */
+    public record TtmView(String applicationReference, String status, boolean computable,
+                          boolean advisory,
+                          String currency, int monthsCovered,
+                          List<TtmPeriod> periods,
+                          Map<String, Double> flowLines,
+                          Map<String, Double> stockLines,
+                          String stockAsOf,
+                          List<TtmRefusal> refusedLines,
+                          List<String> methodologyNotes) { }
+
+    // ================================================================ R2-A: group consolidation
+
+    /** A group member that WAS consolidated, with the deal its figures came from. */
+    public record ConsolidatedMember(String counterpartyRef, String counterpartyName,
+                                     String applicationReference, String currency,
+                                     Map<String, Double> baseYear) { }
+
+    /** A group member that was NOT consolidated, with the named exclusion bucket. */
+    public record ExcludedMember(String counterpartyRef, String counterpartyName,
+                                 String reason, String detail) { }
+
+    /**
+     * Group-consolidated proforma.
+     *
+     * <p>{@code consolidationBasis} is {@code UN_ELIMINATED_AGGREGATION} and
+     * {@code intercompanyEliminated} is {@code false}, stated on every response: intercompany
+     * balances and trading are NOT eliminated here, and a field named "consolidated" alone would
+     * let a reader assume a true consolidation they are not getting.</p>
+     *
+     * <p>{@code status} is {@code SOLO} (the obligor is tagged to no group — a fact, not a
+     * failure), {@code CONSOLIDATED}, or one of the refusals. Money lines are SUMMED; lines whose
+     * formula references another line of the same projected year are RE-DERIVED from the
+     * consolidated grid, because summing a ratio is meaningless (three members at DSCR 1.5 do not
+     * consolidate to 4.5). Which is which is read from each formula's own identifier set, not from
+     * a hand-maintained list that would drift away from the template.</p>
+     */
+    public record ConsolidatedView(String applicationReference, String status,
+                                   String consolidationBasis, boolean intercompanyEliminated,
+                                   boolean advisory,
+                                   String groupReference, String groupName,
+                                   String currency,
+                                   String templateKey, int templateVersion, int horizonYears,
+                                   int includedCount, int excludedCount,
+                                   List<ConsolidatedMember> included,
+                                   List<ExcludedMember> excluded,
+                                   List<String> summedLines, List<String> rederivedLines,
+                                   Map<String, Double> baseYear,
+                                   List<ProjectionYear> years,
+                                   String authoritativeGrade, boolean gradeUnchanged,
+                                   List<String> methodologyNotes) { }
+
+    // ================================================================ R2-A: version control
+
+    /** One row of the append-only projection version chain. */
+    public record ProjectionVersionView(int versionNo, String status, String basis,
+                                        String templateKey, int templateVersion, int horizonYears,
+                                        boolean advisory,
+                                        Map<String, Double> drivers,
+                                        List<ProjectionYear> years,
+                                        Integer supersededByVersionNo, String supersedeReason,
+                                        String supersededBy, java.time.Instant supersededAt,
+                                        String confirmedBy, java.time.Instant confirmedAt,
+                                        String createdBy, java.time.Instant createdAt) { }
+
+    /** The chain plus a pointer to whichever version is current. */
+    public record ProjectionVersionChain(String applicationReference, int versionCount,
+                                         Integer currentVersionNo, String currentStatus,
+                                         List<ProjectionVersionView> versions) { }
+
+    /**
+     * The written reason a CONFIRMED version is being superseded. Required (409 without it) —
+     * re-running a projection a named human already signed is a governed act, and "why" is the
+     * only part of it a later reader cannot reconstruct from the two grids.
+     */
+    public record SupersedeRequest(String reason) { }
 }
+

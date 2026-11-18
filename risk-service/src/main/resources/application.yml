@@ -61,6 +61,13 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # risk sits UPSTREAM of counterparty in the lifecycle and needed no counterparty read until the
+  # group-CONSOLIDATED projection, which resolves membership from Counterparty.groupId rather than
+  # keeping a parent field of its own. Declared here so a container deployment only has to set the
+  # env var; CounterpartyGroupClient additionally spells the fallback out in its own placeholder,
+  # because relaxed binding would NOT map a bare COUNTERPARTY_SERVICE_URL onto this key.
+  counterparty-service:
+    base-url: ${COUNTERPARTY_SERVICE_URL:http://localhost:8082}
   origination-service:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow-service:
