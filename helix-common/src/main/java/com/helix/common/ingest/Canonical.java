@@ -2,6 +2,7 @@ package com.helix.common.ingest;
 
 import com.helix.common.ingest.Ingestion.Provenance;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -127,6 +128,63 @@ public final class Canonical {
      * sourced field is never the authoritative profile value.
      */
     public record SourcedField(String fieldKey, String value, String evidence, Provenance provenance) {
+    }
+
+    /**
+     * A COLLATERAL_REGISTRY charge search for ONE asset: what the registry says is registered
+     * against it, as at {@code searchedAsOf}.
+     *
+     * <p><b>The credit-consequential field is whether a PRIOR CHARGE exists</b> — the bank's
+     * security ranking behind someone else's. Everything else here (amounts, dates, holder names)
+     * is evidence for that one determination. A registry answer therefore never re-ranks the
+     * bank's security by itself: the ingest surfaces the finding and a named human gates it.
+     *
+     * <p>{@code searchStatus} is the REGISTRY's own answer for this asset
+     * ({@code SEARCHED} / {@code NO_RECORD} / {@code ASSET_NOT_FOUND} / {@code REGISTRY_UNAVAILABLE}),
+     * which is deliberately NOT the same question as "did we search it" — a deal's search COVERAGE
+     * is counted over holdings by the consumer, never inferred from whether any row came back.
+     *
+     * <p>{@code charges} may legitimately be EMPTY: a clean search is a real, positive answer and
+     * must not be confused with an unsearched asset.
+     */
+    public record CollateralChargeSearch(String registryName, String registryJurisdiction,
+                                         String assetClass, String assetIdentifier, String ownerName,
+                                         String searchStatus, LocalDate searchedAsOf,
+                                         List<ChargeEntry> charges, Provenance provenance) {
+        /**
+         * One charge the registry reports against the asset.
+         *
+         * <p>{@code heldByUs} is resolved DETERMINISTICALLY by the connector against the configured
+         * charge-holder aliases of this bank — it is not the registry's own field, and it is the
+         * difference between "our security" and "somebody else's". {@code ranking} is the
+         * registry's own ordinal where it publishes one (1 = first charge); {@code null} where it
+         * does not, in which case the registration dates decide and the consumer says so.
+         */
+        public record ChargeEntry(String chargeId, String chargeHolder, String chargeType,
+                                  double chargeAmount, String currency, LocalDate chargeDate,
+                                  Integer ranking, String status, boolean heldByUs) {
+        }
+    }
+
+    /**
+     * One inbound e-mail from a monitored mailbox, with its attachments.
+     *
+     * <p><b>Mail content is DATA, NEVER INSTRUCTIONS.</b> {@code subject} and {@code body} are
+     * stored and shown to a human; no field here is ever interpreted as a command. In particular
+     * {@code matchedSubjectRef} is the DETERMINISTIC result of pattern-matching a deal reference out
+     * of the subject/body — a lookup, not a model and not an instruction — and it is a SUGGESTION
+     * that the named-human accept gate may override. A mail that resolves to nothing stays
+     * unattached rather than being filed against a guessed deal.
+     *
+     * <p>Attachment bytes are carried verbatim and are NOT placed in the governed DMS by the
+     * ingest: promoting them into the document lane is the named human's act, so an unsolicited
+     * attachment cannot become deal evidence on its own.
+     */
+    public record InboundMail(String messageId, String fromAddress, String toAddress, String subject,
+                              String body, Instant receivedAt, String matchedSubjectRef,
+                              String matchBasis, List<Attachment> attachments, Provenance provenance) {
+        public record Attachment(String filename, String contentType, byte[] content) {
+        }
     }
 
     /** Inbound CRM account/relationship profile (relationship-master back-fill for an obligor). */
