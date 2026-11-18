@@ -1114,7 +1114,13 @@ public class OriginationService {
                             + "(populate from a financial-statement extraction)");
         }
 
-        String label = periodLabel != null ? periodLabel : "AI-DRAFT";
+        // The default period label follows the same flag the cell provenance nine lines above uses.
+        // "AI-DRAFT" was unconditional, on a method whose own comment states it calls no model on
+        // any path — so an analyst opening the spread grid saw a period captioned AI-DRAFT whose
+        // every cell was a deterministic mapping out of a confirmed extraction. The caption is the
+        // first thing read on that screen and was the last thing telling the truth about it.
+        String label = periodLabel != null ? periodLabel
+                : (extractionWasModelDrafted(ext) ? "AI-DRAFT" : "DRAFT-FROM-DOC");
         String gaap = req != null && req.gaap() != null && !req.gaap().isBlank() ? req.gaap() : "IND_AS";
         String ccy = req != null && req.currency() != null && !req.currency().isBlank()
                 ? req.currency()

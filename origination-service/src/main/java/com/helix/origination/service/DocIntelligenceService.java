@@ -296,6 +296,18 @@ public class DocIntelligenceService {
         }
     }
 
+    /**
+     * Whether a MODEL actually drafted this extraction's fields. The deterministic branches of
+     * {@link #extract} set {@code doc-intel-v1} / {@code doc-intel-ocr-v1}; the drafted branch sets
+     * the LLM's own model id. ({@code aiStatus} is {@code @Transient} and so is null on any row
+     * loaded later.) Errs toward "not a model" — under-claiming on a human review note is a
+     * smaller harm than asserting a model decision that did not happen.
+     */
+    static boolean wasModelDrafted(DocExtraction e) {
+        String m = e == null ? null : e.getModel();
+        return m != null && !m.isBlank() && !m.startsWith("doc-intel");
+    }
+
     /** LLM-drafted extraction fields + the model that produced them. */
     private record LlmExtraction(Map<String, Object> fields, String model) {
     }
@@ -369,7 +381,13 @@ public class DocIntelligenceService {
         // Human accountability for the AI suggestion — the confirm records review, it does NOT set
         // an authoritative figure.
         audit.human(actor, "DOC_EXTRACTION_CONFIRMED", "Application", e.getApplicationReference(),
-                "Confirmed AI extraction #%d (review — figures stay a human-confirmed spread)".formatted(extractionId),
+                // "AI extraction" was unconditional, so on the shipped no-model default the trail
+                // carried a SYSTEM-stamped producer event sitting beside a HUMAN event attributing
+                // the same output to a model. The human's review is the fact this event exists to
+                // record; what produced the extraction is the producer event's business, and it is
+                // named here only when it is true.
+                "Confirmed %s extraction #%d (review — figures stay a human-confirmed spread)"
+                        .formatted(wasModelDrafted(e) ? "model-drafted" : "deterministic", extractionId),
                 Map.of("extractionId", extractionId));
         // NOTE: the advisory auto-draft is intentionally NOT done here (inside confirm()'s transaction).
         // It runs top-level from the controller AFTER this transaction commits — see
@@ -647,7 +665,10 @@ public class DocIntelligenceService {
         e.setReviewNote(reason);
         DocExtraction saved = extractions.save(e);
         audit.human(actor, "DOC_EXTRACTION_REJECTED", "Application", e.getApplicationReference(),
-                "Rejected AI extraction #%d: %s".formatted(extractionId, reason), Map.of("extractionId", extractionId));
+                "Rejected %s extraction #%d: %s"
+                        .formatted(wasModelDrafted(e) ? "model-drafted" : "deterministic",
+                                extractionId, reason),
+                Map.of("extractionId", extractionId));
         return saved;
     }
 

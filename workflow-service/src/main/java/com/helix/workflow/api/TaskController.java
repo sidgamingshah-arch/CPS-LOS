@@ -9,6 +9,7 @@ import com.helix.workflow.dto.TaskDtos.NoteRequest;
 import com.helix.workflow.dto.TaskDtos.SendBackResult;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkItemEvent;
+import com.helix.workflow.service.ActorTypeResolver;
 import com.helix.workflow.service.WorkItemService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,9 +33,21 @@ import java.util.Map;
 public class TaskController {
 
     private final WorkItemService tasks;
+    /**
+     * The service's ONE server-side authority on what kind of actor acted. This controller had the
+     * right instinct first — its own comment was "never trust the body" — but a second, divergent
+     * copy of the rule: {@code derivedActorType} answered SYSTEM only for the literal names
+     * "system"/"engine" and HUMAN for everything else, so a {@code system.*} principal was recorded
+     * HUMAN on exactly the case paths the sibling controller had just been fixed on, and the
+     * AI-agent principal the resolver recognises was recorded HUMAN on every task act — the
+     * under-claim that is this defect mirrored. One service deciding the same question two ways is
+     * how a trail stops meaning one thing.
+     */
+    private final ActorTypeResolver actorTypes;
 
-    public TaskController(WorkItemService tasks) {
+    public TaskController(WorkItemService tasks, ActorTypeResolver actorTypes) {
         this.tasks = tasks;
+        this.actorTypes = actorTypes;
     }
 
     @PostMapping
@@ -66,21 +79,19 @@ public class TaskController {
         return tasks.queue(queueKey, actor);
     }
 
-    /** Server-derived actorType: SYSTEM for a system principal, HUMAN otherwise (never trust the body). */
-    private static String derivedActorType(String actor) {
-        return (actor == null || actor.isBlank()
-                || "system".equalsIgnoreCase(actor) || "engine".equalsIgnoreCase(actor))
-                ? "SYSTEM" : "HUMAN";
+    /** Server-derived actorType — never the body's. Delegates to the service's single authority. */
+    private String derivedActorType(String actor) {
+        return actorTypes.derive(actor);
     }
 
-    private static CreateTaskRequest withDerivedActorType(CreateTaskRequest b, String actor) {
+    private CreateTaskRequest withDerivedActorType(CreateTaskRequest b, String actor) {
         if (b == null) return null;
         return new CreateTaskRequest(b.subjectType(), b.subjectRef(), b.taskType(), b.queueKey(),
                 b.assignee(), b.priority(), b.slaHours(), b.dedupeKey(), derivedActorType(actor),
                 b.autoLapseAfterHours(), b.payload());
     }
 
-    private static FanoutRequest withDerivedActorType(FanoutRequest b, String actor) {
+    private FanoutRequest withDerivedActorType(FanoutRequest b, String actor) {
         if (b == null) return null;
         return new FanoutRequest(b.subjectType(), b.subjectRef(), b.taskType(),
                 b.joinPolicy(), derivedActorType(actor), b.members());

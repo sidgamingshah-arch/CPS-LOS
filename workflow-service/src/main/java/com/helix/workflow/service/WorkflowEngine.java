@@ -194,7 +194,16 @@ public class WorkflowEngine {
             tx.setToStageKey(firstKey);
             tx.setKind("MATERIALISED");
             tx.setActor(actor == null ? "system" : actor);
-            tx.setActorType(actor == null ? "SYSTEM" : "HUMAN");
+            // Through the SAME resolver as advance() and record(), not a null-check. `actor == null
+            // ? SYSTEM : HUMAN` called every non-null principal a human, so a literal "system" or
+            // "engine" caller — the usual materialiser, since this runs on first touch of a deal —
+            // was recorded HUMAN on the append-only transition row while the very next statement
+            // stamped audit.engine (SYSTEM) in the same transaction. The row and the trail
+            // contradicted each other about the same act, which is precisely the falsification the
+            // engine's own javadoc calls unacceptable; it survived here because this was the one
+            // actorType site left outside the "single server-side authority" the resolver exists to
+            // be. Every actorType in this engine now comes from one place.
+            tx.setActorType(actorTypes.derive(actor));
             tx.setNote("Materialised " + def.stages().size() + " stages from " + def.code() + " v" + def.version());
             transitions.save(tx);
 
