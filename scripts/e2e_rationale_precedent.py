@@ -28,10 +28,30 @@ What this suite proves:
      is how an assertion comes to certify the defect it was written to catch. A single-criterion
      exclusion is the only shape that fails when the filter is removed.
 
-  C. THE MATCH DIRECTION -- the comparable deals ARE returned, with every criterion listed as
-     matched, each quote byte-identical to the rationale that was submitted at decide time, and each
-     citation path actually resolving to the row it cites. Provenance needs an assertion per branch:
-     B proves nothing is over-admitted, C proves nothing is under-admitted.
+  C. THE MATCH DIRECTION -- the comparable deals ARE returned, with every criterion the evaluation
+     actually passed listed as matched, each quote byte-identical to the rationale that was
+     submitted at decide time, and each citation path actually resolving to the row it cites.
+     Provenance needs an assertion per branch: B proves nothing is over-admitted, C proves nothing is
+     under-admitted. BOTH rationale columns are exercised -- the decision's own rationale AND a
+     COMMITTEE VOTE's, including the combination the feature exists for: a decision with no recorded
+     rationale of its own whose committee vote carries one is a citable precedent.
+
+     The declared order is asserted against a fixture that DECIDES OUT OF CREATION ORDER. With the
+     peers decided in id order, decidedAt-desc and id-desc are the same list and the order assertion
+     passes with the sort deleted -- a declared sort nothing can falsify is a literal the service
+     pinned to itself.
+
+  C2. THE PUBLISHED RULE IS THE RULE APPLIED. FACILITY_TYPE_MISMATCH tells the reader that candidates
+     are matched on the canonical facility-type vocabulary so an alias meets its canonical form.
+     (Round-2 verifier BLOCKER: the comparison was a bare trim+uppercase string equality, so the
+     response made a false claim about its own selection machinery AND silently refused a legitimate
+     comparable -- an `LC` deal against a `LETTER_OF_CREDIT` subject. Both directions were wrong: the
+     claim over-stated and the behaviour under-matched.) The fixture therefore carries an
+     alias-authored subject, a canonical-authored peer that MUST be returned, and a DIFFERENT alias
+     whose canonical form differs and which must still be excluded by exactly that criterion -- so
+     neither the over-claim nor an over-collapse can pass. The assertion ties the claim to the
+     behaviour: if the rule text names canonical matching, the alias peer must be in the set, and if
+     it stops naming it, the alias peer must not be.
 
   D. HONEST THINNESS -- all four sufficiency buckets, driven by a second subject whose comparable
      set GROWS from 0 to 1 to 2 as peers are decided: NO_COMPARABLE_PRECEDENT (and a synthesis over
@@ -49,11 +69,19 @@ What this suite proves:
      precedent decisions themselves. Retrieval reads history; it must not rewrite it. It also writes
      NO audit event at all, which is asserted by event count, not by inspection.
 
-Run against a live stack on the gateway (:8080). Additive -- it adds no master record and mutates
-nothing that exists. Every fixture obligor carries a PER-RUN STAMP, and the fixture's SECTOR values
-are per-run too, so the comparable set for each subject is exactly this run's rows and the matched
-counts can be asserted exactly rather than as lower bounds.
+Run against a live stack on the gateway (:8080). Additive -- it adds no master record. Every fixture
+obligor carries a PER-RUN STAMP, and the fixture's SECTOR values are per-run too, so the comparable
+set for each subject is exactly this run's rows and the matched counts can be asserted exactly rather
+than as lower bounds.
+
+ONE shared-config change, for the committee-vote column: the shipped DOA_MATRIX flags no tier as a
+committee tier, so `castCommitteeVote` is unreachable and no CommitteeVote row can exist. The fixture
+therefore authors a committee-flagged DOA_MATRIX (the same maker-checker path e2e_decisioning uses),
+casts the votes, and restores the original payload in a `finally` -- and asserts the restoration. The
+window is opened AFTER every other fixture deal is already decided and closed before the first
+assertion, so no other deal in this suite is routed while a committee tier is live.
 """
+import copy
 import json
 import sys
 import time
@@ -71,6 +99,8 @@ STAMP = str(int(time.time()))[-6:]
 SECTOR_MAIN = f"PRCMAIN{STAMP}"      # the main subject and its comparable peers / controls
 SECTOR_THIN = f"PRCTHIN{STAMP}"      # the second subject, used to walk the sufficiency buckets
 SECTOR_OTHER = f"PRCOTHR{STAMP}"     # the SECTOR_MISMATCH control's own sector
+SECTOR_ALIAS = f"PRCALIA{STAMP}"     # the alias-vs-canonical facility-type subject and its peers
+SECTOR_CMTE = f"PRCCMTE{STAMP}"      # the committee-decided subject and its committee-voted peer
 
 BASE_AMOUNT = 120_000_000.0          # inside the CREDIT_OFFICER band of the seeded DOA_MATRIX
 DECIDER = "credit.officer.bot"       # seeded with CREDIT_OFFICER + CREDIT_COMMITTEE + BOARD_COMMITTEE
@@ -206,36 +236,70 @@ def make_deal(tag, *, sector, segment="MID_CORPORATE", facility="TERM_LOAN",
     return ref, cp
 
 
-def decide(ref, rationale, conditions=None, outcome="APPROVE"):
-    """Route, then record the decision. Returns the decided CreditDecision row."""
-    must(*call("POST", f"/decision/api/decisions/{ref}/route", actor=ROUTER), f"route {ref}")
-    body = {"outcome": outcome, "role": "CREDIT_OFFICER"}
+def route(ref):
+    """Route for approval. This is where the CreditDecision ROW (and so its id) is created."""
+    return must(*call("POST", f"/decision/api/decisions/{ref}/route", actor=ROUTER), f"route {ref}")
+
+
+def record_decision(ref, rationale, conditions=None, outcome="APPROVE", actor=DECIDER,
+                    role="CREDIT_OFFICER"):
+    """Record the decision on an ALREADY-ROUTED deal. This is where `decidedAt` is stamped.
+
+    Split from `route` on purpose: the row id is assigned at route time and decidedAt at decide
+    time, so routing a batch and then deciding it in a different order is the only way to make the
+    declared decidedAt-desc ordering differ from decision-id-desc -- i.e. the only way the ordering
+    assertion in section C can fail when the sort is deleted."""
+    body = {"outcome": outcome, "role": role}
     if rationale is not None:
         body["rationale"] = rationale
     if conditions:
         body["conditions"] = conditions
-    st, d = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=DECIDER)
+    st, d = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=actor)
     return must(st, d, f"decide {ref}")
+
+
+def decide(ref, rationale, conditions=None, outcome="APPROVE"):
+    """Route, then record the decision. Returns the decided CreditDecision row."""
+    route(ref)
+    return record_decision(ref, rationale, conditions, outcome)
 
 
 # ---- the subject under consideration (rated, NOT decided -- it is the deal being decided) -------
 SUBJECT, SUBJECT_CP = make_deal("SUBJ", sector=SECTOR_MAIN)
 
 # ---- four comparable precedents, each a DIFFERENT obligor -------------------------------------
+# Built AND ROUTED in tag order, then DECIDED OUT OF THAT ORDER. The candidate pool is assembled
+# decision-id-descending (PrecedentRetrievalService sorts it that way to pick the newest row per
+# application) and matched rows are appended in that iteration order, so when the rows are decided in
+# ascending id order the declared DECIDED_AT_DESC_THEN_DECISION_ID_DESC sort produces the identical
+# list whether or not it runs at all -- and the order assertion passes with the sort deleted. The row
+# id is assigned at ROUTE time and decidedAt at DECIDE time, so routing M1..M4 in order and then
+# deciding M1, M3, M4, M2 makes decidedAt-desc ([M2,M4,M3,M1]) differ from id-desc ([M4,M3,M2,M1]).
+# Section C asserts that they really do differ before comparing the returned order against the
+# independently known decide sequence.
 SHARED_CONDITION = "Quarterly stock-and-book-debt statement within 30 days of quarter end"
 RATIONALE = {}
 MATCHES = []
-for i, (tag, words, conds) in enumerate([
+MATCH_BY_TAG = {}
+MATCH_ROW_ID = {}
+MATCH_CONDITIONS = {}
+for tag, words, conds in [
         ("M1", "Approved on the strength of 1.9x DSCR and unencumbered collateral cover of 1.5x.",
          [SHARED_CONDITION, "Net-worth covenant tested half-yearly"]),
         ("M2", "Leverage inside segment norms; promoter track record over three cycles supports the tenor.",
          [SHARED_CONDITION]),
         ("M3", "Cash conversion is the binding constraint; approved with a shorter review interval.", None),
-        ("M4", "Capex is contracted and the offtake is tied; approved at the recommended rate.", None)]):
+        ("M4", "Capex is contracted and the offtake is tied; approved at the recommended rate.", None)]:
     r, _ = make_deal(tag, sector=SECTOR_MAIN)
     RATIONALE[tag] = words
-    decide(r, words, conds)
+    MATCH_CONDITIONS[tag] = conds
+    MATCH_BY_TAG[tag] = r
     MATCHES.append(r)
+    MATCH_ROW_ID[tag] = route(r)["id"]          # the row id is minted here, in tag order
+
+DECIDE_ORDER = ["M1", "M3", "M4", "M2"]         # NOT route order -- see the comment above
+for tag in DECIDE_ORDER:
+    record_decision(MATCH_BY_TAG[tag], RATIONALE[tag], MATCH_CONDITIONS[tag])
 
 # ---- one negative control per published criterion ------------------------------------------
 CONTROL = {}
@@ -320,8 +384,108 @@ st, _app = call("POST", "/origination/api/applications", {
     "collateralValue": BASE_AMOUNT * 1.5, "secured": True}, actor="rm.user")
 UNRATED = must(st, _app, "application UNRATED")["reference"]
 
+# ---- the ALIAS / CANONICAL facility-type sub-fixture (round-2 verifier BLOCKER) ------------------
+# The vocabulary is READ from config, never hardcoded here: the published rule names the canonical
+# vocabulary as the thing the comparison is made on, so the assertion has to be made against whatever
+# that vocabulary actually declares. Two alias pairs with DIFFERENT canonical targets are needed --
+# one to prove an alias meets its canonical form, the other to prove that collapsing aliases did not
+# turn into "everything matches".
+st, _reg = call("GET", "/config/api/facility-types")
+_reg = must(st, _reg, "published facility-type vocabulary")
+VOCAB_CANONICAL = [e["code"] for e in (_reg.get("canonical") or [])]
+VOCAB_ALIASES = {e["code"]: e["canonicalCode"] for e in (_reg.get("aliases") or [])}
+ALIAS_PAIRS = [(a, c) for a, c in sorted(VOCAB_ALIASES.items()) if c in VOCAB_CANONICAL]
+DISTINCT_PAIRS = []
+for pair in ALIAS_PAIRS:
+    if all(pair[1] != seen[1] for seen in DISTINCT_PAIRS):
+        DISTINCT_PAIRS.append(pair)
+
+ALIAS_SUBJECT = ALIAS_PEER = ALIAS_OTHER = None
+ALIAS_TYPE = ALIAS_CANONICAL = OTHER_ALIAS_TYPE = OTHER_CANONICAL = None
+if len(DISTINCT_PAIRS) >= 2:
+    (ALIAS_TYPE, ALIAS_CANONICAL), (OTHER_ALIAS_TYPE, OTHER_CANONICAL) = DISTINCT_PAIRS[:2]
+    # Subject authored with the ALIAS, peer authored with its CANONICAL form. That is the exact
+    # failure the verifier described, and the direction that makes the subject view's
+    # facilityTypeCanonical observable.
+    ALIAS_SUBJECT, _ = make_deal("ALSB", sector=SECTOR_ALIAS, facility=ALIAS_TYPE)
+    ALIAS_PEER, _ = make_deal("ALPR", sector=SECTOR_ALIAS, facility=ALIAS_CANONICAL)
+    decide(ALIAS_PEER, "Alias-authored subject's canonical twin: approved on coverage.")
+    # A DIFFERENT alias, whose canonical form differs. Canonicalisation must not join these.
+    ALIAS_OTHER, _ = make_deal("ALOT", sector=SECTOR_ALIAS, facility=OTHER_ALIAS_TYPE)
+    decide(ALIAS_OTHER, "Another product entirely: approved on the same financial profile.")
+    print(f"    facility vocabulary: {ALIAS_TYPE}->{ALIAS_CANONICAL} (must match), "
+          f"{OTHER_ALIAS_TYPE}->{OTHER_CANONICAL} (must not)")
+
+# ---- the COMMITTEE-VOTE sub-fixture --------------------------------------------------------------
+# The second rationale column. A CommitteeVote row exists only on a committee-flagged tier, and the
+# shipped DOA_MATRIX flags none, so the pack is authored (maker-checker, dual sign-off) for the
+# duration of this block and restored in the `finally`. Both the CREDIT_COMMITTEE and the
+# BOARD_COMMITTEE tiers are flagged: a deviation (below-hurdle RAROC, a rating override) escalates one
+# level, so the tier a large healthy deal lands in is not knowable from the amount alone, and a
+# fixture that guessed wrong would silently produce a single-approver decision and a vacuously green
+# committee section.
+st, _doa = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+_doa = must(st, _doa, "current DOA_MATRIX")
+DOA_CODE = _doa["code"]
+DOA_ORIGINAL = copy.deepcopy(_doa["payload"])
+_levels = {str(lv.get("authority")): lv for lv in DOA_ORIGINAL.get("levels") or []}
+_co_max = (_levels.get("CREDIT_OFFICER") or {}).get("max_amount") or 250_000_000.0
+_cc_max = (_levels.get("CREDIT_COMMITTEE") or {}).get("max_amount") or 1_000_000_000.0
+COMMITTEE_AMOUNT = (float(_co_max) + float(_cc_max)) / 2.0      # inside the CREDIT_COMMITTEE band
+COMMITTEE_RATIONALE = ("Committee concurred: the offtake is contracted and the promoter infusion is "
+                       "escrowed; approved on that basis.")
+VOTER_1 = "cro"                     # holds CREDIT_COMMITTEE + BOARD_COMMITTEE
+VOTER_2 = "credit.officer.bot"      # ditto -- a DISTINCT named human, so quorum 2 is reachable
+
+
+def author_doa(payload, label, fatal=True):
+    """Author + dual-sign a DOA_MATRIX version (the same maker-checker path e2e_decisioning uses).
+
+    `fatal=False` for the RESTORE: a hard exit there would leave a committee tier flagged for every
+    suite after this one with nothing but a stack trace to say so. Non-fatal, the restoration check
+    in section C3 reports it as a named failing assertion instead."""
+    st, draft = call("POST", "/config/api/rulepacks",
+                     {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": DOA_CODE,
+                      "payload": payload}, actor="pack.author.alice")
+    if not fatal and st != 200:
+        print(f"  ERROR {label}: HTTP {st} {draft}")
+        return None
+    draft = must(st, draft, label)
+    call("POST", f"/config/api/rulepacks/{draft['id']}/signoff?control=policy", actor="policy.betty")
+    st, signed = call("POST", f"/config/api/rulepacks/{draft['id']}/signoff?control=model-risk",
+                      actor="modelrisk.carol")
+    if not fatal and st != 200:
+        print(f"  ERROR {label}: sign-off HTTP {st} {signed}")
+        return None
+    return must(st, signed, f"sign {label}")
+
+
+CMTE_SUBJECT, _ = make_deal("CMTS", sector=SECTOR_CMTE, amount=COMMITTEE_AMOUNT)
+CMTE_PEER, _ = make_deal("CMTP", sector=SECTOR_CMTE, amount=COMMITTEE_AMOUNT)
+CMTE_ROUTED = None
+CMTE_VOTE_ROW = None
+try:
+    _committee_payload = copy.deepcopy(DOA_ORIGINAL)
+    for _lv in _committee_payload.get("levels") or []:
+        if str(_lv.get("authority")) in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"):
+            _lv["committee"] = True
+            _lv["quorum"] = 2
+    author_doa(_committee_payload, "author committee DOA_MATRIX")
+    CMTE_ROUTED = route(CMTE_PEER)
+    # Vote 1 CARRIES the rationale; vote 2 meets quorum with NONE. On quorum the decision copies the
+    # LAST voter's rationale, so the finalised decision row has no rationale of its own while a vote
+    # does -- the one combination the feature exists for and the one nothing used to exercise.
+    record_decision(CMTE_PEER, COMMITTEE_RATIONALE, actor=VOTER_1, role="CREDIT_COMMITTEE")
+    st, _votes_now = call("GET", f"/decision/api/decisions/{CMTE_PEER}/votes")
+    _votes_now = _votes_now if isinstance(_votes_now, list) else []
+    CMTE_VOTE_ROW = next((v for v in _votes_now if v.get("rationale") == COMMITTEE_RATIONALE), None)
+    record_decision(CMTE_PEER, None, actor=VOTER_2, role="CREDIT_COMMITTEE")
+finally:
+    author_doa(DOA_ORIGINAL, "restore seeded DOA_MATRIX", fatal=False)
+
 print(f"  fixtures ready: subject {SUBJECT}, {len(MATCHES)} comparable, "
-      f"{len(set(CONTROL.values()))} control deal(s), thin subject {THIN_SUBJECT}")
+      f"{len(set(CONTROL.values()))} control deal(s), thin subject {THIN_SUBJECT}, "
+      f"alias subject {ALIAS_SUBJECT}, committee subject {CMTE_SUBJECT}")
 
 
 def retrieve(ref, actor="credit.officer"):
@@ -369,6 +533,25 @@ check("subject echoes the comparable attributes the criteria were compared again
       and subj["currency"] == "INR" and abs(subj["requestedAmount"] - BASE_AMOUNT) < 0.01,
       json.dumps({k: subj[k] for k in
                   ("segment", "sector", "facilityType", "jurisdiction", "currency")}))
+
+# The facility-type criterion's own machinery, stated in the response. `facilityTypeMatchBasis` is
+# the honest half of the published "matched on the canonical vocabulary" claim: the resolver reports
+# the LITERAL_THEN_CANONICAL rule even when config-service could not be reached and resolution has
+# degraded to literal-only, so the rule text alone cannot tell a reader which comparison ran.
+check("the subject states which facility-type comparison actually ran, not just the rule's name",
+      subj["facilityTypeMatchBasis"] == "CANONICAL_VOCABULARY",
+      f"basis={subj.get('facilityTypeMatchBasis')} "
+      f"(LITERAL_ONLY means decision-service could not read the published vocabulary)")
+# Independent corroboration from the resolver itself, not from the payload that is under test: a
+# consumer merely DEFAULTING to the rule reports loaded=false with zero counts.
+st, vocab_cache = call("GET", "/decision/api/facility-types/cache")
+vocab_cache = must(st, vocab_cache, "decision-service facility-type resolver status")
+check("decision-service really holds the published vocabulary (not the literal-only default)",
+      vocab_cache.get("loaded") is True and (vocab_cache.get("aliasCount") or 0) >= 1
+      and (vocab_cache.get("canonicalCount") or 0) >= 1,
+      json.dumps(vocab_cache))
+check("TERM_LOAN is canonical, so no alias is claimed to have been resolved for this subject",
+      subj["facilityTypeCanonical"] is None, str(subj.get("facilityTypeCanonical")))
 
 check("subject's grade band is stated with the grade it was derived from",
       subj["finalGrade"] and subj["gradeBand"] in
@@ -431,11 +614,37 @@ def _keys(o):
         for v in o:
             yield from _keys(v)
 
-all_keys = set(_keys(s))
-banned = sorted(k for k in all_keys
-                if any(w in k for w in ("similarity", "relevance", "semantic", "embedding",
-                                        "vector", "cosine", "score")) and k != "modelscore")
-check("no field implies similarity / relevance scoring", not banned, f"found={banned}")
+BANNED_WORDS = ("similarity", "relevance", "semantic", "embedding", "vector", "cosine", "score")
+
+
+def banned_keys(payload):
+    return sorted(k for k in set(_keys(payload)) if any(w in k for w in BANNED_WORDS))
+
+
+def check_no_scoring(label, payload):
+    """Guarded, with a positive control, over EVERY surface this feature publishes.
+
+    `not banned` is the `all([])` shape in set-comprehension clothing: break the traversal (drop the
+    `yield from` recursion, hand it the wrong object) and the scan yields nothing, `banned` is empty,
+    and the headline assertion of this whole feature passes for ever. So the key count is floored
+    here AND the predicate is separately proved able to see a violation it is handed deliberately.
+
+    The old `and k != "modelscore"` exemption is gone. Nothing in either payload carries that name --
+    it occurs only in risk-service DTOs -- so the exemption pre-authorised one of the exact names the
+    scan exists to forbid, in the one assertion that is the feature's headline claim."""
+    found = banned_keys(payload)
+    keys = set(_keys(payload))
+    check(f"no field implies similarity / relevance scoring ({label})",
+          len(keys) > 10 and not found, f"keys={len(keys)} found={found}")
+
+
+check_no_scoring("precedent set", s)
+# The positive control. A scanner that cannot see a planted key is not a scanner, and a scan that has
+# never been shown one is indistinguishable from a scan over nothing.
+_planted = {"criterion": "x", "nested": [{"similarityScore": 0.9}]}
+check("the scan can see a forbidden field when one is planted, and flags nothing when none is",
+      banned_keys(_planted) == ["similarityscore"] and banned_keys({"criterion": "x"}) == [],
+      f"planted={banned_keys(_planted)} clean={banned_keys({'criterion': 'x'})}")
 
 # An unrated subject has no grade band, so one of the eleven published criteria cannot be evaluated.
 # Selecting on ten and reporting it as the published set would be the silent widening this feature
@@ -540,6 +749,22 @@ zero = [c for c in CRITERIA if counts.get(c, 0) < 1]
 check("every published criterion reports at least one exclusion on this fixture",
       len(counts) >= 1 and not zero, f"criteria reporting 0 exclusions: {zero}")
 
+# SAME_OBLIGOR's subjectValue used to render ownApplicationCount as "N own application(s) EXCLUDED",
+# which is a different number from the excludedCount on the same object: the count is every
+# application of the client INCLUDING the subject deal, which has no decision row in this fixture and
+# so was never a candidate and never excluded. One object stating two numbers for one filter is the
+# over-claim direction of this unit's own over-/under-claim pair. The discrepancy is pinned here --
+# 2 applications in scope, 1 candidate row actually removed -- so a regression to the old wording,
+# or a silent change of what either number means, fails.
+same_obligor_view = next(c for c in rule if c["criterion"] == "SAME_OBLIGOR")
+check("SAME_OBLIGOR reports applications IN SCOPE and exclusions separately, and does not conflate them",
+      "in scope" in same_obligor_view["subjectValue"]
+      and "excluded)" not in same_obligor_view["subjectValue"]
+      and subj["ownApplicationCount"] == 2 and counts["SAME_OBLIGOR"] == 1,
+      f"subjectValue={same_obligor_view['subjectValue']!r} "
+      f"ownApplicationCount={subj.get('ownApplicationCount')} "
+      f"excludedCount={counts.get('SAME_OBLIGOR')}")
+
 check("the control deals are absent from the returned precedents",
       len(CONTROL) >= 1
       and all(r.upper() not in {p["applicationReference"].upper() for p in s["precedents"]}
@@ -564,12 +789,59 @@ check("a returned precedent lists every criterion it satisfied",
       and all(p["matchedCriteria"] == CRITERIA for p in s["precedents"]),
       str(s["precedents"][0]["matchedCriteria"]) if s["precedents"] else "no precedents")
 
+# ...and that list must be the EVALUATION's answer, not an echo of the enum. `matchedCriteria` used
+# to be built by iterating Criterion.values() with no reference to the candidate's verdicts, so the
+# assertion above compared two copies of the same constant: empty the body of evaluate() and every
+# candidate becomes a precedent reporting all eleven as matched, and it still passed. Cross-checked
+# here against an INDEPENDENT surface -- the per-candidate verdicts -- so the two can disagree.
+for _ref in MATCHES:
+    _v = verdicts(SUBJECT, _ref)
+    _rows = _v["verdicts"]
+    _passed = [[x["criterion"] for x in r["verdicts"] if x["passed"]] for r in _rows]
+    _claimed = returned.get(_ref.upper(), {}).get("matchedCriteria")
+    check(f"{_ref}: matchedCriteria is what the verdicts passed, not an echo of the enum",
+          len(_rows) == 1 and _rows[0]["included"] is True and _rows[0]["failedCriteria"] == []
+          and _passed[0] == CRITERIA and _claimed == _passed[0],
+          f"claimed={_claimed} verdict-passed={_passed}")
+    _each = _rows[0]["verdicts"] if _rows else []
+    check(f"{_ref}: every verdict on a RETURNED precedent names both sides of its comparison",
+          len(_each) == len(CRITERIA)
+          and all(x["subjectValue"] and x["candidateValue"] for x in _each),
+          str([(x["criterion"], x["subjectValue"], x["candidateValue"]) for x in _each
+               if not x["subjectValue"] or not x["candidateValue"]]
+              or f"{len(_each)} verdict(s)"))
+
 # The declared `ordering` is checked against the actual order, not merely read back: a declared sort
-# nothing verifies is a literal the service pinned to itself.
-order_keys = [(p["decidedAt"] or "", p["decisionId"]) for p in s["precedents"]]
-check("the precedents are actually in the order the response declares",
-      len(order_keys) >= 1 and order_keys == sorted(order_keys, reverse=True),
-      str(order_keys))
+# nothing verifies is a literal the service pinned to itself. The fixture ROUTED M1..M4 in order and
+# DECIDED them M1, M3, M4, M2, so the two candidate orders genuinely differ -- asserted first, because
+# an order assertion over a fixture in which they coincide passes with the sort deleted and is the
+# "passes on both the fixed and the broken code" shape this programme has already paid for twice.
+expected_order = [MATCH_BY_TAG[t] for t in reversed(DECIDE_ORDER)]
+id_desc_order = [MATCH_BY_TAG[t] for t in
+                 sorted(MATCH_BY_TAG, key=lambda t: MATCH_ROW_ID[t], reverse=True)]
+check("precondition: decidedAt-desc and decision-id-desc are DIFFERENT lists on this fixture",
+      expected_order != id_desc_order,
+      f"decidedAt-desc={expected_order} id-desc={id_desc_order}")
+check("the precedents are in the order the response declares, matched against the decide sequence",
+      [p["applicationReference"] for p in s["precedents"]] == expected_order,
+      f"returned={[p['applicationReference'] for p in s['precedents']]} expected={expected_order}")
+
+
+def instant_key(text):
+    """(whole-second prefix, nanoseconds). Instant.toString() ELIDES the fraction at a whole second
+    and '.' (0x2E) sorts below 'Z' (0x5A), so a raw string sort puts `...:07Z` after `...:07.12Z`
+    while chronologically it is earlier. Re-sorting the service's own strings validates the
+    comparator against itself and cannot see that, so the instant is parsed on this side."""
+    body = text[:-1] if text.endswith("Z") else text
+    whole, _, frac = body.partition(".")
+    return whole, int((frac + "000000000")[:9]) if frac else 0
+
+
+order_keys = [instant_key(p["decidedAt"]) for p in s["precedents"] if p["decidedAt"]]
+check("every returned precedent carries a decision timestamp, strictly descending as PARSED values",
+      len(order_keys) == len(s["precedents"]) and len(order_keys) >= 2
+      and all(a > b for a, b in zip(order_keys, order_keys[1:])),
+      str([p["decidedAt"] for p in s["precedents"]]))
 
 m1 = returned.get(MATCHES[0].upper(), {})
 quotes = m1.get("quotes", [])
@@ -589,6 +861,160 @@ if quotes:
     check("the citation path resolves to the exact row the quote came from",
           st == 200 and len(hit) >= 1 and hit[0].get("rationale") == quotes[0]["rationale"],
           f"HTTP {st}, {len(hit)} row(s) matched id={quotes[0]['rowId']}")
+
+# ================================= C2. the published rule is the rule applied (facility vocabulary)
+print("\n== C2. FACILITY_TYPE is matched on the canonical vocabulary, as the published rule says ==")
+
+# ROUND-2 VERIFIER BLOCKER. The rule text told the reader that an alias meets its canonical form; the
+# code did `trim().toUpperCase().equals(...)`. Both directions were wrong at once -- the claim
+# over-stated, and a legitimate comparable (an alias-authored peer) was silently refused while the
+# response reported `matched: 0 ... no criterion was relaxed` as a fact about the book. The suite
+# could not catch it: its only assertion over rule text was `len(rule) > 20`, which counts a false
+# sentence as covered, and its FACILITY_TYPE control was REVOLVING_CREDIT vs TERM_LOAN -- a pair no
+# alias map would ever have joined.
+facility_rule = next(c["rule"] for c in rule if c["criterion"] == "FACILITY_TYPE_MISMATCH")
+claims_canonical = "canonical" in facility_rule.lower()
+check("the published vocabulary declares at least two alias pairs with different canonical forms",
+      len(DISTINCT_PAIRS) >= 2 and ALIAS_SUBJECT is not None,
+      f"alias pairs={ALIAS_PAIRS}")
+# The response publishes its comparison basis in TWO places. They used to disagree -- selectionBasis
+# said "exact-match and band-match" while the criterion rule claimed canonical matching, so one of
+# the two was false whichever way the code behaved. Asserted as agreement, not as a fixed wording.
+check("the response's selection BASIS and the criterion's rule agree about canonical matching",
+      ("canonical" in s["selectionBasis"].lower()) == claims_canonical,
+      f"basis mentions canonical={'canonical' in s['selectionBasis'].lower()} "
+      f"rule claims canonical={claims_canonical}")
+
+if ALIAS_SUBJECT is not None:
+    alias_set = retrieve(ALIAS_SUBJECT)
+    a_subj = alias_set["subject"]
+    a_returned = {p["applicationReference"].upper(): p for p in alias_set["precedents"]}
+    alias_included = ALIAS_PEER.upper() in a_returned
+
+    check("precondition: the alias subject and both peers share a grade band",
+          len({band_of(grade_of(r)) for r in (ALIAS_SUBJECT, ALIAS_PEER, ALIAS_OTHER)}) == 1
+          and band_of(grade_of(ALIAS_SUBJECT)) is not None,
+          str({r: band_of(grade_of(r)) for r in (ALIAS_SUBJECT, ALIAS_PEER, ALIAS_OTHER)}))
+
+    check("the subject publishes the canonical form its authored alias resolved to",
+          a_subj["facilityType"] == ALIAS_TYPE
+          and a_subj["facilityTypeCanonical"] == ALIAS_CANONICAL
+          and a_subj["facilityTypeMatchBasis"] == "CANONICAL_VOCABULARY",
+          f"{a_subj.get('facilityType')} -> {a_subj.get('facilityTypeCanonical')} "
+          f"({a_subj.get('facilityTypeMatchBasis')})")
+
+    # THE CLAIM AND THE BEHAVIOUR, TIED TOGETHER. This fails if the rule names canonical matching and
+    # the alias peer is refused (the shipped defect), and it fails the other way too -- if the text
+    # stops naming it while the code goes on collapsing aliases. Neither the over-claim nor an
+    # undisclosed collapse can pass.
+    check("the rule's canonical-vocabulary claim IS the behaviour: alias peer in the set iff claimed",
+          claims_canonical == alias_included,
+          f"rule claims canonical={claims_canonical} alias peer returned={alias_included} "
+          f"(subject {ALIAS_TYPE}, peer {ALIAS_CANONICAL}); returned={sorted(a_returned)}")
+    check(f"a {ALIAS_CANONICAL} peer IS comparable to a {ALIAS_TYPE} subject (the refused comparable)",
+          alias_included and alias_set["matched"] == 1,
+          f"matched={alias_set.get('matched')} returned={sorted(a_returned)}")
+
+    av = verdicts(ALIAS_SUBJECT, ALIAS_PEER)["verdicts"]
+    av_facility = next((x for x in av[0]["verdicts"]
+                        if x["criterion"] == "FACILITY_TYPE_MISMATCH"), None) if av else None
+    check("the verdict SHOWS the canonical resolution on both sides, not just the authored names",
+          av_facility is not None and av_facility["passed"] is True
+          and ALIAS_CANONICAL in av_facility["subjectValue"]
+          and ALIAS_TYPE in av_facility["subjectValue"]
+          and ALIAS_CANONICAL in av_facility["candidateValue"],
+          json.dumps(av_facility))
+
+    # THE OTHER DIRECTION. Collapsing aliases must not become "everything matches": a DIFFERENT alias
+    # whose canonical form differs is still excluded, and by that criterion ALONE -- exact list
+    # equality, so the filter cannot have been neutralised.
+    ov = verdicts(ALIAS_SUBJECT, ALIAS_OTHER)["verdicts"]
+    check(f"a {OTHER_ALIAS_TYPE} peer ({OTHER_CANONICAL}) is excluded by exactly FACILITY_TYPE_MISMATCH",
+          len(ov) == 1 and ov[0]["included"] is False
+          and ov[0]["failedCriteria"] == ["FACILITY_TYPE_MISMATCH"],
+          f"failed={ov[0]['failedCriteria'] if ov else None}")
+    check("two DIFFERENT aliases do not meet each other merely because both are aliases",
+          ALIAS_OTHER.upper() not in a_returned and alias_set["matched"] == 1,
+          f"returned={sorted(a_returned)}")
+
+# ============================= C3. the committee-vote rationale column (the other half of quoting)
+print("\n== C3. A committee vote's rationale is quoted and cited, including with a blank decision ==")
+
+# ROUND-2 VERIFIER MAJOR. `quotesFor` emits COMMITTEE_VOTE quotes with their own citation and a
+# distinct citationPath, and the published NO_RECORDED_RATIONALE rule promises "a DECIDED record, OR
+# ONE OF ITS COMMITTEE VOTES, must carry quotable rationale" -- and nothing exercised it. The fixture
+# decided everything at CREDIT_OFFICER tier, where no CommitteeVote row is ever created, and the one
+# citation the suite followed was quotes[0], which quotesFor always makes the decision's own.
+check("precondition: the committee peer really routed to a COMMITTEE tier with a quorum above one",
+      CMTE_ROUTED is not None and CMTE_ROUTED.get("committeeMode") is True
+      and CMTE_ROUTED.get("quorumRequired", 0) >= 2
+      and CMTE_ROUTED.get("requiredAuthority") in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"),
+      json.dumps({k: (CMTE_ROUTED or {}).get(k) for k in
+                  ("requiredAuthority", "committeeMode", "quorumRequired", "status")}))
+st, doa_now = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+doa_now = must(st, doa_now, "DOA_MATRIX after restore")
+# Guarded on the LEVEL COUNT, not written as a bare "nothing is flagged": a zero that would also be
+# zero if the pack had no levels at all (or the key were renamed) proves nothing about the restore.
+doa_levels = doa_now["payload"].get("levels") or []
+check("precondition: the seeded DOA_MATRIX is restored -- no committee tier is left flagged",
+      len(doa_levels) >= 4
+      and not [lv for lv in doa_levels if lv.get("committee")]
+      and {str(lv.get("authority")) for lv in doa_levels}
+      == {str(lv.get("authority")) for lv in (DOA_ORIGINAL.get("levels") or [])},
+      f"levels={len(doa_levels)} flagged="
+      f"{[lv.get('authority') for lv in doa_levels if lv.get('committee')]}")
+
+st, cmte_row = call("GET", f"/decision/api/decisions/{CMTE_PEER}")
+cmte_row = must(st, cmte_row, "committee decision row")
+check("the committee decision finalised with NO rationale of its own, but a vote carries one",
+      cmte_row["status"] == "DECIDED" and not (cmte_row.get("rationale") or "").strip()
+      and CMTE_VOTE_ROW is not None
+      and CMTE_VOTE_ROW.get("rationale") == COMMITTEE_RATIONALE,
+      f"decision rationale={cmte_row.get('rationale')!r} vote={CMTE_VOTE_ROW is not None}")
+
+cmte_band = {r: band_of(grade_of(r)) for r in (CMTE_SUBJECT, CMTE_PEER)}
+check("precondition: the committee subject and its peer share a grade band",
+      len(set(cmte_band.values())) == 1 and band_of(grade_of(CMTE_SUBJECT)) is not None,
+      str(cmte_band))
+
+cmte_set = retrieve(CMTE_SUBJECT)
+c_returned = {p["applicationReference"].upper(): p for p in cmte_set["precedents"]}
+check("a decision with no recorded rationale of its own IS a precedent when a vote carries one",
+      CMTE_PEER.upper() in c_returned and cmte_set["matched"] == 1
+      and cmte_set["sufficiency"] == "SINGLE_COMPARABLE",
+      f"matched={cmte_set.get('matched')} returned={sorted(c_returned)}")
+
+cmte_quotes = c_returned.get(CMTE_PEER.upper(), {}).get("quotes", [])
+vote_quotes = [q for q in cmte_quotes if q["source"] == "COMMITTEE_VOTE"]
+check("the quote comes from the COMMITTEE_VOTE column and is byte-identical to the cast vote",
+      len(vote_quotes) == 1 and len(cmte_quotes) == 1
+      and vote_quotes[0]["rationale"] == COMMITTEE_RATIONALE
+      and vote_quotes[0]["author"] == VOTER_1,
+      f"sources={[q['source'] for q in cmte_quotes]}")
+
+cmte_verdict_rows = verdicts(CMTE_SUBJECT, CMTE_PEER)["verdicts"]
+cmte_no_rationale = next((x for x in cmte_verdict_rows[0]["verdicts"]
+                          if x["criterion"] == "NO_RECORDED_RATIONALE"), None) \
+    if cmte_verdict_rows else None
+check("NO_RECORDED_RATIONALE passes on the vote alone, as the published rule promises",
+      len(cmte_verdict_rows) == 1 and cmte_verdict_rows[0]["failedCriteria"] == []
+      and cmte_no_rationale is not None and cmte_no_rationale["passed"] is True
+      and "committee votes" in cmte_no_rationale["rule"],
+      json.dumps(cmte_no_rationale))
+
+# The vote citation path is a DIFFERENT path from the decision-history one, and it is followed here.
+if vote_quotes:
+    vq = vote_quotes[0]
+    check("the vote quote's citation path is the votes path, not the decision-history path",
+          vq["citationPath"].endswith("/votes") and "committee_votes#" in vq["citation"],
+          f"{vq['citationPath']} / {vq['citation']}")
+    st, followed = call("GET", vq["citationPath"])
+    followed = followed if isinstance(followed, list) else []
+    hit = [row for row in followed if row.get("id") == vq["rowId"]]
+    check("the vote citation path resolves to the exact vote row the quote came from",
+          st == 200 and len(hit) == 1 and hit[0].get("rationale") == vq["rationale"]
+          and hit[0].get("voter") == vq["author"],
+          f"HTTP {st}, {len(hit)} row(s) matched id={vq['rowId']}")
 
 # ============================================================ D. honest thinness
 print("\n== D. Thinness reported honestly across all four sufficiency buckets ==")
@@ -650,6 +1076,14 @@ check("the counted observations are tallies, including the condition recorded on
       and any(SHARED_CONDITION in t for t in syn["themes"])
       and any(t.startswith("sufficiency=") for t in syn["themes"]),
       str(syn["themes"]))
+# The same structural scan over the ADVISORY payload. `sources` and `themes` are free-form maps on
+# the advisory entity -- the surface where a relevance score would most plausibly appear -- and the
+# section-A scan only ever ran over the deterministic precedent set.
+check_no_scoring("advisory synthesis", syn)
+check("the synthesis records the facility-type comparison its evidence base was selected under",
+      syn["sources"]["subject"]["facilityTypeMatchBasis"] == "CANONICAL_VOCABULARY",
+      json.dumps(syn["sources"].get("subject")))
+
 check("the quote index lets a reviewer follow any sentence back to a row",
       len(syn["sources"].get("quoteIndex", [])) >= 1
       and all(q.get("rowId") and q.get("citationPath")

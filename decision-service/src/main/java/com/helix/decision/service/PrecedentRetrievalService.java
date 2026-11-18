@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.ApplicationIndexDto;
@@ -22,6 +23,7 @@ import com.helix.decision.repo.CreditDecisionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -53,7 +55,10 @@ import java.util.Set;
  *
  * <h2>Governance</h2>
  * <p>Retrieval is decision SUPPORT, never a decision, and it is not AI: no model is injected into
- * this class and none is called on this path under any configuration. It performs no writes at all
+ * this class and none is called on this path under any configuration. The one collaborator that is
+ * not a repository or the upstream read client is {@link com.helix.common.facility.FacilityTypeResolver},
+ * which is config, not a model: it answers "are these two authored product names the same product?"
+ * from the published vocabulary and supplies no figure. It performs no writes at all
  * (every method is {@code readOnly}), which is also why it stamps no audit event: an insert inside
  * a read-only transaction would fail, and an audit row claiming a state change where there was none
  * is its own false claim. The ADVISORY synthesis over a retrieved set is a separate, governed,
@@ -79,14 +84,34 @@ public class PrecedentRetrievalService {
 
     static final String SELECTION_METHOD = "DETERMINISTIC_ATTRIBUTE_MATCH";
 
+    // SWEEP of the same defect class as the FACILITY_TYPE rule text: this sentence said selection was
+    // "exact-match and band-match" while the facility-type rule two hundred lines below claimed
+    // canonical-vocabulary matching. One of the two had to be false, and the response published both.
+    // Now that the vocabulary comparison is real, the basis names all THREE comparison kinds — and
+    // names them where a reader meets the response, not only in a javadoc.
     static final String SELECTION_BASIS =
-            "Precedents are SELECTED by exact-match and band-match over attributes the platform already "
+            "Precedents are SELECTED by exact-match, canonical-vocabulary match (facility type, on the "
+            + "vocabulary config-service publishes) and band-match over attributes the platform already "
             + "holds, and their recorded rationale is QUOTED verbatim with a citation. No text similarity, "
             + "no semantic search, no embedding and no vector retrieval is performed: the decision and "
             + "audit stores carry no full-text index and no vector store, so rationale cannot be ranked "
             + "by meaning and is not.";
 
     static final String ORDERING = "DECIDED_AT_DESC_THEN_DECISION_ID_DESC";
+
+    /**
+     * {@code FACILITY_TYPE_MISMATCH} compared the authored values against the published canonical
+     * vocabulary — the comparison the rule text describes.
+     */
+    static final String FACILITY_MATCH_CANONICAL = "CANONICAL_VOCABULARY";
+
+    /**
+     * The vocabulary could not be read, so {@code FACILITY_TYPE_MISMATCH} degraded to the authored
+     * literal (the resolver's documented literal-only fallback). Published rather than hidden: the
+     * rule text names canonical matching, and a reader must be able to tell that no alias was
+     * resolved on this run instead of being told one was.
+     */
+    static final String FACILITY_MATCH_LITERAL_ONLY = "LITERAL_ONLY_VOCABULARY_UNAVAILABLE";
 
     static final String GOVERNANCE_NOTE =
             "Decision support only. This is a read-only selection over decision history: it records no "
@@ -96,12 +121,21 @@ public class PrecedentRetrievalService {
     private final CreditDecisionRepository decisions;
     private final CommitteeVoteRepository votes;
     private final UpstreamClient upstream;
+    /**
+     * The canonical facility-type vocabulary. NOT a model and NOT a figure source: it answers only
+     * "are these two authored names the same product?", which is what the published
+     * {@code FACILITY_TYPE_MISMATCH} rule says the comparison is. Collapsing an alias onto its
+     * canonical form cannot move a figure — an alias is a pure synonym with the identical
+     * classification triple — so this adds a comparison, never a value.
+     */
+    private final FacilityTypeResolver facilityTypes;
 
     public PrecedentRetrievalService(CreditDecisionRepository decisions, CommitteeVoteRepository votes,
-                                     UpstreamClient upstream) {
+                                     UpstreamClient upstream, FacilityTypeResolver facilityTypes) {
         this.decisions = decisions;
         this.votes = votes;
         this.upstream = upstream;
+        this.facilityTypes = facilityTypes;
     }
 
     // ------------------------------------------------------------------ public API
@@ -110,7 +144,7 @@ public class PrecedentRetrievalService {
     public PrecedentSet retrieve(String reference) {
         Resolved r = resolve(reference);
 
-        List<Precedent> matched = new ArrayList<>();
+        List<MatchedRow> matchedRows = new ArrayList<>();
         List<ExcludedCandidate> excluded = new ArrayList<>();
         Map<Criterion, Integer> exclusionCounts = new EnumMap<>(Criterion.class);
         for (Criterion c : Criterion.values()) {
@@ -123,7 +157,7 @@ public class PrecedentRetrievalService {
             List<CriterionVerdict> verdicts = evaluate(r, d, app, quotes);
             List<String> failed = failedNames(verdicts);
             if (failed.isEmpty()) {
-                matched.add(toPrecedent(d, app, quotes));
+                matchedRows.add(new MatchedRow(d, toPrecedent(d, app, quotes, verdicts)));
             } else {
                 for (String f : failed) {
                     Criterion c = Criterion.valueOf(f);
@@ -136,10 +170,25 @@ public class PrecedentRetrievalService {
         // Deterministic order — the most recently decided first. This is a SORT, not a relevance
         // rank: nothing here scores how apposite a precedent is, and naming it `ordering` rather
         // than `relevance` is deliberate.
-        matched.sort(Comparator
-                .comparing((Precedent p) -> p.decidedAt() == null ? "" : p.decidedAt())
-                .thenComparingLong(Precedent::decisionId)
+        //
+        // Sorted on the stored INSTANT, not on the rendered string. `Instant.toString()` elides the
+        // fractional part at a whole second and '.' (0x2E) sorts below 'Z' (0x5A), so a lexicographic
+        // comparison puts `...:07Z` AFTER `...:07.123Z` while chronologically it is earlier — two
+        // decisions inside the same second can therefore order against the declared
+        // DECIDED_AT_DESC_THEN_DECISION_ID_DESC. A suite that re-sorts the service's own strings
+        // cannot see that, because it validates the comparator against itself; the declaration is
+        // only true if the comparison is made on the value, which is what this does.
+        // nullsFirst + reversed puts an undated row LAST, where a row with no recorded decision
+        // timestamp belongs.
+        matchedRows.sort(Comparator
+                .comparing((MatchedRow m) -> m.decision().getDecidedAt(),
+                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder()))
+                .thenComparingLong(m -> id(m.decision()))
                 .reversed());
+        List<Precedent> matched = new ArrayList<>(matchedRows.size());
+        for (MatchedRow m : matchedRows) {
+            matched.add(m.precedent());
+        }
 
         int excludedTotal = excluded.size();
         List<ExcludedCandidate> shown = excluded.size() <= EXCLUDED_SAMPLE_LIMIT
@@ -200,6 +249,13 @@ public class PrecedentRetrievalService {
                     Set<String> ownKeys, Map<Long, List<CommitteeVote>> votesByDecision) {
     }
 
+    /**
+     * A matched candidate paired with its source row, so the declared ordering can be applied to the
+     * stored {@code decidedAt} INSTANT rather than to the string the response renders.
+     */
+    private record MatchedRow(CreditDecision decision, Precedent precedent) {
+    }
+
     private Resolved resolve(String reference) {
         List<ApplicationIndexDto> all = upstream.applicationIndex();
         Map<String, ApplicationIndexDto> index = new LinkedHashMap<>();
@@ -255,9 +311,25 @@ public class PrecedentRetrievalService {
         double floor = subjectApp.requestedAmount() / EXPOSURE_BAND_FACTOR;
         double ceiling = subjectApp.requestedAmount() * EXPOSURE_BAND_FACTOR;
 
+        // ---- the facility-type comparison basis -------------------------------------------------
+        // FINDING (round 2 verifier, blocker): the published FACILITY_TYPE_MISMATCH rule stated that
+        // candidates are matched on the canonical vocabulary so an alias meets its canonical form,
+        // and the comparison was a bare trim+uppercase string equality — a claim about the selection
+        // machinery that the machinery did not support, which is the exact defect class this class's
+        // own javadoc names, and which silently refused a legitimate comparable (an `LC` deal against
+        // a `LETTER_OF_CREDIT` subject). The rule is now honoured rather than reworded: the platform
+        // already owns the vocabulary (FACILITY_TYPE_REGISTRY, GET /api/facility-types) and the
+        // resolver that applies LITERAL_THEN_CANONICAL, injected into this service exactly as
+        // ConditionPrecedentService injects it. `loaded` is read ONCE here, not per candidate, so the
+        // whole response describes one state of the vocabulary rather than a mixture.
+        String facilityCanonical = facilityTypes.canonicalFor(key(subjectApp.facilityType()));
+        String facilityBasis = Boolean.TRUE.equals(facilityTypes.vocabularyStatus().get("loaded"))
+                ? FACILITY_MATCH_CANONICAL : FACILITY_MATCH_LITERAL_ONLY;
+
         SubjectView subject = new SubjectView(reference, ownRef, ownName,
                 subjectApp.jurisdiction(), subjectApp.segment(), subjectApp.sector(),
-                subjectApp.facilityType(), subjectApp.currency(), subjectApp.requestedAmount(),
+                subjectApp.facilityType(), facilityCanonical, facilityBasis,
+                subjectApp.currency(), subjectApp.requestedAmount(),
                 grade, band, risk.rating().confirmed(), floor, ceiling,
                 ownRefs.size(), List.copyOf(ownRefs));
 
@@ -344,7 +416,7 @@ public class PrecedentRetrievalService {
         v.add(match(Criterion.SEGMENT_MISMATCH, s.segment(),
                 isBlank(d.getSegment()) ? (app == null ? null : app.segment()) : d.getSegment()));
         v.add(match(Criterion.SECTOR_MISMATCH, s.sector(), app == null ? null : app.sector()));
-        v.add(match(Criterion.FACILITY_TYPE_MISMATCH, s.facilityType(), app == null ? null : app.facilityType()));
+        v.add(facilityTypeMatch(s, app == null ? null : app.facilityType()));
         v.add(match(Criterion.CURRENCY_MISMATCH, s.currency(),
                 isBlank(d.getCurrency()) ? (app == null ? null : app.currency()) : d.getCurrency()));
 
@@ -376,6 +448,66 @@ public class PrecedentRetrievalService {
         return new CriterionVerdict(c.name(), ok, rule(c), display(subjectValue), display(candidateValue));
     }
 
+    /**
+     * Facility type, compared on the canonical vocabulary — the comparison the published rule
+     * describes, rather than the bare string equality it used to describe falsely.
+     *
+     * <p>A blank value on either side still fails, exactly as {@link #match}: an attribute the
+     * platform does not state cannot be shown to match one it does. The authored literals are tried
+     * FIRST and return immediately, so every comparison that succeeds today succeeds identically —
+     * canonicalisation can only ever ADD a match where the literals disagreed. Resolution is
+     * one-directional (alias → canonical), and {@code canonicalFor} itself refuses a value the
+     * vocabulary declares NOT a facility type, so a {@code CAM_*} memo format is never collapsed
+     * onto a product and cannot become "the same facility type" as one.</p>
+     *
+     * <p>Honest under outage: when the vocabulary cannot be read the resolver degrades to
+     * literal-only (its documented behaviour), which is this criterion's pre-existing behaviour —
+     * conservative, never a wrong alias — and {@link SubjectView#facilityTypeMatchBasis()} says so
+     * in the response. Both sides of the comparison are rendered with the canonical form they were
+     * compared under, so a reader can see the resolution that happened rather than take the rule
+     * text's word for it.</p>
+     */
+    private CriterionVerdict facilityTypeMatch(SubjectView s, String candidateValue) {
+        String subjectValue = s.facilityType();
+        boolean ok;
+        if (isBlank(subjectValue) || isBlank(candidateValue)) {
+            ok = false;
+        } else if (key(subjectValue).equals(key(candidateValue))) {
+            ok = true;
+        } else {
+            String a = canonicalFacilityKey(subjectValue);
+            String b = canonicalFacilityKey(candidateValue);
+            ok = !a.isEmpty() && a.equals(b);
+        }
+        return new CriterionVerdict(Criterion.FACILITY_TYPE_MISMATCH.name(), ok,
+                rule(Criterion.FACILITY_TYPE_MISMATCH),
+                facilityTypeDisplay(subjectValue, s.facilityTypeMatchBasis()),
+                facilityTypeDisplay(candidateValue, s.facilityTypeMatchBasis()));
+    }
+
+    /** The key a facility type is compared under: its canonical code when the vocabulary declares an alias, else the authored literal. */
+    private String canonicalFacilityKey(String value) {
+        String k = key(value);
+        if (k.isEmpty()) return k;
+        String canonical = facilityTypes.canonicalFor(k);
+        return canonical == null ? k : key(canonical);
+    }
+
+    /**
+     * {@code LC -> LETTER_OF_CREDIT} when an alias was resolved, the bare literal when the value is
+     * already canonical (or is not in the vocabulary), and an explicit statement when the vocabulary
+     * could not be read at all — so the reader is never shown a bare literal that silently means
+     * "no alias was resolved because nothing could be looked up".
+     */
+    private String facilityTypeDisplay(String value, String basis) {
+        if (isBlank(value)) return display(value);
+        if (FACILITY_MATCH_LITERAL_ONLY.equals(basis)) {
+            return value + " (canonical vocabulary unavailable - compared as the authored literal)";
+        }
+        String canonical = facilityTypes.canonicalFor(key(value));
+        return canonical == null ? value : value + " -> " + canonical;
+    }
+
     private static List<String> failedNames(List<CriterionVerdict> verdicts) {
         List<String> out = new ArrayList<>();
         for (CriterionVerdict v : verdicts) {
@@ -392,18 +524,27 @@ public class PrecedentRetrievalService {
         return out;
     }
 
-    private static String subjectValueFor(Criterion c, SubjectView s) {
+    private String subjectValueFor(Criterion c, SubjectView s) {
         return switch (c) {
             case NOT_DECIDED -> "DECIDED";
             case SUPERSEDED_DECISION -> "latest decision row for its application";
+            // "N own application(s) IN SCOPE", not "excluded". The two are different numbers and the
+            // CriterionView carries both: ownApplicationCount is every application of this client
+            // (the subject deal included, which was never a candidate and so was never excluded),
+            // while excludedCount on the same object is the tally of candidate DECISION ROWS this
+            // filter actually removed. Calling the first an exclusion count made one object state
+            // two different numbers for one filter and over-claimed the exclusions — which this unit
+            // treats as the same defect as under-claiming them.
             case SAME_OBLIGOR -> display(isBlank(s.counterpartyReference())
                     ? s.counterpartyName() : s.counterpartyReference())
-                    + " (" + s.ownApplicationCount() + " own application(s) excluded)";
+                    + " (" + s.ownApplicationCount() + " own application(s) in scope; excludedCount "
+                    + "is how many candidate decision rows they actually removed)";
             case NO_RECORDED_RATIONALE -> "at least one quotable rationale";
             case JURISDICTION_MISMATCH -> display(s.jurisdiction());
             case SEGMENT_MISMATCH -> display(s.segment());
             case SECTOR_MISMATCH -> display(s.sector());
-            case FACILITY_TYPE_MISMATCH -> display(s.facilityType());
+            case FACILITY_TYPE_MISMATCH -> facilityTypeDisplay(s.facilityType(),
+                    s.facilityTypeMatchBasis());
             case CURRENCY_MISMATCH -> display(s.currency());
             case GRADE_BAND_MISMATCH -> s.finalGrade() + " -> " + display(s.gradeBand());
             case EXPOSURE_BAND_MISMATCH -> "%.0f..%.0f %s".formatted(
@@ -442,8 +583,16 @@ public class PrecedentRetrievalService {
                     + "borrower was judged against, so the same figures carry different weight in a "
                     + "different sector.";
             case FACILITY_TYPE_MISMATCH ->
-                    "Same facility type, matched on the canonical vocabulary so an alias (LC, BG) "
-                    + "meets its canonical form. Facility type decides the conditions precedent, the "
+                    "Same facility type, matched on the canonical facility-type vocabulary that "
+                    + "config-service publishes (the FACILITY_TYPE_REGISTRY master, resolution rule "
+                    + "LITERAL_THEN_CANONICAL), so a deal authored with an alias (LC, BG) meets its "
+                    + "canonical form (LETTER_OF_CREDIT, BANK_GUARANTEE). The authored literals are "
+                    + "compared first, resolution is one-directional (alias to canonical, never the "
+                    + "reverse), and a value the vocabulary declares NOT a facility type (a CAM_* "
+                    + "memo format) is never collapsed onto a product. If that vocabulary cannot be "
+                    + "read the comparison degrades to the authored literal and the subject's "
+                    + "facilityTypeMatchBasis says so, so no alias is ever reported as resolved when "
+                    + "none was. Facility type decides the conditions precedent, the "
                     + "credit-conversion factor and the fund/non-fund classification, so a decision "
                     + "on another product answered a different question.";
             case CURRENCY_MISMATCH ->
@@ -455,7 +604,12 @@ public class PrecedentRetrievalService {
                     + "no band and is not treated as matching one.";
             case EXPOSURE_BAND_MISMATCH ->
                     "Decided amount within the published size window around the subject's requested "
-                    + "amount (half to twice, in the same currency).";
+                    + "amount (half to twice). The two amounts are compared as NUMBERS and this "
+                    + "criterion performs no currency check of its own — CURRENCY_MISMATCH is the "
+                    + "criterion that requires the same currency, and both must pass, so a candidate "
+                    + "at the same figure in another currency is in the window and still excluded. "
+                    + "Each side is rendered with its own currency so the reader can see which "
+                    + "comparison was made.";
         };
     }
 
@@ -494,10 +648,22 @@ public class PrecedentRetrievalService {
         return out;
     }
 
-    private Precedent toPrecedent(CreditDecision d, ApplicationIndexDto app, List<RationaleQuote> quotes) {
+    /**
+     * One matched candidate as a published precedent.
+     *
+     * <p>{@code matchedCriteria} is derived from the verdicts that actually PASSED. It used to be
+     * every {@link Criterion} value, unconditionally — true only as a by-product of the row having
+     * been admitted at all, and an assertion over it therefore passed identically on code whose
+     * criteria were never evaluated (delete the body of {@link #evaluate} and every candidate is
+     * returned reporting all eleven as matched). Deriving it makes the field load-bearing: it is now
+     * the evaluation's own answer, so the same assertion fails the moment the evaluation stops
+     * happening.</p>
+     */
+    private Precedent toPrecedent(CreditDecision d, ApplicationIndexDto app, List<RationaleQuote> quotes,
+                                  List<CriterionVerdict> verdicts) {
         List<String> matchedCriteria = new ArrayList<>();
-        for (Criterion c : Criterion.values()) {
-            matchedCriteria.add(c.name());
+        for (CriterionVerdict v : verdicts) {
+            if (v.passed()) matchedCriteria.add(v.criterion());
         }
         return new Precedent(d.getApplicationReference(), id(d), d.getCounterpartyName(),
                 d.getOutcome(), d.getDecidedBy(), d.getDeciderRole(),

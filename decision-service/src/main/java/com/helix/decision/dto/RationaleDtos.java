@@ -52,7 +52,12 @@ public final class RationaleDtos {
         SEGMENT_MISMATCH,
         /** Different industry sector. */
         SECTOR_MISMATCH,
-        /** Different facility type. */
+        /**
+         * Different facility type, compared on the canonical facility-type vocabulary
+         * ({@code FACILITY_TYPE_REGISTRY}, rule {@code LITERAL_THEN_CANONICAL}) so a deal authored
+         * with an alias meets its canonical form. See
+         * {@link SubjectView#facilityTypeMatchBasis()} for which comparison actually ran.
+         */
         FACILITY_TYPE_MISMATCH,
         /** Different currency: amounts are not comparable across currencies, so the size band is not either. */
         CURRENCY_MISMATCH,
@@ -79,7 +84,16 @@ public final class RationaleDtos {
                                  String citation, String citationPath) {
     }
 
-    /** One retrieved precedent: the comparable attributes, the criteria it satisfied, and its quotes. */
+    /**
+     * One retrieved precedent: the comparable attributes, the criteria it satisfied, and its quotes.
+     *
+     * @param matchedCriteria the criteria this candidate's verdicts actually reported as PASSED —
+     *                        derived from the evaluation, never an echo of {@link Criterion#values()}.
+     *                        A constant here would read as coverage of the match direction while
+     *                        being true only as a by-product of the row having been admitted at all,
+     *                        so an assertion over it would pass identically on code whose criteria
+     *                        were never evaluated.
+     */
     public record Precedent(String applicationReference, long decisionId, String counterpartyName,
                             String outcome, String decidedBy, String deciderRole, String decidedAt,
                             String jurisdiction, String segment, String sector, String facilityType,
@@ -97,10 +111,28 @@ public final class RationaleDtos {
                                     List<String> failedCriteria) {
     }
 
-    /** The subject deal's comparable attributes — what every criterion was compared against. */
+    /**
+     * The subject deal's comparable attributes — what every criterion was compared against.
+     *
+     * @param facilityType          the AUTHORED facility type, verbatim from the deal
+     * @param facilityTypeCanonical the canonical code the published vocabulary resolves
+     *                              {@code facilityType} to, or {@code null} when the authored value
+     *                              is already canonical, is declared NOT a facility type, or is
+     *                              unknown to the vocabulary. Resolution is one-directional
+     *                              (alias → canonical, never the reverse).
+     * @param facilityTypeMatchBasis which comparison {@code FACILITY_TYPE_MISMATCH} actually ran:
+     *                              {@code CANONICAL_VOCABULARY} when the published vocabulary was
+     *                              genuinely read, {@code LITERAL_ONLY_VOCABULARY_UNAVAILABLE} when
+     *                              config-service could not be reached and the comparison degraded
+     *                              to the authored literal. Published because the rule text names
+     *                              canonical matching: a reader must be able to tell which of the
+     *                              two happened rather than be told an alias was resolved when the
+     *                              vocabulary was never read.
+     */
     public record SubjectView(String applicationReference, String counterpartyReference,
                               String counterpartyName, String jurisdiction, String segment,
-                              String sector, String facilityType, String currency,
+                              String sector, String facilityType, String facilityTypeCanonical,
+                              String facilityTypeMatchBasis, String currency,
                               double requestedAmount, String finalGrade, String gradeBand,
                               boolean gradeConfirmed, double exposureFloor, double exposureCeiling,
                               int ownApplicationCount, List<String> ownApplicationReferences) {
