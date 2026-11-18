@@ -449,6 +449,40 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * The comparable attributes of one loan application, as origination-service's own
+     * {@code LoanApplication} row carries them. This is the DEAL INDEX used by precedent
+     * retrieval: {@code sector}, {@code facilityType}, {@code jurisdiction} and
+     * {@code counterpartyRef} are not columns on decision-service's {@code credit_decisions}
+     * table, and fetching them per candidate would be one HTTP round-trip per historical
+     * decision in the book.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ApplicationIndexDto(String reference, Long counterpartyId, String counterpartyRef,
+                                      String counterpartyName, String jurisdiction, String segment,
+                                      String sector, String facilityType, double requestedAmount,
+                                      String currency, int tenorMonths, String status) {
+    }
+
+    /**
+     * Every application origination-service holds, as a comparable-attribute index.
+     *
+     * <p>One call for the whole candidate pool — see {@link ApplicationIndexDto}. A failure is
+     * surfaced as {@code BAD_GATEWAY} and never degraded to an empty index: an empty index would
+     * make every historical decision unreadable, which precedent retrieval would then report as
+     * "no comparable precedent" — an upstream outage dressed up as a finding about the book.
+     */
+    public List<ApplicationIndexDto> applicationIndex() {
+        try {
+            ApplicationIndexDto[] arr = origination.get().uri("/api/applications")
+                    .retrieve().body(ApplicationIndexDto[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the application index: " + e.getMessage());
+        }
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CounterpartyDto(Long id, String reference, String legalName, String segment,
                                   String sector, String country, String industry, String subIndustry,
