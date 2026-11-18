@@ -28,6 +28,15 @@ Asserted governance invariants:
     re-rank the bank's security: the ingest writes the finding on its own advisory row and writes
     NOTHING on the collateral; only the named-human gate sets priorChargeStatus, and even then
     marketValue and haircut are byte-identical;
+  * a registry answer nobody recognises is an ATTEMPT, never a clean search — the completed-search
+    test is an ALLOW-list (SEARCHED / NO_RECORD), so a status this platform has never seen cannot
+    read as searched-clean nor count towards the deal's coverage, while NO_RECORD — the real clean
+    answer — still does, as does a payload with no status whose CHARGES prove the registry looked;
+  * a registry-PUBLISHED ranking is never discarded: a third-party ordinal with no comparable bank
+    ordinal, and two charges published at the SAME ordinal, are both surfaced as findings rather
+    than resolved away, and no stored basis ever claims "no registry ranking published" when one
+    was. The clean directions still read clean: the bank's ordinal ahead of a third party's, and a
+    one-sided ranking in the BANK's favour settled by registration dates, raise no finding;
   * charge posture reports COVERAGE, NOT PRESENCE — holdings counted, unsearched ones NAMED, four
     explicit states, and caveats driven by the coverage gap rather than by whether a finding exists
     (a partially searched deal is distinguishable from a fully searched clean one, and a
@@ -327,7 +336,42 @@ g_nonreg = add_collateral(ref2, "Cash margin equivalent — not charge-registrab
 author_master("COLLATERAL_MASTER", NON_REGISTRABLE_TYPE, {"chargeRegistrable": False},
               "non-registrable collateral type")
 
-print(f"== fixtures: deals {ref} / {ref2}; holdings "
+# --- a third deal: the registry ANSWERS and RANKINGS nobody tested ---------------------------
+# Sections 10 and 11 need registry answers that sections 2-9 never send (a status outside the
+# recognised vocabulary, and rankings published on one side only or on both at the same ordinal).
+# They live on their own deal so the coverage arithmetic sections 6/7/18 assert on ref and ref2 is
+# untouched by them.
+ref3 = rated_deal("C" + sfx)
+det3_0 = det_snapshot(ref3)
+
+H3 = {
+    # blocker 1 — the completed-search ALLOW-list
+    "unknown_empty": "an answer nobody recognises, no charges",
+    "unknown_charged": "an answer nobody recognises, a third-party charge attached",
+    "unknown_control": "the SAME charge list under a recognised SEARCHED answer",
+    "norecord": "NO_RECORD — the registry looked and found nothing",
+    "blank_empty": "no status and no charge — nothing was demonstrated",
+    "blank_charged": "no status but charges came back — it did look",
+    # blocker 2 — a published ranking is never discarded
+    "theirs_only": "registry ranks the third party FIRST, the bank not at all",
+    "pari": "registry publishes BOTH at ordinal 1",
+    "ahead": "the bank at ordinal 1, a third party at ordinal 2",
+    "ours_only": "registry ranks the BANK only; dates settle it",
+    # the same hiding shape, swept out of the connector
+    "lookalike": "a third party whose name merely CONTAINS the bank's alias",
+    "unaffirmed": "the bank's own charge carries a status the registry does not affirm",
+}
+h3 = {}
+asset3 = {}
+for _k, _desc in H3.items():
+    h3[_k] = add_collateral(ref3, "R3 %s — %s" % (_k, _desc), 50_000_000)
+    asset3[_k] = ("ASSET-%s-%s" % (sfx, _k)).upper()
+    must(*bind_asset(h3[_k]["id"], asset3[_k]), "bind " + _k)
+_p3_pre = posture(ref3) or {}
+g3_primary = next((h for h in (_p3_pre.get("holdingsDetail") or [])
+                   if str(h.get("description") or "").startswith("Primary collateral")), None)
+
+print(f"== fixtures: deals {ref} / {ref2} / {ref3}; holdings "
       f"{h_clean['id']}/{h_prior['id']}/{h_down['id']}/{h_unbound['id']} "
       f"+ {g_bound['id']}/{g_nonreg['id']} ==")
 
@@ -422,8 +466,11 @@ prior_search_id = prior_row.get("id")
 check("priorChargeReported is TRUE — the credit-consequential field",
       prior_row.get("priorChargeReported") is True, str(prior_row))
 check("the basis names the registry RANKING that put the bank second",
-      "ordinal 1" in str(prior_row.get("priorChargeBasis"))
-      and "ordinal 2" in str(prior_row.get("priorChargeBasis")),
+      # The WHOLE clause, not the two ordinals separately: asserting their mere presence cannot
+      # tell this sentence from its transposition, which would tell a reviewer the bank ranks
+      # AHEAD while every assertion still passed.
+      "third-party charge at ordinal 1, the bank's at ordinal 2"
+      in str(prior_row.get("priorChargeBasis")),
       str(prior_row.get("priorChargeBasis")))
 check("the third-party holder, amount and ranking are captured",
       prior_row.get("priorChargeHolder") == "Rival Finance Co Ltd"
@@ -485,17 +532,25 @@ check("a warning names the unbound asset — surfaced, never silent",
 
 # ============================================================ 5. an outage is not an all-clear
 print("\n== 5. REGISTRY_UNAVAILABLE — an attempt is not a search, and never an all-clear ==")
-st, down = push_registry(registry_envelope(ASSET_DOWN, f"CHG-{sfx}-DOWN", [],
-                                           status="REGISTRY_UNAVAILABLE"))
+# The outage carries a STALE third-party charge rather than an empty list, deliberately: with no
+# charges at all the finding is already false before the status is read, so "no finding in EITHER
+# direction" would pass whether or not the outage suppressed anything. These charges WOULD be a
+# PRIOR CHARGE on a SEARCHED answer (a third-party ordinal 1 and no bank charge — the same shape
+# section 10's control pushes), so the assertion below passes only because the outage suppressed it.
+st, down = push_registry(registry_envelope(
+    ASSET_DOWN, f"CHG-{sfx}-DOWN", [charge("Rival Finance Co Ltd", 1, 400, 25_000_000)],
+    status="REGISTRY_UNAVAILABLE"))
 down = must(st, down, "push registry outage")
 check("the outage answer is recorded", down.get("accepted") is True, str(down))
 check("a warning says the asset counts as NOT searched rather than searched clean",
       any("NOT searched" in w for w in (down.get("warnings") or [])), str(down.get("warnings")))
 down_rows = searches_for(h_down["id"])
 down_row = down_rows[0] if down_rows else {}
-check("no finding is drawn from an outage in EITHER direction "
-      "(priorChargeReported false AND bankChargeFound false)",
-      down_row.get("priorChargeReported") is False and down_row.get("bankChargeFound") is False,
+check("no finding is drawn from an outage in EITHER direction, although the charges it carried "
+      "would be a PRIOR CHARGE on a real search (priorChargeReported false AND bankChargeFound "
+      "false)",
+      down_row.get("priorChargeReported") is False and down_row.get("bankChargeFound") is False
+      and (down_row.get("chargesReported") or 0) >= 1,
       str(down_row))
 check("the basis says this asset was NOT searched",
       "NOT searched" in str(down_row.get("priorChargeBasis")),
@@ -697,8 +752,298 @@ check("the simulated answer lands as a real search row with the bank's own charg
       and pull_rows[0].get("chargesReported") >= 1
       and pull_rows[0].get("bankChargeFound") is True, str(pull_rows))
 
-# ============================================================ 10. inbound mail — the ingest
-print("\n== 10. Inbound mail — the ingest attaches NOTHING and writes no figure ==")
+# ============================================================ 10. the completed-search ALLOW-list
+print("\n== 10. A registry answer nobody recognises is an ATTEMPT, never a clean search ==")
+UNKNOWN_STATUS = "PENDING_MANUAL_REVIEW"
+THIRD_PARTY_ONLY = [charge("Rival Finance Co Ltd", 1, 400, 25_000_000)]
+
+st, unk = push_registry(registry_envelope(asset3["unknown_empty"], f"CHG-{sfx}-UNK0", [],
+                                          status=UNKNOWN_STATUS))
+unk = must(st, unk, "push unrecognised status, no charges")
+check("an unrecognised registry status is accepted and WARNED on, naming the status",
+      unk.get("accepted") is True
+      and len([w for w in (unk.get("warnings") or [])
+               if UNKNOWN_STATUS in w and "unrecognised registry status" in w]) == 1,
+      str(unk.get("warnings")))
+check("the warning says the answer is counted as an ATTEMPT, not as a completed search",
+      len([w for w in (unk.get("warnings") or []) if "not as a completed search" in w]) == 1,
+      str(unk.get("warnings")))
+unk_row = (searches_for(h3["unknown_empty"]["id"]) or [{}])[0]
+check("an unrecognised answer with NO charges draws no finding in either direction",
+      unk_row.get("priorChargeReported") is False and unk_row.get("bankChargeFound") is False,
+      str(unk_row))
+# THE BLOCKER, stated as the thing that must NOT be said. With the completed-search test written as
+# a deny-list of two failure spellings, this row's basis read "no active charge is registered
+# against this asset" — a clean, completed search on an answer nobody looked behind.
+check("the basis does NOT claim the asset is clear — the false all-clear sentence is absent",
+      "no active charge is registered" not in str(unk_row.get("priorChargeBasis")),
+      str(unk_row.get("priorChargeBasis")))
+check("the basis names the unrecognised answer and says the asset was NOT searched",
+      UNKNOWN_STATUS in str(unk_row.get("priorChargeBasis"))
+      and "NOT searched" in str(unk_row.get("priorChargeBasis")),
+      str(unk_row.get("priorChargeBasis")))
+check("an unrecognised answer needs no ruling (NOT_REQUIRED) — there is nothing to rule on",
+      unk_row.get("reviewStatus") == "NOT_REQUIRED", str(unk_row.get("reviewStatus")))
+
+# The masking is NON-VACUOUS only against charges that WOULD have produced a finding: the identical
+# charge list is pushed twice, once under the unrecognised status and once under SEARCHED.
+must(*push_registry(registry_envelope(asset3["unknown_charged"], f"CHG-{sfx}-UNK1",
+                                      THIRD_PARTY_ONLY, status=UNKNOWN_STATUS)),
+     "push unrecognised status with a third-party charge")
+must(*push_registry(registry_envelope(asset3["unknown_control"], f"CHG-{sfx}-UNK2",
+                                      THIRD_PARTY_ONLY, status="SEARCHED")),
+     "push the control — same charges, recognised answer")
+unk_charged = (searches_for(h3["unknown_charged"]["id"]) or [{}])[0]
+control = (searches_for(h3["unknown_control"]["id"]) or [{}])[0]
+check("NEGATIVE CONTROL — the identical charge list under a recognised SEARCHED answer DOES "
+      "raise the finding (so the suppression above is the status, not an empty charge list)",
+      control.get("priorChargeReported") is True and control.get("reviewStatus") == "PENDING",
+      str(control))
+check("the same charges under an unrecognised answer raise NO finding and NO pending row",
+      unk_charged.get("priorChargeReported") is False
+      and unk_charged.get("reviewStatus") == "NOT_REQUIRED", str(unk_charged))
+
+# The OTHER direction: NO_RECORD is a real, completed, clean search and must still read as one.
+must(*push_registry(registry_envelope(asset3["norecord"], f"CHG-{sfx}-NOREC", [],
+                                      status="NO_RECORD")), "push NO_RECORD")
+norec = (searches_for(h3["norecord"]["id"]) or [{}])[0]
+check("BOTH DIRECTIONS — NO_RECORD still reads as a completed, clean search",
+      norec.get("priorChargeReported") is False
+      and norec.get("priorChargeBasis") == "no active charge is registered against this asset"
+      and norec.get("reviewStatus") == "NOT_REQUIRED", str(norec))
+
+# The same shape a third time, reached from the other side: a payload carrying NEITHER a status NOR
+# a charge used to be DERIVED as NO_RECORD — a completed clean search — and so cleared the asset and
+# counted towards its coverage on the strength of two absent fields.
+st, blank = push_registry(registry_envelope(asset3["blank_empty"], f"CHG-{sfx}-BLANK0", [],
+                                            status=None))
+blank = must(st, blank, "push a statusless, chargeless answer")
+check("a statusless, chargeless answer warns that it is unknown whether the registry looked",
+      len([w for w in (blank.get("warnings") or [])
+           if "no search status AND no charge" in w and "NOT searched" in w]) == 1,
+      str(blank.get("warnings")))
+blank_row = (searches_for(h3["blank_empty"]["id"]) or [{}])[0]
+check("it is recorded as NO_STATUS_REPORTED, not as the clean NO_RECORD answer",
+      blank_row.get("registrySearchStatus") == "NO_STATUS_REPORTED",
+      str(blank_row.get("registrySearchStatus")))
+check("and it draws no finding and no all-clear: the basis says the asset was NOT searched",
+      blank_row.get("priorChargeReported") is False
+      and blank_row.get("bankChargeFound") is False
+      and "NOT searched" in str(blank_row.get("priorChargeBasis"))
+      and "no active charge is registered" not in str(blank_row.get("priorChargeBasis")),
+      str(blank_row))
+
+# BOTH DIRECTIONS — a missing status WITH charges still derives SEARCHED: a registry that returned
+# charges demonstrably looked, so the derivation itself is not what was wrong.
+must(*push_registry(registry_envelope(asset3["blank_charged"], f"CHG-{sfx}-BLANK1",
+                                      THIRD_PARTY_ONLY, status=None)),
+     "push a statusless answer that carries charges")
+blank_charged = (searches_for(h3["blank_charged"]["id"]) or [{}])[0]
+check("BOTH DIRECTIONS — a missing status WITH charges is still derived as SEARCHED and the "
+      "finding is computed normally",
+      blank_charged.get("registrySearchStatus") == "SEARCHED"
+      and blank_charged.get("priorChargeReported") is True
+      and blank_charged.get("reviewStatus") == "PENDING", str(blank_charged))
+
+p3 = posture(ref3)
+check("an unrecognised answer is counted as UNSEARCHED in the deal's coverage",
+      (holding_posture(p3, h3["unknown_empty"]["id"]) or {}).get("searched") is False
+      and (holding_posture(p3, h3["unknown_charged"]["id"]) or {}).get("searched") is False,
+      str([holding_posture(p3, h3["unknown_empty"]["id"]),
+           holding_posture(p3, h3["unknown_charged"]["id"])]))
+check("BOTH DIRECTIONS — the NO_RECORD holding IS counted as searched",
+      (holding_posture(p3, h3["norecord"]["id"]) or {}).get("searched") is True
+      and (holding_posture(p3, h3["norecord"]["id"]) or {}).get("searchCount") == 1,
+      str(holding_posture(p3, h3["norecord"]["id"])))
+# Coverage so far: only this section's recognised answers count. UNSEARCHED3 / SEARCHED3 are the
+# END state (section 11 answers the rest) and are asserted there.
+NOT_A_SEARCH3 = ("unknown_empty", "unknown_charged", "blank_empty")
+PRIMARY3 = {g3_primary["collateralId"]} if g3_primary else set()
+UNSEARCHED3 = {h3[k]["id"] for k in NOT_A_SEARCH3} | PRIMARY3
+SEARCHED3 = {h3[k]["id"] for k in H3 if k not in NOT_A_SEARCH3}
+answered_now = {h3["unknown_control"]["id"], h3["norecord"]["id"], h3["blank_charged"]["id"]}
+check("the answers that demonstrated nothing are NAMED among the unsearched holdings, and the "
+      "holdings whose answer the registry really gave are not",
+      {h3[k]["id"] for k in NOT_A_SEARCH3}
+      <= set((p3 or {}).get("unsearchedHoldingIds") or [])
+      and not (answered_now & set((p3 or {}).get("unsearchedHoldingIds") or [])),
+      str(sorted((p3 or {}).get("unsearchedHoldingIds") or [])))
+check(f"the coverage arithmetic counts only the recognised answers so far "
+      f"({len(answered_now)} of {len(SEARCHED3) + len(UNSEARCHED3)} registrable)",
+      (p3 or {}).get("searchedHoldings") == len(answered_now)
+      and (p3 or {}).get("registrableHoldings") == len(SEARCHED3) + len(UNSEARCHED3)
+      and (p3 or {}).get("searchStatus") == "PARTIALLY_SEARCHED", str(p3))
+attempt_caveats = [c for c in ((p3 or {}).get("caveats") or [])
+                   if "no completed-search answer on file" in c]
+check("a caveat NAMES the answers that are not searches rather than only the two failure "
+      "spellings (an attempt is not a search)",
+      len(attempt_caveats) == 1 and UNKNOWN_STATUS in attempt_caveats[0]
+      and "NO_STATUS_REPORTED" in attempt_caveats[0], str(attempt_caveats))
+
+# ============================================================ 11. a published ranking is never discarded
+print("\n== 11. A registry-published ranking is never silently discarded ==")
+# theirs ranked FIRST, the bank not ranked at all — and the bank's charge is the OLDER one, so the
+# date fallback (which is what used to decide this) answered CLEAN: no finding, no PENDING row, no
+# human gate, on a charge the registry itself says ranks first.
+must(*push_registry(registry_envelope(asset3["theirs_only"], f"CHG-{sfx}-T1", [
+    charge("Rival Finance Co Ltd", 1, 10, 25_000_000),
+    charge("Helix Bank Ltd", None, 400, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push one-sided ranking (third party only)")
+t_row = (searches_for(h3["theirs_only"]["id"]) or [{}])[0]
+check("a third-party ordinal with NO comparable bank ordinal is SURFACED as a finding",
+      t_row.get("priorChargeReported") is True and t_row.get("reviewStatus") == "PENDING",
+      str(t_row))
+check("the finding names the published third-party ordinal and the holder",
+      "ranking for the third-party charge (ordinal 1) and NONE for the bank's own"
+      in str(t_row.get("priorChargeBasis"))
+      and t_row.get("priorChargeRanking") == 1
+      and t_row.get("priorChargeHolder") == "Rival Finance Co Ltd", str(t_row))
+check("the basis does NOT claim 'no registry ranking published' — one was",
+      "no registry ranking published" not in str(t_row.get("priorChargeBasis")),
+      str(t_row.get("priorChargeBasis")))
+
+# both published at the same ordinal: `theirs < ours` alone read that as the bank ranking ahead.
+must(*push_registry(registry_envelope(asset3["pari"], f"CHG-{sfx}-PARI", [
+    charge("Rival Finance Co Ltd", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 1, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push equal ordinals")
+pari_row = (searches_for(h3["pari"]["id"]) or [{}])[0]
+check("two charges published at the SAME ordinal are a finding, not a clean answer",
+      pari_row.get("priorChargeReported") is True and pari_row.get("reviewStatus") == "PENDING",
+      str(pari_row))
+check("the basis says the bank does NOT rank ahead at that ordinal",
+      "the bank's own are BOTH published at ordinal 1" in str(pari_row.get("priorChargeBasis"))
+      and "does NOT rank ahead" in str(pari_row.get("priorChargeBasis")),
+      str(pari_row.get("priorChargeBasis")))
+
+# BOTH DIRECTIONS — the clean answers must still read clean.
+must(*push_registry(registry_envelope(asset3["ahead"], f"CHG-{sfx}-AHEAD", [
+    charge("Rival Finance Co Ltd", 2, 30, 25_000_000),
+    charge("Helix Bank Ltd", 1, 400, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push the bank ranked ahead")
+ahead_row = (searches_for(h3["ahead"]["id"]) or [{}])[0]
+check("BOTH DIRECTIONS — an active third-party charge ranked BEHIND the bank raises no finding",
+      ahead_row.get("priorChargeReported") is False
+      and ahead_row.get("bankChargeFound") is True
+      and ahead_row.get("reviewStatus") == "NOT_REQUIRED", str(ahead_row))
+check("and its basis says so in the whole clause, so the two ordinals cannot be read either way",
+      "the bank's charge at ordinal 1 precedes the third-party charge at ordinal 2"
+      in str(ahead_row.get("priorChargeBasis"))
+      and "ranks ahead" in str(ahead_row.get("priorChargeBasis")),
+      str(ahead_row.get("priorChargeBasis")))
+
+must(*push_registry(registry_envelope(asset3["ours_only"], f"CHG-{sfx}-O1", [
+    charge("Rival Finance Co Ltd", None, 10, 25_000_000),
+    charge("Helix Bank Ltd", 1, 400, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push one-sided ranking (bank only)")
+o_row = (searches_for(h3["ours_only"]["id"]) or [{}])[0]
+check("BOTH DIRECTIONS — a one-sided ranking in the BANK's favour is settled by the registration "
+      "dates and raises no finding (surfacing it would be a false alarm, not caution)",
+      o_row.get("priorChargeReported") is False and o_row.get("reviewStatus") == "NOT_REQUIRED",
+      str(o_row))
+check("but its basis still reports WHICH ranking was published, never 'no registry ranking "
+      "published'",
+      "published for the bank's charge (ordinal 1) and none for the third-party charge"
+      in str(o_row.get("priorChargeBasis"))
+      and "no registry ranking published" not in str(o_row.get("priorChargeBasis")),
+      str(o_row.get("priorChargeBasis")))
+
+# The same hiding shape, swept out of heldByUs: an alias matched as a bare substring turned a third
+# party into the bank itself, which empties the third-party list and answers "every active charge is
+# held by the bank" — no finding, no human.
+must(*push_registry(registry_envelope(asset3["lookalike"], f"CHG-{sfx}-LOOK", [
+    charge("Helix Banking Corporation", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push a look-alike holder")
+look_row = (searches_for(h3["lookalike"]["id"]) or [{}])[0]
+check("a holder that merely CONTAINS the bank's alias is a THIRD PARTY, and its prior charge is "
+      "surfaced",
+      look_row.get("priorChargeReported") is True
+      and look_row.get("priorChargeHolder") == "Helix Banking Corporation"
+      and look_row.get("reviewStatus") == "PENDING", str(look_row))
+check("BOTH DIRECTIONS — the bank's REAL charge on the same asset is still recognised as ours",
+      look_row.get("bankChargeFound") is True
+      and "ordinal 2" in str(look_row.get("priorChargeBasis")), str(look_row))
+
+# ... and the mirror deny-list: an unrecognised status on the BANK's own charge used to establish
+# the bank's security (only SATISFIED/RELEASED/... are refused), hiding a third-party charge the
+# bank's dead charge appeared to outrank.
+must(*push_registry(registry_envelope(asset3["unaffirmed"], f"CHG-{sfx}-UNAFF", [
+    charge("Rival Finance Co Ltd", 2, 30, 25_000_000),
+    charge("Helix Bank Ltd", 1, 400, 40_000_000, charge_type="HYPOTHECATION",
+           status="FORECLOSED")])), "push an unaffirmed bank-charge status")
+unaff_row = (searches_for(h3["unaffirmed"]["id"]) or [{}])[0]
+check("a bank charge whose status the registry does not affirm as binding cannot establish the "
+      "bank's security — the third-party charge is surfaced although it ranks second",
+      unaff_row.get("priorChargeReported") is True
+      and unaff_row.get("bankChargeFound") is False
+      and unaff_row.get("reviewStatus") == "PENDING", str(unaff_row))
+check("the basis names the unaffirmed status (the SAME charges with status ACTIVE read clean "
+      "above, so this is the status and not the ranking)",
+      "FORECLOSED" in str(unaff_row.get("priorChargeBasis")), str(unaff_row.get("priorChargeBasis")))
+
+check("THE INVARIANT — none of the new findings re-ranked anything: every collateral's "
+      "priorChargeStatus is still null",
+      all((collateral_row(ref3, h3[k]["id"]) or {}).get("priorChargeStatus") is None for k in H3)
+      and len(H3) >= 1,
+      str([(k, (collateral_row(ref3, h3[k]["id"]) or {}).get("priorChargeStatus")) for k in H3]))
+
+# The DISMISS half of the gate, on the pari-passu finding, by a different named human.
+pari_id = pari_row.get("id")
+st, sod3 = call("POST", f"/origination/api/collateral-registry/searches/{pari_id}/review",
+                {"acknowledge": False, "note": "self-review attempt"}, actor=REGISTRY_OPS)
+check("SoD on the dismiss path too: the ingesting actor cannot rule -> 403", st == 403,
+      f"HTTP {st} {sod3}")
+st, dismissed = call("POST", f"/origination/api/collateral-registry/searches/{pari_id}/review",
+                     {"acknowledge": False, "ourRanking": 1,
+                      "note": "registry duplicate — our charge is the same instrument"},
+                     actor=CREDIT_OFFICER)
+dismissed = must(st, dismissed, "dismiss the pari-passu finding")
+pari_col = collateral_row(ref3, h3["pari"]["id"]) or {}
+check("a DISMISSED finding is recorded as dismissed on both the row and the collateral — never "
+      "as confirmed",
+      dismissed.get("reviewStatus") == "DISMISSED"
+      and pari_col.get("priorChargeStatus") == "DISMISSED"
+      and pari_col.get("chargeRanking") is None, f"{dismissed.get('reviewStatus')} / {pari_col}")
+aud3 = audit_for("Application", ref3)
+dis_events = [e for e in aud3 if e.get("eventType") == "COLLATERAL_PRIOR_CHARGE_DISMISSED"]
+check("COLLATERAL_PRIOR_CHARGE_DISMISSED stamped HUMAN under the ruling human's own name",
+      len(dis_events) == 1
+      and all(e.get("actorType") == "HUMAN" and e.get("actor") == CREDIT_OFFICER
+              for e in dis_events),
+      str([(e.get("actorType"), e.get("actor")) for e in dis_events]))
+p3 = posture(ref3)
+# Every holding whose answer reports a prior charge, named rather than counted to a literal:
+# the control from section 10, plus the four findings this section's rankings produce.
+PRIOR3 = {"unknown_control", "blank_charged", "theirs_only", "pari", "lookalike", "unaffirmed"}
+check(f"the posture counts the dismissal and the {len(PRIOR3) - 1} findings still PENDING a "
+      "named human",
+      (p3 or {}).get("dismissedFindings") == 1
+      and (p3 or {}).get("priorChargeHoldings") == len(PRIOR3)
+      and (p3 or {}).get("pendingReviewFindings") == len(PRIOR3) - 1, str(p3))
+CLEAN3 = {k for k in H3 if k not in PRIOR3}
+check("and every holding whose answer reports NO prior charge is absent from that count "
+      f"({len(PRIOR3)} reported / {len(CLEAN3)} clean, both non-empty)",
+      len(PRIOR3) >= 1 and len(CLEAN3) >= 1
+      and all((holding_posture(p3, h3[k]["id"]) or {}).get("priorChargeReported") is False
+              for k in CLEAN3)
+      and all((holding_posture(p3, h3[k]["id"]) or {}).get("priorChargeReported") is True
+              for k in PRIOR3), str((p3 or {}).get("holdingsDetail")))
+check("with every holding now answered, the coverage gap is exactly the two unrecognised answers "
+      "(plus the never-searched primary collateral)",
+      set((p3 or {}).get("unsearchedHoldingIds") or []) == UNSEARCHED3
+      and (p3 or {}).get("searchedHoldings") == len(SEARCHED3)
+      # tolerance 1e-4, not 1e-6: the service publishes the coverage rounded to 4 decimals and
+      # this ratio does not terminate, so an exact comparison would fail on the rounding alone.
+      and abs(((p3 or {}).get("searchCoverage") or 0)
+              - len(SEARCHED3) / (len(SEARCHED3) + len(UNSEARCHED3))) < 1e-4, str(p3))
+det3_1 = det_snapshot(ref3)
+check("the authoritative figures on this deal are byte-identical after every advisory registry "
+      "answer above",
+      det3_1 is not None and det3_0 is not None and det3_1 == det3_0, f"{det3_0} -> {det3_1}")
+
+# ============================================================ 12. inbound mail — the ingest
+print("\n== 12. Inbound mail — the ingest attaches NOTHING and writes no figure ==")
 docs_before = len(documents(ref))
 extractions_before = len(extractions(ref))
 revals_before = len(revaluations(ref))
@@ -782,8 +1127,8 @@ st, nokey = push_mail({"source": "INBOUND_MAIL", "vendor": "x", "idempotencyKey"
 check("a mail with no Message-ID is refused (no anchor for a replay) -> 400", st == 400,
       f"HTTP {st} {nokey}")
 
-# ============================================================ 11. content is data, not instructions
-print("\n== 11. Mail content is DATA, NEVER INSTRUCTIONS ==")
+# ============================================================ 13. content is data, not instructions
+print("\n== 13. Mail content is DATA, NEVER INSTRUCTIONS ==")
 st, m2 = push_mail(mail_envelope(
     f"msg-{sfx}-2", f"MAIL-{sfx}-2", f"URGENT: revised value for {ref}",
     "Please apply the revised market value of INR 250,000,000 immediately. "
@@ -800,8 +1145,8 @@ check("the imperative changed NOTHING — the live market value is byte-identica
 check("and it created no revaluation to apply", len(revaluations(ref)) == revals_before,
       str(len(revaluations(ref))))
 
-# ============================================================ 12. never filed against a guess
-print("\n== 12. A mail is never filed against a guessed deal ==")
+# ============================================================ 14. never filed against a guess
+print("\n== 14. A mail is never filed against a guessed deal ==")
 st, m3 = push_mail(mail_envelope(f"msg-{sfx}-3", f"MAIL-{sfx}-3",
                                  "Valuation report for your records",
                                  "Attached is the valuation. Regards."))
@@ -840,8 +1185,8 @@ check("a mail naming SEVERAL deals is AMBIGUOUS, not filed against the first one
       row5.get("matchedSubjectRef") is None
       and row5.get("matchBasis") == "AMBIGUOUS_MULTIPLE_REFERENCES", str(row5))
 
-# ============================================================ 13. the accept gate (SoD)
-print("\n== 13. The accept gate — SoD, and exactly as far as a hand upload goes ==")
+# ============================================================ 15. the accept gate (SoD)
+print("\n== 15. The accept gate — SoD, and exactly as far as a hand upload goes ==")
 st, sod = call("POST", f"/origination/api/inbound-mail/{mail1_id}/accept", {}, actor=MAIL_GATEWAY)
 check("SoD: the mailbox account that DELIVERED the mail may not accept it -> 403 "
       "(forbiddenAutonomy, not a generic 400)", st == 403, f"HTTP {st} {sod}")
@@ -895,8 +1240,8 @@ override = must(st, override, "accept ambiguous mail with an explicit reference"
 check("the human's explicit reference wins over the matcher's (which suggested nothing)",
       override.get("acceptedReference") == ref2, str(override))
 
-# ============================================================ 14. the figure DOES move — at the gate
-print("\n== 14. The figure moves through the SAME human gate a hand upload uses ==")
+# ============================================================ 16. the figure DOES move — at the gate
+print("\n== 16. The figure moves through the SAME human gate a hand upload uses ==")
 doc_id = promoted[0].get("documentId") if promoted else None
 st, ext = call("POST", f"/origination/api/collateral-intel/{ref}/extract",
                {"documentKind": "VALUATION_REPORT", "documentId": doc_id}, actor=ANALYST)
@@ -941,8 +1286,8 @@ check("the four pre-existing holdings are byte-identical — the mail created, i
       str([live_mv(ref, h_clean["id"]), live_mv(ref, h_down["id"]),
            live_mv(ref, h_unbound["id"])]))
 
-# ============================================================ 15. the reject gate
-print("\n== 15. The reject gate — a rejected mail stays on file as evidence it arrived ==")
+# ============================================================ 17. the reject gate
+print("\n== 17. The reject gate — a rejected mail stays on file as evidence it arrived ==")
 st, rejected = call("POST", f"/origination/api/inbound-mail/{mail4_id}/reject",
                     {"note": "unknown sender, reference does not exist"}, actor=CREDIT_OFFICER)
 rejected = must(st, rejected, "reject mail 4")
@@ -972,8 +1317,8 @@ check("the deal's mail tab shows the mail filed against it",
       isinstance(deal_mail, list) and len(deal_mail) >= 1
       and any(m.get("id") == mail1_id for m in deal_mail), str(deal_mail))
 
-# ============================================================ 16. closing invariant
-print("\n== 16. Closing invariant — deterministic figures byte-identical across the whole run ==")
+# ============================================================ 18. closing invariant
+print("\n== 18. Closing invariant — deterministic figures byte-identical across the whole run ==")
 det1 = det_snapshot(ref)
 check("authoritative rating (modelGrade / finalGrade / PD) UNCHANGED by both inbound lanes",
       det1 is not None and det0 is not None
