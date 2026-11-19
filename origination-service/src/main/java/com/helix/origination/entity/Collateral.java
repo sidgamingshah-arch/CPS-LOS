@@ -157,6 +157,11 @@ public class Collateral {
      * behind someone) or {@code DISMISSED}. NULL means NO HUMAN HAS RULED — including after a
      * registry search has reported one, which is the whole point: the feed surfaces, the human
      * gates. It is never set by an ingest.
+     *
+     * <p>A SINGLE slot over many findings, so it is not the record of every ruling — each search
+     * row's own {@code reviewStatus} is, and the posture counts from those. A CONFIRMED value here is
+     * replaced only by a ruling that explicitly supersedes it; a later dismissal of another finding
+     * leaves it standing (see {@code CollateralRegistryService#reviewFinding}).
      */
     @Column(length = 20)
     private String priorChargeStatus;

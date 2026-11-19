@@ -33,6 +33,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -108,6 +109,12 @@ public class CollateralRegistryService {
      * named-human act (audited); it writes no figure and makes no finding — the registry simply
      * cannot be searched for an asset the bank has not identified, and guessing an identifier would
      * search the WRONG asset and report its charges as this holding's.
+     *
+     * <p>A RE-bind is allowed — correcting a wrong identifier is exactly what a human must be able
+     * to do — but it is recorded as one: the trail names the identifier it replaced and how many
+     * searches (and PENDING findings) were made against that one. Those searches stay on file and
+     * their findings stay PENDING (a finding is retired only by a ruling), but {@link #chargePosture}
+     * no longer counts them as coverage of the asset the holding is bound to NOW, and names them.
      */
     @Transactional
     public Collateral bindRegistryAsset(Long collateralId, String registryAssetId, String actor) {
@@ -117,6 +124,16 @@ public class CollateralRegistryService {
         if (normalised == null || normalised.isBlank()) {
             throw ApiException.badRequest("registryAssetId is required");
         }
+        String previous = CollateralRegistryConnector.normaliseAssetId(c.getRegistryAssetId());
+        boolean rebound = previous != null && !previous.isBlank() && !previous.equals(normalised);
+        List<CollateralChargeSearch> onPrevious = !rebound ? List.of()
+                : searches.findByCollateralIdOrderByIdDesc(collateralId).stream()
+                        .filter(r -> previous.equals(
+                                CollateralRegistryConnector.normaliseAssetId(r.getAssetIdentifier())))
+                        .toList();
+        long pendingOnPrevious = onPrevious.stream()
+                .filter(r -> r.isPriorChargeReported() && "PENDING".equals(r.getReviewStatus()))
+                .count();
         c.setRegistryAssetId(normalised);
         Collateral saved = collaterals.save(c);
         // findById(null) is an error in Spring Data, so an obligor-level holding (no owning
@@ -124,12 +141,24 @@ public class CollateralRegistryService {
         boolean obligorLevel = c.getApplicationId() == null;
         LoanApplication app = obligorLevel ? null
                 : applications.findById(c.getApplicationId()).orElse(null);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("collateralId", collateralId);
+        detail.put("registryAssetId", normalised);
+        detail.put("previousRegistryAssetId", String.valueOf(previous));
+        detail.put("rebound", rebound);
+        detail.put("searchesOfPreviousIdentifier", onPrevious.size());
+        detail.put("pendingFindingsOnPreviousIdentifier", pendingOnPrevious);
+        detail.put("figuresWritten", 0);
         audit.human(actor, "COLLATERAL_REGISTRY_ASSET_BOUND", obligorLevel ? "Collateral" : "Application",
                 obligorLevel ? String.valueOf(collateralId)
                         : (app == null ? String.valueOf(c.getApplicationId()) : app.getReference()),
-                "Collateral #%d bound to registry asset %s".formatted(collateralId, normalised),
-                Map.of("collateralId", collateralId, "registryAssetId", normalised,
-                        "figuresWritten", 0));
+                rebound
+                        ? ("Collateral #%d RE-bound to registry asset %s (was %s) — its %d search(es) of %s no "
+                                + "longer count as coverage; %d PENDING finding(s) on them still await a "
+                                + "named human").formatted(collateralId, normalised, previous,
+                                onPrevious.size(), previous, pendingOnPrevious)
+                        : "Collateral #%d bound to registry asset %s".formatted(collateralId, normalised),
+                detail);
         return saved;
     }
 
@@ -158,6 +187,26 @@ public class CollateralRegistryService {
 
         if (search.assetIdentifier() == null || search.assetIdentifier().isBlank()) {
             throw ApiException.badRequest("assetId is required on a collateral-registry search");
+        }
+
+        // WHICH KEY THIS ANSWER MAY CONSUME. The caller's key identifies the delivery — and our own
+        // PULL key identifies the asset's DAY — so recording it for an answer that searched nothing
+        // used to make the real answer that followed a "duplicate": a 200 body declaring
+        // REGISTRY_UNAVAILABLE (or any status nobody recognises) at 09:00 swallowed the 11:00 retry
+        // that reported a prior charge — no row, no finding, no PENDING, no human until tomorrow.
+        // An ATTEMPT is therefore recorded under a key DERIVED from the caller's (still idempotent:
+        // the same attempt replayed is a duplicate) and never consumes the caller's own key, which
+        // stays free for a completed search. A completed search consumes it exactly as before, so
+        // a true replay of one is still a duplicate.
+        boolean completedSearch = CollateralRegistryConnector.searchPerformed(search.searchStatus());
+        String attemptKey = completedSearch ? null
+                : derivedKey(key, "attempt:" + String.valueOf(search.searchStatus()));
+        if (attemptKey != null) {
+            var priorAttempt = guard.priorIngestion(SourceSystem.COLLATERAL_REGISTRY, attemptKey);
+            if (priorAttempt.isPresent()) {
+                return Result.duplicate(SourceSystem.COLLATERAL_REGISTRY, key,
+                        priorAttempt.get().getCanonicalRef());
+            }
         }
 
         List<Collateral> matched = collaterals.findByRegistryAssetId(search.assetIdentifier());
@@ -212,11 +261,36 @@ public class CollateralRegistryService {
                     .formatted(search.assetIdentifier()));
         }
 
+        // The same rule for a completed search that ASSESSED NOTHING (no holding bound to the asset
+        // yet, or only terminal deals): recording the caller's key made the replay sent once a
+        // holding IS bound a duplicate, so that answer was never assessed against it. Nothing was
+        // persisted above in that case, so the duplicate check here has nothing to roll back.
+        String recordKey;
+        if (!completedSearch) {
+            recordKey = attemptKey;
+            warnings.add(("'%s' is an ATTEMPT, not a completed search — recorded under '%s', so it does NOT "
+                    + "consume idempotencyKey '%s': a completed search delivered under that key (a "
+                    + "same-day retry) is still assessed").formatted(search.searchStatus(), recordKey, key));
+        } else if (searchIds.isEmpty()) {
+            recordKey = derivedKey(key, "unassessed");
+            var priorUnassessed = guard.priorIngestion(SourceSystem.COLLATERAL_REGISTRY, recordKey);
+            if (priorUnassessed.isPresent()) {
+                return Result.duplicate(SourceSystem.COLLATERAL_REGISTRY, key,
+                        priorUnassessed.get().getCanonicalRef());
+            }
+            warnings.add(("no holding was assessed — recorded under '%s', so it does NOT consume "
+                    + "idempotencyKey '%s': replayed once a holding is bound to '%s', it is assessed")
+                    .formatted(recordKey, key, search.assetIdentifier()));
+        } else {
+            recordKey = key;
+        }
+
         String summary = ("COLLATERAL_REGISTRY %s @ %s (%s): %d charge(s) -> %d holding(s) assessed, "
                 + "%d PRIOR-CHARGE finding(s) PENDING human review")
                 .formatted(search.assetIdentifier(), search.searchedAsOf(), search.searchStatus(),
                         search.charges().size(), searchIds.size(), priorChargeFindings);
-        guard.record(SourceSystem.COLLATERAL_REGISTRY, key, search.assetIdentifier(), trim(summary, 480));
+        guard.record(SourceSystem.COLLATERAL_REGISTRY, recordKey, search.assetIdentifier(),
+                trim(summary, 480));
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("assetIdentifier", search.assetIdentifier());
@@ -226,6 +300,9 @@ public class CollateralRegistryService {
         detail.put("chargesReported", search.charges().size());
         detail.put("vendor", String.valueOf(envelope.vendor()));
         detail.put("idempotencyKey", key);
+        detail.put("recordedUnderKey", recordKey);
+        detail.put("idempotencyKeyConsumed", recordKey.equals(key));
+        detail.put("completedSearch", completedSearch);
         detail.put("payloadVersion", String.valueOf(envelope.payloadVersion()));
         detail.put("matchedCollaterals", matched.size());
         detail.put("skippedTerminalDeals", skippedTerminal);
@@ -311,6 +388,14 @@ public class CollateralRegistryService {
         boolean priorCharge = finding.priorCharge();
         String basis = finding.basis();
         ChargeEntry reported = finding.reported();
+        // A reported holder whose name CONTAINS the bank's alias without BEING it is a third party
+        // by design (see CollateralRegistryConnector#heldByUs); the reviewer is told so on the
+        // basis itself, because "it looks like us" is exactly what the human must rule on.
+        String contained = reported == null ? null : connector.containedAlias(reported.chargeHolder());
+        if (priorCharge && contained != null) {
+            basis = basis + " [holder CONTAINS the bank's alias '" + contained + "' but is not its "
+                    + "registered name — treated as a THIRD PARTY]";
+        }
 
         boolean realSearch = CollateralRegistryConnector.searchPerformed(search.searchStatus());
 
@@ -534,6 +619,36 @@ public class CollateralRegistryService {
      * <p>It writes the ruling and NOTHING else: {@code marketValue}, {@code haircut} and
      * {@code perfectionStatus} are untouched, because a charge ranking is not a valuation and
      * re-pricing the security is a separate, separately-gated act.
+     *
+     * <h3>A CONFIRMED prior charge is retired only by an explicit supersede</h3>
+     *
+     * <p>The ruling lands on TWO records: the search row's own {@code reviewStatus} (one per
+     * finding, never overwritten) and the Collateral's single ruling slot
+     * ({@code priorChargeStatus} / {@code chargeRanking} / {@code priorChargeSearchId}). The slot
+     * used to be overwritten by whatever ruling came last, so DISMISSING a later finding erased an
+     * earlier CONFIRMED prior charge — {@code priorChargeStatus} became DISMISSED, the ranking went
+     * null, and the posture stopped reporting a charge a human had confirmed, without anyone ruling
+     * on THAT charge. Whether the second ruling meant to retire the first is ambiguous, and the
+     * single slot resolved it in the hiding direction. Now, while the slot holds a CONFIRMED ruling
+     * made on a DIFFERENT search:
+     *
+     * <ul>
+     *   <li>a DISMISS rules the finding on its own row and LEAVES the CONFIRMED ruling standing;</li>
+     *   <li>an ACKNOWLEDGE would overwrite the confirmed ranking, so it is refused (409) unless the
+     *       request names that ruling's search as {@code supersedesSearchId};</li>
+     *   <li>either ruling WITH a matching {@code supersedesSearchId} replaces the slot and marks the
+     *       superseded row ({@code supersededBySearchId}), so the retirement is a stated act on the
+     *       record rather than a side effect of ordering.</li>
+     * </ul>
+     *
+     * <p>409, not 403: the refusal is about the STATE of the holding — the same request is refused
+     * for every actor, and the remedy is a different request (name the supersede), not a different
+     * human. {@code forbiddenAutonomy} stays reserved for segregation of duties.
+     *
+     * <p>A ruling may still be made on an OLDER finding than the holding's newest search — that is
+     * how a stale PENDING finding gets ruled at all — but the trail records the newer searches the
+     * human had on file ({@code newerSearchIds}), and whether the ruled search is of the identifier
+     * the holding is bound to NOW.
      */
     @Transactional
     public CollateralChargeSearch reviewFinding(Long searchId, RegistryFindingReviewRequest req,
@@ -551,31 +666,89 @@ public class CollateralRegistryService {
                     + "security is a named-human act a different human must take");
         }
         boolean acknowledge = req != null && req.acknowledge();
+        Long supersedes = req == null ? null : req.supersedesSearchId();
+
+        Collateral c = collaterals.findById(row.getCollateralId())
+                .orElseThrow(() -> ApiException.notFound("No collateral: " + row.getCollateralId()));
+        boolean standingConfirmed = "CONFIRMED".equals(c.getPriorChargeStatus())
+                && !Objects.equals(c.getPriorChargeSearchId(), searchId);
+        String standing = "CONFIRMED on charge search #%s by %s (bank ranking %s)".formatted(
+                String.valueOf(c.getPriorChargeSearchId()), String.valueOf(c.getPriorChargeConfirmedBy()),
+                String.valueOf(c.getChargeRanking()));
+        if (supersedes != null
+                && (!standingConfirmed || !supersedes.equals(c.getPriorChargeSearchId()))) {
+            throw ApiException.conflict(("supersedesSearchId #%d does not name the CONFIRMED ruling on file "
+                    + "for collateral #%d (%s) — there is nothing to supersede under that reference")
+                    .formatted(supersedes, row.getCollateralId(), standingConfirmed ? standing
+                            : "its ruling is " + String.valueOf(c.getPriorChargeStatus())));
+        }
+        if (standingConfirmed && acknowledge && supersedes == null) {
+            throw ApiException.conflict(("Collateral #%d already carries a prior-charge ruling %s. "
+                    + "Confirming charge search #%d would OVERWRITE it — re-send with supersedesSearchId: %s "
+                    + "to replace that ruling deliberately, or DISMISS this finding to leave it standing")
+                    .formatted(row.getCollateralId(), standing, searchId,
+                            String.valueOf(c.getPriorChargeSearchId())));
+        }
+        // Whether this ruling writes the Collateral's slot: always, unless it is a DISMISS that would
+        // erase a CONFIRMED ruling nobody asked to supersede — that one is ruled on its own row only.
+        boolean writesSlot = !standingConfirmed || supersedes != null;
+
         row.setReviewStatus(acknowledge ? "ACKNOWLEDGED" : "DISMISSED");
         row.setReviewedBy(actor);
         row.setReviewedAt(Instant.now());
         row.setReviewNote(req == null ? null : req.note());
         CollateralChargeSearch saved = searches.save(row);
 
-        Collateral c = collaterals.findById(row.getCollateralId())
-                .orElseThrow(() -> ApiException.notFound("No collateral: " + row.getCollateralId()));
+        String supersededStatus = null;
+        Integer supersededRanking = null;
+        if (supersedes != null) {
+            supersededStatus = c.getPriorChargeStatus();
+            supersededRanking = c.getChargeRanking();
+            searches.findById(supersedes).ifPresent(old -> {
+                old.setSupersededBySearchId(searchId);
+                searches.save(old);
+            });
+        }
+
         double marketValueBefore = c.getMarketValue();
         double haircutBefore = c.getHaircut();
-        c.setPriorChargeStatus(acknowledge ? "CONFIRMED" : "DISMISSED");
-        c.setChargeRanking(acknowledge ? (req == null ? null : req.ourRanking()) : null);
-        c.setPriorChargeSearchId(searchId);
-        c.setPriorChargeConfirmedBy(actor);
-        c.setPriorChargeConfirmedAt(Instant.now());
-        collaterals.save(c);
+        if (writesSlot) {
+            c.setPriorChargeStatus(acknowledge ? "CONFIRMED" : "DISMISSED");
+            c.setChargeRanking(acknowledge ? (req == null ? null : req.ourRanking()) : null);
+            c.setPriorChargeSearchId(searchId);
+            c.setPriorChargeConfirmedBy(actor);
+            c.setPriorChargeConfirmedAt(Instant.now());
+            collaterals.save(c);
+        }
+
+        String boundTo = CollateralRegistryConnector.normaliseAssetId(c.getRegistryAssetId());
+        List<Long> newer = searches.findByCollateralIdOrderByIdDesc(row.getCollateralId()).stream()
+                .filter(r -> r.getId() > searchId
+                        && CollateralRegistryConnector.searchPerformed(r.getRegistrySearchStatus()))
+                .map(CollateralChargeSearch::getId)
+                .toList();
 
         boolean dealScoped = row.getApplicationReference() != null;
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("chargeSearchId", searchId);
         detail.put("collateralId", row.getCollateralId());
         detail.put("assetIdentifier", row.getAssetIdentifier());
+        detail.put("searchedIdentifierIsCurrent", Objects.equals(boundTo,
+                CollateralRegistryConnector.normaliseAssetId(row.getAssetIdentifier())));
         detail.put("acknowledged", acknowledge);
-        detail.put("priorChargeStatus", c.getPriorChargeStatus());
+        detail.put("collateralRulingWritten", writesSlot);
+        detail.put("priorChargeStatus", String.valueOf(c.getPriorChargeStatus()));
         detail.put("ourRanking", String.valueOf(c.getChargeRanking()));
+        if (!writesSlot && c.getPriorChargeSearchId() != null) {
+            detail.put("standingRulingSearchId", c.getPriorChargeSearchId());
+        }
+        if (supersedes != null) {
+            detail.put("supersededSearchId", supersedes);
+            detail.put("supersededStatus", String.valueOf(supersededStatus));
+            detail.put("supersededRanking", String.valueOf(supersededRanking));
+        }
+        detail.put("rulingOnOlderSearch", !newer.isEmpty());
+        detail.put("newerSearchIds", newer);
         detail.put("priorChargeBasis", String.valueOf(row.getPriorChargeBasis()));
         detail.put("ingestedBy", String.valueOf(row.getIngestedBy()));
         // Named explicitly so the trail shows the ruling moved the RANKING and nothing else.
@@ -586,9 +759,12 @@ public class CollateralRegistryService {
                         : "COLLATERAL_PRIOR_CHARGE_DISMISSED",
                 dealScoped ? "Application" : "Collateral",
                 dealScoped ? row.getApplicationReference() : String.valueOf(row.getCollateralId()),
-                "%s the registry-reported prior charge on collateral #%d (%s) — market value and "
+                "%s the registry-reported prior charge on collateral #%d (%s)%s — market value and "
                         .formatted(acknowledge ? "Confirmed" : "Dismissed", row.getCollateralId(),
-                                String.valueOf(row.getPriorChargeHolder()))
+                                String.valueOf(row.getPriorChargeHolder()),
+                                supersedes != null ? ", SUPERSEDING the ruling on search #" + supersedes
+                                        : writesSlot ? "" : "; the CONFIRMED ruling on search #"
+                                                + c.getPriorChargeSearchId() + " STANDS")
                         + "haircut unchanged",
                 detail);
         return saved;
@@ -621,6 +797,11 @@ public class CollateralRegistryService {
      * <p>Scope is every holding the deal actually stands on: its own deal-scoped collateral PLUS the
      * obligor-level holdings a human has ACTIVELY allocated to it. An allocated obligor-level asset
      * secures this deal, so leaving it out of the denominator would understate the gap.
+     *
+     * <p>A holding counts as searched only by a completed search of the registry identifier it is
+     * bound to NOW; searches of an identifier it was re-bound away from are named in a caveat and
+     * never counted. Confirmed / dismissed are counted from the per-search rulings, not from the
+     * Collateral's single ruling slot (see {@link #reviewFinding}).
      */
     @Transactional(readOnly = true)
     public ChargePosture chargePosture(String reference) {
@@ -650,6 +831,8 @@ public class CollateralRegistryService {
         List<Long> unsearchedIds = new ArrayList<>();
         // Holdings carrying an UNRULED prior-charge finding on a search that is no longer the latest.
         List<Long> stalePendingHoldings = new ArrayList<>();
+        // Holdings carrying searches of an identifier they are no longer bound to — named, never counted.
+        List<String> supersededIdentifierNotes = new ArrayList<>();
         Set<String> assumedTypes = new LinkedHashSet<>();
         Set<String> attemptStatuses = new LinkedHashSet<>();
         int registrable = 0;
@@ -675,18 +858,43 @@ public class CollateralRegistryService {
 
             List<CollateralChargeSearch> holdingSearches =
                     byHolding.getOrDefault(c.getId(), List.of());
+            // COVERAGE OF THE ASSET THE HOLDING IS BOUND TO NOW. A search row records the identifier
+            // it searched; a holding re-bound since (a wrong identifier corrected) keeps those rows,
+            // but they are searches of ANOTHER asset. Counting them let "bind the wrong identifier,
+            // search it clean, re-bind" read searched — even FULLY_SEARCHED — with the NEW
+            // identifier printed beside the OLD search's status: another asset's charges reported as
+            // this holding's, the error bindRegistryAsset exists to prevent. They are named below.
+            String boundTo = CollateralRegistryConnector.normaliseAssetId(c.getRegistryAssetId());
+            List<CollateralChargeSearch> currentSearches = holdingSearches.stream()
+                    .filter(r -> boundTo != null && boundTo.equals(
+                            CollateralRegistryConnector.normaliseAssetId(r.getAssetIdentifier())))
+                    .toList();
+            List<CollateralChargeSearch> otherIdentifier = holdingSearches.stream()
+                    .filter(r -> !currentSearches.contains(r))
+                    .toList();
+            if (!otherIdentifier.isEmpty()) {
+                long pendingThere = otherIdentifier.stream()
+                        .filter(x -> x.isPriorChargeReported() && "PENDING".equals(x.getReviewStatus()))
+                        .count();
+                supersededIdentifierNotes.add("#%d: %d search(es) of %s, now bound to %s%s".formatted(
+                        c.getId(), otherIdentifier.size(),
+                        otherIdentifier.stream().map(r -> String.valueOf(r.getAssetIdentifier()))
+                                .distinct().collect(java.util.stream.Collectors.joining("/")),
+                        String.valueOf(boundTo),
+                        pendingThere > 0 ? " — " + pendingThere + " carrying a PENDING finding" : ""));
+            }
             // "Searched" is per HOLDING and means the registry actually LOOKED. The test is the
             // connector's ALLOW-list, the same one the finding uses: a row whose answer is an
             // outage, an unknown asset, or any status this platform does not recognise is a record
             // of an attempt, not of a search. A deny-list here would let one unrecognised status
             // count as coverage while the finding refuses to draw anything from it.
-            List<CollateralChargeSearch> realSearches = holdingSearches.stream()
+            List<CollateralChargeSearch> realSearches = currentSearches.stream()
                     .filter(r -> CollateralRegistryConnector.searchPerformed(
                             r.getRegistrySearchStatus()))
                     .toList();
             boolean holdingSearched = !realSearches.isEmpty();
             CollateralChargeSearch latest = realSearches.isEmpty()
-                    ? (holdingSearches.isEmpty() ? null : holdingSearches.get(0))
+                    ? (currentSearches.isEmpty() ? null : currentSearches.get(0))
                     : realSearches.get(0);
             if (isRegistrable) {
                 registrable++;
@@ -697,10 +905,10 @@ public class CollateralRegistryService {
                     // Counted only for a holding that IS in the denominator: the caveat this drives
                     // says such a holding is "counted as UNSEARCHED", which would be untrue of a
                     // holding the coverage count never included.
-                    if (!holdingSearches.isEmpty()) {
+                    if (!currentSearches.isEmpty()) {
                         unavailable++;
                         attemptStatuses.add(String.valueOf(
-                                holdingSearches.get(0).getRegistrySearchStatus()));
+                                currentSearches.get(0).getRegistrySearchStatus()));
                     }
                 }
             }
@@ -718,16 +926,25 @@ public class CollateralRegistryService {
                     .filter(x -> x.isPriorChargeReported() && "PENDING".equals(x.getReviewStatus()))
                     .count();
             pending += (int) pendingHere;
-            long stalePending = holdingSearches.stream()
+            // An unruled finding on an OLDER search of the CURRENT identifier; one on a superseded
+            // identifier is named by its own caveat instead (it is still counted pending above).
+            long stalePending = currentSearches.stream()
                     .filter(x -> x != latest && x.isPriorChargeReported()
                             && "PENDING".equals(x.getReviewStatus()))
                     .count();
             if (stalePending > 0) {
                 stalePendingHoldings.add(c.getId());
             }
-            if ("CONFIRMED".equals(c.getPriorChargeStatus())) {
+            // Confirmed / dismissed are read from the per-search RULINGS, not from the Collateral's
+            // single ruling slot. The slot holds one ruling; the rows hold every ruling a human made.
+            // Read from the slot, a later DISMISS that overwrote it erased an earlier CONFIRMED
+            // prior charge from this count although nobody had ruled on that charge. A CONFIRMED
+            // ruling stops counting only when a human explicitly superseded it.
+            if (holdingSearches.stream().anyMatch(x -> "ACKNOWLEDGED".equals(x.getReviewStatus())
+                    && x.getSupersededBySearchId() == null)) {
                 confirmed++;
-            } else if ("DISMISSED".equals(c.getPriorChargeStatus())) {
+            }
+            if (holdingSearches.stream().anyMatch(x -> "DISMISSED".equals(x.getReviewStatus()))) {
                 dismissed++;
             }
 
@@ -740,7 +957,8 @@ public class CollateralRegistryService {
                     latest == null ? null : latest.getPriorChargeHolder(),
                     latest == null ? null : latest.getPriorChargeRanking(),
                     latest == null ? "NOT_SEARCHED" : latest.getReviewStatus(),
-                    c.getPriorChargeStatus(), latest == null ? null : latest.getId()));
+                    c.getPriorChargeStatus(), latest == null ? null : latest.getId(),
+                    otherIdentifier.size()));
         }
 
         int unsearched = registrable - searched;
@@ -781,6 +999,12 @@ public class CollateralRegistryService {
                     + "not a search and is counted as UNSEARCHED")
                     .formatted(unavailable, String.join(", ", attemptStatuses)));
         }
+        if (!supersededIdentifierNotes.isEmpty()) {
+            caveats.add(("%d holding(s) carry searches of a registry asset identifier they are NO LONGER "
+                    + "bound to (%s) — those searches are NOT counted as coverage of the asset each holding "
+                    + "is bound to now; a finding on them is retired only by a ruling")
+                    .formatted(supersededIdentifierNotes.size(), String.join("; ", supersededIdentifierNotes)));
+        }
         if (!assumedTypes.isEmpty()) {
             caveats.add(("registrability was ASSUMED (no COLLATERAL_MASTER.chargeRegistrable authored) "
                     + "for collateral type(s): %s — author the flag to make this deterministic")
@@ -813,7 +1037,7 @@ public class CollateralRegistryService {
 
     // ================================================================ helpers
 
-    private static List<Map<String, Object>> chargeMaps(
+    private List<Map<String, Object>> chargeMaps(
             List<Canonical.CollateralChargeSearch.ChargeEntry> charges) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Canonical.CollateralChargeSearch.ChargeEntry e : charges) {
@@ -827,9 +1051,33 @@ public class CollateralRegistryService {
             m.put("ranking", e.ranking());
             m.put("status", e.status());
             m.put("heldByUs", e.heldByUs());
+            // WHY heldByUs is what it is, so a reviewer can tell "the bank, exactly" from "a name
+            // that contains the bank's" without re-deriving it.
+            m.put("holderMatch", connector.holderMatch(e.chargeHolder()).name());
             out.add(m);
         }
         return out;
+    }
+
+    /**
+     * An idempotency key DERIVED from the caller's, for an answer that must stay idempotent without
+     * consuming the caller's own key (an attempt; a completed search that assessed nothing). Kept
+     * within the {@code ingestion_records} key column: a key too long to carry the suffix is
+     * replaced by its SHA-256 digest, which is just as stable.
+     */
+    private static String derivedKey(String key, String suffix) {
+        String tail = "|" + (suffix.length() > 48 ? suffix.substring(0, 48) : suffix);
+        String k = key + tail;
+        if (k.length() <= 200) {
+            return k;
+        }
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "sha256:" + java.util.HexFormat.of().formatHex(d) + tail;
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is mandatory on every JVM", e);
+        }
     }
 
     private static Integer bestRanking(List<Canonical.CollateralChargeSearch.ChargeEntry> charges) {

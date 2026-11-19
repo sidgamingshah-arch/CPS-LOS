@@ -143,6 +143,15 @@ public class CollateralChargeSearch {
     @Column(length = 500)
     private String reviewNote;
 
+    /**
+     * Set on an ACKNOWLEDGED row when a named human, ruling on a LATER finding for the same holding,
+     * explicitly superseded this ruling ({@code supersedesSearchId} on the review request). NULL means
+     * the ruling stands. The row's own {@link #reviewStatus} is never rewritten — the ruling a human
+     * made stays on file; this records only that a later, stated ruling replaced it. Written by the
+     * review gate only (V105.10).
+     */
+    private Long supersededBySearchId;
+
     // ---------------------------------------------------------------- delivery provenance
 
     @Column(nullable = false, length = 40)

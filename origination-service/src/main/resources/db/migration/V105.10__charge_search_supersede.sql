@@ -1,0 +1,21 @@
+-- Wave-5 registry majors — a CONFIRMED prior-charge ruling is retired only by an explicit supersede.
+--
+-- VERSION: origination-service's highest migration is V105 (V1, V2, V103, V103.5, V104, V105).
+-- `out-of-order` is unset (false) and `validate-on-migrate` is true, so a version sorting BELOW an
+-- applied one is a hard startup failure. V105.10 sorts strictly above V105; the dotted form leaves
+-- room for parallel work above the same floor.
+--
+-- WHAT THIS DOES: one NULLABLE column on the EXISTING collateral_charge_searches table.
+--
+--   superseded_by_search_id — set on an ACKNOWLEDGED row when a named human, ruling on a LATER
+--   finding for the same holding, explicitly supersedes that ruling. The Collateral keeps a single
+--   ruling slot, and a later DISMISS used to overwrite it, erasing a CONFIRMED prior charge nobody had
+--   ruled on. The posture now counts confirmed prior charges from the per-search rulings, and this
+--   column is how a deliberate retirement is told apart from an ordering accident. NULL = the ruling
+--   stands, which is the truthful reading of every row already on file (no supersede has ever been
+--   recorded), so no backfill is needed and none is invented.
+--
+-- SQLite: nullable ADD COLUMN, no default needed, no rebuild, no index lost, no rowid moved. The name
+-- collides with no SQLite keyword.
+
+ALTER TABLE collateral_charge_searches ADD COLUMN superseded_by_search_id bigint;

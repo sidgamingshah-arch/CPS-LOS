@@ -98,9 +98,12 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
      * <p>The shipped default no longer carries the bare brand token {@code HELIX}. A one-word alias
      * is not a charge-holder identity: matched against a registry's holder names it claims
      * {@code HELIX INDUSTRIES PVT LTD} — a borrower, or any third party sharing the token — as the
-     * bank's own charge, which empties the third-party list and hides the finding. Deployments that
-     * genuinely need a short form configure it explicitly, and {@link #heldByUs} still requires it
-     * to match on a word boundary.
+     * bank's own charge, which empties the third-party list and hides the finding.
+     *
+     * <p>Each alias is a WHOLE registered name. {@link #heldByUs} compares it with the WHOLE holder
+     * name (both normalised by {@link #normaliseHolderName}), never as a contained word sequence —
+     * so every spelling the bank registers under must be listed here. An unlisted spelling of the
+     * bank's own name costs a review; a contained match read as ours would cost the security.
      */
     private final List<String> ourAliases;
 
@@ -109,8 +112,9 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
                     + "HELIX BANK,HELIX BANK LTD,HELIX BANK LIMITED}")
             String aliases) {
         this.ourAliases = Arrays.stream((aliases == null ? "" : aliases).split(","))
-                .map(s -> s.trim().toUpperCase(Locale.ROOT))
-                .filter(s -> !s.isEmpty())
+                .map(CollateralRegistryConnector::normaliseHolderName)
+                .filter(s -> s != null && !s.isEmpty())
+                .distinct()
                 .toList();
     }
 
@@ -166,6 +170,15 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
             if (c.holder() == null || c.holder().isBlank()) {
                 warnings.add("charge #" + (i + 1) + " names no holder — it cannot be told apart from "
                         + "the bank's own charge, so it is treated as a THIRD-PARTY charge");
+            } else {
+                String contained = containedAlias(c.holder());
+                if (contained != null) {
+                    warnings.add("charge #" + (i + 1) + " is held by '" + c.holder().trim()
+                            + "', which CONTAINS the bank's alias '" + contained + "' but is not the "
+                            + "bank's registered name — treated as a THIRD-PARTY charge (an assignee, "
+                            + "a subsidiary, a society or an unlisted spelling of the bank's own name "
+                            + "all read exactly like this); a named human rules on it");
+                }
             }
             if (c.ranking() == null && (c.chargeDate() == null || parseDate(c.chargeDate()) == null)) {
                 warnings.add("charge #" + (i + 1) + " carries neither a ranking nor a parseable "
@@ -231,37 +244,96 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
                 asOf == null ? LocalDate.now() : asOf, List.copyOf(entries), provenance);
     }
 
+    /** How a charge holder's name relates to the bank's configured aliases. */
+    public enum HolderMatch {
+        /** The WHOLE normalised name is one of the bank's aliases — the bank's own charge. */
+        EXACT_ALIAS,
+        /**
+         * The name CONTAINS an alias as a whole-word sequence without being one — an assignee, a
+         * subsidiary, a society, a branch-qualified or unlisted spelling. A THIRD PARTY, surfaced.
+         */
+        CONTAINS_ALIAS,
+        /** Nothing in the name is the bank's. */
+        NONE,
+        /** No holder named at all — a third party (see {@link #heldByUs}). */
+        UNNAMED
+    }
+
     /**
-     * True when the charge holder is THIS bank, matched against the configured aliases.
+     * True when the charge holder is THIS bank: its WHOLE normalised name equals a configured alias.
      *
      * <p>A charge with NO holder is deliberately NOT ours: an unattributed charge that defaulted to
      * the bank would turn somebody else's security into our own on the strength of a missing field,
      * which is the exact direction of error this seam exists to prevent.
+     *
+     * <p><b>Whole-name equality, not containment.</b> The word-boundary containment this replaced
+     * still read every distinct legal entity whose registered name merely CONTAINS the alias as the
+     * bank — {@code HELIX BANK EMPLOYEES CO-OPERATIVE CREDIT SOCIETY}, {@code HELIX BANK (MAURITIUS)
+     * LIMITED}, and above all {@code XYZ ASSET RECONSTRUCTION CO LTD (ASSIGNEE OF HELIX BANK LTD)}: a
+     * charge assigned AWAY from the bank, the ordinary ARC case. Each emptied the third-party list and
+     * answered "every active charge on this asset is held by the bank" — no finding, no PENDING row,
+     * no human. Such a holder is now a THIRD PARTY ({@link HolderMatch#CONTAINS_ALIAS}): its charge
+     * surfaces and {@link #validate} says why. If it really is the bank under a spelling nobody
+     * configured, the human dismisses it. Surfacing costs a review; hiding costs the security.
      */
     public boolean heldByUs(String holder) {
-        if (holder == null || holder.isBlank()) {
-            return false;
+        return holderMatch(holder) == HolderMatch.EXACT_ALIAS;
+    }
+
+    /** Classifies a charge holder against the configured aliases; see {@link HolderMatch}. */
+    public HolderMatch holderMatch(String holder) {
+        String h = normaliseHolderName(holder);
+        if (h == null || h.isEmpty()) {
+            return HolderMatch.UNNAMED;
         }
-        String h = holder.trim().toUpperCase(Locale.ROOT);
+        if (ourAliases.contains(h)) {
+            return HolderMatch.EXACT_ALIAS;
+        }
+        return containedAlias(holder) != null ? HolderMatch.CONTAINS_ALIAS : HolderMatch.NONE;
+    }
+
+    /**
+     * The alias a holder name CONTAINS as a whole-word sequence without BEING it, or null. Read only
+     * to EXPLAIN a surfaced third-party charge — never to classify a charge as the bank's.
+     */
+    public String containedAlias(String holder) {
+        String h = normaliseHolderName(holder);
+        if (h == null || h.isEmpty() || ourAliases.contains(h)) {
+            return null;
+        }
         for (String alias : ourAliases) {
-            if (h.equals(alias) || containsAtWordBoundary(h, alias)) {
-                return true;
+            if (containsAtWordBoundary(h, alias)) {
+                return alias;
             }
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * Normalises a registered holder name (or an alias) for WHOLE-name comparison: upper case, every
+     * character that is neither a letter nor a digit read as a space, runs of spaces collapsed, and
+     * one leading {@code THE} dropped — so {@code "the Helix Bank Ltd."} equals the alias
+     * {@code HELIX BANK LTD}. Deliberately NOT normalised: legal-form suffixes. Stripping
+     * {@code LTD} / {@code PVT} / {@code LLP} would make {@code HELIX BANK PVT LTD} — a different
+     * entity — equal to {@code HELIX BANK}, which is the hiding direction; the alias list carries the
+     * bank's own suffix spellings instead.
+     */
+    public static String normaliseHolderName(String name) {
+        if (name == null) {
+            return null;
+        }
+        StringBuilder b = new StringBuilder(name.length());
+        for (char ch : name.trim().toUpperCase(Locale.ROOT).toCharArray()) {
+            b.append(Character.isLetterOrDigit(ch) ? ch : ' ');
+        }
+        String n = b.toString().trim().replaceAll("\\s+", " ");
+        return n.startsWith("THE ") ? n.substring(4) : n;
     }
 
     /**
      * Whether {@code alias} occurs in {@code holder} as a WHOLE word sequence rather than as a bare
-     * substring.
-     *
-     * <p>A plain {@code contains} is the same error direction as the null-holder case above, taken
-     * from the other end: with an alias such as {@code HELIX BANK}, a holder named
-     * {@code HELIX BANKING CORP} — somebody else entirely — is classified as the bank's own charge,
-     * which empties the third-party list and answers "every active charge on this asset is held by
-     * the bank". No finding, no PENDING row, no human sees it. So the match must end where a word
-     * ends. {@code THE HELIX BANK, MUMBAI} still matches, because a boundary is punctuation or
-     * space, not only the end of the string.
+     * substring. Used ONLY to explain a third-party charge ({@link #containedAlias}); it used to be
+     * the bank-identity test itself, which is the defect {@link #heldByUs} documents.
      */
     private static boolean containsAtWordBoundary(String holder, String alias) {
         int from = 0;
