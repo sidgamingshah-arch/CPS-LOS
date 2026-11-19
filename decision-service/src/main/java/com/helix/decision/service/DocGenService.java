@@ -284,7 +284,14 @@ public class DocGenService {
         List<String> conditions = new ArrayList<>();
         if (d != null && d.getConditions() != null) conditions.addAll(d.getConditions());
         for (ConditionPrecedent cp : conditionsPrecedent.findByApplicationReferenceOrderByIdAsc(reference)) {
-            if ("SANCTION".equals(cp.getSource())) {
+            // WITHDRAWN excluded for the same reason as DealDataPackService: this list carries NO
+            // status, so a withdrawn condition would be rendered into a generated sanction letter or
+            // facility agreement as a live condition precedent. Swept here because that defect was
+            // reported in ONE of the register's readers and this is the same reader shape — a plain
+            // list a template renders verbatim. CreditProposalService's table is deliberately left
+            // alone: it renders a Status column, so a withdrawn row there reads as WITHDRAWN, which
+            // is true.
+            if ("SANCTION".equals(cp.getSource()) && !"WITHDRAWN".equals(cp.getStatus())) {
                 conditions.add(cp.getCode() + ": " + cp.getTitle());
             }
         }

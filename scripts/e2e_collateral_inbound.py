@@ -343,6 +343,12 @@ author_master("COLLATERAL_MASTER", NON_REGISTRABLE_TYPE, {"chargeRegistrable": F
 # untouched by them.
 ref3 = rated_deal("C" + sfx)
 det3_0 = det_snapshot(ref3)
+# Section 8b — an UNRULED prior-charge finding on an OLDER search must stay visible after a later
+# search comes back clean. Its own deal, for the same reason ref3 has one: every other deal's
+# coverage arithmetic is pinned exactly.
+ref4 = rated_deal("D" + sfx)
+ASSET_STALE = f"ASSET-{sfx}-STALE"
+h_stale = add_collateral(ref4, "Godown — charge reported, then searched clean", 45_000_000)
 
 H3 = {
     # blocker 1 — the completed-search ALLOW-list
@@ -723,6 +729,41 @@ check("the coverage caveat is UNCHANGED by the ruling — ruling a finding is no
       len([c for c in ((p or {}).get("caveats") or [])
            if f"{expected_unsearched} of {expected_total}" in c]) == 1,
       str((p or {}).get("caveats")))
+
+# ============ 8b. a later search does not rule on an earlier finding — only a human does
+print("\n== 8b. An UNRULED prior-charge finding survives a later clean search ==")
+must(*bind_asset(h_stale["id"], ASSET_STALE), "bind the stale-finding asset")
+st, r1 = push_registry(registry_envelope(ASSET_STALE, f"CHG-{sfx}-STALE-1", [
+    charge("Rival Finance Co Ltd", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")]))
+must(st, r1, "push the search that reports a prior charge")
+p4a = posture(ref4) or {}
+check("the first search raises ONE pending prior-charge finding (non-vacuity for the check below)",
+      p4a.get("pendingReviewFindings") == 1, str(p4a.get("pendingReviewFindings")))
+# A LATER search comes back clean — only the bank's own charge, now ranking first.
+st, r2 = push_registry(registry_envelope(ASSET_STALE, f"CHG-{sfx}-STALE-2", [
+    charge("Helix Bank Ltd", 1, 5, 40_000_000, charge_type="HYPOTHECATION")]))
+must(st, r2, "push a later, clean search")
+p4b = posture(ref4) or {}
+# THE ASSERTION. Pre-fix posture read only the LATEST search, so this dropped to 0 while the first
+# finding still sat unruled in the review queue: the deal read clean on the strength of a timestamp.
+check("the earlier finding is STILL counted pending — a later search does not rule on it",
+      p4b.get("pendingReviewFindings") == 1, str(p4b.get("pendingReviewFindings")))
+check("...and a caveat NAMES the holding whose older finding is unruled",
+      any(f"#{h_stale['id']}" in c and "OLDER search" in c for c in (p4b.get("caveats") or [])),
+      str(p4b.get("caveats")))
+# BOTH DIRECTIONS: once a named human rules on it, it is no longer pending — the gate is a ruling,
+# not a permanent alarm.
+stale_rows = [r for r in (searches_for(h_stale["id"]) or [])
+              if r.get("priorChargeReported") and r.get("reviewStatus") == "PENDING"]
+if stale_rows:
+    st, ruled = call("POST", f"/origination/api/collateral-registry/searches/{stale_rows[0]['id']}/review",
+                     {"acknowledge": False, "note": "charge satisfied; release on file"},
+                     actor=CREDIT_OFFICER)
+    p4c = posture(ref4) or {}
+    check("after a named human rules on it, the finding is no longer pending",
+          st == 200 and p4c.get("pendingReviewFindings") == 0,
+          f"HTTP {st} pending={p4c.get('pendingReviewFindings')} {str(ruled)[:160]}")
 
 # ============================================================ 9. PULL (simulated by default)
 print("\n== 9. PULL — simulated by default, live is config not code ==")

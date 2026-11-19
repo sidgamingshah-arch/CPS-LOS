@@ -603,6 +603,8 @@ public class CollateralRegistryService {
 
         List<HoldingPosture> detail = new ArrayList<>();
         List<Long> unsearchedIds = new ArrayList<>();
+        // Holdings carrying an UNRULED prior-charge finding on a search that is no longer the latest.
+        List<Long> stalePendingHoldings = new ArrayList<>();
         Set<String> assumedTypes = new LinkedHashSet<>();
         Set<String> attemptStatuses = new LinkedHashSet<>();
         int registrable = 0;
@@ -659,9 +661,24 @@ public class CollateralRegistryService {
             }
             if (latest != null && latest.isPriorChargeReported()) {
                 priorChargeHoldings++;
-                if ("PENDING".equals(latest.getReviewStatus())) {
-                    pending++;
-                }
+            }
+            // PENDING is counted across EVERY search of the holding, not just the latest. Counting
+            // only `latest` let recency rule on a finding no human had ruled on: a search reporting
+            // a prior charge raises a PENDING row, a later search comes back clean, and the earlier
+            // finding vanished from the posture while still sitting unruled in the review queue —
+            // the deal read clean on the strength of a timestamp. "A registry-reported prior charge
+            // must not silently re-rank the bank's security; surface it, gate it": a newer search
+            // is evidence for the human ruling on the old one, not a substitute for that ruling.
+            long pendingHere = holdingSearches.stream()
+                    .filter(x -> x.isPriorChargeReported() && "PENDING".equals(x.getReviewStatus()))
+                    .count();
+            pending += (int) pendingHere;
+            long stalePending = holdingSearches.stream()
+                    .filter(x -> x != latest && x.isPriorChargeReported()
+                            && "PENDING".equals(x.getReviewStatus()))
+                    .count();
+            if (stalePending > 0) {
+                stalePendingHoldings.add(c.getId());
             }
             if ("CONFIRMED".equals(c.getPriorChargeStatus())) {
                 confirmed++;
@@ -725,6 +742,14 @@ public class CollateralRegistryService {
                     .formatted(String.join(", ", assumedTypes)));
         }
         if (pending > 0) {
+        if (!stalePendingHoldings.isEmpty()) {
+            // Named, so the reviewer can see that a LATER search does not make an earlier unruled
+            // finding go away — which is exactly the reading the posture used to give silently.
+            caveats.add(("%d holding(s) (%s) carry a prior-charge finding on an OLDER search that no "
+                    + "named human has ruled on — a later search does not supersede a finding, only a "
+                    + "ruling does").formatted(stalePendingHoldings.size(),
+                    stalePendingHoldings.stream().map(id -> "#" + id).collect(java.util.stream.Collectors.joining(", "))));
+        }
             caveats.add(("%d prior-charge finding(s) are PENDING a named human — the bank's security "
                     + "ranking has NOT been re-ranked by the registry").formatted(pending));
         }
