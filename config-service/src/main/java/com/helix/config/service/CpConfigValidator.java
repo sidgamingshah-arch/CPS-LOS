@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -39,9 +40,26 @@ import java.util.TreeSet;
  *       (facility type × counterparty type) — facility type by {@code recordKey}, counterparty type
  *       by the scope declared inside.</li>
  * </ul>
- * The shapes are ADDITIVE, not alternative: a payload carrying both is read as structured with the
- * flat {@code items} appended as a trailing default section, so migrating a record one screen at a
- * time never drops the conditions that have not been moved yet.
+ * The shapes are ADDITIVE, not alternative, at BOTH levels: a payload carrying top-level
+ * {@code items} beside its {@code screens} is read as structured with the flat remainder appended as
+ * a trailing default screen, and a SCREEN carrying {@code items} beside its own {@code sections} is
+ * read as those sections plus one trailing {@link #DEFAULT_SECTION_KEY} section — so migrating a
+ * record one screen, or one section, at a time never drops the conditions that have not been moved
+ * yet. The screen-level case was the second half of the two-answers defect: this side parsed a
+ * screen's own {@code items} only when the screen declared no {@code sections}, while the consumer
+ * parses them unconditionally, so a mixed screen seeded conditions the gate, the review and the
+ * screens tree all omitted — and a mixed screen whose sections were empty was REFUSED here for
+ * declaring "not one usable condition" that the consumer could read perfectly well.
+ *
+ * <h2>One code twice is legal only where the two scopes cannot intersect</h2>
+ * A duplicate condition code is refused because the register keys on code — but that collapse can
+ * only happen for a deal that reaches both declarations. One code declared under an SME-scoped
+ * screen and again under a LARGE_CORPORATE-scoped screen is the obvious (facility type ×
+ * counterparty type) authoring, and no register can ever hold both, so the refusal's stated
+ * consequence was false for it. Both sides now scope the test the same way
+ * ({@link #scopesCanIntersect}); they had to move together, because the consumer's own
+ * template-global de-duplication dropped the later declaration BEFORE narrowing by counterparty and
+ * therefore seeded NOTHING for a deal the surviving declaration did not apply to.
  *
  * <h2>The axes, and the contract decision-service reads them under</h2>
  * {@code mandatory}, {@code editable} and the pre-populate toggle are SEPARATE axes, and
@@ -126,6 +144,9 @@ public class CpConfigValidator {
 
     /** One authoring finding. {@code path} locates it inside the payload; {@code code} is stable. */
     public record Finding(String severity, String code, String path, String message) { }
+
+    /** One declaration of a condition code: the counterparty scope it sits under, and where. */
+    private record CodeScope(Set<String> types, String path) { }
 
     /** One resolved condition, with every axis stated — declared value or documented default. */
     public record ItemView(String screenKey, String sectionKey, String code, String title,
@@ -217,7 +238,10 @@ public class CpConfigValidator {
         }
 
         List<ScreenView> screens = new ArrayList<>();
-        Set<String> codesSeen = new LinkedHashSet<>();      // normalised, across the WHOLE template
+        // Every declaration of every code, with the counterparty scope it was declared under. NOT a
+        // flat set of codes: two declarations of one code collide only where their scopes can both
+        // reach the same deal — see parseItem.
+        Map<String, List<CodeScope>> codeScopes = new LinkedHashMap<>();
         Set<String> screenKeysSeen = new LinkedHashSet<>();
         String shape = hasScreens ? "STRUCTURED" : "FLAT";
 
@@ -235,7 +259,7 @@ public class CpConfigValidator {
                                 "each screen must be an object; got " + typeName(o)));
                         continue;
                     }
-                    ScreenView sv = parseScreen(asMap(raw), path, screenKeysSeen, codesSeen,
+                    ScreenView sv = parseScreen(asMap(raw), path, screenKeysSeen, codeScopes,
                             errors, warnings);
                     if (sv != null) screens.add(sv);
                 }
@@ -251,7 +275,7 @@ public class CpConfigValidator {
                         "'items' must be a list of condition objects; got " + typeName(itemsRaw)));
             } else {
                 List<ItemView> items = parseItems(list, DEFAULT_SCREEN_KEY, DEFAULT_SECTION_KEY,
-                        "items", codesSeen, errors, warnings);
+                        "items", Set.of(), codeScopes, errors, warnings);
                 if (!items.isEmpty() || !hasScreens) {
                     screens.add(new ScreenView(DEFAULT_SCREEN_KEY,
                             hasScreens ? "Unsectioned conditions" : "Conditions precedent",
@@ -321,7 +345,8 @@ public class CpConfigValidator {
     // ============================================================ parsing
 
     private ScreenView parseScreen(Map<String, Object> screen, String path,
-                                   Set<String> screenKeysSeen, Set<String> codesSeen,
+                                   Set<String> screenKeysSeen,
+                                   Map<String, List<CodeScope>> codeScopes,
                                    List<Finding> errors, List<Finding> warnings) {
         String key = str(screen.get("key"));
         if (key == null) {
@@ -343,16 +368,16 @@ public class CpConfigValidator {
         List<SectionView> sections = new ArrayList<>();
         Object sectionsRaw = screen.get("sections");
         Set<String> sectionKeysSeen = new LinkedHashSet<>();
-        if (sectionsRaw == null) {
-            // A screen may carry items directly — one implicit section. Not a refusal: it is a
-            // legal, terser authoring of exactly one section.
-            List<ItemView> items = parseItems(screen.get("items"), norm, DEFAULT_SECTION_KEY,
-                    path + ".items", codesSeen, errors, warnings);
-            sections.add(new SectionView(DEFAULT_SECTION_KEY, title, List.of(), items));
-        } else if (!(sectionsRaw instanceof List<?> list)) {
+        // Whether a sections LIST was declared at all. Not "sections != null": a 'sections' that is
+        // not a list is an error AND leaves the consumer reading the screen's own items (its
+        // `instanceof List` test fails and it falls straight through to them), so this side has to
+        // fall through to them too or the refused payload would be described wrongly on its way out.
+        boolean sectionsDeclared = false;
+        if (sectionsRaw != null && !(sectionsRaw instanceof List<?>)) {
             errors.add(err("SECTIONS_NOT_A_LIST", path + ".sections",
                     "'sections' must be a list of section objects; got " + typeName(sectionsRaw)));
-        } else {
+        } else if (sectionsRaw instanceof List<?> list) {
+            sectionsDeclared = true;
             int i = 0;
             for (Object o : list) {
                 String spath = path + ".sections[" + i + "]";
@@ -390,7 +415,8 @@ public class CpConfigValidator {
                     continue;
                 }
                 List<ItemView> items = parseItems(section.get("items"), norm, snorm,
-                        spath + ".items", codesSeen, errors, warnings);
+                        spath + ".items", effectiveTypes(screenTypes, sectionTypes), codeScopes,
+                        errors, warnings);
                 if (items.isEmpty()) {
                     warnings.add(warn("SECTION_EMPTY", spath,
                             "section '" + skey + "' declares no conditions; it will render as an "
@@ -399,12 +425,50 @@ public class CpConfigValidator {
                 sections.add(new SectionView(snorm, str(section.get("title")), sectionTypes, items));
             }
         }
+
+        // A screen may carry conditions DIRECTLY, and it may do so ALONGSIDE its sections. Read here
+        // unconditionally, and AFTER the sections, because that is exactly what decision-service's
+        // CpTemplateReader does (sections loop, then the screen's own items, then the flat
+        // remainder) — and the order is not cosmetic: it decides which declaration of a colliding
+        // code is the first one, and therefore which one a register ends up holding.
+        //
+        // THE DEFECT THIS IS THE FIX FOR. This branch used to run only when the screen declared no
+        // 'sections' at all, so a screen carrying BOTH gave one governed record two answers in both
+        // directions at once: the consumer seeded the screen-level conditions while the authoring
+        // gate, the checker's review and the screens tree never parsed them (a condition precedent
+        // approved by a checker who could not see it, and a code colliding with a section item never
+        // raised as a duplicate because this side never added it to the code map); and where the
+        // declared sections were empty, this side reached itemCount == 0 and REFUSED the record for
+        // declaring "not one usable condition" — factually false, since the consumer reads one. The
+        // shape is LEGAL (both classes document it as the additive, migrate-one-screen-at-a-time
+        // authoring), so the fix is that this side honours it, not that it refuses it.
+        List<ItemView> direct = parseItems(screen.get("items"), norm, DEFAULT_SECTION_KEY,
+                path + ".items", new LinkedHashSet<>(screenTypes), codeScopes, errors, warnings);
+        if (!sectionsDeclared) {
+            // No sections at all: the terser authoring of exactly one section. The section exists
+            // even when it holds nothing, so an empty screen still reports a section.
+            sections.add(new SectionView(DEFAULT_SECTION_KEY, title, List.of(), direct));
+        } else if (!direct.isEmpty()) {
+            if (!sectionKeysSeen.add(DEFAULT_SECTION_KEY)) {
+                // A declared section already keyed DEFAULT. Both this side and the consumer stamp
+                // screen-level items with the DEFAULT section key, so the two groups merge under one
+                // label. A WARNING and not an error: every condition is still seeded under its own
+                // code, so nothing is lost and nothing is provably wrong — only the grouping reads
+                // as one section where the author wrote two.
+                warnings.add(warn("SCREEN_ITEMS_SHARE_DEFAULT_SECTION", path + ".items",
+                        "screen '" + key + "' declares conditions directly AND a section keyed '"
+                        + DEFAULT_SECTION_KEY + "'; both are stamped with the '" + DEFAULT_SECTION_KEY
+                        + "' section key, so the two groups render and seed as one section"));
+            }
+            sections.add(new SectionView(DEFAULT_SECTION_KEY, "Unsectioned conditions",
+                    List.of(), direct));
+        }
         return new ScreenView(norm, title, screenTypes, List.copyOf(sections));
     }
 
     private List<ItemView> parseItems(Object raw, String screenKey, String sectionKey, String path,
-                                      Set<String> codesSeen, List<Finding> errors,
-                                      List<Finding> warnings) {
+                                      Set<String> scope, Map<String, List<CodeScope>> codeScopes,
+                                      List<Finding> errors, List<Finding> warnings) {
         List<ItemView> out = new ArrayList<>();
         if (raw == null) return out;
         if (!(raw instanceof List<?> list)) {
@@ -421,15 +485,16 @@ public class CpConfigValidator {
                         "each condition must be an object; got " + typeName(o)));
                 continue;
             }
-            ItemView view = parseItem(asMap(rawItem), screenKey, sectionKey, ipath, codesSeen,
-                    errors, warnings);
+            ItemView view = parseItem(asMap(rawItem), screenKey, sectionKey, ipath, scope,
+                    codeScopes, errors, warnings);
             if (view != null) out.add(view);
         }
         return out;
     }
 
     private ItemView parseItem(Map<String, Object> m, String screenKey, String sectionKey,
-                               String path, Set<String> codesSeen, List<Finding> errors,
+                               String path, Set<String> scope,
+                               Map<String, List<CodeScope>> codeScopes, List<Finding> errors,
                                List<Finding> warnings) {
         String code = str(m.get("code"));
         if (code == null) {
@@ -438,13 +503,30 @@ public class CpConfigValidator {
                     + "idempotency check and the drawdown blocker list all key on it"));
             return null;
         }
-        if (!codesSeen.add(code.toUpperCase(Locale.ROOT))) {
+        // DUPLICATE CODE, SCOPED. The register keys on code, so two declarations of one code
+        // collapse — but only for a deal that can reach both. Two screens scoped to counterparty
+        // types that cannot intersect are the obvious (facility type x counterparty type) authoring:
+        // one condition code worded and targeted differently for an SME and for a large corporate.
+        // No deal's register can ever hold both, so the collapse this refusal describes cannot
+        // happen for that shape, and the blanket refusal stated a consequence that was false for it.
+        // The consumer's own de-duplication is scoped the same way, and had to be: template-global
+        // first-declaration-wins dropped the second declaration BEFORE any counterparty narrowing,
+        // so a large-corporate deal seeded NOTHING for a code whose surviving declaration was the
+        // SME-scoped one — the silent drop this gate exists to make impossible.
+        String codeNorm = code.toUpperCase(Locale.ROOT);
+        List<CodeScope> seen = codeScopes.computeIfAbsent(codeNorm, k -> new ArrayList<>());
+        for (CodeScope prior : seen) {
+            if (!scopesCanIntersect(prior.types(), scope)) continue;
             errors.add(err("ITEM_CODE_DUPLICATE", path,
-                    "condition code '" + code + "' is declared more than once in this template; the "
-                    + "register keys on code, so the second condition would be indistinguishable "
-                    + "from the first and silently disappear into it"));
+                    "condition code '" + code + "' is declared here and again at " + prior.path()
+                    + ", and the two declarations both apply to " + overlapText(prior.types(), scope)
+                    + "; the register keys on code, so for such a deal the second condition would be "
+                    + "indistinguishable from the first and silently disappear into it. Declaring "
+                    + "one code twice is legal only where the two counterparty scopes cannot "
+                    + "intersect, so that no deal can ever reach both"));
             return null;
         }
+        seen.add(new CodeScope(Set.copyOf(scope), path));
         String title = str(m.get("title"));
         if (title == null) {
             errors.add(err("ITEM_TITLE_MISSING", path,
@@ -453,10 +535,35 @@ public class CpConfigValidator {
             return null;
         }
 
-        boolean mandatory = bool(m.get("mandatory"), true);
+        // mandatory and editable are TYPE-CHECKED, exactly as prePopulate is below. They were
+        // not, and they are the two axes that ARE the control: `{"editable": 0}` resolved through
+        // the fallback to the permissive editable=true, raised no error AND no warning (declaring
+        // the key suppresses EDITABLE_AXIS_NOT_DECLARED), and shipped an amendable condition under
+        // an author's declaration that it was frozen. A value that is neither a boolean nor the
+        // string spelling of one is provably wrong about the payload alone, which is this gate's
+        // own standard for an error. An explicit null is NOT wrong — it is the axis left undeclared,
+        // and is reported as such.
+        boolean mandatoryDeclared = m.containsKey("mandatory") && m.get("mandatory") != null;
+        Boolean mandatoryValue = mandatoryDeclared ? boolOrNull(m.get("mandatory")) : null;
+        if (mandatoryDeclared && mandatoryValue == null) {
+            errors.add(err("MANDATORY_NOT_BOOLEAN", path,
+                    "condition '" + code + "' declares 'mandatory' as " + typeName(m.get("mandatory"))
+                    + "; it is a boolean. Left to the default it would become a MANDATORY drawdown "
+                    + "blocker that cannot be withdrawn from the register"));
+            return null;
+        }
+        boolean mandatory = mandatoryValue == null || mandatoryValue;
 
-        boolean editableDeclared = m.containsKey("editable");
-        boolean editable = bool(m.get("editable"), DEFAULT_EDITABLE);
+        boolean editableDeclared = m.containsKey("editable") && m.get("editable") != null;
+        Boolean editableValue = editableDeclared ? boolOrNull(m.get("editable")) : null;
+        if (editableDeclared && editableValue == null) {
+            errors.add(err("EDITABLE_NOT_BOOLEAN", path,
+                    "condition '" + code + "' declares 'editable' as " + typeName(m.get("editable"))
+                    + "; it is a boolean. Left to the default it would become editable=true and the "
+                    + "desk could amend the wording an author declared to be the control"));
+            return null;
+        }
+        boolean editable = editableValue == null ? DEFAULT_EDITABLE : editableValue;
 
         boolean populateDeclared = m.containsKey("populateMode") || m.containsKey("prePopulate");
         String populateMode = populateMode(m, path, code, errors);
@@ -622,6 +729,28 @@ public class CpConfigValidator {
         Set<String> out = new LinkedHashSet<>(screenTypes);
         out.retainAll(sectionTypes);
         return out;
+    }
+
+    /**
+     * True when two declared counterparty scopes can both reach one deal. An EMPTY scope is
+     * UNSCOPED — it applies to every counterparty type — so it intersects everything, including
+     * another empty one. This is the test both sides of the record use for a duplicate code, and it
+     * must stay identical to {@code CpTemplateReader}'s.
+     */
+    public static boolean scopesCanIntersect(Set<String> a, Set<String> b) {
+        if (a == null || a.isEmpty() || b == null || b.isEmpty()) return true;
+        for (String t : a) {
+            if (b.contains(t)) return true;
+        }
+        return false;
+    }
+
+    /** How a duplicate-code refusal names the deals that would actually reach both declarations. */
+    private static String overlapText(Set<String> a, Set<String> b) {
+        if (a == null || a.isEmpty() || b == null || b.isEmpty()) return "every counterparty type";
+        Set<String> both = new TreeSet<>(a);
+        both.retainAll(b);
+        return "counterparty type(s) " + both;
     }
 
     /** True when an unscoped-or-matching scope applies to {@code counterpartyType}. */
