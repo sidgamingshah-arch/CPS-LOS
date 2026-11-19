@@ -75,4 +75,7 @@ export const ACTORS = [
   "lie.engineer",
   "portfolio.manager",
   "cro",
+  // Rule-pack sign-off personas (POLICY_APPROVER / MODEL_RISK). demo.user holds neither on purpose.
+  "policy.officer",
+  "model.risk.officer",
 ];

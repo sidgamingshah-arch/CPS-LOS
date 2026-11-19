@@ -2953,3 +2953,75 @@ export const finExtract = {
     return URL.createObjectURL(await res.blob());
   },
 };
+
+// ---- [unit 3b-config] PD calibration import (Auto-scoring → governed RATING_PD_MAP draft) ----
+// config-service pulls a PUBLISHED Auto-scoring revision's grade → PD calibration server-side; the
+// browser never posts a PD. The import lands an INACTIVE, UNSIGNED RATING_PD_MAP draft that a
+// POLICY_APPROVER and a MODEL_RISK approver must both sign (neither the importer nor the revision's
+// upstream authors). Nothing on this path is AI: no model is called, and the screens use no AI chip.
+export type PdCalibrationGrade = { grade: string; pd: number | null; minScore?: number | null };
+export type PdCalibrationPackage = {
+  modelCode: string; revisionId: string; revision: number; revisionHash: string; calibrationHash: string;
+  status: string; superseded: boolean; supersededBy?: string | null; latestCalibrationHash?: string | null;
+  publishesPd: boolean; grades: PdCalibrationGrade[]; entityTypes: string[];
+  createdBy?: string | null; publishedBy?: string | null; publishedAt?: string | null;
+};
+export type PdCalibrationRevision = {
+  revisionId: string; revision: number; configHash: string; createdBy?: string; createdAt?: string;
+  publishedBy?: string; publishedAt?: string; superseded: boolean;
+};
+export type PdCalibrationStatus = {
+  module: string; available: boolean; servesCalibration: boolean | null; baseUrl: string;
+  primaryPath: "AUTOSCORING_IMPORT" | "HAND_AUTHORED_FALLBACK"; message: string;
+  ladder: string[]; governedLadder: string[]; ladderDrift: string[];
+};
+export type RulePackControlReadiness = { signedBy?: string | null; eligible: boolean; reasons: string[] };
+export type RulePackReadiness = {
+  packId: number; code: string; type: string; jurisdiction: string; version: number; active: boolean;
+  fullySignedOff: boolean; basedOnVersion: number | null; headVersion: number; stale: boolean;
+  staleBasis?: "RECORDED" | "VERSION_ORDER_LEGACY" | null; staleReason?: string | null; imported: boolean;
+  calibration?: any; ladder: string[]; validatorProblems: string[]; previewRequired: boolean;
+  previewAckBy?: string | null; previewAckAt?: string | null; previewSha256?: string | null;
+  actor?: string | null; note?: string | null;
+  policy: RulePackControlReadiness; modelRisk: RulePackControlReadiness;
+};
+export type PdCalibrationImportBody = {
+  modelCode: string; revisionId: string; gradeMap: Record<string, string>; jurisdiction: string;
+  expectedRevisionHash?: string; effectiveFrom?: string; code?: string; rationale?: string;
+};
+export type PdCalibrationModel = {
+  modelCode: string; revision: number | null; source: string; gradeCount: number; entityTypes: string[];
+};
+export type PdCalibrationPkg = {
+  calibration: PdCalibrationPackage; ladder: string[]; jurisdictionWide: string;
+  eligibility: { importable: boolean; problems: string[] };
+};
+export const pdCalibration = {
+  status: () => call<PdCalibrationStatus>("/config/api/rulepacks/import/autoscoring/status", "GET"),
+  models: (actor: string) =>
+    call<PdCalibrationModel[]>("/config/api/rulepacks/import/autoscoring/models", "GET", undefined, actor),
+  revisions: (model: string, actor: string) =>
+    call<PdCalibrationRevision[]>(
+      `/config/api/rulepacks/import/autoscoring/models/${encodeURIComponent(model)}/revisions`, "GET", undefined, actor),
+  pkg: (model: string, revisionId: string, actor: string) =>
+    call<PdCalibrationPkg>(
+      `/config/api/rulepacks/import/autoscoring/models/${encodeURIComponent(model)}/revisions/${encodeURIComponent(revisionId)}`,
+      "GET", undefined, actor),
+  importDraft: (body: PdCalibrationImportBody, actor: string) =>
+    call<any>("/config/api/rulepacks/import/autoscoring", "POST", body, actor),
+  readiness: (id: number, actor: string) =>
+    call<RulePackReadiness>(`/config/api/rulepacks/${id}/readiness`, "GET", undefined, actor),
+  // risk-service's read-only Calibration Impact Preview (built by the risk half of step 3b).
+  preview: (packCode: string, version: number, actor: string) =>
+    call<any>(`/risk/api/risk/calibration/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`,
+      "GET", undefined, actor),
+  previewAck: (id: number, actor: string) =>
+    call<any>(`/config/api/rulepacks/${id}/preview-ack`, "POST", undefined, actor),
+  pdStatus: (jurisdiction: string) =>
+    call<{ jurisdiction: string; packCode: string | null; version: number | null; valid: boolean;
+           problems: string[]; calibration?: any }>(
+      `/config/api/rulepacks/pd-calibration/status?jurisdiction=${encodeURIComponent(jurisdiction)}`, "GET"),
+  lookup: (code: string, version: number) =>
+    call<any>(`/config/api/rulepacks/lookup?code=${encodeURIComponent(code)}&version=${version}`, "GET"),
+};
+// ---- end [unit 3b-config]

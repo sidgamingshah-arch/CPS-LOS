@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { config, fmt } from "../api";
+import { config, fmt, pdCalibration, RulePackReadiness } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DatePicker, Field, useAsync } from "../ui";
+import { Badge, Button, Card, DatePicker, DeterministicBadge, Field, HumanBadge, Modal, useAsync } from "../ui";
 import { JsonDiff, NumberInput, PayloadEditor, PayloadView, RationaleBox } from "../config-forms";
+import PdCalibrationImport, { ImpactPreviewModal } from "./PdCalibrationImport";
 
 const TYPES = [
   "CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "LGD_MAP",
@@ -19,6 +20,10 @@ export default function RulePacks() {
   const [rev, setRev] = useState(0);
   const { data: drafts } = useAsync<any[]>(() => config.drafts(), [rev]);
   const [proposing, setProposing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [preview, setPreview] = useState<{ id: number; code: string; version: number } | null>(null);
+  const [readiness, setReadiness] = useState<Record<number, RulePackReadiness>>({});
+  const [pdStatus, setPdStatus] = useState<{ valid: boolean; problems: string[] } | null>(null);
   const reload = () => setRev((r) => r + 1);
   const run = async (fn: () => Promise<any>, ok: string) => {
     try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
@@ -28,6 +33,27 @@ export default function RulePacks() {
     let alive = true;
     Promise.all(TYPES.map((t) => config.pack(active, t).then((p) => [t, p]).catch(() => [t, null])))
       .then((entries) => { if (alive) setPacks(Object.fromEntries(entries as any)); });
+    return () => { alive = false; };
+  }, [active, rev]);
+
+  // Sign-off readiness for the CURRENT actor, per draft: the buttons are disabled with the server's own
+  // reasons (importer, upstream author, missing role, missing preview, STALE) rather than a guess.
+  useEffect(() => {
+    let alive = true;
+    const list = drafts || [];
+    Promise.all(list.map((p: any) => pdCalibration.readiness(p.id, actor).then((r) => [p.id, r]).catch(() => [p.id, null])))
+      .then((entries) => {
+        if (!alive) return;
+        const m: Record<number, RulePackReadiness> = {};
+        for (const [id, r] of entries as any[]) if (r) m[id] = r;
+        setReadiness(m);
+      });
+    return () => { alive = false; };
+  }, [drafts, actor]);
+
+  useEffect(() => {
+    let alive = true;
+    pdCalibration.pdStatus(active).then((s) => { if (alive) setPdStatus(s); }).catch(() => { if (alive) setPdStatus(null); });
     return () => { alive = false; };
   }, [active, rev]);
 
@@ -48,38 +74,81 @@ export default function RulePacks() {
       </Card>
 
       <Card title="Rule-pack lifecycle · dual sign-off"
-        sub="Author a new pack version, then route it through policy + model-risk sign-off. A draft activates and supersedes the prior version only once BOTH controls sign — two distinct humans, neither the author."
-        right={<Button kind="ghost" onClick={() => setProposing((o) => !o)}>{proposing ? "Cancel" : "+ Propose new pack version"}</Button>}>
+        sub="Author a new pack version, then route it through policy + model-risk sign-off. A draft activates and supersedes the prior version only once BOTH controls sign — two distinct humans, neither the author. Sign-offs need a named human: policy needs POLICY_APPROVER, model-risk needs MODEL_RISK; neither may be the author/importer or the upstream author."
+        right={<div className="btnrow">
+          <Button kind="ghost" disabled={!actor} title={!actor ? "Select a named actor first" : undefined}
+            onClick={() => setImporting(true)}>Import PD calibration (Auto-scoring)</Button>
+          <Button kind="ghost" onClick={() => setProposing((o) => !o)}>{proposing ? "Cancel" : "+ Propose new pack version"}</Button>
+        </div>}>
+        <div style={{ marginBottom: 8 }}><HumanBadge label="DUAL SIGN-OFF · POLICY + MODEL RISK" /></div>
         {(drafts || []).length === 0
           ? <div className="muted">No drafts awaiting sign-off.</div>
           : (
           <div className="table-scroll">
           <table>
-            <thead><tr><th>Pack</th><th>Juris · Type</th><th>Ver</th><th>Effective</th><th>Policy</th><th>Model-risk</th><th>Sign off</th></tr></thead>
+            <thead><tr><th>Pack</th><th>Juris · Type</th><th>Ver</th><th>Effective</th><th>Source</th><th>Drafted against</th><th>Impact preview</th><th>Policy</th><th>Model-risk</th><th>Sign off</th></tr></thead>
             <tbody>
-              {(drafts || []).map((p: any) => (
+              {(drafts || []).map((p: any) => {
+                const r = readiness[p.id];
+                const cal = p.payload?.calibration;
+                const isPd = p.type === "RATING_PD_MAP";
+                const policyOk = !!actor && !p.policySignedOffBy && (r ? r.policy.eligible : false);
+                const mrOk = !!actor && !p.modelRiskSignedOffBy && (r ? r.modelRisk.eligible : false);
+                return (
                 <tr key={p.id}>
                   <td><b>{p.code}</b></td>
                   <td className="mono"><small>{p.jurisdiction} · {p.type}</small></td>
                   <td className="mono">v{p.version}</td>
                   <td className="mono"><small>{fmt.date(p.effectiveFrom)}</small></td>
+                  <td><small>{cal ? <>Auto-scoring {cal.modelCode} r{cal.revision}<br />imported by {cal.importedBy}</> : "hand-authored"}</small></td>
+                  <td className="mono"><small>
+                    {p.basedOnVersion == null ? <span title="pre-V2, not recorded">—</span> : `v${p.basedOnVersion}`}
+                    {r?.stale && <> <Badge kind="warn">STALE · head v{r.headVersion}</Badge></>}
+                  </small></td>
+                  <td><small>
+                    {!isPd ? "—" : (
+                      <>
+                        {p.previewAckBy
+                          ? <>recorded by {p.previewAckBy} · {fmt.date(p.previewAckAt)}</>
+                          : <span className="muted">not recorded</span>}
+                        <br />
+                        <button className="btn subtle" style={{ fontSize: 11, padding: "2px 6px" }} disabled={!actor}
+                          onClick={() => setPreview({ id: p.id, code: p.code, version: p.version })}>Open preview</button>
+                      </>
+                    )}
+                  </small></td>
                   <td className="mono"><small>{p.policySignedOffBy || "—"}</small></td>
                   <td className="mono"><small>{p.modelRiskSignedOffBy || "—"}</small></td>
                   <td>
                     <div className="btnrow">
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }} disabled={!!p.policySignedOffBy}
+                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }} disabled={!policyOk}
+                        title={!actor ? "Select a named actor first" : (r?.policy.reasons || []).join("; ")}
                         onClick={() => run(() => config.signoff(p.id, "policy", actor), "Policy sign-off recorded")}>Policy ✓</button>
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }} disabled={!!p.modelRiskSignedOffBy}
+                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }} disabled={!mrOk}
+                        title={!actor ? "Select a named actor first" : (r?.modelRisk.reasons || []).join("; ")}
                         onClick={() => run(() => config.signoff(p.id, "model-risk", actor), "Model-risk sign-off recorded")}>Model-risk ✓</button>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           </div>
         )}
       </Card>
+
+      {importing && (
+        <Modal wide title="Import a PD calibration from Auto-scoring" onClose={() => setImporting(false)}>
+          <PdCalibrationImport jurisdiction={active} actor={actor} activePdPack={packs.RATING_PD_MAP || null}
+            notify={notify} onDone={reload} />
+        </Modal>
+      )}
+
+      {preview && (
+        <ImpactPreviewModal packId={preview.id} packCode={preview.code} version={preview.version} actor={actor}
+          notify={notify} onClose={() => setPreview(null)} onRecorded={reload} />
+      )}
 
       {proposing && (
         <ProposePack jurisdiction={active} actor={actor} notify={notify} packs={packs}
@@ -125,6 +194,22 @@ export default function RulePacks() {
                 <small className="prov">
                   Policy: {pack.policySignedOffBy || "—"} · Model risk: {pack.modelRiskSignedOffBy || "—"}
                 </small>
+                {sel === "RATING_PD_MAP" && pack.payload?.calibration && (
+                  <div style={{ marginTop: 6 }}>
+                    <DeterministicBadge label="PD OF RECORD" />{" "}
+                    <small>
+                      Calibration: Auto-scoring {pack.payload.calibration.modelCode} r{pack.payload.calibration.revision}
+                      {" · "}{pack.payload.calibration.revisionHash} · imported by {pack.payload.calibration.importedBy}
+                      {" · "}upstream {(pack.payload.calibration.upstreamAuthors || []).join(", ")}
+                    </small>
+                  </div>
+                )}
+                {sel === "RATING_PD_MAP" && pdStatus && !pdStatus.valid && (
+                  <div style={{ marginTop: 6 }}>
+                    <Badge kind="warn">OFF-LADDER / PARTIAL</Badge>{" "}
+                    <small>{pdStatus.problems.join("; ")} — rating keeps per-grade behaviour; author a corrected draft</small>
+                  </div>
+                )}
                 <div style={{ marginTop: 10 }}>
                   <div className="sub" style={{ marginBottom: 4 }}>Pack parameters</div>
                   <PayloadView payload={pack.payload} />
@@ -159,14 +244,21 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
   const before = activePack?.payload || null;
   const isEdit = !!activePack;
 
+  // A RATING_PD_MAP's `calibration` object is provenance written ONLY by the Auto-scoring import connector;
+  // the server refuses a hand-made draft that carries one. So cloning an imported pack copies its PDs and
+  // NOT its provenance — the hand-authored fallback must stay usable after an import has activated.
+  const strippedProvenance = type === "RATING_PD_MAP" && !!activePack?.payload?.calibration;
   function cloneActive() {
     if (!activePack) return;
-    setInitial(activePack.payload || {});
+    const p = { ...(activePack.payload || {}) };
+    if (type === "RATING_PD_MAP") delete p.calibration;
+    setInitial(p);
     setResetKey((k) => k + 1);
   }
 
   const submit = async () => {
     setAttempted(true);
+    if (!actor) { notify("Select a named actor first — a rule pack needs a named human maker", true); return; }
     if (!code.trim()) { notify("Pack code required", true); return; }
     if (!effectiveFrom) { notify("Effective-from date required", true); return; }
     if (Object.keys(payloadErrors).length > 0) { notify("Payload must be valid JSON", true); return; }
@@ -200,6 +292,12 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
         <div className="btnrow" style={{ marginBottom: 8 }}>
           <Button kind="subtle" onClick={cloneActive}>Clone from active v{activePack.version}</Button>
           <span className="muted" style={{ fontSize: 11 }}>Prefill the payload from the currently-active pack, then edit.</span>
+          {strippedProvenance && (
+            <span className="muted" style={{ fontSize: 11 }}>
+              Calibration provenance (Auto-scoring {activePack.payload.calibration.modelCode} r{activePack.payload.calibration.revision})
+              is not copied; a hand-authored pack carries none.
+            </span>
+          )}
         </div>
       )}
 
@@ -220,7 +318,9 @@ function ProposePack({ jurisdiction, actor, notify, packs, onDone }:
       <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}
         label={isEdit ? "Change rationale (required)" : "Rationale (optional for a brand-new pack type)"} />
 
-      <Button onClick={submit}>Submit draft for sign-off</Button>
+      <Button onClick={submit} disabled={!actor} title={!actor ? "Select a named actor first" : undefined}>
+        Submit draft for sign-off
+      </Button>
     </Card>
   );
 }
