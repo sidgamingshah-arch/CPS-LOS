@@ -106,3 +106,17 @@ Three of the seven have not been decided and are not guessed here:
   governance vocabulary (`AiBadge` / `HumanBadge` / `DeterministicBadge` / `GovFlow` /
   `ProvenanceBadge`) is the part that must survive any merge: it is how the product states which
   outputs a model touched, and three rounds of this programme went into making those labels true.
+
+---
+
+## Replacement decisions (owner, 2026-11-19): your products replace Helix's counterparts
+
+- **Auto-scoring → answers only.** Auto-scoring (AI-Model-scoring) supplies the per-question answers with evidence and citations behind Risk Lab's auto-score. A named human adopts each answer. Helix's deterministic rating engine stays the grade of record.
+- **AI CAM → Helix figures go in as input.** Helix passes its figures of record to AI CAM as input. Sections that are purely figures stay deterministic, rendered by Helix and never re-typed by a model. AI CAM writes the narrative around them.
+- **Built-ins → delete.** Once a product is wired in, Helix's own counterpart is removed rather than kept as a fallback. If the product is down, that step returns an error (502), not a silent fallback.
+- **FinExtract basis → the analyst picks per deal.** The person adopting a FinExtract run as a batch (D-A1; one run is one batch) chooses consolidated or standalone. The choice is recorded with the adoption.
+
+Blockers found in the products themselves, to be fixed upstream or with a thin sidecar:
+- Auto-scoring only accepts requests from localhost and uses session-cookie sign-in with CSRF.
+- AI CAM's gateway uses port 8080, which is Helix's.
+- None of the three accepts Helix's user identity, so each records a service account. Helix's own audit trail keeps the named human.
