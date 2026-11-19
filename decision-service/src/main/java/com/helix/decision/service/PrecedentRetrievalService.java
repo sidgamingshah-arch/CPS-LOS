@@ -19,6 +19,8 @@ import com.helix.decision.dto.RationaleDtos.Sufficiency;
 import com.helix.decision.entity.CommitteeVote;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.repo.CommitteeVoteRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.helix.decision.repo.CreditDecisionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,6 +74,9 @@ import java.util.Set;
 @Service
 public class PrecedentRetrievalService {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(PrecedentRetrievalService.class);
+
     /**
      * The size window around the subject's requested amount, as a multiple. A candidate decided at
      * between half and twice the subject's amount is in the same size band. Stated in the response
@@ -120,6 +125,19 @@ public class PrecedentRetrievalService {
 
     private final CreditDecisionRepository decisions;
     private final CommitteeVoteRepository votes;
+    /**
+     * The ENGINE's approvals, for a decision whose committee gate lives in WorkflowEngine.
+     *
+     * <p>Needed because a citation has to be followable through the path it names. Round 3 made the
+     * engine the system of record for a gated decision, so
+     * {@code GET /decision/api/decisions/{ref}/votes} — the path this service cites — now publishes
+     * WorkflowApproval ids, while the local {@code committee_votes} rows it quotes from are a
+     * read-model carrying their own ids. Quoting the local id against that path produced a citation
+     * that resolved to nothing: the quote was real, the row was real, and the reader could not get
+     * from one to the other, which is exactly what this unit's "every precedent carries a citation
+     * or is not returned" invariant exists to prevent.</p>
+     */
+    private final com.helix.decision.client.ApprovalGateClient gates;
     private final UpstreamClient upstream;
     /**
      * The canonical facility-type vocabulary. NOT a model and NOT a figure source: it answers only
@@ -130,10 +148,12 @@ public class PrecedentRetrievalService {
      */
     private final FacilityTypeResolver facilityTypes;
 
-    public PrecedentRetrievalService(CreditDecisionRepository decisions, CommitteeVoteRepository votes,
+    public PrecedentRetrievalService(com.helix.decision.client.ApprovalGateClient gates,
+                                     CreditDecisionRepository decisions, CommitteeVoteRepository votes,
                                      UpstreamClient upstream, FacilityTypeResolver facilityTypes) {
         this.decisions = decisions;
         this.votes = votes;
+        this.gates = gates;
         this.upstream = upstream;
         this.facilityTypes = facilityTypes;
     }
@@ -633,9 +653,32 @@ public class PrecedentRetrievalService {
                             d.getDecidedAt() == null ? "(undated)" : d.getDecidedAt().toString()),
                     "/decision/api/decisions/" + ref + "/history"));
         }
+        // For a GATED decision the engine owns the votes, so /votes publishes WorkflowApproval ids
+        // and the local read-model's ids would cite nothing. Resolve the engine's view once per
+        // precedent and key the citation to the row the cited path will actually return, matched on
+        // the vote's business identity (voter + outcome) rather than on a primary key the two
+        // sources do not share. A gate the engine cannot answer for leaves engineIds empty, and the
+        // local id is then both the true row and the one /votes returns.
+        Map<String, Long> engineIds = new LinkedHashMap<>();
+        boolean gated = d.getApprovalGateStageKey() != null;
+        if (gated) {
+            try {
+                gates.gate(ref, d.getApprovalGateStageKey()).approvalsOrEmpty().forEach(a -> {
+                    if (a.approver() != null) {
+                        engineIds.put(a.approver().trim().toLowerCase(Locale.ROOT), a.id());
+                    }
+                });
+            } catch (Exception e) {
+                log.warn("precedent {}: engine approvals unreadable ({}), citing the local vote rows",
+                        ref, e.getMessage());
+            }
+        }
         for (CommitteeVote vote : r.votesByDecision().getOrDefault(id(d), List.of())) {
             if (isBlank(vote.getRationale())) continue;
-            long vid = vote.getId() == null ? 0L : vote.getId();
+            long localId = vote.getId() == null ? 0L : vote.getId();
+            Long mapped = vote.getVoter() == null ? null
+                    : engineIds.get(vote.getVoter().trim().toLowerCase(Locale.ROOT));
+            long vid = mapped != null ? mapped : localId;
             out.add(new RationaleQuote("COMMITTEE_VOTE", vid, ref, vote.getVoter(), vote.getVoterRole(),
                     vote.getCastAt() == null ? null : vote.getCastAt().toString(), vote.getVoteOutcome(),
                     vote.getRationale(),

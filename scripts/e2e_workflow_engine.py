@@ -220,6 +220,34 @@ SEG2 = "GATETEST"
 CODE2 = f"workflow_gatetest_{SUF}"
 PROPOSER = f"gate.proposer.{SUF}"
 A1, A2, A3 = f"gate.alice.{SUF}", f"gate.bob.{SUF}", f"gate.carol.{SUF}"
+# The convener ADVANCES the instance, and advance() is now role-gated by
+# ProtectedAction.WORKFLOW_ADVANCE (previously declared in helix-common and enforced nowhere). So
+# the convener has to actually HOLD a permitted role, authored through the governed ACTOR_ROLE
+# master with maker != checker like every other master gate in this suite set — not dodged by
+# borrowing an actor that happens to be allowed.
+#
+# This matters for the assertion at the end of section 8 specifically: "with the gate satisfied,
+# the same advance now succeeds" is a BOTH-DIRECTIONS control, proving the three earlier refusals
+# were about the OPEN GATE and not about the stage being unreachable. A role-403 there would look
+# like a pass-shaped failure — the advance still refused, but for an unrelated reason — so the
+# control would quietly stop controlling anything.
+CONVENER = f"gate.convener.{SUF}"
+
+
+def seed_convener_principal():
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": CONVENER,
+                    "payload": {"displayName": f"Gate convener {SUF}", "roles": ["CREDIT_OPS"]}},
+                   actor="gate.actor.maker")
+    rec = must(st, rec, "submit the convener ACTOR_ROLE record")
+    st, ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve",
+                  actor="gate.actor.checker")
+    must(st, ok, "approve the convener ACTOR_ROLE record")
+    st, inv = call("POST", "/workflow/api/governance/rbac/cache/invalidate")
+    must(st, inv, "invalidate the workflow-service ACTOR_ROLE cache")
+
+
+seed_convener_principal()
 
 print("== 7. Seed a second pack: a gate host with humanGate=false and a successor ==")
 stages2 = [
@@ -274,12 +302,12 @@ st, _ = call("POST", "/workflow/api/workflow/instances",
 must(st, _, "materialise GAPP1")
 
 print("== 7a. A gate may not be opened on a parallel-group stage (a sibling join would retire it) ==")
-st, err = open_gate(GAPP1, "PAR_X", 2, PROPOSER, "wf.convener")
+st, err = open_gate(GAPP1, "PAR_X", 2, PROPOSER, CONVENER)
 check("gate on a parallelGroup stage -> 400 (a satisfied sibling join would SKIP it)",
       st == 400 and "parallel group" in str(err).lower(), f"{st} {err}")
 # BOTH DIRECTIONS — the refusal above is about the parallel group, not about gates being
 # unopenable: the very next call opens one on a stage outside any group.
-st, g0 = open_gate(GAPP1, "BOARD", 2, PROPOSER, "wf.convener")
+st, g0 = open_gate(GAPP1, "BOARD", 2, PROPOSER, CONVENER)
 g0 = must(st, g0, "open gate on BOARD")
 check("gate opens on a non-parallel stage: armed, quorum 2, proposer excluded, 0 approvals",
       g0["armed"] is True and g0["quorum"] == 2 and g0["excludedActor"] == PROPOSER
@@ -291,7 +319,7 @@ ungated = gate(GAPP1, "AFTER")
 check("a stage with no gate reports armed=false / quorum 0 (so armed discriminates)",
       ungated["armed"] is False and ungated["quorum"] == 0 and ungated["satisfied"] is False,
       str({k: ungated.get(k) for k in ("armed", "quorum", "satisfied")}))
-st, g0b = open_gate(GAPP1, "BOARD", 2, PROPOSER, "wf.convener")
+st, g0b = open_gate(GAPP1, "BOARD", 2, PROPOSER, CONVENER)
 g0b = must(st, g0b, "re-open identical gate")
 check("re-opening a gate on identical terms is idempotent (still 1 round, 0 approvals)",
       g0b["quorum"] == 2 and g0b["approvals"] == 0 and g0b["entryStamp"] == g0["entryStamp"],
@@ -299,16 +327,16 @@ check("re-opening a gate on identical terms is idempotent (still 1 round, 0 appr
 
 print("== 7b. No single-actor path may close an open gate (advance / record / skip-past) ==")
 st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
-               {"stageKey": "BOARD", "note": "just advance it"}, actor="wf.convener")
+               {"stageKey": "BOARD", "note": "just advance it"}, actor=CONVENER)
 check("advance() on the gate stage -> 409 while the quorum is unmet", st == 409, f"{st} {err}")
 st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/stages/BOARD/record",
-               {"note": "assert it happened"}, actor="wf.convener")
+               {"note": "assert it happened"}, actor=CONVENER)
 check("record() on the gate stage -> 409 while the quorum is unmet", st == 409, f"{st} {err}")
 # THE SKIP-PAST TWIN. BOARD has humanGate=false, so the pre-existing ordering guard does NOT fire
 # here: with the gate check deleted this advance SUCCEEDS and marks BOARD SKIPPED, retiring the
 # committee without a single vote. That is exactly the failure this assertion exists to catch.
 st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
-               {"stageKey": "AFTER", "note": "skip the board"}, actor="wf.convener")
+               {"stageKey": "AFTER", "note": "skip the board"}, actor=CONVENER)
 check("advance() PAST the gate to a later stage -> 409 (the gate is not humanGate'd, so only the"
       " quorum guard can refuse this)", st == 409, f"{st} {err}")
 by2, _ = view(GAPP1)
@@ -337,7 +365,7 @@ check("a DECLINE is RECORDED but does not count toward quorum (0 approvals, 1 di
       str({k: d1.get(k) for k in ("approvals", "dissents", "satisfied", "stageStatus")}))
 st, err = approve(GAPP1, "BOARD", A1)
 check("the same actor cannot vote twice in a round -> 403", st == 403, f"{st} {err}")
-st, err = open_gate(GAPP1, "BOARD", 3, PROPOSER, "wf.convener")
+st, err = open_gate(GAPP1, "BOARD", 3, PROPOSER, CONVENER)
 check("the gate's terms cannot be changed once the round has a vote -> 409", st == 409, f"{st} {err}")
 
 st, v1 = approve(GAPP1, "BOARD", A2, role="BOARD_MEMBER")
@@ -346,7 +374,7 @@ check("an APPROVE DOES count (1 of 2) — so the DECLINE result above is a real 
       v1["approvals"] == 1 and v1["dissents"] == 1 and v1["satisfied"] is False,
       str({k: v1.get(k) for k in ("approvals", "dissents", "satisfied")}))
 st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
-               {"stageKey": "AFTER", "note": "one vote is surely enough"}, actor="wf.convener")
+               {"stageKey": "AFTER", "note": "one vote is surely enough"}, actor=CONVENER)
 check("a PARTIAL quorum still refuses the skip-past (1 of 2 is not satisfied)", st == 409, f"{st} {err}")
 
 print("== 7e. Quorum met -> the STAGE completes and the lifecycle moves, through the same helper ==")
@@ -367,7 +395,7 @@ check("no approval is accepted once the gate has closed -> 409", st == 409, f"{s
 # BOTH DIRECTIONS on the skip-past guard: the advance refused three times above now succeeds,
 # so the refusals were about the OPEN gate and not about this stage being unreachable.
 st, adv_ok = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
-                  {"stageKey": "AFTER", "note": "board satisfied"}, actor="wf.convener")
+                  {"stageKey": "AFTER", "note": "board satisfied"}, actor=CONVENER)
 check("with the gate satisfied, the same advance now succeeds (200)", st == 200, f"{st} {adv_ok}")
 st, hist = call("GET", f"/workflow/api/workflow/instances/{GAPP1}/approval-gates/BOARD/history")
 hist = must(st, hist, "gate history")
@@ -383,16 +411,16 @@ GAPP2 = f"GATE-APP2-{SUF}"
 st, _ = call("POST", "/workflow/api/workflow/instances",
              {"applicationReference": GAPP2, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
 must(st, _, "materialise GAPP2")
-st, g2 = open_gate(GAPP2, "BOARD", 2, PROPOSER, "wf.convener")
+st, g2 = open_gate(GAPP2, "BOARD", 2, PROPOSER, CONVENER)
 g2 = must(st, g2, "open gate GAPP2")
 stamp_before = g2["entryStamp"]
 
 st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/stages/BOARD/block",
-             {"reason": "chair unavailable"}, actor="wf.convener")
+             {"reason": "chair unavailable"}, actor=CONVENER)
 must(st, _, "block the gate stage")
 st, err = approve(GAPP2, "BOARD", A1)
 check("a BLOCKED committee refuses approvals -> 409", st == 409, f"{st} {err}")
-st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/stages/BOARD/unblock", actor="wf.convener")
+st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/stages/BOARD/unblock", actor=CONVENER)
 must(st, _, "unblock the gate stage")
 st, ok = approve(GAPP2, "BOARD", A1)
 ok = must(st, ok, "approve after unblock")
@@ -401,11 +429,11 @@ check("UNBLOCKING resumes voting with the round intact (1 approval, same entry)"
       f"{ok.get('approvals')} stamp={ok.get('entryStamp')} vs {stamp_before}")
 
 st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/send-back",
-             {"toStageKey": "PREP", "note": "re-work before the board sits"}, actor="wf.convener")
+             {"toStageKey": "PREP", "note": "re-work before the board sits"}, actor=CONVENER)
 must(st, _, "send the committee back")
 st, err = approve(GAPP2, "BOARD", A2)
 check("after a SEND-BACK the committee cannot vote until it is re-convened -> 409", st == 409, f"{st} {err}")
-st, g2b = open_gate(GAPP2, "BOARD", 2, PROPOSER, "wf.convener")
+st, g2b = open_gate(GAPP2, "BOARD", 2, PROPOSER, CONVENER)
 g2b = must(st, g2b, "re-convene after send-back")
 check("re-convening starts a NEW round at 0 approvals with a new entry stamp",
       g2b["approvals"] == 0 and g2b["dissents"] == 0 and g2b["entryStamp"] != stamp_before,
@@ -423,7 +451,7 @@ check("the fresh round accepts an approval (1 of 2) and does not inherit the old
       g2c["approvals"] == 1 and g2c["satisfied"] is False, str(g2c.get("approvals")))
 
 st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/withdraw",
-             {"note": "deal pulled"}, actor="wf.convener")
+             {"note": "deal pulled"}, actor=CONVENER)
 must(st, _, "withdraw the instance")
 st, err = approve(GAPP2, "BOARD", A3)
 check("a WITHDRAWN instance refuses approvals -> 409 (the committee dies with the deal)",
@@ -435,7 +463,7 @@ st, _ = call("POST", "/workflow/api/workflow/instances",
              {"applicationReference": GAPP3, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
 must(st, _, "materialise GAPP3")
 # AUTO_GATE declares autoAdvanceAfterHours=0, so a sweep would move it the moment it is entered.
-st, g3 = open_gate(GAPP3, "AUTO_GATE", 2, PROPOSER, "wf.convener")
+st, g3 = open_gate(GAPP3, "AUTO_GATE", 2, PROPOSER, CONVENER)
 g3 = must(st, g3, "open gate on the auto-advancing stage")
 st, sweep1 = call("POST", "/workflow/api/workflow/auto-movement/sweep", {}, actor="engine.sweep")
 must(st, sweep1, "auto-movement sweep 1")
