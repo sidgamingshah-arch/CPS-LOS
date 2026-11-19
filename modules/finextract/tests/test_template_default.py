@@ -108,10 +108,21 @@ def _stored(run_id: str) -> tuple:
 
 # --- the default -----------------------------------------------------------------------------------
 
-def test_a_run_that_pins_nothing_is_refused_when_several_templates_are_configured(client):
+def _named_default(monkeypatch, key: str) -> None:
+    """Pin ``[extraction] default_template_key`` for one test. The CPS copy's config.toml names
+    one (``output_csv_indas_v1``); a test about either rule says which it is about rather than
+    inherit whichever way the deployment points."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings().extraction, "default_template_key", key)
+
+
+def test_a_run_that_pins_nothing_is_refused_when_several_templates_are_configured(client,
+                                                                                   monkeypatch):
     """NO FALLBACK TO THE NEWEST TEMPLATE. The shipped data puts three templates in force, so an
     unpinned run has no single default — it is refused with a plain error naming them, rather than
-    laid out on whichever template was stored last."""
+    laid out on whichever template was stored last. (With no deployment-named default.)"""
+    _named_default(monkeypatch, "")
     _publish_template(client, "my_csv_spread", name="My CSV spread")
     doc_id = client.post("/api/v1/documents",
                          files={"file": ("bs.pdf", make_unmapped_row_pdf(),
@@ -124,16 +135,58 @@ def test_a_run_that_pins_nothing_is_refused_when_several_templates_are_configure
     assert "Choose a template" in detail["message"]
 
 
-def test_an_unconfigured_template_published_last_is_not_the_default(client):
+def test_an_unconfigured_template_published_last_is_not_the_default(client, monkeypatch):
     """The template stored LAST used to be every unpinned run's spread. A template with no line-item
     set in force cannot be mapped against, so it is never the default."""
     from app.api.routes.extractions import resolve_template_id
     from app.db.base import SessionLocal
 
+    _named_default(monkeypatch, "")
     _publish_template(client, "first_spread")
     _publish_template(client, "second_spread")
     with SessionLocal() as session:
         assert resolve_template_id(session, None, None) is None
+
+
+def test_a_named_default_template_decides_an_unpinned_run(client, monkeypatch):
+    """``[extraction] default_template_key`` names the template an unpinned run uses when several
+    have a set in force — the CPS copy ships ``output_csv_indas_v1`` — so a fresh install's first
+    run is not refused, and the run, the template list and the configuration all agree on it."""
+    from app.api.routes.extractions import resolve_template_id
+    from app.db.base import SessionLocal
+    from app.db.models import TemplateVersion
+
+    _named_default(monkeypatch, "output_csv_indas_v1")
+    _publish_template(client, "unconfigured_newest")
+    with SessionLocal() as session:
+        tid = resolve_template_id(session, None, None)
+        assert session.get(TemplateVersion, tid).template_key == "output_csv_indas_v1"
+    defaults = [r for r in client.get("/api/v1/templates").json() if r.get("is_default")]
+    assert [r["id"] for r in defaults] == [tid]
+
+    doc_id = client.post("/api/v1/documents",
+                         files={"file": ("bs.pdf", make_unmapped_row_pdf(),
+                                         "application/pdf")}).json()["id"]
+    r = client.post(f"/api/v1/documents/{doc_id}/extractions", json={})
+    assert r.status_code == 202, r.text
+    assert r.json()["rulebook"]["target_template_key"] == "output_csv_indas_v1"
+    col, opt, key = _stored(r.json()["run_id"])
+    assert col == opt == tid and key == "output_csv_indas_v1"
+
+
+def test_a_named_default_with_no_set_in_force_is_said_not_used(client, monkeypatch):
+    """A named default that no line-item set targets is never a default nothing maps against: the
+    rule underneath applies unchanged, and the refusal names the key that could not be used."""
+    _named_default(monkeypatch, "no_such_template_v1")
+    doc_id = client.post("/api/v1/documents",
+                         files={"file": ("bs.pdf", make_unmapped_row_pdf(),
+                                         "application/pdf")}).json()["id"]
+    r = client.post(f"/api/v1/documents/{doc_id}/extractions", json={})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["error"] == "template_required"
+    assert detail["default_template_key"] == "no_such_template_v1"
+    assert "no_such_template_v1" in detail["message"]
 
 
 def test_the_one_configured_template_is_the_default(client, monkeypatch):

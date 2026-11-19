@@ -19,6 +19,10 @@ dependencies = [
     "rapidfuzz>=3.6",
     "pymupdf>=1.24",
     "openpyxl>=3.1",
+    # Imported at module level by the bedrock_gateway and openai adapters, which register at
+    # startup whatever provider is selected — so a core install without it cannot boot. It was
+    # only reachable through the `dev` extra.
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]

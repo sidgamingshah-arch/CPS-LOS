@@ -2,17 +2,45 @@
 
 FastAPI application + the document-extraction pipeline.
 
+## Running inside CPS
+
+CPS runs this module as a built-in service on `127.0.0.1:8091`; its gateway routes `/finextract/**`
+here with the first segment stripped, so the API is `/finextract/api/v1/...` through the gateway and
+`/api/v1/...` here, with `GET /health` → `{"status":"ok","module":"finextract",...}`.
+
+```bash
+modules/finextract/cps-run.sh start    # venv at .venv (core deps only) on first use; waits for health
+modules/finextract/cps-run.sh status   # exit 0 running, 3 stopped
+modules/finextract/cps-run.sh health   # exit 0 only when /health answers
+modules/finextract/cps-run.sh stop
+```
+
+Log `/tmp/cps-finextract.log`, pid `/tmp/cps-finextract.pid`; the SQLite database and object store
+live in `${HELIX_DATA_DIR:-<repo>/data}/finextract/` (`FINEX_DATABASE_URL`, `FINEX_OBJECT_STORE_ROOT`).
+
+- **Identity.** The script starts the process with `CPS_EMBEDDED=1`: a request carrying `X-Actor` is
+  that principal, with no session login (CPS's own trust model). Its role comes from `X-CPS-Roles`
+  (comma list; the first that maps through `[cps.role_map]` decides), else `[cps] default_role`
+  (`analyst`). A valid FinExtract session still outranks the header, and without `CPS_EMBEDDED` the
+  header is ignored. The actor owns its uploads and is recorded on every run and audit entry.
+- **Offline defaults.** `config.toml` ships the `stub` LLM (no model call; the deterministic route)
+  with TLS verification on, and the `stub` OCR engine (text-layer PDFs only). A real provider is
+  switched on only in the gitignored `config.local.toml` (see `config.local.example.toml`).
+- **Template.** Four templates ship with a line-item set in force, so `[extraction]
+  default_template_key = "output_csv_indas_v1"` names the one an unpinned run uses; a pin still wins.
+
 ## Install & run
 
 ```bash
 pip install -e ".[dev,pdf,cjk]"
-export LLM_GATEWAY_TOKEN=...      # the CRISIL LLM gateway key (or LLM_GATEWAY_TOKEN=... in .env)
 pytest -q
 uvicorn app.main:app --reload
 ```
 
-On Windows, `Start-FinEx.bat` at the repository root does all of this, and starts the web app.
-The LLM gateway, model and address ship in `config.toml` `[llm]` — see the root README.
+The CPS copy ships the offline `stub` LLM. To use a real provider, set `provider`, `base_url` and
+`model` in `config.local.toml` (`[llm]`) and put the key in the variable `api_key_env` names
+(`LLM_GATEWAY_TOKEN`, or a line in the gitignored `.env`). The source repository's `Start-FinEx.bat`
+and web app are not part of the CPS copy.
 
 ## Scanned pages: offline OCR with Docling
 
@@ -96,7 +124,7 @@ tests/                 Unit/golden tests + synthetic fixture generators
 |---|---|---|
 | `FINEX_DATABASE_URL` | `sqlite:///./finex.db` | Postgres URL in prod |
 | `FINEX_OBJECT_STORE_BACKEND` | `local` | `local` / `s3` / `minio` |
-| `FINEX_OCR__ENGINE` | `docling` | OCR for scanned pages: `docling` / `azure` / `paddleocr` / `stub` |
+| `FINEX_OCR__ENGINE` | `stub` (CPS copy) | OCR for scanned pages: `docling` / `azure` / `paddleocr` / `stub` |
 
 **The LLM is not an env var.** It is defined in one place, `config.toml`'s `[llm]` table; only
 its API key comes from the environment (or `.env`), under the name `[llm].api_key_env` gives.

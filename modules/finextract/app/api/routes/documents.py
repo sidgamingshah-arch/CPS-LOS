@@ -3892,7 +3892,8 @@ def get_document_analysis(document_id: str, locale: str = Depends(output_locale)
 @router.post("/{document_id}/credit-narrative",
              dependencies=[Depends(require(Permission.ANALYSIS_RUN)), Depends(authorized_document)])
 def run_credit_narrative_endpoint(document_id: str, locale: str = Depends(output_locale),
-                                  session: Session = Depends(db)) -> dict:
+                                  session: Session = Depends(db),
+                                  principal: Principal = Depends(current_principal)) -> dict:
     """Generate an LLM credit narrative that rationalises the deterministic credit view.
 
     The numbers stay deterministic — the model is given the already-computed stance, rating
@@ -3945,7 +3946,7 @@ def run_credit_narrative_endpoint(document_id: str, locale: str = Depends(output
         audit_svc.record(document_id, audit_svc.AuditEntry(
             run_id=run_id, entity=entity, action="credit_narrative", provider=provider_id,
             model=settings.llm.model, input_tokens=None, output_tokens=None, status="failed",
-            duration_ms=audit_svc.elapsed_ms(began)))
+            duration_ms=audit_svc.elapsed_ms(began), actor=principal.username))
         raise HTTPException(status_code=502, detail=f"Credit narrative failed: {exc}") from exc
 
     model = meta.get("model", settings.llm.model)
@@ -3953,7 +3954,7 @@ def run_credit_narrative_endpoint(document_id: str, locale: str = Depends(output
         run_id=run_id, entity=entity, action="credit_narrative", provider=provider_id,
         model=model, input_tokens=meta.get("input_tokens"),
         output_tokens=meta.get("output_tokens"), status="succeeded",
-        duration_ms=audit_svc.elapsed_ms(began)))
+        duration_ms=audit_svc.elapsed_ms(began), actor=principal.username))
 
     # Persist the narrative on the run so the Excel/JSON export can fold it in, with the digest of
     # the figures it was written from: once they change, it is withheld (`_narrative_in_force`).
@@ -4583,7 +4584,8 @@ def _audit_correction(document_id: str, run, event: dict) -> None:
     audit.record(document_id, audit.AuditEntry(
         run_id=f"{run.id}:correction:{event['seq']}"[:128], entity=event["slot"][:255],
         action=f"correction_{event['action']}", provider="", model="",
-        input_tokens=None, output_tokens=None, status="succeeded"))
+        input_tokens=None, output_tokens=None, status="succeeded",
+        actor=str(event.get("by") or "")))
 
 
 @router.patch("/{document_id}/line-items/{canonical_key:path}",

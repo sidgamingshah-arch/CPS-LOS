@@ -21,20 +21,23 @@ def test_the_shipped_default_and_the_code_fallback_name_the_same_model():
 
     shipped = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "config.toml").read_text(encoding="utf-8"))["llm"]
-    # The deployment reaches the model through the CRISIL LLM gateway's Bedrock invoke route, and
-    # config.toml ships that gateway, so a machine supplies only the key. What this test is FOR is
-    # unchanged by that: whatever the default is, the file and the code must agree on it.
-    assert shipped["provider"] == "bedrock_gateway"
-    assert shipped["model"] == "us.anthropic.claude-opus-4-7"
-    assert shipped["base_url"] == "https://llmgateway.crisil.local/api/bedrock"
+    # The CPS copy ships the offline stub — no model, no address, TLS verified — and a real provider
+    # is switched on only in a machine's config.local.toml. (The source repository shipped its
+    # owner's internal gateway here.) What this test is FOR is unchanged by that: whatever the
+    # default is, the file and the code must agree on it.
+    assert shipped["provider"] == "stub"
+    assert shipped["model"] == ""
+    assert shipped["base_url"] == ""
     assert shipped["api_key_env"] == "LLM_GATEWAY_TOKEN"
+    assert shipped["disable_ssl_verify"] is False
 
     # And the code's own fallback agrees, so a deployment without config.toml lands in the same
-    # place. Asserted against the same three values rather than restated, so the pair cannot
-    # drift apart with both halves of this test still passing.
+    # place. Asserted against the same values rather than restated, so the pair cannot drift apart
+    # with both halves of this test still passing.
     d = LlmSettings()
-    assert (d.provider, d.model, d.api_key_env) == (
-        shipped["provider"], shipped["model"], shipped["api_key_env"])
+    assert (d.provider, d.model, d.base_url, d.api_key_env, d.disable_ssl_verify) == (
+        shipped["provider"], shipped["model"], shipped["base_url"], shipped["api_key_env"],
+        shipped["disable_ssl_verify"])
     # The KEY is never configuration — only the name of the variable holding it, so a credential
     # cannot reach the database or a settings export.
     assert not hasattr(d, "api_key")

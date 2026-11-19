@@ -593,7 +593,7 @@ def get_audit(project_id: str) -> dict:
 
 @router.post("/{project_id}/analysis",
              dependencies=[Depends(require(Permission.ANALYSIS_RUN))])
-def run_project_analysis(project_id: str) -> dict:
+def run_project_analysis(project_id: str, principal=Depends(current_principal)) -> dict:
     """Run a live LLM financial analysis via the configured provider and record it to
     the audit log with the model's input/output token usage. The run id is derived from
     the entity name + timestamp. Analyst-driven (analysts/reviewers/admin)."""
@@ -615,7 +615,7 @@ def run_project_analysis(project_id: str) -> dict:
         audit_svc.record(project_id, audit_svc.AuditEntry(
             run_id=run_id, entity=entity, action="analysis", provider=provider_id,
             model=settings.llm.model, input_tokens=None, output_tokens=None, status="failed",
-            duration_ms=audit_svc.elapsed_ms(began),
+            duration_ms=audit_svc.elapsed_ms(began), actor=principal.username,
         ))
         raise HTTPException(status_code=502, detail=detail)
 
@@ -633,7 +633,7 @@ def run_project_analysis(project_id: str) -> dict:
         run_id=run_id, entity=entity, action="analysis", provider=provider_id,
         model=meta.get("model", settings.llm.model),
         input_tokens=meta.get("input_tokens"), output_tokens=meta.get("output_tokens"),
-        status="succeeded", duration_ms=audit_svc.elapsed_ms(began),
+        status="succeeded", duration_ms=audit_svc.elapsed_ms(began), actor=principal.username,
     ))
     return {"entry": entry.to_dict(), "result": result.model_dump(mode="json")}
 
@@ -694,6 +694,7 @@ def submit_for_review(project_id: str, document_id: str | None = Query(default=N
         provider="—", model="—", input_tokens=None, output_tokens=None, status="succeeded",
         # No duration: handing output to a reviewer is an instant, not an interval. None renders as
         # "—" rather than "0 ms", which would read as a measured run that took no time.
+        actor=principal.username,
     ))
     return {"ok": True, "entry": entry.to_dict()}
 
