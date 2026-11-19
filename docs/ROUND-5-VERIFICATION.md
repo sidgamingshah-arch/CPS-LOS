@@ -79,7 +79,7 @@ verbatim-in-substance so the next round starts from them:
 - **KD-known-defects** — For every CPT row written before the fix, the change brings back the over-claim it was meant to close. Those rows persisted 'ai:cpt-generator' unconditionally, no migration corrects them, and the GovFlow lane and Full-CPT chip now follow that false column.
 - **KD-known-defects** — The flags are asserted on only two of the three branches. On the configured-but-failing branch, none of the seven published llmDrafted fields, nor CPT generatedBy, is asserted. So a regression to a configuration-derived flag would pass every KD assertion.
 - **R3-committee-workflow** — For a gated decision, /votes and the gate are tied to the stage's CURRENT entry, not to the round that decided the decision. A send-back that passes back over APPROVAL after the decision empties the sanction record's votes and leaves the lifecycle stuck at a re-armed gate that nothing can feed.
-- **R3-committee-workflow** — The cursor can leapfrog an open gate. openApprovalGate moves the cursor forward but leaves earlier stages open, and the helper that moves the cursor after a stage completes only looks for PENDING stages. Advancing the last pre-approval stage therefore enters DOCUMENTATION (and mints a cad.queue task) while the committee is still voting, and record() can then walk the instance to COMPLETED with the gate open. This is a fifth site of the 'guard is a class' defect, and it is unguarded.
+- **R3-committee-workflow** — **FIXED `595db3e`** (e2e_workflow_engine §7j, both directions) — The cursor can leapfrog an open gate. openApprovalGate moves the cursor forward but leaves earlier stages open, and the helper that moves the cursor after a stage completes only looks for PENDING stages. Advancing the last pre-approval stage therefore enters DOCUMENTATION (and mints a cad.queue task) while the committee is still voting, and record() can then walk the instance to COMPLETED with the gate open. This is a fifth site of the 'guard is a class' defect, and it is unguarded.
 - **R3-committee-workflow** — For a committee decision routed before this change and still in flight, the first post-deploy vote discards the locally recorded votes. Those votes then disappear from /votes, the same member can vote again, and the code comment describes a cause that cannot happen.
 - **R3-committee-workflow** — The convergence branch ('the gate is already satisfied, so finalise') ignores the caller's requested outcome, the instance status and the router exclusion. It records the caller as the human who finalised and applies the caller's CPs and rationale. The trigger does not have to be malicious: an HTTP timeout after the engine has committed is enough.
 
@@ -89,7 +89,8 @@ verbatim-in-substance so the next round starts from them:
 
 ## Gate
 
-Final regression at `faad619` (code identical to `f58d022`): **141 suites · 8048 assertions · 0 failures**, fresh stack, database
-verified empty through the API after startup. Migration harnesses against the populated tables:
-flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. Report `20261119T051709` is a
-labelled MIXED RUN (scripts edited mid-run) and is not a gate.
+Final regression at `595db3e`: **141 suites · 8050 assertions · 0 failures**, fresh stack, database
+verified empty through the API after startup. Migration harnesses against the populated tables, at
+the same commit: flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. (Earlier gate at
+`faad619`: 141 · 8048 · 0.) Report `20261119T051709` is a labelled MIXED RUN (scripts edited
+mid-run) and is not a gate.
