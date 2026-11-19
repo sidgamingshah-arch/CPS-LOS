@@ -122,6 +122,21 @@ public final class ActorIdentity {
     }
 
     /**
+     * True for a NON-HUMAN service principal: an absent name, {@code system} / {@code engine}, or a
+     * dotted child of either ({@code system.*} / {@code engine.*}), compared case-insensitively on
+     * the canonical form. This is the platform's existing name rule (workflow-service's
+     * {@code ActorTypeResolver.isSystemPrincipal}), lifted here so a second copy cannot drift; that
+     * resolver should delegate to this method when it next changes (open item, P0-3c). It is a NAME
+     * rule only: a full principal kind (HUMAN / SERVICE / AI_AGENT) does not exist yet.
+     */
+    public static boolean isSystemPrincipal(String actor) {
+        if (isAbsent(actor)) return true;
+        String a = canonicalise(actor).toLowerCase(java.util.Locale.ROOT);
+        return a.equals("system") || a.equals("engine")
+                || a.startsWith("system.") || a.startsWith("engine.");
+    }
+
+    /**
      * True when two actor names denote the same person once canonicalised. Null-safe; two absent
      * actors are NOT the same person, because an absent actor is not a person at all — returning
      * true there would let a maker-checker gate pass itself on a pair of empty names.

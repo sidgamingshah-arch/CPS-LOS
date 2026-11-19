@@ -691,6 +691,10 @@ public class RulePackSeeder implements CommandLineRunner {
             p.setActive(bootstrap);
             p.setPayload(payload);
             p.setCreatedBy("seed");   // G6: seeded packs authored by 'seed' (distinct from every signer)
+            // Stale guard (config V2): a bootstrap line had no head (0); a rollout draft is drafted against
+            // the line's current head, so signing it after the head moved is refused rather than reverting.
+            p.setBasedOnVersion(bootstrap ? 0
+                    : line.stream().filter(RulePack::isActive).mapToInt(RulePack::getVersion).max().orElse(0));
             if (bootstrap) {
                 // Seed data ships pre-approved by both control functions.
                 p.setPolicySignedOffBy("seed.policy.officer");

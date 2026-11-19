@@ -676,6 +676,7 @@ exactly the parameters the rating is waiting on.
 | GET | `/api/models/{code}/config/history` | every revision, with its shadow run |
 | GET | `/api/models/{code}/config/workbook` | download it as `.xlsx` (six sheets) |
 | GET | `/api/models/{code}/config/{id}/upload` | the file that was uploaded, verbatim |
+| GET | `/api/models/{code}/config/{id}/cps-calibration` | a PUBLISHED revision's grade scale and PDs (with its hashes, authors and a superseded flag) for CPS's governed RATING_PD_MAP import; analyst role; a draft is 409 `not_published`; writes nothing |
 | POST | `/api/models/{code}/config/preview` | an `.xlsx` as the body; writes nothing; `approver` |
 | POST | `/api/models/{code}/config/drafts` | same body; creates a draft revision; `approver` |
 | GET | `/api/models/{code}/config/drafts/{id}/diff` | what publishing would change |

@@ -75,7 +75,19 @@ public enum ProtectedAction {
      * Confirm/reject an advisory Client Planning Template. The relationship owner (or the credit
      * officer over them) signs off the plan — NOT an analyst. Hard-gated: this is a named sign-off.
      */
-    CPT_REVIEW("cpt-review", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER"));
+    CPT_REVIEW("cpt-review", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER")),
+    /**
+     * The POLICY key of the two dual-control signatures on a rule-pack version (REVIEW-ASSESSMENT
+     * (i)#13). A pack activates only once a POLICY_APPROVER and a MODEL_RISK approver have both
+     * signed, and neither may be its author/importer. Enforced in config-service by
+     * {@code RulePackSignoffAuthority}, which reads the ACTOR_ROLE master IN-PROCESS (config-service
+     * owns the masters and deliberately carries no {@link ActorDirectory} bean). For these two keys
+     * config-service honours the role set declared HERE, not an ACTION_ROLE override: an override is
+     * a single maker-checker edit, and it must not be able to widen a dual-signed gate.
+     */
+    RULEPACK_SIGNOFF_POLICY("rulepack-signoff-policy", Set.of("POLICY_APPROVER")),
+    /** The MODEL-RISK key of the dual-control signatures on a rule-pack version; see {@link #RULEPACK_SIGNOFF_POLICY}. */
+    RULEPACK_SIGNOFF_MODEL_RISK("rulepack-signoff-model-risk", Set.of("MODEL_RISK"));
 
     private final String key;
     private final Set<String> allowedRoles;

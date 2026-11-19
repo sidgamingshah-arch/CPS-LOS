@@ -29,6 +29,7 @@ WHY EXISTING CASES ARE SAFE. A case freezes its whole config into
 rating_case.config_json at creation. A published revision is what a NEW case
 freezes; it cannot reach back into a rating already produced.
 """
+import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -124,6 +125,92 @@ def uploaded_workbook(conn, config_id: str) -> Tuple[bytes, str]:
                            "That revision was not authored from a workbook, so "
                            "there is no uploaded file to show.")
     return bytes(row["workbook_blob"]), row["workbook_name"] or "workbook.xlsx"
+
+
+# ── the CPS calibration package (read-only) ─────────────────────────────────
+CPS_CALIBRATION_VERSION = 1
+
+
+def _calibration_grades(raw: Mapping[str, Any]) -> List[dict]:
+    """The grade scale as CPS reads it: grade, pd (None when absent), min_score.
+
+    A boolean is not a PD, even though bool is an int in Python.
+    """
+    out = []
+    for g in ((raw.get("rating_scale") or {}).get("grades") or []):
+        pd = g.get("pd")
+        ok = isinstance(pd, (int, float)) and not isinstance(pd, bool)
+        out.append({"grade": str(g.get("grade")),
+                    "pd": float(pd) if ok else None,
+                    "min_score": g.get("min_score")})
+    return out
+
+
+def _calibration_digest(grades: Sequence[Mapping[str, Any]]) -> str:
+    """sha256 over the canonical [{grade, pd}] list -- the PDs and nothing else."""
+    canon = [{"grade": g["grade"], "pd": g["pd"]} for g in grades]
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"))
+                          .encode("utf-8")).hexdigest()
+
+
+def cps_calibration(conn, model_code: str, config_id: str) -> dict:
+    """A PUBLISHED revision's grade scale and PDs, for CPS's governed import.
+
+    READ-ONLY. It writes no row and records no config.* audit event (CPS
+    embedded mode may still log auth.cps_principal the first time it sees a
+    principal, as it does on any route).
+
+    WHAT PUBLISHED MEANS HERE. "Candidate ready", never "live": CPS lands the
+    package as an inactive, unsigned RATING_PD_MAP draft that a policy approver
+    and a model-risk approver must both sign, and CPS's own deterministic engine
+    stays the one that computes the PD of record.
+
+    NOTHING IS HIDDEN. A scale with no PDs (an SME model) is served truthfully,
+    with publishes_pd false and pd None per grade, and refused by CPS -- refusing
+    it here instead would make CPS's refusal unreachable and untested. A
+    superseded revision (a higher published revision exists for the model) is
+    served with superseded true, the latest revision's id and that revision's
+    calibration_hash, so CPS can say whether the PDs actually moved. A draft is
+    refused 409: only a published revision is a candidate at all.
+    """
+    row = db.one(conn, "SELECT * FROM model_config WHERE id = ?", (config_id,))
+    if row is None or row["model_code"] != model_code:
+        raise NotFound("published revision %s of model %s" % (config_id, model_code))
+    if row["status"] != "published":
+        raise ServiceError(409, "not_published",
+                           "Revision %s of %s is a %s. Only a published revision is "
+                           "offered to CPS as a calibration."
+                           % (row["revision"], model_code, row["status"]))
+    raw = json.loads(row["config_json"])
+    latest = published(conn, model_code)
+    superseded = latest is not None and latest["id"] != row["id"]
+    grades = _calibration_grades(raw)
+    latest_digest = None
+    if latest is not None:
+        latest_digest = _calibration_digest(_calibration_grades(latest["config"]))
+    return {
+        "kind": "cps-calibration",
+        "package_version": CPS_CALIBRATION_VERSION,
+        "model_code": model_code,
+        "revision_id": row["id"],
+        "revision": row["revision"],
+        "status": row["status"],
+        "superseded": superseded,
+        "superseded_by": latest["id"] if superseded else None,
+        "latest_published_revision_id": latest["id"] if latest else None,
+        "latest_published_calibration_hash": latest_digest,
+        "config_hash": row["config_hash"],
+        "calibration_hash": _calibration_digest(grades),
+        "publishes_pd": bool(grades) and all(g["pd"] is not None for g in grades),
+        "grade_scale": grades,
+        "entity_types": list(raw.get("entity_types") or []),
+        "source": row["source"],
+        "notes": row["notes"],
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+        "published_by": row["published_by"],
+        "published_at": row["published_at"],
+    }
 
 
 # ── seeding ──────────────────────────────────────────────────────────────────

@@ -14,7 +14,15 @@ x-service-build: &service-build
 services:
   config-service:
     build: { <<: *service-build, args: { SERVICE: config-service } }
-    environment: { SERVER_PORT: "8081" }
+    environment:
+      SERVER_PORT: "8081"
+      # risk-service's read-only Calibration Impact Preview, recorded before a model-risk sign-off of a
+      # RATING_PD_MAP. Lazy client, no `depends_on` (risk-service reads THIS service).
+      RISK_SERVICE_URL: http://risk-service:8084
+      # The Auto-scoring module (PD calibration import). Compose ships NO module container, so under
+      # compose the import answers 502 by design and names the hand-authored RATING_PD_MAP path; the
+      # jurisdiction's active pack stays in force.
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8081:8081"]
     volumes: ["config-data:/data"]
 

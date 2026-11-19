@@ -708,6 +708,22 @@ public class MasterSeeder implements CommandLineRunner {
         seedActor("collections.head", "Collections Head", "COLLECTIONS_HEAD", "COLLECTIONS_OPS",
                 "CREDIT_OFFICER");
         seedActor("legal.counsel", "Legal Counsel", "LEGAL");
+        // Rule-pack sign-off (REVIEW-ASSESSMENT (i)#13): each control is a ProtectedAction —
+        // RULEPACK_SIGNOFF_POLICY needs POLICY_APPROVER, RULEPACK_SIGNOFF_MODEL_RISK needs MODEL_RISK —
+        // resolved in-process by RulePackSignoffAuthority. The two demo personas:
+        seedActor("policy.officer", "Credit Policy Officer", "POLICY_APPROVER");
+        seedActor("model.risk.officer", "Model Risk Officer", "MODEL_RISK");
+        // The regression's rule-pack signers (e2e_smoke 1b/1c and every suite that authors a pack), so
+        // the role gate is exercised rather than bypassed. Test identities, like the bot block below;
+        // they must move behind the deployment profile when P0-2c lands (open item).
+        seedActor("policy.betty", "Policy Approver (regression)", "POLICY_APPROVER");
+        seedActor("modelrisk.carol", "Model Risk Approver (regression)", "MODEL_RISK");
+        seedActor("wf.policy", "Workflow Policy Approver (regression)", "POLICY_APPROVER");
+        seedActor("wf.modelrisk", "Workflow Model Risk Approver (regression)", "MODEL_RISK");
+        // Holds BOTH roles on purpose: e2e_smoke 1b's "the same actor cannot sign both controls" is a real
+        // segregation-of-duties test only if the role gate would otherwise have admitted the second
+        // signature — so its 403 is provably the dual-control rule, not a missing role.
+        seedActor("dual.control", "Dual-control probe (regression)", "POLICY_APPROVER", "MODEL_RISK");
         // The frontend's default actor — a demo super-user holding every operational
         // role so the UI walkthrough is frictionless. SoD still applies on top: even
         // with every role, the same person cannot be maker AND checker.

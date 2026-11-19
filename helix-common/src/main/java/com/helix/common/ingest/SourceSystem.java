@@ -40,5 +40,20 @@ public enum SourceSystem {
      * capital path (through the authored notch equivalence and a human acceptance) in a way a
      * bureau score never does.
      */
-    RATING_AGENCY
+    RATING_AGENCY,
+    /**
+     * Auto-scoring, the CPS rating-model workbench (built-in module {@code modules/autoscoring},
+     * port 8093). It is the bank's OWN model-authoring and assessment tool, deliberately SEPARATE
+     * from {@link #RATING_AGENCY}: an agency publishes an external opinion on an obligor, whereas
+     * Auto-scoring is where the bank authors, versions and measures its own rating models and
+     * where per-question answers with evidence are drafted.
+     *
+     * <p>Every CPS pull from it is server-to-server and read-only. config-service pulls a PUBLISHED
+     * model revision's grade-to-PD calibration package; other units may pull per-question answers.
+     * Nothing it supplies is a figure of record on arrival: a calibration reaches the figure path
+     * only as an INACTIVE, UNSIGNED {@code RATING_PD_MAP} draft that two named humans must sign
+     * (policy + model risk, neither the importer nor the revision's upstream authors), and an
+     * answer only through a named human's adoption. Ingestion itself writes no figure of record.
+     */
+    AUTOSCORING
 }

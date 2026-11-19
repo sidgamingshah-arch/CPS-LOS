@@ -1116,6 +1116,19 @@ def _download_uploaded_workbook(ctx, params):
     return Raw(data, WORKBOOK_TYPE, filename)
 
 
+@route("GET", "/api/models/{model_code}/config/{config_id}/cps-calibration",
+       roles=(auth.ANALYST,))
+def _cps_calibration(ctx, params):
+    """A PUBLISHED revision's grade scale and PDs, for CPS's governed import.
+
+    Analyst-visible and read-only, like the other config reads: CPS pulls it
+    server-to-server with the acting CPS human's X-Actor and no role header.
+    Publishing stays the methodology owner's act here; CPS never publishes.
+    """
+    return config_service.cps_calibration(ctx.conn, _model_code(ctx, params),
+                                          params["config_id"])
+
+
 def _uploaded(ctx) -> Tuple[bytes, str, str]:
     """The request body as a workbook, plus its name and note.
 

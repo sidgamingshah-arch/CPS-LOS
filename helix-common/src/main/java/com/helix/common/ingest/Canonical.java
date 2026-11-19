@@ -187,6 +187,31 @@ public final class Canonical {
         }
     }
 
+    /**
+     * A PUBLISHED Auto-scoring model revision's grade-to-PD calibration, as the module serves it for
+     * CPS's governed import ({@link SourceSystem#AUTOSCORING}). A CANDIDATE calibration, never live by
+     * ingestion: it becomes a figure of record only as an inactive, unsigned RATING_PD_MAP draft that
+     * a policy approver and a model-risk approver both sign.
+     *
+     * <p>{@code revisionHash} is the module's own content hash of the whole revision and
+     * {@code calibrationHash} its sha256 over the canonical {@code [{grade, pd}]} list; CPS verifies
+     * both by fetching the package twice and comparing, never by recomputing them in Java.
+     * {@code superseded} is the module's own verdict (a higher published revision exists for the
+     * model) and {@code latestCalibrationHash} the calibration hash of that latest revision, so a
+     * refusal can say whether the PDs actually moved. {@code publishesPd} is false for a scale that
+     * carries no PD (an SME scale); such a source is refused, never guessed. {@code minScore} on a
+     * grade is display-only: CPS takes no score-to-grade cut-points from the module.</p>
+     */
+    public record PdCalibration(String modelCode, String revisionId, int revision, String revisionHash,
+                                String calibrationHash, String status, boolean superseded,
+                                String supersededBy, String latestCalibrationHash, boolean publishesPd,
+                                List<Grade> grades, List<String> entityTypes, String createdBy,
+                                String publishedBy, String publishedAt, Provenance provenance) {
+        /** One grade of the source model's scale; {@code pd} is null when the source publishes none. */
+        public record Grade(String grade, Double pd, Double minScore) {
+        }
+    }
+
     /** Inbound CRM account/relationship profile (relationship-master back-fill for an obligor). */
     public record CrmProfile(String crmId, String accountName, String relationshipManager, String segment,
                              double relationshipValue, String primaryContactName, String primaryContactEmail,
