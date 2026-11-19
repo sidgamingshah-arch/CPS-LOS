@@ -402,6 +402,19 @@ public class ConditionPrecedentService {
         if (targetDays != null && targetDays < 0) {
             throw ApiException.badRequest("targetDays must not be negative (got " + targetDays + ")");
         }
+        // A MANDATORY condition blocks drawdown, and once on the register it cannot be withdrawn —
+        // only cleared with evidence (CP_CLEAR) or waived with a reason (CP_WAIVE). So imposing one
+        // was the single unprivileged act on a register whose every exit is privileged: any actor
+        // string could add a drawdown blocker that then needed CAD evidence or a credit-committee
+        // waiver to lift. The rule is now symmetric — the authority that may LIFT a mandatory
+        // blocker is the authority that may IMPOSE one.
+        //
+        // Deliberately scoped to mandatory. An advisory custom condition blocks nothing (the
+        // drawdown gate skips !isMandatory()), so gating it would refuse a harmless act for no
+        // governance — over-correcting into the mirror of the defect.
+        if (mandatory) {
+            roles.require(actor, ProtectedAction.CP_WAIVE);
+        }
         ConditionPrecedent cp = new ConditionPrecedent();
         cp.setApplicationReference(applicationReference);
         cp.setFacilityRef(facilityRef);

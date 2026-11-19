@@ -1180,6 +1180,20 @@ st, m5 = push_mail(mail_envelope(f"msg-{sfx}-5", f"MAIL-{sfx}-5",
 m5 = must(st, m5, "push ambiguous mail")
 mail5_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
                  if r.get("messageId") == f"msg-{sfx}-5"), None)
+# Mail 6 — the SENDER claims a document kind the CONTENT does not support. Its subject says
+# "valuation report"; its attachment is a covering letter. This is the shape where the sender's
+# own subject-line suggestion used to be promoted to a DECLARED type, which DocumentClassifier
+# treats as authoritative ground truth at 0.99 — auto-routing it and suppressing needsReview.
+COVER_TEXT = ("Dear Sir,\nFurther to our discussion, we are pleased to confirm our continued "
+              "engagement on this matter.\nKind regards,\nRelationship Office\n")
+st, m6 = push_mail(mail_envelope(f"msg-{sfx}-6", f"MAIL-{sfx}-6",
+                                 f"VALUATION REPORT — urgent — {ref2}",
+                                 "Valuation report attached, please process immediately.",
+                                 [{"filename": f"letter-{sfx}.txt", "contentType": "text/plain",
+                                   "contentBase64": b64(COVER_TEXT)}]))
+must(st, m6, "push mail 6 (sender claims a kind the content does not support)")
+mail6_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
+                 if r.get("messageId") == f"msg-{sfx}-6"), None)
 row5 = mail_row(mail5_id) or {}
 check("a mail naming SEVERAL deals is AMBIGUOUS, not filed against the first one",
       row5.get("matchedSubjectRef") is None
@@ -1239,6 +1253,43 @@ st, override = call("POST", f"/origination/api/inbound-mail/{mail5_id}/accept",
 override = must(st, override, "accept ambiguous mail with an explicit reference")
 check("the human's explicit reference wins over the matcher's (which suggested nothing)",
       override.get("acceptedReference") == ref2, str(override))
+
+# ===================== 15b. the sender's suggestion is never promoted to a declaration
+print("\n== 15b. A sender's subject line is a SUGGESTION — only the accepting human can declare a kind ==")
+row6 = mail_row(mail6_id) or {}
+check("the sender's text DID produce a suggestion (so the control below is not vacuous)",
+      row6.get("suggestedDocumentKind") not in (None, "", "None"), str(row6.get("suggestedDocumentKind")))
+st, acc6 = call("POST", f"/origination/api/inbound-mail/{mail6_id}/accept",
+                {"reference": ref2, "note": "accepted without naming a document kind"},
+                actor=CREDIT_OFFICER)
+acc6 = must(st, acc6, "accept mail 6 WITHOUT a documentKind")
+prom6 = acc6.get("promotedDocuments") or acc6.get("promoted") or []
+check("the attachment was promoted (so there is a classification to inspect)",
+      len(prom6) >= 1, str(acc6)[:300])
+doc6 = None
+if prom6:
+    st, docs2 = call("GET", f"/origination/api/applications/{ref2}/documents")
+    doc6 = next((d for d in (docs2 or []) if d.get("id") == prom6[0].get("documentId")), None)
+# THE ASSERTION. Pre-fix the declared type was the sender's suggestion; now nobody declared one.
+check("NO declared type is recorded — the sender's suggestion was not promoted to a declaration",
+      doc6 is not None and doc6.get("declaredType") in (None, ""),
+      f"declaredType={(doc6 or {}).get('declaredType')!r}")
+check("...so the classification is NOT the 0.99 'ground truth' a declared type would have forced",
+      doc6 is not None and (doc6.get("classificationConfidence") or 0) < 0.99,
+      f"{(doc6 or {}).get('classifiedType')} @ {(doc6 or {}).get('classificationConfidence')}")
+# The routing-consequential classification is now attributed on the mail lane too.
+st, aud2 = call("GET", f"/origination/api/audit/subject?type=Application&id={ref2}")
+cls_ev = [e for e in (aud2 or []) if e.get("eventType") == "DOCUMENT_CLASSIFIED"
+          and (e.get("detail") or {}).get("mailItemId") == mail6_id]
+check("the mail-lane classification is on the trail (DOCUMENT_CLASSIFIED)",
+      len(cls_ev) >= 1, str(sorted({e.get("eventType") for e in (aud2 or [])})))
+check("...stamped SYSTEM/engine with modelCall false — this path reaches no model",
+      all(e.get("actorType") == "SYSTEM" and e.get("actor") == "engine"
+          and (e.get("detail") or {}).get("modelCall") is False for e in cls_ev),
+      str([(e.get("actor"), e.get("actorType")) for e in cls_ev]))
+check("...and it records that NO human declared the kind",
+      all((e.get("detail") or {}).get("declaredByHuman") is False for e in cls_ev),
+      str([(e.get("detail") or {}).get("declaredByHuman") for e in cls_ev]))
 
 # ============================================================ 16. the figure DOES move — at the gate
 print("\n== 16. The figure moves through the SAME human gate a hand upload uses ==")

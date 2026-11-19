@@ -462,6 +462,10 @@ ref_alias, fac_alias = deal("alias", ALIAS_TYPE)
 # (opening a deal reads no CP template; only seeding does), so no fixture is created mid-suite.
 ref_lit, fac_lit = deal("literal", ALIAS_TYPE)
 ref_tl, fac_tl = deal("termloan", "TERM_LOAN")
+# Its own deal, so imposing a MANDATORY custom blocker in section 6 cannot move any OTHER deal's
+# drawdown gate — section 6 later pins ref_flat's mandatoryTotal exactly, and a shared deal would
+# make that count depend on whether this test ran.
+ref_mand, fac_mand = deal("mandatory", FLAT_TYPE)
 
 
 def add_facility(reference, facility_type, label):
@@ -865,6 +869,34 @@ check("a custom condition records WHO added it, is editable by construction, and
       custom.get("addedBy") == "cro" and custom.get("editable") is True
       and custom.get("targetDays") == 15 and custom.get("source") == "CUSTOM",
       json.dumps(custom)[:300])
+
+# BOTH DIRECTIONS on imposing a MANDATORY blocker. Adding one used to need no role at all, while
+# every way OFF the register is privileged (clear = CP_CLEAR, waive = CP_WAIVE, and a mandatory
+# condition can never be withdrawn). Now the authority that may lift one is the authority that may
+# impose one. The advisory add above stays ungated — it blocks nothing — which is asserted by it
+# succeeding as `cro`.
+st, unpriv = call("POST", f"/decision/api/cps/{ref_mand}",
+                  {"facilityRef": fac_mand, "code": f"CP-MAND-UNPRIV-{STAMP}",
+                   "title": "Mandatory blocker from an unprivileged actor", "mandatory": True},
+                  actor="cad.maker")
+check("an actor without CP_WAIVE authority cannot IMPOSE a mandatory drawdown blocker (403)",
+      st == 403, f"HTTP {st} {msg(unpriv)[:200]}")
+st, priv = call("POST", f"/decision/api/cps/{ref_mand}",
+                {"facilityRef": fac_mand, "code": f"CP-MAND-COMMITTEE-{STAMP}",
+                 "title": "Mandatory blocker imposed by the committee", "mandatory": True},
+                actor="credit.committee")
+check("the committee — which may lift a mandatory blocker — may also impose one (200)",
+      st == 200 and (priv or {}).get("mandatory") is True, f"HTTP {st} {msg(priv)[:200]}")
+# Checked AFTER the committee's add, not before. On a fresh deal the register is empty, so "the
+# refused blocker is absent" would be trivially true — `all()` over an empty list — and the guard
+# below caught exactly that in the first draft of this check. The committee's own condition is what
+# makes the register non-empty, which turns the absence into a statement about the refusal rather
+# than about an empty table.
+st, cps_now = call("GET", f"/decision/api/cps/{ref_mand}")
+codes_now = [c.get("code") for c in (cps_now or [])]
+check("the register holds the committee's blocker and NOT the refused one",
+      f"CP-MAND-COMMITTEE-{STAMP}" in codes_now and f"CP-MAND-UNPRIV-{STAMP}" not in codes_now,
+      str(codes_now[:12]))
 
 st, role_refusal = call("POST", f"/decision/api/cps/{custom['id']}/withdraw",
                         {"reason": "tidying up"}, actor="cad.maker")

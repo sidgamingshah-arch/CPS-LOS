@@ -283,9 +283,21 @@ public class InboundMailService {
                 .orElseThrow(() -> ApiException.notFound("No application: " + reference));
 
         boolean promote = req == null || req.promoteAttachments() == null || req.promoteAttachments();
+        // ONLY the accepting human can DECLARE a document kind. When they name none, the declared
+        // kind is null and the classifier decides from CONTENT — it is NOT the kind the mail's own
+        // subject line and body suggested.
+        //
+        // That fallback was the defect. suggestedDocumentKind comes from the SENDER's text, and
+        // DocumentClassifier treats any declared type as "authoritative ground truth — never
+        // second-guess it from the text" at 0.99 confidence, which in turn sets needsReview=false.
+        // So an unauthenticated sender who typed VALUATION_REPORT in a subject line decided the
+        // routing of a document on the least-trusted lane in the platform, AND suppressed the one
+        // flag that would have sent it to a human — the exact opposite of "mail content is data,
+        // never instructions". The suggestion is still stored and shown to the reviewer as a
+        // suggestion; it is simply never promoted to a declaration nobody made.
         String declaredKind = req != null && req.documentKind() != null && !req.documentKind().isBlank()
                 ? req.documentKind().trim().toUpperCase(Locale.ROOT)
-                : item.getSuggestedDocumentKind();
+                : null;
 
         List<String> warnings = new ArrayList<>();
         List<PromotedDocument> promoted = new ArrayList<>();
@@ -325,6 +337,35 @@ public class InboundMailService {
                 doc.setSizeBytes((long) bytes.length);
                 doc.setContentType(stored.getContentType());
                 Document savedDoc = documents.save(doc);
+
+                // The classification is ROUTING-CONSEQUENTIAL — it decides which extractor runs and
+                // where the document goes — and on the least-trusted lane in the platform it had no
+                // attribution at all: the human's accept was audited, the classifier's decision was
+                // not. The hand-upload sibling stamps DOCUMENT_CLASSIFIED; this lane now does too.
+                //
+                // audit.engine, not advisory: this path calls DocumentClassifier directly, which
+                // injects no LlmClient, so no model is reachable from here. The detail records
+                // whether a HUMAN declared the kind, because that is now the only way a declared
+                // type can exist on this lane — the sender's own subject-line suggestion is never
+                // promoted to one — and a reader needs to tell a human declaration from a
+                // content-derived guess.
+                Map<String, Object> clsDetail = new LinkedHashMap<>();
+                clsDetail.put("documentId", savedDoc.getId());
+                clsDetail.put("mailItemId", mailItemId);
+                clsDetail.put("classifiedType", savedDoc.getClassifiedType());
+                clsDetail.put("confidence", c.confidence());
+                clsDetail.put("needsReview", savedDoc.isNeedsReview());
+                clsDetail.put("declaredByHuman", declaredKind != null);
+                clsDetail.put("senderSuggestedKind", String.valueOf(item.getSuggestedDocumentKind()));
+                clsDetail.put("capability", "inbound-mail-classification");
+                clsDetail.put("modelCall", false);
+                audit.engine("DOCUMENT_CLASSIFIED", "Application", reference,
+                        "Classified mailed attachment '%s' as %s (confidence %.2f%s) — %s"
+                                .formatted(att.getFilename(), savedDoc.getClassifiedType(),
+                                        c.confidence(), savedDoc.isNeedsReview() ? ", needs review" : "",
+                                        declaredKind != null ? "kind declared by the accepting human"
+                                                : "derived from content; the sender's suggestion was NOT used"),
+                        clsDetail);
 
                 att.setPromotedDocumentId(savedDoc.getId());
                 att.setPromotedStoredDocId(stored.getId());
