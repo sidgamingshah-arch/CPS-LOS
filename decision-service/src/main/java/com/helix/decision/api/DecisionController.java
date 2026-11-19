@@ -4,7 +4,6 @@ import com.helix.decision.dto.Dtos.AddCovenantRequest;
 import com.helix.decision.dto.Dtos.DecisionRequest;
 import com.helix.decision.entity.Covenant;
 import com.helix.decision.entity.CovenantTest;
-import com.helix.decision.entity.CommitteeVote;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.entity.CreditProposal;
 import com.helix.decision.entity.GeneratedDocument;
@@ -76,9 +75,13 @@ public class DecisionController {
         return decisions.committeeNote(reference);
     }
 
-    /** Committee votes cast against the latest decision (committee/quorum tiers). */
+    /**
+     * Committee votes cast against the latest decision (committee/quorum tiers). For a committee tier
+     * these are READ BACK FROM workflow-service's approval gate — this service keeps no parallel
+     * ledger — so an unreachable engine is a 502 here, never an empty list.
+     */
     @GetMapping("/{reference}/votes")
-    public List<CommitteeVote> votes(@PathVariable String reference) {
+    public List<DecisionService.CommitteeVoteView> votes(@PathVariable String reference) {
         return decisions.votes(reference);
     }
 

@@ -1,6 +1,7 @@
 package com.helix.workflow.api;
 
 import com.helix.common.web.ApiException;
+import com.helix.workflow.entity.WorkflowApproval;
 import com.helix.workflow.entity.WorkflowInstance;
 import com.helix.workflow.entity.WorkflowStageState;
 import com.helix.workflow.service.ActorTypeResolver;
@@ -48,6 +49,24 @@ public class WorkflowController {
     }
 
     public record WithdrawRequest(String note) {
+    }
+
+    /**
+     * Convene a multi-actor approval gate on a stage. {@code actorType} is accepted only as the same
+     * cross-check {@link AdvanceRequest} takes — it is never persisted; the engine derives the type
+     * from the principal.
+     */
+    public record OpenGateRequest(String stageKey, Integer quorum, String excludedActor,
+                                  String note, String actorType) {
+    }
+
+    /**
+     * Record one actor's approval / dissent on a gate. There is deliberately NO "approving" or
+     * "counts toward quorum" field: the engine derives that from {@code outcome} against the
+     * canonical outcome enum, so a caller cannot tally a DECLINE toward a quorum.
+     */
+    public record ApprovalRequest(String outcome, String approverRole, String rationale,
+                                  List<String> conditions, String note, String actorType) {
     }
 
     @PostMapping("/instances")
@@ -136,6 +155,51 @@ public class WorkflowController {
                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
         return engine.withdraw(applicationReference, note, actor);
+    }
+
+    // ---- multi-actor approval gates (committee / DoA ladder) ----
+
+    @PostMapping("/instances/{ref}/approval-gates")
+    public WorkflowEngine.GateView openApprovalGate(
+            @PathVariable("ref") String applicationReference,
+            @RequestBody OpenGateRequest body,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (body == null || body.stageKey() == null || body.stageKey().isBlank()) {
+            throw ApiException.badRequest("stageKey is required to open an approval gate");
+        }
+        if (body.quorum() == null) {
+            throw ApiException.badRequest("quorum is required to open an approval gate");
+        }
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.openApprovalGate(applicationReference, body.stageKey(), body.quorum(),
+                body.excludedActor(), body.note(), actor);
+    }
+
+    @PostMapping("/instances/{ref}/approval-gates/{key}/record")
+    public WorkflowEngine.GateView recordApproval(
+            @PathVariable("ref") String applicationReference,
+            @PathVariable("key") String stageKey,
+            @RequestBody ApprovalRequest body,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (body == null || body.outcome() == null || body.outcome().isBlank()) {
+            throw ApiException.badRequest("outcome is required to record an approval");
+        }
+        actorTypes.rejectUnprovenClaim(body.actorType(), actor);
+        return engine.recordApproval(applicationReference, stageKey, body.outcome(),
+                body.approverRole(), body.rationale(), body.conditions(), body.note(), actor);
+    }
+
+    @GetMapping("/instances/{ref}/approval-gates/{key}")
+    public WorkflowEngine.GateView approvalGate(@PathVariable("ref") String applicationReference,
+                                                @PathVariable("key") String stageKey) {
+        return engine.approvalGate(applicationReference, stageKey);
+    }
+
+    /** Append-only history of every approval round on this gate (superseded rounds included). */
+    @GetMapping("/instances/{ref}/approval-gates/{key}/history")
+    public List<WorkflowApproval> approvalHistory(@PathVariable("ref") String applicationReference,
+                                                  @PathVariable("key") String stageKey) {
+        return engine.approvalHistory(applicationReference, stageKey);
     }
 
     @GetMapping("/sla-breaches")

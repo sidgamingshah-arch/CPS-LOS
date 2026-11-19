@@ -6,7 +6,10 @@ import { Badge, Button, Card, EmptyState, Field, GovFlow, HumanBadge, Select, St
 /**
  * Committee Room — quorum voting on a committee-routed decision (D9/committee mode) and the
  * sanction letter that follows an approval. Voting is a named-human process with segregation
- * of duties (the deal's router cannot vote, no member votes twice — enforced server-side); the
+ * of duties (the deal's router cannot vote, no member votes twice — enforced server-side by the
+ * WORKFLOW ENGINE's approval gate, which is where the committee's state lives: the gate is a
+ * lifecycle stage, so block / send-back / withdraw / SLA act on a convened committee exactly as
+ * they act on any other stage, and the rows below are read back from it); the
  * sanction letter is rendered deterministically from the DOC_TEMPLATE_MASTER (DocGenService
  * calls no model on the generate path) and then human-confirmed. AI never appears in the
  * voter column.
@@ -81,6 +84,10 @@ export default function Committee() {
             <Stat label="Approving votes" value={votes.filter((v: any) => ["APPROVE", "CONDITIONAL_APPROVE"].includes(v.voteOutcome)).length} />
             <Stat label="Outcome" value={d.outcome || "—"} />
             <Stat label="Decided by" value={d.decidedBy || "—"} />
+            {/* Where the quorum actually lives. Naming the hosting stage is not decoration: it is
+                what tells a credit officer that pausing this committee is a Workflow block on that
+                stage, not a committee-only button that exists somewhere else. */}
+            <Stat label="Gate stage (workflow engine)" value={d.approvalGateStageKey || "—"} />
           </div>
           <div className="sub" style={{ marginTop: 8 }}>Routed by <b>{d.routedBy || "—"}</b> — the router cannot vote (SoD).</div>
         </Card>

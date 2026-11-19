@@ -1,14 +1,17 @@
 package com.helix.workflow.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.model.Enums;
 import com.helix.common.web.ApiException;
 import com.helix.workflow.client.DefinitionClient;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
 import com.helix.workflow.entity.WorkItem;
+import com.helix.workflow.entity.WorkflowApproval;
 import com.helix.workflow.entity.WorkflowInstance;
 import com.helix.workflow.entity.WorkflowStageState;
 import com.helix.workflow.entity.WorkflowTransition;
 import com.helix.workflow.dto.TaskDtos.CreateTaskRequest;
+import com.helix.workflow.repo.WorkflowApprovalRepository;
 import com.helix.workflow.repo.WorkflowInstanceRepository;
 import com.helix.workflow.repo.WorkflowStageStateRepository;
 import com.helix.workflow.repo.WorkflowTransitionRepository;
@@ -61,6 +64,8 @@ public class WorkflowEngine {
     private final WorkflowInstanceRepository instances;
     private final WorkflowStageStateRepository stages;
     private final WorkflowTransitionRepository transitions;
+    /** The engine's own multi-actor approval ledger — see {@link #recordApproval}. */
+    private final WorkflowApprovalRepository approvals;
     private final DefinitionClient definitions;
     private final AuditService audit;
 
@@ -97,7 +102,8 @@ public class WorkflowEngine {
     private final boolean autoMovementEnabled;
 
     public WorkflowEngine(WorkflowInstanceRepository instances, WorkflowStageStateRepository stages,
-                          WorkflowTransitionRepository transitions, DefinitionClient definitions,
+                          WorkflowTransitionRepository transitions, WorkflowApprovalRepository approvals,
+                          DefinitionClient definitions,
                           AuditService audit, ActorTypeResolver actorTypes,
                           @Autowired(required = false) WorkItemService workItems,
                           PlatformTransactionManager txManager,
@@ -105,6 +111,7 @@ public class WorkflowEngine {
         this.instances = instances;
         this.stages = stages;
         this.transitions = transitions;
+        this.approvals = approvals;
         this.definitions = definitions;
         this.audit = audit;
         this.actorTypes = actorTypes;
@@ -246,6 +253,11 @@ public class WorkflowEngine {
                 throw ApiException.conflict("Cannot advance past a human-gated PENDING stage: "
                         + s.getStageKey() + " is " + s.getStatus());
             }
+            // TWIN of the gate check on the target below, and the reason this loop is the place for
+            // it: the carry step further down marks every earlier non-terminal stage SKIPPED, so a
+            // check that lived only on the target would let an advance past an open committee RETIRE
+            // it without its quorum. Refused BEFORE anything is mutated, so nothing is half-done.
+            requireApprovalQuorumMet(s, "skipped by an advance to " + targetStageKey);
         }
 
         // 2 & 3. Guard contract on the target stage itself. The actorType is the SERVER's
@@ -267,6 +279,10 @@ public class WorkflowEngine {
             throw ApiException.forbiddenAutonomy(
                     "A named actor (X-Actor header) is required to advance a workflow stage");
         }
+        // 4. Quorum — a stage carrying an approval gate completes when its quorum of recorded
+        // approvals is met, never because one caller advanced it. Inert for every stage that
+        // carries no gate (the whole of every seeded pack), so this is additive.
+        requireApprovalQuorumMet(target, "completed by advance");
 
         // Carry: any PENDING stage *strictly before* target is marked SKIPPED (only legal when no humanGate sat in between, which we checked).
         Instant now = Instant.now();
@@ -368,6 +384,10 @@ public class WorkflowEngine {
             throw ApiException.forbiddenAutonomy(
                     "Stage " + stageKey + " is human-gated — cannot record as " + actorType);
         }
+        // TWIN of the advance() guard: record() is the lower-bar strangler path, but "lower bar"
+        // means it skips the ORDERING check, not the quorum. A domain service asserting
+        // "the approval happened" must not close a committee that has not voted.
+        requireApprovalQuorumMet(stage, "recorded by a single actor");
         Instant now = Instant.now();
         if (stage.getEnteredAt() == null) {
             stage.setEnteredAt(now);
@@ -419,6 +439,304 @@ public class WorkflowEngine {
         return wf;
     }
 
+    // =============================================================== approval gates (committee / DoA)
+
+    /**
+     * What the engine knows about ONE multi-actor approval gate. {@code armed} distinguishes
+     * "this stage carries no gate" from "it carries one that is not yet satisfied" — a caller must
+     * never have to read that from a zero.
+     */
+    public record GateView(String applicationReference, String stageKey, String stageStatus,
+                           String instanceStatus, boolean armed, int quorum, int approvals,
+                           int dissents, boolean satisfied, String excludedActor, Long entryStamp,
+                           Instant slaDueAt, boolean slaBreached, String blockedReason,
+                           List<WorkflowApproval> recordedApprovals) {
+    }
+
+    /**
+     * Arm (or re-arm, idempotently) a multi-actor approval gate on an existing stage of an existing
+     * instance. This is how a committee / DoA ladder is CONVENED: the quorum and the proposer
+     * exclusion are per-deal facts (amount x grade x deviation, resolved by the DoA matrix), so they
+     * arrive here rather than being read off the lifecycle template.
+     *
+     * <p>From this point the committee IS a stage: {@code block} pauses it, {@code unblock} resumes
+     * it with its votes intact, {@code send-back} voids the round and re-arms it, {@code withdraw}
+     * ends it, and the SLA sweep flags it — none of that is re-implemented for committees, because
+     * it is the same machinery.</p>
+     *
+     * <p>Lower-bar path, like {@link #record}: it does NOT enforce the ordering guard, because a deal
+     * reaching its approval tier is asserted by the domain service that routed it. It only ever moves
+     * the cursor FORWARD onto the gate, never backwards over a lifecycle that has passed it.</p>
+     */
+    @Transactional
+    public GateView openApprovalGate(String applicationReference, String stageKey, int quorum,
+                                     String excludedActor, String note, String actor) {
+        if (quorum < 1) {
+            throw ApiException.badRequest("An approval gate needs a quorum of at least 1 (got " + quorum + ")");
+        }
+        WorkflowInstance wf = require(applicationReference);
+        if (!"ACTIVE".equals(wf.getStatus())) {
+            throw ApiException.conflict("Workflow is " + wf.getStatus()
+                    + " — an approval gate can only be opened on an ACTIVE instance");
+        }
+        WorkflowStageState stage = requireStage(wf, stageKey);
+        if ("COMPLETE".equals(stage.getStatus()) || "SKIPPED".equals(stage.getStatus())) {
+            throw ApiException.conflict("Stage " + stageKey + " is already " + stage.getStatus()
+                    + " — an approval gate cannot be opened on a closed stage");
+        }
+        if (stage.getParallelGroup() != null) {
+            // Deliberate refusal, not an oversight: a satisfied sibling join RETIRES the group's
+            // still-open stages as SKIPPED, which would close an approval gate without its quorum.
+            // Refusing the combination is honest; silently allowing it would ship a gate that a
+            // sibling can walk through.
+            throw ApiException.badRequest("Stage " + stageKey + " belongs to parallel group '"
+                    + stage.getParallelGroup() + "' — a satisfied sibling join would SKIP it and retire"
+                    + " the approval gate without its quorum, so a gate may not be opened there");
+        }
+        String excluded = blankToNull(excludedActor);
+        boolean alreadyArmed = stage.getApprovalQuorum() != null;
+        // A gate whose stage is PENDING or has no entry stamp needs ENTERING, even on identical
+        // terms — that is precisely the state a send-back leaves behind (approvalQuorum survives,
+        // the round is voided with enteredAt). Short-circuiting it as "already armed" would arm a
+        // committee that can never vote: recordApproval requires IN_PROGRESS, so the deal would sit
+        // convened-but-mute with no way forward.
+        boolean needsEntry = "PENDING".equals(stage.getStatus()) || stage.getEnteredAt() == null;
+        if (alreadyArmed) {
+            boolean sameTerms = stage.getApprovalQuorum() == quorum
+                    && java.util.Objects.equals(stage.getApprovalExcludedActor(), excluded);
+            if (sameTerms && !needsEntry) {
+                return gateView(wf, stage);     // idempotent re-open — the same gate is already armed
+            }
+            // Terms may be corrected only while the round is empty. Changing a quorum (or who is
+            // excluded) after a vote has been cast would let a caller move the bar it is already
+            // being measured against — in BOTH directions: lowering it would mint a quorum that was
+            // never reached, raising it would void one that was.
+            if (!gateApprovals(stage).isEmpty()) {
+                throw ApiException.conflict("Approval gate " + stageKey + " already has "
+                        + gateApprovals(stage).size() + " recorded approval(s) at quorum "
+                        + stage.getApprovalQuorum() + " — its terms cannot be changed mid-round");
+            }
+        }
+
+        Instant now = Instant.now();
+        stage.setApprovalQuorum(quorum);
+        stage.setApprovalExcludedActor(excluded);
+        boolean entered = false;
+        if ("PENDING".equals(stage.getStatus())) {
+            stage.setStatus("IN_PROGRESS");
+            entered = true;
+        }
+        if (stage.getEnteredAt() == null) {
+            // The entry stamp is what scopes the round; the gate's SLA clock starts with it.
+            stage.setEnteredAt(now);
+            stage.setSlaDueAt(now.plusSeconds(stage.getSlaHours() * 3600L));
+        }
+        stages.save(stage);
+
+        if (entered && stage.getOrdinal() > cursorOrdinal(wf)) {
+            // FORWARD only. Convening the committee is the lifecycle arriving at this stage; it must
+            // never rewind a cursor that has already gone past it.
+            wf.setCurrentStageKey(stageKey);
+            instances.save(wf);
+        }
+
+        WorkflowTransition tx = new WorkflowTransition();
+        tx.setInstanceId(wf.getId());
+        tx.setFromStageKey(stageKey);
+        tx.setToStageKey(stageKey);
+        tx.setKind("GATE_OPENED");
+        tx.setActor(actor);
+        String openedByType = actorTypes.derive(actor);
+        tx.setActorType(openedByType);
+        tx.setNote(note == null || note.isBlank()
+                ? "Approval gate opened on " + stageKey + " — quorum " + quorum : note);
+        transitions.save(tx);
+
+        stampActed(openedByType, actor, "WORKFLOW_APPROVAL_GATE_OPENED", applicationReference,
+                "Approval gate opened on " + stageKey + " — quorum " + quorum
+                        + (excluded == null ? "" : ", proposer '" + excluded + "' excluded from voting"),
+                Map.of("stageKey", stageKey, "quorum", quorum,
+                        "excludedActor", excluded == null ? "" : excluded));
+        if (entered) {
+            fireStageEntryHook(applicationReference, stage, actor);
+        }
+        return gateView(wf, stage);
+    }
+
+    /**
+     * Record ONE named actor's approval (or dissent) on an armed gate. Every governance decision on
+     * this path is the engine's, not the caller's:
+     * <ul>
+     *   <li>actorType is {@link ActorTypeResolver}'s reading of the principal — the single
+     *       server-side authority — and the humanGate / autonomy=D guards are applied to it, so an
+     *       AI or SYSTEM principal is refused on a human-gated committee exactly as it is on any
+     *       other human-gated stage;</li>
+     *   <li>whether a vote COUNTS is derived from the canonical outcome enum here, never declared
+     *       by the body (see {@link #isApprovingOutcome});</li>
+     *   <li>SoD — the excluded proposer is refused, and the uniqueness of
+     *       {@code (instance, stage, entryStamp, approver)} is what stops a second vote;</li>
+     *   <li>quorum is evaluated by the SAME {@link JoinPolicy} the parallel-group join uses.</li>
+     * </ul>
+     * On satisfaction the stage COMPLETES and the cursor advances through the same helper the human
+     * {@link #advance} path uses.
+     */
+    @Transactional
+    public GateView recordApproval(String applicationReference, String stageKey, String outcome,
+                                   String approverRole, String rationale, List<String> conditions,
+                                   String note, String actor) {
+        if (outcome == null || outcome.isBlank()) {
+            throw ApiException.badRequest("An outcome is required to record an approval");
+        }
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy(
+                    "A named actor (X-Actor header) is required to record an approval");
+        }
+        WorkflowInstance wf = require(applicationReference);
+        if (!"ACTIVE".equals(wf.getStatus())) {
+            throw ApiException.conflict("Workflow is " + wf.getStatus()
+                    + " — no approval can be recorded on it");
+        }
+        WorkflowStageState stage = requireStage(wf, stageKey);
+        if (stage.getApprovalQuorum() == null) {
+            throw ApiException.badRequest("Stage " + stageKey
+                    + " carries no approval gate — open one before recording approvals");
+        }
+        if (!"IN_PROGRESS".equals(stage.getStatus())) {
+            throw ApiException.conflict("Approval gate " + stageKey + " is " + stage.getStatus()
+                    + ("BLOCKED".equals(stage.getStatus()) && stage.getBlockedReason() != null
+                        ? " (" + stage.getBlockedReason() + ")" : "")
+                    + " — no approval can be recorded on it");
+        }
+        if (stage.getEnteredAt() == null) {
+            throw ApiException.conflict("Approval gate " + stageKey
+                    + " has no entry stamp — it was never entered, so there is no round to vote in");
+        }
+        // Validate the OUTCOME before the identity checks, so a malformed request is a 400 whoever
+        // sends it, rather than being reported as an SoD violation it is not.
+        boolean approving = isApprovingOutcome(outcome);
+
+        String actorType = actorTypes.derive(actor);
+        if (stage.isHumanGate() && !"HUMAN".equals(actorType)) {
+            throw ApiException.forbiddenAutonomy("Stage " + stageKey
+                    + " is human-gated — an approval must be recorded by a HUMAN, got " + actorType);
+        }
+        if ("D".equalsIgnoreCase(stage.getAutonomy()) && !"HUMAN".equals(actorType)) {
+            throw ApiException.forbiddenAutonomy("Stage " + stageKey
+                    + " has autonomy=D (decision gate) — an approval must be recorded by a HUMAN, got "
+                    + actorType);
+        }
+        String excluded = stage.getApprovalExcludedActor();
+        if (excluded != null && excluded.equalsIgnoreCase(actor)) {
+            throw ApiException.forbiddenAutonomy("'" + excluded
+                    + "' proposed this approval gate and cannot also approve it");
+        }
+        long entryStamp = stage.getEnteredAt().toEpochMilli();
+        for (WorkflowApproval a : gateApprovals(stage)) {
+            if (actor.equalsIgnoreCase(a.getApprover())) {
+                throw ApiException.forbiddenAutonomy("'" + actor
+                        + "' has already recorded an approval on gate " + stageKey);
+            }
+        }
+
+        WorkflowApproval appr = new WorkflowApproval();
+        appr.setInstanceId(wf.getId());
+        appr.setStageKey(stageKey);
+        appr.setEntryStamp(entryStamp);
+        appr.setApprover(actor);
+        appr.setApproverType(actorType);
+        appr.setApproverRole(blankToNull(approverRole));
+        appr.setOutcome(outcome.trim().toUpperCase(Locale.ROOT));
+        appr.setApproving(approving);
+        appr.setRationale(rationale);
+        appr.setConditions(conditions == null ? List.of() : conditions);
+        approvals.save(appr);
+
+        int needed = Math.max(1, stage.getApprovalQuorum());
+        List<WorkflowApproval> round = gateApprovals(stage);
+        int approvalCount = (int) approvingCount(round);
+        boolean satisfied = JoinPolicy.satisfied("QUORUM:" + needed, approvalCount, needed);
+        Instant now = Instant.now();
+
+        WorkflowTransition tx = new WorkflowTransition();
+        tx.setInstanceId(wf.getId());
+        tx.setFromStageKey(stageKey);
+        tx.setToStageKey(stageKey);
+        tx.setKind("APPROVAL_RECORDED");
+        tx.setActor(actor);
+        tx.setActorType(actorType);
+        tx.setNote((approving ? "Approval " : "Dissent ") + appr.getOutcome() + " (" + approvalCount
+                + " of " + needed + ")" + (note == null || note.isBlank() ? "" : " — " + note));
+        transitions.save(tx);
+        stampActed(actorType, actor, "WORKFLOW_APPROVAL_RECORDED", applicationReference,
+                appr.getOutcome() + " recorded on gate " + stageKey + " by " + actor
+                        + " — " + approvalCount + " of " + needed + " approval(s)",
+                Map.of("stageKey", stageKey, "outcome", appr.getOutcome(), "approving", approving,
+                        "approvals", approvalCount, "quorum", needed));
+
+        if (satisfied) {
+            stage.setStatus("COMPLETE");
+            stage.setCompletedAt(now);
+            stage.setCompletedBy(actor);
+            stage.setCompletedByType(actorType);
+            stage.setNote("Approval gate satisfied — " + approvalCount + " of " + needed + " approval(s)");
+            if (stage.getSlaDueAt() != null && now.isAfter(stage.getSlaDueAt())) {
+                stage.setSlaBreached(true);
+            }
+            stages.save(stage);
+
+            WorkflowStageState next = null;
+            boolean instanceCompleted = false;
+            // Same rule as record(..): only the CURSOR stage moves the cursor. A gate completed
+            // while the lifecycle sits further back must not drag the cursor forward over the
+            // stages in between.
+            if (stageKey.equals(wf.getCurrentStageKey())) {
+                List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+                EnterResult entered = advanceCursorAfterComplete(all, stage, wf, now,
+                        applicationReference, actor);
+                next = entered.next();
+                instanceCompleted = entered.instanceCompleted();
+                if (instanceCompleted) {
+                    wf.setStatus("COMPLETED");
+                    wf.setCompletedAt(now);
+                }
+            }
+            rollupSlaBreach(wf);
+            instances.save(wf);
+
+            WorkflowTransition done = new WorkflowTransition();
+            done.setInstanceId(wf.getId());
+            done.setFromStageKey(stageKey);
+            done.setToStageKey(next == null ? (instanceCompleted ? null : wf.getCurrentStageKey())
+                    : next.getStageKey());
+            done.setKind(instanceCompleted ? "COMPLETED" : "APPROVAL_SATISFIED");
+            done.setActor(actor);
+            done.setActorType(actorType);
+            done.setNote("Quorum " + needed + " met by " + approvalCount + " approval(s)");
+            transitions.save(done);
+            stampActed(actorType, actor, "WORKFLOW_APPROVAL_QUORUM_MET", applicationReference,
+                    "Approval gate " + stageKey + " satisfied — " + approvalCount + " of " + needed
+                            + " approval(s); entered " + (next == null ? "(unchanged)" : next.getStageKey()),
+                    Map.of("stageKey", stageKey, "approvals", approvalCount, "quorum", needed,
+                            "nextStageKey", next == null ? "" : next.getStageKey()));
+        }
+        return gateView(wf, stage);
+    }
+
+    /** Read-only view of one gate (and of a stage that carries none — {@code armed} says which). */
+    @Transactional(readOnly = true)
+    public GateView approvalGate(String applicationReference, String stageKey) {
+        WorkflowInstance wf = require(applicationReference);
+        return gateView(wf, requireStage(wf, stageKey));
+    }
+
+    /** Every approval ever recorded on this gate, superseded rounds included (append-only). */
+    @Transactional(readOnly = true)
+    public List<WorkflowApproval> approvalHistory(String applicationReference, String stageKey) {
+        WorkflowInstance wf = require(applicationReference);
+        return approvals.findByInstanceIdAndStageKeyOrderByIdAsc(
+                wf.getId(), requireStage(wf, stageKey).getStageKey());
+    }
+
     // =============================================================== block / unblock
 
     @Transactional
@@ -458,7 +776,12 @@ public class WorkflowEngine {
         if (!"BLOCKED".equals(s.getStatus())) {
             throw ApiException.conflict("Stage is not BLOCKED");
         }
-        s.setStatus(stageKey.equals(wf.getCurrentStageKey()) ? "IN_PROGRESS" : "PENDING");
+        // An armed approval gate that had already been ENTERED resumes IN_PROGRESS even when the
+        // cursor has moved elsewhere: dropping it back to PENDING would leave a convened committee
+        // unable to vote for the rest of the deal's life (recordApproval requires IN_PROGRESS), with
+        // no way back short of a send-back. Additive — inert for every stage with no gate.
+        boolean resumeGate = s.getApprovalQuorum() != null && s.getEnteredAt() != null;
+        s.setStatus(stageKey.equals(wf.getCurrentStageKey()) || resumeGate ? "IN_PROGRESS" : "PENDING");
         s.setBlockedReason(null);
         stages.save(s);
         WorkflowTransition tx = new WorkflowTransition();
@@ -779,8 +1102,12 @@ public class WorkflowEngine {
             // Auto-advance — but NEVER over a human gate / decision gate.
             if (s.getAutoAdvanceAfterHours() != null
                     && now.isAfter(s.getEnteredAt().plusSeconds(s.getAutoAdvanceAfterHours() * 3600L))) {
-                if (s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy())) {
-                    log.debug("auto-advance declined for {}/{} — human/decision gate owns it",
+                if (s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy()) || approvalGateOpen(s)) {
+                    // THIRD TWIN. A dwell timer must not do what a single human caller cannot: close
+                    // a committee that has not reached quorum. (Auto-LAPSE above is deliberately NOT
+                    // gated — a request whose committee never convened in time SHOULD expire; that
+                    // ends the instance, it does not manufacture an approval.)
+                    log.debug("auto-advance declined for {}/{} — human/decision/approval gate owns it",
                             wf.getApplicationReference(), s.getStageKey());
                     continue;   // a human still owns this transition
                 }
@@ -975,6 +1302,100 @@ public class WorkflowEngine {
             log.warn("stage-entry task mirror skipped for {}/{} ({})",
                     applicationReference, stage.getStageKey(), e.getMessage());
         }
+    }
+
+    // ---- approval-gate helpers (the committee's arithmetic, in ONE place) ----
+
+    private WorkflowStageState requireStage(WorkflowInstance wf, String stageKey) {
+        return stages.findByInstanceIdAndStageKey(wf.getId(), stageKey)
+                .orElseThrow(() -> ApiException.badRequest(
+                        "Stage '" + stageKey + "' is not part of this workflow"));
+    }
+
+    private int cursorOrdinal(WorkflowInstance wf) {
+        if (wf.getCurrentStageKey() == null) return -1;
+        for (WorkflowStageState s : stages.findByInstanceIdOrderByOrdinalAsc(wf.getId())) {
+            if (s.getStageKey().equals(wf.getCurrentStageKey())) return s.getOrdinal();
+        }
+        return -1;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    /**
+     * The approvals of the CURRENT round only (scoped by the stage's {@code enteredAt}). A stage
+     * that was never entered has no round, so this is empty rather than "all approvals ever" — the
+     * difference between a send-back starting from zero and a send-back inheriting a met quorum.
+     */
+    private List<WorkflowApproval> gateApprovals(WorkflowStageState stage) {
+        if (stage.getEnteredAt() == null) return List.of();
+        return approvals.findByInstanceIdAndStageKeyAndEntryStampOrderByIdAsc(
+                stage.getInstanceId(), stage.getStageKey(), stage.getEnteredAt().toEpochMilli());
+    }
+
+    private static long approvingCount(List<WorkflowApproval> round) {
+        return round.stream().filter(WorkflowApproval::isApproving).count();
+    }
+
+    /**
+     * Whether an approving outcome COUNTS toward quorum — derived here from the canonical shared
+     * enum, never taken from the request body. A body-declared "this one counts" would be the same
+     * forgery vector {@link ActorTypeResolver} closed for actorType: a caller could tally a DECLINE
+     * toward a quorum it is not entitled to. An unrecognised outcome is a 400, not a silent dissent:
+     * guessing in either direction mis-states a governance act.
+     */
+    private static boolean isApprovingOutcome(String outcome) {
+        try {
+            Enums.DecisionOutcome o = Enums.DecisionOutcome.valueOf(outcome.trim().toUpperCase(Locale.ROOT));
+            return o == Enums.DecisionOutcome.APPROVE || o == Enums.DecisionOutcome.CONDITIONAL_APPROVE;
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest("Unknown approval outcome: " + outcome
+                    + " (expected one of " + java.util.Arrays.toString(Enums.DecisionOutcome.values()) + ")");
+        }
+    }
+
+    /** Quorum satisfied for this stage's current round. A stage with no gate is vacuously satisfied. */
+    private boolean gateSatisfied(WorkflowStageState stage) {
+        Integer q = stage.getApprovalQuorum();
+        if (q == null) return true;
+        int needed = Math.max(1, q);
+        return JoinPolicy.satisfied("QUORUM:" + needed, (int) approvingCount(gateApprovals(stage)), needed);
+    }
+
+    /**
+     * True when this stage carries an approval gate that is still OPEN — armed, not closed, and not
+     * yet at quorum. Every path that would complete or skip a stage consults this; see the four call
+     * sites in {@link #advance} (target + carry-skip), {@link #record} and
+     * {@link #applyStageAutoMovement}. A gate that HAS reached quorum is already COMPLETE, so this
+     * never blocks a legitimate transition.
+     */
+    private boolean approvalGateOpen(WorkflowStageState stage) {
+        if (stage.getApprovalQuorum() == null) return false;
+        if ("COMPLETE".equals(stage.getStatus()) || "SKIPPED".equals(stage.getStatus())) return false;
+        return !gateSatisfied(stage);
+    }
+
+    /** Refuse to close an open approval gate by any single-actor path. */
+    private void requireApprovalQuorumMet(WorkflowStageState stage, String path) {
+        if (!approvalGateOpen(stage)) return;
+        throw ApiException.conflict("Stage " + stage.getStageKey()
+                + " is a multi-actor approval gate — " + approvingCount(gateApprovals(stage)) + " of "
+                + Math.max(1, stage.getApprovalQuorum()) + " approval(s) recorded, so it cannot be "
+                + path + "; record approvals on the gate until its quorum is met");
+    }
+
+    private GateView gateView(WorkflowInstance wf, WorkflowStageState stage) {
+        List<WorkflowApproval> round = gateApprovals(stage);
+        boolean armed = stage.getApprovalQuorum() != null;
+        int approving = (int) approvingCount(round);
+        return new GateView(wf.getApplicationReference(), stage.getStageKey(), stage.getStatus(),
+                wf.getStatus(), armed, armed ? Math.max(1, stage.getApprovalQuorum()) : 0,
+                approving, round.size() - approving, armed && gateSatisfied(stage),
+                stage.getApprovalExcludedActor(),
+                stage.getEnteredAt() == null ? null : stage.getEnteredAt().toEpochMilli(),
+                stage.getSlaDueAt(), stage.isSlaBreached(), stage.getBlockedReason(), round);
     }
 
     private void rollupSlaBreach(WorkflowInstance wf) {

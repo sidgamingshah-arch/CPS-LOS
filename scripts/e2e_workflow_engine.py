@@ -18,7 +18,12 @@ stage-entry case-management mirror fires), then proves:
   * send-back / withdraw both require a named actor (blank X-Actor -> 403) (fix #4);
   * a backwards send-back re-enters the stage and REOPENS a fresh mirror task
     (rework) rather than returning the stale COMPLETED one (fix #7);
-  * withdraw with a named actor terminates an ACTIVE instance.
+  * withdraw with a named actor terminates an ACTIVE instance;
+  * MULTI-ACTOR APPROVAL GATES (the committee, as a stage): a gate is refused on a parallel-group
+    stage, no single-actor path (advance / record / skip-past / the auto-movement sweep) can close
+    an open one, only enum-approving outcomes count, SoD refuses the excluded proposer and a second
+    vote from one actor, and block / unblock / send-back / withdraw act on a convened committee
+    exactly as they act on any other stage.
 
 Register this suite with the coordinator (run_regression.py SUITES) as
 `e2e_workflow_engine`.
@@ -196,6 +201,293 @@ check("withdraw with blank actor -> 403", st == 403, f"{st} {err}")
 st, wd = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="credit.head")
 wd = must(st, wd, "withdraw with actor")
 check("withdraw with a named actor terminates the instance", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
+
+
+# =====================================================================================
+# 7. MULTI-ACTOR APPROVAL GATES — the committee, as a stage
+# =====================================================================================
+# A committee / DoA quorum used to be a second approval state machine inside decision-service
+# (CommitteeVote + its own SoD + its own tally). It is now an engine concept: a stage carrying
+# approvalQuorum. These assertions are about the ENGINE only (no decision-service in the loop),
+# and they are written so that each one FAILS if the specific guard it names is removed.
+#
+# A SECOND bespoke pack is authored for them rather than reusing the pack above, because the
+# guard that refuses to SKIP past an open gate has to be tested on a stage with humanGate=FALSE
+# and a successor after it. On a human-gated stage the pre-existing ordering guard refuses first,
+# so the assertion would pass with the new guard deleted — coverage that certifies nothing.
+JUR2 = f"ZZ-GATE-{SUF}"
+SEG2 = "GATETEST"
+CODE2 = f"workflow_gatetest_{SUF}"
+PROPOSER = f"gate.proposer.{SUF}"
+A1, A2, A3 = f"gate.alice.{SUF}", f"gate.bob.{SUF}", f"gate.carol.{SUF}"
+
+print("== 7. Seed a second pack: a gate host with humanGate=false and a successor ==")
+stages2 = [
+    {"key": "PREP", "label": "Prepare", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+    {"key": "PAR_X", "label": "Parallel X", "autonomy": "A", "ai": False, "humanGate": False,
+     "slaHours": 24, "parallelGroup": "G2", "joinPolicy": "ALL"},
+    {"key": "PAR_Y", "label": "Parallel Y", "autonomy": "A", "ai": False, "humanGate": False,
+     "slaHours": 24, "parallelGroup": "G2", "joinPolicy": "ALL"},
+    # humanGate FALSE on purpose — see the note above.
+    {"key": "BOARD", "label": "Board approval", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+    {"key": "AFTER", "label": "After the board", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+    {"key": "AUTO_GATE", "label": "Auto-moving gate host", "autonomy": "A", "ai": False,
+     "humanGate": False, "slaHours": 24, "autoAdvanceAfterHours": 0},
+    {"key": "AUTO_END", "label": "Auto-moving control", "autonomy": "A", "ai": False,
+     "humanGate": False, "slaHours": 24, "autoAdvanceAfterHours": 0},
+]
+st, draft2 = call("POST", "/config/api/rulepacks",
+                  {"jurisdiction": JUR2, "type": "WORKFLOW_DEFINITION", "code": CODE2,
+                   "payload": {"segment": SEG2, "stages": stages2}}, actor="wf.author")
+draft2 = must(st, draft2, "draft gate pack")
+must(*call("POST", f"/config/api/rulepacks/{draft2['id']}/signoff?control=policy", actor="wf.policy"),
+     "policy signoff gate pack")
+st, signed2 = call("POST", f"/config/api/rulepacks/{draft2['id']}/signoff?control=model-risk",
+                   actor="wf.modelrisk")
+signed2 = must(st, signed2, "model-risk signoff gate pack")
+check("gate pack is dual-signed and active", signed2.get("active") is True, f"{signed2.get('active')}")
+
+
+def gate(ref, key="BOARD"):
+    st, g = call("GET", f"/workflow/api/workflow/instances/{ref}/approval-gates/{key}")
+    return must(st, g, f"gate {ref}/{key}")
+
+
+def open_gate(ref, key, quorum, excluded, actor, expect=200):
+    return call("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates",
+                {"stageKey": key, "quorum": quorum, "excludedActor": excluded,
+                 "note": "convened"}, actor=actor)
+
+
+def approve(ref, key, actor, outcome="APPROVE", role=None, conditions=None, actor_type=None):
+    body = {"outcome": outcome, "approverRole": role, "rationale": f"{outcome} by {actor}",
+            "conditions": conditions}
+    if actor_type is not None:
+        body["actorType"] = actor_type
+    return call("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates/{key}/record",
+                body, actor=actor)
+
+
+GAPP1 = f"GATE-APP1-{SUF}"
+st, _ = call("POST", "/workflow/api/workflow/instances",
+             {"applicationReference": GAPP1, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
+must(st, _, "materialise GAPP1")
+
+print("== 7a. A gate may not be opened on a parallel-group stage (a sibling join would retire it) ==")
+st, err = open_gate(GAPP1, "PAR_X", 2, PROPOSER, "wf.convener")
+check("gate on a parallelGroup stage -> 400 (a satisfied sibling join would SKIP it)",
+      st == 400 and "parallel group" in str(err).lower(), f"{st} {err}")
+# BOTH DIRECTIONS — the refusal above is about the parallel group, not about gates being
+# unopenable: the very next call opens one on a stage outside any group.
+st, g0 = open_gate(GAPP1, "BOARD", 2, PROPOSER, "wf.convener")
+g0 = must(st, g0, "open gate on BOARD")
+check("gate opens on a non-parallel stage: armed, quorum 2, proposer excluded, 0 approvals",
+      g0["armed"] is True and g0["quorum"] == 2 and g0["excludedActor"] == PROPOSER
+      and g0["approvals"] == 0 and g0["satisfied"] is False and g0["stageStatus"] == "IN_PROGRESS",
+      str({k: g0.get(k) for k in ("armed", "quorum", "excludedActor", "approvals", "satisfied", "stageStatus")}))
+# NEGATIVE CONTROL for `armed`: a sibling stage of the SAME instance carries no gate, so a 0 here
+# is a real distinction rather than the only value this field ever takes.
+ungated = gate(GAPP1, "AFTER")
+check("a stage with no gate reports armed=false / quorum 0 (so armed discriminates)",
+      ungated["armed"] is False and ungated["quorum"] == 0 and ungated["satisfied"] is False,
+      str({k: ungated.get(k) for k in ("armed", "quorum", "satisfied")}))
+st, g0b = open_gate(GAPP1, "BOARD", 2, PROPOSER, "wf.convener")
+g0b = must(st, g0b, "re-open identical gate")
+check("re-opening a gate on identical terms is idempotent (still 1 round, 0 approvals)",
+      g0b["quorum"] == 2 and g0b["approvals"] == 0 and g0b["entryStamp"] == g0["entryStamp"],
+      f"{g0b.get('entryStamp')} vs {g0.get('entryStamp')}")
+
+print("== 7b. No single-actor path may close an open gate (advance / record / skip-past) ==")
+st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
+               {"stageKey": "BOARD", "note": "just advance it"}, actor="wf.convener")
+check("advance() on the gate stage -> 409 while the quorum is unmet", st == 409, f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/stages/BOARD/record",
+               {"note": "assert it happened"}, actor="wf.convener")
+check("record() on the gate stage -> 409 while the quorum is unmet", st == 409, f"{st} {err}")
+# THE SKIP-PAST TWIN. BOARD has humanGate=false, so the pre-existing ordering guard does NOT fire
+# here: with the gate check deleted this advance SUCCEEDS and marks BOARD SKIPPED, retiring the
+# committee without a single vote. That is exactly the failure this assertion exists to catch.
+st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
+               {"stageKey": "AFTER", "note": "skip the board"}, actor="wf.convener")
+check("advance() PAST the gate to a later stage -> 409 (the gate is not humanGate'd, so only the"
+      " quorum guard can refuse this)", st == 409, f"{st} {err}")
+by2, _ = view(GAPP1)
+check("the three refusals left BOARD IN_PROGRESS and AFTER PENDING (nothing half-done)",
+      by2["BOARD"]["status"] == "IN_PROGRESS" and by2["AFTER"]["status"] == "PENDING",
+      f"BOARD={by2['BOARD']['status']} AFTER={by2['AFTER']['status']}")
+
+print("== 7c. Who may vote: named actor, no body-declared actorType, SoD both ways ==")
+st, err = approve(GAPP1, "BOARD", None)
+check("approval with blank X-Actor -> 403", st == 403, f"{st} {err}")
+st, err = approve(GAPP1, "BOARD", A1, actor_type="AI")
+check("a human principal declaring actorType=AI on the gate -> 403 (the body never chooses the"
+      " actorType; ActorTypeResolver does)", st == 403, f"{st} {err}")
+st, err = approve(GAPP1, "BOARD", A1, outcome="MAYBE")
+check("an outcome outside the canonical enum -> 400 (never silently counted as dissent)",
+      st == 400, f"{st} {err}")
+st, err = approve(GAPP1, "BOARD", PROPOSER)
+check("the excluded proposer cannot approve its own gate -> 403", st == 403, f"{st} {err}")
+
+print("== 7d. Only APPROVING outcomes count — derived from the enum, not from the body ==")
+st, d1 = approve(GAPP1, "BOARD", A1, outcome="DECLINE", role="BOARD_MEMBER")
+d1 = must(st, d1, "record DECLINE")
+check("a DECLINE is RECORDED but does not count toward quorum (0 approvals, 1 dissent)",
+      d1["approvals"] == 0 and d1["dissents"] == 1 and d1["satisfied"] is False
+      and d1["stageStatus"] == "IN_PROGRESS",
+      str({k: d1.get(k) for k in ("approvals", "dissents", "satisfied", "stageStatus")}))
+st, err = approve(GAPP1, "BOARD", A1)
+check("the same actor cannot vote twice in a round -> 403", st == 403, f"{st} {err}")
+st, err = open_gate(GAPP1, "BOARD", 3, PROPOSER, "wf.convener")
+check("the gate's terms cannot be changed once the round has a vote -> 409", st == 409, f"{st} {err}")
+
+st, v1 = approve(GAPP1, "BOARD", A2, role="BOARD_MEMBER")
+v1 = must(st, v1, "record approval 1")
+check("an APPROVE DOES count (1 of 2) — so the DECLINE result above is a real distinction",
+      v1["approvals"] == 1 and v1["dissents"] == 1 and v1["satisfied"] is False,
+      str({k: v1.get(k) for k in ("approvals", "dissents", "satisfied")}))
+st, err = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
+               {"stageKey": "AFTER", "note": "one vote is surely enough"}, actor="wf.convener")
+check("a PARTIAL quorum still refuses the skip-past (1 of 2 is not satisfied)", st == 409, f"{st} {err}")
+
+print("== 7e. Quorum met -> the STAGE completes and the lifecycle moves, through the same helper ==")
+st, v2 = approve(GAPP1, "BOARD", A3, role="BOARD_CHAIR", conditions=["Charge perfected"])
+v2 = must(st, v2, "record approval 2")
+check("quorum met: satisfied + the stage is COMPLETE",
+      v2["satisfied"] is True and v2["approvals"] == 2 and v2["stageStatus"] == "COMPLETE",
+      str({k: v2.get(k) for k in ("satisfied", "approvals", "stageStatus")}))
+by3, inst3 = view(GAPP1)
+check("the engine recorded WHO closed it and WHAT KIND of actor they are (server-derived)",
+      by3["BOARD"]["completedBy"] == A3 and by3["BOARD"]["completedByType"] == "HUMAN",
+      f"{by3['BOARD'].get('completedBy')}/{by3['BOARD'].get('completedByType')}")
+check("the cursor advanced past the satisfied gate to AFTER",
+      inst3["currentStageKey"] == "AFTER" and by3["AFTER"]["status"] == "IN_PROGRESS",
+      f"cur={inst3.get('currentStageKey')} after={by3['AFTER']['status']}")
+st, err = approve(GAPP1, "BOARD", f"gate.late.{SUF}")
+check("no approval is accepted once the gate has closed -> 409", st == 409, f"{st} {err}")
+# BOTH DIRECTIONS on the skip-past guard: the advance refused three times above now succeeds,
+# so the refusals were about the OPEN gate and not about this stage being unreachable.
+st, adv_ok = call("POST", f"/workflow/api/workflow/instances/{GAPP1}/advance",
+                  {"stageKey": "AFTER", "note": "board satisfied"}, actor="wf.convener")
+check("with the gate satisfied, the same advance now succeeds (200)", st == 200, f"{st} {adv_ok}")
+st, hist = call("GET", f"/workflow/api/workflow/instances/{GAPP1}/approval-gates/BOARD/history")
+hist = must(st, hist, "gate history")
+check("the round is append-only: all 3 recorded acts survive, dissent included",
+      len(hist) == 3 and sorted(h["outcome"] for h in hist) == ["APPROVE", "APPROVE", "DECLINE"],
+      str([(h.get("approver"), h.get("outcome")) for h in hist]))
+check("every recorded approval carries a SERVER-derived actorType (never a body field)",
+      len(hist) >= 1 and all(h.get("approverType") == "HUMAN" for h in hist),
+      str([h.get("approverType") for h in hist]))
+
+print("== 7f. Block / unblock / send-back / withdraw act on a committee like any other stage ==")
+GAPP2 = f"GATE-APP2-{SUF}"
+st, _ = call("POST", "/workflow/api/workflow/instances",
+             {"applicationReference": GAPP2, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
+must(st, _, "materialise GAPP2")
+st, g2 = open_gate(GAPP2, "BOARD", 2, PROPOSER, "wf.convener")
+g2 = must(st, g2, "open gate GAPP2")
+stamp_before = g2["entryStamp"]
+
+st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/stages/BOARD/block",
+             {"reason": "chair unavailable"}, actor="wf.convener")
+must(st, _, "block the gate stage")
+st, err = approve(GAPP2, "BOARD", A1)
+check("a BLOCKED committee refuses approvals -> 409", st == 409, f"{st} {err}")
+st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/stages/BOARD/unblock", actor="wf.convener")
+must(st, _, "unblock the gate stage")
+st, ok = approve(GAPP2, "BOARD", A1)
+ok = must(st, ok, "approve after unblock")
+check("UNBLOCKING resumes voting with the round intact (1 approval, same entry)",
+      ok["approvals"] == 1 and ok["entryStamp"] == stamp_before,
+      f"{ok.get('approvals')} stamp={ok.get('entryStamp')} vs {stamp_before}")
+
+st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/send-back",
+             {"toStageKey": "PREP", "note": "re-work before the board sits"}, actor="wf.convener")
+must(st, _, "send the committee back")
+st, err = approve(GAPP2, "BOARD", A2)
+check("after a SEND-BACK the committee cannot vote until it is re-convened -> 409", st == 409, f"{st} {err}")
+st, g2b = open_gate(GAPP2, "BOARD", 2, PROPOSER, "wf.convener")
+g2b = must(st, g2b, "re-convene after send-back")
+check("re-convening starts a NEW round at 0 approvals with a new entry stamp",
+      g2b["approvals"] == 0 and g2b["dissents"] == 0 and g2b["entryStamp"] != stamp_before,
+      f"approvals={g2b.get('approvals')} stamp={g2b.get('entryStamp')} vs {stamp_before}")
+st, hist2 = call("GET", f"/workflow/api/workflow/instances/{GAPP2}/approval-gates/BOARD/history")
+hist2 = must(st, hist2, "gate history after send-back")
+check("the superseded round is PRESERVED, not deleted (append-only history keeps the old vote)",
+      len(hist2) == 1 and hist2[0]["approver"] == A1 and hist2[0]["entryStamp"] == stamp_before,
+      str([(h.get("approver"), h.get("entryStamp")) for h in hist2]))
+# BOTH DIRECTIONS: the fresh round really does accept votes (the 409 above was the void round,
+# not a permanently dead gate).
+st, g2c = approve(GAPP2, "BOARD", A2)
+g2c = must(st, g2c, "approve in the fresh round")
+check("the fresh round accepts an approval (1 of 2) and does not inherit the old one",
+      g2c["approvals"] == 1 and g2c["satisfied"] is False, str(g2c.get("approvals")))
+
+st, _ = call("POST", f"/workflow/api/workflow/instances/{GAPP2}/withdraw",
+             {"note": "deal pulled"}, actor="wf.convener")
+must(st, _, "withdraw the instance")
+st, err = approve(GAPP2, "BOARD", A3)
+check("a WITHDRAWN instance refuses approvals -> 409 (the committee dies with the deal)",
+      st == 409, f"{st} {err}")
+
+print("== 7g. The auto-movement sweep may not close a committee either ==")
+GAPP3 = f"GATE-APP3-{SUF}"
+st, _ = call("POST", "/workflow/api/workflow/instances",
+             {"applicationReference": GAPP3, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user")
+must(st, _, "materialise GAPP3")
+# AUTO_GATE declares autoAdvanceAfterHours=0, so a sweep would move it the moment it is entered.
+st, g3 = open_gate(GAPP3, "AUTO_GATE", 2, PROPOSER, "wf.convener")
+g3 = must(st, g3, "open gate on the auto-advancing stage")
+st, sweep1 = call("POST", "/workflow/api/workflow/auto-movement/sweep", {}, actor="engine.sweep")
+must(st, sweep1, "auto-movement sweep 1")
+g3b = gate(GAPP3, "AUTO_GATE")
+check("the sweep DECLINED to auto-advance a stage with an open approval gate",
+      g3b["stageStatus"] == "IN_PROGRESS" and g3b["satisfied"] is False and g3b["approvals"] == 0,
+      str({k: g3b.get(k) for k in ("stageStatus", "approvals", "satisfied")}))
+must(*approve(GAPP3, "AUTO_GATE", A1), "auto-gate approval 1")
+st, g3c = approve(GAPP3, "AUTO_GATE", A2)
+g3c = must(st, g3c, "auto-gate approval 2")
+check("the quorum closes the auto-advancing stage (what the sweep could not do, the vote does)",
+      g3c["satisfied"] is True and g3c["stageStatus"] == "COMPLETE",
+      str({k: g3c.get(k) for k in ("satisfied", "stageStatus")}))
+# BOTH DIRECTIONS / anti-vacuity: the SAME sweep moves the next stage, which declares the same
+# auto key and carries NO gate. Without this the check above would also pass if the sweep were
+# switched off entirely, or never ran at all.
+by4, _ = view(GAPP3)
+# COMPLETE is allowed here only because the SCHEDULED sweep runs on its own cron and may already
+# have moved this stage between the vote and this read; what the check is for is that the satisfied
+# gate ENTERED it (the cursor moved) and that it declares the same auto key the gated stage did.
+check("the un-gated successor was entered by the satisfied gate and declares the same auto key",
+      by4["AUTO_END"]["status"] in ("IN_PROGRESS", "COMPLETE")
+      and by4["AUTO_END"]["autoAdvanceAfterHours"] == 0,
+      f"{by4['AUTO_END'].get('status')} auto={by4['AUTO_END'].get('autoAdvanceAfterHours')}")
+st, sweep2 = call("POST", "/workflow/api/workflow/auto-movement/sweep", {}, actor="engine.sweep")
+must(st, sweep2, "auto-movement sweep 2")
+by5, _ = view(GAPP3)
+check("the sweep DOES auto-advance the identical stage WITHOUT a gate (so the decline above is"
+      " the gate guard, not a dead sweep)",
+      by5["AUTO_END"]["status"] in ("COMPLETE", "SKIPPED")
+      and by5["AUTO_END"]["completedByType"] == "SYSTEM",
+      f"{by5['AUTO_END'].get('status')}/{by5['AUTO_END'].get('completedByType')}")
+
+print("== 7h. The engine's own trail carries the committee acts ==")
+st, trail = call("GET", f"/workflow/api/audit/subject?type=WorkflowInstance&id={GAPP1}")
+trail = must(st, trail, "workflow audit trail")
+opened = [e for e in trail if e.get("eventType") == "WORKFLOW_APPROVAL_GATE_OPENED"]
+recorded = [e for e in trail if e.get("eventType") == "WORKFLOW_APPROVAL_RECORDED"]
+quorum_met = [e for e in trail if e.get("eventType") == "WORKFLOW_APPROVAL_QUORUM_MET"]
+check("the gate opening is on the engine's trail", len(opened) >= 1,
+      str(sorted({str(e.get("eventType")) for e in trail})))
+check("all three recorded acts are on the trail, stamped HUMAN with the voter named",
+      len(recorded) == 3
+      and all(e.get("actorType") == "HUMAN" and bool(e.get("actor")) for e in recorded),
+      str([(e.get("actor"), e.get("actorType")) for e in recorded]))
+check("exactly one QUORUM_MET event — the quorum is met once, not once per later vote",
+      len(quorum_met) == 1, str(len(quorum_met)))
+check("the QUORUM_MET detail quotes the arithmetic it acted on",
+      len(quorum_met) >= 1
+      and all((e.get("detail") or {}).get("quorum") == 2
+              and (e.get("detail") or {}).get("approvals") == 2 for e in quorum_met),
+      str([(e.get("detail") or {}) for e in quorum_met]))
 
 
 print(f"\n==== workflow-engine e2e: {PASS} passed, {FAIL} failed ====")
