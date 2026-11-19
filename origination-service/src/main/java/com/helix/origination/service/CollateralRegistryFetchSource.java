@@ -83,6 +83,11 @@ public class CollateralRegistryFetchSource {
      * day — so re-searching the same asset on the same day is a recognised replay, while tomorrow's
      * search is a new observation. A registry answer is a dated snapshot, exactly like a
      * close-of-day quote.
+     *
+     * <p>The key identifies the DAY, not whether the registry looked — so an ATTEMPT answer (a 200
+     * body declaring REGISTRY_UNAVAILABLE, or a status nobody recognises) must not consume it.
+     * {@code CollateralRegistryService#ingest} records an attempt under a key derived from this one,
+     * leaving this key free for the completed search a same-day retry brings back.
      */
     public Envelope<RawRegistrySearch> search(String assetId, String assetClass, String jurisdiction) {
         String asset = CollateralRegistryConnector.normaliseAssetId(assetId);

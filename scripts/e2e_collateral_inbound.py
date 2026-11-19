@@ -37,12 +37,25 @@ Asserted governance invariants:
     than resolved away, and no stored basis ever claims "no registry ranking published" when one
     was. The clean directions still read clean: the bank's ordinal ahead of a third party's, and a
     one-sided ranking in the BANK's favour settled by registration dates, raise no finding;
+  * the bank's own charge is identified by its WHOLE registered name (after case / punctuation /
+    leading-THE normalisation), never by containment: an assignee "(ASSIGNEE OF HELIX BANK LTD)", a
+    subsidiary and an employees' society are THIRD PARTIES whose charges surface, while the bank's
+    exact name in a variant spelling still reads as ours; a bank charge with NO status is recorded
+    UNSPECIFIED and cannot establish the bank's security;
   * charge posture reports COVERAGE, NOT PRESENCE — holdings counted, unsearched ones NAMED, four
     explicit states, and caveats driven by the coverage gap rather than by whether a finding exists
     (a partially searched deal is distinguishable from a fully searched clean one, and a
-    REGISTRY_UNAVAILABLE answer counts as NOT searched rather than searched clean);
+    REGISTRY_UNAVAILABLE answer counts as NOT searched rather than searched clean); only a search of
+    the identifier a holding is bound to NOW is coverage — a re-bound holding's old searches are
+    named, never counted, and their findings stay pending;
+  * a CONFIRMED prior charge is retired only by an explicit supersede: a later dismissal leaves it
+    standing, a later confirmation without supersedesSearchId is refused 409, and the posture counts
+    confirmed / dismissed from the per-search rulings rather than the Collateral's single slot;
   * idempotent + provenance-stamped on every ingest — a REPLAY of the same idempotencyKey returns
-    duplicate=true and is NOT applied twice;
+    duplicate=true and is NOT applied twice; an ATTEMPT answer, and a delivery that assessed no
+    holding, never consume the key a completed / assessing delivery would use;
+  * the mailbox PULL lane files one quarantined mail per message and a re-poll is a replay; a
+    reviewer's promoteAttachments=false keeps a real attachment in quarantine;
   * both lanes are DETERMINISTIC, not AI: every ingest is SYSTEM/engine on the append-only trail and
     nothing on either path is ever stamped AI or labelled "ai:" — while every human gate is stamped
     HUMAN under the real actor's name, so neither over-claiming nor under-claiming can pass;
@@ -1170,6 +1183,384 @@ check("the authoritative figures on this deal are byte-identical after every adv
       "answer above",
       det3_1 is not None and det3_0 is not None and det3_1 == det3_0, f"{det3_0} -> {det3_1}")
 
+# ============================================================ 11b-11f. wave-5 registry majors
+# Every fixture below lives on a NEW deal (ref6), so the coverage / pending / confirmed arithmetic
+# sections 3-11 pin on ref..ref5 is untouched by it.
+ref6 = rated_deal("F" + sfx)
+det6_0 = det_snapshot(ref6)
+H6 = {"assignee": "a charge ASSIGNED AWAY from the bank (an ARC holds it)",
+      "mauritius": "a subsidiary whose name contains the bank's",
+      "society": "an employees' society whose name contains the bank's",
+      "exact": "CONTROL: the bank's own name in a punctuation / case / leading-THE variant",
+      "nostatus": "the bank's own charge carries NO status",
+      "nostatus_ctl": "CONTROL: the same charges with the bank's charge ACTIVE",
+      "rebind": "searched under a WRONG identifier, then re-bound",
+      "attempt": "an outage answer, then a same-day completed search under the same key",
+      "unbound": "a delivery that arrives before the holding is bound",
+      "ruling": "several findings, ruled one after another"}
+h6, asset6 = {}, {}
+WRONG_ID = f"ASSET-{sfx}-F-WRONGID"
+for _k, _desc in H6.items():
+    h6[_k] = add_collateral(ref6, "R6 %s — %s" % (_k, _desc), 35_000_000)
+    asset6[_k] = f"ASSET-{sfx}-F-{_k.upper()}"
+    if _k == "rebind":
+        must(*bind_asset(h6[_k]["id"], WRONG_ID), "bind rebind holding to the WRONG identifier")
+    elif _k != "unbound":      # bound only after its delivery has arrived (section 11e)
+        must(*bind_asset(h6[_k]["id"], asset6[_k]), "bind " + _k)
+
+
+def row6(k):
+    return (searches_for(h6[k]["id"]) or [{}])[0]
+
+
+def charge_of(row, holder):
+    return next((c for c in (row.get("charges") or []) if c.get("holder") == holder), {})
+
+
+# ------------------------------------------------------------ 11b. holder identity (W5 D-5)
+print("\n== 11b. A holder whose name CONTAINS the bank's alias is NOT the bank ==")
+ARC = "XYZ ASSET RECONSTRUCTION CO LTD (ASSIGNEE OF HELIX BANK LTD)"
+st, res_arc = push_registry(registry_envelope(asset6["assignee"], f"CHG-{sfx}-F-ARC",
+                                              [charge(ARC, 1, 200, 25_000_000)]))
+res_arc = must(st, res_arc, "push an assignee-held charge")
+r = row6("assignee")
+# THE ASSERTION. Pre-fix the word-boundary match read the ARC as the bank: `theirs` emptied and the
+# basis said "every active charge on this asset is held by the bank" — no finding, no human.
+check("a charge held by an ASSIGNEE of the bank is a THIRD-PARTY charge, surfaced PENDING "
+      "(it used to read as the bank's own security)",
+      r.get("priorChargeReported") is True and r.get("reviewStatus") == "PENDING"
+      and r.get("priorChargeHolder") == ARC and r.get("bankChargeFound") is False, str(r))
+check("...the stored charge records WHY: heldByUs false, holderMatch CONTAINS_ALIAS",
+      len(r.get("charges") or []) == 1 and charge_of(r, ARC).get("heldByUs") is False
+      and charge_of(r, ARC).get("holderMatch") == "CONTAINS_ALIAS", str(r.get("charges")))
+check("...the ingest warns that the holder CONTAINS the bank's alias but is not its registered name",
+      len([w for w in (res_arc.get("warnings") or [])
+           if "CONTAINS the bank's alias" in w and ARC in w]) == 1, str(res_arc.get("warnings")))
+check("...and the basis the human rules on says the same",
+      "CONTAINS the bank's alias" in str(r.get("priorChargeBasis"))
+      and "every active charge on this asset is held by the bank" not in str(r.get("priorChargeBasis")),
+      str(r.get("priorChargeBasis")))
+
+MAURITIUS = "HELIX BANK (MAURITIUS) LIMITED"
+must(*push_registry(registry_envelope(asset6["mauritius"], f"CHG-{sfx}-F-MU", [
+    charge(MAURITIUS, 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push a subsidiary's charge ahead of the bank's")
+r = row6("mauritius")
+check("a SUBSIDIARY ranked ahead of the bank is a prior charge (both used to read as the bank's)",
+      r.get("priorChargeReported") is True and r.get("priorChargeHolder") == MAURITIUS
+      and "third-party charge at ordinal 1, the bank's at ordinal 2" in str(r.get("priorChargeBasis")),
+      str(r))
+check("BOTH DIRECTIONS — on the same asset, the bank's EXACT name is still recognised as ours",
+      r.get("bankChargeFound") is True
+      and charge_of(r, "Helix Bank Ltd").get("holderMatch") == "EXACT_ALIAS"
+      and charge_of(r, MAURITIUS).get("holderMatch") == "CONTAINS_ALIAS", str(r.get("charges")))
+
+SOCIETY = "HELIX BANK EMPLOYEES CO-OPERATIVE CREDIT SOCIETY"
+must(*push_registry(registry_envelope(asset6["society"], f"CHG-{sfx}-F-SOC", [
+    charge(SOCIETY, None, 300, 5_000_000),
+    charge("Helix Bank Ltd", None, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "push a society's earlier-registered charge")
+r = row6("society")
+check("an employees' SOCIETY registered before the bank is a prior charge, settled by the dates",
+      r.get("priorChargeReported") is True and r.get("priorChargeHolder") == SOCIETY
+      and r.get("bankChargeFound") is True and r.get("reviewStatus") == "PENDING", str(r))
+
+st, res_ex = push_registry(registry_envelope(asset6["exact"], f"CHG-{sfx}-F-EXACT", [
+    charge("the helix bank ltd.", 1, 400, 40_000_000, charge_type="HYPOTHECATION"),
+    charge("Rival Finance Co Ltd", 2, 30, 25_000_000)]))
+res_ex = must(st, res_ex, "push the bank's own name in a variant spelling")
+r = row6("exact")
+check("BOTH DIRECTIONS — the bank's own name with case / punctuation / a leading THE still reads as "
+      "OURS (whole-name match after normalisation), so the junior third party raises no finding",
+      r.get("priorChargeReported") is False and r.get("bankChargeFound") is True
+      and r.get("reviewStatus") == "NOT_REQUIRED"
+      and charge_of(r, "the helix bank ltd.").get("heldByUs") is True
+      and charge_of(r, "the helix bank ltd.").get("holderMatch") == "EXACT_ALIAS", str(r))
+check("...and no 'CONTAINS the bank's alias' warning is raised for an exact match",
+      not [w for w in (res_ex.get("warnings") or []) if "CONTAINS the bank's alias" in w],
+      str(res_ex.get("warnings")))
+
+# ------------------------------------------------------------ 11c. a statusless bank charge (W5 D-10)
+print("\n== 11c. A bank charge with NO status cannot establish the bank's security ==")
+st, res_ns = push_registry(registry_envelope(asset6["nostatus"], f"CHG-{sfx}-F-NOST", [
+    charge("Helix Bank Ltd", 1, 400, 40_000_000, status=None, charge_type="HYPOTHECATION"),
+    charge("Rival Finance Co Ltd", 2, 30, 25_000_000)]))
+res_ns = must(st, res_ns, "push a statusless bank charge")
+r = row6("nostatus")
+check("the fixture really sent a status-less bank charge (stored as UNSPECIFIED, not invented ACTIVE)",
+      charge_of(r, "Helix Bank Ltd").get("status") == "UNSPECIFIED", str(r.get("charges")))
+check("a statusless bank charge does NOT establish the bank's security: the junior third-party "
+      "charge is surfaced PENDING and bankChargeFound is false",
+      r.get("priorChargeReported") is True and r.get("reviewStatus") == "PENDING"
+      and r.get("bankChargeFound") is False, str(r))
+check("...the basis names the UNSPECIFIED status it could not affirm",
+      "UNSPECIFIED" in str(r.get("priorChargeBasis")), str(r.get("priorChargeBasis")))
+check("...and validate() warns that the charge carries no status",
+      len([w for w in (res_ns.get("warnings") or [])
+           if "carries no status" in w and "UNSPECIFIED" in w]) == 1, str(res_ns.get("warnings")))
+must(*push_registry(registry_envelope(asset6["nostatus_ctl"], f"CHG-{sfx}-F-NOSTC", [
+    charge("Helix Bank Ltd", 1, 400, 40_000_000, status="ACTIVE", charge_type="HYPOTHECATION"),
+    charge("Rival Finance Co Ltd", 2, 30, 25_000_000)])), "push the ACTIVE control")
+r = row6("nostatus_ctl")
+check("CONTROL — the SAME charges with the bank's charge ACTIVE read clean (so it is the status)",
+      r.get("priorChargeReported") is False and r.get("bankChargeFound") is True
+      and r.get("reviewStatus") == "NOT_REQUIRED", str(r))
+
+# ------------------------------------------------------------ 11d. coverage of the CURRENT asset (W5 D-7)
+print("\n== 11d. A search of an identifier the holding is no longer bound to is not coverage ==")
+hid = h6["rebind"]["id"]
+must(*push_registry(registry_envelope(WRONG_ID, f"CHG-{sfx}-F-WRONG", [
+    charge("Rival Finance Co Ltd", 1, 400, 25_000_000),
+    charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "search the WRONG identifier")
+p6 = posture(ref6) or {}
+hp = holding_posture(p6, hid) or {}
+check("non-vacuity: while bound to it, the search of the wrong identifier DID count (searched, "
+      "and its finding is on the holding)",
+      hp.get("searched") is True and hp.get("searchCount") == 1
+      and hp.get("priorChargeReported") is True, str(hp))
+pending_before_rebind = p6.get("pendingReviewFindings")
+st, rb = bind_asset(hid, asset6["rebind"])
+rb = must(st, rb, "re-bind to the correct identifier")
+p6 = posture(ref6) or {}
+hp = holding_posture(p6, hid) or {}
+# THE ASSERTION. Pre-fix the holding still read searched (the old row counted) with the NEW
+# identifier printed beside the OLD search's SEARCHED status.
+check("after the re-bind the holding is UNSEARCHED — the old identifier's search is not coverage "
+      "of the asset it is bound to now",
+      hp.get("searched") is False and hp.get("searchCount") == 0
+      and hp.get("registryAssetId") == asset6["rebind"]
+      and hp.get("registrySearchStatus") is None and hid in (p6.get("unsearchedHoldingIds") or []),
+      str(hp))
+check("...the superseded-identifier search is still on file and counted as such",
+      hp.get("supersededIdentifierSearches") == 1 and len(searches_for(hid)) == 1, str(hp))
+check("...a caveat NAMES the holding, the old identifier and its PENDING finding",
+      len([c for c in (p6.get("caveats") or []) if "NO LONGER" in c and f"#{hid}" in c
+           and WRONG_ID in c and "PENDING" in c]) == 1, str(p6.get("caveats")))
+check("...and the finding on the old identifier is NOT hidden by the re-bind (still pending)",
+      pending_before_rebind is not None and p6.get("pendingReviewFindings") == pending_before_rebind,
+      f"{pending_before_rebind} -> {p6.get('pendingReviewFindings')}")
+rebind_events = [e for e in audit_for("Application", ref6)
+                 if e.get("eventType") == "COLLATERAL_REGISTRY_ASSET_BOUND"
+                 and (e.get("detail") or {}).get("collateralId") == hid
+                 and (e.get("detail") or {}).get("rebound") is True]
+check("the RE-bind is recorded as one: HUMAN, naming the identifier it replaced and its searches",
+      len(rebind_events) == 1 and rebind_events[0].get("actorType") == "HUMAN"
+      and (rebind_events[0].get("detail") or {}).get("previousRegistryAssetId") == WRONG_ID
+      and (rebind_events[0].get("detail") or {}).get("searchesOfPreviousIdentifier") == 1
+      and (rebind_events[0].get("detail") or {}).get("pendingFindingsOnPreviousIdentifier") == 1,
+      str([(e.get("detail") or {}) for e in rebind_events]))
+must(*push_registry(registry_envelope(asset6["rebind"], f"CHG-{sfx}-F-RIGHT", [
+    charge("Helix Bank Ltd", 1, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+     "search the CORRECT identifier")
+hp = holding_posture(posture(ref6), hid) or {}
+check("BOTH DIRECTIONS — a completed search of the CURRENT identifier does count as coverage",
+      hp.get("searched") is True and hp.get("searchCount") == 1
+      and hp.get("registrySearchStatus") == "SEARCHED"
+      and hp.get("supersededIdentifierSearches") == 1, str(hp))
+
+# ------------------------------------------------------------ 11e. idempotency keys (W5 D-8)
+print("\n== 11e. An ATTEMPT does not consume the idempotency key a completed search would use ==")
+aid = h6["attempt"]["id"]
+KT = f"CHG-{sfx}-F-ATTEMPT"
+THIRD_FIRST = [charge("Rival Finance Co Ltd", 1, 400, 25_000_000)]
+st, a1 = push_registry(registry_envelope(asset6["attempt"], KT, THIRD_FIRST,
+                                         status="REGISTRY_UNAVAILABLE"))
+a1 = must(st, a1, "push the morning outage answer")
+check("the outage answer is accepted as an ATTEMPT and says it does NOT consume the key",
+      a1.get("accepted") is True and a1.get("duplicate") is False
+      and len([w for w in (a1.get("warnings") or [])
+               if "does NOT consume idempotencyKey" in w and KT in w]) == 1, str(a1))
+st, a2 = push_registry(registry_envelope(asset6["attempt"], KT, THIRD_FIRST,
+                                         status="REGISTRY_UNAVAILABLE"))
+a2 = must(st, a2, "replay the outage answer")
+check("an attempt replayed is still idempotent (duplicate, no second row)",
+      a2.get("duplicate") is True and len(searches_for(aid)) == 1, f"{a2} rows={len(searches_for(aid))}")
+st, s1 = push_registry(registry_envelope(asset6["attempt"], KT, THIRD_FIRST, status="SEARCHED"))
+s1 = must(st, s1, "push the same-day completed search under the SAME key")
+rows_t = searches_for(aid)
+# THE ASSERTION. Pre-fix the attempt had recorded KT, so this real answer — which reports a prior
+# charge — came back duplicate: no row, no finding, no PENDING, no human until tomorrow.
+check("a same-day completed search under the same key is ASSESSED, not swallowed as a duplicate",
+      s1.get("duplicate") is False and len(rows_t) == 2
+      and rows_t[0].get("registrySearchStatus") == "SEARCHED"
+      and rows_t[0].get("priorChargeReported") is True and rows_t[0].get("reviewStatus") == "PENDING",
+      f"{s1} rows={[(x.get('registrySearchStatus'), x.get('reviewStatus')) for x in rows_t]}")
+check("...and the holding now counts as searched",
+      (holding_posture(posture(ref6), aid) or {}).get("searched") is True,
+      str(holding_posture(posture(ref6), aid)))
+st, s2 = push_registry(registry_envelope(asset6["attempt"], KT, THIRD_FIRST, status="SEARCHED"))
+s2 = must(st, s2, "replay the completed search")
+check("BOTH DIRECTIONS — a true replay of the completed search is still a duplicate (no third row)",
+      s2.get("duplicate") is True and len(searches_for(aid)) == 2, f"{s2} rows={len(searches_for(aid))}")
+st, a3 = push_registry(registry_envelope(asset6["attempt"], KT, THIRD_FIRST,
+                                         status="REGISTRY_UNAVAILABLE"))
+check("...and once a completed search holds the key, a late attempt under it is a duplicate too",
+      st == 200 and (a3 or {}).get("duplicate") is True and len(searches_for(aid)) == 2, str(a3))
+
+uid = h6["unbound"]["id"]
+KU = f"CHG-{sfx}-F-UNBOUND"
+st, u1 = push_registry(registry_envelope(asset6["unbound"], KU, THIRD_FIRST))
+u1 = must(st, u1, "push a delivery before any holding is bound")
+check("a delivery for an unbound asset is recorded WITHOUT consuming its key",
+      u1.get("duplicate") is False
+      and len([w for w in (u1.get("warnings") or []) if "does NOT consume idempotencyKey" in w]) == 1,
+      str(u1.get("warnings")))
+st, u2 = push_registry(registry_envelope(asset6["unbound"], KU, THIRD_FIRST))
+check("...and is still idempotent while nothing is bound (duplicate)",
+      st == 200 and (u2 or {}).get("duplicate") is True, str(u2))
+check("non-vacuity: the holding has no search row before it is bound", len(searches_for(uid)) == 0,
+      str(searches_for(uid)))
+must(*bind_asset(uid, asset6["unbound"]), "bind the holding after the delivery")
+st, u3 = push_registry(registry_envelope(asset6["unbound"], KU, THIRD_FIRST))
+u3 = must(st, u3, "replay the delivery once the holding is bound")
+rows_u = searches_for(uid)
+# THE ASSERTION. Pre-fix the first delivery had consumed KU, so this replay was a duplicate and the
+# answer — a prior charge — was never assessed against the holding it is about.
+check("replayed once a holding IS bound, the delivery is ASSESSED and its prior charge surfaced",
+      u3.get("duplicate") is False and len(rows_u) == 1
+      and rows_u[0].get("priorChargeReported") is True and rows_u[0].get("reviewStatus") == "PENDING",
+      f"{u3} rows={rows_u}")
+st, u4 = push_registry(registry_envelope(asset6["unbound"], KU, THIRD_FIRST))
+check("BOTH DIRECTIONS — after it has been assessed, a replay is a duplicate (still one row)",
+      st == 200 and (u4 or {}).get("duplicate") is True and len(searches_for(uid)) == 1, str(u4))
+
+# ------------------------------------------------------------ 11f. one ruling slot, many findings (W5 D-9)
+print("\n== 11f. A later ruling does not erase a CONFIRMED prior charge without an explicit supersede ==")
+sid = h6["ruling"]["id"]
+mv_ruling_before = live_mv(ref6, sid)
+
+
+def push_ruling_search(tag, lender):
+    must(*push_registry(registry_envelope(asset6["ruling"], f"CHG-{sfx}-F-RUL-{tag}", [
+        charge(lender, 1, 400, 25_000_000),
+        charge("Helix Bank Ltd", 2, 30, 40_000_000, charge_type="HYPOTHECATION")])),
+         "push ruling search " + tag)
+    return searches_for(sid)[0]
+
+
+def review(search_id, body, actor=CREDIT_OFFICER):
+    return call("POST", f"/origination/api/collateral-registry/searches/{search_id}/review", body,
+                actor=actor)
+
+
+def ruling_events(event_type, search_id):
+    return [e for e in audit_for("Application", ref6) if e.get("eventType") == event_type
+            and (e.get("detail") or {}).get("chargeSearchId") == search_id]
+
+
+sA = push_ruling_search("A", "First Lender Ltd")
+st, rA = review(sA["id"], {"acknowledge": True, "ourRanking": 2, "note": "first lender confirmed"})
+must(st, rA, "confirm finding A")
+col = collateral_row(ref6, sid) or {}
+check("non-vacuity: finding A is CONFIRMED on the collateral (ranking 2, traced to A)",
+      col.get("priorChargeStatus") == "CONFIRMED" and col.get("priorChargeSearchId") == sA["id"]
+      and col.get("chargeRanking") == 2, str(col))
+sB = push_ruling_search("B", "Second Lender Ltd")
+sC = push_ruling_search("C", "Third Lender Ltd")
+check("non-vacuity: findings B and C are both PENDING",
+      sB.get("reviewStatus") == "PENDING" and sC.get("reviewStatus") == "PENDING"
+      and sB["id"] < sC["id"], f"{sB.get('reviewStatus')} {sC.get('reviewStatus')}")
+
+st, rB = review(sB["id"], {"acknowledge": False, "note": "duplicate registration of a satisfied charge"})
+rB = must(st, rB, "dismiss the older finding B without a supersede")
+col = collateral_row(ref6, sid) or {}
+check("dismissing finding B rules B on its own row", rB.get("reviewStatus") == "DISMISSED", str(rB))
+# THE ASSERTION. Pre-fix the single slot was overwritten: priorChargeStatus DISMISSED, ranking null,
+# and the human-confirmed prior charge from A vanished although nobody had ruled on it.
+check("...and LEAVES the CONFIRMED ruling from A standing (status, ranking and evidence unchanged)",
+      col.get("priorChargeStatus") == "CONFIRMED" and col.get("priorChargeSearchId") == sA["id"]
+      and col.get("chargeRanking") == 2, str(col))
+p6 = posture(ref6) or {}
+check("the posture counts the confirmed prior charge AND the dismissal, read from the per-search "
+      "rulings (the slot alone used to report confirmed 0)",
+      p6.get("confirmedPriorCharges") == 1 and p6.get("dismissedFindings") == 1,
+      f"confirmed={p6.get('confirmedPriorCharges')} dismissed={p6.get('dismissedFindings')}")
+evB = ruling_events("COLLATERAL_PRIOR_CHARGE_DISMISSED", sB["id"])
+check("the trail records that B's dismissal wrote no collateral ruling, which ruling stands, and that "
+      "a NEWER search (C) was on file when it was made",
+      len(evB) == 1 and evB[0].get("actorType") == "HUMAN"
+      and (evB[0].get("detail") or {}).get("collateralRulingWritten") is False
+      and (evB[0].get("detail") or {}).get("standingRulingSearchId") == sA["id"]
+      and (evB[0].get("detail") or {}).get("rulingOnOlderSearch") is True
+      and sC["id"] in ((evB[0].get("detail") or {}).get("newerSearchIds") or []),
+      str([(e.get("detail") or {}) for e in evB]))
+
+st, x = review(sC["id"], {"acknowledge": True, "ourRanking": 3, "note": "third lender too"})
+# Pre-fix: 200, and C's ranking silently replaced A's ruling.
+check("confirming C WITHOUT a supersede would overwrite A's confirmed ruling -> 409 naming search A",
+      st == 409 and f"#{sA['id']}" in json.dumps(x or {}), f"HTTP {st} {x}")
+st, y = review(sC["id"], {"acknowledge": True, "ourRanking": 3, "supersedesSearchId": sB["id"]})
+check("a supersede that names something other than the CONFIRMED ruling on file -> 409", st == 409,
+      f"HTTP {st} {y}")
+col = collateral_row(ref6, sid) or {}
+check("...both refusals left C PENDING and A's ruling in force",
+      (next((s for s in searches_for(sid) if s.get("id") == sC["id"]), {}) or {}).get("reviewStatus")
+      == "PENDING" and col.get("priorChargeSearchId") == sA["id"] and col.get("chargeRanking") == 2,
+      str(col))
+
+st, z = review(sC["id"], {"acknowledge": True, "ourRanking": 3, "supersedesSearchId": sA["id"],
+                          "note": "bank now ranks third"})
+z = must(st, z, "confirm C, explicitly superseding A")
+col = collateral_row(ref6, sid) or {}
+rowA = next((s for s in searches_for(sid) if s.get("id") == sA["id"]), {}) or {}
+check("BOTH DIRECTIONS — with an explicit supersede the ruling is replaced: CONFIRMED on C, ranking 3",
+      z.get("reviewStatus") == "ACKNOWLEDGED" and col.get("priorChargeStatus") == "CONFIRMED"
+      and col.get("priorChargeSearchId") == sC["id"] and col.get("chargeRanking") == 3, str(col))
+check("...A's own ruling stays on file (ACKNOWLEDGED) and is marked superseded BY C",
+      rowA.get("reviewStatus") == "ACKNOWLEDGED" and rowA.get("supersededBySearchId") == sC["id"],
+      str(rowA))
+evC = ruling_events("COLLATERAL_PRIOR_CHARGE_CONFIRMED", sC["id"])
+check("...and the supersede is a stated act on the trail (HUMAN, naming the superseded search)",
+      len(evC) == 1 and evC[0].get("actorType") == "HUMAN" and evC[0].get("actor") == CREDIT_OFFICER
+      and (evC[0].get("detail") or {}).get("supersededSearchId") == sA["id"]
+      and (evC[0].get("detail") or {}).get("collateralRulingWritten") is True,
+      str([(e.get("detail") or {}) for e in evC]))
+check("the posture still counts ONE confirmed prior charge on the holding (C's), not zero",
+      (posture(ref6) or {}).get("confirmedPriorCharges") == 1, str((posture(ref6) or {}).get("confirmedPriorCharges")))
+
+sD = push_ruling_search("D", "Fourth Lender Ltd")
+st, rD = review(sD["id"], {"acknowledge": False, "supersedesSearchId": sC["id"],
+                           "note": "all third-party charges satisfied; releases on file"})
+must(st, rD, "dismiss D, explicitly superseding C")
+col = collateral_row(ref6, sid) or {}
+rowC = next((s for s in searches_for(sid) if s.get("id") == sC["id"]), {}) or {}
+p6 = posture(ref6) or {}
+check("an explicit supersede CAN retire a confirmed charge: the slot reads DISMISSED, C is marked "
+      "superseded, and the posture's confirmed count drops to 0",
+      col.get("priorChargeStatus") == "DISMISSED" and col.get("chargeRanking") is None
+      and col.get("priorChargeSearchId") == sD["id"] and rowC.get("supersededBySearchId") == sD["id"]
+      and p6.get("confirmedPriorCharges") == 0 and p6.get("dismissedFindings") == 1,
+      f"{col} / C.superseded={rowC.get('supersededBySearchId')} / "
+      f"confirmed={p6.get('confirmedPriorCharges')}")
+check("every ruling above moved the RANKING and nothing else — market value byte-identical",
+      mv_ruling_before is not None and live_mv(ref6, sid) == mv_ruling_before,
+      f"{mv_ruling_before} -> {live_mv(ref6, sid)}")
+check("THE INVARIANT — no registry answer in 11b-11e wrote a ruling: every other holding's "
+      "priorChargeStatus is still null",
+      len(H6) >= 2 and all((collateral_row(ref6, h6[k]["id"]) or {}).get("priorChargeStatus") is None
+                           for k in H6 if k != "ruling"),
+      str([(k, (collateral_row(ref6, h6[k]["id"]) or {}).get("priorChargeStatus")) for k in H6]))
+# Last, because it adds a ruling to ref6 (every count above is already asserted): a finding on a
+# SUPERSEDED identifier stays rulable — a ruling is the only thing that retires it — and the trail
+# says the ruled search was not of the asset the holding is bound to now.
+wrong_row = next((s for s in searches_for(hid) if s.get("assetIdentifier") == WRONG_ID), {}) or {}
+st, rw = review(wrong_row.get("id"), {"acknowledge": False, "note": "search of the wrong asset"})
+ev_wrong = ruling_events("COLLATERAL_PRIOR_CHARGE_DISMISSED", wrong_row.get("id"))
+check("a finding on a superseded identifier is still rulable, and the trail records that the ruled "
+      "search was NOT of the identifier the holding is bound to now",
+      wrong_row.get("reviewStatus") == "PENDING" and st == 200 and len(ev_wrong) == 1
+      and (ev_wrong[0].get("detail") or {}).get("searchedIdentifierIsCurrent") is False,
+      f"HTTP {st} {[(e.get('detail') or {}).get('searchedIdentifierIsCurrent') for e in ev_wrong]}")
+check("...and once ruled, the superseded-identifier caveat no longer says a finding is PENDING",
+      len([c for c in ((posture(ref6) or {}).get("caveats") or [])
+           if "NO LONGER" in c and f"#{hid}:" in c and "PENDING" not in c]) == 1,
+      str((posture(ref6) or {}).get("caveats")))
+det6_1 = det_snapshot(ref6)
+check("the authoritative figures on this deal are byte-identical after 11b-11f",
+      det6_0 is not None and det6_1 is not None and det6_1 == det6_0, f"{det6_0} -> {det6_1}")
+
 # ============================================================ 12. inbound mail — the ingest
 print("\n== 12. Inbound mail — the ingest attaches NOTHING and writes no figure ==")
 docs_before = len(documents(ref))
@@ -1507,6 +1898,82 @@ st, deal_mail = call("GET", f"/origination/api/inbound-mail/deal/{ref}")
 check("the deal's mail tab shows the mail filed against it",
       isinstance(deal_mail, list) and len(deal_mail) >= 1
       and any(m.get("id") == mail1_id for m in deal_mail), str(deal_mail))
+
+# ============================================================ 17b. the mailbox PULL lane
+# On a NEW deal (ref7), so the document / mail counts sections 12-17 pin on ref and ref2 are untouched.
+print("\n== 17b. PULL — polling the simulated mailbox files ONE quarantined mail, and a re-poll is a replay ==")
+ref7 = rated_deal("G" + sfx)
+docs7_before = len(documents(ref7))
+extr7_before = len(extractions(ref7))
+reval7_before = len(revaluations(ref7))
+
+
+def polled_mails(reference):
+    st_, rows_ = call("GET", "/origination/api/inbound-mail")
+    return [m for m in (rows_ or []) if str(m.get("messageId") or "").startswith(f"sim-{reference}-")]
+
+
+st, pol = call("POST", f"/origination/api/inbound-mail/poll/{ref7}", actor=MAIL_GATEWAY)
+pol = must(st, pol, "poll the simulated mailbox")
+check("the poll is accepted as a NEW ingest (not a duplicate)",
+      pol.get("accepted") is True and pol.get("duplicate") is False, str(pol))
+pm = polled_mails(ref7)
+check("exactly ONE mail is filed for the poll — RECEIVED, matched to the deal, from the simulated "
+      "mailbox, delivered under the polling account",
+      len(pm) == 1 and pm[0].get("status") == "RECEIVED" and pm[0].get("matchedSubjectRef") == ref7
+      and pm[0].get("sourceVendor") == "simulated-mailbox" and pm[0].get("ingestedBy") == MAIL_GATEWAY,
+      str(pm))
+pm_atts = mail_attachments(pm[0]["id"]) if pm else []
+check("its attachment is QUARANTINED — no governed document exists for it",
+      len(pm_atts) == 1 and pm_atts[0].get("quarantined") is True
+      and pm_atts[0].get("promotedDocumentId") is None, str(pm_atts))
+check("THE INVARIANT on the PULL lane too — the poll created no document, no extraction and no "
+      "revaluation on the deal",
+      len(documents(ref7)) == docs7_before and len(extractions(ref7)) == extr7_before
+      and len(revaluations(ref7)) == reval7_before,
+      f"{docs7_before}/{extr7_before}/{reval7_before} -> "
+      f"{len(documents(ref7))}/{len(extractions(ref7))}/{len(revaluations(ref7))}")
+recv7 = [e for e in audit_for("Application", ref7) if e.get("eventType") == "INBOUND_MAIL_RECEIVED"
+         and pm and (e.get("detail") or {}).get("mailItemId") == pm[0]["id"]]
+check("the polled mail is on the deal's trail as SYSTEM/engine (no model on this lane)",
+      len(recv7) == 1 and recv7[0].get("actorType") == "SYSTEM" and recv7[0].get("actor") == "engine",
+      str([(e.get("actorType"), e.get("actor")) for e in recv7]))
+st, pol2 = call("POST", f"/origination/api/inbound-mail/poll/{ref7}", actor=MAIL_GATEWAY)
+pol2 = must(st, pol2, "re-poll the simulated mailbox")
+check("a RE-poll the same day is a recognised replay and files no second mail",
+      pol2.get("duplicate") is True and len(polled_mails(ref7)) == 1,
+      f"dup={pol2.get('duplicate')} rows={len(polled_mails(ref7))}")
+
+# ============================================================ 17c. promoteAttachments=false, with something to promote
+print("\n== 17c. promoteAttachments=false on a mail that HAS an attachment keeps it in quarantine ==")
+st, m8 = push_mail(mail_envelope(f"msg-{sfx}-8", f"MAIL-{sfx}-8", f"Valuation report — {ref7}",
+                                 "Report attached for the file.",
+                                 [{"filename": f"valuation-g-{sfx}.txt", "contentType": "text/plain",
+                                   "contentBase64": b64(VAL_TEXT)}]))
+must(st, m8, "push mail 8 (one attachment)")
+mail8_id = next((r.get("id") for r in (call("GET", "/origination/api/inbound-mail")[1] or [])
+                 if r.get("messageId") == f"msg-{sfx}-8"), None)
+att8 = mail_attachments(mail8_id) if mail8_id else []
+check("non-vacuity: the mail really carries one quarantined attachment to (not) promote",
+      mail8_id is not None and (mail_row(mail8_id) or {}).get("attachmentCount") == 1
+      and len(att8) == 1 and att8[0].get("quarantined") is True, str(att8))
+docs7_mid = len(documents(ref7))
+st, acc8 = call("POST", f"/origination/api/inbound-mail/{mail8_id}/accept",
+                {"promoteAttachments": False, "note": "on file, but the report is not admitted"},
+                actor=CREDIT_OFFICER)
+acc8 = must(st, acc8, "accept mail 8 with promoteAttachments=false")
+check("the mail is ACCEPTED onto the deal with NOTHING promoted",
+      acc8.get("status") == "ACCEPTED" and acc8.get("acceptedReference") == ref7
+      and acc8.get("promotedDocuments") == [], str(acc8))
+att8 = mail_attachments(mail8_id)
+check("the attachment is STILL quarantined — the reviewer's switch was honoured",
+      len(att8) == 1 and att8[0].get("quarantined") is True and att8[0].get("promotedDocumentId") is None,
+      str(att8))
+check("the deal's document list did not grow", len(documents(ref7)) == docs7_mid,
+      f"{docs7_mid} -> {len(documents(ref7))}")
+check("a warning says the attachment was left in quarantine at the reviewer's instruction",
+      len([w for w in (acc8.get("warnings") or []) if "left in quarantine" in w]) == 1,
+      str(acc8.get("warnings")))
 
 # ============================================================ 18. closing invariant
 print("\n== 18. Closing invariant — deterministic figures byte-identical across the whole run ==")
