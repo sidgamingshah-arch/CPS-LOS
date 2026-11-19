@@ -25,7 +25,7 @@ import java.util.TreeMap;
  * engine's own scoring). Read-only: it never writes and never audits.</p>
  *
  * <h2>Machine-proposed rows are a SECOND PROJECTION, not part of the answer set</h2>
- * <p>A {@code source = "AI"} or {@code source = "HEURISTIC"} row holds a <b>recommendation</b>,
+ * <p>A {@code source = "AI"}, {@code "HEURISTIC"} or {@code "AUTOSCORING"} row holds a <b>recommendation</b>,
  * not an answer. This reader
  * routes such rows into {@link State#recommended()} and <b>never</b> into
  * {@link State#scalar()} / {@link State#iterCounts()} / {@link State#iterItems()} — the
@@ -59,6 +59,19 @@ public class AnswerSnapshot {
     public static final String SOURCE_HUMAN = "HUMAN";
     /** {@link ModelAnswer#getSource()} value marking a row as a module-sourced datapoint. */
     public static final String SOURCE_SYSTEM = "SYSTEM";
+    /**
+     * {@link ModelAnswer#getSource()} value marking a row as the Auto-scoring module's answer to the
+     * question, with its evidence (module step 3a). A RECOMMENDATION exactly like the other two
+     * machine provenances; whether a model produced it is the module run's own record.
+     */
+    public static final String SOURCE_AUTOSCORING = "AUTOSCORING";
+
+    /** {@link ModelAnswer#getRecommendationOrigin()}: the recommendation came from Auto-scoring. */
+    public static final String ORIGIN_AUTOSCORING = "AUTOSCORING";
+    /** ... from the built-in StandaloneScorer heuristic (the labelled offline fallback). */
+    public static final String ORIGIN_BUILT_IN = "BUILT_IN";
+    /** A named human answered a DIFFERENT value over an Auto-scoring recommendation. */
+    public static final String ORIGIN_AUTOSCORING_OVERRIDDEN = "AUTOSCORING_OVERRIDDEN";
 
     private final ModelAnswerRepository answers;
 
@@ -86,7 +99,13 @@ public class AnswerSnapshot {
      * answer, and a human writing over it is recorded as an adoption.</p>
      */
     public static boolean isRecommendation(String source) {
-        return SOURCE_AI.equalsIgnoreCase(source) || SOURCE_HEURISTIC.equalsIgnoreCase(source);
+        // AUTOSCORING joins the other two by this one predicate, and that is the whole of how an
+        // Auto-scoring answer inherits every gate: kept out of `scalar`, the composite withheld,
+        // no mandatory question satisfied, no human answer overwritten, answering over it recorded
+        // as an adoption, /confirm refused while one is outstanding, the adopter barred from
+        // confirming, and RiskService.modelOfRecordInstance refusing the instance.
+        return SOURCE_AI.equalsIgnoreCase(source) || SOURCE_HEURISTIC.equalsIgnoreCase(source)
+                || SOURCE_AUTOSCORING.equalsIgnoreCase(source);
     }
 
     /**
@@ -113,12 +132,19 @@ public class AnswerSnapshot {
      *                    The ONE map read from value-less rows too, so a key can appear here while
      *                    the question reads unanswered everywhere else — that is a slot a human
      *                    adopted and later emptied, and the stamp outliving the value is the point
+     * @param origin      which machine proposed the recommendation a scalar slot holds or held
+     *                    (AUTOSCORING | BUILT_IN | AUTOSCORING_OVERRIDDEN), read from value-less rows
+     *                    too, like {@code adoptedBy}. Display and audit only; read by nothing
+     *                    deterministic
+     * @param recommendationRunId the autoscoring_runs row carrying that recommendation's evidence or
+     *                    fallback reason, {@code questionKey -> id}; read from value-less rows too
      */
     public record State(Map<String, String> scalar, Map<String, String> source,
                         Map<String, String> rationale, Map<String, Integer> iterCounts,
                         Map<String, List<Map<String, Object>>> iterItems,
                         Map<String, String> recommended, Set<String> recommendedKeys,
-                        Map<String, String> adoptedBy, Map<String, String> disposedBy) {
+                        Map<String, String> adoptedBy, Map<String, String> disposedBy,
+                        Map<String, String> origin, Map<String, Long> recommendationRunId) {
 
         /**
          * The named human who DISPOSED of a machine recommendation in this slot, whichever way
@@ -154,6 +180,8 @@ public class AnswerSnapshot {
         Set<String> recommendedKeys = new LinkedHashSet<>();
         Map<String, String> adoptedBy = new LinkedHashMap<>();
         Map<String, String> disposedBy = new LinkedHashMap<>();
+        Map<String, String> origin = new LinkedHashMap<>();
+        Map<String, Long> recommendationRunId = new LinkedHashMap<>();
 
         // group iterative item fields by (questionKey, itemIndex)
         Map<String, TreeMap<Integer, Map<String, Object>>> iter = new LinkedHashMap<>();
@@ -168,6 +196,12 @@ public class AnswerSnapshot {
             // what every deterministic reader sees, and no null is ever put into a value map.
             if (a.getAdoptedBy() != null) adoptedBy.put(a.getQuestionKey(), a.getAdoptedBy());
             if (a.getDisposedBy() != null) disposedBy.put(a.getQuestionKey(), a.getDisposedBy());
+            if (a.getItemIndex() == null && a.getRecommendationOrigin() != null) {
+                origin.put(a.getQuestionKey(), a.getRecommendationOrigin());
+            }
+            if (a.getItemIndex() == null && a.getRecommendationRunId() != null) {
+                recommendationRunId.put(a.getQuestionKey(), a.getRecommendationRunId());
+            }
             if (a.getValueText() == null || a.getValueText().isBlank()) continue;
             boolean recommendation = isRecommendation(a.getSource());
             if (a.getSource() != null) source.put(a.getQuestionKey(), a.getSource());
@@ -197,6 +231,6 @@ public class AnswerSnapshot {
             iterItems.put(e.getKey(), items);
         }
         return new State(scalar, source, rationale, iterCounts, iterItems,
-                recommended, recommendedKeys, adoptedBy, disposedBy);
+                recommended, recommendedKeys, adoptedBy, disposedBy, origin, recommendationRunId);
     }
 }

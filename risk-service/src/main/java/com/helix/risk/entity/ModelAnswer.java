@@ -79,9 +79,36 @@ public class ModelAnswer {
      * {@link com.helix.risk.model.AnswerSnapshot#isRecommendation}, so every gate treats the old
      * rows exactly as it treats new ones, and the only residue is a cosmetic split in how two
      * historical rows describe themselves. A provenance you cannot verify is not one to restate.</p>
+     *
+     * <p>{@code AUTOSCORING} (module step 3a) is a third machine provenance: the Auto-scoring
+     * module's answer to the question, carrying its evidence (see {@link #recommendationRunId}).
+     * It is a recommendation exactly like the other two. Whether a MODEL produced it is the module
+     * run's own record, kept on that run, never inferred from this value. The column was declared
+     * {@code varchar(10)} and now holds this 11-character value; SQLite does not enforce a declared
+     * length and Hibernate issues no DDL here, so the entity simply declares 12 (V109.10).</p>
      */
-    @Column(length = 10)
+    @Column(length = 12)
     private String source;
+
+    /**
+     * Which machine proposed the recommendation that occupies — or occupied — this slot:
+     * {@code AUTOSCORING} (the module's answer), {@code BUILT_IN} (the StandaloneScorer heuristic,
+     * the labelled offline fallback), or {@code AUTOSCORING_OVERRIDDEN} (a named human answered a
+     * DIFFERENT value over an Auto-scoring recommendation — the module's evidence is then shown as
+     * what it proposed, never under the human's value). Kept through an adoption and a discard, so
+     * an adopted value can still say whose recommendation it was. Null on rows written before
+     * V109.10 (not backfilled) and on rows no machine ever spoke to.
+     */
+    @Column(name = "recommendation_origin", length = 24)
+    private String recommendationOrigin;
+
+    /**
+     * The {@code autoscoring_runs} row whose frozen snapshot carries this slot's recommendation —
+     * its citations for an Auto-scoring answer, or its fallback reason for a built-in one. Null for
+     * a recommendation written with no Auto-scoring mapping in play.
+     */
+    @Column(name = "recommendation_run_id")
+    private Long recommendationRunId;
 
     /**
      * The named human who ADOPTED an AI recommendation into this slot, or null when the value was

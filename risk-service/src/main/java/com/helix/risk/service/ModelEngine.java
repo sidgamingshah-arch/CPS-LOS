@@ -1,5 +1,7 @@
 package com.helix.risk.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.audit.AuditService;
 import com.helix.common.governance.AiCapability;
 import com.helix.common.governance.AiGovernanceClient;
@@ -10,10 +12,12 @@ import com.helix.risk.client.OriginationClient;
 import com.helix.risk.dto.CreditInputsDto;
 import com.helix.risk.dto.ModelDtos.AnswerInput;
 import com.helix.risk.dto.ModelDtos.ModelView;
+import com.helix.risk.entity.AutoscoringRun;
 import com.helix.risk.entity.ModelAnswer;
 import com.helix.risk.entity.ModelInstance;
 import com.helix.risk.entity.Rating;
 import com.helix.risk.model.AnswerSnapshot;
+import com.helix.risk.model.AutoscoringAnswers;
 import com.helix.risk.model.ConstraintValidator;
 import com.helix.risk.model.ModelDefs;
 import com.helix.risk.model.ModuleSourceResolver;
@@ -21,17 +25,22 @@ import com.helix.risk.model.OptionResolver;
 import com.helix.risk.model.Scorer;
 import com.helix.risk.model.StandaloneScorer;
 import com.helix.risk.model.VisibilityEvaluator;
+import com.helix.risk.repo.AutoscoringRunRepository;
 import com.helix.risk.repo.ModelAnswerRepository;
 import com.helix.risk.repo.ModelInstanceRepository;
 import com.helix.risk.repo.RatingRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The configurable scoring-model engine. Resolves the right MODEL_DEFINITION for a
@@ -88,13 +97,16 @@ public class ModelEngine {
     private final AnswerSnapshot snapshots;
     private final AiGovernanceClient governance;
     private final AuditService audit;
+    private final AutoscoringRunRepository autoscoringRuns;
+    private final ObjectMapper json;
 
     public ModelEngine(ModelInstanceRepository instances, ModelAnswerRepository answers,
                        ModelDefinitionClient definitions, OriginationClient origination,
                        RatingRepository ratings, OptionResolver optionResolver,
                        ModuleSourceResolver moduleSource, StandaloneScorer standaloneScorer,
                        AnswerSnapshot snapshots,
-                       AiGovernanceClient governance, AuditService audit) {
+                       AiGovernanceClient governance, AuditService audit,
+                       AutoscoringRunRepository autoscoringRuns, ObjectMapper json) {
         this.instances = instances;
         this.answers = answers;
         this.definitions = definitions;
@@ -106,6 +118,8 @@ public class ModelEngine {
         this.snapshots = snapshots;
         this.governance = governance;
         this.audit = audit;
+        this.autoscoringRuns = autoscoringRuns;
+        this.json = json;
     }
 
     // ============================================================ resolve / render
@@ -189,13 +203,16 @@ public class ModelEngine {
         ModelDefs.Def def = r.def();
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
         List<String> adoptedHere = new ArrayList<>();
+        // A human value that DIFFERS from the Auto-scoring answer it replaces: still the disposer of
+        // that recommendation for the SoD, but never presented as having adopted it.
+        Map<String, Map<String, Object>> overridden = new LinkedHashMap<>();
         boolean changed = false;
         for (AnswerInput a : inputs == null ? List.<AnswerInput>of() : inputs) {
             if (a.questionKey() == null) continue;
             ModelDefs.Question q = def.question(a.questionKey());
             if (q == null) throw ApiException.badRequest("Unknown question '" + a.questionKey() + "'");
             // human entry — no system rationale; an adoption keeps the recommendation's own.
-            Write w = upsert(wf, existing, def, q, a, actorType, actor, null);
+            Write w = upsert(wf, existing, def, q, a, actorType, actor, null, null, null, overridden);
             if (w == Write.ADOPTED) adoptedHere.add(q.key());
             if (w == Write.WRITTEN || w == Write.ADOPTED || w == Write.CLEARED) changed = true;
         }
@@ -229,20 +246,50 @@ public class ModelEngine {
         // prefers the plain answer endpoint. (The other direction, emptying such a slot, is refused
         // outright and has to go through discard() with a reason.)
         if (!adoptedHere.isEmpty()) {
-            auditAdoption(actor, reference, wf, adoptedHere, "answered directly over the recommended value");
+            auditAdoption(actor, reference, wf, adoptedHere, "answered directly over the recommended value",
+                    overridden);
         }
         return build(wf, r);
     }
 
     // ============================================================ suggest (AI advisory, governed)
 
+    /** The refusal wording on a CONFIRMED instance — one text for every suggest path. */
+    private static final String AUTO_SCORE = "auto-scoring the model";
+    private static final String AUTO_SCORE_WHY = "it re-populates machine-sourced rows, which /confirm then "
+            + "refuses until a named human has adopted or discarded each one";
+
     /**
-     * Produces the governed AI pre-fill. Module-sourced parameters are pulled from the deal's
-     * own live datapoints and land as real {@code SYSTEM} answers (a deterministic copy of an
-     * authoritative figure). Standalone judgmental parameters are RECOMMENDED: they land as
-     * {@code HEURISTIC} rows (a Java heuristic, not a model call), which
-     * {@link AnswerSnapshot} keeps out of the answer set entirely, so
-     * this call cannot move the composite on its own — it withholds it instead.
+     * What {@code /model/suggest} is about to act on, read in a short transaction BEFORE the
+     * Auto-scoring module is asked anything (module step 3a): the instance (created if absent) and its
+     * selector. A CONFIRMED instance is refused here (409), with the legacy path's exact message, so a
+     * signed composite never costs a module call.
+     */
+    public record SuggestTarget(Long instanceId, String modelKey, int modelVersion, String jurisdiction,
+                                String sector, String segment) { }
+
+    @Transactional
+    public SuggestTarget suggestTarget(String reference) {
+        ModelInstance wf = instance(reference);
+        refuseConfirmedUnwind(wf, reference, AUTO_SCORE, AUTO_SCORE_WHY);
+        return new SuggestTarget(wf.getId(), wf.getModelKey(), wf.getModelVersion(), wf.getJurisdiction(),
+                wf.getSector(), wf.getSegment());
+    }
+
+    /** The target's selector resolved to its active definition. HTTP: call it outside a transaction. */
+    public ResolvedModel resolveDefinition(SuggestTarget target) {
+        return definitions.resolve(target.jurisdiction(), target.sector(), target.segment());
+    }
+
+    /**
+     * Produces the governed pre-fill with NO Auto-scoring map in play — the behaviour before module step
+     * 3a, byte for byte. Module-sourced parameters are pulled from the deal's own live datapoints and
+     * land as real {@code SYSTEM} answers (a deterministic copy of an authoritative figure). Standalone
+     * judgmental parameters are RECOMMENDED: they land as {@code HEURISTIC} rows (a Java heuristic, not
+     * a model call), which {@link AnswerSnapshot} keeps out of the answer set entirely, so this call
+     * cannot move the composite on its own — it withholds it instead. The controller's path is
+     * {@code AutoscoringAnswerService.suggest}, which asks Auto-scoring first and lands here through
+     * {@link #suggest(String, String, CreditInputsDto, ResolvedModel, AutoscoringAnswers, SuggestTarget)}.
      */
     @Transactional
     public ModelView suggest(String reference, String actor) {
@@ -258,16 +305,58 @@ public class ModelEngine {
         // while the grade of record moved underneath it. See refuseConfirmedUnwind for why THIS call
         // refuses rather than recording the unwind: it is the one mutating path with no named human
         // behind it.
-        refuseConfirmedUnwind(wf, reference, "auto-scoring the model",
-                "it re-populates machine-sourced rows, which /confirm then refuses until a named "
-                        + "human has adopted or discarded each one");
-        Resolved r = current(wf);
+        refuseConfirmedUnwind(wf, reference, AUTO_SCORE, AUTO_SCORE_WHY);
+        ResolvedModel rm = definitions.resolve(wf.getJurisdiction(), wf.getSector(), wf.getSegment());
+        return doSuggest(wf, reference, actor, in, rm, AutoscoringAnswers.notMapped(rm.recordKey(), rm.version()));
+    }
+
+    /**
+     * The step-3a pre-fill: {@code answers} are what Auto-scoring said about the mapped questions (or why
+     * it was not asked), obtained BEFORE this transaction by {@code AutoscoringAnswerService}, so no
+     * database connection is held while the module works. {@code in} and {@code rm} were read there too
+     * and are not fetched again. Only database state is re-checked here: a confirmation that landed in
+     * between is refused (409), and an instance re-resolved in between demotes every Auto-scoring answer
+     * to the built-in fallback with reason MODEL_CHANGED — they were asked about a different question set.
+     */
+    @Transactional
+    public ModelView suggest(String reference, String actor, CreditInputsDto in, ResolvedModel rm,
+                             AutoscoringAnswers answersIn, SuggestTarget target) {
+        ModelInstance wf = instance(reference);
+        refuseConfirmedUnwind(wf, reference, AUTO_SCORE, AUTO_SCORE_WHY);
+        AutoscoringAnswers as = answersIn;
+        boolean selectorMoved = target != null && (!Objects.equals(wf.getId(), target.instanceId())
+                || !Objects.equals(wf.getJurisdiction(), target.jurisdiction())
+                || !Objects.equals(wf.getSector(), target.sector())
+                || !Objects.equals(wf.getSegment(), target.segment()));
+        if (selectorMoved) {
+            // Rare: a /resolve landed while the module was answering. The definition is read again
+            // (the legacy path's in-transaction read) and the answers are not used.
+            rm = definitions.resolve(wf.getJurisdiction(), wf.getSector(), wf.getSegment());
+        }
+        if (selectorMoved || !Objects.equals(as.modelKey(), rm.recordKey()) || as.modelVersion() != rm.version()) {
+            as = as.notConsulted(AutoscoringAnswers.reason(AutoscoringAnswers.Reason.MODEL_CHANGED,
+                    "the scoring model changed while Auto-scoring was answering; run Auto-score again"));
+        }
+        return doSuggest(wf, reference, actor, in, rm, as);
+    }
+
+    private ModelView doSuggest(ModelInstance wf, String reference, String actor, CreditInputsDto in,
+                                ResolvedModel rm, AutoscoringAnswers as) {
+        Resolved r = new Resolved(rm.version(), ModelDefs.parse(rm.payload()));
         ModelDefs.Def def = r.def();
         Rating rating = ratings.findFirstByApplicationReferenceOrderByCreatedAtDescIdDesc(reference).orElse(null);
         double gradeStrength = gradeStrength(rating == null ? null : rating.getFinalGrade());
 
+        // The run row first, so every recommendation it explains can point at it.
+        AutoscoringRun run = as.recordable() ? autoscoringRuns.save(newRun(wf, reference, actor, rm, as)) : null;
+        Long runId = run == null ? null : run.getId();
+
         List<ModelAnswer> existing = answers.findByInstanceIdOrderByIdAsc(wf.getId());
-        int moduleFilled = 0, standaloneRecommended = 0, humanPreserved = 0;
+        int moduleFilled = 0, standaloneRecommended = 0, autoscoringRecommended = 0, humanPreserved = 0;
+        int fromModel = 0;
+        Map<String, Object> questionSnapshot = new LinkedHashMap<>();
+        Map<String, String> fallbacks = new LinkedHashMap<>();
+        List<String> answered = new ArrayList<>();
         for (ModelDefs.Section s : def.sections()) {
             for (ModelDefs.Question q : s.questions()) {
                 if (q.iterative() || !q.scored()) continue;
@@ -284,24 +373,61 @@ public class ModelEngine {
                             == Write.WRITTEN) {
                         moduleFilled++;
                     }
-                } else {
-                    // STANDALONE — not fed by another module: recommend it with the advisory scorer.
-                    StandaloneScorer.Recommendation rec = standaloneScorer.recommend(q, in, gradeStrength);
-                    String value = q.dropdown() ? closestOption(q, rec.score()) : null;
-                    if (value != null) {
-                        // HEURISTIC, not AI: StandaloneScorer is a deterministic Java function
-                        // over the deal's own figures — no model is called — so neither the screen,
-                        // the API nor the trail may call this an AI answer. It is still a
-                        // RECOMMENDATION (AnswerSnapshot.isRecommendation covers both machine
-                        // provenances), so it stays out of the scored set and withholds the
-                        // composite until a named human adopts it: nobody proposed this value.
-                        Write w = upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
-                                AnswerSnapshot.SOURCE_HEURISTIC, null, rec.rationale());
-                        if (w == Write.REFUSED_HUMAN_OWNED) humanPreserved++;
-                        else if (w == Write.WRITTEN) standaloneRecommended++;
+                    continue;
+                }
+                // STANDALONE — not fed by another module. Auto-scoring answers it where the governed
+                // AUTOSCORING_MAP maps it and the module gave an answer; the built-in heuristic is the
+                // labelled fallback everywhere else (null outcome = no map in play: the legacy path).
+                AutoscoringAnswers.Outcome o = as.outcome(q.key());
+                if (o != null && o.autoscoring()) {
+                    String label = q.dropdown() ? optionLabel(q, o.value()) : null;
+                    if (label != null) {
+                        // AUTOSCORING: a RECOMMENDATION (AnswerSnapshot.isRecommendation), held out of the
+                        // composite until a named human adopts it. Whether a model produced it is the
+                        // module run's own record, carried on the run row and on the answer.
+                        Write w = upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, label),
+                                AnswerSnapshot.SOURCE_AUTOSCORING, null, autoscoringRationale(as, o, label),
+                                AnswerSnapshot.ORIGIN_AUTOSCORING, runId, null);
+                        if (w == Write.WRITTEN) {
+                            autoscoringRecommended++;
+                            answered.add(q.key());
+                            if (o.answer().modelCalled()) fromModel++;
+                        } else if (w == Write.REFUSED_HUMAN_OWNED) {
+                            humanPreserved++;
+                        }
+                        questionSnapshot.put(q.key(), autoscoringEntry(as, o, label, w));
+                        continue;
+                    }
+                    o = o.asBuiltIn(AutoscoringAnswers.Reason.OPTION_UNMAPPED,
+                            "'" + o.value() + "' is not among this question's options");
+                }
+                StandaloneScorer.Recommendation rec = standaloneScorer.recommend(q, in, gradeStrength);
+                String value = q.dropdown() ? closestOption(q, rec.score()) : null;
+                if (value != null) {
+                    // HEURISTIC, not AI: StandaloneScorer is a deterministic Java function
+                    // over the deal's own figures — no model is called — so neither the screen,
+                    // the API nor the trail may call this an AI answer. It is still a
+                    // RECOMMENDATION (AnswerSnapshot.isRecommendation covers every machine
+                    // provenance), so it stays out of the scored set and withholds the
+                    // composite until a named human adopts it: nobody proposed this value.
+                    // Where a map is in play it is the LABELLED FALLBACK: the rationale opens with the
+                    // reason code, and the full reason is on the run's frozen snapshot.
+                    String rationale = o == null ? rec.rationale()
+                            : prefixKeepingTail("Built-in fallback (" + o.reasonCode() + "): ", rec.rationale());
+                    Write w = upsert(wf, existing, def, q, new AnswerInput(q.key(), null, null, value),
+                            AnswerSnapshot.SOURCE_HEURISTIC, null, rationale,
+                            AnswerSnapshot.ORIGIN_BUILT_IN, o == null ? null : runId, null);
+                    if (w == Write.REFUSED_HUMAN_OWNED) humanPreserved++;
+                    else if (w == Write.WRITTEN) standaloneRecommended++;
+                    if (o != null) {
+                        fallbacks.put(q.key(), o.reason());
+                        questionSnapshot.put(q.key(), builtInEntry(o, value, w));
                     }
                 }
             }
+        }
+        if (run != null) {
+            freeze(run, as, rm, questionSnapshot, fromModel);
         }
         recompute(wf, def);
         // Already DRAFT: refuseConfirmedUnwind above guarantees this call never reaches a CONFIRMED
@@ -309,25 +435,51 @@ public class ModelEngine {
         wf.setStatus("DRAFT");
         instances.save(wf);
         ModelView view = build(wf, r);
-        // ATTRIBUTION: no model is called anywhere on this path. Module-sourced parameters are
-        // read verbatim from the figure their owning module published, and standalone parameters
-        // are scored by StandaloneScorer, a Java heuristic. So the append-only trail records
-        // SYSTEM/engine; stamping audit.ai here would fabricate evidence of a model decision that
-        // never happened. Note what this does NOT soften: the recommendations are still held out
-        // of the answer set and the composite is still WITHHELD until a named human adopts each
-        // one. Honest attribution and the human gate are separate guarantees, and the detail below
-        // carries both so the trail shows a reader exactly what is still awaiting a person.
-        audit.engine("MODEL_SUGGESTED", "Application", reference,
-                ("Auto-scored deterministically: %d module-sourced answer(s) + %d heuristic "
+        if (run != null) auditAutoscoringRun(reference, run, as, answered, fallbacks);
+        // ATTRIBUTION: MODEL_SUGGESTED is CPS's OWN act — reading module datapoints verbatim, scoring
+        // standalone parameters with StandaloneScorer, and writing the Auto-scoring module's answers
+        // as recommendations. None of that calls a model, so it is SYSTEM/engine on every path,
+        // including a live-model Auto-scoring run: that run's attribution is AUTOSCORING_ANSWERS_
+        // RECEIVED's, stamped from the module's own record. Note what this does NOT soften: every
+        // recommendation is still held out of the answer set and the composite is still WITHHELD
+        // until a named human adopts each one.
+        String composite = view.compositeHeld()
+                ? "HELD pending human adoption of " + view.heldQuestions().size() + " recommendation(s)"
+                : "%s (%.1f)".formatted(view.compositeBand(), view.compositeScore());
+        String grade = rating == null ? "n/a" : rating.getFinalGrade();
+        String summary = run == null
+                ? ("Auto-scored deterministically: %d module-sourced answer(s) + %d heuristic "
                         + "recommendation(s), %d human answer(s) preserved; composite %s — "
                         + "authoritative grade %s unchanged. No model call.")
-                        .formatted(moduleFilled, standaloneRecommended, humanPreserved,
-                                view.compositeHeld()
-                                        ? "HELD pending human adoption of " + view.heldQuestions().size()
-                                                + " recommendation(s)"
-                                        : "%s (%.1f)".formatted(view.compositeBand(), view.compositeScore()),
-                                rating == null ? "n/a" : rating.getFinalGrade()),
-                suggestDetail(view, moduleFilled, standaloneRecommended, humanPreserved));
+                        .formatted(moduleFilled, standaloneRecommended, humanPreserved, composite, grade)
+                : ("Auto-scored: %d module-sourced answer(s) + %d Auto-scoring recommendation(s) + %d "
+                        + "built-in heuristic recommendation(s), %d human answer(s) preserved; composite %s — "
+                        + "authoritative grade %s unchanged. Auto-scoring run #%d %s. This step itself is "
+                        + "deterministic.")
+                        .formatted(moduleFilled, autoscoringRecommended, standaloneRecommended, humanPreserved,
+                                composite, grade, run.getId(), runPhrase(run, as));
+        Map<String, Object> detail = suggestDetail(view, moduleFilled, standaloneRecommended, humanPreserved);
+        if (run != null) {
+            detail.put("engine", autoscoringRecommended == 0 ? "standalone-heuristic-scoring"
+                    : standaloneRecommended == 0 ? "autoscoring" : "autoscoring+standalone-heuristic-scoring");
+            detail.put("autoscoringRecommended", autoscoringRecommended);
+            Map<String, Object> a = new LinkedHashMap<>();
+            a.put("consulted", as.status() == AutoscoringAnswers.Status.CONSULTED);
+            a.put("status", as.status().name());
+            a.put("runId", run.getId());
+            a.put("moduleCaseId", nz(run.getModuleCaseId()));
+            a.put("moduleAssessmentRunId", nz(run.getModuleAssessmentRunId()));
+            a.put("modelCalled", run.isModelCalled());
+            a.put("replayed", run.isReplayed());
+            a.put("recommendationsFromModel", fromModel);
+            a.put("assessmentClient", nz(run.getAssessmentClient()));
+            a.put("mapRecordKey", nz(run.getMapRecordKey()));
+            a.put("mapVersion", run.getMapVersion());
+            a.put("snapshotSha256", nz(run.getSnapshotSha256()));
+            detail.put("autoscoring", a);
+            detail.put("builtInFallbacks", fallbacks);
+        }
+        audit.engine("MODEL_SUGGESTED", "Application", reference, summary, detail);
         return view;
     }
 
@@ -357,6 +509,251 @@ public class ModelEngine {
         d.put("heldQuestions", view.heldQuestions());
         d.put("advisory", true);
         return d;
+    }
+
+    // ------------------------------------------------------------------ Auto-scoring (step 3a)
+
+    /** A new run row, before any recommendation is written (so each can point at it). */
+    private static AutoscoringRun newRun(ModelInstance wf, String reference, String actor, ResolvedModel rm,
+                                         AutoscoringAnswers as) {
+        AutoscoringRun run = new AutoscoringRun();
+        run.setApplicationReference(reference);
+        run.setInstanceId(wf.getId());
+        run.setModelKey(rm.recordKey());
+        run.setModelVersion(rm.version());
+        if (as.map() != null) {
+            run.setMapRecordKey(as.map().recordKey());
+            run.setMapVersion(as.map().version());
+            run.setMapJurisdiction(as.map().jurisdiction());
+            run.setModuleModelCode(as.map().moduleModel());
+        }
+        AutoscoringAnswers.ModuleRun m = as.run();
+        if (m != null) {
+            run.setModuleCaseId(m.caseId());
+            run.setModuleAssessmentRunId(m.assessmentRunId());
+            run.setModuleExtractionRunId(m.extractionRunId());
+            run.setAssessmentClient(m.assessmentClient());
+            run.setModelCalled(m.modelCalled());
+            run.setReplayed(m.replayed());
+        }
+        run.setStatus(as.status().name());
+        run.setFallbackReason(as.runReason() == null ? null
+                : as.runReason().length() <= 600 ? as.runReason() : as.runReason().substring(0, 599) + "…");
+        run.setPackageSha256(as.packageSha256());
+        run.setRequestedBy(actor);
+        run.setAdvisory(true);
+        return run;
+    }
+
+    /**
+     * Freezes CPS's own copy of what the module said, hashed — the exact string the hash covers is the
+     * string stored. Written once, in the same transaction as the rows it explains; nothing updates it.
+     */
+    private void freeze(AutoscoringRun run, AutoscoringAnswers as, ResolvedModel rm,
+                        Map<String, Object> questions, int fromModel) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        AutoscoringAnswers.ModuleRun m = as.run();
+        s.put("status", as.status().name());
+        s.put("runReason", as.runReason());
+        s.put("modelKey", rm.recordKey());
+        s.put("modelVersion", rm.version());
+        s.put("mapRecordKey", as.map() == null ? null : as.map().recordKey());
+        s.put("mapVersion", as.map() == null ? null : as.map().version());
+        s.put("mapJurisdiction", as.map() == null ? null : as.map().jurisdiction());
+        s.put("moduleModelCode", as.map() == null ? null : as.map().moduleModel());
+        s.put("moduleCaseId", m == null ? null : m.caseId());
+        s.put("moduleAssessmentRunId", m == null ? null : m.assessmentRunId());
+        s.put("moduleExtractionRunId", m == null ? null : m.extractionRunId());
+        s.put("moduleModelVersion", m == null ? null : m.moduleModelVersion());
+        s.put("moduleConfigHash", m == null ? null : m.moduleConfigHash());
+        s.put("assessmentClient", m == null ? null : m.assessmentClient());
+        s.put("clientCallsAModel", m == null ? null : m.clientCallsAModel());
+        s.put("modelCalled", m != null && m.modelCalled());
+        s.put("replayed", m != null && m.replayed());
+        s.put("packageSha256", as.packageSha256());
+        s.put("extraction", m == null ? null : m.extraction());
+        s.put("documentsSent", as.documentsSent());
+        s.put("documentsWithheld", as.documentsWithheld());
+        s.put("ineligibleMappings", as.ineligible());
+        s.put("questions", questions);
+        String body;
+        try {
+            body = json.writeValueAsString(s);
+        } catch (Exception e) {
+            throw new IllegalStateException("could not serialise the Auto-scoring snapshot", e);
+        }
+        int answered = 0, fallback = 0;
+        for (Object v : questions.values()) {
+            if (v instanceof Map<?, ?> q && "AUTOSCORING".equals(q.get("outcome"))) answered++;
+            else fallback++;
+        }
+        run.setSnapshot(body);
+        run.setSnapshotSha256(sha256(body));
+        run.setAnsweredCount(answered);
+        run.setFallbackCount(fallback);
+        run.setRecommendationsFromModel(fromModel);
+        autoscoringRuns.save(run);
+    }
+
+    private static Map<String, Object> autoscoringEntry(AutoscoringAnswers as, AutoscoringAnswers.Outcome o,
+                                                        String label, Write w) {
+        AutoscoringAnswers.ModuleAnswer a = o.answer();
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("parameter", o.mapping().parameter());
+        e.put("outcome", "AUTOSCORING");
+        e.put("write", w.name());
+        e.put("fallbackReason", null);
+        e.put("moduleState", a.state());
+        e.put("moduleOption", a.optionCode());
+        e.put("moduleOptionDescription", a.optionDescription());
+        e.put("mappedValue", label);
+        e.put("confidence", a.confidence());
+        e.put("modelCalled", a.modelCalled());
+        e.put("rationale", a.rationale());
+        e.put("citations", a.citations());
+        e.put("failures", a.failures());
+        e.put("reviewReasons", a.reviewReasons());
+        return e;
+    }
+
+    private static Map<String, Object> builtInEntry(AutoscoringAnswers.Outcome o, String value, Write w) {
+        AutoscoringAnswers.ModuleAnswer a = o.answer();
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("parameter", o.mapping() == null ? null : o.mapping().parameter());
+        e.put("outcome", "BUILT_IN");
+        e.put("write", w.name());
+        e.put("fallbackReason", o.reason());
+        e.put("moduleState", a == null ? null : a.state());
+        e.put("moduleOption", a == null ? null : a.optionCode());
+        e.put("moduleOptionDescription", a == null ? null : a.optionDescription());
+        e.put("mappedValue", null);
+        e.put("recommendedValue", value);
+        e.put("confidence", a == null ? null : a.confidence());
+        e.put("modelCalled", false);
+        e.put("rationale", a == null ? null : a.rationale());
+        e.put("citations", a == null ? List.of() : a.citations());
+        e.put("failures", a == null ? List.of() : a.failures());
+        e.put("reviewReasons", a == null ? List.of() : a.reviewReasons());
+        return e;
+    }
+
+    /** The AUTOSCORING row's rationale: what the module answered, from what, and whether a model did. */
+    private static String autoscoringRationale(AutoscoringAnswers as, AutoscoringAnswers.Outcome o, String label) {
+        AutoscoringAnswers.ModuleAnswer a = o.answer();
+        AutoscoringAnswers.ModuleRun m = as.run();
+        long verified = a.citations() == null ? 0
+                : a.citations().stream().filter(c -> Boolean.TRUE.equals(c.get("quoteVerified"))).count();
+        String who = a.modelCalled() ? "model-assessed"
+                : "no model called by the module's " + (m == null ? "?" : m.assessmentClient()) + " client";
+        return truncate("Auto-scoring " + (as.map() == null ? "" : as.map().moduleModel()) + " · "
+                + o.mapping().parameter() + " -> " + a.optionCode()
+                + (a.optionDescription() == null ? "" : " (" + a.optionDescription() + ")") + " -> '" + label
+                + "' · confidence " + (a.confidence() == null ? "n/a" : a.confidence()) + " · " + verified
+                + " verified citation(s) · module case " + (m == null ? "?" : m.caseId()) + " run "
+                + (m == null ? "?" : m.assessmentRunId()) + " · " + who
+                + (a.rationale() == null || a.rationale().isBlank() ? "" : " — " + a.rationale()));
+    }
+
+    private static String runPhrase(AutoscoringRun run, AutoscoringAnswers as) {
+        if (as.status() != AutoscoringAnswers.Status.CONSULTED) {
+            return "did not use the module (" + run.getFallbackReason() + ")";
+        }
+        String who = run.isModelCalled()
+                ? (run.isReplayed() ? "a replay of a model-assessed module run" : "model-assessed by the module")
+                : "the module's " + run.getAssessmentClient() + " client called no model";
+        return "answered on module case " + run.getModuleCaseId() + " run " + run.getModuleAssessmentRunId()
+                + " (" + who + ")";
+    }
+
+    /**
+     * AUTOSCORING_ANSWERS_RECEIVED (the module answered) or AUTOSCORING_UNAVAILABLE (it could not). The
+     * first is AI only when the module's OWN run called a model on THIS request — a replay acts on no
+     * model now, so it is SYSTEM with {@code replayedFromModelRun} on the detail. The second is SYSTEM
+     * always: nothing answered, and the built-in heuristic is the labelled fallback.
+     */
+    private void auditAutoscoringRun(String reference, AutoscoringRun run, AutoscoringAnswers as,
+                                     List<String> answered, Map<String, String> fallbacks) {
+        AutoscoringAnswers.Status st = as.status();
+        if (st == AutoscoringAnswers.Status.CONSULTED) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("runId", run.getId());
+            d.put("moduleCaseId", nz(run.getModuleCaseId()));
+            d.put("moduleAssessmentRunId", nz(run.getModuleAssessmentRunId()));
+            d.put("moduleExtractionRunId", nz(run.getModuleExtractionRunId()));
+            d.put("assessmentClient", nz(run.getAssessmentClient()));
+            d.put("moduleRunModelCalled", run.isModelCalled());
+            d.put("replayed", run.isReplayed());
+            d.put("replayedFromModelRun", run.isReplayed() && run.isModelCalled());
+            d.put("answered", answered);
+            d.put("recommendationsFromModel", run.getRecommendationsFromModel());
+            d.put("fallbacks", fallbacks);
+            d.put("snapshotSha256", nz(run.getSnapshotSha256()));
+            d.put("packageSha256", nz(run.getPackageSha256()));
+            d.put("mapRecordKey", nz(run.getMapRecordKey()));
+            d.put("mapVersion", run.getMapVersion());
+            d.put("documentsSent", as.documentsSent().size());
+            d.put("documentsWithheld", as.documentsWithheld().size());
+            d.put("advisory", true);
+            boolean modelActedNow = run.isModelCalled() && !run.isReplayed();
+            audit.advisory(modelActedNow, AiCapability.MODEL_SCORING.key(), "AUTOSCORING_ANSWERS_RECEIVED",
+                    "Application", reference,
+                    ("Auto-scoring answered %d of %d mapped question(s) on %s (module case %s, run %s%s); %d "
+                            + "fall back to the built-in heuristic — advisory until a named human adopts each")
+                            .formatted(run.getAnsweredCount(), as.questions().size(), run.getModelKey(),
+                                    run.getModuleCaseId(), run.getModuleAssessmentRunId(),
+                                    run.isReplayed() ? ", replayed" : "", fallbacks.size()),
+                    d);
+        } else if (st == AutoscoringAnswers.Status.UNREACHABLE || st == AutoscoringAnswers.Status.TIMEOUT
+                || st == AutoscoringAnswers.Status.REFUSED) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("runId", run.getId());
+            d.put("status", st.name());
+            d.put("reason", nz(run.getFallbackReason()));
+            d.put("fallback", "BUILT_IN");
+            d.put("modelCall", false);
+            d.put("capability", AiCapability.MODEL_SCORING.name());
+            d.put("mapRecordKey", nz(run.getMapRecordKey()));
+            d.put("fallbacks", fallbacks);
+            audit.engine("AUTOSCORING_UNAVAILABLE", "Application", reference,
+                    "Auto-scoring could not answer " + run.getModelKey() + " (" + st.name() + "): the built-in "
+                            + "heuristic recommended every mapped question instead, labelled BUILT_IN — "
+                            + run.getFallbackReason(), d);
+        }
+    }
+
+    /** The question's own option label matching {@code value} (case-insensitive), or null. */
+    private String optionLabel(ModelDefs.Question q, String value) {
+        for (ModelDefs.Option o : optionResolver.resolve(q)) {
+            if (o.label().equalsIgnoreCase(value)) return o.label();
+        }
+        return null;
+    }
+
+    /**
+     * {@code prefix + text}, cut to fit WITHOUT losing the text's closing honesty clause ("deterministic
+     * heuristic, no model was called; advisory only"): the middle is shortened, never the end.
+     */
+    private static String prefixKeepingTail(String prefix, String text) {
+        String whole = prefix + text;
+        if (whole.length() <= RATIONALE_MAX) return whole;
+        int t = text.lastIndexOf("deterministic heuristic");
+        String tail = t >= 0 ? text.substring(Math.max(0, t - 3)) : text.substring(Math.max(0, text.length() - 160));
+        int room = RATIONALE_MAX - prefix.length() - tail.length() - 1;
+        if (room <= 0) return truncate(whole);
+        return prefix + text.substring(0, Math.min(room, text.length())) + "…" + tail;
+    }
+
+    private static String sha256(String s) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(s.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Object nz(String s) {
+        return s == null ? "" : s;
     }
 
     /** The option whose score is nearest the recommended 0-100 (for standalone dropdown scoring). */
@@ -534,20 +931,60 @@ public class ModelEngine {
 
     private void auditDiscard(String actor, String reference, ModelInstance wf,
                               List<String> keys, String reason) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("modelKey", wf.getModelKey());
+        d.put("questionKeys", keys);
+        d.put("reason", reason);
+        d.put("instanceId", wf.getId());
+        putOrigins(d, wf, keys);
         audit.human(actor, "MODEL_RECOMMENDATION_DISCARDED", "Application", reference,
                 "Discarded %d model recommendation(s) on %s [%s]: %s — no answer written"
-                        .formatted(keys.size(), wf.getModelKey(), String.join(", ", keys), reason),
-                Map.of("modelKey", wf.getModelKey(), "questionKeys", keys,
-                        "reason", reason, "instanceId", wf.getId()));
+                        .formatted(keys.size(), wf.getModelKey(), String.join(", ", keys), reason), d);
     }
 
     private void auditAdoption(String actor, String reference, ModelInstance wf,
                                List<String> keys, String how) {
+        auditAdoption(actor, reference, wf, keys, how, Map.of());
+    }
+
+    /**
+     * {@code overridden}: the keys where the human's value DIFFERS from the Auto-scoring answer it
+     * replaced — {key: {recommended, answered}}. Still an act of disposing of the recommendation (so
+     * the SoD binds), but recorded as an override, never as having adopted what the module proposed.
+     */
+    private void auditAdoption(String actor, String reference, ModelInstance wf,
+                               List<String> keys, String how, Map<String, Map<String, Object>> overridden) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("modelKey", wf.getModelKey());
+        d.put("questionKeys", keys);
+        d.put("instanceId", wf.getId());
+        d.put("adoptedBy", actor);
+        putOrigins(d, wf, keys);
+        if (overridden != null && !overridden.isEmpty()) d.put("overridden", overridden);
         audit.human(actor, "MODEL_RECOMMENDATION_ADOPTED", "Application", reference,
-                "%s %s %d model recommendation(s) on %s [%s] — now HUMAN-owned and scorable"
-                        .formatted(actor, how, keys.size(), wf.getModelKey(), String.join(", ", keys)),
-                Map.of("modelKey", wf.getModelKey(), "questionKeys", keys,
-                        "instanceId", wf.getId(), "adoptedBy", actor));
+                "%s %s %d model recommendation(s) on %s [%s] — now HUMAN-owned and scorable%s"
+                        .formatted(actor, how, keys.size(), wf.getModelKey(), String.join(", ", keys),
+                                overridden == null || overridden.isEmpty() ? ""
+                                        : "; " + overridden.size() + " answered with a different value than "
+                                                + "Auto-scoring proposed [" + String.join(", ", overridden.keySet())
+                                                + "]"), d);
+    }
+
+    /** Which machine proposed each disposed recommendation, and the run carrying its evidence. */
+    private void putOrigins(Map<String, Object> d, ModelInstance wf, List<String> keys) {
+        Map<String, Object> origins = new LinkedHashMap<>();
+        Map<String, Object> runIds = new LinkedHashMap<>();
+        for (ModelAnswer a : answers.findByInstanceIdOrderByIdAsc(wf.getId())) {
+            if (!keys.contains(a.getQuestionKey()) || a.getItemIndex() != null) continue;
+            origins.put(a.getQuestionKey(), a.getRecommendationOrigin() == null
+                    ? (AnswerSnapshot.SOURCE_HEURISTIC.equalsIgnoreCase(a.getSource())
+                            ? AnswerSnapshot.ORIGIN_BUILT_IN : "UNSTATED")
+                    : a.getRecommendationOrigin());
+            if (a.getRecommendationRunId() != null) runIds.put(a.getQuestionKey(), a.getRecommendationRunId());
+        }
+        for (String k : keys) origins.putIfAbsent(k, "UNSTATED");
+        d.put("origins", origins);
+        d.put("autoscoringRunIds", runIds);
     }
 
     // ============================================================ confirm (human gate)
@@ -827,6 +1264,20 @@ public class ModelEngine {
     private Write upsert(ModelInstance wf, List<ModelAnswer> existing, ModelDefs.Def def,
                          ModelDefs.Question q, AnswerInput a, String source, String actor,
                          String rationale) {
+        return upsert(wf, existing, def, q, a, source, actor, rationale, null, null, null);
+    }
+
+    /**
+     * @param origin    for a RECOMMENDATION write, which machine proposed it (AUTOSCORING | BUILT_IN);
+     *                  ignored for any other write
+     * @param runId     the autoscoring_runs row carrying its evidence or fallback reason (may be null)
+     * @param overrides when non-null, receives {key: {recommended, answered}} for a HUMAN value that
+     *                  differs from the Auto-scoring recommendation it replaced
+     */
+    private Write upsert(ModelInstance wf, List<ModelAnswer> existing, ModelDefs.Def def,
+                         ModelDefs.Question q, AnswerInput a, String source, String actor,
+                         String rationale, String origin, Long runId,
+                         Map<String, Map<String, Object>> overrides) {
         boolean blank = a.value() == null || a.value().isBlank();
         boolean human = AnswerSnapshot.SOURCE_HUMAN.equalsIgnoreCase(source);
         if (q.iterative()) {
@@ -858,8 +1309,9 @@ public class ModelEngine {
                 row.setItemFieldKey(a.itemFieldKey());
                 existing.add(row);
             }
+            String priorValue = row.getValueText();
             row.setValueText(a.value());
-            applyProvenance(row, source, actor, rationale, adopting);
+            applyProvenance(row, source, actor, rationale, adopting, origin, runId, priorValue, overrides);
             answers.save(row);
             return adopting ? Write.ADOPTED : Write.WRITTEN;
         }
@@ -883,9 +1335,10 @@ public class ModelEngine {
             row.setQuestionKey(q.key());
             existing.add(row);
         }
+        String priorValue = row.getValueText();
         row.setValueText(a.value());
         try { row.setValueNum(Double.parseDouble(a.value())); } catch (Exception ignored) { row.setValueNum(null); }
-        applyProvenance(row, source, actor, rationale, adopting);
+        applyProvenance(row, source, actor, rationale, adopting, origin, runId, priorValue, overrides);
         answers.save(row);
         return adopting ? Write.ADOPTED : Write.WRITTEN;
     }
@@ -978,21 +1431,67 @@ public class ModelEngine {
         existing.remove(row);
     }
 
-    /** Stamps source / rationale / adoptedBy on a row being written. Reads before it writes. */
-    private void applyProvenance(ModelAnswer row, String source, String actor,
-                                 String rationale, boolean adopting) {
+    /**
+     * Stamps source / rationale / adoptedBy / recommendation origin on a row being written. Reads
+     * before it writes.
+     *
+     * <p>An adoption of an AUTOSCORING recommendation keeps its origin and run, so the adopted value
+     * still shows the module's evidence. A HUMAN value that DIFFERS from that recommendation is not an
+     * adoption of it: the row is marked {@code AUTOSCORING_OVERRIDDEN} and its rationale says the human
+     * answered over the recommendation — the module's evidence is never presented under a value the
+     * module did not propose. Either way {@code adoptedBy} is stamped: both acts dispose of the
+     * recommendation, and the confirm-time segregation of duties binds both.</p>
+     */
+    private void applyProvenance(ModelAnswer row, String source, String actor, String rationale,
+                                 boolean adopting, String origin, Long runId, String priorValue,
+                                 Map<String, Map<String, Object>> overrides) {
         String priorRationale = row.getRationale();
+        String priorOrigin = row.getRecommendationOrigin();
         row.setSource(source);
         if (adopting) {
             String carried = rationale != null ? rationale : priorRationale;
-            row.setRationale(truncate("ADOPTED by " + actor
-                    + " from the model recommendation" + (carried == null ? "" : ": " + carried)));
+            boolean fromAutoscoring = AnswerSnapshot.ORIGIN_AUTOSCORING.equals(priorOrigin);
+            String answered = row.getValueText();
+            if (fromAutoscoring && priorValue != null && answered != null && !priorValue.equalsIgnoreCase(answered)) {
+                row.setRecommendationOrigin(AnswerSnapshot.ORIGIN_AUTOSCORING_OVERRIDDEN);
+                row.setRationale(truncate("ANSWERED by " + actor + " over the Auto-scoring recommendation '"
+                        + priorValue + "'" + (row.getRecommendationRunId() == null ? ""
+                                : " (run #" + row.getRecommendationRunId() + ")")
+                        + " — the module's evidence is kept as what it proposed, not as support for '"
+                        + answered + "'"));
+                if (overrides != null) {
+                    Map<String, Object> o = new LinkedHashMap<>();
+                    o.put("recommended", priorValue);
+                    o.put("answered", answered);
+                    overrides.put(row.getQuestionKey(), o);
+                }
+            } else if (fromAutoscoring) {
+                row.setRationale(truncate("ADOPTED by " + actor + " from the Auto-scoring recommendation"
+                        + (row.getRecommendationRunId() == null ? "" : " (run #" + row.getRecommendationRunId() + ")")
+                        + (carried == null ? "" : ": " + carried)));
+            } else {
+                row.setRationale(truncate("ADOPTED by " + actor
+                        + " from the model recommendation" + (carried == null ? "" : ": " + carried)));
+            }
             row.setAdoptedBy(actor);
         } else {
             row.setRationale(rationale);
-            // A fresh recommendation is nobody's adoption; any other write leaves the stamp alone
-            // (it is sticky — see the method javadoc on upsert).
-            if (AnswerSnapshot.isRecommendation(source)) row.setAdoptedBy(null);
+            if (AnswerSnapshot.isRecommendation(source)) {
+                // A fresh recommendation is nobody's adoption, and it carries its own origin and run.
+                row.setAdoptedBy(null);
+                row.setRecommendationOrigin(origin);
+                row.setRecommendationRunId(runId);
+            } else if (AnswerSnapshot.SOURCE_SYSTEM.equalsIgnoreCase(source)) {
+                // A module datapoint is no machine's recommendation.
+                row.setRecommendationOrigin(null);
+                row.setRecommendationRunId(null);
+            } else if (AnswerSnapshot.ORIGIN_AUTOSCORING.equals(priorOrigin) && priorValue != null
+                    && row.getValueText() != null && !priorValue.equalsIgnoreCase(row.getValueText())) {
+                // A human editing an ADOPTED Auto-scoring answer to a different value: from here on the
+                // value is theirs, and the module's evidence is what it proposed, not support for this.
+                row.setRecommendationOrigin(AnswerSnapshot.ORIGIN_AUTOSCORING_OVERRIDDEN);
+            }
+            // Any other write leaves adoptedBy and the origin alone (sticky — see upsert's javadoc).
         }
     }
 
@@ -1018,6 +1517,8 @@ public class ModelEngine {
 
         Map<String, Scorer.SectionScore> bySection = new LinkedHashMap<>();
         for (Scorer.SectionScore ss : scored.sections()) bySection.put(ss.sectionKey(), ss);
+        // Each Auto-scoring run's frozen snapshot, read once per render.
+        Map<Long, RunSnapshot> runCache = new LinkedHashMap<>();
 
         List<Map<String, Object>> sections = new ArrayList<>();
         for (ModelDefs.Section s : def.sections()) {
@@ -1076,6 +1577,26 @@ public class ModelEngine {
                             ? Scorer.questionScore(q, st.recommended().get(q.key()), optionResolver::resolve)
                             : null);
                     qv.put("adoptedBy", st.adoptedBy().get(q.key()));
+                    // Module step 3a: whose recommendation the slot holds (or held, once disposed of),
+                    // whether a MODEL produced it (the module run's own record; the built-in heuristic
+                    // never), the module's evidence for an Auto-scoring answer — kept through adoption,
+                    // shown as "what the module proposed" once overridden — and why the built-in
+                    // heuristic answered instead, read from THAT row's own run.
+                    String origin = reportedOrigin(st, q.key());
+                    Long recRunId = st.recommendationRunId().get(q.key());
+                    Map<String, Object> sq = recRunId == null ? null : snapshotQuestion(runCache, recRunId, q.key());
+                    boolean autoscored = AnswerSnapshot.ORIGIN_AUTOSCORING.equals(origin)
+                            || AnswerSnapshot.ORIGIN_AUTOSCORING_OVERRIDDEN.equals(origin);
+                    qv.put("recommendationOrigin", origin);
+                    qv.put("recommendationModelCalled", autoscored
+                            ? (sq == null ? null : Boolean.TRUE.equals(sq.get("modelCalled")))
+                            : AnswerSnapshot.ORIGIN_BUILT_IN.equals(origin) ? Boolean.FALSE : null);
+                    qv.put("autoscoring", autoscored && sq != null && "AUTOSCORING".equals(sq.get("outcome"))
+                            ? autoscoringView(runCache.get(recRunId), sq,
+                                    AnswerSnapshot.ORIGIN_AUTOSCORING_OVERRIDDEN.equals(origin))
+                            : null);
+                    qv.put("fallbackReason", AnswerSnapshot.ORIGIN_BUILT_IN.equals(origin) && sq != null
+                            && "BUILT_IN".equals(sq.get("outcome")) ? sq.get("fallbackReason") : null);
                 }
                 Scorer.QuestionScore qsc = qScores.get(q.key());
                 qv.put("score", qsc == null ? null : qsc.score());
@@ -1108,7 +1629,108 @@ public class ModelEngine {
                 def.displayName(), wf.getStatus(), wf.getCompositeScore(), wf.getCompositeBand(),
                 true, valid.valid(), valid.answeredCount(), valid.errors(), sections, grade, true,
                 wf.getConfirmedBy(), scored.held(), scored.heldQuestions(),
-                outstandingRecommendations(st), def.ratingModelOfRecord());
+                outstandingRecommendations(st), def.ratingModelOfRecord(),
+                latestRunSummary(wf, runCache));
+    }
+
+    // ------------------------------------------------------------------ Auto-scoring, read side
+
+    /** One run and its parsed frozen snapshot. */
+    private record RunSnapshot(AutoscoringRun run, Map<String, Object> snapshot) { }
+
+    private RunSnapshot runSnapshot(Map<Long, RunSnapshot> cache, Long runId) {
+        if (runId == null) return null;
+        if (cache.containsKey(runId)) return cache.get(runId);
+        RunSnapshot rs = autoscoringRuns.findById(runId).map(r -> new RunSnapshot(r, parse(r.getSnapshot()))).orElse(null);
+        cache.put(runId, rs);
+        return rs;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> snapshotQuestion(Map<Long, RunSnapshot> cache, Long runId, String key) {
+        RunSnapshot rs = runSnapshot(cache, runId);
+        if (rs == null || !(rs.snapshot().get("questions") instanceof Map<?, ?> qs)) return null;
+        return qs.get(key) instanceof Map<?, ?> q ? (Map<String, Object>) q : null;
+    }
+
+    private Map<String, Object> parse(String snapshot) {
+        if (snapshot == null || snapshot.isBlank()) return Map.of();
+        try {
+            return json.readValue(snapshot, new TypeReference<Map<String, Object>>() { });
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    /** A question's Auto-scoring evidence, from its run's frozen snapshot. */
+    private static Map<String, Object> autoscoringView(RunSnapshot rs, Map<String, Object> sq, boolean overridden) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("runId", rs == null ? null : rs.run().getId());
+        v.put("overridden", overridden);
+        for (String k : List.of("parameter", "moduleState", "moduleOption", "moduleOptionDescription",
+                "mappedValue", "confidence", "rationale", "modelCalled", "citations", "reviewReasons", "failures")) {
+            v.put(k, sq.get(k));
+        }
+        if (rs != null) {
+            v.put("moduleCaseId", rs.run().getModuleCaseId());
+            v.put("moduleAssessmentRunId", rs.run().getModuleAssessmentRunId());
+            v.put("assessmentClient", rs.run().getAssessmentClient());
+            v.put("snapshotSha256", rs.run().getSnapshotSha256());
+        }
+        return v;
+    }
+
+    /** The slot's recommendation origin; a legacy HEURISTIC row with none is the built-in heuristic. */
+    private static String reportedOrigin(AnswerSnapshot.State st, String key) {
+        String origin = st.origin().get(key);
+        if (origin != null) return origin;
+        return AnswerSnapshot.SOURCE_HEURISTIC.equalsIgnoreCase(st.source().get(key))
+                ? AnswerSnapshot.ORIGIN_BUILT_IN : null;
+    }
+
+    /** ModelView.autoscoring: the latest run on this instance, or null when none was ever recorded. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> latestRunSummary(ModelInstance wf, Map<Long, RunSnapshot> cache) {
+        AutoscoringRun run = autoscoringRuns.findFirstByInstanceIdOrderByIdDesc(wf.getId()).orElse(null);
+        if (run == null) return null;
+        RunSnapshot rs = cache.computeIfAbsent(run.getId(), id -> new RunSnapshot(run, parse(run.getSnapshot())));
+        Map<String, Object> snap = rs == null ? Map.of() : rs.snapshot();
+        List<String> answered = new ArrayList<>();
+        Map<String, Object> fallbacks = new LinkedHashMap<>();
+        if (snap.get("questions") instanceof Map<?, ?> qs) {
+            qs.forEach((k, v) -> {
+                if (!(v instanceof Map<?, ?> q)) return;
+                if ("AUTOSCORING".equals(q.get("outcome"))) answered.add(String.valueOf(k));
+                else fallbacks.put(String.valueOf(k), q.get("fallbackReason"));
+            });
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("runId", run.getId());
+        m.put("status", run.getStatus());
+        m.put("fallbackReason", run.getFallbackReason());
+        m.put("modelCalled", run.isModelCalled());
+        m.put("replayed", run.isReplayed());
+        m.put("assessmentClient", run.getAssessmentClient());
+        m.put("clientCallsAModel", snap.get("clientCallsAModel"));
+        m.put("moduleModelCode", run.getModuleModelCode());
+        m.put("moduleCaseId", run.getModuleCaseId());
+        m.put("moduleAssessmentRunId", run.getModuleAssessmentRunId());
+        m.put("moduleExtractionRunId", run.getModuleExtractionRunId());
+        m.put("mapRecordKey", run.getMapRecordKey());
+        m.put("mapVersion", run.getMapVersion());
+        m.put("documentsSent", snap.get("documentsSent") instanceof List<?> l ? l.size() : 0);
+        m.put("documentsWithheld", snap.get("documentsWithheld") instanceof List<?> l ? l.size() : 0);
+        m.put("textTruncated", snap.get("documentsSent") instanceof List<?> l
+                && l.stream().anyMatch(d -> d instanceof Map<?, ?> dm && Boolean.TRUE.equals(dm.get("textTruncated"))));
+        m.put("answered", answered);
+        m.put("fallbacks", fallbacks);
+        m.put("answeredCount", run.getAnsweredCount());
+        m.put("fallbackCount", run.getFallbackCount());
+        m.put("recommendationsFromModel", run.getRecommendationsFromModel());
+        m.put("snapshotSha256", run.getSnapshotSha256());
+        m.put("createdAt", run.getCreatedAt());
+        m.put("requestedBy", run.getRequestedBy());
+        return m;
     }
 
     private String sectionKeyOf(ModelDefs.Def def, String questionKey) {
