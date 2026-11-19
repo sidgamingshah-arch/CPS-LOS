@@ -825,6 +825,13 @@ else:
                   and now["payload"]["calibration"]["source"] == "AUTOSCORING"
                   and now["payload"]["calibration"]["revisionId"] == R, str(now)[:300])
 
+            # The labelled fallback must stay usable once an import is active: a hand-authored clone of the
+            # active payload WITHOUT its provenance (what Rule Packs' "clone from active" now submits) drafts.
+            if st == 200:
+                clone = {k: v for k, v in now["payload"].items() if k != "calibration"}
+                st_c, cl = hand_draft(J, clone, rationale="clone of the active imported PDs, provenance stripped")
+                check("F9b a hand-authored clone of the active imported PDs (no calibration) drafts (200)",
+                      st_c == 200 and "calibration" not in (cl or {}).get("payload", {}), f"{st_c} {msg(cl)}")
             rating_unchanged("F10 the EXISTING rating is byte-identical after activation (no retroactive movement)")
             imported = pds_of(now["payload"]) if st == 200 else want
             fresh = None
