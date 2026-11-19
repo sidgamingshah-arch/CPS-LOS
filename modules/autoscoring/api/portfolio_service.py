@@ -205,7 +205,13 @@ def portfolio(conn, threshold: float = DEFAULT_LOW_CONFIDENCE) -> dict:
     # design's own filter, over real rows.
     attention = []
     for row in rows:
-        if row["flagged_count"]:
+        if str(row["case_id"]).startswith("CPS-"):
+            # Opened by CPS for answers only (api/cps_service.py). It has no
+            # grade here by design, and it is not this desk's to work: CPS
+            # holds its grade of record and a named human there adopts each
+            # answer. Said first, so it never reads as "not yet rated".
+            reason = "answers only: CPS holds the grade of record"
+        elif row["flagged_count"]:
             reason = ("%d factor%s below the %d%% confidence threshold"
                       % (row["flagged_count"],
                          "" if row["flagged_count"] == 1 else "s",

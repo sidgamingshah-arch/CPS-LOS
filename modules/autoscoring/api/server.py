@@ -57,7 +57,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import (
     adjudication_service, assessment_service, audit_service, auth,
-    config_service, db,
+    config_service, cps_service, db,
     extraction_service,
     index_service,
     eval_service, explain_service, financials_service, intake_service,
@@ -292,6 +292,17 @@ def set_demo_credentials(users, password) -> None:
                                   for u, r in users]}
 
 
+@route("POST", "/api/cps/answers", roles=(auth.ANALYST,))
+def _cps_answers(ctx, params):
+    """Answers with evidence for a CPS deal. CPS embedded mode only; called
+    server-to-server by CPS's risk-service. See api/cps_service.py."""
+    if CPS_EMBEDDED is None:
+        raise ServiceError(404, "no_route", "No such endpoint: /api/cps/answers")
+    return cps_service.answers(
+        ctx.conn, ctx.json_body(limit=MAX_DOCUMENT_BODY), ctx.actor, utcnow(),
+        client=ASSESSMENT_CLIENT, write_lock=_write_lock)
+
+
 @route("GET", "/api/health", public=True)
 def _health(ctx, params):
     out = {"status": "ok", "schema_version": db.SCHEMA_VERSION,
@@ -313,6 +324,14 @@ def _health(ctx, params):
                                            None),
             "search_provider": ("configured" if SEARCH_CLIENT is not None
                                 else None),
+            # Whether the wired assessment client reaches a MODEL at all. The
+            # scripted fixture does not, under any configuration; CPS reads
+            # this to label its screen, and reads each run's own record for
+            # what that run did.
+            "assessment_calls_a_model": getattr(ASSESSMENT_CLIENT,
+                                                "calls_a_model", None),
+            # The server-to-server route CPS's risk-service calls for answers.
+            "answers_endpoint": "/api/cps/answers",
         }
     return out
 
@@ -442,7 +461,17 @@ def _cases(ctx, params):
 
 @route("POST", "/api/cases", roles=(auth.ANALYST,))
 def _create_case(ctx, params):
-    """Open a case. The config revision in force right now is frozen into it."""
+    """Open a case. The config revision in force right now is frozen into it.
+
+    A case id with the CPS prefix is refused: those are opened only by the
+    CPS answers endpoint, which trusts a case it finds under such an id only
+    because nothing else can create one."""
+    body = ctx.json_body()
+    if cps_service.is_cps_case(intake_service._text(body.get("case_id"))):
+        raise ServiceError(
+            400, "reserved_case_id",
+            "Case ids starting %s are reserved for cases CPS opens through "
+            "POST /api/cps/answers." % cps_service.CPS_CASE_PREFIX)
     with _write_lock:
         return intake_service.create_case(
             ctx.conn, ctx.json_body(), ctx.actor, utcnow())
@@ -602,6 +631,16 @@ def _decision_history(ctx, params):
 def _ratings(ctx, params):
     _require_case(ctx.conn, params["case_id"])
     return {"ratings": repo.all_ratings(ctx.conn, params["case_id"])}
+
+
+#: The ONLY routes a CPS case answers. A case CPS opened exists to give CPS
+#: answers; CPS's engine holds its grade of record and CPS's named human
+#: adopts each answer, so this module's rating, recompute, publish, decision,
+#: override, document and re-assessment routes refuse it (409). What is left is
+#: reading what happened: the trail, the documents, the (empty) decision and
+#: rating history.
+CPS_CASE_READS = frozenset({_audit, _audit_case_search, _documents,
+                            _decision_history, _ratings})
 
 
 @route("POST", "/api/cases/{case_id}/decisions", roles=(auth.ANALYST,))
@@ -1514,6 +1553,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._check_csrf(session)
                 auth.require_roles(user, roles)
 
+            if (cps_service.is_cps_case(params.get("case_id"))
+                    and handler not in CPS_CASE_READS):
+                raise ServiceError(
+                    409, "cps_answers_only",
+                    "Case %s was opened by CPS to obtain answers only. CPS "
+                    "holds the grade of record and a named human there adopts "
+                    "each answer, so this route does not act on it."
+                    % params.get("case_id"))
             ctx = Ctx(self, conn, user, token)
             ctx.query = {k: v[0] for k, v in
                          urllib.parse.parse_qs(split.query).items()}

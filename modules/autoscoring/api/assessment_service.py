@@ -189,7 +189,8 @@ def persist_run(conn, case_id: str, config, assessments: Mapping[str, Any],
 
 
 def _refuse_a_client_that_cannot_answer(client, config,
-                                        parameter_code: Optional[str]) -> None:
+                                        parameter_code: Optional[str],
+                                        parameter_codes=None) -> None:
     """Refuse BEFORE the calls, not after sixty-nine of them.
 
     A scripted client knows exactly which parameter codes it can answer. The
@@ -218,6 +219,8 @@ def _refuse_a_client_that_cannot_answer(client, config,
               if p.kind.value != "numeric_derived"}
     if parameter_code is not None:
         wanted &= {parameter_code}
+    if parameter_codes is not None:
+        wanted &= set(parameter_codes)
     if not wanted or (wanted & covered):
         return
     raise ServiceError(
@@ -236,12 +239,22 @@ def _refuse_a_client_that_cannot_answer(client, config,
 
 def assess(conn, case_id: str, actor: str, now: str, client=None,
            mode: str = "ai_assisted", parameter_code: Optional[str] = None,
-           max_workers: int = DEFAULT_CONCURRENCY) -> dict:
+           max_workers: int = DEFAULT_CONCURRENCY,
+           parameter_codes: Optional[List[str]] = None,
+           store_rating: bool = True) -> dict:
     """Re-run Call B. `parameter_code` scopes it to one parameter.
 
     `max_workers` is how many parameters are assessed at once. One HTTPS call
     each, so it is a concurrency limit on the provider; 1 keeps the serial
     path, which is the setting for debugging a run.
+
+    `parameter_codes` scopes it to SEVERAL parameters, and only those are
+    called: the CPS answers endpoint asks for the questions CPS has mapped and
+    nothing else. `store_rating=False` writes the answers and NO rating: on a
+    case CPS opened to obtain answers, CPS's own engine holds the grade of
+    record, and a second grade and PD stored here for the same borrower --
+    readable through the ratings route and the portfolio -- is exactly the
+    figure the "answers only" decision rules out.
     """
     case = repo.get_case(conn, case_id)
     if case is None:
@@ -255,6 +268,24 @@ def assess(conn, case_id: str, actor: str, now: str, client=None,
 
     config, raw_config = service.frozen(conn, case_id)
     codes = {p.parameter_code for _, p in config.all_parameters}
+    if parameter_code is not None and parameter_codes is not None:
+        raise ServiceError(400, "bad_scope",
+                           "Scope a run to one parameter or to a list, not both.")
+    if parameter_codes is not None:
+        parameter_codes = sorted(set(parameter_codes))
+        if not parameter_codes:
+            raise ServiceError(400, "bad_scope", "parameter_codes is empty.")
+        unknown = [c for c in parameter_codes if c not in codes]
+        if unknown:
+            raise NotFound("parameter(s) %s in this model version"
+                           % ", ".join(unknown))
+        derived = [c for c in parameter_codes
+                   if config.parameter(c).kind.value == "numeric_derived"]
+        if derived:
+            raise ServiceError(
+                409, "engine_answered",
+                "%s are answered by the engine from confirmed financials. There "
+                "is nothing for a model to assess." % ", ".join(derived))
     if parameter_code is not None and parameter_code not in codes:
         raise NotFound("parameter %s in this model version" % parameter_code)
     if parameter_code is not None:
@@ -273,7 +304,8 @@ def assess(conn, case_id: str, actor: str, now: str, client=None,
             "AI-assisted assessment cannot be run. Run in manual mode, or "
             "configure a provider.")
     if run_mode is AssessmentMode.AI_ASSISTED:
-        _refuse_a_client_that_cannot_answer(client, config, parameter_code)
+        _refuse_a_client_that_cannot_answer(client, config, parameter_code,
+                                            parameter_codes)
 
     ledger = ledger_bridge.case_ledger(conn, case_id)
     # TAKEN BEFORE ANYTHING IS RETRIEVED. Whatever is inserted after this point
@@ -312,33 +344,40 @@ def assess(conn, case_id: str, actor: str, now: str, client=None,
         assessment_date=case["assessment_date"], client=client, mode=run_mode,
         numeric_answers=numeric, analyst_answers=analyst,
         rule_variables=inputs.rule_variables,
-        max_workers=max_workers, page_index=index)
+        max_workers=max_workers, page_index=index,
+        only=parameter_codes if parameter_codes is not None else (
+            [parameter_code] if parameter_code is not None else None))
 
     offered = _offered_ids(ledger, config, raw_config, case["assessment_date"],
                            index=index)
 
+    scoped = ([parameter_code] if parameter_code is not None
+              else parameter_codes)
+    scope = None if scoped is None else ",".join(scoped)
     carry: Dict[str, dict] = {}
-    if parameter_code is not None:
+    if scoped is not None:
         previous_run = repo.latest_run(conn, case_id)
         previous = (repo.parameter_assessments(conn, case_id, previous_run["id"])
                     if previous_run else {})
-        carry = {c: r for c, r in previous.items() if c != parameter_code}
-        assessments = {parameter_code: assessments[parameter_code]}
+        carry = {c: r for c, r in previous.items() if c not in scoped}
+        assessments = {c: assessments[c] for c in scoped if c in assessments}
 
     with db.tx(conn):
         run_id = persist_run(conn, case_id, config, assessments, offered,
                              run_mode.value, actor, now,
-                             scope=parameter_code, carry_forward=carry,
+                             scope=scope, carry_forward=carry,
                              horizon=horizon)
         repo.record_audit(
             conn, case_id, actor, "assessment.ran", "run", run_id,
             after={"mode": run_mode.value,
-                   "scope": parameter_code or "case",
+                   "scope": scope or "case",
                    "assessed": sorted(assessments),
-                   "carried_forward": sorted(carry)}, at=now)
-        service.store_rating(conn, case_id, actor, "assessment", now)
+                   "carried_forward": sorted(carry),
+                   "rating_stored": bool(store_rating)}, at=now)
+        if store_rating:
+            service.store_rating(conn, case_id, actor, "assessment", now)
     out = {"run_id": run_id, "mode": run_mode.value,
-           "scope": parameter_code, "assessed": sorted(assessments),
+           "scope": scope, "assessed": sorted(assessments),
            "carried_forward": sorted(carry)}
     # A run that answered nothing says WHY at the run level, so a provider
     # misconfiguration cannot present itself as 69 credit judgements.
@@ -350,7 +389,10 @@ def assess(conn, case_id: str, actor: str, now: str, client=None,
     # where sixty qualitative factors scored and all six financial ratios
     # silently did not was diagnosed as healthy. The financial block failing
     # is its own fact about a run, not a milder version of the run failing.
-    gap = derived_gap(conn, case_id, config, assessments)
+    # Only for a whole-case run: a run scoped to named parameters did not ask
+    # about the engine-computed ratios, so their absence is not a gap of IT.
+    gap = (derived_gap(conn, case_id, config, assessments)
+           if parameter_codes is None else {})
     if gap:
         out["derived_gap"] = gap
     return out

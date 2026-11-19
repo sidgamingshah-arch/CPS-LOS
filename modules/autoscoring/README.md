@@ -131,14 +131,71 @@ The script runs the server in **CPS embedded mode** (`--cps-embedded` /
 * **Hosts.** `CPS_AUTOSCORING_ALLOWED_HOSTS`, default `localhost`, `127.0.0.1`,
   `::1`, `[::1]` and `autoscoring` (the gateway sends the route URI's host).
 
-**The model client defaults to the offline fixture** (`--fixture-llm`). It
-holds scripted answers for five CORPORATE parameter codes and nothing else: it
-cannot read a document (extract and index report `no scripted response`), so a
-new case gets no evidence, its five scripted answers cite fixture evidence ids
-the case does not have, and the validation chain refuses every one. A case on
-the SME model is refused up front with `409 client_cannot_answer_this_model`.
-Real scoring needs `AUTOSCORING_LLM=anthropic` with `ANTHROPIC_API_KEY` — one
-live call per parameter, opt-in only.
+**The model client defaults to the offline fixture** (`--fixture-llm`), the
+grounded scripted client (`GroundedScriptedClient`). It holds scripted answers
+for five CORPORATE parameter codes and calls no model. Call A (extract) reads
+every sentence of six words or more on a page as one FACT item, quoting the
+sentence itself, so every item passes the verbatim-quote gate. Call B returns the
+scripted answer, and a cited id the prompt did not offer is resolved to the
+offered item whose quote holds the scripted words; an id with no such item is
+left for the validation chain to refuse. So a NEW case is answered only where its
+documents carry the words the script quotes, which is the Acme probe text in
+`fixtures/cps_probe.py` (`PROBE_TEXT`, with the outcome per parameter in
+`EXPECTED`). The seeded case runs exactly as it did under the plain scripted
+client (`tests/test_grounded_fixture.py`). A case on the SME model is refused up
+front with `409 client_cannot_answer_this_model`. Real answers on a real
+borrower's documents need `AUTOSCORING_LLM=anthropic` with `ANTHROPIC_API_KEY`:
+one live call per parameter, opt-in only.
+
+### `POST /api/cps/answers` (embedded mode only)
+
+CPS's risk-service calls this server-to-server behind its rating questionnaire's
+auto-score; the CPS gateway refuses it from a browser. Auto-scoring supplies
+**answers only**: CPS's deterministic engine holds the grade of record, and a
+named human in CPS adopts each answer.
+
+Request: `{cps_reference, entity_ref?, model_code, borrower_name, reg_no?,
+industry?, assessment_date (YYYY-MM-DD), requested_by?, parameters: [codes],
+documents: [{cps_document_id, doc_type, filename, reporting_date?, sha256?,
+pages: [{page_no, text, source?, ocr_provider?}]}]}`. The X-Actor is CPS's
+service principal; `requested_by` is the CPS user who asked, recorded on the
+module's trail.
+
+* **Refused before anything is written:** a malformed package (400 `invalid`,
+  every problem listed), an unknown parameter (400 `unknown_parameter`), any
+  parameter that is not `ai_qualitative` (400 `not_answerable_here`: a
+  `numeric_derived` ratio or an `ai_measurement` band is a figure CPS computes
+  deterministically, and an `analyst` or `categorical` parameter is a person's),
+  a scripted client that cannot answer the model (409), and no model client (501).
+* **Scoped:** only the requested parameters are assessed, and only they are called.
+* **No rating:** the run stores no `rating_result`, so `GET /api/cases/{id}/ratings`
+  is empty and the portfolio lists the case as "answers only: CPS holds the grade
+  of record". The response carries no grade or PD.
+* **A CPS case is read-only here.** Its id is `CPS-` + the package hash. `POST
+  /api/cases` refuses that prefix, and every route on such a case except the
+  trail, documents, decisions and ratings reads answers `409 cps_answers_only`.
+* **Idempotent.** The same package (same documents, parameters and date) lands
+  on the same case. The first call records `cps.package_received` with the case
+  and its documents in one transaction; the finished call records
+  `cps.answers_issued`. A repeat replays the issued run by its recorded id
+  (`replayed: true`), never "the latest run".
+* **Whether a model was called** is this run's own record: `model_called` is
+  true only when the client reaches a model (`calls_a_model`) and at least one of
+  its responses produced a payload; each answer carries its own `model_called`.
+* **Recency.** A cited document sent without `reporting_date` adds the review
+  reason `recency_unverified: no reporting date supplied for <file>`, because
+  the lookback and stale-evidence rules cannot run without one.
+
+Response: `{case_id, package_sha256, replayed, model_code, model_version,
+config_hash, assessment_run_id, extraction_run_id, extraction, assessment_client,
+client_calls_a_model, model_called, requested_by, answers: [{parameter_code,
+parameter_name, kind, state, option_code, option_description, rationale,
+confidence, model_called, review_required, review_reasons, failures, signals,
+citations: [{evidence_id, polarity, quote_verified, claim, quote, doc_type,
+source_tier, observed_date, document_id, filename, page_no, cps_document_id}]}]}`.
+
+Health (embedded) also reports `assessment_calls_a_model` and
+`answers_endpoint`.
 
 ## What the demo shows
 
