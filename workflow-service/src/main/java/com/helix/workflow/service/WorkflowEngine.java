@@ -416,7 +416,11 @@ public class WorkflowEngine {
      * {@link ActorTypeResolver}'s "Failure directions"); this gate narrows who may act, it does not
      * invent a credential for that header.</p>
      *
-     * <p><b>Why {@link #record} is NOT gated by this.</b> {@code record} is the strangler path:
+     * <p><b>{@link #record} IS now gated by this too</b> (see the note in {@code record}). The
+     * paragraph below is the case that was made for leaving it open, kept because it names the
+     * caller that would be refused if one is ever wired — and that caller does not exist today
+     * ({@code WorkflowClient.record} has no production call site):
+     * {@code record} is the strangler path:
      * a domain service asserts "stage X happened" at its own transition point, after its OWN
      * domain gate has run (origination's maker≠checker spread confirm, decision's DoA routing, …).
      * The actor there is whoever performed that domain act — e.g. the ANALYST who spread the
@@ -426,15 +430,37 @@ public class WorkflowEngine {
      * invisibly — recording nothing while the caller returned 200.</p>
      */
     private void requireMayAdvance(String actorType, String actor, String targetStageKey) {
+        requireRole(actorType, actor, ProtectedAction.WORKFLOW_ADVANCE, targetStageKey);
+    }
+
+    /**
+     * The directory gate every HUMAN-moving path of this engine shares ({@link #advance},
+     * {@link #record}, {@link #openApprovalGate}, {@link #recordApproval}). AI / SYSTEM principals are
+     * governed by humanGate + autonomy (see {@link #requireMayAdvance}'s javadoc).
+     *
+     * <p>One refetch, and only for a principal the cached snapshot holds NO record for: the snapshot
+     * has a TTL, so a principal authored seconds ago is absent from it rather than denied by it.
+     * A principal the directory DOES hold, with the wrong roles, is refused on the first answer.</p>
+     */
+    private void requireRole(String actorType, String actor, ProtectedAction action, String stageKey) {
         if (!"HUMAN".equals(actorType)) {
-            return;   // AI / SYSTEM are governed by humanGate + autonomy (see javadoc)
+            return;
         }
         if (directory == null) {
             log.warn("ACTOR_ROLE directory not wired — cannot authorise '{}' for {} on stage {}",
-                    actor, ProtectedAction.WORKFLOW_ADVANCE.key(), targetStageKey);
+                    actor, action.key(), stageKey);
             return;
         }
-        directory.require(actor, ProtectedAction.WORKFLOW_ADVANCE);
+        try {
+            directory.require(actor, action);
+        } catch (ApiException denied) {
+            java.util.Set<String> held = directory.rolesFor(actor);
+            if (held == null || !held.isEmpty()) {
+                throw denied;
+            }
+            directory.invalidate();
+            directory.require(actor, action);
+        }
     }
 
     // =============================================================== record (best-effort)
@@ -455,11 +481,26 @@ public class WorkflowEngine {
             // Already recorded — idempotent.
             return wf;
         }
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy(
+                    "A named actor (X-Actor header) is required to record a workflow stage");
+        }
         String actorType = actorTypes.derive(actor);
         if (stage.isHumanGate() && !"HUMAN".equals(actorType)) {
             throw ApiException.forbiddenAutonomy(
                     "Stage " + stageKey + " is human-gated — cannot record as " + actorType);
         }
+        if ("D".equalsIgnoreCase(stage.getAutonomy()) && !"HUMAN".equals(actorType)) {
+            throw ApiException.forbiddenAutonomy(
+                    "Stage " + stageKey + " has autonomy=D (decision gate) — cannot record as " + actorType);
+        }
+        // AUTHORIZATION — the same WORKFLOW_ADVANCE gate advance() applies. record() used to be
+        // the ungated twin: it skips the ORDERING check, and it also skipped this one, so a human
+        // the directory denies (a compliance officer, an analyst, a name it does not hold) could
+        // mark any stage COMPLETE — humanGate stages included, since such a person IS a human —
+        // and move the cursor. The case for leaving it open rested on domain-service callers
+        // asserting their own already-gated acts; WorkflowClient.record has no such caller.
+        requireMayAdvance(actorType, actor, stageKey);
         // TWIN of the advance() guard: record() is the lower-bar strangler path, but "lower bar"
         // means it skips the ORDERING check, not the quorum. A domain service asserting
         // "the approval happened" must not close a committee that has not voted.
@@ -550,6 +591,14 @@ public class WorkflowEngine {
         if (quorum < 1) {
             throw ApiException.badRequest("An approval gate needs a quorum of at least 1 (got " + quorum + ")");
         }
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy(
+                    "A named actor (X-Actor header) is required to open an approval gate");
+        }
+        String openedByType = actorTypes.derive(actor);
+        // Convening a committee moves the lifecycle onto its approval stage, so it is a
+        // WORKFLOW_ADVANCE act like any other; it was accepted from any principal, blank included.
+        requireMayAdvance(openedByType, actor, stageKey);
         WorkflowInstance wf = require(applicationReference);
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus()
@@ -592,6 +641,18 @@ public class WorkflowEngine {
                         + gateApprovals(stage).size() + " recorded approval(s) at quorum "
                         + stage.getApprovalQuorum() + " — its terms cannot be changed mid-round");
             }
+            // An empty LIVE round may be corrected — by the principal who convened it, and nobody
+            // else. Otherwise anyone could re-arm a convened committee at a lower quorum or with
+            // the proposer's exclusion removed before the first vote. A round a send-back voided
+            // (needsEntry) is a fresh convening, which any authorised principal may perform.
+            if (!needsEntry) {
+                String convener = lastConvener(wf, stageKey);
+                if (convener != null && !convener.equalsIgnoreCase(actor)) {
+                    throw ApiException.forbiddenAutonomy("Approval gate " + stageKey
+                            + " was convened by '" + convener + "' — only its convener may change its"
+                            + " terms (quorum " + stage.getApprovalQuorum() + " -> " + quorum + ")");
+                }
+            }
         }
 
         Instant now = Instant.now();
@@ -622,7 +683,6 @@ public class WorkflowEngine {
         tx.setToStageKey(stageKey);
         tx.setKind("GATE_OPENED");
         tx.setActor(actor);
-        String openedByType = actorTypes.derive(actor);
         tx.setActorType(openedByType);
         tx.setNote(note == null || note.isBlank()
                 ? "Approval gate opened on " + stageKey + " — quorum " + quorum : note);
@@ -701,6 +761,12 @@ public class WorkflowEngine {
                     + " has autonomy=D (decision gate) — an approval must be recorded by a HUMAN, got "
                     + actorType);
         }
+        // AUTHORIZATION. A vote completes the approval stage once quorum is met, so it must come
+        // from a principal the directory holds in a sanctioning role. It ran no role check at all,
+        // so a compliance officer or a name the directory does not hold counted toward quorum.
+        // Whether the holder's rank meets THIS deal's required authority stays decision-service's
+        // call (it re-checks every approver before it finalises a credit decision).
+        requireRole(actorType, actor, ProtectedAction.COMMITTEE_VOTE, stageKey);
         String excluded = stage.getApprovalExcludedActor();
         if (excluded != null && excluded.equalsIgnoreCase(actor)) {
             throw ApiException.forbiddenAutonomy("'" + excluded
@@ -1405,6 +1471,17 @@ public class WorkflowEngine {
      * that was never entered has no round, so this is empty rather than "all approvals ever" — the
      * difference between a send-back starting from zero and a send-back inheriting a met quorum.
      */
+    /** Who last convened (opened) the approval gate on this stage, from the append-only transitions. */
+    private String lastConvener(WorkflowInstance wf, String stageKey) {
+        String who = null;
+        for (WorkflowTransition t : transitions.findByInstanceIdOrderByIdAsc(wf.getId())) {
+            if ("GATE_OPENED".equals(t.getKind()) && stageKey.equals(t.getFromStageKey())) {
+                who = t.getActor();
+            }
+        }
+        return who;
+    }
+
     private List<WorkflowApproval> gateApprovals(WorkflowStageState stage) {
         if (stage.getEnteredAt() == null) return List.of();
         return approvals.findByInstanceIdAndStageKeyAndEntryStampOrderByIdAsc(

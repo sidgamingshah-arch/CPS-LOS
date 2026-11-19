@@ -249,6 +249,25 @@ def seed_convener_principal():
 
 seed_convener_principal()
 
+
+# The VOTERS are directory principals too, now. recordApproval completes the approval stage once its
+# quorum is met, and it used to accept a vote from ANY principal — including these four, which the
+# directory did not hold at all — while advance() refused that same class. A vote is now gated by
+# ProtectedAction.COMMITTEE_VOTE, so the voters hold a sanctioning role, authored maker != checker.
+# The PROPOSER is seeded too, so its refusal below stays the EXCLUSION, not a role 403 in disguise.
+def seed_principal(key, roles):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": key, "payload": {"displayName": key, "roles": roles}},
+                   actor="gate.actor.maker")
+    rec = must(st, rec, f"submit ACTOR_ROLE {key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="gate.actor.checker"),
+         f"approve ACTOR_ROLE {key}")
+
+
+for _who in (A1, A2, A3, PROPOSER):
+    seed_principal(_who, ["CREDIT_COMMITTEE"])
+must(*call("POST", "/workflow/api/governance/rbac/cache/invalidate"), "invalidate after seeding voters")
+
 print("== 7. Seed a second pack: a gate host with humanGate=false and a successor ==")
 stages2 = [
     {"key": "PREP", "label": "Prepare", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
@@ -516,6 +535,46 @@ check("the QUORUM_MET detail quotes the arithmetic it acted on",
       and all((e.get("detail") or {}).get("quorum") == 2
               and (e.get("detail") or {}).get("approvals") == 2 for e in quorum_met),
       str([(e.get("detail") or {}) for e in quorum_met]))
+
+
+print("== 7i. Who may convene, re-arm and vote — the directory, in both directions ==")
+GAPP4 = f"GATE-APP4-{SUF}"
+must(*call("POST", "/workflow/api/workflow/instances",
+           {"applicationReference": GAPP4, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user"),
+     "materialise GAPP4")
+st, err = open_gate(GAPP4, "BOARD", 2, PROPOSER, None)
+check("a gate cannot be opened with a blank X-Actor -> 403", st == 403, f"{st} {err}")
+st, err = open_gate(GAPP4, "BOARD", 2, PROPOSER, "compliance.officer")
+check("a second-line principal cannot convene a committee -> 403 naming workflow-advance",
+      st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+st, g4 = open_gate(GAPP4, "BOARD", 2, PROPOSER, CONVENER)
+g4 = must(st, g4, "convene GAPP4 as the authorised convener")
+check("...while the authorised convener opens it (quorum 2, proposer excluded)",
+      g4["armed"] is True and g4["quorum"] == 2 and g4["excludedActor"] == PROPOSER, str(g4))
+# Re-arming a LIVE, empty round: the convener may correct it, nobody else may lower it.
+st, err = open_gate(GAPP4, "BOARD", 1, None, A1)
+check("another principal cannot re-arm the live round at a lower quorum without the exclusion -> 403",
+      st == 403 and "convener" in str(err), f"{st} {err}")
+g4x = gate(GAPP4)
+check("...and the gate's terms are exactly as convened",
+      g4x["quorum"] == 2 and g4x["excludedActor"] == PROPOSER, str((g4x["quorum"], g4x["excludedActor"])))
+st, g4c = open_gate(GAPP4, "BOARD", 3, PROPOSER, CONVENER)
+g4c = must(st, g4c, "the convener corrects its own empty round")
+check("the convener CAN correct the empty round it convened (quorum 2 -> 3)",
+      g4c["quorum"] == 3, str(g4c.get("quorum")))
+for who, why in (("compliance.officer", "second line of defence"),
+                 ("analyst.user", "first-line role with no sanctioning authority"),
+                 (f"gate.stranger.{SUF}", "absent from the directory")):
+    st, err = approve(GAPP4, "BOARD", who)
+    check(f"{who} cannot vote — {why} -> 403 naming committee-vote",
+          st == 403 and "committee-vote" in str(err), f"{st} {err}")
+g4v = gate(GAPP4)
+check("no refused vote reached the round", g4v["approvals"] == 0 and g4v["dissents"] == 0,
+      str((g4v["approvals"], g4v["dissents"])))
+st, ok4 = approve(GAPP4, "BOARD", A1)
+ok4 = must(st, ok4, "a sanctioning principal votes")
+check("BOTH DIRECTIONS: a CREDIT_COMMITTEE holder's vote lands (1 of 3)",
+      ok4["approvals"] == 1 and ok4["quorum"] == 3, str((ok4.get("approvals"), ok4.get("quorum"))))
 
 
 print(f"\n==== workflow-engine e2e: {PASS} passed, {FAIL} failed ====")

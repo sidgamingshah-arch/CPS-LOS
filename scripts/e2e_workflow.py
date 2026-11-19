@@ -368,17 +368,36 @@ check("exactly ONE advance reached the trail — the three refusals, none",
       len(gadvs) == 1 and gadvs[0]["actor"] == "rm.user",
       str([(e.get("actor"), e.get("actorType")) for e in gadvs]))
 
-# ---- (c) scope boundary: record() is deliberately NOT role-gated. It asserts that a stage
-# HAPPENED, after the domain service's own gate ran, and its actor is whoever performed that domain
-# act. analyst.user is refused above for ADVANCE and must still be able to record the spreading it
-# actually did — gating this too would 403 the analyst for doing the analyst's job, and because
-# WorkflowClient swallows-and-logs it would do so invisibly.
+# ---- (c) record() is the SAME gate, not a lower bar. It used to be ungated on the theory that a
+# domain service records a stage only after its own gate ran — but WorkflowClient.record has no
+# production caller, and the route is reachable through the gateway. This block USED to assert that
+# the analyst refused for advance "CAN record" — on SPREADING, the most harmless stage — which
+# certified the hole instead of testing it: the same principal could equally mark APPROVAL or RATING
+# (humanGate / autonomy=D) COMPLETE, because a directory-denied human is still a HUMAN.
+for who, key in (("analyst.user", "SPREADING"),
+                 ("compliance.officer", "APPROVAL"),
+                 ("compliance.officer", "RATING"),
+                 (f"nobody.unroled.{SUF}", "APPROVAL")):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{GREF}/stages/{key}/record",
+                   {"note": "assert it happened"}, actor=who)
+    check(f"record() refuses {who} on {key} -> 403 naming workflow-advance",
+          st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+for key in ("SPREADING", "APPROVAL", "RATING"):
+    sk = stage_of(GREF, key)
+    check(f"...and the refused records left {key} untouched",
+          sk["status"] != "COMPLETE" and sk.get("completedBy") is None, f"{sk.get('status')} {sk.get('completedBy')}")
+check("no refused record reached the trail",
+      not [e for e in wf_audit(GREF) if e["eventType"] == "WORKFLOW_STAGE_RECORDED"],
+      str([(e.get("actor"), e.get("detail")) for e in wf_audit(GREF)
+           if e["eventType"] == "WORKFLOW_STAGE_RECORDED"]))
+# BOTH DIRECTIONS: the 403s are the role gate, not a dead endpoint — an RM records the very stage
+# the analyst was refused for.
 st, grec = call("POST", f"/workflow/api/workflow/instances/{GREF}/stages/SPREADING/record",
-                {"note": "spread recorded"}, actor="analyst.user")
-must(st, grec, "record SPREADING as the analyst who did it")
+                {"note": "spread recorded"}, actor="rm.user")
+must(st, grec, "record SPREADING as a principal the directory permits")
 g_spread = stage_of(GREF, "SPREADING")
-check("the SAME principal refused for advance CAN record the stage it performed",
-      g_spread["status"] == "COMPLETE" and g_spread["completedBy"] == "analyst.user"
+check("a WORKFLOW_ADVANCE holder records the stage the analyst was refused for",
+      g_spread["status"] == "COMPLETE" and g_spread["completedBy"] == "rm.user"
       and g_spread["completedByType"] == "HUMAN",
       f"{g_spread.get('status')} {g_spread.get('completedBy')} {g_spread.get('completedByType')}")
 
@@ -540,18 +559,18 @@ materialise(RREF)
 # SPREADING: autonomy=C, humanGate=false. record() has no ordering guard, so a non-current stage
 # is fine; the point is the ATTRIBUTION of the stamp it writes.
 st, rec = call("POST", f"/workflow/api/workflow/instances/{RREF}/stages/SPREADING/record",
-               {"note": "spread recorded"}, actor="analyst.user")
+               {"note": "spread recorded"}, actor="rm.user")
 must(st, rec, "record SPREADING as a named human")
 spreading = stage_of(RREF, "SPREADING")
 check("the stage row records the named human who recorded it",
       spreading["status"] == "COMPLETE" and spreading["completedByType"] == "HUMAN"
-      and spreading["completedBy"] == "analyst.user",
+      and spreading["completedBy"] == "rm.user",
       f"{spreading.get('completedByType')} {spreading.get('completedBy')}")
 rec_human = [e for e in wf_audit(RREF) if e["eventType"] == "WORKFLOW_STAGE_RECORDED"
              and e["detail"].get("stageKey") == "SPREADING"]
 check("the audit stamp matches that row instead of claiming SYSTEM/engine for every recorder",
       len(rec_human) >= 1
-      and all(e["actorType"] == "HUMAN" and e["actor"] == "analyst.user" for e in rec_human),
+      and all(e["actorType"] == "HUMAN" and e["actor"] == "rm.user" for e in rec_human),
       str([(e.get("actor"), e.get("actorType")) for e in rec_human]))
 # The SYSTEM arm of the same method is unchanged — a system principal is still engine/SYSTEM.
 st, rec = call("POST", f"/workflow/api/workflow/instances/{RREF}/stages/CAPITAL_PROJECTION/record",

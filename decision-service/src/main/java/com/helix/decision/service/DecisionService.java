@@ -65,6 +65,7 @@ public class DecisionService {
 
     @Transactional
     public CreditDecision initiate(String reference, String actor) {
+        refuseRerouteOverLiveRound(reference);
         CreditInputsDto inputs = upstream.creditInputs(reference);
         RiskSummaryDto risk = upstream.riskSummary(reference);
         if (risk.rating() == null) {
@@ -215,6 +216,34 @@ public class DecisionService {
     }
 
     /**
+     * A re-route creates a NEW CreditDecision, but the engine scopes a committee's round to the
+     * gate stage's ENTRY, not to a decision — and a re-route on the same terms re-opens that stage
+     * idempotently. So re-routing over a round that already holds votes would hand the old
+     * decision's votes, cast on the old decision's figures, to the new one, and the new decision
+     * could be decided with fewer of its own votes than its quorum. Refused instead: the round must
+     * be finished, or voided by sending the lifecycle back, before the deal is routed again.
+     * A round with no votes carries nothing, so re-routing over it is unaffected.
+     */
+    private void refuseRerouteOverLiveRound(String reference) {
+        CreditDecision prior = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+                .orElse(null);
+        if (prior == null || !"PENDING_APPROVAL".equals(prior.getStatus()) || !prior.isCommitteeMode()
+                || prior.getApprovalGateStageKey() == null) {
+            return;
+        }
+        ApprovalGateClient.GateView g = gates.gate(reference, prior.getApprovalGateStageKey());
+        boolean live = g.armed() && !"COMPLETE".equals(g.stageStatus()) && !"SKIPPED".equals(g.stageStatus())
+                && "ACTIVE".equals(g.instanceStatus());
+        int cast = g.approvalsOrEmpty().size();
+        if (live && cast > 0) {
+            throw ApiException.conflict("Decision #" + prior.getId() + " has a committee round in flight on "
+                    + prior.getApprovalGateStageKey() + " with " + cast + " vote(s) recorded — it cannot be"
+                    + " re-routed until that round is decided, or voided by sending the lifecycle back;"
+                    + " a re-route would otherwise carry those votes over to the new decision");
+        }
+    }
+
+    /**
      * Arm the committee's approval gate in the engine and return the stage key that hosts it.
      *
      * <p>Idempotent for identical terms. If the gate stage already CLOSED — a deal re-routed after an
@@ -288,7 +317,15 @@ public class DecisionService {
             // Convergence repair (see the class note above): the engine already holds a met quorum
             // while this decision is still PENDING_APPROVAL, so the finalisation — not another vote —
             // is what is missing. Finalise from the engine's own round.
-            return finaliseFromGate(reference, decision, before, req, actor);
+            //
+            // This branch never reaches the engine's recordApproval, so the engine's router
+            // exclusion does not run here; it is applied locally instead. The round itself is
+            // re-validated in finaliseFromGate — a satisfied flag is not taken on trust.
+            if (decision.getRoutedBy() != null && decision.getRoutedBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("'" + actor + "' routed this deal and cannot"
+                        + " also finalise its committee");
+            }
+            return finaliseFromGate(reference, decision, before, req, actor, true);
         }
 
         ApprovalGateClient.GateView gate = gates.recordApproval(reference, stageKey, outcome.name(),
@@ -314,7 +351,7 @@ public class DecisionService {
             }
             return decision;   // quorum not yet met — still PENDING_APPROVAL
         }
-        return finaliseFromGate(reference, decision, gate, req, actor);
+        return finaliseFromGate(reference, decision, gate, req, actor, false);
     }
 
     /**
@@ -365,8 +402,9 @@ public class DecisionService {
      */
     private CreditDecision finaliseFromGate(String reference, CreditDecision decision,
                                             ApprovalGateClient.GateView gate, DecisionRequest req,
-                                            String actor) {
+                                            String actor, boolean convergence) {
         List<ApprovalDto> round = gate.approvalsOrEmpty();
+        requireRoundHonoursDecision(reference, decision, gate, round);
         boolean anyConditional = round.stream()
                 .anyMatch(a -> a.approving()
                         && DecisionOutcome.CONDITIONAL_APPROVE.name().equals(a.outcome()));
@@ -382,7 +420,12 @@ public class DecisionService {
         decision.setDeciderRole(decision.getRequiredAuthority());
         decision.setDecidedBy("COMMITTEE");
         decision.setDecidedAt(Instant.now());
-        decision.setRationale(req.rationale());
+        // On the convergence path the caller cast no vote — the committee had already decided — so
+        // their request text is not the committee's rationale and is not recorded as if it were.
+        decision.setRationale(convergence
+                ? "Finalised from the committee's already-met quorum (convergence repair, requested by "
+                        + actor + ")"
+                : req.rationale());
         decision.setConditions(aggregated);
         decision.setStatus("DECIDED");
         CreditDecision saved = decisions.save(decision);
@@ -401,6 +444,49 @@ public class DecisionService {
                 Map.of("outcome", finalOutcome.name(), "authority", decision.getRequiredAuthority(),
                         "conditions", saved.getConditions(), "amount", decision.getAmount()));
         return saved;
+    }
+
+    /**
+     * The engine's {@code satisfied} flag is a statement about ITS gate, not about this decision's
+     * committee. Before a credit decision is finalised from it, the round must be shown to honour
+     * the terms THIS decision was routed under, and every approval in it must come from a principal
+     * this service would itself have accepted a vote from. Without this, the gate endpoints
+     * (reachable directly through the gateway) were a second door: re-arm the gate at a lower
+     * quorum or without the proposer's exclusion, vote there with unranked principals, and the next
+     * ranked /decide — even a DECLINE — finalised APPROVE "by COMMITTEE".
+     */
+    private void requireRoundHonoursDecision(String reference, CreditDecision decision,
+                                             ApprovalGateClient.GateView gate, List<ApprovalDto> round) {
+        String routedBy = decision.getRoutedBy();
+        if (gate.quorum() != decision.getQuorumRequired()
+                || !java.util.Objects.equals(lower(gate.excludedActor()), lower(routedBy))) {
+            throw ApiException.conflict("The engine's approval gate does not carry this decision's committee"
+                    + " terms (gate quorum " + gate.quorum() + ", excluded '" + gate.excludedActor()
+                    + "'; decision quorum " + decision.getQuorumRequired() + ", routed by '" + routedBy
+                    + "') — the gate was re-armed outside the routing, so it cannot finalise the decision");
+        }
+        int qualifying = 0;
+        for (ApprovalDto a : round) {
+            if (!a.approving()) continue;
+            String who = a.approver();
+            if (who == null || who.isBlank() || (routedBy != null && routedBy.equalsIgnoreCase(who))) {
+                throw ApiException.forbiddenAutonomy("The committee round holds an approval by '" + who
+                        + "', who routed this deal or is unnamed — it cannot finalise the decision");
+            }
+            requireAuthorityRank(who, decision.getRequiredAuthority());
+            if (decision.isRequireCoiAttestation()) {
+                coi.assertCleared(reference, who);
+            }
+            qualifying++;
+        }
+        if (qualifying < decision.getQuorumRequired()) {
+            throw ApiException.conflict("The committee round holds " + qualifying + " qualifying approval(s);"
+                    + " this decision requires " + decision.getQuorumRequired());
+        }
+    }
+
+    private static String lower(String v) {
+        return v == null || v.isBlank() ? null : v.toLowerCase(java.util.Locale.ROOT);
     }
 
     /** Reads the optional {@code require_coi_attestation} flag from the DOA_MATRIX pack (default false). */

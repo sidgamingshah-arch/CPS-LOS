@@ -358,6 +358,79 @@ try:
           " deal, with no committee-specific code)", st == 409 and "WITHDRAWN" in str(gone),
           f"{st} {gone}")
 
+    # ============================================================ 3c. the engine's gate is not a second door
+    print("\n== 3c. A committee decision is finalised only from a round that honours its routing ==")
+
+    def engine_open(ref, quorum, excluded, actor):
+        return call("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates",
+                    {"stageKey": "APPROVAL", "quorum": quorum, "excludedActor": excluded,
+                     "note": "re-armed directly at the engine"}, actor=actor)
+
+    def engine_vote(ref, actor, outcome="APPROVE"):
+        return call("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates/APPROVAL/record",
+                    {"outcome": outcome, "rationale": f"direct engine vote by {actor}"}, actor=actor)
+
+    def decision_of(ref):
+        st, d = call("GET", f"/decision/api/decisions/{ref}")
+        return must(st, d, f"decision of {ref}")
+
+    # (a) The router re-arms its own empty round at quorum 1 with no exclusion, then votes there.
+    tref, _ = rated_deal("CMTT", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{tref}/route", actor="credit.committee"), "route tref")
+    st, rearm = engine_open(tref, 1, None, "credit.committee")
+    must(st, rearm, "the convener re-arms its own empty round (the engine permits a convener this)")
+    st, sv = engine_vote(tref, "credit.committee")
+    sv = must(st, sv, "the router votes on the round it re-armed")
+    check("non-vacuity: the tampered engine gate really reads SATISFIED at quorum 1",
+          sv["satisfied"] is True and sv["quorum"] == 1, str((sv.get("satisfied"), sv.get("quorum"))))
+    st, r = call("POST", f"/decision/api/decisions/{tref}/decide", body, actor="credit.committee")
+    check("the router cannot finalise its own committee from the convergence branch -> 403",
+          st == 403 and "routed this deal" in str(r), f"{st} {r}")
+    st, r = call("POST", f"/decision/api/decisions/{tref}/decide",
+                 {"outcome": "DECLINE", "role": "CREDIT_COMMITTEE", "rationale": "no"}, actor="cro")
+    check("a ranked member's /decide does NOT finalise from a gate whose terms were rewritten -> 409",
+          st == 409 and "committee terms" in str(r), f"{st} {r}")
+    d = decision_of(tref)
+    check("the decision is still PENDING_APPROVAL with no outcome (the tampered gate decided nothing)",
+          d["status"] == "PENDING_APPROVAL" and d.get("outcome") is None,
+          str((d.get("status"), d.get("outcome"))))
+
+    # (b) The terms are intact, but the round holds an approval below the deal's DoA rank.
+    uref2, _ = rated_deal("CMTU", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{uref2}/route", actor="credit.ops"), "route uref2")
+    must(*engine_vote(uref2, "cro"), "a ranked member votes directly at the engine")
+    st, lo = engine_vote(uref2, "credit.officer")
+    lo = must(st, lo, "a CREDIT_OFFICER (rank below CREDIT_COMMITTEE) votes directly at the engine")
+    check("non-vacuity: the engine counted both and reads SATISFIED at the routed quorum 2",
+          lo["satisfied"] is True and lo["quorum"] == 2 and lo["approvals"] == 2,
+          str((lo.get("satisfied"), lo.get("quorum"), lo.get("approvals"))))
+    st, r = call("POST", f"/decision/api/decisions/{uref2}/decide", body, actor="credit.officer.bot")
+    check("finalisation re-ranks every approver: a below-rank approval in the round -> 403",
+          st == 403 and "CREDIT_COMMITTEE" in str(r) and "credit.officer" in str(r), f"{st} {r}")
+    d = decision_of(uref2)
+    check("...and the decision stays PENDING_APPROVAL",
+          d["status"] == "PENDING_APPROVAL" and d.get("outcome") is None, str(d.get("status")))
+
+    # (c) Re-routing over a round with votes in flight would hand them to the new decision.
+    rref, _ = rated_deal("CMTR", committee_amount)
+    first = must(*call("POST", f"/decision/api/decisions/{rref}/route", actor="credit.ops"), "route rref")
+    second = must(*call("POST", f"/decision/api/decisions/{rref}/route", actor="credit.ops"),
+                  "re-route rref while its round is still EMPTY")
+    check("BOTH DIRECTIONS: re-routing over an EMPTY round is allowed (it carries nothing)",
+          second["id"] != first["id"] and second["status"] == "PENDING_APPROVAL", str((first["id"], second["id"])))
+    must(*call("POST", f"/decision/api/decisions/{rref}/decide", body, actor="cro"), "vote 1 on rref")
+    st, r = call("POST", f"/decision/api/decisions/{rref}/route", actor="credit.ops")
+    check("re-routing while the committee round holds a vote -> 409 naming the round in flight",
+          st == 409 and "in flight" in str(r), f"{st} {r}")
+    d = decision_of(rref)
+    check("...and the decision the vote was cast on is still the latest one",
+          d["id"] == second["id"] and d["status"] == "PENDING_APPROVAL", str((d.get("id"), second["id"])))
+    st, fin = call("POST", f"/decision/api/decisions/{rref}/decide", body, actor="credit.officer.bot")
+    fin = must(st, fin, "vote 2 on rref")
+    check("the legitimate committee still decides after every refusal above (re-check is not a dead end)",
+          fin["status"] == "DECIDED" and fin["outcome"] == "APPROVE" and fin["decidedBy"] == "COMMITTEE",
+          str((fin.get("status"), fin.get("outcome"), fin.get("decidedBy"))))
+
     # ============================================================ 1. conditions -> CP register
     print("\n== 1. CONDITIONAL_APPROVE conditions -> CP register ==")
     ref, fac1 = rated_deal("COND", 40_000_000)

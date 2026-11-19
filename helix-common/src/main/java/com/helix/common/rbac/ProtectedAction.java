@@ -51,6 +51,17 @@ public enum ProtectedAction {
             Set.of("RM", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD",
                    "TREASURY_OPS", "CAD_OPS", "COLLECTIONS_OPS", "CREDIT_COMMITTEE")),
     /** Force a utilisation past an available / exposure / country-cap breach — a credit-risk override, not a system action. */
+    /**
+     * Recording a vote on a multi-actor approval gate (WorkflowEngine.recordApproval). Every role
+     * here is one that can hold DELEGATED SANCTIONING AUTHORITY in the DoA matrix (rank >= 1 in
+     * decision-service's Authorities, plus CREDIT_HEAD); rank-0 first-line roles (RM, ANALYST) and
+     * the second line (COMPLIANCE) are deliberately absent. This is the engine's coarse gate only:
+     * whether a holder's rank meets THIS deal's required authority stays decision-service's call.
+     */
+    COMMITTEE_VOTE("committee-vote",
+            Set.of("RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
+                   "BOARD_COMMITTEE")),
+
     LIMIT_OVERRIDE("limit-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE")),
     /**
      * Originate a prospect / loan application — a FIRST-LINE coverage act. Enforced with the SOFT
