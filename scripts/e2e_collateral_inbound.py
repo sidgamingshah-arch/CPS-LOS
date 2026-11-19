@@ -1159,8 +1159,20 @@ st, dup = push_mail(mail_envelope(f"msg-{sfx}-1", f"MAIL-{sfx}-1",
                                   [{"filename": f"valuation-{sfx}.txt",
                                     "contentType": "text/plain", "contentBase64": b64(VAL_TEXT)}]))
 dup = must(st, dup, "replay mail 1")
-check("a redelivery of the same Message-ID is a recognised replay",
+check("a redelivery under the same idempotencyKey is a recognised replay",
       dup.get("duplicate") is True, str(dup))
+# The DISCRIMINATING case the old assertion's name claimed: the same Message-ID under a FRESH key
+# (a gateway retry that minted a new delivery id). Keyed on idempotencyKey alone it was filed twice.
+st, items_before = call("GET", "/origination/api/inbound-mail")
+n_before = len([r for r in (items_before or []) if r.get("messageId") == f"msg-{sfx}-1"])
+st, dup2 = push_mail(mail_envelope(f"msg-{sfx}-1", f"MAIL-{sfx}-1-RETRY",
+                                   f"Updated valuation report — {ref}", "resent under a new key"))
+dup2 = must(st, dup2, "replay mail 1 under a fresh key")
+st, items_after = call("GET", "/origination/api/inbound-mail")
+n_after = len([r for r in (items_after or []) if r.get("messageId") == f"msg-{sfx}-1"])
+check("the same Message-ID under a FRESH idempotencyKey is a replay too, and files no second mail",
+      dup2.get("duplicate") is True and n_before == 1 and n_after == 1,
+      f"dup={dup2.get('duplicate')} rows {n_before}->{n_after}")
 st, nokey = push_mail({"source": "INBOUND_MAIL", "vendor": "x", "idempotencyKey": f"MAIL-{sfx}-NOID",
                        "payloadVersion": "1.0",
                        "payload": {"messageId": "", "from": "a@b.c", "to": "x@y.z",

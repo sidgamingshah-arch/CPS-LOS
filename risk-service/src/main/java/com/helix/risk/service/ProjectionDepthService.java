@@ -751,11 +751,53 @@ public class ProjectionDepthService {
         // base-year precisions, and the cent by which "a solo consolidation reproduces the solo grid
         // byte-for-byte" stopped being byte-for-byte whenever a spread value carried sub-cent
         // precision. One base, both paths.
+        // THE BASE YEAR OBEYS THE SAME SPLIT. The projected years above sum only money lines, but
+        // this loop used to sum EVERY line's base actual — so a line seeded from an intensive spread
+        // cell (INVENTORY_DAYS, CAPACITY_UTIL_PCT: template-derived cells origination persists) was
+        // published, and read through prev_/base_, at N times its value, with the response still
+        // listing it under rederivedLines. A base that is not canonical money cannot be aggregated
+        // honestly across entities, and neither can anything derived from it, so when two or more
+        // members carry one the consolidation refuses and names it rather than guessing. A solo
+        // basis (one member) is its own value and is unaffected.
+        Set<String> unaggregableBase = new LinkedHashSet<>();
+        if (memberBases.size() > 1) {
+            // Which bases are CONSUMED: a prev_<LINE> (year 1) or base_<LINE> (every year) reference.
+            Set<String> consumed = new LinkedHashSet<>();
+            for (Line l : t.lines()) {
+                for (String id : FormulaEvaluator.analyse(l.formula()).identifiers()) {
+                    if (id.startsWith("prev_")) consumed.add(id.substring(5));
+                    else if (id.startsWith("base_")) consumed.add(id.substring(5));
+                }
+            }
+            for (Line l : t.lines()) {
+                String seed = seedOf(l);
+                if (CanonicalChart.isCanonicalLine(seed)) continue;
+                long carrying = memberBases.stream()
+                        .filter(b -> b.get(l.key()) != null && b.get(l.key()) != 0.0).count();
+                if (carrying == 0) continue;
+                if (consumed.contains(l.key())) {
+                    throw ApiException.conflict(("%s: projection template '%s' line '%s' starts from '%s', "
+                            + "which is not a canonical money line, and %d of %d member(s) report a base "
+                            + "value for it that the template reads (prev_/base_) — its nature (money or "
+                            + "ratio) is undeclared, so it cannot be summed across the group, and neither "
+                            + "can any line derived from it")
+                            .formatted(REFUSAL_UNCLASSIFIED, t.templateKey(), l.key(), seed, carrying,
+                                    memberBases.size()));
+                }
+                unaggregableBase.add(l.key());
+            }
+        }
         Map<String, Double> consBase = new LinkedHashMap<>();
         for (Line l : t.lines()) {
+            if (unaggregableBase.contains(l.key())) continue;   // never summed; nothing reads it
             double s = 0.0;
             for (Map<String, Double> b : memberBases) s += b.getOrDefault(l.key(), 0.0);
             consBase.put(l.key(), s);
+        }
+        if (!unaggregableBase.isEmpty()) {
+            notes.add("Base-year value(s) for " + unaggregableBase + " are NOT published: each starts from a"
+                    + " spread line outside the canonical money chart, so summing it across members would"
+                    + " state a ratio at N times its value. No projected line reads these bases.");
         }
 
         List<ProjectionYear> years = new ArrayList<>();
@@ -881,14 +923,18 @@ public class ProjectionDepthService {
      * and an understated money line is a conservative error where an inflated ratio is a
      * credit-consequential fabrication.</p>
      *
-     * <p><b>Known limit, stated rather than hidden:</b> a self-recurrence is indistinguishable from
-     * a self-referencing RATIO ({@code DSCR = prev_DSCR * 1.02} would be summed). Separating those
-     * needs a declared nature on the line, which the template grammar does not have; adding an
-     * undeclared-by-default {@code nature} field that config's authoring gate could not validate
-     * would hand authors a foot-gun in exchange. No shipped or authored template in the platform
-     * uses that shape.</p>
+     * <p><b>The nature IS declared — by the seed.</b> A self-recurrence alone cannot tell money
+     * from a self-referencing ratio ({@code DSCR = prev_DSCR * 1.02}, or
+     * {@code CAPACITY_UTIL_PCT = prev_CAPACITY_UTIL_PCT} seeded from the shipped fin-mfg cell, would
+     * sum to N times the figure). An earlier note here said separating them needed a nature field
+     * the grammar lacks; that was false — a line's {@code seedFrom} (falling back to its key) names
+     * the spread line it starts from, and every canonical-chart line is a quantity of money. So a
+     * self-recurrence is summed only when its seed is a canonical line; otherwise it is re-derived.</p>
      */
     private static boolean summable(Line l, Set<String> identifiers, Set<String> lineKeys) {
+        if (!CanonicalChart.isCanonicalLine(seedOf(l))) {
+            return false;   // no declared money nature -> never summed
+        }
         boolean referencesALine = false;
         for (String id : identifiers) {
             String ref = referencedLine(id, lineKeys);
@@ -897,6 +943,11 @@ public class ProjectionDepthService {
             if (!ref.equals(l.key())) return false;   // references another line -> re-derive
         }
         return referencesALine;
+    }
+
+    /** The spread line a template line starts from: its {@code seedFrom}, else its own key. */
+    private static String seedOf(Line l) {
+        return l.seedFrom() == null || l.seedFrom().isBlank() ? l.key() : l.seedFrom();
     }
 
     /** Either an included member (with its base + grid) or the bucket it was excluded under. */

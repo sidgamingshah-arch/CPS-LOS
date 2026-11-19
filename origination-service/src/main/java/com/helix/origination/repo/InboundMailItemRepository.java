@@ -16,4 +16,7 @@ public interface InboundMailItemRepository extends JpaRepository<InboundMailItem
     List<InboundMailItem> findByMatchedSubjectRefOrderByIdDesc(String matchedSubjectRef);
 
     List<InboundMailItem> findTop200ByOrderByIdDesc();
+
+    /** The replay anchor: a message already on file under this RFC 5322 Message-ID, whatever key it came with. */
+    java.util.Optional<InboundMailItem> findFirstByMessageIdOrderByIdAsc(String messageId);
 }

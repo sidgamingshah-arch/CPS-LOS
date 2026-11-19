@@ -132,6 +132,14 @@ public class InboundMailService {
         Provenance prov = Provenance.of(SourceSystem.INBOUND_MAIL, envelope.vendor(), key,
                 envelope.payloadVersion());
         Canonical.InboundMail mail = connector.map(raw, prov);
+        // THE MESSAGE-ID IS THE REPLAY ANCHOR, as the refusal above says. The guard dedups on the
+        // caller-chosen idempotencyKey only, so a gateway retry that minted a fresh delivery key
+        // used to file the same message twice — two mail rows, two quarantined copies, two accept
+        // gates. A message already on file under this Message-ID is a replay whatever key it carries.
+        var sameMessage = mails.findFirstByMessageIdOrderByIdAsc(mail.messageId());
+        if (sameMessage.isPresent()) {
+            return Result.duplicate(SourceSystem.INBOUND_MAIL, key, mail.messageId());
+        }
 
         // Resolve the suggested deal. Three outcomes, all honest:
         //   * the candidate names a real deal                  -> suggested (a human still confirms)

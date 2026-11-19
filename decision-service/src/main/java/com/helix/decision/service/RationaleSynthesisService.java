@@ -247,7 +247,7 @@ public class RationaleSynthesisService {
             for (RationaleQuote q : p.quotes()) {
                 String block = "  [%s] %s\n    \"%s\"\n    Cited: %s  (%s)\n".formatted(
                         q.source(), q.applicationReference(), q.rationale(), q.citation(),
-                        q.citationPath());
+                        q.citationPath() == null ? "no followable row" : q.citationPath());
                 if (b.length() + block.length() > SYNTHESIS_BUDGET) {
                     omitted++;
                     continue;

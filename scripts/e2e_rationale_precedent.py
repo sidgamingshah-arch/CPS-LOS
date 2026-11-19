@@ -1006,8 +1006,19 @@ check("NO_RECORDED_RATIONALE passes on the vote alone, as the published rule pro
 if vote_quotes:
     vq = vote_quotes[0]
     check("the vote quote's citation path is the votes path, not the decision-history path",
-          vq["citationPath"].endswith("/votes") and "committee_votes#" in vq["citation"],
-          f"{vq['citationPath']} / {vq['citation']}")
+          (vq["citationPath"] or "").endswith("/votes"), f"{vq['citationPath']} / {vq['citation']}")
+    # The LABEL must name the store the rowId came from. A gated committee's /votes serves the
+    # ENGINE's rows, so the label must say workflow_approvals#<that id> — the old label said
+    # committee_votes#<engine id>, naming a row in a different database, and "committee_votes#" in
+    # the label was all this check asked for.
+    st, eg = call("GET", f"/workflow/api/workflow/instances/{vq['applicationReference']}"
+                         "/approval-gates/APPROVAL/history")
+    eng_ids = {a.get("id") for a in (eg if isinstance(eg, list) else [])
+               if (a.get("approver") or "").lower() == (vq["author"] or "").lower()}
+    check("the vote citation names the ENGINE table and the engine's own id for this voter",
+          f"workflow_approvals#{vq['rowId']}" in vq["citation"] and vq["rowId"] in eng_ids
+          and "committee_votes#" not in vq["citation"],
+          f"{vq['citation']} rowId={vq['rowId']} engine ids for {vq['author']}={eng_ids}")
     st, followed = call("GET", vq["citationPath"])
     followed = followed if isinstance(followed, list) else []
     hit = [row for row in followed if row.get("id") == vq["rowId"]]

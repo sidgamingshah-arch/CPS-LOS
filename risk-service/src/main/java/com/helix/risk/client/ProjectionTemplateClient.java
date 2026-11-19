@@ -143,6 +143,14 @@ public class ProjectionTemplateClient {
                     if (e.getValue() instanceof Number n) deltas.put(key, n.doubleValue());
                     else unparsed.add(key);
                 }
+            } else if (m.get("deltas") != null) {
+                // The CONTAINER mis-typed (an array of {driver, delta} rows, a string): the same
+                // silent-empty outcome as a mis-typed value, one level up, so it is carried out the
+                // same way for the gate to refuse by name.
+                unparsed.add("(deltas: authored as " + m.get("deltas").getClass().getSimpleName()
+                        + ", not an object)");
+            } else if (m.containsKey("delta")) {
+                unparsed.add("(delta: no 'deltas' object — misspelled key)");
             }
             String label = str(m.get("label"));
             out.add(new Scenario(code.trim().toUpperCase(), label == null ? code : label, deltas,

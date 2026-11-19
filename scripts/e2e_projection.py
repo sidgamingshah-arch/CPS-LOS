@@ -695,6 +695,19 @@ check("the mis-typed-delta refusal names the offending key and the scenario",
       st == 409 and "revenue_growth" in json.dumps(typed) and "WORST" in json.dumps(typed),
       str(typed)[:300])
 
+# (i) The CONTAINER mis-typed: a spreadsheet-bridge shape (an array of {driver, delta} rows) left the
+# deltas map empty with nothing in unparsedDeltas, so it passed every gate exactly as (g) used to.
+author_master("PROJECTION_TEMPLATE", scn_key,
+              proj_template_payload(scn_key, SCN_SECTOR, scenarios=[
+                  scenario_row("LIKELY", "Likely", {}),
+                  scenario_row("BEST", "Best", {"revenue_growth": 0.06}),
+                  scenario_row("WORST", "Worst", [{"driver": "revenue_growth", "delta": -0.05}])]),
+              "scenario template v6b (array-valued WORST deltas)")
+st, arr = call("GET", f"/risk/api/risk/{scn_ref}/projection/scenarios")
+check("a deltas CONTAINER authored as an array -> 409 naming the scenario (not a base-identical WORST)",
+      st == 409 and "WORST" in json.dumps(arr) and "deltas" in json.dumps(arr),
+      f"{st} {json.dumps(arr)[:300]}")
+
 # (h) THE OTHER DIRECTION, and the reason (g) is not just "refuse everything": the SAME delta
 # authored as a JSON number is accepted and genuinely moves the grid. Without this pair, (g) would
 # also pass if the endpoint simply 409'd every scenario set.
@@ -916,6 +929,67 @@ check("a bare same-year ratio on the same template is still re-derived, not summ
       and abs(lag_y1["DSCR"] - sum(g[0]["values"]["DSCR"] for g in lag_member_grids)) > 0.5
       and abs(lag_y1["DSCR"] - lag_y1["EBITDA"] / lag_y1_ds) < 0.02,
       f"{lag_y1.get('DSCR')} vs {lag_y1.get('EBITDA')}/{lag_y1_ds}")
+
+
+print("\n== 11d. An intensive BASE is never summed across members ==")
+# The year loop sums only money lines, but the base year used to sum EVERY line's base actual. A line
+# seeded from a spread cell outside the canonical money chart (a utilisation %, inventory days) was
+# then published — and read through prev_/base_ — at N times its value. Two shapes, two answers:
+# consumed by a formula -> refuse and name the line; not consumed -> left out of the base year.
+def intensive_group(tag, sector, lines):
+    key = f"proj-int{tag.lower()}-{STAMP}"
+    author_master("PROJECTION_TEMPLATE", key, proj_template_payload(key, sector, lead_lines=lines),
+                  f"intensive-seed template {tag}")
+    st, grp = call("POST", "/counterparty/api/initiation/groups",
+                   {"name": f"Projection Group INT{tag} {STAMP}", "groupRmId": "rm.group",
+                    "country": "IN", "multiCountry": False}, actor="rm.user")
+    grp = must(st, grp, f"group INT{tag}")
+    refs = []
+    for i, factor in enumerate((1.0, 0.5)):
+        cp = make_counterparty(f"INT{tag}{i}{STAMP}", sector=sector)
+        must(*call("POST", f"/counterparty/api/initiation/counterparties/{cp['id']}/group/{grp['id']}",
+                   actor="rm.user"), f"tag INT{tag}{i}")
+        ref = make_application(cp)
+        vals = dict(scaled(FULL_YEAR, factor))
+        vals["UTIL_PCT"] = 0.8           # the same intensive figure for every member
+        post_spread(ref, [period("FY2024", vals, months=12)])
+        refs.append(ref)
+    return refs
+
+
+ic_refs = intensive_group("C", f"PRJINTC{STAMP}",
+                          ({"key": "UTIL", "label": "Utilisation", "formula": "prev_UTIL",
+                            "seedFrom": "UTIL_PCT"},))
+st, ci = call("GET", f"/origination/api/applications/{ic_refs[0]}/credit-inputs")
+ci = must(st, ci, "credit inputs of an intensive-seed member")
+check("non-vacuity: the member's spread really carries the intensive cell the template seeds from",
+      abs((ci.get("latestFinancials") or {}).get("UTIL_PCT", 0) - 0.8) < 1e-9,
+      str((ci.get("latestFinancials") or {}).get("UTIL_PCT")))
+st, solo_ic = call("GET", f"/risk/api/risk/{ic_refs[0]}/projection")
+solo_ic = must(st, solo_ic, "the member's own solo projection")
+check("...and the member's own projection reads it at its value (0.8, not summed)",
+      abs(solo_ic["baseYear"].get("UTIL", 0) - 0.8) < 1e-9, str(solo_ic["baseYear"].get("UTIL")))
+st, r = call("GET", f"/risk/api/risk/{ic_refs[0]}/projection/consolidated")
+check("a consumed intensive base across 2 members -> 409 UNCLASSIFIED_LINE naming the line",
+      st == 409 and "UNCLASSIFIED_LINE" in str(r) and "'UTIL'" in str(r) and "UTIL_PCT" in str(r),
+      f"{st} {str(r)[:300]}")
+
+iu_refs = intensive_group("U", f"PRJINTU{STAMP}",
+                          ({"key": "UTIL", "label": "Utilisation", "formula": "0.8",
+                            "seedFrom": "UTIL_PCT"},))
+st, iu = call("GET", f"/risk/api/risk/{iu_refs[0]}/projection/consolidated")
+iu = must(st, iu, "consolidation where the intensive base is NOT consumed")
+check("BOTH DIRECTIONS: an unconsumed intensive base consolidates (200) — it is left OUT of the base"
+      " year rather than published at 2x",
+      "UTIL" not in iu["baseYear"] and abs(iu["baseYear"].get("REVENUE", 0) - 7.5e9) < 1.0,
+      f"UTIL={iu['baseYear'].get('UTIL')} REVENUE={iu['baseYear'].get('REVENUE')}")
+check("...the omission is said out loud in the methodology notes",
+      any("UTIL" in n and "NOT published" in n for n in iu.get("methodologyNotes") or []),
+      str([n for n in iu.get("methodologyNotes") or [] if "UTIL" in n]))
+check("...and the line is RE-DERIVED in every year (0.8), never summed (1.6)",
+      all(abs(y["values"].get("UTIL", 0) - 0.8) < 1e-9 for y in iu["years"])
+      and "UTIL" in iu.get("rederivedLines", []),
+      str([y["values"].get("UTIL") for y in iu["years"]]))
 
 
 print("\n== 11c. Whose driver assumptions the consolidated years use, said out loud ==")

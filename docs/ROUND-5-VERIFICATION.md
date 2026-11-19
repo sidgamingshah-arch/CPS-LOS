@@ -1,0 +1,41 @@
+# Wave 5 — adversarial verification of the Round 2/3 merge
+
+Six read-only verifiers re-read the merged units at `b5a066c` / `d03e17a`, each told to try to
+**refute** its unit's claim rather than confirm it. This file records what they found and what was
+done about each finding. A finding is "fixed" only where a commit changed the code **and** an e2e
+assertion now fails on the old behaviour; everything else is listed as open, with the reason.
+
+## Blockers
+
+| # | Unit | Finding | Disposition |
+|---|---|---|---|
+| KD-1 | known-defects | `WorkflowEngine.record()` was the ungated twin of `advance()`: a human the directory denies could mark ANY stage COMPLETE, humanGate stages included. The suite asserted the analyst "CAN record" — on the most harmless stage — which certified the hole. | **Fixed** `c526b64`. `record()` applies `WORKFLOW_ADVANCE`, the named-actor and the autonomy=D checks. `e2e_workflow` §4b(c) now asserts 403 on SPREADING / APPROVAL / RATING for analyst, compliance and an unknown name, no trail event, and an RM recording the stage. |
+| KD-2 | known-defects | `recordApproval` / `openApprovalGate` never consulted the directory; a blank X-Actor could open a gate, and anyone could re-arm a convened, empty round at a lower quorum. | **Fixed** `c526b64`. Opening needs a named `WORKFLOW_ADVANCE` holder; only the convener may change a live round's terms; a vote needs the new `ProtectedAction.COMMITTEE_VOTE`. `e2e_workflow_engine` §7i, both directions. |
+| R3-1 | committee-workflow | decision-service finalised a committee decision from the engine's `satisfied` flag with no re-check, so the gate endpoints were a second door (re-arm at quorum 1, vote at the engine, any ranked `/decide` — even DECLINE — finalised APPROVE). | **Fixed** `c526b64`. `finaliseFromGate` requires the gate's quorum and exclusion to match the routing, re-ranks every approving vote (and COI-checks it when the pack asks), and the router may not trigger the convergence finalisation. `e2e_decisioning` §3c (a)/(b), with non-vacuity checks that the tampered gate really read satisfied. |
+| R3-2 | committee-workflow | Re-routing a deal whose committee round held votes handed them to the new decision (the round is scoped to the stage entry, not the decision). | **Fixed** `c526b64`. Re-routing over a round with votes is 409; over an empty round it still works. `e2e_decisioning` §3c (c), both directions, ending in a legitimate committee decision. |
+| C-1 | precedent-vocab | The vote citation carried a workflow-service `WorkflowApproval` id under the label `decision-service committee_votes#…` — a row in a different database. | **Fixed** `<next>`. Citations use the stored `engineApprovalId` and name `workflow-service workflow_approvals#<id>`; the suite now checks the label names the store the id came from, against the engine's own history. |
+| C-2 | precedent-vocab | The engine-id map was keyed by voter alone over the CURRENT round, so a voter who voted in two rounds (send-back, re-entry) was cited with the wrong round's row. | **Fixed** (this round) by the same change: each projection cites the id of the row it mirrors; no voter-keyed lookup remains. Also removes the per-candidate engine call (C major 2) and the false local-id fallback (C major 1). A gated vote with no recorded engine id is quoted with no followable row rather than a wrong one. |
+| A-1 | projection-ratio | The consolidated BASE year summed every line's base actual, so a line seeded from an intensive cell was published — and read through `prev_`/`base_` — at N× its value. | **Fixed** `<next>`. With two or more members, a line whose seed is not canonical money and whose base is consumed by a formula refuses 409 `UNCLASSIFIED_LINE`; one that is not consumed is left out of the published base year, with a methodology note. `e2e_projection` §11d, both directions, with a non-vacuity check that the cell is really on the spread. |
+
+## Majors fixed alongside
+
+- **A** — a self-recurrence is summed only when its seed is a canonical (money) line; the javadoc's
+  claim that the grammar could not declare a line's nature was false and is corrected.
+- **A** — a `deltas` container authored as an array / string, or misspelled `delta`, is refused by
+  name instead of yielding an empty, base-identical WORST column. `e2e_projection` 10(i).
+
+## Majors still open (not fixed this round)
+
+- **A** — money lines that reference another line in the `prev_` form are re-derived on the
+  aggregate; for a non-linear money formula (`MAX(prev_DEBT * r, floor)`) that understates.
+  Reclassifying by seed nature would change the published summed/re-derived partition that other
+  assertions read, so it needs its own change.
+- **A** — the summing branch of the year loop has no discriminating fixture (every summed line is a
+  linear self-recurrence, so re-deriving reproduces the sum).
+- **C** — no fixture authors an alias-form CANDIDATE, so the candidate half of the canonical match is
+  unasserted; the vote-citation fixture still gives rationale to one voter only.
+- **B (cp-two-answers)** and **D (registry all-clear)** — verdicts pending at the time of writing.
+
+## Wave-2 open item closed alongside
+
+- **D (collateral inbound)** — `messageId` was refused-on-absence as "the replay anchor" and never used: a gateway retry under a fresh idempotencyKey filed the same mail twice. A message already on file under its Message-ID is now a replay whatever key it carries; the suite now sends one Message-ID under two keys (the old assertion, named for Message-ID dedup, resent the same key).

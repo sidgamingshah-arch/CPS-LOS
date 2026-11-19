@@ -653,40 +653,41 @@ public class PrecedentRetrievalService {
                             d.getDecidedAt() == null ? "(undated)" : d.getDecidedAt().toString()),
                     "/decision/api/decisions/" + ref + "/history"));
         }
-        // For a GATED decision the engine owns the votes, so /votes publishes WorkflowApproval ids
-        // and the local read-model's ids would cite nothing. Resolve the engine's view once per
-        // precedent and key the citation to the row the cited path will actually return, matched on
-        // the vote's business identity (voter + outcome) rather than on a primary key the two
-        // sources do not share. A gate the engine cannot answer for leaves engineIds empty, and the
-        // local id is then both the true row and the one /votes returns.
-        Map<String, Long> engineIds = new LinkedHashMap<>();
+        // For a GATED decision the engine owns the votes: /votes publishes workflow-service
+        // WorkflowApproval rows, from a different database with its own id sequence. Each local
+        // projection already stores the id of the engine row it mirrors (engineApprovalId, written
+        // when the engine accepted the vote), so the citation uses THAT id and names THAT table — no
+        // engine call per candidate, and no voter-keyed lookup that a second round (send-back, then
+        // re-entry) could map onto the wrong row. A gated vote with no recorded engine id is quoted
+        // with no followable row rather than with a local id that /votes would resolve to a
+        // different vote or to nothing. A legacy, un-gated decision's votes ARE the local rows that
+        // /votes returns, and are cited as such.
         boolean gated = d.getApprovalGateStageKey() != null;
-        if (gated) {
-            try {
-                gates.gate(ref, d.getApprovalGateStageKey()).approvalsOrEmpty().forEach(a -> {
-                    if (a.approver() != null) {
-                        engineIds.put(a.approver().trim().toLowerCase(Locale.ROOT), a.id());
-                    }
-                });
-            } catch (Exception e) {
-                log.warn("precedent {}: engine approvals unreadable ({}), citing the local vote rows",
-                        ref, e.getMessage());
-            }
-        }
         for (CommitteeVote vote : r.votesByDecision().getOrDefault(id(d), List.of())) {
             if (isBlank(vote.getRationale())) continue;
-            long localId = vote.getId() == null ? 0L : vote.getId();
-            Long mapped = vote.getVoter() == null ? null
-                    : engineIds.get(vote.getVoter().trim().toLowerCase(Locale.ROOT));
-            long vid = mapped != null ? mapped : localId;
+            long vid;
+            String table;
+            String path = "/decision/api/decisions/" + ref + "/votes";
+            if (gated) {
+                Long engineId = vote.getEngineApprovalId();
+                vid = engineId == null ? 0L : engineId;
+                table = engineId == null
+                        ? "decision-service committee_votes (local projection #" + vote.getId()
+                                + "; engine row not recorded)"
+                        : "workflow-service workflow_approvals#" + engineId;
+                if (engineId == null) path = null;
+            } else {
+                vid = vote.getId() == null ? 0L : vote.getId();
+                table = "decision-service committee_votes#" + vid;
+            }
             out.add(new RationaleQuote("COMMITTEE_VOTE", vid, ref, vote.getVoter(), vote.getVoterRole(),
                     vote.getCastAt() == null ? null : vote.getCastAt().toString(), vote.getVoteOutcome(),
                     vote.getRationale(),
-                    "decision-service committee_votes#%d - %s - %s by %s (%s) on %s".formatted(
-                            vid, ref, display(vote.getVoteOutcome()), display(vote.getVoter()),
+                    "%s - %s - %s by %s (%s) on %s".formatted(
+                            table, ref, display(vote.getVoteOutcome()), display(vote.getVoter()),
                             display(vote.getVoterRole()),
                             vote.getCastAt() == null ? "(undated)" : vote.getCastAt().toString()),
-                    "/decision/api/decisions/" + ref + "/votes"));
+                    path));
         }
         return out;
     }
