@@ -69,6 +69,27 @@ asserted as the clean control.
 - **C** — no fixture authors an alias-form CANDIDATE, so the candidate half of the canonical match is
   unasserted; the vote-citation fixture still gives rationale to one voter only.
 
+## R3 / KD majors still open
+
+The four blockers above are fixed; these majors from the same two verifiers are not, and are recorded
+verbatim-in-substance so the next round starts from them:
+
+- **KD-known-defects** — The residue the unit states is not bounded the way its javadoc says. SYSTEM, AI, and a denied human presenting system.* can close or retire an autonomy=D stage. That contradicts 'confines it to non-gated, non-[D] stages' and 'every humanGate and autonomy=D stage then 403s it'.
+- **KD-known-defects** — The gate over-restricts in the opposite direction: the routed owner of a seeded humanGate stage is refused on it.
+- **KD-known-defects** — For every CPT row written before the fix, the change brings back the over-claim it was meant to close. Those rows persisted 'ai:cpt-generator' unconditionally, no migration corrects them, and the GovFlow lane and Full-CPT chip now follow that false column.
+- **KD-known-defects** — The flags are asserted on only two of the three branches. On the configured-but-failing branch, none of the seven published llmDrafted fields, nor CPT generatedBy, is asserted. So a regression to a configuration-derived flag would pass every KD assertion.
+- **R3-committee-workflow** — For a gated decision, /votes and the gate are tied to the stage's CURRENT entry, not to the round that decided the decision. A send-back that passes back over APPROVAL after the decision empties the sanction record's votes and leaves the lifecycle stuck at a re-armed gate that nothing can feed.
+- **R3-committee-workflow** — The cursor can leapfrog an open gate. openApprovalGate moves the cursor forward but leaves earlier stages open, and the helper that moves the cursor after a stage completes only looks for PENDING stages. Advancing the last pre-approval stage therefore enters DOCUMENTATION (and mints a cad.queue task) while the committee is still voting, and record() can then walk the instance to COMPLETED with the gate open. This is a fifth site of the 'guard is a class' defect, and it is unguarded.
+- **R3-committee-workflow** — For a committee decision routed before this change and still in flight, the first post-deploy vote discards the locally recorded votes. Those votes then disappear from /votes, the same member can vote again, and the code comment describes a cause that cannot happen.
+- **R3-committee-workflow** — The convergence branch ('the gate is already satisfied, so finalise') ignores the caller's requested outcome, the instance status and the router exclusion. It records the caller as the human who finalised and applies the caller's CPs and rationale. The trigger does not have to be malicious: an HTTP timeout after the engine has committed is enough.
+
 ## Wave-2 open item closed alongside
 
 - **D (collateral inbound)** — `messageId` was refused-on-absence as "the replay anchor" and never used: a gateway retry under a fresh idempotencyKey filed the same mail twice. A message already on file under its Message-ID is now a replay whatever key it carries; the suite now sends one Message-ID under two keys (the old assertion, named for Message-ID dedup, resent the same key).
+
+## Gate
+
+Final regression at  (code identical to ): **141 suites · 8048 assertions · 0 failures**, fresh stack, database
+verified empty through the API after startup. Migration harnesses against the populated tables:
+flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. Report  is a
+labelled MIXED RUN (scripts edited mid-run) and is not a gate.
