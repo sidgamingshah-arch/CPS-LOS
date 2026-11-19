@@ -18,6 +18,7 @@ import {
   Field,
   GovFlow,
   InfoDot,
+  ProvenanceBadge,
   Select,
   Stat,
   Unchanged,
@@ -109,6 +110,14 @@ export default function Cpt() {
       <Card title="Counterparty"
         sub="Pick the obligor or prospect and generate the CPT. Optional trend override drives the MOST_LIKELY wallet scenario."
         right={<GovFlow lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"
+          /* THE MIRROR, CLOSED. lane="deterministic" alone was right on the shipped
+             provider=none default and wrong on a configured one — under-claiming hides a real
+             model decision exactly as over-claiming invents one. generatedBy now follows the
+             run (ai:/engine:cpt-generator, the same llmDrafted the CPT_GENERATED stamp and the
+             artefact's own provenance bullet use), so the lane can follow the template on file;
+             with none yet, nothing has been drafted and the deterministic default stands. */
+          modelDrafted={t ? t.generatedBy === "ai:cpt-generator" : undefined}
+          aiLabel="AI DRAFTS NARRATIVE"
           note="deterministic rollup + heuristic wallet sizing; a configured model adds only a prose narrative" />}>
         <div className="grid cols-2">
           <Field label="Counterparty">
@@ -258,7 +267,14 @@ export default function Cpt() {
           </Card>
 
           {/* Rendered HTML */}
-          <Card title="Full CPT" sub={`Generated ${fmt.dateTime(t.generatedAt)} · ${t.generatedBy}`}>
+          {/* t.generatedBy is the PERSISTED provenance and is rendered verbatim here. It read
+              "ai:cpt-generator" on every run until the service was corrected to follow its own
+              llmDrafted, so this line told an RM a model generated the plan while the artefact's
+              own provenance section (rendered inside t.html, below) said no model was called. */}
+          <Card title="Full CPT"
+            sub={`Generated ${fmt.dateTime(t.generatedAt)} · ${t.generatedBy}`}
+            right={<ProvenanceBadge modelDrafted={t.generatedBy === "ai:cpt-generator"}
+              aiLabel="AI NARRATIVE · advisory" engineLabel="DETERMINISTIC · advisory" />}>
             <div
               className="proposal"
               style={{

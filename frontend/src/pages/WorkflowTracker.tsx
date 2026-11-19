@@ -140,7 +140,10 @@ export default function WorkflowTracker() {
       <div className="gov-banner">
         <strong>WORKFLOW TRACKER <InfoDot text={<>
           The lifecycle visualised from the seeded <code>WORKFLOW_DEFINITION</code> pack.
-          Stage advances respect the pack's <code>humanGate</code> + <code>autonomy</code> contract;
+          Stage advances respect the pack's <code>humanGate</code> + <code>autonomy</code> contract
+          <em>and</em> the <code>WORKFLOW_ADVANCE</code> role gate — the acting person must hold a
+          role the <code>ACTOR_ROLE</code> master permits to move a deal, so a second-line or
+          analyst principal is refused (403) even though it is a named human;
           authoritative figures (rating, capital, pricing) are <em>never</em> touched by this surface.
         </>} /></strong>
         <span style={{ marginLeft: 16 }}>

@@ -130,6 +130,8 @@ public class AdvisoryRiskService {
             factors.put("llmModel", rag.model());
         }
         a.setFactors(factors);
+        // Published beside the prose it describes, from the SAME observation as the stamp below.
+        a.setLlmDrafted(llmDrafted);
         RagAssessment saved = ragRepo.save(a);
 
         Map<String, Object> detail;
@@ -229,6 +231,8 @@ public class AdvisoryRiskService {
         a.setNotchEstimate(notch);
         a.setRationale(finalRationale);
         a.setAdvisory(true);
+        // Published beside the rationale it describes, from the SAME observation as the stamp below.
+        a.setLlmDrafted(llmDrafted);
         a.setContributions(contributions);
         MacroImpactAssessment saved = macroRepo.save(a);
 

@@ -2,6 +2,8 @@ package com.helix.workflow.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.model.Enums;
+import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.workflow.client.DefinitionClient;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
@@ -77,6 +79,14 @@ public class WorkflowEngine {
     private final ActorTypeResolver actorTypes;
 
     /**
+     * Server-side authority on WHETHER a principal may advance at all, as opposed to what KIND of
+     * principal it is. Null only when config-service has no base-url configured (the bean is
+     * {@code @ConditionalOnProperty}); workflow-service always sets one, and a directory OUTAGE is
+     * handled inside {@link ActorDirectory#require} (fail-open with a WARN), not here.
+     */
+    private final ActorDirectory directory;
+
+    /**
      * Optional case-management mirror. When a stage declares a {@code queueKey},
      * entering it auto-creates a WorkItem — a best-effort mirror that must NEVER
      * fail the domain transition (every call is wrapped in try/catch + log). Same
@@ -105,6 +115,7 @@ public class WorkflowEngine {
                           WorkflowTransitionRepository transitions, WorkflowApprovalRepository approvals,
                           DefinitionClient definitions,
                           AuditService audit, ActorTypeResolver actorTypes,
+                          @Autowired(required = false) ActorDirectory directory,
                           @Autowired(required = false) WorkItemService workItems,
                           PlatformTransactionManager txManager,
                           @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled) {
@@ -115,6 +126,7 @@ public class WorkflowEngine {
         this.definitions = definitions;
         this.audit = audit;
         this.actorTypes = actorTypes;
+        this.directory = directory;
         this.workItems = workItems;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
@@ -284,6 +296,14 @@ public class WorkflowEngine {
         // carries no gate (the whole of every seeded pack), so this is additive.
         requireApprovalQuorumMet(target, "completed by advance");
 
+        // 4. AUTHORIZATION. Everything above decides WHAT KIND of principal acted; this decides
+        // WHETHER it may move this lifecycle at all. ProtectedAction.WORKFLOW_ADVANCE existed in
+        // helix-common and was enforced NOWHERE — `grep -rn WORKFLOW_ADVANCE` hit only the enum —
+        // so a COMPLIANCE-only actor (second line of defence) could drive a credit deal through
+        // every non-gated stage, correctly stamped HUMAN the whole way. The actorType gates above
+        // do not help: a second-line human IS a human.
+        requireMayAdvance(actorType, actor, targetStageKey);
+
         // Carry: any PENDING stage *strictly before* target is marked SKIPPED (only legal when no humanGate sat in between, which we checked).
         Instant now = Instant.now();
         for (WorkflowStageState s : all) {
@@ -359,6 +379,62 @@ public class WorkflowEngine {
                 Map.of("stageKey", targetStageKey,
                         "nextStageKey", next == null ? "" : next.getStageKey()));
         return wf;
+    }
+
+    /**
+     * The {@link ProtectedAction#WORKFLOW_ADVANCE} gate, applied to the GUARDED {@link #advance}
+     * path only.
+     *
+     * <h2>Which principals it covers, and why not all of them</h2>
+     * <p>The gate is the ACTOR_ROLE directory's answer to "is this principal in a role permitted to
+     * move the credit lifecycle?". The directory can only answer that for a principal it holds a
+     * RECORD for, and {@code WORKFLOW_ADVANCE}'s role set (RM / CREDIT_OPS / CREDIT_OFFICER /
+     * CREDIT_HEAD / RM_HEAD / TREASURY_OPS / CAD_OPS / COLLECTIONS_OPS / CREDIT_COMMITTEE) is a set
+     * of OPERATIONAL HUMAN roles — the enum's own javadoc calls it "the routed approver/owner of the
+     * next stage". So:</p>
+     * <ul>
+     *   <li><b>HUMAN</b> — hard-gated here. This is the hole: a human is a human to every check
+     *       above, so only the directory can tell a credit officer from a compliance officer.</li>
+     *   <li><b>AI</b> — NOT role-gated, because it is already directory-gated upstream: a principal
+     *       is only typed AI when ACTOR_ROLE positively grants it {@code AI_AGENT}
+     *       ({@link ActorTypeResolver}), and the pack's {@code autonomy} field is the governed
+     *       statement of which stages a non-human may complete — a {@code humanGate} or
+     *       {@code autonomy=D} stage 403s it two checks above. Requiring it to ALSO hold a human
+     *       operational role would deny every legitimate agent on an {@code autonomy=A} stage: the
+     *       under-claiming mirror, refusing a case the pack explicitly permits.</li>
+     *   <li><b>SYSTEM</b> — NOT role-gated, because {@code system.*} / {@code engine.*} is a
+     *       NAMESPACE rather than a directory record, so the directory has no answer to give and a
+     *       hard gate would deny on absence of information rather than on information. The autonomy
+     *       contract is the real control for it, and confines it to non-gated, non-[D] stages.</li>
+     * </ul>
+     *
+     * <p><b>The residue, stated rather than hidden:</b> a human the directory would deny can still
+     * reach the ordinary stages by presenting a {@code system.*} principal — but doing so costs it
+     * the HUMAN type, so every {@code humanGate} and {@code autonomy=D} stage then 403s it, and the
+     * trail records SYSTEM rather than that person's name. On the shipped
+     * {@code helix.security.mode=none} profile {@code X-Actor} is unauthenticated anyway (see
+     * {@link ActorTypeResolver}'s "Failure directions"); this gate narrows who may act, it does not
+     * invent a credential for that header.</p>
+     *
+     * <p><b>Why {@link #record} is NOT gated by this.</b> {@code record} is the strangler path:
+     * a domain service asserts "stage X happened" at its own transition point, after its OWN
+     * domain gate has run (origination's maker≠checker spread confirm, decision's DoA routing, …).
+     * The actor there is whoever performed that domain act — e.g. the ANALYST who spread the
+     * financials, a role deliberately absent from {@code WORKFLOW_ADVANCE} because an analyst may
+     * not ROUTE a deal. Gating it here would 403 the analyst for having done the analyst's job and,
+     * since {@link com.helix.common.workflow.WorkflowClient} swallows-and-logs, would do so
+     * invisibly — recording nothing while the caller returned 200.</p>
+     */
+    private void requireMayAdvance(String actorType, String actor, String targetStageKey) {
+        if (!"HUMAN".equals(actorType)) {
+            return;   // AI / SYSTEM are governed by humanGate + autonomy (see javadoc)
+        }
+        if (directory == null) {
+            log.warn("ACTOR_ROLE directory not wired — cannot authorise '{}' for {} on stage {}",
+                    actor, ProtectedAction.WORKFLOW_ADVANCE.key(), targetStageKey);
+            return;
+        }
+        directory.require(actor, ProtectedAction.WORKFLOW_ADVANCE);
     }
 
     // =============================================================== record (best-effort)

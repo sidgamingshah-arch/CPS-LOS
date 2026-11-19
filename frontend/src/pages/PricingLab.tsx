@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Select, Stat, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, ProvenanceBadge, Select, Stat, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
@@ -57,7 +57,14 @@ interface OptimisationResult {
   achievable: boolean;
   recommended: Scenario;
   scenarios: Scenario[];
-  advisory: string;
+  advisory: boolean;
+  /**
+   * This run's own observation of whether a model drafted the recommendation NARRATIVE
+   * (`recommended.breakdown.recommendationNarrative`) — the same flag the PRICING_OPTIMISED audit
+   * stamp follows. Every rate, fee, LGD and RAROC in every scenario, and the choice of recommended
+   * scenario, are deterministic goal-seek arithmetic on both branches.
+   */
+  llmDrafted: boolean;
 }
 
 const BLANK_FORM: OptimiserForm = {
@@ -578,8 +585,13 @@ export default function PricingLab() {
       {/* Result */}
       {result && (
         <>
-          {/* Header stats */}
-          <Card title="Optimisation result" right={<Badge kind="det">ADVISORY</Badge>}>
+          {/* Header stats. The chip follows THIS result's llmDrafted rather than a constant, so a
+              configured deployment is not mislabelled DETERMINISTIC and the shipped provider=none
+              default is not mislabelled AI. Either way the PRICING OF RECORD is untouched — that
+              promise is the Unchanged tag below, not this chip. */}
+          <Card title="Optimisation result"
+            right={<ProvenanceBadge modelDrafted={result.llmDrafted}
+              aiLabel="AI RATIONALE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />}>
             <div className="grid cols-3">
               <Stat
                 label="Achievable"
@@ -600,8 +612,10 @@ export default function PricingLab() {
               )}
             </div>
 
-            {result.advisory && (
-              <div className="prov" style={{ marginTop: 10 }}>{result.advisory}</div>
+            {result.recommended.breakdown?.recommendationNarrative && (
+              <div className="prov" style={{ marginTop: 10 }}>
+                {String(result.recommended.breakdown.recommendationNarrative)}
+              </div>
             )}
           </Card>
 

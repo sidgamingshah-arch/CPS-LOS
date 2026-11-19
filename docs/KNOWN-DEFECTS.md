@@ -202,30 +202,115 @@ draw safely. Extract to a real file instead and `javap` that. Fixed in CLAUDE.md
 
 ---
 
-## D7 — six advisory DTOs do not expose their own drafting flag, so the UI cannot be honest on both branches
+## D7 — six advisory DTOs did not expose their own drafting flag, so the UI could not be honest on both branches
 
-**Severity: low. OPEN, and the remaining residue of D1.**
+**Severity: low. CLOSED.**
 
-`doc-intel`'s checks / normalise / translate responses, and the RAG, macro-impact and
-pricing-optimiser advisory outputs, all carry an `advisory` note but **no `llmDrafted` field**. Their
-backends stamp `audit.advisory(llmDrafted, …)`, so the fact is known server-side and simply not
-published — which leaves the screen with no honest way to label the lane per object. Those six chips
-now read `ADVISORY` (true on the shipped `provider: none` default) instead of the hard
-`AI · advisory` they carried, which was false on every default deployment.
+Each of the six now publishes `llmDrafted` beside its existing `advisory` note, taken from the same
+observation its `audit.advisory(llmDrafted, …)` stamp already used: `NormaliseResponse`,
+`TranslateResponse`, `DocCheckResponse` (origination DTOs), `OptimisationResult` (risk DTO), and —
+because these two are ENTITIES returned straight from `AdvisoryController`, including its history
+endpoints — `RagAssessment.llmDrafted` and `MacroImpactAssessment.llmDrafted` as persisted columns
+(`risk-service/.../V108.10__advisory_llm_drafted.sql`, `ADD COLUMN ... DEFAULT 0 NOT NULL`: SQLite
+refuses a NOT NULL add with no default over live rows, and 0 is the truthful backfill because every
+pre-existing row was written on a `provider: none` deployment). The six chips are now
+`ProvenanceBadge modelDrafted={…}`, correct on BOTH branches instead of on whichever one the
+hard-coded label happened to match.
 
-That is the best the client can currently do, not the right answer. **The fix is one field per DTO:**
-expose `llmDrafted` beside the existing `advisory` note, and each chip becomes a `ProvenanceBadge
-modelDrafted={…}` which is then correct on BOTH branches rather than on one. Until then the label
-under-claims on a configured deployment — the mirrored defect, knowingly accepted here and written
-down rather than hidden, because the alternative (keeping the AI claim) is wrong far more often.
-
-Verified absent, not assumed: `grep -rn 'llmDrafted' origination-service/src/main/java/com/helix/origination/dto/`
-and the same over `RagAssessment` / `MacroImpactAssessment` return nothing.
+Reopening it fails three suites, in three different ways. `e2e_llm` asserts each published flag per
+branch (`published(..)`, `flag is False` on `none` so that the pre-fix ABSENT field — `.get()` →
+`None`, and `not None` is True — cannot pass); `e2e_smoke` asserts the `none` arm through the gate,
+including both persisted columns read back through their history endpoints; and
+`e2e_frontend_labels` asserts the chips are driven by the FIELD (`modelDrafted={result.llmDrafted}`,
+not `modelDrafted={false}`) and that each one's AI arm survives, so the correction cannot slide into
+under-claiming.
 
 Chips that legitimately KEEP their AI badge, because their event only exists when a model answered:
 `RiskNotes` (`RISK_NOTE_AI_DRAFTED`), `RatingExplain` (`RATING_EXPLANATION_NARRATED`), `Annexures`
-(`ANNEXURE_AI_DRAFTED`). `DocGen`'s clause chip and `DealWorkspace`'s extraction chip are already
+(`ANNEXURE_AI_DRAFTED`). `DocGen`'s clause chip and `DealWorkspace`'s extraction chip were already
 per-row conditional on real persisted provenance.
+
+### What the sweep for the CLASS found beyond those six
+
+The class is "a persisted or rendered provenance value that does not follow the run's own
+observation". Sweeping the touched services and the whole of `frontend/src/pages` turned up five
+more, four of them in ONE file — which is the pattern this document was written to carry:
+
+| Site | What it claimed | Why it was wrong |
+|---|---|---|
+| `Groups.tsx` group-insights chip | `<AiBadge label="AI · ADVISORY rollup" />` | `GroupInsights.narrativeLlmDrafted` had been published ALL ALONG — the flag `GROUP_INSIGHTS_GENERATED` follows — and the chip hard-coded AI over it |
+| `Groups.tsx` combined-proposal `GovFlow` | `ai="AI DRAFTS"` | `CreditProposal.llmDrafted` is persisted on the proposal the card renders |
+| `Groups.tsx` group-suggestion chip + `GovFlow` | `<AiBadge label="AI · advisory" />`, `ai="AI SUGGESTS"` | the 7th DTO of exactly D7's shape: `GroupSuggestionResult` observed `modelDrafted` and published only `advisory`. Field added; candidates, scores, recommendation and topScore were always deterministic |
+| `DocVersions.tsx` rendered snapshot | a flat AI chip on the clause prose | asserted over EVERY committed snapshot, including the template-assembled ones a document gets under ANY configuration unless `addClause`'s polish actually ran |
+| `Annexures.tsx` AI-draft toast | `"AI drafted empty sections"` | announced unconditionally, including on `provider: none` where `draftEmptySections` returns an empty list and nothing was drafted. The per-section CHIP was already correct — the toast beside it was not |
+
+And one instance of the MIRROR, which the same sweep is obliged to look for: `Cpt.tsx`'s generate
+flow hard-coded `lane="deterministic"`, true on the shipped default and false on a configured
+deployment. It now follows the template's own `generatedBy`.
+
+Already correct, checked and left alone: `CovenantIntelligenceService`'s `extractedBy` /
+`assessedBy` (both branches set), `CollateralIntelligenceService`'s `extractedBy`, the spread
+period caption, `DocIntelligenceService.extract`'s `model`, `BankingAsr`'s `summaryModel` chip,
+`PrintService`'s document and proposal chips, `InboundMailService`'s `engine:` literal, and the
+`setOpenedBy("SYSTEM:monitoring")` / `setCompletedBy("engine")` / `setClosedBy("system")` literals,
+each of which sits on a path only the engine takes.
+
+### Residue, written down rather than hidden
+
+* A committed `DocumentVersion` snapshots `html` + `clauseOrder` but NOT the clause bodies, so the
+  version endpoint cannot observe whether a model authored any clause, and inferring it from the
+  SOURCE document would be a provenance value read off an object that has moved on since the commit.
+  The chip is therefore the honest third state (`PROVENANCE NOT STATED`); the snapshot's own footer
+  still carries the per-document claim. Publishing it properly means persisting
+  `GeneratedDocument.isModelAuthored()` onto the version at commit time — a column, a migration and
+  a backfill decision for versions committed before it existed.
+
+---
+
+## D8 — `ProtectedAction.WORKFLOW_ADVANCE` was enforced nowhere
+
+**Severity: medium. CLOSED.** `grep -rn WORKFLOW_ADVANCE` hit only the enum. Everything in
+workflow-service answered "what KIND of principal acted" — the forgery-proof `ActorTypeResolver`,
+the `humanGate` guard, the `autonomy=D` guard — and nothing answered "may this principal move a
+credit deal at all". A COMPLIANCE-only actor is a HUMAN, so every guard waved it through and the
+append-only trail recorded a correctly-attributed act that should never have been permitted.
+
+`WorkflowEngine.advance` now calls `requireMayAdvance(..)` → `ActorDirectory.require(actor,
+WORKFLOW_ADVANCE)` for a HUMAN principal. AI and SYSTEM principals are deliberately NOT role-gated,
+and the method's javadoc gives the reason per type rather than leaving it to be rediscovered: an AI
+principal is only typed AI because ACTOR_ROLE positively granted it `AI_AGENT`, and the pack's
+`autonomy` field is the governed statement of which stages a non-human may complete; `system.*` /
+`engine.*` is a NAMESPACE rather than a directory record, so a hard gate there would deny on the
+absence of information rather than on information. `record(..)` is not gated either — it asserts
+that a stage HAPPENED after the domain service's own gate ran, and its actor is whoever performed
+that domain act (the ANALYST who spread the financials, a role deliberately outside
+`WORKFLOW_ADVANCE` because an analyst may not ROUTE a deal); gating it would 403 the analyst for
+doing the analyst's job and, because `WorkflowClient` swallows-and-logs, would do so invisibly.
+
+`e2e_workflow.py` §4b asserts all of it in both directions: three principals refused with a message
+that NAMES `workflow-advance` (a bare `st == 403` would also pass for a refusal from the humanGate
+guard), the stage untouched and no trail event; then an RM advancing the very same stage with the
+very same body; then the analyst RECORDING a stage it may not advance; then a system principal
+advancing an ordinary stage and still being refused on a gated one, for the human-gate reason. §4's
+actor map had to be reworked in the same commit: it named `credit.head` and `cad.ops`, neither of
+which `ACTOR_ROLE` seeds, so both resolved to an empty role set against a healthy directory. The
+seeded holders are `credit.committee` and `cad.maker`.
+
+**Residue:** `sendBack` and `withdraw` also move the lifecycle and are gated only by the
+named-actor + backwards-target checks. They are not "advance" and have no `ProtectedAction` of their
+own; giving them one means two new enum constants, their ACTION_ROLE seed records, and a decision
+about whether a send-back is the sending stage's authority or the receiving one's.
+
+---
+
+## D9 — `WorkflowClient.record(..)` took an `actorType` that could only make it fail silently
+
+**Severity: low. CLOSED.** No production caller ever set it (only `materialise()` is wired), the
+server derives the type from the principal and REFUSES 403 a declaration that contradicts it, and
+this client swallows-and-logs every failure. So the single thing the parameter could still do was
+turn a successful stage record into an invisible no-op for a future caller that sent a disagreeing
+type. Dropped. The controller still ACCEPTS `actorType` for backward compatibility with any
+out-of-tree caller, and still cross-checks and discards it.
 
 ---
 
@@ -242,6 +327,8 @@ defect standing **in the same file**, usually within a few lines:
 | `TaskController`'s "never trust the body" instinct | its own second, divergent copy of the rule |
 | `spreadFromExtraction`'s cell provenance | the period caption `AI-DRAFT`, **nine lines below** the flag that would make it truthful |
 | the collateral `extractedBy` literal | the byte-identical covenant one, in another service |
+| `GroupInsights.narrativeLlmDrafted` (published for the combined PROPOSAL to read) | the **Groups screen's own** insights chip, hard-coding `AI · ADVISORY rollup` over the very flag that was added for it — plus three more claims in the same file |
+| `CreditProposalService`'s and `PrintService`'s provenance, both branches | `ClientPlanningTemplateService`'s `generatedBy` column, **seven lines above** the audit stamp that used the right flag and four hundred below the artefact bullet that used it too |
 
 A false-attribution claim is a **CLASS**, not a set of coordinates. Briefing it as a checklist gets
 the checklist done and nothing more — which is a flaw in the brief, not in the units, and it

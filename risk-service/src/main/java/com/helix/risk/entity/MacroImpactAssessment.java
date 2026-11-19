@@ -60,6 +60,17 @@ public class MacroImpactAssessment {
     @Column(nullable = false)
     private boolean advisory;
 
+    /**
+     * Whether a MODEL wrote the {@code rationale} on the run that produced this assessment. Every
+     * PD, the Δbps, the notch estimate and the direction are deterministic on BOTH branches; a
+     * configured model only REWRITES the rationale text, and {@code advisory} (true on every row)
+     * cannot distinguish the two. Follows the same {@code macro != null} observation as the
+     * {@code audit.advisory(llmDrafted, ..)} stamp; {@code false} on the shipped
+     * {@code provider: none} default and on every pre-existing row (DDL default 0).
+     */
+    @Column(nullable = false)
+    private boolean llmDrafted;
+
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 8000)
     private Map<String, Object> contributions;   // factor -> pd multiplier contribution

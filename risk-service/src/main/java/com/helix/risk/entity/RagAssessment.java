@@ -53,6 +53,22 @@ public class RagAssessment {
     @Column(nullable = false)
     private boolean advisory;         // always true — non-binding
 
+    /**
+     * Whether a MODEL drafted the qualitative narrative on the run that produced this assessment.
+     *
+     * <p>Persisted, not derived: {@code advisory} is {@code true} on every row and therefore says
+     * nothing about model involvement, and the narrative itself lives inside the {@code factors}
+     * map where a reader cannot tell a model's prose from the deterministic composer's. The band,
+     * the 0-100 score and every per-factor contribution are deterministic on BOTH branches — this
+     * flag speaks only for the prose. It follows the same {@code rag != null} observation that
+     * {@code AdvisoryRiskService}'s {@code audit.advisory(llmDrafted, ..)} stamp follows, so the
+     * row and the trail cannot disagree, and {@code false} on the shipped {@code provider: none}
+     * default (including for every row written before this column existed, whose DDL default is 0
+     * — true of every run on that configuration).</p>
+     */
+    @Column(nullable = false)
+    private boolean llmDrafted;
+
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 8000)
     private Map<String, Object> factors;   // [{key, value, subScore, weight, contribution}, ...]

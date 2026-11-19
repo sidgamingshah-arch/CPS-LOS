@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { origination, risk, models, peers, audit, fmt, withdrawalNotice } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, ProvenanceBadge, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 // ---- [R9-F] rating explainability + risk-entity manual reference (own tab below) ----
@@ -482,10 +482,19 @@ export default function RiskLab() {
               </Card>
             )}
 
+            {/* The chip follows the LATEST assessment's own persisted llmDrafted (RagAssessment
+                publishes it, from the same observation as its RAG_ASSESSED stamp), so it is
+                correct on BOTH branches. The band, the 0-100 score and every per-factor
+                contribution are deterministic either way — only the prose narrative can be a
+                model's. With no assessment yet there is no object whose provenance could be
+                stated, so the card says what it IS rather than asserting a lane for nothing. */}
             <Card
               title="RAG Assessment"
               sub="Statistical scoring of deal-level risk indicators into RED / AMBER / GREEN bands. Advisory overlay — does not modify the authoritative rating."
-              right={<Badge kind="det">ADVISORY</Badge>}
+              right={latestRag
+                ? <ProvenanceBadge modelDrafted={latestRag.llmDrafted}
+                    aiLabel="AI NARRATIVE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
+                : <Badge kind="det">ADVISORY OVERLAY</Badge>}
             >
               <div className="btnrow">
                 <Button onClick={handleAssessRag} disabled={!ref || ragBusy} busy={ragBusy}>
@@ -608,10 +617,15 @@ export default function RiskLab() {
         {/* ── Macro ── */}
         {tab === "macro" && (
           <div role="tabpanel" id="tabpanel-macro" aria-labelledby="tab-macro" className="grid">
+            {/* Same rule as the RAG card: every PD, Δbps, notch and direction is deterministic;
+                a configured model only rewrites the rationale text. */}
             <Card
               title="Macro Impact Assessment"
               sub="Directional overlay estimating PD impact under macro scenario assumptions. Non-binding; never overwrites the authoritative rating."
-              right={<Badge kind="det">ADVISORY</Badge>}
+              right={latestMacro
+                ? <ProvenanceBadge modelDrafted={latestMacro.llmDrafted}
+                    aiLabel="AI RATIONALE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
+                : <Badge kind="det">ADVISORY OVERLAY</Badge>}
             >
               <div className="btnrow" style={{ marginBottom: 10 }}>
                 <Button

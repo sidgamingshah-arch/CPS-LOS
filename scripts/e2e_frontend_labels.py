@@ -105,6 +105,11 @@ FILES = {
         "pages/RatingQuestionnaire.tsx",
         "pages/Annexures.tsx",
         "pages/RatingExplain.tsx",
+        # D7 + the sweep that followed it: six advisory chips that hard-coded a lane, plus the
+        # Groups / DocVersions sites the sweep found carrying the same claim.
+        "pages/PricingLab.tsx",
+        "pages/Groups.tsx",
+        "pages/DocVersions.tsx",
     )
 }
 
@@ -187,6 +192,42 @@ BANNED += [
      "language tools no longer described as AI-generated outright"),
 ]
 
+# (c) D7 — the six chips that hard-coded a lane because the DTO published no flag ----------
+# These are the OTHER half of (b). Each response now carries its own `llmDrafted`, so a constant
+# chip is no longer the best the client can do: a hard-coded DETERMINISTIC label is as wrong on a
+# configured deployment as a hard-coded AI label is on the shipped `provider: none` default, and
+# section 2 pins the ProvenanceBadge that replaced each one. e2e_llm asserts the backend half of
+# every flag named here, in BOTH modes (`published(..)`), so these needles describe a field that is
+# provably there rather than one this suite merely hopes for.
+BANNED += [
+    ("pages/DocIntel.tsx", '<Badge kind="det">ADVISORY</Badge> {checks.advisory}',
+     "doc-checks chip no longer hard-codes a lane (and no longer renders a boolean as text)"),
+    ("pages/DocIntel.tsx", '<Badge kind="det">ADVISORY</Badge> {normResult.advisory}',
+     "normalise chip no longer hard-codes a lane"),
+    ("pages/DocIntel.tsx", '<Badge kind="det">ADVISORY</Badge> {transResult.advisory}',
+     "translate chip no longer hard-codes a lane"),
+    # Appeared exactly twice in RiskLab (the RAG card and the macro card) and nowhere else.
+    ("pages/RiskLab.tsx", 'right={<Badge kind="det">ADVISORY</Badge>}',
+     "the RAG and macro card chips no longer hard-code a lane"),
+    ("pages/PricingLab.tsx", '<Card title="Optimisation result" right={<Badge kind="det">ADVISORY</Badge>}>',
+     "optimiser result chip no longer hard-codes a lane"),
+    # Found by the sweep, not named in D7 — same class, same shape, one of them over a flag the
+    # DTO had published all along.
+    ("pages/Groups.tsx", '<AiBadge label="AI · advisory" />',
+     "group-identification result chip no longer asserts AI unconditionally"),
+    ("pages/Groups.tsx", '<AiBadge label="AI · ADVISORY rollup" />',
+     "group-insights chip no longer asserts AI over a published narrativeLlmDrafted"),
+    ("pages/Groups.tsx", 'ai="AI SUGGESTS"',
+     "group identification flow no longer claims AI SUGGESTS over the deterministic matcher"),
+    ("pages/Groups.tsx", 'ai="AI DRAFTS"',
+     "combined group proposal flow no longer claims AI DRAFTS unconditionally"),
+    ("pages/DocVersions.tsx", '<AiBadge label="CLAUSE PROSE · ADVISORY" />',
+     "a committed version snapshot no longer asserts AI prose it cannot observe"),
+    # The mirror: Annexures' toast announced an AI draft even when nothing came back drafted.
+    ("pages/Annexures.tsx", 'ok("AI drafted empty sections (advisory — review before submit)");',
+     "the annexure AI-draft toast no longer claims a draft that did not happen"),
+]
+
 for rel, needle, name in BANNED:
     check(name, needle not in FILES[rel], f"{rel} still contains {needle!r}")
 
@@ -225,6 +266,40 @@ REQUIRED = [
      "the extraction map is labelled master-driven"),
     ("pages/DecisionCockpit.tsx", 'title="Credit summary"',
      "decision cockpit summary keeps a title"),
+    # D7 — each removed constant is replaced by a chip that READS the object's own published flag.
+    # The needle names the field, not just the component, so swapping ProvenanceBadge back onto a
+    # literal (`modelDrafted={false}`) does not pass.
+    ("pages/DocIntel.tsx", "<ProvenanceBadge modelDrafted={checks.llmDrafted}",
+     "doc-checks chip reads the response's own llmDrafted"),
+    ("pages/DocIntel.tsx", "<ProvenanceBadge modelDrafted={normResult.llmDrafted}",
+     "normalise chip reads the response's own llmDrafted"),
+    ("pages/DocIntel.tsx", "<ProvenanceBadge modelDrafted={transResult.llmDrafted}",
+     "translate chip reads the response's own llmDrafted"),
+    ("pages/RiskLab.tsx", "<ProvenanceBadge modelDrafted={latestRag.llmDrafted}",
+     "RAG chip reads the latest assessment's persisted llmDrafted"),
+    ("pages/RiskLab.tsx", "<ProvenanceBadge modelDrafted={latestMacro.llmDrafted}",
+     "macro chip reads the latest assessment's persisted llmDrafted"),
+    ("pages/PricingLab.tsx", "<ProvenanceBadge modelDrafted={result.llmDrafted}",
+     "optimiser chip reads the result's own llmDrafted"),
+    ("pages/Groups.tsx", "<ProvenanceBadge modelDrafted={suggestion.llmDrafted}",
+     "group-identification chip reads the suggestion's own llmDrafted"),
+    ("pages/Groups.tsx", "<ProvenanceBadge modelDrafted={gi.narrativeLlmDrafted}",
+     "group-insights chip reads the narrativeLlmDrafted the DTO already published"),
+    ("pages/Groups.tsx", "modelDrafted={suggestion ? suggestion.llmDrafted : undefined}",
+     "group identification FLOW lane follows the suggestion too, not only the chip"),
+    ("pages/Groups.tsx", "modelDrafted={latestProposal.data ? latestProposal.data.llmDrafted : undefined}",
+     "combined-proposal flow lane follows the proposal on file"),
+    # Cpt: the persisted column now branches, so the screen can read it — in BOTH directions.
+    ("pages/Cpt.tsx", 'modelDrafted={t ? t.generatedBy === "ai:cpt-generator" : undefined}',
+     "CPT generate flow lane follows the template's persisted generatedBy"),
+    ("pages/Cpt.tsx", 'modelDrafted={t.generatedBy === "ai:cpt-generator"}',
+     "the Full-CPT card chip follows the same persisted column it renders"),
+    # DocVersions: the honest third state, because a committed snapshot does not carry the clause
+    # bodies and must not infer provenance from a source document that has moved on.
+    ("pages/DocVersions.tsx", "right={<ProvenanceBadge />}",
+     "the version snapshot states that provenance is NOT stated rather than asserting a lane"),
+    ("pages/Annexures.tsx", "newly > 0",
+     "the annexure toast reports what was actually drafted"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
@@ -271,6 +346,31 @@ GENUINE = [
      "collateral rows read the persisted extractedBy branch"),
     ("pages/DealWorkspace.tsx", '<AiBadge label="AI-EXTRACTED" />',
      "collateral rows keep an AI badge on the model branch"),
+    # D7's chips must still be ABLE to say AI — a ProvenanceBadge whose aiLabel were deleted, or
+    # whose modelDrafted were pinned false, would trade the old over-claim for an under-claim and
+    # section 1 would not notice. Each needle below is the AI arm of a corrected chip.
+    ("pages/DocIntel.tsx", 'aiLabel="AI-REWORDED · ADVISORY"',
+     "the doc-checks chip can still say AI when a model reworded the findings"),
+    ("pages/DocIntel.tsx", 'aiLabel="AI-REWRITTEN · ADVISORY"',
+     "the normalise chip can still say AI when a model rewrote the text"),
+    ("pages/DocIntel.tsx", 'aiLabel="AI-TRANSLATED · ADVISORY"',
+     "the translate chip can still say AI when a model translated"),
+    ("pages/RiskLab.tsx", 'aiLabel="AI NARRATIVE · ADVISORY"',
+     "the RAG chip can still say AI when a model drafted the narrative"),
+    ("pages/RiskLab.tsx", 'aiLabel="AI RATIONALE · ADVISORY"',
+     "the macro chip can still say AI when a model wrote the rationale"),
+    ("pages/PricingLab.tsx", 'aiLabel="AI RATIONALE · ADVISORY"',
+     "the optimiser chip can still say AI when a model drafted the recommendation prose"),
+    ("pages/Groups.tsx", 'aiLabel="AI RATIONALE · advisory"',
+     "the group-suggestion chip can still say AI when a model appended rationales"),
+    ("pages/Groups.tsx", 'aiLabel="AI NARRATIVE · ADVISORY rollup"',
+     "the group-insights chip can still say AI when a model drafted the rollup narrative"),
+    ("pages/Groups.tsx", 'aiLabel="AI DRAFTS"',
+     "the combined-proposal flow can still enter the AI lane"),
+    ("pages/Cpt.tsx", 'aiLabel="AI DRAFTS NARRATIVE"',
+     "the CPT flow can still enter the AI lane — lane=\"deterministic\" alone was the mirror defect"),
+    ("pages/Cpt.tsx", 'aiLabel="AI NARRATIVE · advisory"',
+     "the Full-CPT chip can still say AI"),
 ]
 for rel, needle, name in GENUINE:
     check(name, needle in FILES[rel], f"{rel} no longer contains {needle!r}")
@@ -309,10 +409,10 @@ print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
 check("every page under test was read and is non-trivial",
-      len(FILES) >= 16 and all(len(src) > 500 for src in FILES.values()),
+      len(FILES) >= 19 and all(len(src) > 500 for src in FILES.values()),
       f"{len(FILES)} files, smallest {min((len(s) for s in FILES.values()), default=0)} bytes")
 check("the scanned pages really do use the governance primitives",
-      len(FILES) >= 16
+      len(FILES) >= 19
       and all(("GovFlow" in src or "Badge" in src) for rel, src in FILES.items()),
       str([rel for rel, src in FILES.items() if "GovFlow" not in src and "Badge" not in src]))
 # The deterministic lane must actually be in USE, or sections 1-2 would be describing a prop
@@ -325,6 +425,20 @@ check("the deterministic lane is in use on the corrected screens",
 ai_users = [rel for rel, src in FILES.items() if "<AiBadge" in src]
 check("the AI lane is still in use where a model genuinely acts",
       len(ai_users) >= 4, f"only {len(ai_users)} page(s) still badge AI: {sorted(ai_users)}")
+# ProvenanceBadge is the D7 answer: a chip that follows the object and has an explicit UNKNOWN
+# third state. Before this round it was defined in ui.tsx and rendered by NOTHING, so the component
+# existing proved nothing about any screen.
+prov_users = [rel for rel, src in FILES.items() if "<ProvenanceBadge" in src]
+check("the per-object provenance chip is actually rendered by the corrected screens",
+      len(prov_users) >= 6, f"only {len(prov_users)} page(s) use it: {sorted(prov_users)}")
+# And it must be driven by a FIELD, not by a literal: `modelDrafted={false}` would render the
+# deterministic lane on every configured deployment and pass every needle above that named only
+# the component. (The bare `<ProvenanceBadge />` on DocVersions is the deliberate exception — the
+# version endpoint genuinely cannot observe it — and is pinned by name in section 2.)
+literal_driven = [rel for rel, src in FILES.items()
+                  if "modelDrafted={false}" in src or "modelDrafted={true}" in src]
+check("no corrected chip is driven by a hard-coded literal instead of the run's observation",
+      not literal_driven, f"literal modelDrafted in: {sorted(literal_driven)}")
 
 # THE SELF-COUNT GUARD. Everything above is a loop over needle lists, so emptying those lists
 # runs ZERO label assertions while section 5's own checks still pass — the suite would print
@@ -333,7 +447,9 @@ check("the AI lane is still in use where a model genuinely acts",
 #
 # Raise this number when you add needles; never lower it to make a run green. If a legitimate
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
-MIN_ASSERTIONS = 57
+# Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
+# (mirror) needles were added, plus 3 pages to the corpus.
+MIN_ASSERTIONS = 94
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")

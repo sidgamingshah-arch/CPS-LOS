@@ -1154,6 +1154,19 @@ st, tr = call("POST", "/origination/api/doc-intel/translate",
 check("translation detects Arabic source", st == 200 and tr["sourceLanguage"] == "ar" and tr["targetLanguage"] == "en", f"{st} {tr.get('sourceLanguage')}")
 st, chk = call("GET", f"/origination/api/doc-intel/documents/{doc_id}/checks")
 check("document checks return advisory findings", st == 200 and chk["advisory"] and len(chk["findings"]) >= 1, f"{st}")
+# D7 — each advisory response PUBLISHES whether a model drafted it, beside `advisory` (which is
+# true on every response and so says nothing about model involvement). The gate runs on the shipped
+# `provider: none` default, so the truthful value here is FALSE — and `is False` rather than `not x`
+# on purpose: the pre-fix state was the field being ABSENT, which `.get()` returns as None, and
+# `not None` is True. An assertion that passed on the broken code too would be counted as coverage
+# while certifying the defect. The CONFIGURED arm (llmDrafted true when a model really answers) is
+# asserted by scripts/e2e_llm.py, the only suite in the repo that runs with a provider wired.
+check("normalise publishes llmDrafted=false on provider=none (present, not absent)",
+      norm.get("llmDrafted") is False, f"llmDrafted={norm.get('llmDrafted')!r}")
+check("translate publishes llmDrafted=false on provider=none",
+      tr.get("llmDrafted") is False, f"llmDrafted={tr.get('llmDrafted')!r}")
+check("document checks publish llmDrafted=false on provider=none",
+      chk.get("llmDrafted") is False, f"llmDrafted={chk.get('llmDrafted')!r}")
 
 print("== 37. Advisory RAG scoring + macro directional impact (non-binding overlays) ==")
 st, grade_before = call("GET", f"/risk/api/risk/{ref}/rating")
@@ -1161,8 +1174,16 @@ g0 = grade_before["finalGrade"]
 st, rag = call("POST", f"/risk/api/risk/{ref}/rag", actor="risk.analyst")
 check("statistical RAG assessed", st == 200 and rag["band"] in ("RED", "AMBER", "GREEN") and 0 <= rag["score"] <= 100, f"{st} {rag.get('band')}")
 check("RAG is advisory and explains its factors", rag["advisory"] and "breakdown" in rag["factors"], str(list(rag.get("factors", {}).keys())))
+check("RAG publishes llmDrafted=false on provider=none (the narrative is the only AI-able part)",
+      rag.get("llmDrafted") is False, f"llmDrafted={rag.get('llmDrafted')!r}")
 st, ragh = call("GET", f"/risk/api/risk/{ref}/rag")
 check("RAG history queryable", st == 200 and len(ragh) >= 1, f"{st}")
+# RagAssessment is an entity, so the flag is a persisted column — it must survive the round-trip,
+# not merely appear on the POST response. Guarded by the len(..) >= 1 above: an `all()` over an
+# empty history is True and would prove nothing.
+check("the persisted llm_drafted column reads back false through the history endpoint",
+      len(ragh) >= 1 and all(r.get("llmDrafted") is False for r in ragh),
+      str([r.get("llmDrafted") for r in ragh]))
 st, down = call("POST", f"/risk/api/risk/{ref}/macro-impact",
                 {"scenarioName": "Stagflation", "interestRateBps": 200, "gdpGrowthDeltaPct": -2,
                  "sectorOutlook": "DETERIORATING"}, actor="risk.analyst")
@@ -1174,6 +1195,13 @@ st, up = call("POST", f"/risk/api/risk/{ref}/macro-impact",
 check("benign macro scenario lowers PD (upgrade headroom)",
       st == 200 and up["stressedPd"] < up["baselinePd"] and up["notchEstimate"] > 0, f"{st} {up.get('stressedPd')} vs {up.get('baselinePd')}")
 check("macro overlays are advisory", down["advisory"] and up["advisory"])
+check("both macro overlays publish llmDrafted=false on provider=none",
+      down.get("llmDrafted") is False and up.get("llmDrafted") is False,
+      f"{down.get('llmDrafted')!r} / {up.get('llmDrafted')!r}")
+st, macroh = call("GET", f"/risk/api/risk/{ref}/macro-impact")
+check("macro history queryable and its persisted llm_drafted column reads back false",
+      st == 200 and len(macroh) >= 2 and all(m.get("llmDrafted") is False for m in macroh),
+      f"{st} {[m.get('llmDrafted') for m in (macroh or [])]}")
 st, grade_after = call("GET", f"/risk/api/risk/{ref}/rating")
 check("authoritative rating UNCHANGED by advisory overlays", grade_after["finalGrade"] == g0, f"{g0} -> {grade_after.get('finalGrade')}")
 
@@ -1410,6 +1438,8 @@ check("achievable target → recommended scenario meets it",
       opt_hi["achievable"] and opt_hi["recommended"]["meetsTarget"]
       and opt_hi["recommended"]["raroc"] >= opt_hi["targetRaroc"] - 1e-6, str(opt_hi.get("recommended")))
 check("baseline scenario reflects current pricing", abs(opt_hi["baselineRate"] - opt_hi["scenarios"][0]["rate"]) < 1e-4, "")
+check("the optimiser publishes llmDrafted=false on provider=none (the goal-seek is arithmetic)",
+      opt_hi.get("llmDrafted") is False, f"llmDrafted={opt_hi.get('llmDrafted')!r}")
 # Unreachable target with tight caps
 st, opt_lo = call("POST", f"/risk/api/risk/{ref}/pricing/optimise",
                   {"targetRaroc": 5.0, "rateCap": 0.10, "feeBpsCap": 25, "maxCollateralCover": 0.2},
@@ -2008,6 +2038,17 @@ check("CPT generated (v1, DRAFT, advisory)",
       and cpt1["advisory"] is True and cpt1["counterpartyReference"] == cp["reference"], f"{st}")
 check("CPT pulls live application count (Meridian has ≥1 application)",
       cpt1["applicationCount"] >= 1, f"appCount={cpt1.get('applicationCount')}")
+# The PERSISTED provenance column, rendered verbatim by Cpt.tsx under "Full CPT". It was the literal
+# "ai:cpt-generator" on EVERY run, while the same method's rendered provenance bullet had already
+# been corrected to branch on whether a model drafted the narrative — so the column and the artefact
+# contradicted each other and the screen showed the false one. Asserted as an EQUALITY, and together
+# with the artefact so the two cannot drift apart again. e2e_llm asserts the "ai:" arm.
+check("CPT generatedBy follows the run: engine:cpt-generator on provider=none, NOT 'ai:'",
+      cpt1.get("generatedBy") == "engine:cpt-generator", f"generatedBy={cpt1.get('generatedBy')!r}")
+check("...and the CPT artefact's own provenance bullet AGREES with that column",
+      "no model was called" in (cpt1.get("markdown") or "")
+      and "AI-assisted narrative" not in (cpt1.get("markdown") or ""),
+      "the rendered provenance section disagrees with generatedBy")
 # CPT must resolve the real group reference for tagged counterparties — not the synthetic
 # "GROUP_ID:<numeric>" placeholder that was emitted before the groupByIdOrNull lookup landed.
 # Meridian was tagged to `grp` in §43, so the CPT here should carry grp.reference.

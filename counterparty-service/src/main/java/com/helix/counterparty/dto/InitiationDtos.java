@@ -78,6 +78,16 @@ public final class InitiationDtos {
                                         List<SiblingCandidate> ungroupedSiblings,
                                         String recommendation,           // TAG_TO_EXISTING_GROUP | CREATE_NEW_GROUP | NO_STRONG_MATCH
                                         double topScore,
-                                        boolean advisory) {
+                                        boolean advisory,
+                                        // FOUND BY SWEEP, same class as D7's six: the backend
+                                        // observes whether a model appended a rationale to any
+                                        // candidate's signals (llmModels non-empty) and stamps
+                                        // audit.advisory(modelDrafted, ..) with it, but published
+                                        // only `advisory` — true on every result. The Groups screen
+                                        // therefore hard-coded an AI chip over candidates, scores,
+                                        // recommendation and topScore that are deterministic on
+                                        // BOTH branches. Nothing here moves either way: a human
+                                        // still tags the group.
+                                        boolean llmDrafted) {
     }
 }

@@ -33,8 +33,8 @@ import {
 } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge, Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge,
-  Select, Tabs, useAsync,
+  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, HumanBadge,
+  ProvenanceBadge, Select, Tabs, useAsync,
 } from "../ui";
 
 type Tab = "generate" | "history" | "stages";
@@ -416,9 +416,18 @@ export default function DocVersions() {
                 )}
               </Card>
 
+              {/* FOUND BY SWEEP. This card carried a flat AI chip over the clause prose, asserted
+                  over EVERY rendered snapshot — including one whose clauses all came from the
+                  DOC_TEMPLATE / TNC masters, which is what a document gets under ANY configuration
+                  unless addClause's advisory polish actually ran. GeneratedDocument answers this
+                  with isModelAuthored() (derived from each clause row's own llmDrafted), but a
+                  committed DocumentVersion snapshots html + clauseOrder, NOT the clause bodies, so
+                  the version endpoint cannot answer it and must not invent an answer from the
+                  source document, which has moved on since the commit. PROVENANCE NOT STATED is
+                  the honest third state; the snapshot's own footer carries the per-document claim. */}
               <Card
                 title={`v${detail.version.version} — rendered snapshot`}
-                right={<AiBadge label="CLAUSE PROSE · ADVISORY" />}
+                right={<ProvenanceBadge />}
               >
                 {detail.version.html
                   ? <SnapshotPane html={detail.version.html} />

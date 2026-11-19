@@ -12,7 +12,6 @@ import { useEffect, useMemo, useState } from "react";
 import { groups as groupsApi, initiation, counterparty, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  AiBadge,
   Badge,
   Button,
   Card,
@@ -21,6 +20,7 @@ import {
   GovFlow,
   InfoDot,
   Modal,
+  ProvenanceBadge,
   Select,
   Stat,
   Unchanged,
@@ -157,8 +157,16 @@ export default function Groups() {
         title="Group identification (advisory)"
         sub="Suggest the parent group + ungrouped siblings using name + identifier + RM + sector fuzziness. The human still tags."
         right={
+          /* The candidates, every similarity score, the recommendation and topScore are
+             DETERMINISTIC name/identifier/RM/sector fuzziness on both branches; a configured model
+             only appends one sentence of rationale to a candidate's signals. So the lane follows
+             the suggestion's own published llmDrafted, and before a suggestion exists it names the
+             matcher rather than asserting an AI act that has not happened. */
           <GovFlow
-            ai="AI SUGGESTS"
+            lane="deterministic"
+            modelDrafted={suggestion ? suggestion.llmDrafted : undefined}
+            ai="MATCHER SUGGESTS"
+            aiLabel="AI RATIONALE · MATCHER SUGGESTS"
             human="HUMAN TAGS"
             note="reasoning shown per candidate"
           />
@@ -181,7 +189,8 @@ export default function Groups() {
         {suggestion && (
           <div style={{ marginTop: 12 }}>
             <div className="btnrow" style={{ marginBottom: 8 }}>
-              <AiBadge label="AI · advisory" />
+              <ProvenanceBadge modelDrafted={suggestion.llmDrafted}
+                aiLabel="AI RATIONALE · advisory" engineLabel="DETERMINISTIC MATCH · advisory" />
               <Badge>recommendation: {suggestion.recommendation}</Badge>
               <Stat label="Top score" value={(suggestion.topScore ?? 0).toFixed(3)} />
             </div>
@@ -245,7 +254,14 @@ export default function Groups() {
         <Card
           title="Group insights"
           sub="Exposure-weighted rollup of every tagged member. Advisory — member-level figures are unchanged."
-          right={<AiBadge label="AI · ADVISORY rollup" />}
+          /* GroupInsights has published `narrativeLlmDrafted` all along — the flag the
+             GROUP_INSIGHTS_GENERATED stamp follows — and this chip hard-coded AI over it. Every
+             aggregate, the derived group grade and each member figure are deterministic on both
+             branches; only the narrative can be a model's. */
+          right={gi
+            ? <ProvenanceBadge modelDrafted={gi.narrativeLlmDrafted}
+                aiLabel="AI NARRATIVE · ADVISORY rollup" engineLabel="DETERMINISTIC · ADVISORY rollup" />
+            : <Badge kind="det">ADVISORY rollup</Badge>}
         >
           {insights.loading && <div className="loading">Loading insights…</div>}
           {gi && (
@@ -365,8 +381,15 @@ export default function Groups() {
           title="Combined credit proposal"
           sub="One advisory rollup across every member proposal. Versioned; each generation is a new immutable row."
           right={
+            /* The combined proposal EMBEDS group-insights' narrative verbatim and persists
+               llmDrafted with it, so the lane follows the proposal on file. Before one is
+               generated nothing has been drafted at all, which is what the deterministic default
+               says — not a claim that no model will ever draft it. */
             <GovFlow
-              ai="AI DRAFTS"
+              lane="deterministic"
+              modelDrafted={latestProposal.data ? latestProposal.data.llmDrafted : undefined}
+              ai="ENGINE DRAFTS"
+              aiLabel="AI DRAFTS"
               human="HUMAN SIGNS"
               note="figures quoted from each member service — never recomputed"
             />
