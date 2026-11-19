@@ -16,7 +16,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from cam.common import audit, rbac
+from cam.common import audit, embedded, rbac
 from cam.common.app_factory import create_app
 from cam.common.config import get_settings
 from cam.common.db import make_engine, make_session_factory
@@ -277,6 +277,10 @@ def me(principal: Principal = Depends(current_principal)):
     with SessionLocal() as db:
         user = db.get(User, principal.sub)
         if not user:
+            # CPS embedded mode: a principal the gateway authenticated from
+            # X-Actor has no local account, and is described from its token.
+            if embedded.enabled() and embedded.is_cps_principal(principal):
+                return embedded.profile(principal)
             raise ApiError.not_found("user")
         return user.to_dict()
 

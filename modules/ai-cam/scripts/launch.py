@@ -7,10 +7,10 @@
 What it does, idempotently (fast on subsequent runs thanks to marker files):
   1. create a virtualenv in ``.venv`` and ``pip install -e .`` (first run only)
   2. build the web UI (``npm install`` + ``npm run build``) if Node is available
-     and no build exists yet — the gateway then serves the SPA on :8080
+     and no build exists yet — the gateway then serves the SPA on :8092
   3. start the whole stack (gateway + 10 services) via ``scripts/run_stack.py --dev``
   4. seed demo data (templates, KPIs, a sample case) on the very first run
-  5. open the browser to http://localhost:8080 and stay up until Ctrl-C / window close
+  5. open the browser to http://localhost:8092 and stay up until Ctrl-C / window close
 
 Only the Python standard library is used here, so it runs under whatever
 interpreter launched it; all real work is delegated to the project venv.
@@ -28,7 +28,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VENV = ROOT / ".venv"
 DATA_DIR = ROOT / ".data-dev"
-GATEWAY = "http://localhost:8080"
+# The CPS copy's ports (scripts/run_stack.py SERVICE_TABLE): the gateway on 8092,
+# since CPS's own gateway holds 8080. Read from the same variables run_stack reads;
+# this script is standard-library only, so it cannot import run_stack itself.
+_PORT_ENV = [("CAM_GATEWAY_PORT", 8092), ("CAM_AUTH_PORT", 8101),
+             ("CAM_MASTER_CONFIG_PORT", 8102), ("CAM_DOCUMENT_PORT", 8103),
+             ("CAM_TAGGING_PORT", 8104), ("CAM_ORCHESTRATION_PORT", 8105),
+             ("CAM_GENAI_PORT", 8106), ("CAM_OUTPUT_PORT", 8107), ("CAM_AUDIT_PORT", 8108),
+             ("CAM_RULES_PORT", 8109), ("CAM_RETRIEVAL_PORT", 8110)]
+_PORTS = [int(os.environ.get(env) or default) for env, default in _PORT_ENV]
+GATEWAY = f"http://localhost:{_PORTS[0]}"
 IS_WINDOWS = os.name == "nt"
 # every service must answer /healthz before we seed (the gateway comes up before
 # its backends, so polling only the gateway would seed against a half-ready stack)
@@ -37,7 +46,7 @@ IS_WINDOWS = os.name == "nt"
 # the first sections were composed in-process without a word about it.
 # 8110 (retrieval) likewise: the browser opens once these all answer, and a case
 # page opened before retrieval is up meets a gateway 502 on its document lookup.
-SERVICE_PORTS = [8080, 8101, 8102, 8103, 8104, 8105, 8106, 8107, 8108, 8109, 8110]
+SERVICE_PORTS = list(_PORTS)
 
 
 def venv_python() -> Path:

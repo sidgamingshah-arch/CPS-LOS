@@ -152,7 +152,8 @@ services:
   gateway:
     <<: *service
     ports:
-      - "8080:8000"
+      # 8092 on the host: in the CPS copy, CPS's own gateway holds 8080
+      - "8092:8000"
     environment:
       <<: *service-env
       SERVICE_MODULE: cam.gateway.main:app
@@ -193,7 +194,7 @@ services:
       CAM_OIDC_POST_LOGIN_REDIRECT: ${CAM_OIDC_POST_LOGIN_REDIRECT:-}
       # where single sign-on lands a user when no landing page is set above:
       # the address the completion emails link to
-      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8080}
+      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8092}
       # The first administrator where dev mode is off and there is no SSO: ONE
       # it_admin account, created only while the user table is empty. A
       # container receives only the variables listed for it, so without these
@@ -296,7 +297,7 @@ services:
       CAM_SMTP_STARTTLS: ${CAM_SMTP_STARTTLS:-true}
       CAM_SMTP_SSL: ${CAM_SMTP_SSL:-false}
       CAM_SMTP_TIMEOUT_SECONDS: ${CAM_SMTP_TIMEOUT_SECONDS:-15}
-      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8080}
+      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8092}
       # used only when master-config cannot be reached and its
       # email_notifications setting cannot be read: no surprise mail then
       CAM_EMAIL_NOTIFICATIONS: ${CAM_EMAIL_NOTIFICATIONS:-false}

@@ -3,6 +3,12 @@
     python scripts/run_stack.py            # start, wait healthy, block until Ctrl-C
     from run_stack import Stack            # or embed (used by e2e_demo.py)
 
+Ports (the CPS copy): the gateway on 8092 — CPS's own gateway holds 8080 and its
+services 8081-8089 — and the services on 8101-8110. Each one moves by
+environment (CAM_GATEWAY_PORT, CAM_AUTH_PORT, ... CAM_RETRIEVAL_PORT; see
+SERVICE_TABLE), and every service is handed the gateway and routes that were
+actually started. CAM_BIND_HOST (default 127.0.0.1) is the interface they bind.
+
 SQLite + local blob storage under .data-dev/, unless --data-dir or CAM_DATA_DIR
 names another directory (a relative one is under cam-platform/, where the services
 run) — production topology (PostgreSQL, object store, real APIM) is described in
@@ -62,7 +68,7 @@ def report_frontend_bundle() -> None:
         return
     if state == "missing":
         what = ("no SPA bundle has been built, so the gateway serves the API only "
-                "and http://localhost:8080 will not load an interface")
+                f"and http://localhost:{GATEWAY_PORT} will not load an interface")
     else:
         what = (f"the SPA bundle is STALE: {detail}. The browser will show the "
                 f"PREVIOUSLY BUILT interface, not this checkout's")
@@ -102,19 +108,85 @@ def _venv_python() -> str:
 
 PYTHON = _venv_python()
 
-SERVICES = [
-    ("gateway", "cam.gateway.main:app", 8080),
-    ("auth", "cam.services.auth.main:app", 8101),
-    ("master-config", "cam.services.master_config.main:app", 8102),
-    ("document", "cam.services.document.main:app", 8103),
-    ("tagging", "cam.services.tagging.main:app", 8104),
-    ("orchestration", "cam.services.orchestration.main:app", 8105),
-    ("genai", "cam.services.genai.main:app", 8106),
-    ("output", "cam.services.output.main:app", 8107),
-    ("audit", "cam.services.audit.main:app", 8108),
-    ("rules", "cam.services.rules.main:app", 8109),
-    ("retrieval", "cam.services.retrieval.main:app", 8110),
+# name, ASGI app, the variable that moves its port, its default port, and the
+# gateway route variable that must point at it (cam.gateway.main.routes).
+SERVICE_TABLE = [
+    ("gateway", "cam.gateway.main:app", "CAM_GATEWAY_PORT", 8092, None),
+    ("auth", "cam.services.auth.main:app", "CAM_AUTH_PORT", 8101, "CAM_ROUTE_AUTH"),
+    ("master-config", "cam.services.master_config.main:app", "CAM_MASTER_CONFIG_PORT", 8102,
+     "CAM_ROUTE_MASTERS"),
+    ("document", "cam.services.document.main:app", "CAM_DOCUMENT_PORT", 8103,
+     "CAM_ROUTE_DOCUMENT"),
+    ("tagging", "cam.services.tagging.main:app", "CAM_TAGGING_PORT", 8104, "CAM_ROUTE_TAGGING"),
+    ("orchestration", "cam.services.orchestration.main:app", "CAM_ORCHESTRATION_PORT", 8105,
+     "CAM_ROUTE_ORCHESTRATION"),
+    ("genai", "cam.services.genai.main:app", "CAM_GENAI_PORT", 8106, "CAM_ROUTE_GENAI"),
+    ("output", "cam.services.output.main:app", "CAM_OUTPUT_PORT", 8107, "CAM_ROUTE_OUTPUT"),
+    ("audit", "cam.services.audit.main:app", "CAM_AUDIT_PORT", 8108, "CAM_ROUTE_AUDIT"),
+    ("rules", "cam.services.rules.main:app", "CAM_RULES_PORT", 8109, "CAM_ROUTE_RULES"),
+    ("retrieval", "cam.services.retrieval.main:app", "CAM_RETRIEVAL_PORT", 8110,
+     "CAM_ROUTE_RETRIEVAL"),
 ]
+
+# Ports the CPS stack itself listens on: its gateway (8080), its services
+# (8081-8089) and its Vite dev server (5173). Refused in CPS embedded mode.
+CPS_RESERVED_PORTS = frozenset(range(8080, 8090)) | {5173}
+
+
+def _cps_embedded(environ) -> bool:
+    return (environ.get("CPS_EMBEDDED") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def resolve_ports(environ) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """Each service's (name, app, port) from the environment, and what is wrong
+    with the ports asked for: a value that is not a port, one port asked of two
+    services, or, in CPS embedded mode, a port the CPS stack holds. A bad value
+    leaves that service on its default and is reported, so the refusal names
+    every offender at once."""
+    services, problems, seen = [], [], {}
+    embedded = _cps_embedded(environ)
+    for name, module, env, default, _route in SERVICE_TABLE:
+        raw = (environ.get(env) or "").strip()
+        port = default
+        if raw:
+            if raw.isdigit() and 1 <= int(raw) <= 65535:
+                port = int(raw)
+            else:
+                problems.append(f"{env}={raw!r} is not a port (1 to 65535)")
+        if port in seen:
+            problems.append(f"{env}={port} is also {seen[port]}'s port")
+        seen.setdefault(port, name)
+        if embedded and port in CPS_RESERVED_PORTS:
+            problems.append(f"{name} on {port}: in CPS embedded mode 8080-8089 and 5173 "
+                            "belong to the CPS stack")
+        services.append((name, module, port))
+    return services, problems
+
+
+SERVICES, PORT_PROBLEMS = resolve_ports(os.environ)
+GATEWAY_PORT = SERVICES[0][2]
+BIND_HOST = (os.environ.get("CAM_BIND_HOST") or "127.0.0.1").strip()
+# Where this process and the services reach each other: loopback, unless the
+# services were bound to one particular address.
+CONNECT_HOST = BIND_HOST if BIND_HOST not in ("0.0.0.0", "::", "localhost") else "127.0.0.1"
+
+
+def gateway_url() -> str:
+    return f"http://{CONNECT_HOST}:{GATEWAY_PORT}"
+
+
+def routing_environment() -> dict[str, str]:
+    """The gateway and route variables every service is handed, so a moved port
+    moves with them. Anything the operator set explicitly is kept as set."""
+    env = {"CAM_GATEWAY_URL": gateway_url(), "CAM_APP_BASE_URL": gateway_url()}
+    for (_name, _module, _env, _default, route), (_n, _m, port) in zip(SERVICE_TABLE, SERVICES):
+        if route:
+            env[route] = f"http://{CONNECT_HOST}:{port}"
+    return {k: v for k, v in env.items() if not os.environ.get(k)}
+
+
+class UnusablePorts(RuntimeError):
+    """Refusal to start on ports the stack cannot use."""
 
 
 class UnusableDataDirectory(RuntimeError):
@@ -191,7 +263,7 @@ def _cannot_make(directory: str, error: OSError) -> str:
 
 class Stack:
     def __init__(self, data_dir: str | None = None, log_dir: str | None = None,
-                 dev: bool = False):
+                 dev: bool = False, log_prefix: str = ""):
         # Where the services keep their files: uploaded documents and their text
         # (unless Azure Blob Storage holds them), the industry library, the
         # repository drop directory, each service's log, and a SQLite database per
@@ -210,6 +282,8 @@ class Stack:
         # .data-dev may still hold; one given on the command line is used as given
         self._from_environment = not data_dir and bool(os.environ.get("CAM_DATA_DIR"))
         self.log_dir = Path(log_dir or (Path(self.data_dir) / "logs"))
+        # each service logs to <log_dir>/<log_prefix><name>.log
+        self.log_prefix = log_prefix
         # DEVELOPER MODE IS OPT-IN, and that is the whole point. This script used to
         # default CAM_DEV_MODE=1, and the shipped systemd unit and Windows task both
         # run this script — so the documented production install turned the switch ON
@@ -220,6 +294,8 @@ class Stack:
         self.procs: list[subprocess.Popen] = []
 
     def start(self, wait: bool = True) -> None:
+        if PORT_PROBLEMS:
+            raise UnusablePorts("refusing to start: " + "; ".join(PORT_PROBLEMS) + ".")
         # nothing is made or started until the data is known to be where the
         # services will look for it
         self._keep_the_data_where_it_is()
@@ -228,15 +304,22 @@ class Stack:
         # start on it otherwise) and lets the auth adapter seed its walkthrough
         # accounts. Only set when the CALLER says it is a development context; an
         # explicit CAM_DEV_MODE in the environment still wins either way.
-        env = {**os.environ, "CAM_DATA_DIR": self.data_dir, "PYTHONUNBUFFERED": "1",
+        env = {**os.environ, **routing_environment(), "CAM_DATA_DIR": self.data_dir,
+               "PYTHONUNBUFFERED": "1",
                "CAM_LOG_LEVEL": os.environ.get("CAM_LOG_LEVEL", "info")}
         if self.dev and "CAM_DEV_MODE" not in os.environ:
             env["CAM_DEV_MODE"] = "1"
-        for (_, module, port), log in zip(SERVICES, logs):
+        for (name, module, port), log in zip(SERVICES, logs):
+            args = [PYTHON, "-m", "uvicorn", module, "--port", str(port),
+                    "--host", BIND_HOST, "--log-level", "warning"]
+            if name == "gateway" and _cps_embedded(os.environ):
+                # The gateway trusts X-Actor from listed client addresses only
+                # (CAM_CPS_TRUSTED_CLIENTS), so the client it sees must be the
+                # real peer: uvicorn would otherwise replace it with the
+                # X-Forwarded-For value CPS's gateway forwards from the browser.
+                args.append("--no-proxy-headers")
             self.procs.append(subprocess.Popen(
-                [PYTHON, "-m", "uvicorn", module, "--port", str(port),
-                 "--host", "127.0.0.1", "--log-level", "warning"],
-                cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT))
+                args, cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT))
         if wait:
             self.wait_healthy()
 
@@ -284,7 +367,7 @@ class Stack:
         try:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             for name, _, _ in SERVICES:
-                logs.append(open(self.log_dir / f"{name}.log", "w"))
+                logs.append(open(self.log_dir / f"{self.log_prefix}{name}.log", "w"))
         except OSError as error:
             for log in logs:
                 log.close()
@@ -301,16 +384,16 @@ class Stack:
             for name, _, port in SERVICES:
                 while True:
                     try:
-                        if client.get(f"http://127.0.0.1:{port}/healthz").status_code == 200:
+                        if client.get(f"http://{CONNECT_HOST}:{port}/healthz").status_code == 200:
                             break
                     except httpx.HTTPError:
                         pass
                     if time.monotonic() > deadline:
                         self.stop()
                         raise RuntimeError(f"service '{name}' failed to become healthy "
-                                           f"(see {self.log_dir}/{name}.log)")
+                                           f"(see {self.log_dir}/{self.log_prefix}{name}.log)")
                     time.sleep(0.3)
-        print(f"stack healthy: {len(SERVICES)} services up, gateway on :8080")
+        print(f"stack healthy: {len(SERVICES)} services up, gateway on :{GATEWAY_PORT}")
 
     def stop(self) -> None:
         for proc in self.procs:
@@ -344,9 +427,14 @@ if __name__ == "__main__":
                         help="where the services keep their databases and blobs "
                              "(default: CAM_DATA_DIR, else .data-dev; a relative one "
                              "is under cam-platform/)")
+    parser.add_argument("--log-dir", default=None,
+                        help="where each service's log goes (default: <data-dir>/logs)")
+    parser.add_argument("--log-prefix", default="",
+                        help="prefix for each service's log file name, e.g. cps-aicam-")
     args = parser.parse_args()
 
-    stack = Stack(data_dir=args.data_dir, dev=args.dev)
+    stack = Stack(data_dir=args.data_dir, dev=args.dev, log_dir=args.log_dir,
+                  log_prefix=args.log_prefix)
     if args.dev:
         print("• developer mode: built-in signing key accepted, walkthrough "
               "accounts seeded — never use this for a deployment")
@@ -361,12 +449,12 @@ if __name__ == "__main__":
     report_retrieval_contact()
     try:
         stack.start()
-    except UnusableDataDirectory as refusal:
+    except (UnusableDataDirectory, UnusablePorts) as refusal:
         # one plain line, never a traceback, and a status the unit does not
         # restart on: what it names needs the operator, not another try
         print(refusal, file=sys.stderr)
         sys.exit(EX_CONFIG)
-    print("CAM platform running — gateway http://localhost:8080 · Ctrl-C to stop")
+    print(f"CAM platform running — gateway {gateway_url()} · Ctrl-C to stop")
     try:
         while not _stopping["flag"]:  # cross-platform block (signal.pause is POSIX-only)
             time.sleep(1)

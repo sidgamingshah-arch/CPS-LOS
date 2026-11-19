@@ -23,7 +23,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CAM_", extra="ignore")
 
     service_name: str = "cam"
-    gateway_url: str = "http://localhost:8080"
+    # The CPS copy's gateway is on 8092, not upstream's 8080: CPS's own gateway
+    # holds 8080 (its services 8081-8089) and routes /aicam/** to this one.
+    # scripts/run_stack.py hands every service the gateway it actually started.
+    gateway_url: str = "http://localhost:8092"
     jwt_secret: str = DEV_JWT_SECRET
     jwt_ttl_minutes: int = 60
 
@@ -518,7 +521,7 @@ class Settings(BaseSettings):
     smtp_timeout_seconds: int = 15
     # Base URL the SPA is served from (the single-origin gateway) — used to build
     # deep links back to a run in notification emails.
-    app_base_url: str = "http://localhost:8080"
+    app_base_url: str = "http://localhost:8092"
     # Fallback for the runtime 'email_notifications' master toggle. The shipped
     # default is ON via master DEFAULT_SETTINGS; this env-layer fallback is
     # intentionally OFF so a master-config outage fails safe (no surprise mail when
