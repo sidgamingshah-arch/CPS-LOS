@@ -1,0 +1,32 @@
+{
+  "status": "000",
+  "message": "정상",
+  "page_no": 1,
+  "page_count": 100,
+  "total_count": 2,
+  "total_page": 1,
+  "list": [
+    {
+      "corp_code": "01734567",
+      "corp_name": "한빛정밀",
+      "stock_code": "389870",
+      "corp_cls": "K",
+      "report_nm": "사업보고서 (2025.12)",
+      "rcept_no": "20260317000412",
+      "flr_nm": "한빛정밀",
+      "rcept_dt": "20260317",
+      "rm": ""
+    },
+    {
+      "corp_code": "01734567",
+      "corp_name": "한빛정밀",
+      "stock_code": "389870",
+      "corp_cls": "K",
+      "report_nm": "사업보고서 (2024.12)",
+      "rcept_no": "20250318000377",
+      "flr_nm": "한빛정밀",
+      "rcept_dt": "20250318",
+      "rm": ""
+    }
+  ]
+}

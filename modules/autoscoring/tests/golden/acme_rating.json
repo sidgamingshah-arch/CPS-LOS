@@ -1,0 +1,82 @@
+{
+  "base_grade": "BBB",
+  "base_score": 68.401721154,
+  "blocker_codes": [
+    "insufficient_coverage",
+    "insufficient_coverage",
+    "insufficient_evidence",
+    "insufficient_evidence",
+    "insufficient_evidence"
+  ],
+  "config_hash": "7e593936e468d68c",
+  "final_grade": "BBB",
+  "pd": 0.009,
+  "silo_scores": {
+    "BUSINESS": 70.0,
+    "LEVERAGE": 59.75,
+    "MGMT": 72.692307692,
+    "PROFITABILITY": 70.9
+  },
+  "steps": [
+    [
+      2,
+      "parameters_to_silo",
+      "None",
+      "59.75"
+    ],
+    [
+      2,
+      "parameters_to_silo",
+      "None",
+      "70.9"
+    ],
+    [
+      2,
+      "parameters_to_silo",
+      "None",
+      "72.6923"
+    ],
+    [
+      2,
+      "parameters_to_silo",
+      "None",
+      "70.0"
+    ],
+    [
+      3,
+      "silos_to_group",
+      "None",
+      "65.8825"
+    ],
+    [
+      3,
+      "silos_to_group",
+      "None",
+      "71.4808"
+    ],
+    [
+      4,
+      "groups_to_base_score",
+      "None",
+      "68.4017"
+    ],
+    [
+      5,
+      "base_score_to_grade",
+      "68.40172115384615",
+      "BBB"
+    ],
+    [
+      7,
+      "cap",
+      "BBB",
+      "BBB"
+    ],
+    [
+      10,
+      "grade_to_pd",
+      "BBB",
+      "0.009"
+    ]
+  ]
+}

@@ -1,0 +1,427 @@
+# FinExtract configuration.
+#
+# This file holds non-secret, deployment-tunable settings. It is read at startup by
+# app/config.py (via pydantic-settings). Precedence, highest first:
+#
+#   1. Environment variables (prefix FINEX_, nested with "__", e.g. FINEX_LLM__MODEL)
+#   2. .env file
+#   3. THIS file (config.toml)
+#   4. Built-in defaults in app/config.py
+#
+# NEVER put secrets (API keys, DB passwords) here. Keys are read from environment
+# variables named by *_api_key_env below, so this file can live safely in git.
+
+# ---------------------------------------------------------------------------
+# Application identity and mount point
+#
+# BARE TOP-LEVEL KEYS, NOT AN `[app]` TABLE — that is the fix, not a style choice. These two
+# used to be written as `[app] name` + `[app] api_prefix`, and bound to NOTHING: `Settings`
+# has no `app` field (the fields are `app_name` and `api_prefix`, declared at the top level in
+# app/config.py), and `Settings` sets extra="ignore", so pydantic-settings saw the whole table
+# as one unknown key and dropped it. Measured through the loader itself —
+# `TomlConfigSettingsSource(Settings)()` returns an `app` key and `'app' in
+# Settings.model_fields` is False. Nobody noticed because both shipped values happen to equal
+# the built-in defaults, so a deployment that set `api_prefix = "/api/v2"` got a server still
+# mounted at /api/v1 with no warning. app/config.py now logs one WARNING naming every key in
+# this file that binds to nothing, so the next such typo says so at startup.
+#
+# Deliberately NOT re-homed under an `AppSettings` submodel: that would rename the environment
+# contract from FINEX_API_PREFIX to FINEX_APP__API_PREFIX and silently break any deployment
+# using the env override (both forms bind today, verified).
+#
+# Changing `api_prefix` still needs a frontend change too — frontend/src/lib/api.ts:2
+# hardcodes "/api/v1".
+app_name = "FinExtract Extraction API"
+api_prefix = "/api/v1"
+
+# ---------------------------------------------------------------------------
+# Authentication / session
+# ---------------------------------------------------------------------------
+[auth]
+# Accept the X-Role request header as a dev/service credential, but ONLY when the
+# request has no valid session token (a real session always wins, so this can never
+# escalate or downgrade a logged-in user). OFF by default — turn it on explicitly for
+# local dev / CI / machine-to-machine calls; leave it off in production.
+allow_role_header = false
+
+# Passwordless quick-login for the seeded demo users (the "Sign in as …" buttons on
+# the login screen). SET TO false IN PRODUCTION — real users must supply a password.
+demo_mode = true
+
+# Session lifetime, in minutes, before a token must be re-issued.
+session_ttl_minutes = 480
+
+# ---------------------------------------------------------------------------
+# Feature flags (admin-configurable)
+# ---------------------------------------------------------------------------
+[features]
+# Localize the ENTIRE interface (nav, screens, prose), not just the extracted
+# financial output. Off by default: by default only statement line items and notes
+# follow the chosen output language; the rest of the app stays English. An admin can
+# flip this at runtime from the Settings screen (PATCH /settings) — this value is the
+# startup default.
+ui_localization = false
+
+# Require a second-person reviewer sign-off on the analyst's output. When false the
+# workflow closes at the analyst level (they finalize & export directly). This governs
+# the sign-off/hand-off only — the human-in-the-loop Review Queue (checks + low-confidence
+# QA) stays available to the analyst regardless. Startup default; admin-flippable.
+review_required = true
+
+# Load the seeded sample project at startup. False → the app starts greenfield
+# (empty); an admin can load or clear the sample at runtime from the Settings screen.
+seed_demo = false
+
+# Default output language for extracted financial data, and the set of languages the app
+# offers.
+#
+# `supported_locales` NARROWS the offered set; it does not define it. The candidates come from
+# code — `SEED_LANGUAGES` + `UI_BUNDLES` in app/schemas/languages.py — and each one is then
+# gated per template + rulebook on real alias/label parity by `evaluate_parity`, which is what
+# GET /languages reports and what the language switcher offers. This list is intersected with
+# that registry (api/routes/languages.py), so removing an entry here takes the locale off the
+# menu, while adding one that code does not know about does nothing. An empty or absent list
+# means "no narrowing", not "no languages".
+#
+# So ADDING a language is NOT purely a data/asset change, which is what this comment used to
+# claim. Beyond the OCR pack, the rulebook `aliases_i18n`, the template `label_i18n` and the
+# number-format rules, it needs code on both sides: `SEED_LANGUAGES`/`UI_BUNDLES` above,
+# frontend/src/types.ts:4 (the `Locale` union) and frontend/src/i18n.ts:23 (`NATIVE_NAME`) —
+# the switcher filters on that last one, so a locale missing from it is dropped even after the
+# backend reports it fully supported.
+#
+# WHERE THIS ONE IS APPLIED. `default_output_locale` names the deployment's output language and
+# is resolved into the route defaults by `api/deps.py:32` (`output_locale`), so a HK/PRC
+# deployment setting it to "zh" gets Chinese output without every caller passing ?locale=zh. It
+# used to be read in exactly one place — the GET /settings echo — while the endpoints that
+# actually serve extracted output defaulted to a hardcoded `Query("en")`, so setting it changed
+# nothing an analyst could see. An empty or absent value falls back to "en".
+default_output_locale = "en"
+# …whereas THIS one is not admin-flippable: it is a list, so it does not travel through the
+# PATCH /settings contract. It narrows the language menu as described above, and is intersected
+# with the parity registry rather than trusted on its own.
+supported_locales = ["en", "zh", "ar", "fr"]
+
+# ---------------------------------------------------------------------------
+# LLM (used for extraction disambiguation + could back the analysis commentary).
+# `provider` below selects the adapter; the rest of this section configures it.
+# ---------------------------------------------------------------------------
+[llm]
+# azure_openai       → Azure OpenAI. Addresses a DEPLOYMENT on your own resource and
+#                      authenticates with an api-key header, so it needs azure_endpoint below —
+#                      there is no shared default host the way there is for OpenAI.
+# anthropic          → Anthropic Messages API (SDK)
+# bedrock_gateway    → the CRISIL LLM gateway (DEFAULT): {base_url}/model/{model}/invoke, Bedrock
+#                      Anthropic Messages body, key sent in the `token` header (auth_header)
+# openai / openai_compatible → OpenAI Chat Completions wire format (OpenAI, TokenRouter,
+#                      OpenRouter, vLLM, …); set base_url + a vendor/model id below
+# stub               → offline / no-op
+# There is no `local` llm adapter — `local` is an OBJECT_STORE id (adapters/__init__.py), and this
+# menu used to list it. Selecting it reached no registry entry: HTTP 400 on two paths, a logged
+# no-op on gap_closing and contingent_liabilities, and a deterministic-only mapping run. It is not
+# aliased to `stub` either — map_ontology.py fast-paths the literal "stub" only, so an alias would
+# resolve and stamp mapping_strategy="llm_description" on a run that made zero model calls.
+#
+# THIS TABLE IS THE ONE PLACE THE LLM IS DEFINED, together with the same table in the gitignored
+# backend/config.local.toml, which overrides it key by key. It ships the CRISIL gateway and model,
+# so a machine needs only the KEY, in the environment variable `api_key_env` names
+# (LLM_GATEWAY_TOKEN). To point one machine elsewhere: copy config.local.example.toml to
+# config.local.toml and set the keys that differ. Nothing else overrides either file:
+# FINEX_LLM__* environment variables and .env are
+# not read for it (a startup WARNING names any that are set), and the Settings screen neither shows
+# an editor nor stores a value. Change a value and restart.
+# The KEY is the exception and never appears here — only the NAME of the env var it is read from
+# (`api_key_env`); the key itself goes in the environment or in the gitignored backend/.env.
+provider = "bedrock_gateway"
+model = "us.anthropic.claude-opus-4-7"   # the Bedrock model id, exactly as the gateway URL carries it
+# `temperature` was here and is GONE: it reached no provider call (the port default of 0.0 won
+# everywhere), so it is fixed at 0.0 in code and is not configuration. See app/config.py's
+# LlmSettings for the full note. A leftover value in a local copy of this file is still ignored
+# (Settings uses extra="ignore") rather than an error — but it is now NAMED in the startup
+# WARNING that lists every key here binding to nothing, so it is visible instead of silent.
+# Per-call completion ceiling, shared by every FREE-FORM call — it is passed through verbatim as
+# the requested allocation by the gap-routing, contingent-liabilities, commentary/analysis and
+# netting paths, so it overrides each callee's own default rather than capping it. Mapping does NOT
+# use it: mapping makes no provider call at all, and any line-item request declares its own
+# allocation for the reason the retired `llm_batch_response_floor_tokens` recorded — sending a
+# request ceiling of millions makes compatible gateways reserve millions of tokens for a small
+# structured reply and time out before answering.
+# This shipped as 4096000, which is exactly that failure: the gateway's own answer was
+# "max_tokens is too large: 4096000. This model supports at most 128000 completion tokens"
+# (recorded in tests/test_llm_audit.py). The adapter's adaptive 400 loop recovered it at the cost
+# of a wasted round-trip per call, and a gateway that STALLS instead of rejecting was retried three
+# times with the same 4,096,000. 32768 clears every callee's own default — the largest is
+# run_analysis's 4096 (services/analysis_llm.py) — so nothing is truncated by the change.
+max_tokens = 32768
+timeout_seconds = 120   # one attempt's wait for a reply; at most 120 (the field refuses more)
+# A REQUEST THAT CARRIES THE PDF ITSELF (extraction.whole_pdf_to_model) waits this long, at most 900.
+# 600, not 300: a statement's lines now go in one request, and on 688411 (the filing of run
+# 11033486) the balance sheet's — 212 lines — drew a reply of about 8,000 output tokens, which
+# can take most of five minutes. With `retries` below, a request that truly stalls now holds its
+# lines for up to twice this before they are given up.
+document_timeout_seconds = 600
+retries = 1             # attempts after the first, on a timeout, a dropped connection or a 429/5xx
+base_url = "https://llmgateway.crisil.local/api/bedrock"   # requests go to <base_url>/model/<model>/invoke
+api_key_env = "LLM_GATEWAY_TOKEN"   # env var the key is read from (the key itself is NOT stored here)
+auth_header = "token"               # header the key is sent in; "Authorization" sends a Bearer token
+reasoning_effort = "low"
+# Hard ceiling on hidden reasoning tokens; 0 = do not send a cap. Distinct from
+# `reasoning_effort` above, which ASKS for reasoning where this BOUNDS it. Required by some
+# models rather than optional: one whose reasoning cannot be disabled will otherwise spend
+# the whole completion budget thinking and return empty content with finish_reason=length,
+# losing the extraction. See backend/.env.example for the value the recorded runs used.
+reasoning_max_tokens = 0
+# Prompt caching on the Anthropic-format adapters (anthropic, bedrock_gateway): the system text and
+# the whole annual report an `anywhere` line is asked with carry a `cache_control` breakpoint, so
+# every request after the first reads them at the cached rate. false sends the plain body, for a
+# gateway that refuses the field. The OpenAI-format adapters cache by prefix on their own.
+prompt_cache = true
+disable_ssl_verify = true
+
+# Azure OpenAI address (used when provider = "azure_openai"). Azure selects a deployment on your
+# resource, not a model on a shared endpoint, so all three are part of the URL:
+#   {azure_endpoint}/openai/deployments/{azure_deployment}/chat/completions?api-version=...
+azure_endpoint = ""             # https://<resource>.openai.azure.com
+azure_api_version = "2024-12-01-preview"
+azure_deployment = ""           # deployment name; empty = use `model` (common when they match)
+
+# ---------------------------------------------------------------------------
+# OCR (scanned-page recognition)
+# ---------------------------------------------------------------------------
+[ocr]
+engine = "docling"              # docling (free, recommended, offline) | azure | paddleocr | stub
+docling_models_dir = "models/docling"  # Docling's models, fetched once: python scripts/fetch_docling_models.py
+languages = ["en", "ch", "ar", "fr"]   # OCR language packs to load
+dpi = 300                       # rasterization DPI for scanned pages
+
+# Azure AI Document Intelligence (used when engine = "azure"). The key is NOT here —
+# it's read from the env var named by azure_api_key_env (default AZURE_DI_KEY).
+azure_endpoint = ""             # https://<resource>.cognitiveservices.azure.com
+azure_model = "prebuilt-layout" # prebuilt-layout | prebuilt-read
+azure_api_version = "2024-11-30"
+azure_api_key_env = "AZURE_DI_KEY"
+
+# A hosted DOCUMENT extraction engine — Kensho Extract — sent the whole PDF once per filing.
+# Switched on, and told which pages to read, from the Settings screen (extraction.document_reader
+# and extraction.document_reader_pages); reached through the addresses below, which come from
+# Kensho's API documentation for your account. No token here: it is read from the environment.
+[document_engine]
+kensho_submit_url = ""          # where the PDF is POSTed; the reply carries a request_id
+kensho_result_url = ""          # polled for the answer; {request_id} is replaced
+kensho_token_env = "KENSHO_ACCESS_TOKEN"     # a ready access token (Authorization: Bearer)
+kensho_token_url = ""           # set to exchange a refresh token for access tokens instead
+kensho_refresh_token_env = "KENSHO_REFRESH_TOKEN"
+kensho_client_id = ""
+kensho_poll_seconds = 3.0
+kensho_timeout_seconds = 900.0
+
+# ---------------------------------------------------------------------------
+# Extraction / reconciliation tuning
+# ---------------------------------------------------------------------------
+[extraction]
+evidence_floor = 0.55           # how nearly a caption must BE an authored alias to count as one
+alias_coverage_floor = 0.45     # …and how much of that alias the caption must explain
+mapping_margin = 0.08           # winner must beat the runner-up by this margin, else review
+auto_accept_confidence = 0.80   # combined confidence at/above which a line auto-accepts
+recon_corroboration_rel = 0.05  # how near a note total must be to the face figure to count as its breakdown
+recon_abs_tolerance = 1.0       # absolute tolerance (in base units) for reconciliation ties
+recon_rel_tolerance = 0.005     # relative tolerance (fraction of the face value)
+
+# FOCUS RUN — spend the provider budget on the lines under review instead of the whole filing.
+# `llm_focus_only` is the switch, which an admin can flip from the Settings screen; WHICH line
+# items are in focus is the Focus line items master on the same screen (`services.focus_master`,
+# table `focus_line_items`). `llm_focus_keys` below is the SHIPPED list: the master is seeded from
+# it once, when its table is created, and "Restore the shipped list" puts it back.
+#
+# OFF HERE, at the user's instruction: a run asks the model about every line item it asks about at
+# all (`line_item_requests.asked_about`), not only the focus list. It was on, so that a fresh clone
+# would not spend a whole provider budget on its first run; the cost of off is more requests per
+# filing, one group of lines a request. Switch it on from the Settings screen to restrict a run to
+# the master's list. This file is the value a fresh clone starts with and what "restore defaults"
+# returns to; an admin's switch is stored in the database and outranks it.
+#
+# test_binding_order.py::test_a_page_the_classifier_could_not_place_is_routed_per_line pins
+# `llm_focus_only = False` itself, and the focus tests pin True: a test about either routing says
+# so rather than inherit whichever way a deployment points.
+#
+# WHAT IT MEANS NOW: which LINE ITEMS the run asks about. It used to name concepts whose printed
+# ROWS were forwarded to the model; rows are no longer offered to a model, so there is nothing to
+# route. A key names a line item either way.
+llm_focus_only = false
+# WHAT THE MODEL READS WITH EACH LINE-ITEM QUESTION — "selected" (only the notes and statements
+# the request's lines selected; no line is sent the whole annual report), "anywhere" (the same,
+# and every line whose route is `anywhere` is asked with the whole annual report) or "full" (the
+# whole annual report with every question, sent first and identical on every call so a
+# provider's prompt cache can serve it). An admin can change it from the Settings screen; the run
+# log shows input / cached / output tokens per request and a summary line (`line_item_llm:tokens …`).
+llm_document_context = "anywhere"
+ocr_scanned_pages = true        # read pages with no text layer by OCR ([ocr] engine); admin-switchable
+document_reader = "off"          # off | kensho — a hosted document engine ([document_engine]); admin-switchable
+document_reader_pages = "scanned" # scanned (in place of OCR) | all (in place of the text layer)
+# THE WHOLE PDF TO THE MODEL, IN PLACE OF THE EXTRACTION. Off: a filing is read as always (rows
+# rebuilt from the page, placed on the template's lines by the rules). On: the pages are classified,
+# then the PDF FILE itself goes to the model with the template's lines, and the model returns each
+# line's figures with the page it read them on; every figure is looked for on that page in the PDF's
+# own text and sent to review when it is not there. Row reconstruction, note tables and mapping are
+# skipped; units, signs and the checks run on the model's figures. A provider that cannot take a
+# file, or a run where no request succeeds, is read by the rules and the log says why. Admin-
+# switchable from the Settings screen, with the four limits below.
+#
+# ON HERE, so that it TRAVELS: an admin's switch is stored in the database, which is not in git, and
+# this file is the value a fresh clone starts with ("restore defaults" on the Settings screen
+# returns to it). The code's own default stays off (app/config.py).
+# With the shipped gateway and its key, every PDF run now sends the file to the model; without a key,
+# with the stub provider (the test suite, `run_filing.py --no-llm`) or for a spreadsheet, the stage
+# falls back and the rules read the filing exactly as with this off.
+whole_pdf_to_model = true
+whole_pdf_pages = "statements"    # statements (the classifier's statement and notes pages) | all
+whole_pdf_pages_per_request = 100 # a longer selection goes in parts; Claude: 600 a request, 100 under a 1M window
+whole_pdf_max_request_mb = 20     # the largest request, the PDF counted in base64; Claude's API takes 32, Bedrock less
+whole_pdf_lines_per_request = 250 # template lines one request asks about, at most: a statement's whole list in one request
+# HOW MANY REQUESTS ARE SENT AT ONCE: the line-item figure requests and the whole-PDF requests
+# (after the first of each prompt prefix, which goes alone so the provider can cache the shared
+# beginning), and the disclosure readings (this many at once from the start). The few text-line
+# requests go one at a time. Replies are processed in order either way, so this changes how long a
+# run takes and not what it finds. Lower it if the gateway refuses requests for rate limits (429).
+llm_parallel_requests = 4
+# HOW LINE ITEMS SHARE A REQUEST on the normal route (whole_pdf_to_model off) — "none" (one request
+# per line), "identical" (lines needing the same notes, or the same section of a statement, share one
+# request), "similar" or "manual". "identical" HERE, at the user's instruction ("why would you want
+# to have over 500 calls"): measured on the six reference filings, a run made 431-433 model calls
+# under "none", 349 of them one face line each sent its whole statement; under "identical", capped
+# below, it makes 60-75. Lines sharing a request can influence each other's answers; "none" is the
+# per-line baseline to compare against, an admin can pick it on the Settings screen, and
+# app/config.py says what the default gives up.
+llm_request_grouping = "identical"
+# …at most this many line items in one grouped request; a larger group is asked in even parts, each
+# sent the group's notes. 20 so the reply (about 125 tokens a line at the median) arrives inside one
+# 120-second wait.
+llm_lines_per_request = 20
+# THE PARTS ARE NAMED TOO, NOT ONLY THE EIGHT WHOLES, and that is the whole point of this list
+# being longer than it looks. Seven of the eight are `derived` or `extract_or_derive`, so the model
+# is not offered them at all (`_llm_withheld`) — forwarding a row whose deterministic answer is one
+# of those spends a call on a concept the run cannot come back with. Measured before this:
+# `focus_keys_nameable_by_model` was 1 of 8, and a live 45-call run changed none of the eight
+# figures.
+#
+# Their PARTS are `extract`, carry no alias (so no deterministic tier competes for them), and are
+# the layer a note actually prints — so they are what a call can usefully answer. Naming them here
+# is what puts their rows in front of the model.
+llm_focus_keys = [
+  "is_pl__deprec_and_impairment_oper_exp",
+  "sub__cfo_depreciation",
+  "sub__cip_depreciation",
+  "sub__expense_notes_depreciation",
+  "sub__fixed_asset_depreciation",
+  "sub__ga_depreciation",
+  "sub__investment_property_depreciation",
+  "sub__operating_expense_depreciation",
+  "sub__pbt_depreciation",
+  "sub__pbt_oper_exp_depreciation",
+  "sub__ppe_depreciation",
+  "sub__prepaid_lease_depreciation",
+  "sub__rd_depreciation",
+  "sub__selling_marketing_depreciation",
+
+  "is_pl__deprec_and_impairment_cos",
+  "sub__cos_depreciation",
+
+  "bs_ca__secur_and_other_fincl_assets_cp",
+  "sub__fa_cp_afs_htm_note_total",
+  "sub__fa_cp_debt_investments_note_total",
+  "sub__fa_cp_fvtoci_note_total",
+  "sub__fa_cp_fvtpl_note_total",
+  "sub__fa_cp_investment_and_money_market_securities_note_total",
+  "sub__fa_cp_level_3_total",
+  "sub__fa_cp_other_fincl_assets_note_total",
+
+  "bs_nca__secur_and_other_fincl_assets_ltp",
+  "sub__ltp_afs_htm_note_total",
+  "sub__ltp_debt_investments_note_total",
+  "sub__ltp_fincl_assets_note_total",
+  "sub__ltp_fvtoci_note_total",
+  "sub__ltp_fvtpl_note_total",
+  "sub__ltp_investment_securities_note_total",
+  "sub__ltp_other_fincl_assets_note_total",
+  "sub__ltp_structured_deposits_note_total",
+
+  "notes__contingent_liabilities",
+  "sub__cl_contingency_note_exposures",
+  "sub__cl_guarantee_note_balance",
+  "sub__cl_related_party_guarantee_balance",
+
+  "bs_nca__due_from_related_parties_ltp",
+  # SEVENTEEN RETIRED PARTS LEFT THIS LIST with the Focus line items master, which is seeded from
+  # it: the nine related-party feeders that became the three Find items, the cost-of-sales PBT
+  # depreciation callout, and six revenue sub-items were retired from the HK set
+  # (tests/test_retired_derivations.py), and this list kept naming them — keys no shipped set
+  # holds, which no run could return.
+  # THE PARTS THAT READ A MAINLAND 关联方应收应付款项 TABLE, which the list above did not name —
+  # so on a CAS filing the model was never asked about the one note that tabulates a related
+  # party's balance by line item (应收账款, 其他应收款, 应付账款, 长期应付款), and every one of these
+  # figures was the deterministic route's alone. Find 2 and Find 3 feed Due from Related Parties
+  # (LTP); the trade receivable feeds its CP twin; the payables feed Due to Related Parties.
+  "sub__rp_find_2",
+  "sub__rp_find_3_gross",
+  "sub__rp_find_3_allowance",
+  "sub__rp_trade_receivable_gross",
+  "sub__rp_trade_receivable_allowance",
+  "sub__rp_other_payable",
+  "sub__rp_payable_ltp",
+
+  "bs_ca__other_receivables_cp",
+  "sub__cp_current_ltr_net",
+  "sub__cp_funds_placed_net",
+  # The allowance is now a two-rung cascade over the two ways a note prints one, so a model
+  # cannot answer it — a derived parent's figure is its cascade's. Its two leaves are what a
+  # citation can name: the 坏账准备 COLUMN of a measure grid, and a row of its own.
+  # The net is now a two-rung cascade over the two ways a note prints one, so a model cannot
+  # answer it — a derived parent's figure is its cascade's. Its two leaves are what a
+  # citation can name: the 账面价值 COLUMN of a gross/allowance/net grid, and a row whose own
+  # reported amount is the net.
+  "sub__cp_other_receivables_net_col",
+  "sub__cp_other_receivables_net_row",
+  "sub__cp_other_receivables_rp_note",
+  "sub__cp_other_receivables_rp_rows",
+
+  "is_pl__sales_revenues",
+  "sub__face_principal_revenue",
+  "sub__revenue_note_principal_revenue",
+
+  # ICON (output_csv_icon) — EVERY line the model is asked about, by prefix (a trailing "*").
+  # An Indian CMA spread is mostly note-level detail — the domestic / export split, the "Other
+  # expenses" note divided between manufacturing and selling / administrative lines, interest by
+  # facility, current maturities by instrument, contingent liabilities — which a caption alone
+  # cannot place, so ICON is read through the model or not at all. The patterns name only ICON
+  # keys, so no other set's run asks anything new.
+  "pl_icon__*",
+  "bs_icon__*",
+  "cov_icon__*",
+  # THE 10-K TEMPLATE'S ADDITIONAL ITEMS (`output_csv_usgaap`): the auditor's report, the debt
+  # maturities, the fair value of debt and the figures a 10-K states in a sentence are the model's
+  # alone, so without these a focus run left every one of them empty. One pattern per group of the
+  # template's fourth statement; no other shipped set has a key beginning with any of them, so no
+  # other set's run asks anything new. Its statement lines are not named: their captions are read
+  # by the deterministic tiers, as every other set's face lines are.
+  "notes_cash__*",
+  "notes_debt__*",
+  "notes_tax__*",
+  "notes_assets__*",
+  "notes_audit__*",
+  "notes_contingencies__*",
+  "notes_related__*",
+]
+# THE ROW-LEVEL LLM SETTINGS THAT STOOD HERE ARE RETIRED.
+#
+# `llm_max_concurrency` (10) sized the thread pool a statement's row chunks were dispatched on;
+# `llm_only_keys` restricted the candidate list one row was offered. Both described a call about a
+# printed ROW, and no such call is made — concept mapping is deterministic, and the model is asked
+# about LINE ITEMS and the notes they name (`llm_request_grouping`). The measured provider notes
+# that used to sit here (Groq's 8,000-token minute against 30,000-40,000-token requests; Gemini's
+# daily quota; OpenRouter's zero balance) were about those row requests and are kept in git
+# history rather than reprinted against a request shape they were never measured on.
+# Publish every extracted note regardless of face citation — set per-run via the
+# FINEX_EXTRACTION__PRUNE_UNREFERENCED_NOTES env var instead of here, since a checked-in
+# change here affects every test and script that reads settings.
+prune_unreferenced_notes = true
+

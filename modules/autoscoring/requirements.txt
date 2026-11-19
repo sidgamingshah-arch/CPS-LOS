@@ -1,0 +1,94 @@
+# ── Python: the interpreter IS the dependency ────────────────────────────────
+#
+# There are no third-party Python packages. This file installs nothing:
+#
+#     pip install -r requirements.txt      # succeeds, installs nothing
+#
+# The one Python version requirement, exactly:
+#
+#     CPython 3.11.15          # verified: 1308 tests pass, app runs
+#     >= 3.8                   # floor from syntax and stdlib use
+#                              #   (typing.Protocol in documents/ocr.py)
+#
+# 3.11.15 is pinned in `.python-version` for pyenv/asdf. Anything from 3.8 up
+# should work and only 3.11.15 has been run, which is why the floor and the
+# verified version are stated as two different numbers rather than one.
+#
+# WHY NO PACKAGES. This is a credit rating engine, and a rating has to be
+# reproducible years after it was published -- the frozen config, the stored
+# prompt, the verbatim quote and the stored arithmetic all exist so a case can
+# be recomputed and defended. A dependency tree is the part of that promise
+# nobody controls: a transitive minor release changes a float, a package is
+# yanked, a wheel stops building for the platform the auditor has. Everything
+# is written against the standard library instead:
+#
+#   sqlite3        persistence, with append-only enforced by SQL triggers
+#   http.server    the HTTP layer (ThreadingHTTPServer)
+#   urllib         the model and search clients, hand-rolled against the
+#                  Messages API and OpenRouter's chat-completions surface
+#   zipfile + xml  .docx/.xlsx/.pptx reading, and the xlsx writer
+#   hashlib        scrypt password hashing, SHA-256 config and content hashes
+#   decimal        every financial figure; no float ever touches a ratio
+#   concurrent     the thread pool that assesses ten parameters at once
+#   unittest       1308 tests, no runner to install
+#
+# The one place this cost something is OCR: reading a scanned page needs an
+# OCR library or a rasteriser, so `documents/ocr.py` is a provider seam and a
+# scan is refused by name until somebody wires one.
+#
+# ENFORCED, NOT INTENDED. tests/test_dependencies.py walks every .py file and
+# fails on any import that is neither stdlib nor first-party, and checks the
+# versions written below against package-lock.json and the running
+# interpreter. A comment saying "no dependencies" is a wish; that test is the
+# reason this file can stay empty.
+#
+# PROVIDER CREDENTIALS ARE NOT DEPENDENCIES. A live model or search provider
+# is reached over plain HTTPS with a key from the environment --
+# ANTHROPIC_API_KEY, OPENROUTER_API_KEY, SERPAPI_API_KEY -- so wiring one adds
+# a flag, not a package. See `python3 -m api --help`.
+#
+#
+# ── To RUN the app: nothing else is needed ───────────────────────────────────
+#
+#     python3 -m api --seed --web-fixtures --fixture-llm
+#     python3 -m unittest discover -s tests -q
+#
+# `web/dist/` is COMMITTED, so the Python server serves the built front end
+# with no Node and no npm install at all. That is the whole reason the answer
+# to "what do I install to run this" is "a Python interpreter".
+#
+#
+# ── To CHANGE the front end: Node, and these exact versions ──────────────────
+#
+#     cd frontend && npm ci && npm run build      # writes ../web/dist/
+#
+# `npm ci` installs from `frontend/package-lock.json` (lockfileVersion 3, 51
+# packages resolved). `frontend/package.json` pins these seven direct
+# dependencies EXACTLY -- no `^` ranges -- so `npm install` is as reproducible
+# as `npm ci`:
+#
+#   react                 18.3.1      runtime
+#   react-dom             18.3.1      runtime
+#   @types/react          18.3.12     build only
+#   @types/react-dom      18.3.1      build only
+#   @vitejs/plugin-react  6.1.1       build only
+#   typescript            5.7.2       build only
+#   vite                  8.3.0       build only
+#
+#   node                  ^20.19 || >= 22.12    vite 8's own requirement;
+#                                               verified on 22.22.2
+#   npm                   >= 10                 verified on 10.9.7
+#
+# Nothing else: no router, no state library, no component kit, no CSS
+# framework. React and react-dom are the only two that reach the browser.
+#
+# `npm audit` reports ZERO vulnerabilities. It used to report four in vite 5
+# and its bundled esbuild -- one high, three moderate, all dev-server issues
+# -- and clearing them needed vite 8, a major version. That migration is done:
+# vite 5.4.21 -> 8.3.0 and @vitejs/plugin-react 4.3.4 -> 6.1.1. It also cut
+# the dependency tree from 114 packages to 51, because vite 8 bundles rolldown
+# instead of resolving rollup and esbuild separately.
+#
+# Node's floor moved with it: vite 8 requires ^20.19.0 || >=22.12.0, so a Node
+# 20.x older than 20.19 no longer builds this. That is the one cost of the
+# migration and it is stated rather than discovered.

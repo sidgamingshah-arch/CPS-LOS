@@ -1,0 +1,76 @@
+# CAM Studio — single-host Linux service (gateway + 10 services under one supervisor).
+#
+# Install:
+#   sudo useradd --system --home /opt/cam --shell /usr/sbin/nologin cam   # once
+#   sudo install -d -o cam -g cam -m 0755 /opt/cam
+#   # copy the tree without any trial data (.data*), .venv or node_modules; rsync
+#   # may need installing, and where it cannot be (an air-gapped host), cp -r is
+#   # only for a tree that holds none of .data*, .venv and frontend/node_modules,
+#   # such as a fresh clone: make install, ./start-linux.sh, make stack,
+#   # make frontend, npm ci and npm install each leave one of them
+#   sudo rsync -a --exclude='/.data*' --exclude='/.venv' --exclude='node_modules' <repo>/cam-platform/ /opt/cam/cam-platform/
+#   sudo chown -R cam:cam /opt/cam/cam-platform
+#   sudo -u cam python3 -m venv /opt/cam/cam-platform/.venv
+#   sudo -u cam /opt/cam/cam-platform/.venv/bin/pip install -e /opt/cam/cam-platform
+#   sudo -u cam bash -c 'cd /opt/cam/cam-platform/frontend && npm ci && npm run build'  # for the UI
+#   sudo mkdir -p /etc/cam && sudo cp deploy/systemd/cam-platform.env.example /etc/cam/cam-platform.env  # then edit
+#   sudo cp deploy/systemd/cam-platform.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cam-platform
+#
+# Data: /var/lib/cam, the CAM_DATA_DIR the env file sets. The services keep their
+# files there: uploaded documents and their text (unless Azure Blob Storage holds
+# them), the industry library, the repository drop directory, each service's log,
+# and a SQLite database per service when CAM_DB_URL is left out. systemd creates
+# it, owned by cam, before the service starts (StateDirectory= below), so there is
+# nothing to create by hand.
+#
+# An install made before this release kept its data in
+# /opt/cam/cam-platform/.data-dev, and the service refuses to start until that
+# data is moved: see the upgrade note in docs/DEPLOYMENT.md (Configuration &
+# operations).
+#
+# For anything beyond a single host, prefer the container topology
+# (docker-compose.yml) — see docs/DEPLOYMENT.md.
+
+[Unit]
+Description=CAM Studio platform (gateway + services)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cam
+Group=cam
+WorkingDirectory=/opt/cam/cam-platform
+# secrets + operating config (DB URL, JWT secret, LLM/SMTP/Azure, …)
+EnvironmentFile=/etc/cam/cam-platform.env
+# the data directory, /var/lib/cam, created for the service user before start.
+# StateDirectory= takes a name under /var/lib (cam is /var/lib/cam), and systemd
+# ignores an absolute path. For another folder under /var/lib, change both lines:
+# this one, and CAM_DATA_DIR in the env file. For a folder elsewhere, create it
+# before the first start, owned by cam with mode 0750
+# (sudo install -d -o cam -g cam -m 0750 DIR), set CAM_DATA_DIR to it, and
+# remove the two StateDirectory lines.
+StateDirectory=cam
+StateDirectoryMode=0750
+# the supervisor's own lines reach the journal as they are written, not on exit
+Environment=PYTHONUNBUFFERED=1
+# run_stack spawns the 11 uvicorn processes; it handles SIGTERM to stop them cleanly
+ExecStart=/opt/cam/cam-platform/.venv/bin/python scripts/run_stack.py
+Restart=on-failure
+RestartSec=5
+# a refusal over the data directory (exit status 78) is not retried every five
+# seconds: fix what it names, then start the service
+RestartPreventExitStatus=78
+# SIGTERM the supervisor (graceful child shutdown), then SIGKILL the cgroup if it lingers
+KillMode=mixed
+TimeoutStopSec=30
+
+# hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

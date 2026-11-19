@@ -1,0 +1,413 @@
+# Containerised topology (NFR-12): PostgreSQL as system-of-record (NFR-03),
+# one built image running each service as its own container, all traffic
+# entering through the gateway (APIM stand-in, NFR-04).
+#
+#   docker compose up --build
+#   python scripts/seed_demo.py        # then seed masters through the gateway
+#
+# Dev note: services share one PostgreSQL database in this compose file (table
+# ownership stays strictly per-service); production splits into per-service
+# schemas/databases — see docs/adr/0004-persistence.md. The front-end runs
+# `npm run dev` against http://localhost:8080 or is built and served by any
+# static host.
+
+x-service: &service
+  build: .
+  depends_on:
+    postgres:
+      condition: service_healthy
+  environment: &service-env
+    # No default. The built-in key is published in src/cam/common/config.py, so
+    # defaulting to it here meant `docker compose up` with no .env brought up a
+    # stack signing tokens with a key anyone can read. Unset, every service now
+    # refuses to start and says which variable to set — set it in .env, or set
+    # CAM_DEV_MODE=1 there if this is a throwaway local stack.
+    CAM_JWT_SECRET: ${CAM_JWT_SECRET:?set CAM_JWT_SECRET in .env (or CAM_DEV_MODE=1 for a local stack)}
+    # how long an issued access token stays valid, in minutes
+    CAM_JWT_TTL_MINUTES: ${CAM_JWT_TTL_MINUTES:-60}
+    CAM_DEV_MODE: ${CAM_DEV_MODE:-false}
+    CAM_LOG_LEVEL: ${CAM_LOG_LEVEL:-info}
+    # scrub secrets/PII from every log line (NFR-06/NFR-08); on by default
+    CAM_LOG_REDACTION_ENABLED: ${CAM_LOG_REDACTION_ENABLED:-true}
+    CAM_DB_URL: postgresql+psycopg://cam:cam@postgres:5432/cam
+    CAM_GATEWAY_URL: http://gateway:8000
+    CAM_DATA_DIR: /data
+    CAM_LLM_PROVIDER: ${CAM_LLM_PROVIDER:-mock}
+    CAM_GENAI_MODEL: ${CAM_GENAI_MODEL:-claude-opus-4-8}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    # openai-compatible provider (CAM_LLM_PROVIDER=openai)
+    CAM_GENAI_BASE_URL: ${CAM_GENAI_BASE_URL:-}
+    CAM_GENAI_API_KEY_ENV: ${CAM_GENAI_API_KEY_ENV:-CAM_GENAI_API_KEY}
+    CAM_GENAI_API_KEY: ${CAM_GENAI_API_KEY:-}
+    CAM_GENAI_AUTH_SCHEME: ${CAM_GENAI_AUTH_SCHEME:-Bearer}
+    CAM_GENAI_TEMPERATURE: ${CAM_GENAI_TEMPERATURE:-0.0}
+    CAM_GENAI_TIMEOUT_SECONDS: ${CAM_GENAI_TIMEOUT_SECONDS:-120}
+    # a model call's whole time, retries included, and the attempts it may make
+    # (ADR-0043). Every service checks both at startup, and master-config holds
+    # the LLM endpoint's timeout to this deadline, so all of them get it.
+    CAM_GENAI_DEADLINE_SECONDS: ${CAM_GENAI_DEADLINE_SECONDS:-1800}
+    CAM_GENAI_MAX_ATTEMPTS: ${CAM_GENAI_MAX_ATTEMPTS:-4}
+    # PDFs sent as the file itself (D-25): genai sends them, orchestration plans them
+    CAM_DOCUMENT_OBJECTS_ENABLED: ${CAM_DOCUMENT_OBJECTS_ENABLED:-true}
+    CAM_DOCUMENT_OBJECTS_MAX_REQUEST_MB: ${CAM_DOCUMENT_OBJECTS_MAX_REQUEST_MB:-20}
+    CAM_DOCUMENT_OBJECTS_MAX_PAGES: ${CAM_DOCUMENT_OBJECTS_MAX_PAGES:-100}
+    CAM_DOCUMENT_OBJECTS_MAX_FILES: ${CAM_DOCUMENT_OBJECTS_MAX_FILES:-20}
+    CAM_DOCUMENT_OBJECTS_PAGE_TOKENS: ${CAM_DOCUMENT_OBJECTS_PAGE_TOKENS:-4784}
+    # embedding egress, for the optional ranking of long documents (ADR-0049)
+    CAM_GENAI_EMBED_PROVIDER: ${CAM_GENAI_EMBED_PROVIDER:-mock}
+    CAM_GENAI_EMBED_MODEL: ${CAM_GENAI_EMBED_MODEL:-}
+    CAM_GENAI_EMBED_BASE_URL: ${CAM_GENAI_EMBED_BASE_URL:-}
+    CAM_GENAI_EMBED_API_KEY_ENV: ${CAM_GENAI_EMBED_API_KEY_ENV:-CAM_GENAI_API_KEY}
+    CAM_GENAI_EMBED_DIM: ${CAM_GENAI_EMBED_DIM:-256}
+    # the passage ranking's default (a runtime setting): the document service
+    # falls back to it, to decide whether to index an upload, when master-config
+    # cannot be reached
+    CAM_RAG_MODE: ${CAM_RAG_MODE:-off}
+    CAM_RAG_CHUNK_SIZE: ${CAM_RAG_CHUNK_SIZE:-1200}
+    CAM_RAG_CHUNK_OVERLAP: ${CAM_RAG_CHUNK_OVERLAP:-200}
+    CAM_RAG_MAX_CHUNKS: ${CAM_RAG_MAX_CHUNKS:-4000}
+    # legacy switch: true is read as CAM_RAG_MODE=embedding only where no valid
+    # mode is set
+    CAM_RAG_ENABLED: ${CAM_RAG_ENABLED:-false}
+    CAM_MAX_EXTRACT_CHARS: ${CAM_MAX_EXTRACT_CHARS:-5000000}
+    # long documents: the chat's fallback budget, the reading call's output cap
+    # and the spreadsheet row cap (a sheet is read no further than it and one row)
+    CAM_GROUNDING_BUDGET_CHARS: ${CAM_GROUNDING_BUDGET_CHARS:-200000}
+    CAM_XLSX_MAX_ROWS_PER_SHEET: ${CAM_XLSX_MAX_ROWS_PER_SHEET:-50000}
+    CAM_RETRIEVAL_BACKEND: ${CAM_RETRIEVAL_BACKEND:-local}
+    # Azure OpenAI (CAM_LLM_PROVIDER=azure / CAM_GENAI_EMBED_PROVIDER=azure)
+    CAM_AZURE_OPENAI_ENDPOINT: ${CAM_AZURE_OPENAI_ENDPOINT:-}
+    CAM_AZURE_OPENAI_API_VERSION: ${CAM_AZURE_OPENAI_API_VERSION:-2024-10-21}
+    CAM_AZURE_OPENAI_API_KEY_ENV: ${CAM_AZURE_OPENAI_API_KEY_ENV:-AZURE_OPENAI_API_KEY}
+    AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+    CAM_AZURE_OPENAI_REASONING: ${CAM_AZURE_OPENAI_REASONING:-false}
+    # Azure AI Search (CAM_RETRIEVAL_BACKEND=azure_search)
+    CAM_AZURE_SEARCH_ENDPOINT: ${CAM_AZURE_SEARCH_ENDPOINT:-}
+    CAM_AZURE_SEARCH_API_VERSION: ${CAM_AZURE_SEARCH_API_VERSION:-2024-07-01}
+    CAM_AZURE_SEARCH_API_KEY_ENV: ${CAM_AZURE_SEARCH_API_KEY_ENV:-AZURE_SEARCH_API_KEY}
+    AZURE_SEARCH_API_KEY: ${AZURE_SEARCH_API_KEY:-}
+    CAM_AZURE_SEARCH_INDEX: ${CAM_AZURE_SEARCH_INDEX:-cam-chunks}
+    # Azure Blob Storage (CAM_BLOB_BACKEND=azure)
+    CAM_BLOB_BACKEND: ${CAM_BLOB_BACKEND:-local}
+    CAM_AZURE_BLOB_CONNECTION_ENV: ${CAM_AZURE_BLOB_CONNECTION_ENV:-AZURE_BLOB_CONNECTION_STRING}
+    AZURE_BLOB_CONNECTION_STRING: ${AZURE_BLOB_CONNECTION_STRING:-}
+    CAM_AZURE_BLOB_ACCOUNT_URL: ${CAM_AZURE_BLOB_ACCOUNT_URL:-}
+    CAM_AZURE_BLOB_CONTAINER_BLOBS: ${CAM_AZURE_BLOB_CONTAINER_BLOBS:-cam-blobs}
+    CAM_AZURE_BLOB_CONTAINER_EXTRACTS: ${CAM_AZURE_BLOB_CONTAINER_EXTRACTS:-cam-extracts}
+    # data retention / purge (NFR-08) — off by default; document, orchestration
+    # and output each sweep their own aged data when enabled. Real deletion needs
+    # BOTH enabled=true AND dry_run=false (audit trail is always exempt).
+    CAM_RETENTION_ENABLED: ${CAM_RETENTION_ENABLED:-false}
+    CAM_RETENTION_DAYS: ${CAM_RETENTION_DAYS:-2555}
+    CAM_RETENTION_DRY_RUN: ${CAM_RETENTION_DRY_RUN:-true}
+    CAM_RETENTION_SWEEP_INTERVAL_HOURS: ${CAM_RETENTION_SWEEP_INTERVAL_HOURS:-24}
+    # external grounding connectors (client-provided, integrated)
+    CAM_CONNECTOR_NEWS_URL: ${CAM_CONNECTOR_NEWS_URL:-}
+    CAM_CONNECTOR_SEARCH_URL: ${CAM_CONNECTOR_SEARCH_URL:-}
+    CAM_CONNECTOR_API_KEY_ENV: ${CAM_CONNECTOR_API_KEY_ENV:-CAM_CONNECTOR_API_KEY}
+    CAM_CONNECTOR_API_KEY: ${CAM_CONNECTOR_API_KEY:-}
+    # which backend answers each kind (endpoint | serpapi; the SerpApi account
+    # is passed to orchestration and retrieval below), the results one query
+    # keeps, how long it waits for them, and the ceiling on distinct external
+    # queries in one run (0 = no cap)
+    CAM_CONNECTOR_NEWS_PROVIDER: ${CAM_CONNECTOR_NEWS_PROVIDER:-endpoint}
+    CAM_CONNECTOR_SEARCH_PROVIDER: ${CAM_CONNECTOR_SEARCH_PROVIDER:-endpoint}
+    CAM_CONNECTOR_MAX_ITEMS: ${CAM_CONNECTOR_MAX_ITEMS:-5}
+    CAM_CONNECTOR_TIMEOUT_SECONDS: ${CAM_CONNECTOR_TIMEOUT_SECONDS:-8}
+    CAM_CONNECTOR_MAX_QUERIES_PER_RUN: ${CAM_CONNECTOR_MAX_QUERIES_PER_RUN:-0}
+    # Read by TWO services: retrieval stops a download above it, and document
+    # files retrieved documents against it. Set on retrieval alone, a raised
+    # limit would fetch a file that document then quarantines for its size.
+    CAM_RETRIEVAL_MAX_DOCUMENT_MB: ${CAM_RETRIEVAL_MAX_DOCUMENT_MB:-60}
+    # The sector knowledge base (ADR-0048). Document, orchestration, output and
+    # genai read these, so every service gets them. An empty template key means
+    # the first published template. CAM_KNOWLEDGE_RUN_INLINE is a test switch
+    # and is not passed: a deployment runs this work on a thread.
+    CAM_KNOWLEDGE_BLOCK_ENABLED: ${CAM_KNOWLEDGE_BLOCK_ENABLED:-true}
+    CAM_KNOWLEDGE_BLOCK_TIMEOUT_SECONDS: ${CAM_KNOWLEDGE_BLOCK_TIMEOUT_SECONDS:-5}
+    CAM_KNOWLEDGE_CHUNK_CHARS: ${CAM_KNOWLEDGE_CHUNK_CHARS:-24000}
+    CAM_KNOWLEDGE_MAX_UPLOAD_MB: ${CAM_KNOWLEDGE_MAX_UPLOAD_MB:-25}
+    CAM_KNOWLEDGE_TEMPLATE_KEY: ${CAM_KNOWLEDGE_TEMPLATE_KEY:-}
+    CAM_KNOWLEDGE_EDITS_AUTO: ${CAM_KNOWLEDGE_EDITS_AUTO:-true}
+    CAM_KNOWLEDGE_EDITS_MIN_WORDS: ${CAM_KNOWLEDGE_EDITS_MIN_WORDS:-40}
+  volumes:
+    - cam-data:/data
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cam
+      POSTGRES_PASSWORD: cam
+      POSTGRES_DB: cam
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cam"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  gateway:
+    <<: *service
+    ports:
+      - "8080:8000"
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.gateway.main:app
+      CAM_ROUTE_AUTH: http://auth:8000
+      CAM_ROUTE_MASTERS: http://master-config:8000
+      CAM_ROUTE_DOCUMENT: http://document:8000
+      CAM_ROUTE_TAGGING: http://tagging:8000
+      CAM_ROUTE_ORCHESTRATION: http://orchestration:8000
+      CAM_ROUTE_GENAI: http://genai:8000
+      CAM_ROUTE_OUTPUT: http://output:8000
+      CAM_ROUTE_AUDIT: http://audit:8000
+      CAM_ROUTE_RULES: http://rules:8000
+      CAM_ROUTE_RETRIEVAL: http://retrieval:8000
+
+  auth:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.auth.main:app
+      # Enterprise SSO (OpenID Connect) — off unless configured. The client
+      # secret is read from the env var NAMED by CAM_OIDC_CLIENT_SECRET_ENV; its
+      # value is never stored on Settings/logged (NFR-06). Set
+      # CAM_AUTH_PASSWORD_ENABLED=false to make SSO the only sign-in method.
+      CAM_AUTH_OIDC_ENABLED: ${CAM_AUTH_OIDC_ENABLED:-false}
+      CAM_AUTH_PASSWORD_ENABLED: ${CAM_AUTH_PASSWORD_ENABLED:-true}
+      CAM_OIDC_ISSUER: ${CAM_OIDC_ISSUER:-}
+      CAM_OIDC_CLIENT_ID: ${CAM_OIDC_CLIENT_ID:-}
+      CAM_OIDC_CLIENT_SECRET_ENV: ${CAM_OIDC_CLIENT_SECRET_ENV:-CAM_OIDC_CLIENT_SECRET}
+      CAM_OIDC_CLIENT_SECRET: ${CAM_OIDC_CLIENT_SECRET:-}
+      CAM_OIDC_REDIRECT_URI: ${CAM_OIDC_REDIRECT_URI:-}
+      CAM_OIDC_SCOPES: ${CAM_OIDC_SCOPES:-openid profile email}
+      CAM_OIDC_USERNAME_CLAIM: ${CAM_OIDC_USERNAME_CLAIM:-preferred_username}
+      CAM_OIDC_NAME_CLAIM: ${CAM_OIDC_NAME_CLAIM:-name}
+      CAM_OIDC_EMAIL_CLAIM: ${CAM_OIDC_EMAIL_CLAIM:-email}
+      CAM_OIDC_GROUPS_CLAIM: ${CAM_OIDC_GROUPS_CLAIM:-groups}
+      CAM_OIDC_ROLE_MAP: ${CAM_OIDC_ROLE_MAP:-}
+      CAM_OIDC_DEFAULT_ROLES: ${CAM_OIDC_DEFAULT_ROLES:-}
+      CAM_OIDC_POST_LOGIN_REDIRECT: ${CAM_OIDC_POST_LOGIN_REDIRECT:-}
+      # where single sign-on lands a user when no landing page is set above:
+      # the address the completion emails link to
+      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8080}
+      # The first administrator where dev mode is off and there is no SSO: ONE
+      # it_admin account, created only while the user table is empty. A
+      # container receives only the variables listed for it, so without these
+      # two such a deployment had no way to sign anybody in. This container
+      # alone gets the password.
+      CAM_BOOTSTRAP_USERNAME: ${CAM_BOOTSTRAP_USERNAME:-}
+      CAM_BOOTSTRAP_PASSWORD: ${CAM_BOOTSTRAP_PASSWORD:-}
+
+  master-config:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.master_config.main:app
+      # the product's own configuration, installed at startup without
+      # overwriting anything the bank has edited (ADR-0023)
+      CAM_INSTALL_BASELINE_MASTERS: ${CAM_INSTALL_BASELINE_MASTERS:-true}
+      # The Opik prompt store: the normal database is used until CAM_OPIK_URL
+      # is set. The key is read from the variable NAMED by CAM_OPIK_API_KEY_ENV
+      # (NFR-06). CAM_OPIK_ENABLED is not passed: unset means "decide from the
+      # URL", and compose cannot pass unset.
+      CAM_OPIK_URL: ${CAM_OPIK_URL:-}
+      CAM_OPIK_WORKSPACE: ${CAM_OPIK_WORKSPACE:-}
+      CAM_OPIK_PROJECT: ${CAM_OPIK_PROJECT:-cam-prompts}
+      CAM_OPIK_API_KEY_ENV: ${CAM_OPIK_API_KEY_ENV:-OPIK_API_KEY}
+      OPIK_API_KEY: ${OPIK_API_KEY:-}
+      CAM_OPIK_PROMPT_PREFIX: ${CAM_OPIK_PROMPT_PREFIX:-}
+
+  document:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.document.main:app
+      # the largest document accepted at upload, in megabytes, and how many days
+      # before a document's validity ends the case flags it as expiring soon
+      CAM_MAX_UPLOAD_MB: ${CAM_MAX_UPLOAD_MB:-25}
+      CAM_DOCUMENT_VALIDITY_WARNING_DAYS: ${CAM_DOCUMENT_VALIDITY_WARNING_DAYS:-30}
+      # OCR for scanned / image-only PDFs — off unless configured. The Azure
+      # Document Intelligence key is read from the env var NAMED by
+      # CAM_OCR_API_KEY_ENV; its value is never stored on Settings/logged (NFR-06).
+      CAM_OCR_ENABLED: ${CAM_OCR_ENABLED:-false}
+      CAM_OCR_PROVIDER: ${CAM_OCR_PROVIDER:-azure_document_intelligence}
+      CAM_OCR_ENDPOINT: ${CAM_OCR_ENDPOINT:-}
+      CAM_OCR_API_VERSION: ${CAM_OCR_API_VERSION:-2024-11-30}
+      CAM_OCR_API_KEY_ENV: ${CAM_OCR_API_KEY_ENV:-AZURE_DOCUMENT_INTELLIGENCE_KEY}
+      CAM_OCR_MODEL: ${CAM_OCR_MODEL:-prebuilt-read}
+      AZURE_DOCUMENT_INTELLIGENCE_KEY: ${AZURE_DOCUMENT_INTELLIGENCE_KEY:-}
+      # one request, and the wait for a result
+      CAM_OCR_TIMEOUT_SECONDS: ${CAM_OCR_TIMEOUT_SECONDS:-30}
+      CAM_OCR_POLL_MAX_SECONDS: ${CAM_OCR_POLL_MAX_SECONDS:-55}
+      # Anti-virus: built-in EICAR check is always on; point at the bank's ICAP
+      # AV gateway to scan real uploads (fail-closed if it is unreachable).
+      CAM_AV_ICAP_ENABLED: ${CAM_AV_ICAP_ENABLED:-false}
+      CAM_AV_ICAP_HOST: ${CAM_AV_ICAP_HOST:-}
+      CAM_AV_ICAP_PORT: ${CAM_AV_ICAP_PORT:-1344}
+      CAM_AV_ICAP_SERVICE: ${CAM_AV_ICAP_SERVICE:-avscan}
+      CAM_AV_ICAP_TIMEOUT_SECONDS: ${CAM_AV_ICAP_TIMEOUT_SECONDS:-30}
+      CAM_AV_FAIL_CLOSED: ${CAM_AV_FAIL_CLOSED:-true}
+      # Encryption at rest (NFR-08) — off unless configured. Binaries + text
+      # extracts are app-encrypted before they touch disk / the blob account.
+      # The key is read from the env var NAMED by CAM_ENCRYPTION_KEY_ENV; its
+      # value is never stored on Settings/logged (NFR-06).
+      CAM_ENCRYPTION_AT_REST_ENABLED: ${CAM_ENCRYPTION_AT_REST_ENABLED:-false}
+      CAM_ENCRYPTION_KEY_ENV: ${CAM_ENCRYPTION_KEY_ENV:-CAM_ENCRYPTION_KEY}
+      CAM_ENCRYPTION_KEY: ${CAM_ENCRYPTION_KEY:-}
+
+  tagging:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.tagging.main:app
+
+  orchestration:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.orchestration.main:app
+      # pool spawned at startup (concurrency ceiling); live concurrency is the
+      # runtime 'worker_concurrency' master setting, clamped to this.
+      CAM_WORKER_POOL_SIZE: "8"
+      CAM_WORKER_CONCURRENCY: "2"
+      # run-level admission queue: how many runs generate at once (runtime setting);
+      # per-user fairness cap so one user's burst can't take every slot
+      CAM_MAX_CONCURRENT_RUNS: "4"
+      CAM_MAX_ACTIVE_RUNS_PER_USER: "2"
+      # the section-job lease, the heartbeat that renews it (at most a third of
+      # it) and the claims a lost job gets before it fails (ADR-0044). The
+      # heartbeat is passed only when it is set: unset, it is a third of the
+      # lease and at most 60 s, so the lease can be set on its own
+      CAM_JOB_LEASE_SECONDS: ${CAM_JOB_LEASE_SECONDS:-600}
+      CAM_JOB_HEARTBEAT_SECONDS: ${CAM_JOB_HEARTBEAT_SECONDS:-}
+      CAM_MAX_SECTION_ATTEMPTS: ${CAM_MAX_SECTION_ATTEMPTS:-3}
+      # completion email (SMTP). Empty host -> the mailer logs instead of sending.
+      # The password is read from the env var NAMED by CAM_SMTP_PASSWORD_ENV (NFR-06).
+      CAM_SMTP_HOST: ${CAM_SMTP_HOST:-}
+      CAM_SMTP_PORT: ${CAM_SMTP_PORT:-587}
+      CAM_SMTP_USERNAME: ${CAM_SMTP_USERNAME:-}
+      CAM_SMTP_PASSWORD_ENV: ${CAM_SMTP_PASSWORD_ENV:-CAM_SMTP_PASSWORD}
+      CAM_SMTP_PASSWORD: ${CAM_SMTP_PASSWORD:-}
+      CAM_SMTP_FROM: ${CAM_SMTP_FROM:-CAM Studio <cam-studio@bank.example>}
+      CAM_SMTP_STARTTLS: ${CAM_SMTP_STARTTLS:-true}
+      CAM_SMTP_SSL: ${CAM_SMTP_SSL:-false}
+      CAM_SMTP_TIMEOUT_SECONDS: ${CAM_SMTP_TIMEOUT_SECONDS:-15}
+      CAM_APP_BASE_URL: ${CAM_APP_BASE_URL:-http://localhost:8080}
+      # used only when master-config cannot be reached and its
+      # email_notifications setting cannot be read: no surprise mail then
+      CAM_EMAIL_NOTIFICATIONS: ${CAM_EMAIL_NOTIFICATIONS:-false}
+      # The connectors run here, so a connector set to the SerpApi provider
+      # needs the vendor's account in this container too (the key is read from
+      # the variable NAMED by CAM_CONNECTOR_SERPAPI_KEY_ENV, NFR-06).
+      CAM_CONNECTOR_SERPAPI_URL: ${CAM_CONNECTOR_SERPAPI_URL:-https://serpapi.com/search}
+      CAM_CONNECTOR_SERPAPI_ENGINE: ${CAM_CONNECTOR_SERPAPI_ENGINE:-google}
+      CAM_CONNECTOR_SERPAPI_KEY_ENV: ${CAM_CONNECTOR_SERPAPI_KEY_ENV:-SERPAPI_API_KEY}
+      SERPAPI_API_KEY: ${SERPAPI_API_KEY:-}
+      CAM_CONNECTOR_SERPAPI_COUNTRY: ${CAM_CONNECTOR_SERPAPI_COUNTRY:-}
+      CAM_CONNECTOR_SERPAPI_LANGUAGE: ${CAM_CONNECTOR_SERPAPI_LANGUAGE:-}
+
+  genai:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.genai.main:app
+      # compose the rule stack via the standalone rules service (fail-open to
+      # in-process composition if it is disabled or unreachable).
+      CAM_RULES_SERVICE_ENABLED: ${CAM_RULES_SERVICE_ENABLED:-true}
+
+  output:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.output.main:app
+      # a Unicode TrueType font for PDF exports; empty uses the first one found
+      # in the usual system locations
+      CAM_PDF_FONT_PATH: ${CAM_PDF_FONT_PATH:-}
+
+  audit:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.audit.main:app
+
+  rules:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.rules.main:app
+
+  # Public-document retrieval. The one service whose job is OUTBOUND traffic: it
+  # reaches the LEI register, the official filing feeds (SEC EDGAR, Companies
+  # House, EDINET, DART), SerpApi, and companies' own websites. The last are
+  # arbitrary hosts, so its egress cannot be an allowlist of fixed names — in
+  # production give this container general outbound HTTPS, through the bank's
+  # proxy if there is one, and keep the others without it.
+  retrieval:
+    <<: *service
+    environment:
+      <<: *service-env
+      SERVICE_MODULE: cam.services.retrieval.main:app
+      # REQUIRED, and deliberately given no default: the operator's own mailbox
+      # or URL, sent in every request's User-Agent. Unset, the service sends no
+      # request at all — not to GLEIF, a feed or any site — and every lookup
+      # falls back to an analyst; a default contact would name somebody else.
+      # It is not the only switch, and not the first: a business admin's
+      # "Documents from the internet" (Masters > Settings, ADR-0042) ships off,
+      # and until it is on the service fetches, stores and files nothing and
+      # refuses every lookup. That one is a stored setting, not set here.
+      CAM_RETRIEVAL_CONTACT: ${CAM_RETRIEVAL_CONTACT:-}
+      CAM_RETRIEVAL_LOOKUP_PROVIDER: ${CAM_RETRIEVAL_LOOKUP_PROVIDER:-serpapi}
+      CAM_RETRIEVAL_USE_TERMS_MODEL: ${CAM_RETRIEVAL_USE_TERMS_MODEL:-true}
+      CAM_RETRIEVAL_TERMS_MODEL_FLOOR: ${CAM_RETRIEVAL_TERMS_MODEL_FLOOR:-0.8}
+      CAM_RETRIEVAL_RECEIPT_RETENTION_DAYS: ${CAM_RETRIEVAL_RECEIPT_RETENTION_DAYS:-0}
+      # Unset follows CAM_DEV_MODE, which is false here, so a compose deployment
+      # clears no country it has no recorded sign-off for. Set it true only for
+      # a throwaway demonstration stack.
+      CAM_RETRIEVAL_DEMO_CLEAR_ALL: ${CAM_RETRIEVAL_DEMO_CLEAR_ALL:-}
+      # Tuning. The product token every request names itself by is checked
+      # when a fetcher is made, not at startup: a line break, a NUL, or a
+      # browser's or a crawler's name in it is refused. Each number is checked
+      # against its range at startup: a site's time per request, the least
+      # time between two requests to one host, how often a site's terms are
+      # read again, how far EDINET's filing list is walked back, and the
+      # industry library's search (ADR-0040). CAM_RETRIEVAL_RUN_INLINE is a
+      # test switch and is not passed.
+      CAM_RETRIEVAL_USER_AGENT_PRODUCT: ${CAM_RETRIEVAL_USER_AGENT_PRODUCT:-CAM-Retrieval/1.0}
+      CAM_RETRIEVAL_TIMEOUT_SECONDS: ${CAM_RETRIEVAL_TIMEOUT_SECONDS:-20}
+      CAM_RETRIEVAL_MIN_HOST_INTERVAL_SECONDS: ${CAM_RETRIEVAL_MIN_HOST_INTERVAL_SECONDS:-1.0}
+      CAM_RETRIEVAL_TERMS_REREAD_DAYS: ${CAM_RETRIEVAL_TERMS_REREAD_DAYS:-365}
+      CAM_RETRIEVAL_EDINET_SCAN_DAYS: ${CAM_RETRIEVAL_EDINET_SCAN_DAYS:-400}
+      CAM_RETRIEVAL_INDUSTRY_MIN_REPORTS: ${CAM_RETRIEVAL_INDUSTRY_MIN_REPORTS:-3}
+      CAM_RETRIEVAL_INDUSTRY_MAX_AGE_YEARS: ${CAM_RETRIEVAL_INDUSTRY_MAX_AGE_YEARS:-2}
+      CAM_RETRIEVAL_INDUSTRY_QUERIES: ${CAM_RETRIEVAL_INDUSTRY_QUERIES:-3}
+      CAM_RETRIEVAL_INDUSTRY_MAX_CANDIDATES: ${CAM_RETRIEVAL_INDUSTRY_MAX_CANDIDATES:-8}
+      # Market lookup reuses the connector's SerpApi account, which
+      # orchestration is given as well for the connectors.
+      CAM_CONNECTOR_SERPAPI_URL: ${CAM_CONNECTOR_SERPAPI_URL:-https://serpapi.com/search}
+      CAM_CONNECTOR_SERPAPI_ENGINE: ${CAM_CONNECTOR_SERPAPI_ENGINE:-google}
+      CAM_CONNECTOR_SERPAPI_KEY_ENV: ${CAM_CONNECTOR_SERPAPI_KEY_ENV:-SERPAPI_API_KEY}
+      SERPAPI_API_KEY: ${SERPAPI_API_KEY:-}
+      CAM_CONNECTOR_SERPAPI_COUNTRY: ${CAM_CONNECTOR_SERPAPI_COUNTRY:-}
+      CAM_CONNECTOR_SERPAPI_LANGUAGE: ${CAM_CONNECTOR_SERPAPI_LANGUAGE:-}
+      # Official feeds that need a registered key. Settings hold only the NAME
+      # of each variable (NFR-06); the values below are read at call time.
+      CAM_RETRIEVAL_COMPANIES_HOUSE_KEY_ENV: ${CAM_RETRIEVAL_COMPANIES_HOUSE_KEY_ENV:-COMPANIES_HOUSE_API_KEY}
+      COMPANIES_HOUSE_API_KEY: ${COMPANIES_HOUSE_API_KEY:-}
+      CAM_RETRIEVAL_EDINET_KEY_ENV: ${CAM_RETRIEVAL_EDINET_KEY_ENV:-EDINET_API_KEY}
+      EDINET_API_KEY: ${EDINET_API_KEY:-}
+      CAM_RETRIEVAL_DART_KEY_ENV: ${CAM_RETRIEVAL_DART_KEY_ENV:-DART_API_KEY}
+      DART_API_KEY: ${DART_API_KEY:-}
+      # The bank's egress proxy, if it has one. NO_PROXY matters as much as the
+      # proxy: the HTTP client honours both, and without it this service's calls
+      # to the gateway (filing a document, writing the audit trail) would be sent
+      # out through the bank's proxy and fail there.
+      HTTPS_PROXY: ${CAM_RETRIEVAL_HTTPS_PROXY:-}
+      NO_PROXY: gateway,localhost,127.0.0.1
+
+volumes:
+  pg-data:
+  cam-data:

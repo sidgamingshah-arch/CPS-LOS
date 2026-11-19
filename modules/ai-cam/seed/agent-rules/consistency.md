@@ -1,0 +1,1 @@
+Check figure-level agreement across sections: the Group Credit Appetite totals, the Financials-at-a-glance table, the Financial Analysis table and the narrative must not state different values for the same metric and period. ORR, IFRS 9 stage and covenant status must be identical wherever they appear. Currency units must match the section's mandated unit.

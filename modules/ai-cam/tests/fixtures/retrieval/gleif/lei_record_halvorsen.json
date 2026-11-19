@@ -1,0 +1,117 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-10-27T00:00:00Z"
+    }
+  },
+  "data": {
+    "type": "lei-records",
+    "id": "2138004HMH9QX7RT2K02",
+    "attributes": {
+      "lei": "2138004HMH9QX7RT2K02",
+      "entity": {
+        "legalName": {
+          "name": "HALVORSEN MERIDIAN HOLDINGS PLC",
+          "language": "en"
+        },
+        "otherNames": [
+          {
+            "name": "Halvorsen Meridian",
+            "language": "en",
+            "type": "TRADING_OR_OPERATING_NAME"
+          }
+        ],
+        "transliteratedOtherNames": [],
+        "legalAddress": {
+          "language": "en",
+          "addressLines": [
+            "7 Fenwick Yard"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "LEEDS",
+          "region": null,
+          "country": "GB",
+          "postalCode": "LS1 4QT"
+        },
+        "headquartersAddress": {
+          "language": "en",
+          "addressLines": [
+            "7 Fenwick Yard"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "LEEDS",
+          "region": null,
+          "country": "GB",
+          "postalCode": "LS1 4QT"
+        },
+        "registeredAt": {
+          "id": "RA000585",
+          "other": null
+        },
+        "registeredAs": "04821937",
+        "jurisdiction": "GB",
+        "category": "GENERAL",
+        "legalForm": {
+          "id": "B6ES",
+          "other": null
+        },
+        "associatedEntity": {
+          "lei": null,
+          "name": null
+        },
+        "status": "ACTIVE",
+        "expiration": {
+          "date": null,
+          "reason": null
+        },
+        "successorEntity": {
+          "lei": null,
+          "name": null
+        },
+        "successorEntities": [],
+        "creationDate": "2003-07-14T00:00:00Z",
+        "subCategory": null,
+        "otherAddresses": [],
+        "eventGroups": []
+      },
+      "registration": {
+        "initialRegistrationDate": "2014-02-03T09:12:44Z",
+        "lastUpdateDate": "2026-02-02T10:01:12Z",
+        "status": "ISSUED",
+        "nextRenewalDate": "2027-02-03T09:12:44Z",
+        "managingLou": "213800WAVVOPS85N2205",
+        "corroborationLevel": "FULLY_CORROBORATED",
+        "validatedAt": {
+          "id": "RA000585",
+          "other": null
+        },
+        "validatedAs": "04821937",
+        "otherValidationAuthorities": []
+      },
+      "bic": null,
+      "mic": null,
+      "ocid": null,
+      "spglobal": [],
+      "conformityFlag": "CONFORMING"
+    },
+    "relationships": {
+      "managing-lou": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138004HMH9QX7RT2K02/managing-lou"
+        }
+      },
+      "lei-issuer": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138004HMH9QX7RT2K02/lei-issuer"
+        }
+      }
+    },
+    "links": {
+      "self": "https://api.gleif.org/api/v1/lei-records/2138004HMH9QX7RT2K02"
+    }
+  }
+}

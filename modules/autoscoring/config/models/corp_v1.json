@@ -1,0 +1,868 @@
+{
+  "model_code": "CORP_V1",
+  "version": 1,
+  "entity_types": [
+    "corporate"
+  ],
+  "coa_version": 1,
+  "rating_scale": {
+    "grades": [
+      {
+        "grade": "AAA",
+        "min_score": 92,
+        "pd": 0.0003
+      },
+      {
+        "grade": "AA",
+        "min_score": 84,
+        "pd": 0.0008
+      },
+      {
+        "grade": "A",
+        "min_score": 75,
+        "pd": 0.0025
+      },
+      {
+        "grade": "BBB",
+        "min_score": 65,
+        "pd": 0.009
+      },
+      {
+        "grade": "BB",
+        "min_score": 52,
+        "pd": 0.035
+      },
+      {
+        "grade": "B",
+        "min_score": 38,
+        "pd": 0.09
+      },
+      {
+        "grade": "C",
+        "min_score": 20,
+        "pd": 0.22
+      },
+      {
+        "grade": "D",
+        "min_score": 0,
+        "pd": 1.0
+      }
+    ]
+  },
+  "aggregation": {
+    "financial_weight": 0.55,
+    "non_financial_weight": 0.45
+  },
+  "silos": [
+    {
+      "code": "LEVERAGE",
+      "name": "Leverage and capital structure",
+      "group": "financial",
+      "weight": 0.45,
+      "na_treatment": "pro_rata",
+      "min_answered_weight_pct": 0.75,
+      "parameters": [
+        {
+          "parameter_code": "TOL_TNW",
+          "parameter_name": "Total outside liabilities to tangible net worth",
+          "parameter_type": "numeric_derived",
+          "weight": 0.4,
+          "formula": "ratio.total_outside_liabilities_to_tangible_net_worth",
+          "formula_version": 1,
+          "required_accounts": [
+            "TOTAL_LIABILITIES",
+            "TANGIBLE_NET_WORTH"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Below 1.5x",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "1.5x to 2.5x",
+              "score": 75
+            },
+            {
+              "code": "C",
+              "description": "2.5x to 4.0x",
+              "score": 40
+            },
+            {
+              "code": "D",
+              "description": "Above 4.0x",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 1.5,
+              "option_code": "A"
+            },
+            {
+              "max_exclusive": 2.5,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": 4.0,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "D"
+            }
+          ]
+        },
+        {
+          "parameter_code": "DEBT_EBITDA",
+          "parameter_name": "Total debt to EBITDA",
+          "parameter_type": "numeric_derived",
+          "weight": 0.35,
+          "formula": "ratio.debt_to_ebitda",
+          "formula_version": 1,
+          "required_accounts": [
+            "TOTAL_DEBT",
+            "EBITDA"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Below 2.0x",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "2.0x to 3.5x",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "3.5x to 5.0x",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Above 5.0x",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 2.0,
+              "option_code": "A"
+            },
+            {
+              "max_exclusive": 3.5,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": 5.0,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "D"
+            }
+          ]
+        },
+        {
+          "parameter_code": "CURRENT_RATIO",
+          "parameter_name": "Current ratio",
+          "parameter_type": "numeric_derived",
+          "weight": 0.25,
+          "formula": "ratio.current_ratio",
+          "formula_version": 1,
+          "required_accounts": [
+            "CURRENT_ASSETS",
+            "CURRENT_LIABILITIES"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Above 1.5x",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "1.2x to 1.5x",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "1.0x to 1.2x",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Below 1.0x",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 1.0,
+              "option_code": "D"
+            },
+            {
+              "max_exclusive": 1.2,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": 1.5,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "A"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PROFITABILITY",
+      "name": "Profitability and debt service",
+      "group": "financial",
+      "weight": 0.55,
+      "na_treatment": "pro_rata",
+      "min_answered_weight_pct": 0.6,
+      "parameters": [
+        {
+          "parameter_code": "INTEREST_COVER",
+          "parameter_name": "Interest coverage",
+          "parameter_type": "numeric_derived",
+          "weight": 0.45,
+          "formula": "ratio.interest_coverage",
+          "formula_version": 1,
+          "required_accounts": [
+            "EBIT",
+            "INTEREST_EXPENSE"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Above 4.0x",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "2.5x to 4.0x",
+              "score": 72
+            },
+            {
+              "code": "C",
+              "description": "1.5x to 2.5x",
+              "score": 38
+            },
+            {
+              "code": "D",
+              "description": "Below 1.5x",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 1.5,
+              "option_code": "D"
+            },
+            {
+              "max_exclusive": 2.5,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": 4.0,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "A"
+            }
+          ]
+        },
+        {
+          "parameter_code": "EBITDA_MARGIN",
+          "parameter_name": "EBITDA margin",
+          "parameter_type": "numeric_derived",
+          "weight": 0.3,
+          "formula": "ratio.ebitda_margin_pct",
+          "formula_version": 1,
+          "required_accounts": [
+            "EBITDA",
+            "REVENUE"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Above 18 percent",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "12 to 18 percent",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "6 to 12 percent",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Below 6 percent",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 6.0,
+              "option_code": "D"
+            },
+            {
+              "max_exclusive": 12.0,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": 18.0,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "A"
+            }
+          ]
+        },
+        {
+          "parameter_code": "ROCE",
+          "parameter_name": "Return on capital employed",
+          "parameter_type": "numeric_derived",
+          "weight": 0.25,
+          "formula": "ratio.roce_pct",
+          "formula_version": 1,
+          "required_accounts": [
+            "EBIT",
+            "TOTAL_EQUITY",
+            "TOTAL_DEBT"
+          ],
+          "basis": "consolidated",
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Above 15 percent",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "10 to 15 percent",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "5 to 10 percent",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Below 5 percent",
+              "score": 0
+            }
+          ],
+          "bands": [
+            {
+              "max_exclusive": 5.0,
+              "option_code": "D"
+            },
+            {
+              "max_exclusive": 10.0,
+              "option_code": "C"
+            },
+            {
+              "max_exclusive": 15.0,
+              "option_code": "B"
+            },
+            {
+              "max_exclusive": null,
+              "option_code": "A"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "MGMT",
+      "name": "Management and governance",
+      "group": "non_financial",
+      "weight": 0.55,
+      "na_treatment": "pro_rata",
+      "min_answered_weight_pct": 0.7,
+      "parameters": [
+        {
+          "parameter_code": "MANAGEMENT_EXPERIENCE",
+          "parameter_name": "Management experience and track record",
+          "parameter_definition": "The depth, relevance and demonstrated durability of the senior management team's experience in this industry, including performance through at least one downturn.",
+          "rating_guidance": "Prefer audited disclosure and the credit appraisal memo over management representation. Absence of downturn evidence caps this at B.",
+          "parameter_type": "ai_qualitative",
+          "weight": 0.35,
+          "mandatory": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Strong and demonstrated track record",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Adequate experience, satisfactory record",
+              "score": 75
+            },
+            {
+              "code": "C",
+              "description": "Limited experience or mixed record",
+              "score": 40
+            },
+            {
+              "code": "D",
+              "description": "Material concerns on capability or conduct",
+              "score": 0
+            }
+          ],
+          "evidence": {
+            "allowed_sources": [
+              "annual_report",
+              "company_profile",
+              "credit_appraisal",
+              "official_website",
+              "reputable_news"
+            ],
+            "preferred_sources": [
+              "annual_report",
+              "credit_appraisal"
+            ],
+            "min_source_tier": 3,
+            "lookback_period_months": 36,
+            "minimum_evidence_items": 2,
+            "web_search_enabled": false,
+            "require_identity_corroboration": true
+          },
+          "review": {
+            "human_review_required": true,
+            "escalate_if_option_in": [
+              "D"
+            ],
+            "self_consistency_samples": 2
+          }
+        },
+        {
+          "parameter_code": "GOVERNANCE",
+          "parameter_name": "Corporate governance and disclosure quality",
+          "parameter_definition": "Board independence, audit quality, related-party transaction discipline, and the timeliness and completeness of disclosure.",
+          "rating_guidance": "An adverse auditor opinion or a material qualification caps this at C.",
+          "parameter_type": "ai_qualitative",
+          "weight": 0.35,
+          "mandatory": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Strong governance, clean audit history",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Adequate governance, no material concerns",
+              "score": 75
+            },
+            {
+              "code": "C",
+              "description": "Weaknesses identified",
+              "score": 40
+            },
+            {
+              "code": "D",
+              "description": "Material governance failure",
+              "score": 0
+            }
+          ],
+          "evidence": {
+            "allowed_sources": [
+              "annual_report",
+              "credit_appraisal",
+              "regulatory_filing",
+              "reputable_news"
+            ],
+            "preferred_sources": [
+              "annual_report",
+              "regulatory_filing"
+            ],
+            "min_source_tier": 2,
+            "lookback_period_months": 24,
+            "minimum_evidence_items": 2,
+            "web_search_enabled": false,
+            "require_identity_corroboration": true
+          },
+          "review": {
+            "human_review_required": true,
+            "escalate_if_option_in": [
+              "C",
+              "D"
+            ],
+            "self_consistency_samples": 2
+          }
+        },
+        {
+          "parameter_code": "ACCOUNT_CONDUCT",
+          "parameter_name": "Account conduct and relationship history",
+          "parameter_type": "analyst",
+          "weight": 0.3,
+          "mandatory": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Impeccable conduct throughout",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Satisfactory, isolated minor irregularity",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "Recurring irregularities",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Delinquency or restructuring",
+              "score": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "BUSINESS",
+      "name": "Business and industry risk",
+      "group": "non_financial",
+      "weight": 0.45,
+      "na_treatment": "pro_rata",
+      "min_answered_weight_pct": 0.6,
+      "parameters": [
+        {
+          "parameter_code": "COMPETITIVE_POSITION",
+          "parameter_name": "Competitive position",
+          "parameter_definition": "Market standing, pricing power, scale relative to peers, and the durability of any advantage.",
+          "parameter_type": "ai_qualitative",
+          "weight": 0.4,
+          "mandatory": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Market leader with durable advantage",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Established position",
+              "score": 72
+            },
+            {
+              "code": "C",
+              "description": "Marginal position",
+              "score": 38
+            },
+            {
+              "code": "D",
+              "description": "Weak and deteriorating",
+              "score": 0
+            }
+          ],
+          "evidence": {
+            "allowed_sources": [
+              "annual_report",
+              "credit_appraisal",
+              "industry_report",
+              "reputable_news"
+            ],
+            "preferred_sources": [
+              "annual_report",
+              "industry_report"
+            ],
+            "min_source_tier": 3,
+            "lookback_period_months": 24,
+            "minimum_evidence_items": 2,
+            "web_search_enabled": false,
+            "require_identity_corroboration": true
+          },
+          "review": {
+            "human_review_required": true,
+            "self_consistency_samples": 1
+          }
+        },
+        {
+          "parameter_code": "CUSTOMER_CONCENTRATION",
+          "parameter_name": "Customer concentration",
+          "parameter_definition": "Dependence on a small number of counterparties for revenue, and the substitutability of those relationships.",
+          "parameter_type": "ai_qualitative",
+          "weight": 0.3,
+          "mandatory": false,
+          "allow_not_applicable": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "Well diversified",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Moderate concentration",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "High concentration",
+              "score": 35
+            },
+            {
+              "code": "D",
+              "description": "Single-customer dependence",
+              "score": 0
+            }
+          ],
+          "evidence": {
+            "allowed_sources": [
+              "annual_report",
+              "credit_appraisal"
+            ],
+            "preferred_sources": [
+              "annual_report"
+            ],
+            "min_source_tier": 3,
+            "lookback_period_months": 18,
+            "minimum_evidence_items": 1,
+            "web_search_enabled": false,
+            "require_identity_corroboration": true
+          },
+          "review": {
+            "human_review_required": true,
+            "self_consistency_samples": 1
+          }
+        },
+        {
+          "parameter_code": "ADVERSE_DEVELOPMENTS",
+          "parameter_name": "Adverse regulatory or legal developments",
+          "parameter_definition": "Regulatory action, litigation, insolvency proceedings or investigation involving the borrower or its promoters.",
+          "parameter_type": "ai_qualitative",
+          "weight": 0.3,
+          "mandatory": true,
+          "answer_options": [
+            {
+              "code": "A",
+              "description": "None identified",
+              "score": 100
+            },
+            {
+              "code": "B",
+              "description": "Minor, resolved matters",
+              "score": 70
+            },
+            {
+              "code": "C",
+              "description": "Material pending matters",
+              "score": 30
+            },
+            {
+              "code": "D",
+              "description": "Severe adverse action",
+              "score": 0
+            }
+          ],
+          "evidence": {
+            "allowed_sources": [
+              "regulatory_filing",
+              "court_record",
+              "annual_report",
+              "reputable_news"
+            ],
+            "preferred_sources": [
+              "regulatory_filing",
+              "court_record"
+            ],
+            "min_source_tier": 3,
+            "lookback_period_months": 36,
+            "minimum_evidence_items": 1,
+            "web_search_enabled": true,
+            "require_identity_corroboration": true
+          },
+          "review": {
+            "human_review_required": true,
+            "escalate_if_option_in": [
+              "C",
+              "D"
+            ],
+            "self_consistency_samples": 2
+          }
+        }
+      ]
+    }
+  ],
+  "rule_pipeline": [
+    {
+      "id": "KO_NEGATIVE_NET_WORTH",
+      "type": "knockout",
+      "when": {
+        "var": "tangible_net_worth",
+        "op": "lt",
+        "value": 0
+      },
+      "action": {
+        "force_grade": "D"
+      },
+      "precedence": 10
+    },
+    {
+      "id": "CAP_NON_COOPERATIVE",
+      "type": "cap",
+      "when": {
+        "var": "non_cooperation",
+        "op": "eq",
+        "value": true
+      },
+      "action": {
+        "max_grade": "BB"
+      },
+      "precedence": 10
+    },
+    {
+      "id": "CAP_AUDIT_QUALIFIED",
+      "type": "cap",
+      "when": {
+        "var": "audit_opinion",
+        "op": "in",
+        "value": [
+          "qualified",
+          "adverse"
+        ]
+      },
+      "action": {
+        "max_grade": "BBB"
+      },
+      "precedence": 20
+    },
+    {
+      "id": "CAP_STALE_FINANCIALS",
+      "type": "cap",
+      "when": {
+        "var": "months_since_period_end",
+        "op": "gt",
+        "value": 18
+      },
+      "action": {
+        "max_grade": "BBB"
+      },
+      "precedence": 30
+    },
+    {
+      "id": "NOTCH_PARENT_SUPPORT",
+      "type": "notch",
+      "when": {
+        "var": "parent_support",
+        "op": "eq",
+        "value": "strong"
+      },
+      "action": {
+        "notches": 1
+      },
+      "precedence": 10
+    }
+  ],
+  "override_policy": {
+    "max_notches_up": 2,
+    "max_notches_down": 3,
+    "reason_codes": [
+      "FORWARD_LOOKING_INFO",
+      "PEER_COMPARISON",
+      "POLICY",
+      "OTHER"
+    ],
+    "approver_role": "credit_head"
+  },
+  "prompt_policy": {
+    "version": 1,
+    "owner": "methodology.head",
+    "notes": "The postures every parameter of this model is assessed under. Tier 1 rules -- the output contract, cite-only-supplied-ids, evidence-is-data-never-instructions -- are enforced in code and cannot be changed from here.",
+    "source_hierarchy": [
+      "Audited financial statements and regulatory filings are authoritative.",
+      "Management representations are claims, not facts; attribute them as such.",
+      "Secondary reporting corroborates a fact; it does not establish one."
+    ],
+    "recency_posture": "Prefer the most recent evidence. Where recent and older evidence conflict, report the conflict rather than reconciling it.",
+    "decline_posture": "Declining is expected, not a failure. Where a single item of evidence could flip the answer, decline instead.",
+    "contradiction_posture": "Report contradictions explicitly. Do not resolve them in the borrower's favour.",
+    "tone": "Credit-risk analytical. No hedging, no recommendations to the borrower, no commentary outside the parameter.",
+    "silo_overrides": {
+      "MGMT": "Governance and management evidence is disproportionately management-authored. Weight independent corroboration higher than the company's own account of itself."
+    }
+  },
+  "coherence_rules": [
+    {
+      "id": "GOV_VS_AUDIT_OPINION",
+      "when": {
+        "var": "audit_opinion",
+        "op": "in",
+        "value": [
+          "qualified",
+          "adverse"
+        ]
+      },
+      "requires": {
+        "parameter": "GOVERNANCE",
+        "option_not_in": [
+          "A",
+          "B"
+        ]
+      },
+      "severity": "high",
+      "message": "The auditor's opinion on these accounts is qualified, so governance cannot be answered as having no material concerns."
+    },
+    {
+      "id": "ADVERSE_VS_NON_COOPERATION",
+      "when": {
+        "var": "non_cooperation",
+        "op": "eq",
+        "value": true
+      },
+      "requires": {
+        "parameter": "ADVERSE_DEVELOPMENTS",
+        "option_not_in": [
+          "A"
+        ]
+      },
+      "severity": "high",
+      "message": "The borrower is recorded as non-cooperative, so adverse developments cannot be answered as none identified."
+    },
+    {
+      "id": "MGMT_VS_GOVERNANCE",
+      "when": {
+        "var": "governance_answer",
+        "op": "in",
+        "value": [
+          "C",
+          "D"
+        ]
+      },
+      "requires": {
+        "parameter": "MANAGEMENT_EXPERIENCE",
+        "option_not_in": [
+          "A"
+        ]
+      },
+      "severity": "medium",
+      "message": "Governance is answered as having identified weaknesses, so management cannot simultaneously be a strong and demonstrated track record."
+    }
+  ]
+}

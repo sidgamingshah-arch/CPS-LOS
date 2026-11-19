@@ -1,0 +1,111 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-10-27T00:00:00Z"
+    }
+  },
+  "data": {
+    "type": "lei-records",
+    "id": "549300PVNI7Q3KD81Z19",
+    "attributes": {
+      "lei": "549300PVNI7Q3KD81Z19",
+      "entity": {
+        "legalName": {
+          "name": "PELLUCID VANE INDUSTRIES, INC.",
+          "language": "en"
+        },
+        "otherNames": [],
+        "transliteratedOtherNames": [],
+        "legalAddress": {
+          "language": "en",
+          "addressLines": [
+            "7 Fenwick Yard"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "LEEDS",
+          "region": null,
+          "country": "US",
+          "postalCode": "LS1 4QT"
+        },
+        "headquartersAddress": {
+          "language": "en",
+          "addressLines": [
+            "7 Fenwick Yard"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "LEEDS",
+          "region": null,
+          "country": "US",
+          "postalCode": "LS1 4QT"
+        },
+        "registeredAt": {
+          "id": "RA000602",
+          "other": null
+        },
+        "registeredAs": "4471902",
+        "jurisdiction": "US-DE",
+        "category": "GENERAL",
+        "legalForm": {
+          "id": "B6ES",
+          "other": null
+        },
+        "associatedEntity": {
+          "lei": null,
+          "name": null
+        },
+        "status": "ACTIVE",
+        "expiration": {
+          "date": null,
+          "reason": null
+        },
+        "successorEntity": {
+          "lei": null,
+          "name": null
+        },
+        "successorEntities": [],
+        "creationDate": "2003-07-14T00:00:00Z",
+        "subCategory": null,
+        "otherAddresses": [],
+        "eventGroups": []
+      },
+      "registration": {
+        "initialRegistrationDate": "2014-02-03T09:12:44Z",
+        "lastUpdateDate": "2026-02-02T10:01:12Z",
+        "status": "ISSUED",
+        "nextRenewalDate": "2027-02-03T09:12:44Z",
+        "managingLou": "213800WAVVOPS85N2205",
+        "corroborationLevel": "FULLY_CORROBORATED",
+        "validatedAt": {
+          "id": "RA000602",
+          "other": null
+        },
+        "validatedAs": "4471902",
+        "otherValidationAuthorities": []
+      },
+      "bic": null,
+      "mic": null,
+      "ocid": null,
+      "spglobal": [],
+      "conformityFlag": "CONFORMING"
+    },
+    "relationships": {
+      "managing-lou": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PVNI7Q3KD81Z19/managing-lou"
+        }
+      },
+      "lei-issuer": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PVNI7Q3KD81Z19/lei-issuer"
+        }
+      }
+    },
+    "links": {
+      "self": "https://api.gleif.org/api/v1/lei-records/549300PVNI7Q3KD81Z19"
+    }
+  }
+}
