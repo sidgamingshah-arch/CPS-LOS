@@ -54,6 +54,12 @@ import java.util.TreeMap;
  * configured the model is handed that same composed body and instructed to re-word nothing factual
  * and to invent nothing; if it returns nothing usable the deterministic body stands, which is the
  * shipped default.</p>
+ *
+ * <p>That instruction is ENFORCED, not merely given: model output is discarded unless every quote
+ * that fitted the body budget survives it with BOTH its citation and its recorded rationale
+ * byte-identical. Checking only the citation would accept prose that keeps the provenance string
+ * while paraphrasing the named human's words underneath it — a new claim wearing a citation, which
+ * is precisely what "quote, never summarise" forbids.</p>
  */
 @Service
 public class RationaleSynthesisService {
@@ -318,12 +324,23 @@ public class RationaleSynthesisService {
         subject.put("segment", set.subject().segment());
         subject.put("sector", set.subject().sector());
         subject.put("facilityType", set.subject().facilityType());
+        // The canonical form the facility-type criterion actually compared under, and whether the
+        // published vocabulary was genuinely read — carried so a reviewer following a sentence back
+        // can see which comparison selected the evidence base, not just the authored name.
+        subject.put("facilityTypeCanonical", set.subject().facilityTypeCanonical());
+        subject.put("facilityTypeMatchBasis", set.subject().facilityTypeMatchBasis());
         subject.put("currency", set.subject().currency());
         subject.put("finalGrade", set.subject().finalGrade());
         subject.put("gradeBand", set.subject().gradeBand());
         subject.put("exposureFloor", set.subject().exposureFloor());
         subject.put("exposureCeiling", set.subject().exposureCeiling());
-        subject.put("ownApplicationsExcluded", set.subject().ownApplicationCount());
+        // SWEEP of the SAME mislabel the CriterionView carried: this key was `ownApplicationsExcluded`
+        // while the value is ownApplicationCount — every application of the client, the subject deal
+        // included, which was never a candidate and so was never excluded. Same defect, a different
+        // file, and here it is stamped onto the advisory entity's own traceability payload, where a
+        // reviewer following a sentence back reads it as the number of precedents the obligor filter
+        // removed. The count is what it is; the name now says so.
+        subject.put("ownApplicationsInScope", set.subject().ownApplicationCount());
         out.put("subject", subject);
         List<Map<String, Object>> quoteIndex = new ArrayList<>();
         for (Precedent p : set.precedents()) {
@@ -371,13 +388,26 @@ public class RationaleSynthesisService {
             if (!r.usable()) return null;
             String text = r.text().strip();
             if (text.isEmpty() || text.length() > SYNTHESIS_BUDGET) return null;
-            // A model that dropped a citation has dropped the thing that makes this quotable at all.
+            // A model that dropped a citation has dropped the thing that makes this quotable at all —
+            // and a model that KEPT every citation while re-wording the rationale under it is worse,
+            // because the credit file then carries a paraphrase presented under a citation to a named
+            // human's words. "Quote, never summarise into a new claim" is about the QUOTE, so the
+            // quote is checked too and not left to the system prompt's instruction. Both are required
+            // under the same condition: `compose` emits each quote's rationale and its citation in ONE
+            // block, so "the citation is in the deterministic body" means "this quote fitted the
+            // budget" for both halves, and an over-budget quote is skipped for both.
             for (Precedent p : set.precedents()) {
                 for (RationaleQuote q : p.quotes()) {
                     if (!deterministic.contains(q.citation())) continue;   // was over budget anyway
                     if (!text.contains(q.citation())) {
                         log.warn("precedent synthesis: model output dropped citation '{}' for {} - "
                                 + "keeping the deterministic body", q.citation(), subjectRef);
+                        return null;
+                    }
+                    if (!text.contains(q.rationale())) {
+                        log.warn("precedent synthesis: model output did not reproduce the recorded "
+                                + "rationale verbatim for {} ({} row {}) - keeping the deterministic "
+                                + "body", subjectRef, q.source(), q.rowId());
                         return null;
                     }
                 }
