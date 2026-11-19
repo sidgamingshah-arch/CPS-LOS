@@ -1384,9 +1384,19 @@ public class WorkflowEngine {
             }
             fromOrdinal = maxOrdinal;
         }
+        // AN OPEN APPROVAL GATE IS NOT SKIPPED OVER. Convening a committee moves the cursor onto its
+        // stage but leaves earlier stages open; completing one of those later used to look for the
+        // first PENDING stage only, step past the IN_PROGRESS gate, enter the stage beyond it (firing
+        // its entry hook) and let the lifecycle walk to COMPLETED while the committee was still
+        // voting. The cursor now stops on an open gate it would otherwise pass.
         WorkflowStageState next = null;
         for (WorkflowStageState s : all) {
-            if (s.getOrdinal() > fromOrdinal && "PENDING".equals(s.getStatus())) { next = s; break; }
+            if (s.getOrdinal() <= fromOrdinal) continue;
+            if (isOpenGate(s) && s != target) {
+                wf.setCurrentStageKey(s.getStageKey());
+                return new EnterResult(s, false);
+            }
+            if ("PENDING".equals(s.getStatus())) { next = s; break; }
         }
         if (next != null) {
             next.setStatus("IN_PROGRESS");
@@ -1398,7 +1408,20 @@ public class WorkflowEngine {
             fireStageEntryHook(applicationReference, next, actor);
             return new EnterResult(next, false);
         }
+        // ...and an instance does not COMPLETE while any approval gate on it is still open.
+        for (WorkflowStageState s : all) {
+            if (isOpenGate(s) && s != target) {
+                wf.setCurrentStageKey(s.getStageKey());
+                return new EnterResult(s, false);
+            }
+        }
         return new EnterResult(null, true);
+    }
+
+    /** An armed approval gate whose round is live (entered, not closed). */
+    private static boolean isOpenGate(WorkflowStageState s) {
+        return s.getApprovalQuorum() != null && s.getEnteredAt() != null
+                && ("IN_PROGRESS".equals(s.getStatus()) || "BLOCKED".equals(s.getStatus()));
     }
 
     /** Co-enter the PENDING siblings of a stage that belongs to a parallel group (no-op otherwise). */

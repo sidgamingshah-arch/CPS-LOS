@@ -577,5 +577,30 @@ check("BOTH DIRECTIONS: a CREDIT_COMMITTEE holder's vote lands (1 of 3)",
       ok4["approvals"] == 1 and ok4["quorum"] == 3, str((ok4.get("approvals"), ok4.get("quorum"))))
 
 
+print("== 7j. The cursor never leapfrogs an open gate ==")
+GAPP5 = f"GATE-APP5-{SUF}"
+must(*call("POST", "/workflow/api/workflow/instances",
+           {"applicationReference": GAPP5, "jurisdiction": JUR2, "segment": SEG2}, actor="rm.user"),
+     "materialise GAPP5")
+must(*open_gate(GAPP5, "BOARD", 2, PROPOSER, CONVENER), "convene BOARD while the lifecycle is at PREP")
+for key in ("PREP", "PAR_X", "PAR_Y"):
+    st, adv = call("POST", f"/workflow/api/workflow/instances/{GAPP5}/advance",
+                   {"stageKey": key, "note": "pre-board work"}, actor=CONVENER)
+    must(st, adv, f"advance {key} with the board convened")
+by7, inst7 = view(GAPP5)
+check("completing the stages BEFORE an open gate stops the cursor ON the gate — it does not enter"
+      " the stage beyond it while the committee is still voting",
+      by7["AFTER"]["status"] == "PENDING" and by7["BOARD"]["status"] == "IN_PROGRESS"
+      and inst7.get("currentStageKey") == "BOARD",
+      f"AFTER={by7['AFTER']['status']} BOARD={by7['BOARD']['status']} cursor={inst7.get('currentStageKey')}")
+must(*approve(GAPP5, "BOARD", A1), "board vote 1")
+must(*approve(GAPP5, "BOARD", A2), "board vote 2")
+by7b, inst7b = view(GAPP5)
+check("BOTH DIRECTIONS: once the quorum is met the cursor moves past the gate as before",
+      by7b["BOARD"]["status"] == "COMPLETE" and by7b["AFTER"]["status"] == "IN_PROGRESS"
+      and inst7b.get("currentStageKey") == "AFTER",
+      f"BOARD={by7b['BOARD']['status']} AFTER={by7b['AFTER']['status']} cursor={inst7b.get('currentStageKey')}")
+
+
 print(f"\n==== workflow-engine e2e: {PASS} passed, {FAIL} failed ====")
 sys.exit(1 if FAIL else 0)
