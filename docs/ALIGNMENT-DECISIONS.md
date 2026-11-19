@@ -120,3 +120,5 @@ Blockers found in the products themselves, to be fixed upstream or with a thin s
 - Auto-scoring only accepts requests from localhost and uses session-cookie sign-in with CSRF.
 - AI CAM's gateway uses port 8080, which is Helix's.
 - None of the three accepts Helix's user identity, so each records a service account. Helix's own audit trail keeps the named human.
+
+- **Auto-scoring's configuration engine → PD modelling (owner, 2026-11-19).** Auto-scoring's configuration engine, the governed authoring of model structure, weights, grade scale and grade-to-PD calibration, is brought in for PD modelling in CPS. Read together with the "answers only" decision, CPS's deterministic engine still computes the grade and PD of record. The configuration engine becomes where the PD model is authored and versioned. Design in progress: how a published configuration enters CPS's governed MODEL_DEFINITION / RATING_PD_MAP under maker-checker and dual sign-off, and how the version is pinned on every rating.
