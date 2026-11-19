@@ -47,6 +47,7 @@ For a live call, act on a **fresh** subject: a new deal or a new document, or cl
 
 | # | Screen (nav) | Do this | AI does | Human does | Point to |
 |---|---|---|---|---|---|
+| 0 | **Counterparties → + New**, then **Deals → new application** | Upload the incorporation/KYC document to pre-fill the borrower; create it; run screening and verify KYC (`compliance.officer`); then create the application | Reads legal name, CIN and address from the document | Reviews the pre-filled form and creates the borrower; signs off KYC | AI pre-fills, a human creates. Full field values are in `docs/demo-case/README.md` steps 1–2 |
 | 1 | **Doc Intelligence** | Pick a deal, upload a financial statement, click Extract | Classifies the document; extracts fields with confidence and the source-page citation | **Confirm** or **Reject** each extraction. Confirming drafts an *unconfirmed* spread | "Advisory until an analyst confirms": the spread still needs its own confirm on **Financial Spreading** |
 | 2 | **Borrower Groups** | Ask for a group suggestion on an obligor | Proposes a parent group and fuzzy-matched siblings | Tags the group (or doesn't) | AI suggests; only a human creates the link |
 | 3 | **Risk Lab** | Pick a deal → **Governance (RAG)** tab, then **Macro** tab | Statistical RAG band and a macro-stress PD overlay | — | The **GovSplit**: AI advisory on the left, authoritative grade on the right, marked **● GRADE / PD PRESERVED** |
