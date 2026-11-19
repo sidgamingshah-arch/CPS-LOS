@@ -21,10 +21,10 @@ assertion now fails on the old behaviour; everything else is listed as open, wit
 
 | # | Finding | Disposition |
 |---|---|---|
-| D-1 | Equal ordinals surfaced, but equal registration DATES (neither side ranked) still read CLEAN on a strict `isBefore` — the ordinary consortium / pari-passu case. | **Fixed** `<d-fix>`: a same-day third-party charge is a PRIOR finding naming the tie; a strictly later one still reads clean. |
-| D-2 | The ladder compared aggregates (best ordinal, earliest date across ALL third-party charges), so adding a harmless junior charge could hide an undated or unranked one. Not monotone. | **Fixed** `<d-fix>`: every third-party charge must be shown to rank behind the bank on its own ordinal or date; the first that cannot be is the finding. |
-| D-3 | A statusless answer whose charge list held only `null` was derived as SEARCHED, mapped to zero entries, and counted as a clean search. | **Fixed** `<d-fix>`: SEARCHED is derived only from a non-null charge. |
-| D-4 | A third-party ordinal published as 0 was discarded in the connector, the dates answered CLEAN, and the basis said "no registry ranking published". | **Fixed** `<d-fix>`: the ordinal is kept as published; a non-positive third-party ordinal is not comparable and surfaces. |
+| D-1 | Equal ordinals surfaced, but equal registration DATES (neither side ranked) still read CLEAN on a strict `isBefore` — the ordinary consortium / pari-passu case. | **Fixed** `a29fa86`: a same-day third-party charge is a PRIOR finding naming the tie; a strictly later one still reads clean. |
+| D-2 | The ladder compared aggregates (best ordinal, earliest date across ALL third-party charges), so adding a harmless junior charge could hide an undated or unranked one. Not monotone. | **Fixed** `a29fa86`: every third-party charge must be shown to rank behind the bank on its own ordinal or date; the first that cannot be is the finding. |
+| D-3 | A statusless answer whose charge list held only `null` was derived as SEARCHED, mapped to zero entries, and counted as a clean search. | **Fixed** `a29fa86`: SEARCHED is derived only from a non-null charge. |
+| D-4 | A third-party ordinal published as 0 was discarded in the connector, the dates answered CLEAN, and the basis said "no registry ranking published". | **Fixed** `a29fa86`: the ordinal is kept as published; a non-positive third-party ordinal is not comparable and surfaces. |
 
 All four: `e2e_collateral_inbound` §8c (199/0), on a new deal so the existing coverage arithmetic is
 undisturbed, with a strictly-later control. **D majors still open:** the word-boundary holder match
