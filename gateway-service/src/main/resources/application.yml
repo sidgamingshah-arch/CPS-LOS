@@ -75,6 +75,27 @@ spring:
                 - Path=/workflow/**
               filters:
                 - StripPrefix=1
+            # Built-in Python modules (modules/*): FinExtract, AI CAM, Auto-scoring. Each is a CPS
+            # service like the Java ones; when one is down, the owning Java service falls back to its
+            # labelled built-in path, so these routes 503 rather than break a deal.
+            - id: finextract-module
+              uri: ${FINEXTRACT_SERVICE_URL:http://localhost:8091}
+              predicates:
+                - Path=/finextract/**
+              filters:
+                - StripPrefix=1
+            - id: aicam-module
+              uri: ${AICAM_SERVICE_URL:http://localhost:8092}
+              predicates:
+                - Path=/aicam/**
+              filters:
+                - StripPrefix=1
+            - id: autoscoring-module
+              uri: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/autoscoring/**
+              filters:
+                - StripPrefix=1
 
 management:
   endpoints:

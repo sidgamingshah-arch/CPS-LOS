@@ -42,8 +42,27 @@ for svc in counterparty-service origination-service risk-service decision-servic
   start "$svc" "${SERVICES[$svc]}"
 done
 
+# Built-in Python modules (FinExtract :8091, AI CAM :8092, Auto-scoring :8093). Optional at
+# start-up: a module that fails to start leaves its owning Java service on the labelled offline
+# fallback, so the platform still comes up. Set HELIX_SKIP_MODULES=1 to skip them.
+if [ "${HELIX_SKIP_MODULES:-0}" != "1" ]; then
+  for m in finextract ai-cam autoscoring; do
+    if [ -x "modules/$m/cps-run.sh" ]; then
+      HELIX_DATA_DIR="${HELIX_DATA_DIR:-$(pwd)/data}" "modules/$m/cps-run.sh" start >/tmp/cps-$m-start.log 2>&1 &
+    fi
+  done
+fi
+
 echo "All services launching. Waiting for health..."
 for port in 8081 8082 8083 8084 8085 8086 8087 8088 8089 8080; do
   curl -s --retry 60 --retry-connrefused --retry-delay 1 "http://localhost:$port/actuator/health" >/dev/null && echo "  :$port UP"
 done
+if [ "${HELIX_SKIP_MODULES:-0}" != "1" ]; then
+  for m in finextract ai-cam autoscoring; do
+    [ -x "modules/$m/cps-run.sh" ] || continue
+    up=0
+    for i in $(seq 1 90); do "modules/$m/cps-run.sh" health >/dev/null 2>&1 && { up=1; break; }; sleep 1; done
+    [ "$up" = 1 ] && echo "  module $m UP" || echo "  module $m NOT running — its built-in offline fallback is in use (see /tmp/cps-$m-start.log)"
+  done
+fi
 echo "Helix is up. Gateway at http://localhost:8080"
