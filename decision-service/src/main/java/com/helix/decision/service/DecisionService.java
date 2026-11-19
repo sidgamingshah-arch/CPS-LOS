@@ -11,6 +11,7 @@ import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CreditInputsDto;
 import com.helix.decision.client.UpstreamClient.RiskSummaryDto;
 import com.helix.decision.client.UpstreamClient.RulePackDto;
+import com.helix.decision.dto.Dtos.ConditionSpec;
 import com.helix.decision.dto.Dtos.DecisionRequest;
 import com.helix.decision.entity.CommitteeVote;
 import com.helix.decision.entity.CreditDecision;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -205,7 +207,7 @@ public class DecisionService {
         decision.setDissent(req.dissent());
         decision.setStatus("DECIDED");
         CreditDecision saved = decisions.save(decision);
-        materialiseConditions(reference, outcome, req, actor);
+        materialiseConditions(reference, outcome, req.conditionsPrecedent(), actor);
 
         audit.human(actor, "DECISION_RECORDED", "Application", reference,
                 "%s by %s (%s; claimed %s)".formatted(outcome, actor, qualifyingRole, req.role()),
@@ -294,17 +296,37 @@ public class DecisionService {
      * and the CP register.</p>
      *
      * <h2>The seam this leaves</h2>
-     * <p>The engine commit and this transaction are two commits, so a crash between them can leave a
-     * vote recorded in the engine and the finalisation lost here. That window is closed by reading
-     * the gate FIRST: a gate already at quorum whose decision is still PENDING_APPROVAL is finalised
-     * from the engine's state rather than requiring another vote that nobody owes.</p>
+     * <p>The engine commit and this transaction are two commits, so a crash between them — or a
+     * response timeout after the engine has committed, which {@link ApprovalGateClient} reports as a
+     * 502 and this transaction rolls back on — can leave a vote recorded in the engine and the
+     * finalisation lost here. That window is closed by reading the gate FIRST: a gate already at
+     * quorum whose decision is still PENDING_APPROVAL is finalised from the engine's state rather than
+     * requiring another vote that nobody owes.</p>
+     *
+     * <p>That CONVERGENCE finalisation is not the caller's act and takes nothing from the caller's
+     * request. Whoever calls next is merely the trigger — possibly a member who meant to DECLINE, or
+     * one retrying a vote that timed out — so: the instance must still be live (ACTIVE or COMPLETED;
+     * a quorum met on a WITHDRAWN deal sanctions nothing); the router may not trigger it; the round
+     * must honour this decision's routing ({@link #requireRoundHonoursDecision}); a non-approving
+     * request is REFUSED rather than turned into the committee's approval; and the outcome, the
+     * rationale, the free-text conditions and the structured conditions of sanction all come from the
+     * engine's round, exactly as the lost finalisation would have recorded them. It is stamped as a
+     * SYSTEM convergence naming the caller as the requester, never as the caller's human act.</p>
      */
     private CreditDecision castCommitteeVote(String reference, CreditDecision decision, DecisionRequest req,
                                              DecisionOutcome outcome, String qualifyingRole, String actor) {
         String stageKey = decision.getApprovalGateStageKey();
         if (stageKey == null) {
-            // The gate was never armed (the engine was unreachable when the deal was routed). Arm it
-            // now — openApprovalGate is idempotent, so this is a repair, not a second committee.
+            // A committee decision with no gate stage key was routed BEFORE the committee's state
+            // moved into the engine. Today's routing cannot produce one: initiate() is @Transactional
+            // and fail-loud, so it returns a routed committee deal WITH a live gate or rolls back.
+            // (This comment used to say the null meant "the engine was unreachable when the deal was
+            // routed" and that arming a gate here was "a repair, not a second committee". Neither was
+            // true: the only real case is a pre-engine committee still in flight, and for one that
+            // already holds votes a fresh gate IS a second committee.)
+            requireNoPreEngineVotes(decision);
+            // Nothing is on the local ledger, so arming the gate now drops no vote and lets nobody
+            // vote twice — it is the gate today's routing would have armed.
             CreditInputsDto inputs = upstream.creditInputs(reference);
             stageKey = convene(reference, inputs.jurisdiction(), inputs.segment(),
                     decision.getQuorumRequired(), decision.getRoutedBy(), actor);
@@ -314,10 +336,15 @@ public class DecisionService {
 
         ApprovalGateClient.GateView before = gates.gate(reference, stageKey);
         if (before.armed() && before.satisfied()) {
-            // Convergence repair (see the class note above): the engine already holds a met quorum
+            // Convergence repair (see the method note above): the engine already holds a met quorum
             // while this decision is still PENDING_APPROVAL, so the finalisation — not another vote —
-            // is what is missing. Finalise from the engine's own round.
-            //
+            // is what is missing. Finalise from the engine's own round, and only from it.
+            String instanceStatus = before.instanceStatus();
+            if (!"ACTIVE".equals(instanceStatus) && !"COMPLETED".equals(instanceStatus)) {
+                throw ApiException.conflict("The lifecycle for " + reference + " is " + instanceStatus
+                        + " — the committee quorum met on " + stageKey + " cannot finalise a credit"
+                        + " decision on a deal that is no longer live; the decision stays PENDING_APPROVAL");
+            }
             // This branch never reaches the engine's recordApproval, so the engine's router
             // exclusion does not run here; it is applied locally instead. The round itself is
             // re-validated in finaliseFromGate — a satisfied flag is not taken on trust.
@@ -325,12 +352,12 @@ public class DecisionService {
                 throw ApiException.forbiddenAutonomy("'" + actor + "' routed this deal and cannot"
                         + " also finalise its committee");
             }
-            return finaliseFromGate(reference, decision, before, req, actor, true);
+            return finaliseFromGate(reference, decision, before, outcome, null, actor, true);
         }
 
         ApprovalGateClient.GateView gate = gates.recordApproval(reference, stageKey, outcome.name(),
                 qualifyingRole, req.rationale(), req.conditions(), actor);
-        projectAcceptedVote(reference, decision, gate, outcome, qualifyingRole, req, actor);
+        CommitteeVote mine = projectAcceptedVote(reference, decision, gate, outcome, qualifyingRole, req, actor);
         audit.human(actor, "COMMITTEE_VOTE_CAST", "Application", reference,
                 "%s vote by %s (%s)".formatted(outcome, actor, qualifyingRole),
                 Map.of("outcome", outcome.name(), "voter", actor, "role", qualifyingRole,
@@ -351,7 +378,30 @@ public class DecisionService {
             }
             return decision;   // quorum not yet met — still PENDING_APPROVAL
         }
-        return finaliseFromGate(reference, decision, gate, req, actor, false);
+        return finaliseFromGate(reference, decision, gate, outcome, mine, actor, false);
+    }
+
+    /**
+     * A pre-engine committee decision still in flight keeps its round on the LOCAL ledger: those
+     * {@code CommitteeVote} rows (no {@code engineApprovalId}) are the only record of the votes cast.
+     * Arming an engine gate for it would start that gate at zero — the votes would drop off the
+     * sanction record ({@code votes(..)} would switch to the empty engine round) and, because the
+     * engine cannot see them, every member who had voted could vote again. Neither is acceptable, and
+     * the engine has no governed way to receive votes cast by other principals, so the round is not
+     * continued at all: the decision keeps its recorded votes, readable as before, and the deal is
+     * re-routed to convene a committee in the engine. Re-routing creates a NEW decision; nothing of
+     * this one's round carries over to it, because its votes are keyed to this decision.
+     */
+    private void requireNoPreEngineVotes(CreditDecision decision) {
+        long recorded = votes.countByDecisionId(decision.getId());
+        if (recorded > 0) {
+            throw ApiException.conflict("Decision #" + decision.getId() + " is a committee round recorded"
+                    + " before the committee moved into the workflow engine: it holds " + recorded
+                    + " vote(s) on the local ledger that an engine gate cannot see. Arming a gate now would"
+                    + " start it at zero, drop those votes off the sanction record and let their members vote"
+                    + " again, so this round cannot be continued — its votes stay on this decision's record;"
+                    + " re-route the deal to convene the committee in the engine");
+        }
     }
 
     /**
@@ -369,11 +419,17 @@ public class DecisionService {
      * also recoverable by construction: the engine has already accepted the vote, so if this was the
      * quorum-meeting vote the gate reads satisfied while the decision reads PENDING_APPROVAL, which
      * is exactly the state {@link #castCommitteeVote}'s convergence branch finalises on the next
-     * call. The residue is at worst one missing precedent quote, never a missing vote.</p>
+     * call. The residue is a missing precedent quote and — because the engine's row has no column for
+     * them — the structured conditions of sanction that vote carried; never a missing vote. The
+     * finalisation's audit event names every round approval with no local record, so that residue is
+     * on the trail rather than silent.</p>
+     *
+     * <p>The vote's structured conditions of sanction are recorded HERE, verbatim, because this row
+     * is the only place they can live (see {@link CommitteeVote#getConditionsPrecedent()}).</p>
      */
-    private void projectAcceptedVote(String reference, CreditDecision decision,
-                                     ApprovalGateClient.GateView gate, DecisionOutcome outcome,
-                                     String qualifyingRole, DecisionRequest req, String actor) {
+    private CommitteeVote projectAcceptedVote(String reference, CreditDecision decision,
+                                              ApprovalGateClient.GateView gate, DecisionOutcome outcome,
+                                              String qualifyingRole, DecisionRequest req, String actor) {
         ApprovalDto mine = null;
         for (ApprovalDto a : gate.approvalsOrEmpty()) {
             if (a.approver() != null && a.approver().equalsIgnoreCase(actor)) mine = a;
@@ -392,19 +448,56 @@ public class DecisionService {
         projection.setDissent(mine != null ? !mine.approving()
                 : !(outcome == DecisionOutcome.APPROVE || outcome == DecisionOutcome.CONDITIONAL_APPROVE));
         projection.setEngineApprovalId(mine == null ? null : mine.id());
-        votes.save(projection);
+        List<Map<String, Object>> specs = new ArrayList<>();
+        if (req.conditionsPrecedent() != null) {
+            for (ConditionSpec s : req.conditionsPrecedent()) {
+                if (s != null) specs.add(specToMap(s));
+            }
+        }
+        projection.setConditionsPrecedent(specs);
+        return votes.save(projection);
     }
 
     /**
-     * Finalise a committee decision from the ENGINE's round: the outcome, the approving count and
-     * the aggregated conditions all come from the gate's recorded approvals, so this service holds
-     * no second opinion about whether the committee approved.
+     * Finalise a committee decision from the ENGINE's round, and from nothing else.
+     *
+     * <p>The outcome, the approving count, the rationale, the free-text conditions and the structured
+     * conditions of sanction all come from the gate's recorded round, so this service holds no second
+     * opinion about what the committee decided — and the result is the same whether the finalisation
+     * runs on the quorum-meeting vote ({@code convergence=false}) or later, from a round whose
+     * finalisation was lost ({@code convergence=true}):</p>
+     * <ul>
+     *   <li>the rationale is the quorum-meeting approval's own (the last approving vote of the round),
+     *       which is exactly what the vote path has always recorded — so a convergence no longer
+     *       writes a caller's text, or a placeholder, where the committee's rationale belongs;</li>
+     *   <li>the structured conditions of sanction are the union of those carried by EVERY approving
+     *       vote in the round (they were the closing caller's alone, so an earlier member's
+     *       CONDITIONAL_APPROVE could finalise with its conditions in no register at all);</li>
+     *   <li>the round's entry stamp is recorded as the DECIDING round, so the sanction record is
+     *       read from it later even after a send-back has emptied the stage's current round.</li>
+     * </ul>
+     *
+     * @param requestedOutcome the outcome the caller asked for. On the vote path it is the vote just
+     *                         recorded; on the convergence path it was never recorded anywhere, and a
+     *                         non-approving one is refused here rather than overridden.
+     * @param closingVote      the local projection of the quorum-meeting vote (vote path only).
      */
     private CreditDecision finaliseFromGate(String reference, CreditDecision decision,
-                                            ApprovalGateClient.GateView gate, DecisionRequest req,
-                                            String actor, boolean convergence) {
+                                            ApprovalGateClient.GateView gate, DecisionOutcome requestedOutcome,
+                                            CommitteeVote closingVote, String actor, boolean convergence) {
         List<ApprovalDto> round = gate.approvalsOrEmpty();
         requireRoundHonoursDecision(reference, decision, gate, round);
+        if (convergence && !approves(requestedOutcome)) {
+            // The caller is not casting a vote — the round closed before they acted — so a DECLINE or
+            // REFER cannot be recorded on it. Turning it into "APPROVE by COMMITTEE" (what this branch
+            // used to do, with the dissenter on the trail as the finaliser) would record the opposite of
+            // what they asked for. Refuse; an approving request, or the next member's, finalises.
+            throw ApiException.conflict("The committee round on " + gate.stageKey() + " already closed at an"
+                    + " approving quorum (" + gate.approvals() + " of " + gate.quorum() + ") before this "
+                    + requestedOutcome + " was submitted — a " + requestedOutcome + " cannot be cast on a"
+                    + " closed round and will not be converted into the committee's approval; the decision"
+                    + " stays PENDING_APPROVAL until it is finalised from that round");
+        }
         boolean anyConditional = round.stream()
                 .anyMatch(a -> a.approving()
                         && DecisionOutcome.CONDITIONAL_APPROVE.name().equals(a.outcome()));
@@ -416,27 +509,56 @@ public class DecisionService {
                 for (String c : a.conditions()) if (!aggregated.contains(c)) aggregated.add(c);
             }
         }
+        ApprovalDto quorumMeeting = null;
+        for (ApprovalDto a : round) {
+            if (a.approving()) quorumMeeting = a;     // id order — the last approving vote closed the round
+        }
+        RoundConditions sanction = structuredConditionsOfRound(decision, round, closingVote);
+
         decision.setOutcome(finalOutcome.name());
         decision.setDeciderRole(decision.getRequiredAuthority());
         decision.setDecidedBy("COMMITTEE");
         decision.setDecidedAt(Instant.now());
-        // On the convergence path the caller cast no vote — the committee had already decided — so
-        // their request text is not the committee's rationale and is not recorded as if it were.
-        decision.setRationale(convergence
-                ? "Finalised from the committee's already-met quorum (convergence repair, requested by "
-                        + actor + ")"
-                : req.rationale());
+        decision.setRationale(quorumMeeting == null ? null : quorumMeeting.rationale());
         decision.setConditions(aggregated);
+        decision.setDecidingEntryStamp(gate.entryStamp());
         decision.setStatus("DECIDED");
         CreditDecision saved = decisions.save(decision);
-        materialiseConditions(reference, finalOutcome, req, actor);
+        materialiseConditions(reference, finalOutcome, sanction.specs(), convergence ? "system" : actor);
 
-        audit.human(actor, "COMMITTEE_QUORUM_MET", "Application", reference,
-                "%s by committee — %d approving vote(s) met quorum %d".formatted(
-                        finalOutcome, gate.approvals(), gate.quorum()),
-                Map.of("outcome", finalOutcome.name(), "approvals", gate.approvals(),
-                        "quorum", gate.quorum(), "authority", decision.getRequiredAuthority(),
-                        "gateStageKey", gate.stageKey() == null ? "" : gate.stageKey()));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("outcome", finalOutcome.name());
+        detail.put("approvals", gate.approvals());
+        detail.put("quorum", gate.quorum());
+        detail.put("authority", decision.getRequiredAuthority());
+        detail.put("gateStageKey", gate.stageKey() == null ? "" : gate.stageKey());
+        detail.put("decidingEntryStamp", gate.entryStamp());
+        detail.put("structuredConditions", sanction.specs().size());
+        detail.put("approvalsWithoutLocalRecord", sanction.approvalsWithoutLocalRecord());
+        if (convergence) {
+            // NOT the caller's human act: the committee's humans acted in the engine (their votes are
+            // on its trail, HUMAN), and nothing of the caller's request is applied. The caller is named
+            // as the requester so the trail still says who triggered the repair.
+            detail.put("convergence", true);
+            detail.put("requestedBy", actor);
+            detail.put("requestedOutcome", requestedOutcome.name());
+            detail.put("callerRequestApplied", false);
+            audit.engine("COMMITTEE_QUORUM_MET", "Application", reference,
+                    ("%s by committee — finalised from the engine's already-met round (%d approving vote(s),"
+                            + " quorum %d; convergence repair requested by %s — the request's rationale and"
+                            + " conditions were not applied)%s").formatted(
+                            finalOutcome, gate.approvals(), gate.quorum(), actor,
+                            sanction.approvalsWithoutLocalRecord().isEmpty() ? ""
+                                    : "; approval(s) " + sanction.approvalsWithoutLocalRecord()
+                                    + " have no local record, so any structured conditions of sanction they"
+                                    + " carried were not recorded and must be added to the CP register"),
+                    detail);
+        } else {
+            audit.human(actor, "COMMITTEE_QUORUM_MET", "Application", reference,
+                    "%s by committee — %d approving vote(s) met quorum %d".formatted(
+                            finalOutcome, gate.approvals(), gate.quorum()),
+                    detail);
+        }
         // The same DECISION_RECORDED event the single-approver path emits, so downstream
         // audit consumers see a uniform finalisation marker.
         audit.human("COMMITTEE", "DECISION_RECORDED", "Application", reference,
@@ -465,6 +587,16 @@ public class DecisionService {
                     + "'; decision quorum " + decision.getQuorumRequired() + ", routed by '" + routedBy
                     + "') — the gate was re-armed outside the routing, so it cannot finalise the decision");
         }
+        // The round is recorded as THE deciding round by its entry stamp, so every approval in it must
+        // carry that stamp — a view whose rows came from different entries is not one round.
+        Long stamp = gate.entryStamp();
+        for (ApprovalDto a : round) {
+            if (stamp == null || a.entryStamp() != stamp) {
+                throw ApiException.conflict("The engine's approval gate on " + gate.stageKey() + " returned an"
+                        + " approval (#" + a.id() + ", entry " + a.entryStamp() + ") outside its current round"
+                        + " (entry " + stamp + ") — it cannot finalise the decision from a mixed round");
+            }
+        }
         int qualifying = 0;
         for (ApprovalDto a : round) {
             if (!a.approving()) continue;
@@ -489,6 +621,81 @@ public class DecisionService {
         return v == null || v.isBlank() ? null : v.toLowerCase(java.util.Locale.ROOT);
     }
 
+    private static boolean approves(DecisionOutcome o) {
+        return o == DecisionOutcome.APPROVE || o == DecisionOutcome.CONDITIONAL_APPROVE;
+    }
+
+    /** The deciding round's structured conditions of sanction, and the approvals that could not supply theirs. */
+    private record RoundConditions(List<ConditionSpec> specs, List<Long> approvalsWithoutLocalRecord) {
+    }
+
+    /**
+     * The union of the structured conditions of sanction carried by every APPROVING vote of the round
+     * (a dissent sanctions nothing, the same rule the single-approver path applies to its one outcome).
+     * Each vote's conditions are read from its local projection, matched to the engine row by
+     * {@code engineApprovalId} — never by voter name across rounds, because a projection from a round
+     * a send-back voided belongs to the same decision and the same voter, and its conditions are not
+     * this round's. An approving round entry with no matching projection is reported, not guessed.
+     */
+    private RoundConditions structuredConditionsOfRound(CreditDecision decision, List<ApprovalDto> round,
+                                                        CommitteeVote closingVote) {
+        Map<Long, CommitteeVote> byEngineId = new java.util.HashMap<>();
+        for (CommitteeVote v : votes.findByDecisionIdOrderByCastAtAsc(decision.getId())) {
+            if (v.getEngineApprovalId() != null) byEngineId.putIfAbsent(v.getEngineApprovalId(), v);
+        }
+        if (closingVote != null && closingVote.getEngineApprovalId() != null) {
+            byEngineId.put(closingVote.getEngineApprovalId(), closingVote);
+        }
+        List<ConditionSpec> specs = new ArrayList<>();
+        Set<String> seen = new java.util.HashSet<>();
+        List<Long> unrecorded = new ArrayList<>();
+        for (ApprovalDto a : round) {
+            if (!a.approving()) continue;
+            CommitteeVote v = a.id() == null ? null : byEngineId.get(a.id());
+            if (v == null && closingVote != null && closingVote.getEngineApprovalId() == null
+                    && a.approver() != null && a.approver().equalsIgnoreCase(closingVote.getVoter())) {
+                // The vote just accepted INTO THIS ROUND, whose engine id was not echoed back.
+                v = closingVote;
+            }
+            if (v == null) {
+                unrecorded.add(a.id());
+                continue;
+            }
+            if (v.getConditionsPrecedent() == null) continue;
+            for (Map<String, Object> m : v.getConditionsPrecedent()) {
+                if (m == null) continue;
+                ConditionSpec s = mapToSpec(m);
+                String key = String.valueOf(s.facilityRef()).trim().toUpperCase(java.util.Locale.ROOT) + "|"
+                        + String.valueOf(s.code()).trim().toUpperCase(java.util.Locale.ROOT) + "|"
+                        + String.valueOf(s.title()).trim();
+                if (seen.add(key)) specs.add(s);
+            }
+        }
+        return new RoundConditions(specs, unrecorded);
+    }
+
+    private static Map<String, Object> specToMap(ConditionSpec s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("facilityRef", s.facilityRef());
+        m.put("code", s.code());
+        m.put("title", s.title());
+        m.put("description", s.description());
+        m.put("mandatory", s.mandatory());
+        return m;
+    }
+
+    private static ConditionSpec mapToSpec(Map<String, Object> m) {
+        Object mandatory = m.get("mandatory");
+        return new ConditionSpec(str(m.get("facilityRef")), str(m.get("code")), str(m.get("title")),
+                str(m.get("description")),
+                mandatory == null ? null
+                        : mandatory instanceof Boolean b ? b : Boolean.valueOf(String.valueOf(mandatory)));
+    }
+
+    private static String str(Object o) {
+        return o == null ? null : String.valueOf(o);
+    }
+
     /** Reads the optional {@code require_coi_attestation} flag from the DOA_MATRIX pack (default false). */
     private static boolean coiRequired(RulePackDto doaPack) {
         if (doaPack == null || doaPack.payload() == null) return false;
@@ -507,13 +714,14 @@ public class DecisionService {
 
     /**
      * Materialises the decision's structured conditions of sanction into the CP register when the
-     * outcome approves (fully or conditionally). Inert unless {@code conditionsPrecedent} is supplied,
-     * so every existing caller is unaffected.
+     * outcome approves (fully or conditionally). Inert unless conditions are supplied, so every
+     * existing caller is unaffected. The single-approver path passes its request's conditions; a
+     * committee passes its deciding round's (see {@link #structuredConditionsOfRound}).
      */
-    private void materialiseConditions(String reference, DecisionOutcome outcome, DecisionRequest req, String actor) {
-        boolean approves = outcome == DecisionOutcome.APPROVE || outcome == DecisionOutcome.CONDITIONAL_APPROVE;
-        if (approves && req.conditionsPrecedent() != null && !req.conditionsPrecedent().isEmpty()) {
-            conditionsPrecedent.materializeFromDecision(reference, req.conditionsPrecedent(), actor);
+    private void materialiseConditions(String reference, DecisionOutcome outcome, List<ConditionSpec> specs,
+                                       String actor) {
+        if (approves(outcome) && specs != null && !specs.isEmpty()) {
+            conditionsPrecedent.materializeFromDecision(reference, specs, actor);
         }
     }
 
@@ -522,11 +730,13 @@ public class DecisionService {
      * contract ({@code voter} / {@code voterRole} / {@code voteOutcome} / {@code dissent} /
      * {@code castAt}); {@code source} says WHICH store the row came from, so engine-held and
      * pre-R3 locally-held rounds are never silently merged into one undifferentiated list.
+     * {@code roundEntryStamp} (additive) names the engine round an ENGINE row belongs to — the
+     * deciding round for a decided decision — and is null for a local row.
      */
     public record CommitteeVoteView(Long id, String applicationReference, Long decisionId, String voter,
                                     String voterRole, String voteOutcome, String rationale,
                                     List<String> conditions, boolean dissent, String castAt,
-                                    String source) {
+                                    String source, Long roundEntryStamp) {
     }
 
     /**
@@ -535,6 +745,15 @@ public class DecisionService {
      * unreachable engine therefore surfaces as a 502 from {@link ApprovalGateClient} rather than as
      * an empty list, because "no votes cast" and "the vote store could not be read" must not look
      * alike on a sanction record.
+     *
+     * <p><b>Which round.</b> A DECIDED committee decision's votes are the round that decided it, read
+     * from the engine's append-only history filtered to {@link CreditDecision#getDecidingEntryStamp()}.
+     * They used to be read from the gate's CURRENT round, which is scoped to the stage's present
+     * entry: a send-back to or past the approval stage after the decision re-enters the stage with a
+     * fresh, empty round, and the sanction record of a decision "by COMMITTEE" then read as no votes
+     * at all. A decision still in flight reads the current round — that is the round it is being
+     * voted in. A committee decision finalised before the deciding stamp was recorded (null) keeps the
+     * old reading, because nothing truthful says which round decided it.</p>
      */
     @Transactional(readOnly = true)
     public List<CommitteeVoteView> votes(String reference) {
@@ -544,10 +763,10 @@ public class DecisionService {
             // Gated decision -> the ENGINE is the system of record. The local committee_votes rows
             // for this decision are a read-model of exactly these approvals, so they are deliberately
             // NOT merged in here: emitting both would double every vote in the Committee Room.
-            for (ApprovalDto a : gates.gate(reference, d.getApprovalGateStageKey()).approvalsOrEmpty()) {
+            for (ApprovalDto a : roundOf(reference, d)) {
                 out.add(new CommitteeVoteView(a.id(), reference, d.getId(), a.approver(),
                         a.approverRole(), a.outcome(), a.rationale(), a.conditions(),
-                        !a.approving(), a.castAt(), "ENGINE"));
+                        !a.approving(), a.castAt(), "ENGINE", a.entryStamp()));
             }
             return out;
         }
@@ -557,9 +776,31 @@ public class DecisionService {
             out.add(new CommitteeVoteView(v.getId(), v.getApplicationReference(), v.getDecisionId(),
                     v.getVoter(), v.getVoterRole(), v.getVoteOutcome(), v.getRationale(),
                     v.getConditions(), v.isDissent(),
-                    v.getCastAt() == null ? null : v.getCastAt().toString(), "LOCAL_PRE_ENGINE"));
+                    v.getCastAt() == null ? null : v.getCastAt().toString(), "LOCAL_PRE_ENGINE", null));
         }
         return out;
+    }
+
+    /** The engine round a gated decision's sanction record is: its deciding round, else the current one. */
+    private List<ApprovalDto> roundOf(String reference, CreditDecision d) {
+        String stageKey = d.getApprovalGateStageKey();
+        Long stamp = d.getDecidingEntryStamp();
+        if (stamp == null) {
+            return gates.gate(reference, stageKey).approvalsOrEmpty();
+        }
+        List<ApprovalDto> round = new ArrayList<>();
+        for (ApprovalDto a : gates.history(reference, stageKey)) {
+            if (a.entryStamp() == stamp) round.add(a);
+        }
+        if (round.isEmpty()) {
+            // Finalisation requires at least a quorum of qualifying approvals in this round, so an
+            // empty deciding round means the engine's ledger no longer holds what decided the
+            // decision. Saying so beats an empty list, which a reader would take for "no votes cast".
+            throw ApiException.conflict("Decision #" + d.getId() + " was decided by the committee round entered"
+                    + " at " + stamp + " on " + stageKey + ", but the workflow engine's approval history holds"
+                    + " no approval for that round — the sanction record cannot be read back");
+        }
+        return round;
     }
 
     /**

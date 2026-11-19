@@ -16,6 +16,7 @@ import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * One committee member's vote on a credit decision routed to a COMMITTEE tier (PRD §8).
@@ -32,6 +33,15 @@ import java.util.List;
  * <p>Nothing in this table is ever consulted to decide whether a vote counts, whether a quorum is
  * met, or whether an actor may vote. If a projection row is ever missing, a precedent quote is
  * missing — a vote is not.</p>
+ *
+ * <p><b>One column here IS a record, not a projection:</b> {@link #conditionsPrecedent}. The
+ * engine's approval row carries free-text conditions only, so the structured conditions of sanction
+ * a member attached to their vote exist nowhere else. When a committee decision is finalised, the
+ * conditions materialised into the CP register are the union of these, taken from the projections
+ * of the APPROVING votes in the deciding round (matched by {@link #engineApprovalId}) — not from the
+ * request of whoever happened to trigger the finalisation. A round approval with no projection
+ * here (its local commit was lost, or it was cast directly at the engine) contributes no structured
+ * condition, and the finalisation's audit event names it.</p>
  */
 @Entity
 @Table(name = "committee_votes", indexes = {
@@ -79,6 +89,16 @@ public class CommitteeVote {
      */
     @Column(name = "engine_approval_id")
     private Long engineApprovalId;
+
+    /**
+     * The structured conditions of sanction this vote carried ({@code Dtos.ConditionSpec} fields as a
+     * JSON list: facilityRef / code / title / description / mandatory), recorded verbatim. NULL on
+     * rows written before the column existed — their structured conditions were never recorded, and
+     * an empty list would claim they had none. Not consulted for counting, quorum or membership.
+     */
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    @Column(name = "conditions_precedent", length = 4000)
+    private List<Map<String, Object>> conditionsPrecedent;
 
     @CreationTimestamp
     @Column(updatable = false)

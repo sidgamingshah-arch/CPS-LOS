@@ -72,11 +72,28 @@ public class CreditDecision {
      * The WORKFLOW stage that hosts this decision's multi-actor approval gate, set at routing time
      * for a committee tier. NULL for every single-approver tier and for every decision routed before
      * the committee's state moved into {@code WorkflowEngine} — and that null is load-bearing: it is
-     * what tells {@code votes(..)} to read the pre-engine local ledger instead of the engine, and
-     * what tells a vote on an un-gated committee deal to arm the gate first rather than assume one.
+     * what tells {@code votes(..)} to read the pre-engine local ledger instead of the engine. A
+     * committee decision with a null key that already holds local votes is never moved onto a fresh
+     * engine gate (that would drop those votes off its record and let their members vote again);
+     * only one with no recorded vote is armed on its first vote.
      */
     @Column(name = "approval_gate_stage_key", length = 40)
     private String approvalGateStageKey;
+
+    /**
+     * The engine round that DECIDED this committee decision: the gate stage's entry stamp
+     * ({@code enteredAt} as epoch millis, which every {@code WorkflowApproval} of that round carries
+     * as {@code entryStamp}), captured at finalisation.
+     *
+     * <p>Needed because the engine scopes a round to the stage's ENTRY, not to a decision: a
+     * send-back to or past the approval stage after the decision re-enters it with a fresh stamp and
+     * an empty round, and the decision's votes are then only in the engine's append-only history.
+     * {@code votes(..)} reads that history filtered to this stamp. NULL for every single-approver
+     * decision, every pre-engine committee decision, and every committee decision finalised before
+     * this column existed — the last of which keeps the old behaviour (the gate's current round).</p>
+     */
+    @Column(name = "deciding_entry_stamp")
+    private Long decidingEntryStamp;
 
     /** Named Stage-4 committee tier this deal routed to (from the DOA_MATRIX committee ladder). */
     @Column(length = 120)

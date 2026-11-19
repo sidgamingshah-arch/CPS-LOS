@@ -137,6 +137,21 @@ public class ApprovalGateClient {
     }
 
     /**
+     * Every approval ever recorded on the gate, superseded rounds included, in id order (the
+     * engine's append-only ledger). This — not {@link #gate} — is how a DECIDED committee decision's
+     * votes are read: {@link #gate} returns only the stage's CURRENT round, which a send-back to or
+     * past the stage empties after the decision has been taken. Fail-loud like every other read
+     * here: an unreadable history is a 502, never an empty list.
+     */
+    public List<ApprovalDto> history(String reference, String stageKey) {
+        ApprovalDto[] rows = call(() -> workflow.get()
+                .uri("/api/workflow/instances/{r}/approval-gates/{k}/history", reference, stageKey)
+                .retrieve().body(ApprovalDto[].class),
+                "read the approval history of " + stageKey + " for " + reference);
+        return rows == null ? List.of() : java.util.Arrays.asList(rows);
+    }
+
+    /**
      * Send the lifecycle back to the gate stage. Used only to re-convene a committee on a deal whose
      * gate stage already closed (a RE-ROUTE after an earlier approval): the engine's own vocabulary
      * for "this stage must be redone" is a send-back, and it is what voids the superseded round —

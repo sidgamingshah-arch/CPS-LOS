@@ -22,6 +22,14 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      unblock / send-back / withdraw / SLA act on the committee as on any other stage. These
      assertions check the gate from BOTH ends: the decision-service contract above is
      unchanged, and the engine really holds the state behind it.
+     3d-3g pin the committee to the ROUND that decides it: a decided committee's /votes is its
+     deciding round even after a send-back re-arms the gate (and the re-armed gate is fed by a
+     re-route, never by reopening the decided decision); a convergence finalisation (the gate at
+     quorum, the decision still pending) refuses a DECLINE, a withdrawn deal and the router, and
+     takes outcome / rationale / conditions from the engine's round, stamped SYSTEM; every approving
+     member's structured conditions of sanction reach the CP register, not only the closer's; and a
+     committee round recorded before the engine (planted in the live decision.db, because today's
+     API cannot produce one) is never restarted at zero on a fresh gate.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED (original payload re-authored + dual-signed) in a finally
@@ -30,7 +38,10 @@ other suite is perturbed. This suite is registered LAST in run_regression.
 """
 import copy
 import json
+import os
+import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -171,6 +182,22 @@ def restore_original_pack():
     did = draft["id"]
     call("POST", f"/config/api/rulepacks/{did}/signoff?control=policy", actor="policy.betty")
     call("POST", f"/config/api/rulepacks/{did}/signoff?control=model-risk", actor="modelrisk.carol")
+
+
+# ---- 3g's PRE-ENGINE fixture, routed BEFORE the committee pack is authored ----
+# A committee decision recorded before the committee moved into the engine has committee_mode=1, no
+# approval_gate_stage_key, local committee_votes rows with no engine id, and NO gate armed in the
+# engine. Today's API cannot produce that (route is fail-loud and always arms a gate for a committee
+# tier), so 3g plants it: these two deals are routed under the SEEDED single-approver pack — which
+# arms no gate — and 3g then flips their rows to a quorum-2 committee in the live decision.db.
+LEGACY_REF, _ = rated_deal("CMTL", committee_amount)
+LEGACY_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route", actor="credit.ops"),
+                     "route the pre-engine fixture (seeded pack, no gate)")
+LEGACY_ZERO_REF, _ = rated_deal("CMTZ", committee_amount)
+LEGACY_ZERO_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_ZERO_REF}/route", actor="credit.ops"),
+                          "route the zero-vote pre-engine fixture (seeded pack, no gate)")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DECISION_DB = os.path.join(os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data"), "decision.db")
 
 
 try:
@@ -430,6 +457,326 @@ try:
     check("the legitimate committee still decides after every refusal above (re-check is not a dead end)",
           fin["status"] == "DECIDED" and fin["outcome"] == "APPROVE" and fin["decidedBy"] == "COMMITTEE",
           str((fin.get("status"), fin.get("outcome"), fin.get("decidedBy"))))
+
+    def votes_of(ref):
+        st, vs = call("GET", f"/decision/api/decisions/{ref}/votes")
+        return st, (vs if isinstance(vs, list) else [])
+
+    def send_back(ref, to_stage, note):
+        return call("POST", f"/workflow/api/workflow/instances/{ref}/send-back",
+                    {"toStageKey": to_stage, "note": note}, actor="credit.ops")
+
+    def sanction_codes(ref):
+        st, reg = call("GET", f"/decision/api/cps/{ref}")
+        reg = must(st, reg, f"cp register of {ref}")
+        return sorted({c["code"] for c in reg if c.get("source") == "SANCTION"})
+
+    def trail(ref):
+        st, t = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+        return must(st, t, f"decision trail of {ref}")
+
+    # ============================================================ 3d. the sanction record is the DECIDING round
+    print("\n== 3d. A decided committee's votes are the round that DECIDED it, after any send-back ==")
+    # The engine scopes a round to the gate stage's ENTRY. /votes used to read the stage's CURRENT
+    # round, so a send-back to (or past) APPROVAL after the decision re-entered the stage with an empty
+    # round and the sanction record of a decision "by COMMITTEE" read as no votes at all.
+    vref, _ = rated_deal("CMTV", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{vref}/route", actor="credit.ops"), "route vref")
+    must(*call("POST", f"/decision/api/decisions/{vref}/decide", body, actor="cro"), "vref vote 1")
+    vdec = must(*call("POST", f"/decision/api/decisions/{vref}/decide", body, actor="credit.officer.bot"),
+                "vref vote 2")
+    vg = must(*gate_of(vref), "vref gate after quorum")
+    deciding = vg.get("entryStamp")
+    # The persisted row, read back — the decide RESPONSE serialises the in-memory instant at a finer
+    # precision than the column stores, so "untouched" below is compared against what was stored.
+    vstored = decision_of(vref)
+    check("non-vacuity: vref was DECIDED by COMMITTEE on a satisfied engine round with an entry stamp",
+          vdec["status"] == "DECIDED" and vdec["decidedBy"] == "COMMITTEE" and vg["satisfied"] is True
+          and isinstance(deciding, int), str((vdec.get("status"), vdec.get("decidedBy"), deciding)))
+    check("the decision records the round that DECIDED it (decidingEntryStamp == the gate's entry stamp)",
+          vdec.get("decidingEntryStamp") == deciding and deciding is not None,
+          str((vdec.get("decidingEntryStamp"), deciding)))
+    st, vv = votes_of(vref)
+    vids = sorted(v.get("id") for v in vv)
+    check("before any send-back: the two ENGINE votes, each naming the deciding round",
+          st == 200 and len(vv) == 2 and all(v.get("source") == "ENGINE"
+                                             and v.get("roundEntryStamp") == deciding for v in vv),
+          str([(v.get("voter"), v.get("source"), v.get("roundEntryStamp")) for v in vv]))
+
+    st, sb = send_back(vref, "APPROVAL", "Sanction to be re-examined after the decision")
+    must(st, sb, "send vref back to APPROVAL after the decision")
+    vg2 = must(*gate_of(vref), "vref gate after the send-back")
+    rearmed = vg2.get("entryStamp")
+    check("non-vacuity: the send-back RE-ARMED the gate on a fresh, EMPTY round (new entry, 0 of 2)",
+          vg2["armed"] is True and vg2["stageStatus"] == "IN_PROGRESS" and vg2["approvals"] == 0
+          and len(vg2.get("recordedApprovals") or []) == 0 and rearmed is not None and rearmed != deciding,
+          str({k: vg2.get(k) for k in ("armed", "stageStatus", "approvals", "entryStamp")}))
+    st, vv2 = votes_of(vref)
+    st_h, hist = call("GET", f"/workflow/api/workflow/instances/{vref}/approval-gates/APPROVAL/history")
+    hist_ids = sorted(a.get("id") for a in (hist if isinstance(hist, list) else [])
+                      if a.get("entryStamp") == deciding)
+    check("/votes on the DECIDED decision still returns the two votes that decided it — not the empty"
+          " current round — and they are exactly the engine history's rows for the deciding round",
+          st == 200 and len(vids) == 2 and sorted(v.get("id") for v in vv2) == vids == hist_ids
+          and all(v.get("source") == "ENGINE" and v.get("roundEntryStamp") == deciding for v in vv2),
+          f"HTTP {st}: {[(v.get('id'), v.get('voter')) for v in vv2]} vs {vids} / history {hist_ids}")
+
+    # The behaviour chosen for the re-armed gate: the DECIDED decision is NOT reopened by it (a
+    # send-back over a decided sanction is the engine saying "redo this stage"); the governed way
+    # forward is a RE-ROUTE, which convenes a NEW decision on the fresh round. Both directions.
+    st, r = call("POST", f"/decision/api/decisions/{vref}/decide", body, actor="credit.committee")
+    check("the re-armed gate does not reopen the DECIDED decision -> 409 'already decided'",
+          st == 409 and "already been decided" in str(r), f"{st} {r}")
+    vd = decision_of(vref)
+    check("...and the decided row is untouched (same id, outcome, decidedAt and deciding round)",
+          vd["id"] == vstored["id"] == vdec["id"] and vd["outcome"] == vstored["outcome"]
+          and vd["decidedAt"] == vstored["decidedAt"] and vd.get("decidingEntryStamp") == deciding,
+          str((vd.get("id"), vd.get("outcome"), vd.get("decidingEntryStamp"))))
+    rr = must(*call("POST", f"/decision/api/decisions/{vref}/route", actor="credit.ops"),
+              "re-route vref onto the re-armed gate")
+    check("a RE-ROUTE feeds the re-armed gate: a NEW committee decision, PENDING, on the APPROVAL gate",
+          rr["id"] != vdec["id"] and rr["status"] == "PENDING_APPROVAL" and rr["committeeMode"] is True
+          and rr.get("approvalGateStageKey") == "APPROVAL", str((rr.get("id"), rr.get("status"))))
+    st, nv = votes_of(vref)
+    check("the new decision starts with NO votes — the decided round is not carried over to it",
+          st == 200 and nv == [], str(nv))
+    must(*call("POST", f"/decision/api/decisions/{vref}/decide", body, actor="cro"), "vref re-route vote 1")
+    nfin = must(*call("POST", f"/decision/api/decisions/{vref}/decide", body, actor="credit.officer.bot"),
+                "vref re-route vote 2")
+    check("the new committee decides on the FRESH round and records that round as its deciding one",
+          nfin["status"] == "DECIDED" and nfin["decidedBy"] == "COMMITTEE"
+          and nfin.get("decidingEntryStamp") == rearmed,
+          str((nfin.get("status"), nfin.get("decidingEntryStamp"), rearmed)))
+    st, nv2 = votes_of(vref)
+    check("the new decision's sanction record is ITS round: two votes, none of them the earlier round's",
+          st == 200 and len(nv2) == 2 and all(v.get("roundEntryStamp") == rearmed for v in nv2)
+          and not ({v.get("id") for v in nv2} & set(vids)),
+          str([(v.get("id"), v.get("roundEntryStamp")) for v in nv2]))
+
+    # ============================================================ 3e. convergence takes nothing from the caller
+    print("\n== 3e. Convergence finalises from the engine's round — never from the caller's request ==")
+
+    def engine_vote_full(ref, actor, outcome, rationale, conditions):
+        return call("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates/APPROVAL/record",
+                    {"outcome": outcome, "rationale": rationale, "conditions": conditions}, actor=actor)
+
+    # Two ranked members vote directly at the engine (the same state a 502 after the engine committed
+    # the quorum-meeting vote leaves): the round is at quorum, the decision is still PENDING.
+    xref, xfac = rated_deal("CMTX", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{xref}/route", actor="credit.ops"), "route xref")
+    must(*engine_vote_full(xref, "cro", "CONDITIONAL_APPROVE", "cro: approve subject to the escrow",
+                           ["Escrow of the promoter infusion"]), "cro votes at the engine")
+    xg = must(*engine_vote_full(xref, "credit.officer.bot", "APPROVE",
+                                "bot: within appetite (the quorum-meeting vote)", []),
+              "credit.officer.bot votes at the engine")
+    check("non-vacuity: the engine round is at quorum on an ACTIVE lifecycle while the decision is PENDING",
+          xg["satisfied"] is True and xg["approvals"] == 2 and xg["quorum"] == 2
+          and xg["instanceStatus"] == "ACTIVE" and decision_of(xref)["status"] == "PENDING_APPROVAL",
+          str({k: xg.get(k) for k in ("satisfied", "approvals", "quorum", "instanceStatus")}))
+    st, r = call("POST", f"/decision/api/decisions/{xref}/decide",
+                 {"outcome": "DECLINE", "role": "CREDIT_COMMITTEE", "rationale": "I would have declined"},
+                 actor="credit.committee")
+    check("a DECLINE submitted after the round closed is REFUSED -> 409, not converted into an approval",
+          st == 409 and "will not be converted" in str(r), f"{st} {r}")
+    xd0 = decision_of(xref)
+    check("...the decision is still PENDING_APPROVAL with no outcome and no decider",
+          xd0["status"] == "PENDING_APPROVAL" and xd0.get("outcome") is None and xd0.get("decidedBy") is None,
+          str((xd0.get("status"), xd0.get("outcome"), xd0.get("decidedBy"))))
+
+    caller_req = {"outcome": "APPROVE", "role": "CREDIT_COMMITTEE",
+                  "rationale": "CALLER TEXT - this is not the committee's rationale",
+                  "conditions": ["CALLER-ONLY free-text condition"],
+                  "conditionsPrecedent": [{"facilityRef": xfac, "code": "COS-CALLER-ONLY",
+                                           "title": "A condition only the caller asked for", "mandatory": True}]}
+    st, xd = call("POST", f"/decision/api/decisions/{xref}/decide", caller_req, actor="credit.committee")
+    xd = must(st, xd, "an approving request finalises the converged round")
+    check("BOTH DIRECTIONS: an approving request finalises it as the COMMITTEE's, outcome from the round"
+          " (one CONDITIONAL vote -> CONDITIONAL_APPROVE)",
+          xd["status"] == "DECIDED" and xd["decidedBy"] == "COMMITTEE" and xd["outcome"] == "CONDITIONAL_APPROVE",
+          str((xd.get("status"), xd.get("decidedBy"), xd.get("outcome"))))
+    check("the rationale is the quorum-meeting vote's, from the engine round — not the caller's text",
+          xd.get("rationale") == "bot: within appetite (the quorum-meeting vote)", repr(xd.get("rationale")))
+    check("the free-text conditions are the round's, not the caller's",
+          xd.get("conditions") == ["Escrow of the promoter infusion"], str(xd.get("conditions")))
+    check("the converged decision records its deciding round",
+          xd.get("decidingEntryStamp") == xg.get("entryStamp") and xg.get("entryStamp") is not None,
+          str((xd.get("decidingEntryStamp"), xg.get("entryStamp"))))
+    check("the caller's structured condition of sanction was NOT materialised into the CP register",
+          "COS-CALLER-ONLY" not in sanction_codes(xref), str(sanction_codes(xref)))
+    xtrail = trail(xref)
+    xmet = [e for e in xtrail if e.get("eventType") == "COMMITTEE_QUORUM_MET"]
+    xdet = (xmet[0].get("detail") or {}) if xmet else {}
+    check("the finalisation is stamped a SYSTEM convergence (actor 'engine'), the caller named only as"
+          " the requester and their request marked not applied",
+          len(xmet) == 1 and xmet[0].get("actorType") == "SYSTEM" and xmet[0].get("actor") == "engine"
+          and xdet.get("convergence") is True and xdet.get("requestedBy") == "credit.committee"
+          and xdet.get("callerRequestApplied") is False,
+          str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in xmet]))
+    check("no finalisation or vote act is attributed to the caller as a HUMAN on this deal",
+          not [e for e in xtrail if e.get("actor") == "credit.committee"
+               and e.get("eventType") in ("COMMITTEE_QUORUM_MET", "DECISION_RECORDED", "COMMITTEE_VOTE_CAST")],
+          str([(e.get("eventType"), e.get("actor")) for e in xtrail]))
+    xround_ids = sorted(a.get("id") for a in (xg.get("recordedApprovals") or []))
+    check("the convergence names the round approvals with no local record (both were cast at the engine,"
+          " so any structured conditions they carried were never recorded)",
+          len(xround_ids) == 2 and sorted(xdet.get("approvalsWithoutLocalRecord") or []) == xround_ids,
+          str((xdet.get("approvalsWithoutLocalRecord"), xround_ids)))
+
+    # A quorum met on a WITHDRAWN deal sanctions nothing.
+    wref, _ = rated_deal("CMTW", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{wref}/route", actor="credit.ops"), "route wref")
+    must(*engine_vote(wref, "cro"), "cro votes at the engine on wref")
+    must(*engine_vote(wref, "credit.officer.bot"), "credit.officer.bot votes at the engine on wref")
+    must(*call("POST", f"/workflow/api/workflow/instances/{wref}/withdraw",
+               {"note": "deal pulled after the committee met"}, actor="credit.ops"), "withdraw wref")
+    wg = must(*gate_of(wref), "wref gate after the withdrawal")
+    check("non-vacuity: the engine still reports wref's round SATISFIED, on a WITHDRAWN lifecycle",
+          wg["satisfied"] is True and wg["instanceStatus"] == "WITHDRAWN",
+          str((wg.get("satisfied"), wg.get("instanceStatus"))))
+    st, r = call("POST", f"/decision/api/decisions/{wref}/decide", body, actor="credit.committee")
+    check("a quorum met on a WITHDRAWN deal does not finalise the credit decision -> 409 naming WITHDRAWN",
+          st == 409 and "WITHDRAWN" in str(r), f"{st} {r}")
+    wd = decision_of(wref)
+    check("...and the decision stays PENDING_APPROVAL with no outcome",
+          wd["status"] == "PENDING_APPROVAL" and wd.get("outcome") is None, str((wd.get("status"), wd.get("outcome"))))
+
+    # ============================================================ 3f. every approving member's conditions
+    print("\n== 3f. Every approving member's structured conditions of sanction are applied ==")
+    # They were materialised from the CLOSING voter's request alone, so an earlier member's
+    # CONDITIONAL_APPROVE could finalise with its conditions in no register at all.
+    kref, kfac = rated_deal("CMTK", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{kref}/route", actor="credit.ops"), "route kref")
+
+    def cos(code, title):
+        return [{"facilityRef": kfac, "code": code, "title": title, "mandatory": True}]
+
+    must(*call("POST", f"/decision/api/decisions/{kref}/decide",
+               {"outcome": "DECLINE", "role": "CREDIT_COMMITTEE", "rationale": "dissent on leverage",
+                "conditionsPrecedent": cos("COS-CMTE-DISSENT", "A dissenter's condition")},
+               actor="credit.committee"), "kref dissent")
+    k1 = must(*call("POST", f"/decision/api/decisions/{kref}/decide",
+                    {"outcome": "CONDITIONAL_APPROVE", "role": "CREDIT_COMMITTEE",
+                     "rationale": "approve on the first member's condition",
+                     "conditionsPrecedent": cos("COS-CMTE-FIRST", "First approving member's condition")},
+                    actor="cro"), "kref vote 1 (conditional)")
+    check("non-vacuity: after a dissent and one conditional approval the decision is still PENDING",
+          k1["status"] == "PENDING_APPROVAL", str(k1.get("status")))
+    k2 = must(*call("POST", f"/decision/api/decisions/{kref}/decide",
+                    {"outcome": "APPROVE", "role": "CREDIT_COMMITTEE", "rationale": "closing vote",
+                     "conditionsPrecedent": cos("COS-CMTE-CLOSER", "Closing member's condition")},
+                    actor="credit.officer.bot"), "kref vote 2 (closing)")
+    st, kv = votes_of(kref)
+    check("non-vacuity: the committee DECIDED CONDITIONAL_APPROVE on a round of three, one a dissent",
+          k2["status"] == "DECIDED" and k2["outcome"] == "CONDITIONAL_APPROVE" and len(kv) == 3
+          and [v.get("voter") for v in kv if v.get("dissent") is True] == ["credit.committee"],
+          str((k2.get("status"), k2.get("outcome"), [(v.get("voter"), v.get("dissent")) for v in kv])))
+    kcodes = sanction_codes(kref)
+    check("an EARLIER approving member's structured condition is materialised, not only the closer's",
+          "COS-CMTE-FIRST" in kcodes, str(kcodes))
+    check("BOTH DIRECTIONS: the closing member's condition is still materialised, and a dissent's sanctions"
+          " nothing — the register holds exactly the approving votes' conditions",
+          kcodes == ["COS-CMTE-CLOSER", "COS-CMTE-FIRST"], str(kcodes))
+
+    # ============================================================ 3g. a pre-engine round is never restarted
+    print("\n== 3g. A committee round recorded before the engine is never silently restarted at zero ==")
+    # THIS STATE CANNOT BE PRODUCED THROUGH TODAY'S API (route is fail-loud and always arms a gate for
+    # a committee tier), so it is PLANTED in the live decision.db: the two deals routed above under the
+    # seeded single-approver pack (no gate armed) are flipped to a quorum-2 committee, and one of them
+    # is given a local vote with no engine id — byte-for-byte the shape of a pre-engine round in flight.
+    # If the live database is not reachable from this harness the section is SKIPPED and says so; it
+    # is then NOT asserted on this run.
+    if not os.path.exists(DECISION_DB):
+        print(f"  SKIP  3g needs the live decision.db at {DECISION_DB} to plant the pre-engine state;"
+              " the pre-engine path is NOT asserted on this run")
+    else:
+        lid, zid = LEGACY_ROUTED["id"], LEGACY_ZERO_ROUTED["id"]
+        legacy_rationale = "Pre-engine local vote: approve"
+        conn = sqlite3.connect(DECISION_DB, timeout=30)
+        try:
+            planted = 0
+            for did, dref in ((lid, LEGACY_REF), (zid, LEGACY_ZERO_REF)):
+                planted += conn.execute(
+                    "UPDATE credit_decisions SET committee_mode = 1, quorum_required = 2"
+                    " WHERE id = ? AND application_reference = ? AND status = 'PENDING_APPROVAL'"
+                    " AND approval_gate_stage_key IS NULL AND committee_mode = 0", (did, dref)).rowcount
+            if planted == 2:
+                conn.execute(
+                    "INSERT INTO committee_votes (application_reference, decision_id, voter, voter_role,"
+                    " vote_outcome, rationale, conditions, dissent, engine_approval_id, cast_at)"
+                    " VALUES (?, ?, 'cro', 'CRO', 'APPROVE', ?, '[]', 0, NULL, ?)",
+                    (LEGACY_REF, lid, legacy_rationale, int(time.time() * 1000)))
+                conn.commit()
+            else:
+                conn.rollback()
+        finally:
+            conn.close()
+        check("non-vacuity: both fixture rows were routed single-approver (no gate) and planted as quorum-2"
+              " committees", planted == 2 and LEGACY_ROUTED.get("committeeMode") is False
+              and LEGACY_ROUTED.get("approvalGateStageKey") is None
+              and LEGACY_ZERO_ROUTED.get("approvalGateStageKey") is None,
+              f"planted={planted} routed={LEGACY_ROUTED.get('committeeMode')}")
+        ld = decision_of(LEGACY_REF)
+        st, lv = votes_of(LEGACY_REF)
+        lg = must(*gate_of(LEGACY_REF), "engine gate of the pre-engine fixture")
+        check("non-vacuity: the service reads it as a pre-engine committee in flight — committee, quorum 2,"
+              " no gate stage, one LOCAL_PRE_ENGINE vote by cro, and no gate armed in the engine",
+              ld["id"] == lid and ld["committeeMode"] is True and ld["quorumRequired"] == 2
+              and ld.get("approvalGateStageKey") is None and ld["status"] == "PENDING_APPROVAL"
+              and len(lv) == 1 and lv[0].get("voter") == "cro" and lv[0].get("source") == "LOCAL_PRE_ENGINE"
+              and lg["armed"] is False,
+              str((ld.get("committeeMode"), ld.get("approvalGateStageKey"),
+                   [(v.get("voter"), v.get("source")) for v in lv], lg.get("armed"))))
+
+        st, r = call("POST", f"/decision/api/decisions/{LEGACY_REF}/decide", body, actor="credit.officer.bot")
+        check("a new member's vote on a pre-engine round that HOLDS votes is refused -> 409 (no fresh gate"
+              " at zero)", st == 409 and "before the committee moved into the workflow engine" in str(r),
+              f"{st} {r}")
+        st, r = call("POST", f"/decision/api/decisions/{LEGACY_REF}/decide", body, actor="cro")
+        check("the member who already voted on the local ledger cannot vote again through an engine gate -> 409",
+              st == 409 and "before the committee moved into the workflow engine" in str(r), f"{st} {r}")
+        st, lv2 = votes_of(LEGACY_REF)
+        check("the recorded vote is still the sanction record, unchanged (never silently discarded)",
+              st == 200 and [(v.get("id"), v.get("voter"), v.get("source"), v.get("rationale")) for v in lv2]
+              == [(v.get("id"), v.get("voter"), v.get("source"), v.get("rationale")) for v in lv]
+              and lv2[0].get("rationale") == legacy_rationale,
+              str([(v.get("voter"), v.get("source")) for v in lv2]))
+        lg2 = must(*gate_of(LEGACY_REF), "engine gate after the refused votes")
+        ld2 = decision_of(LEGACY_REF)
+        check("...and neither attempt armed an engine gate or attached one to the decision",
+              lg2["armed"] is False and len(lg2.get("recordedApprovals") or []) == 0
+              and ld2.get("approvalGateStageKey") is None,
+              str((lg2.get("armed"), ld2.get("approvalGateStageKey"))))
+
+        # BOTH DIRECTIONS (1): the governed way forward is a re-route, which convenes in the engine.
+        lr = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route", actor="credit.ops"),
+                  "re-route the pre-engine fixture")
+        check("re-routing convenes the committee in the engine: a NEW decision on the APPROVAL gate",
+              lr["id"] != lid and lr["committeeMode"] is True and lr.get("approvalGateStageKey") == "APPROVAL",
+              str((lr.get("id"), lr.get("approvalGateStageKey"))))
+        lnv = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/decide", body, actor="cro"),
+                   "cro votes on the re-routed decision")
+        st, lv3 = votes_of(LEGACY_REF)
+        check("cro's vote lands on the NEW decision's engine round (1 of 2, PENDING)",
+              lnv["status"] == "PENDING_APPROVAL" and len(lv3) == 1 and lv3[0].get("voter") == "cro"
+              and lv3[0].get("source") == "ENGINE", str([(v.get("voter"), v.get("source")) for v in lv3]))
+        ro = sqlite3.connect(f"file:{DECISION_DB}?mode=ro", uri=True, timeout=30)
+        try:
+            kept = ro.execute("SELECT count(*) FROM committee_votes WHERE decision_id = ?"
+                              " AND engine_approval_id IS NULL", (lid,)).fetchone()[0]
+        finally:
+            ro.close()
+        check("the superseded pre-engine decision's local vote is still on file", kept == 1, str(kept))
+
+        # BOTH DIRECTIONS (2): a pre-engine committee with NO recorded vote is armed on its first vote.
+        zv = must(*call("POST", f"/decision/api/decisions/{LEGACY_ZERO_REF}/decide", body, actor="cro"),
+                  "first vote on the zero-vote pre-engine fixture")
+        zg = must(*gate_of(LEGACY_ZERO_REF), "engine gate of the zero-vote fixture")
+        check("a pre-engine committee with NO recorded vote is armed in the engine on its first vote, on the"
+              " decision's own terms, with that vote in it",
+              zv["status"] == "PENDING_APPROVAL" and zv.get("approvalGateStageKey") == "APPROVAL"
+              and zg["armed"] is True and zg["quorum"] == 2 and zg["excludedActor"] == "credit.ops"
+              and [a.get("approver") for a in (zg.get("recordedApprovals") or [])] == ["cro"],
+              str((zv.get("approvalGateStageKey"), {k: zg.get(k) for k in ("armed", "quorum", "excludedActor")})))
 
     # ============================================================ 1. conditions -> CP register
     print("\n== 1. CONDITIONAL_APPROVE conditions -> CP register ==")
