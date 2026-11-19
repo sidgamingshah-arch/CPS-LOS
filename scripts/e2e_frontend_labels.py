@@ -21,6 +21,8 @@ WHY THIS SUITE IS STATIC, AND WHY THAT IS NOT A DODGE
     e2e_banking_asr          BANKING_ASR_SUMMARISED     -> SYSTEM / "engine" + summaryModel
     e2e_audit_attribution    MODEL_SUGGESTED            -> SYSTEM / "engine"
     e2e_collateral_journey   CollateralExtraction.extractedBy on the no-model branch
+    e2e_autoscoring_answers  AUTOSCORING_ANSWERS_RECEIVED -> AI only when the module's run called a
+                             model; MODEL_SUGGESTED SYSTEM on every path; BUILT_IN rows modelCall=false
 
 THE RULE EVERY ASSERTION BELOW ENCODES
   A consumer-facing "AI-assisted" claim on a no-model run is the same defect as a false audit
@@ -228,6 +230,18 @@ BANNED += [
      "the annexure AI-draft toast no longer claims a draft that did not happen"),
 ]
 
+# (d) module step 3a — the scoring-model card claimed AI over the StandaloneScorer heuristic (a Java
+# function) and now also carries Auto-scoring answers, which on the shipped scripted fixture call no
+# model. The card follows the latest run's OWN record instead (section 2 pins the replacement).
+BANNED += [
+    ("pages/RiskLab.tsx", '<GovFlow ai="AI SUGGESTS" human="HUMAN CONFIRMS" note="qualitative parameters · advisory" />',
+     "the scoring-model card no longer claims AI SUGGESTS over the heuristic / no-model module output"),
+    ("pages/RiskLab.tsx", 'right={<AiBadge label="ADVISORY · CONFIGURABLE" />}',
+     "the scoring-model card no longer carries an unconditional AI chip"),
+    ("pages/RiskLab.tsx", "<Badge>model-scored</Badge>",
+     "a standalone question is no longer labelled 'model-scored'"),
+]
+
 for rel, needle, name in BANNED:
     check(name, needle not in FILES[rel], f"{rel} still contains {needle!r}")
 
@@ -300,6 +314,19 @@ REQUIRED = [
      "the version snapshot states that provenance is NOT stated rather than asserting a lane"),
     ("pages/Annexures.tsx", "newly > 0",
      "the annexure toast reports what was actually drafted"),
+    # module step 3a: the card and each row follow the API's own flags.
+    ("pages/RiskLab.tsx", "<ProvenanceBadge modelDrafted={q.recommendationModelCalled}",
+     "each Auto-scoring recommendation's chip reads the module run's own record for that answer"),
+    ("pages/RiskLab.tsx", "modelDrafted={suggestModelDrafted}",
+     "the scoring-model card's lane follows the latest Auto-scoring run, not a constant"),
+    ("pages/RiskLab.tsx", "(as.recommendationsFromModel ?? 0) > 0",
+     "...and that lane is AI only when a model-produced recommendation was actually written"),
+    ("pages/RiskLab.tsx", 'asAnswered === 0 ? "BUILT-IN HEURISTIC RECOMMENDS"',
+     "a run that answered nothing is labelled the built-in heuristic, never Auto-scoring"),
+    ("pages/RiskLab.tsx", '<DeterministicBadge label="BUILT-IN FALLBACK" />',
+     "the built-in heuristic's recommendations are labelled as the fallback"),
+    ("pages/RiskLab.tsx", 'right={<Badge>ADVISORY · CONFIGURABLE</Badge>}',
+     "the empty scoring-model card keeps a neutral chip (nothing has been drafted)"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
@@ -371,6 +398,12 @@ GENUINE = [
      "the CPT flow can still enter the AI lane — lane=\"deterministic\" alone was the mirror defect"),
     ("pages/Cpt.tsx", 'aiLabel="AI NARRATIVE · advisory"',
      "the Full-CPT chip can still say AI"),
+    # module step 3a: with a live model the module's answers ARE model-assessed, and the card must
+    # still be able to say so — the mirror of section 1's (d).
+    ("pages/RiskLab.tsx", 'aiLabel="AUTO-SCORING ANSWERS · MODEL-ASSESSED"',
+     "the scoring-model flow can still enter the AI lane when a model produced the answers"),
+    ("pages/RiskLab.tsx", 'aiLabel="MODEL-ASSESSED"',
+     "an individual Auto-scoring answer can still be labelled model-assessed"),
 ]
 for rel, needle, name in GENUINE:
     check(name, needle in FILES[rel], f"{rel} no longer contains {needle!r}")
