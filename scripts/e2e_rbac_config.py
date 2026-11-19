@@ -74,7 +74,8 @@ def invalidate_rbac(service):
 
 print("== 1. Effective action→role catalogue is exposed ==")
 # The effective catalogue is served by every CONSUMER service that enforces gates (it resolves the
-# ACTION_ROLE master over the enum). config-service itself is not a consumer, so read it from one.
+# ACTION_ROLE master over the enum). config-service has no ActorDirectory and exposes no catalogue
+# (it gates only rule-pack sign-off, in-process, against the enum), so read it from a consumer.
 st, cat = call("GET", "/decision/api/governance/rbac/actions")
 cat = must(st, cat, "catalogue")
 orig = cat.get("ORIGINATE") or {}

@@ -44,7 +44,7 @@ public class AutoscoringClient {
 
     /** The offline path every 502 names. */
     public static final String FALLBACK_HINT = "The jurisdiction's active RATING_PD_MAP stays in force. "
-            + "The offline path is a hand-authored RATING_PD_MAP draft (Rule Packs > Propose new pack "
+            + "The offline path is a RATING_PD_MAP draft authored by hand (Rule Packs > Propose new pack "
             + "version), which passes the same PdCalibrationValidator and dual sign-off.";
 
     /**
@@ -162,7 +162,8 @@ public class AutoscoringClient {
             return ApiException.notFound("No such Auto-scoring model or revision: " + message);
         }
         if (code == 409 && "not_published".equals(errCode)) {
-            return ApiException.conflict(message + " Only a published Auto-scoring revision can be imported.");
+            return ApiException.conflict("The Auto-scoring revision is not published: " + message
+                    + " Only a published Auto-scoring revision can be imported.");
         }
         if (code == 409) {
             return ApiException.conflict("Auto-scoring refused to " + what + " (409 " + errCode + "): " + message);
