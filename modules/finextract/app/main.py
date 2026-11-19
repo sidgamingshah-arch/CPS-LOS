@@ -92,7 +92,8 @@ def create_app() -> FastAPI:
         # prints.
         print(f"[startup] {settings.app_name!r} serving the API under {settings.api_prefix!r}")
         # A MISSING GATEWAY ADDRESS, MODEL OR KEY is said plainly here rather than failing on every
-        # call. config.toml ships the CRISIL gateway; the key comes from the environment.
+        # call. config.toml ships the offline stub; a real provider is named in config.local.toml
+        # and its key comes from the environment.
         from app.config import warn_if_llm_key_missing, warn_if_llm_unconfigured
         for line in warn_if_llm_unconfigured(settings) + warn_if_llm_key_missing(settings):
             print(f"[startup] {line}")
@@ -140,7 +141,9 @@ def create_app() -> FastAPI:
 
     @application.get("/health", tags=["meta"])
     def health() -> dict:
-        return {"status": "ok", "app": settings.app_name}
+        # `module` names this service to CPS, which runs it as a built-in module behind its gateway
+        # (`/finextract/health`) and health-gates it on this answer (cps-run.sh `health`).
+        return {"status": "ok", "module": "finextract", "app": settings.app_name}
 
     prefix = settings.api_prefix
     application.include_router(documents.router, prefix=prefix)

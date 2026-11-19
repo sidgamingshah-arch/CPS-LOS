@@ -12,9 +12,21 @@ calls, an ``X-Role`` header is also accepted as an explicit credential, but only
 real session is the only way in. ``current_principal`` resolves the caller (401 if it
 cannot); ``require()`` is a FastAPI dependency factory that returns 403 when the
 resolved role lacks a permission.
+
+**Embedded in CPS** (the process started with ``CPS_EMBEDDED=1``, see ``config.cps_embedded``),
+a request carrying ``X-Actor`` is authenticated as that CPS principal with no session login — the
+same trust CPS's own services extend to the header. CPS's gateway is the boundary (this process
+listens on loopback only): given a CPS bearer token it sets ``X-Actor`` from the verified subject
+and strips a client-supplied one; without a token, in its default PERMISSIVE mode, it passes the
+client's ``X-Actor`` through, exactly as it does for the Java services. ``X-CPS-Roles`` is NOT
+verified by the gateway today — see ``_cps_role``. The role comes from that header through
+``[cps].role_map``, else ``[cps].default_role``. The actor is the principal's ``username``, so it
+is what every ownership check and audit record carries. Without ``CPS_EMBEDDED`` the header is
+ignored and nothing about authentication changes.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 
@@ -137,27 +149,89 @@ class Principal:
     role: Role
     username: str
     name: str
-    via: str  # "session" | "role-header"
+    via: str  # "session" | "role-header" | "cps-actor"
     # THE EDITING SESSION, empty when there is none to attribute — the `X-Role` dev header and
     # every service call. An opaque handle, never the bearer token: it is written to the database
     # so a configuration version can record the sitting it belongs to.
     session_id: str = ""
 
 
+# An X-Actor is stored as the document owner and on every audit record (String(128) columns), so it
+# is held to that width and to printable characters rather than truncated or stored as sent.
+_ACTOR_MAX_LEN = 128
+_ACTOR_PRINTABLE = re.compile(r"^[^\x00-\x1f\x7f]+$")
+
+
+def _cps_role(header: str | None, cps) -> Role:
+    """The FinExtract role for a CPS caller: the FIRST role in ``X-CPS-Roles`` that maps, else —
+    only when the header is absent or blank — ``[cps].default_role``.
+
+    A header that names roles none of which map is REFUSED (403), not given the default: the
+    caller stated who it is, and the default would hand a role it does not hold to someone CPS
+    knows is, say, a compliance officer.
+
+    THE HEADER IS AS TRUSTWORTHY AS WHATEVER SETS IT. CPS's gateway strips and re-sets ``X-Actor``
+    for a token-bearing request but does not touch ``X-CPS-Roles``, so until it sets this header
+    from the ACTOR_ROLE directory (and strips a client's), a caller can name its own role here.
+    """
+    if header is None or not header.strip():
+        return Role(cps.default_role)
+    mapping = {str(k).strip().upper(): str(v).strip().lower() for k, v in cps.role_map.items()}
+    finex = {r.value for r in Role}
+    for raw in header.split(","):
+        name = raw.strip()
+        if not name:
+            continue
+        if name.lower() in finex:
+            return Role(name.lower())
+        mapped = mapping.get(name.upper())
+        if mapped in finex:
+            return Role(mapped)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"None of the CPS roles in X-CPS-Roles ({header.strip()!r}) maps to a FinExtract "
+               f"role; [cps].role_map in config.toml lists the ones that do")
+
+
+def _cps_principal(x_actor: str, x_cps_roles: str | None) -> Principal:
+    """The CPS caller named by ``X-Actor``, as the principal every route sees (``via="cps-actor"``).
+
+    ``username`` IS the actor, verbatim, so the documents it uploads are owned by it and the runs it
+    starts are recorded under it — the same name CPS's own audit trail carries for the same act.
+    """
+    from app.config import get_settings
+
+    actor = x_actor.strip()
+    if len(actor) > _ACTOR_MAX_LEN or not _ACTOR_PRINTABLE.match(actor):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"X-Actor must be 1-{_ACTOR_MAX_LEN} printable characters")
+    role = _cps_role(x_cps_roles, get_settings().cps)
+    return Principal(role=role, username=actor, name=actor, via="cps-actor")
+
+
 def current_principal(
     authorization: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
+    x_actor: str | None = Header(default=None),
+    x_cps_roles: str | None = Header(default=None),
 ) -> Principal:
-    """Resolve the caller from a session token, or the X-Role dev header if allowed.
+    """Resolve the caller from a session token, a CPS ``X-Actor`` when embedded, or the X-Role
+    dev header if allowed.
 
     A valid ``Authorization: Bearer`` **session token is authoritative** and is checked
     first, so a real session's role can never be downgraded or escalated by a header.
-    Only when there is no valid session is the ``X-Role`` header considered, and even
-    then solely as a dev/service credential when ``auth.allow_role_header`` is enabled
-    (it is **off by default** — turn it on explicitly for local dev / CI). Raises 401
-    when neither yields a principal.
+    An unresolved bearer token is not a refusal: CPS's gateway forwards its OWN token, which is
+    no FinExtract session, beside the ``X-Actor`` it verified.
+
+    Only when there is no valid session is ``X-Actor`` considered, and only in a process started
+    with ``CPS_EMBEDDED=1`` (``config.cps_embedded``); see :func:`_cps_principal`. Without that
+    switch the header is ignored entirely.
+
+    Only then is the ``X-Role`` header considered, and even then solely as a dev/service
+    credential when ``auth.allow_role_header`` is enabled (it is **off by default** — turn it on
+    explicitly for local dev / CI). Raises 401 when none yields a principal.
     """
-    from app.config import get_settings
+    from app.config import cps_embedded, get_settings
 
     from .session import resolve_session
 
@@ -172,7 +246,11 @@ def current_principal(
                 return Principal(role=sess.user.role, username=sess.user.username,
                                  name=sess.user.name, via="session", session_id=sess.id)
 
-    # 2. Dev/service fallback — only when there is no valid session and it is enabled.
+    # 2. CPS embedded: the actor CPS's gateway asserts. Never consulted outside embedded mode.
+    if x_actor and x_actor.strip() and cps_embedded():
+        return _cps_principal(x_actor, x_cps_roles)
+
+    # 3. Dev/service fallback — only when there is no valid session and it is enabled.
     if x_role and settings.auth.allow_role_header:
         role = parse_role(x_role)
         return Principal(role=role, username=f"{role.value}@service",

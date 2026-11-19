@@ -100,6 +100,10 @@ class AuditEntry:
     # all once it had finished, on the screen whose job is to account for the run.
     duration_ms: int | None = None
     created_at: str = field(default_factory=lambda: _now().isoformat())
+    # WHO STARTED IT: the authenticated principal's username — a session user, or, embedded in CPS,
+    # the `X-Actor` CPS asserted. Empty when nobody is attributable (an entry older than the field,
+    # a service-side run). Recorded so the trail answers "who spent this" as well as "what was spent".
+    actor: str = ""
 
     @property
     def total_tokens(self) -> int | None:
@@ -130,6 +134,7 @@ def _to_entry(row) -> AuditEntry:
         model=row.model, input_tokens=row.input_tokens, output_tokens=row.output_tokens,
         status=row.status, duration_ms=row.duration_ms,
         created_at=_as_utc(row.created_at).isoformat(),
+        actor=row.actor or "",
     )
 
 
@@ -147,6 +152,7 @@ def record(scope_key: str, entry: AuditEntry) -> AuditEntry:
                 input_tokens=entry.input_tokens, output_tokens=entry.output_tokens,
                 status=entry.status, duration_ms=entry.duration_ms,
                 created_at=datetime.fromisoformat(entry.created_at),
+                actor=(entry.actor or "")[:128],
             ))
             session.commit()
     except Exception:

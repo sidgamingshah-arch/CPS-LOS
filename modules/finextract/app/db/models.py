@@ -358,3 +358,7 @@ class AuditLogEntry(Base):
     # Indexed because every read of this table is "newest first", and the admin view reads the
     # whole table that way.
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    # WHO STARTED THE RUN — the principal's username (embedded in CPS, the `X-Actor`). Nullable:
+    # `db.base._backfill_missing_columns` adds it to an existing table that way, and an entry older
+    # than the column genuinely has no answer.
+    actor: Mapped[str | None] = mapped_column(String(128), nullable=True, default="")

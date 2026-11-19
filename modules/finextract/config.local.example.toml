@@ -1,19 +1,22 @@
-# THIS MACHINE'S LLM OVERRIDES — copy this file to config.local.toml (same folder) only if this
-# machine must reach a different gateway or model than config.toml ships.
+# THIS MACHINE'S LLM OVERRIDES — copy this file to config.local.toml (same folder, gitignored) to
+# switch a REAL model provider on for this machine.
 #
-# config.toml ships the CRISIL gateway (provider "bedrock_gateway",
-# https://llmgateway.crisil.local/api/bedrock, model us.anthropic.claude-opus-4-7), so most machines
-# need no local file at all — only the KEY, in the LLM_GATEWAY_TOKEN environment variable or the
-# gitignored backend/.env. Any key here overrides the same key in config.toml. Restart after a
-# change. The API KEY never goes in either file.
+# The CPS copy's config.toml ships the offline `stub` provider: no model call is made until a machine
+# says so here. Any key here overrides the same key in config.toml. Restart after a change. The API
+# KEY never goes in either file — it is read from the environment variable `api_key_env` names
+# (LLM_GATEWAY_TOKEN by default), or from the gitignored .env beside this file.
 
 [llm]
+# The provider (see config.toml [llm] for the list).
+# provider = "bedrock_gateway"
+
 # The gateway's base address. With provider "bedrock_gateway" a request goes to
 # <base_url>/model/<model>/invoke.
-# base_url = "https://llmgateway.crisil.local/api/bedrock"
+# base_url = "https://<your-gateway>/api/bedrock"
 
 # The model id, exactly as it appears in the gateway URL.
-# model = "us.anthropic.claude-opus-4-7"
+# model = "<model-id>"
 
-# Uncomment to change the provider for this machine only (see config.toml [llm] for the list).
-# provider = "bedrock_gateway"
+# TLS certificates are verified. Only for a gateway you control whose certificate this machine
+# cannot verify — and never as a default — uncomment:
+# disable_ssl_verify = true

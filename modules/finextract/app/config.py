@@ -40,7 +40,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -93,15 +93,20 @@ class FeatureSettings(BaseModel):
 class LlmSettings(BaseModel):
     """Configuration for the selected LLM adapter (used for mapping disambiguation).
 
-    Set in ONE place: the ``[llm]`` table — ``config.toml``, which ships the CRISIL gateway, with
-    ``config.local.toml`` (gitignored) able to point one machine elsewhere key by key. An empty
+    Set in ONE place: the ``[llm]`` table — ``config.toml``, which in the CPS copy ships the offline
+    ``stub`` provider, with ``config.local.toml`` (gitignored) switching one machine onto a real
+    provider key by key. An empty
     address or model is reported at startup (`warn_if_llm_unconfigured`), and so is a key that is
     not in the environment (`warn_if_llm_key_missing`). The KEY is never configuration: only the
     NAME of the environment variable holding it is, so a credential cannot end up in a file.
     """
 
-    provider: str = "bedrock_gateway"  # azure_openai | anthropic | bedrock_gateway | openai | openai_compatible | stub
-    model: str = "us.anthropic.claude-opus-4-7"   # the Bedrock model id the gateway serves
+    # THE CPS COPY DEFAULTS TO NO MODEL AT ALL. The source repository defaulted to its owner's
+    # internal Bedrock gateway; embedded in CPS, a process started with no configuration must not
+    # reach for a network endpoint, so the built-in default is the offline `stub` provider and a
+    # real provider exists only when config.toml / config.local.toml names one explicitly.
+    provider: str = "stub"  # azure_openai | anthropic | bedrock_gateway | openai | openai_compatible | stub
+    model: str = ""   # e.g. the Bedrock model id a gateway serves; empty with the stub provider
     # NO `temperature` here, deliberately. It used to be a field, admin-editable, persisted and
     # echoed back by GET /settings — and passed to NOTHING: none of the nine `complete_structured`
     # call sites forwarded it, so `ports.llm.LlmProvider.complete_structured`'s own
@@ -139,7 +144,7 @@ class LlmSettings(BaseModel):
     # ATTEMPTS AFTER THE FIRST, for a timeout, a dropped connection or a busy gateway (429/5xx) —
     # read by the Bedrock gateway adapter (`adapters.bedrock_gateway_llm._post`). One retry.
     retries: int = Field(default=1, ge=0, le=3)
-    base_url: str = "https://llmgateway.crisil.local/api/bedrock"   # the CRISIL LLM gateway
+    base_url: str = ""   # the gateway's address; no internal hostname is built in
     api_key_env: str = "LLM_GATEWAY_TOKEN"  # env var the key is read from (not the key)
     # The request header the key is sent in. The CRISIL gateway reads it from `token`; "Authorization"
     # sends `Authorization: Bearer <key>` instead, for a gateway that expects that.
@@ -156,7 +161,11 @@ class LlmSettings(BaseModel):
     # request's input, cached and cache-write tokens. Off sends the plain body, for a gateway that
     # refuses the field. The OpenAI-format adapters cache by prefix on their own and ignore it.
     prompt_cache: bool = True
-    disable_ssl_verify: bool = True
+    # TLS VERIFICATION IS ON unless a deployment explicitly turns it off for a gateway it controls.
+    # The source repository shipped `true` here and in config.toml; the CPS copy never does — a
+    # default that accepts any certificate would hand every request, key included, to whoever can
+    # intercept the connection.
+    disable_ssl_verify: bool = False
 
     # Azure OpenAI only. Azure does not address a model by name on a shared endpoint the way OpenAI
     # does — it addresses a DEPLOYMENT on your own resource, at
@@ -712,6 +721,74 @@ class ExtractionSettings(BaseModel):
     # the summary paragraph and each unclassified item's short statement in clearer English; off,
     # or with no provider configured, the deterministic prose is what is shown.
     llm_contingent_liabilities: bool = True
+    # THE TEMPLATE A RUN USES WHEN THE CALLER PINS NONE, by template KEY. Empty (the built-in) keeps
+    # the rule `routes.extractions.default_template_id` states: the one template with a line-item
+    # set in force, else the run is refused with `template_required`. The shipped reference data
+    # puts four in force, so without this every unpinned run on a fresh install is refused — and a
+    # caller such as CPS cannot pin by id, because template ids are minted per database. Named
+    # here, the key is used whenever that template has a set in force; when it has none the rule
+    # above applies unchanged, and the refusal says so.
+    default_template_key: str = ""
+
+
+# The FinExtract roles a CPS role can be mapped to (``security.rbac.Role`` values). Plain strings
+# here so this module does not import the security package.
+CPS_FINEX_ROLES = ("admin", "reviewer", "analyst")
+
+
+class CpsSettings(BaseModel):
+    """FinExtract embedded in CPS as a built-in service — how a CPS caller is identified.
+
+    CPS's own services take the acting human from the ``X-Actor`` header (the gateway sets it from
+    a verified CPS token when one is presented, and otherwise passes it through). Embedded, this
+    module does the
+    same — see ``security.rbac.current_principal`` — but ONLY when the process was started with
+    ``CPS_EMBEDDED=1`` in its environment (:func:`cps_embedded`). That switch is deliberately not a
+    field here: a value in config.toml, ``FINEX_*`` or a stored setting cannot turn header trust on.
+
+    ``role_map`` translates the CPS roles a caller sends in ``X-CPS-Roles`` (a comma list) into the
+    three FinExtract roles; the FIRST role in the header that maps decides, so the caller states
+    the priority. A FinExtract role name itself (``analyst`` …) is always accepted. ``default_role``
+    is used only when the header is absent; a header naming no mappable role is refused rather than
+    given the default.
+    """
+
+    default_role: str = "analyst"
+    role_map: dict[str, str] = Field(default_factory=lambda: {
+        "ADMIN": "admin",
+        "CREDIT_OFFICER": "reviewer", "CREDIT_HEAD": "reviewer", "RISK_OFFICER": "reviewer",
+        "CRO": "reviewer",
+        "ANALYST": "analyst", "CREDIT_ANALYST": "analyst", "RM": "analyst", "RM_HEAD": "analyst",
+        "CREDIT_OPS": "analyst",
+    })
+
+    # A role this module does not have fails AT STARTUP, naming the field — not on the first CPS
+    # request, as a 500 inside authentication.
+    @field_validator("default_role")
+    @classmethod
+    def _known_default(cls, value: str) -> str:
+        role = str(value or "").strip().lower()
+        if role not in CPS_FINEX_ROLES:
+            raise ValueError(f"[cps] default_role must be one of {', '.join(CPS_FINEX_ROLES)}")
+        return role
+
+    @field_validator("role_map")
+    @classmethod
+    def _known_targets(cls, value: dict[str, str]) -> dict[str, str]:
+        bad = sorted(k for k, v in value.items() if str(v or "").strip().lower() not in CPS_FINEX_ROLES)
+        if bad:
+            raise ValueError(f"[cps.role_map] maps {', '.join(bad)} to a role that is not one of "
+                             f"{', '.join(CPS_FINEX_ROLES)}")
+        return {str(k).strip(): str(v).strip().lower() for k, v in value.items()}
+
+
+def cps_embedded() -> bool:
+    """Whether this process runs as CPS's built-in FinExtract service (``CPS_EMBEDDED=1``).
+
+    Read from the PROCESS ENVIRONMENT on every call and from nowhere else: ``cps-run.sh`` sets it,
+    and nothing a request, config.toml or the Settings screen can reach turns it on.
+    """
+    return os.environ.get("CPS_EMBEDDED", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _unbound_toml_keys(values: Mapping[str, Any], model: type[BaseModel]) -> list[str]:
@@ -819,6 +896,7 @@ class Settings(BaseSettings):
     ocr: OcrSettings = OcrSettings()
     document_engine: DocumentEngineSettings = DocumentEngineSettings()
     extraction: ExtractionSettings = ExtractionSettings()
+    cps: CpsSettings = CpsSettings()
 
     @classmethod
     def settings_customise_sources(

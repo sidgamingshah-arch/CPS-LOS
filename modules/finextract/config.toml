@@ -111,7 +111,7 @@ supported_locales = ["en", "zh", "ar", "fr"]
 #                      authenticates with an api-key header, so it needs azure_endpoint below —
 #                      there is no shared default host the way there is for OpenAI.
 # anthropic          → Anthropic Messages API (SDK)
-# bedrock_gateway    → the CRISIL LLM gateway (DEFAULT): {base_url}/model/{model}/invoke, Bedrock
+# bedrock_gateway    → a Bedrock-style LLM gateway: {base_url}/model/{model}/invoke, Bedrock
 #                      Anthropic Messages body, key sent in the `token` header (auth_header)
 # openai / openai_compatible → OpenAI Chat Completions wire format (OpenAI, TokenRouter,
 #                      OpenRouter, vLLM, …); set base_url + a vendor/model id below
@@ -123,17 +123,24 @@ supported_locales = ["en", "zh", "ar", "fr"]
 # resolve and stamp mapping_strategy="llm_description" on a run that made zero model calls.
 #
 # THIS TABLE IS THE ONE PLACE THE LLM IS DEFINED, together with the same table in the gitignored
-# backend/config.local.toml, which overrides it key by key. It ships the CRISIL gateway and model,
-# so a machine needs only the KEY, in the environment variable `api_key_env` names
-# (LLM_GATEWAY_TOKEN). To point one machine elsewhere: copy config.local.example.toml to
-# config.local.toml and set the keys that differ. Nothing else overrides either file:
+# config.local.toml, which overrides it key by key. It ships the offline stub (below), so no
+# machine reaches a model until it is configured to: copy config.local.example.toml to
+# config.local.toml and set the provider, address and model, with the key in the environment
+# variable `api_key_env` names (LLM_GATEWAY_TOKEN). Nothing else overrides either file:
 # FINEX_LLM__* environment variables and .env are
 # not read for it (a startup WARNING names any that are set), and the Settings screen neither shows
 # an editor nor stores a value. Change a value and restart.
 # The KEY is the exception and never appears here — only the NAME of the env var it is read from
 # (`api_key_env`); the key itself goes in the environment or in the gitignored backend/.env.
-provider = "bedrock_gateway"
-model = "us.anthropic.claude-opus-4-7"   # the Bedrock model id, exactly as the gateway URL carries it
+# THE CPS COPY SHIPS THE OFFLINE `stub` PROVIDER. The source repository shipped its owner's internal
+# Bedrock gateway here (with TLS verification switched off). Embedded in CPS, a fresh install makes no
+# model call at all: extraction runs on the deterministic route, and every LLM-backed tier reports
+# that no provider is configured. A REAL PROVIDER IS ENABLED ONLY BY EXPLICIT CONFIGURATION — set
+# `provider`, `base_url` and `model` (and, where the gateway's certificate cannot be verified,
+# `disable_ssl_verify`) in the gitignored config.local.toml beside this file, and put the key in the
+# environment variable `api_key_env` names. See config.local.example.toml.
+provider = "stub"
+model = ""                               # the model id, exactly as the provider's URL carries it
 # `temperature` was here and is GONE: it reached no provider call (the port default of 0.0 won
 # everywhere), so it is fixed at 0.0 in code and is not configuration. See app/config.py's
 # LlmSettings for the full note. A leftover value in a local copy of this file is still ignored
@@ -161,7 +168,7 @@ timeout_seconds = 120   # one attempt's wait for a reply; at most 120 (the field
 # lines for up to twice this before they are given up.
 document_timeout_seconds = 600
 retries = 1             # attempts after the first, on a timeout, a dropped connection or a 429/5xx
-base_url = "https://llmgateway.crisil.local/api/bedrock"   # requests go to <base_url>/model/<model>/invoke
+base_url = ""                       # bedrock_gateway: requests go to <base_url>/model/<model>/invoke
 api_key_env = "LLM_GATEWAY_TOKEN"   # env var the key is read from (the key itself is NOT stored here)
 auth_header = "token"               # header the key is sent in; "Authorization" sends a Bearer token
 reasoning_effort = "low"
@@ -176,7 +183,9 @@ reasoning_max_tokens = 0
 # every request after the first reads them at the cached rate. false sends the plain body, for a
 # gateway that refuses the field. The OpenAI-format adapters cache by prefix on their own.
 prompt_cache = true
-disable_ssl_verify = true
+# TLS certificates are VERIFIED. Never switch this off by default; a machine whose gateway presents a
+# certificate it cannot verify sets it in its own config.local.toml, knowingly.
+disable_ssl_verify = false
 
 # Azure OpenAI address (used when provider = "azure_openai"). Azure selects a deployment on your
 # resource, not a model on a shared endpoint, so all three are part of the URL:
@@ -189,7 +198,10 @@ azure_deployment = ""           # deployment name; empty = use `model` (common w
 # OCR (scanned-page recognition)
 # ---------------------------------------------------------------------------
 [ocr]
-engine = "docling"              # docling (free, recommended, offline) | azure | paddleocr | stub
+# stub in the CPS copy: the no-dependency path. Pages with a text layer are read from it exactly as
+# printed whatever this says; only pages WITHOUT one need OCR, and docling needs the heavy `docling`
+# extra plus its models (python scripts/fetch_docling_models.py) — install those, then set docling.
+engine = "stub"                 # docling (free, offline once installed) | azure | paddleocr | stub
 docling_models_dir = "models/docling"  # Docling's models, fetched once: python scripts/fetch_docling_models.py
 languages = ["en", "ch", "ar", "fr"]   # OCR language packs to load
 dpi = 300                       # rasterization DPI for scanned pages
@@ -226,6 +238,13 @@ auto_accept_confidence = 0.80   # combined confidence at/above which a line auto
 recon_corroboration_rel = 0.05  # how near a note total must be to the face figure to count as its breakdown
 recon_abs_tolerance = 1.0       # absolute tolerance (in base units) for reconciliation ties
 recon_rel_tolerance = 0.005     # relative tolerance (fraction of the face value)
+# THE TEMPLATE AN UNPINNED RUN USES, by key. The shipped reference data puts four templates in force
+# (HK, Ind AS, ICON, US GAAP), so with this empty every run that names no template is refused with
+# 422 `template_required` — including the first run on a fresh install, and every run CPS starts,
+# since template ids are minted per database and cannot be pinned from outside. CPS lends to Indian
+# corporates, so its copy defaults to the Ind AS (Schedule III Division II) template; a caller can
+# still pin any template or line-item set, which always wins.
+default_template_key = "output_csv_indas_v1"
 
 # FOCUS RUN — spend the provider budget on the lines under review instead of the whole filing.
 # `llm_focus_only` is the switch, which an admin can flip from the Settings screen; WHICH line
@@ -424,4 +443,34 @@ llm_focus_keys = [
 # FINEX_EXTRACTION__PRUNE_UNREFERENCED_NOTES env var instead of here, since a checked-in
 # change here affects every test and script that reads settings.
 prune_unreferenced_notes = true
+
+# ---------------------------------------------------------------------------
+# CPS embedded mode — FinExtract running as a built-in CPS service
+# ---------------------------------------------------------------------------
+# Only consulted when the PROCESS ENVIRONMENT carries CPS_EMBEDDED=1 (cps-run.sh sets it); nothing in
+# this file can switch embedded mode on. Embedded, a request carrying `X-Actor` is authenticated as
+# that CPS principal with no session login — the trust CPS's Java services extend to the header
+# (CPS's gateway sets it from a verified token when one is presented, else passes it through). Its
+# role comes from `X-CPS-Roles` (a comma list; the FIRST role that maps decides), else
+# `default_role`; the gateway does not verify that header today, so it is only as trustworthy as
+# whatever sets it. A header
+# naming no role that maps is refused (403), not given the default. A valid FinExtract session
+# token still outranks X-Actor, and requests without X-Actor authenticate exactly as before
+# (session token, or X-Role when auth.allow_role_header is on).
+[cps]
+default_role = "analyst"          # admin | reviewer | analyst — analyst can upload, run and edit
+
+# CPS role (as X-CPS-Roles names it) -> FinExtract role. A FinExtract role name (admin, reviewer,
+# analyst) is always accepted as itself. Matching is case-insensitive.
+[cps.role_map]
+ADMIN = "admin"
+CREDIT_OFFICER = "reviewer"
+CREDIT_HEAD = "reviewer"
+RISK_OFFICER = "reviewer"
+CRO = "reviewer"
+ANALYST = "analyst"
+CREDIT_ANALYST = "analyst"
+RM = "analyst"
+RM_HEAD = "analyst"
+CREDIT_OPS = "analyst"
 

@@ -1223,6 +1223,11 @@ def _scan_row(row: list[Word], fmt=None, *, extract_note_refs: bool = True,
             if not value_words:
                 label_words.append(row[i])
         elif _num(tok, fmt) is not None:
+            # …and the currency word between that colon and the figure marks the FIGURE, not the
+            # caption: kept on the label it made every caption end in ": INR" and none of them
+            # matched an alias (`_currency_after_a_closed_caption`).
+            if not value_words and _currency_after_a_closed_caption(label_words):
+                label_words.pop()
             value_words.append(row[i])
         elif not value_words:   # text before any number is part of the label
             label_words.append(row[i])
@@ -1246,6 +1251,20 @@ _MONTH_WORD = re.compile(r"^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|
                          re.I)
 _DAY = re.compile(r"^\d{1,2}$")
 _BRACKETED_YEAR = re.compile(r"^(?:19|20)\d{2}\)?[,;:]?$")
+
+
+def _currency_after_a_closed_caption(label_words: list[Word]) -> bool:
+    """Whether the label ends ``<caption ending in a colon> <currency word>``, outside any bracket.
+
+    "Revenue from operations: INR 6,840,000,000" — a summary page printed as "caption: currency
+    amount", with no figure column of its own. The colon closes the caption, so the currency word
+    after it belongs to the figure that follows and the figure is the row's value. A colon inside
+    an open bracket is still the caption's own ("(previous year: ₹ 3.00 per share …)"), which is
+    why the bracket count is part of the test.
+    """
+    return (len(label_words) >= 2 and bool(_CURRENCY_WORD.match(label_words[-1].text.strip()))
+            and label_words[-2].text.rstrip().endswith((":", "\uff1a"))
+            and _open_brackets(label_words) <= 0)
 
 
 def _number_inside_the_caption(row: list[Word], i: int, label_words: list[Word]) -> bool:
@@ -1280,6 +1299,14 @@ def _number_inside_the_caption(row: list[Word], i: int, label_words: list[Word])
     if _US_10K_ROWS.get() and tok.lstrip("(").startswith("$"):
         return True
     if _CURRENCY_WORD.match(prev.text.strip()):
+        # A CAPTION THAT ENDS IN A COLON HAS ENDED. "Revenue from operations: INR 6,840,000,000"
+        # is a labelled figure — a summary page printed as "caption: currency amount" with no
+        # column of its own — not a rate written into a sentence ("of ₹ 1.50"). Read as a rate,
+        # every line of such a page was caption only and the page produced no rows at all. A colon
+        # inside an open bracket is still the caption's ("(previous year: ₹ 3.00 per share …)"),
+        # so the bracket rule below keeps that case.
+        if _currency_after_a_closed_caption(label_words):
+            return False
         return (len(label_words) >= 2 and _tight_after(label_words[-2], prev)
                 and bool(re.search(r"[A-Za-z]{2,}", label_words[-2].text)))
     if _open_brackets(label_words) <= 0:

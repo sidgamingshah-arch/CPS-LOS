@@ -47,18 +47,25 @@ def test_the_report_message_is_cached_and_the_switch_sends_the_plain_body():
                                  {"role": "user", "content": "the question"}]
     assert plain["system"] == body["system"][0]["text"]
 
-def test_the_shipped_gateway_is_called_at_its_invoke_address_with_the_key_in_a_token_header(
+def test_a_configured_gateway_is_called_at_its_invoke_address_with_the_key_in_a_token_header(
         monkeypatch):
-    """config.toml ships the CRISIL gateway: a machine sets only LLM_GATEWAY_TOKEN."""
+    """A gateway configured EXPLICITLY (the CPS copy's config.toml ships the offline stub, so a real
+    provider exists only when a machine names one) is called at <base_url>/model/<model>/invoke with
+    the key in the `token` header — and with TLS certificates verified, since the shipped default
+    never disables verification."""
     import httpx
 
     from app import config
 
     saved = dict(config._PINNED_LLM)
-    config.pin_llm()                                 # the file's own [llm], not the suite's stub
+    config.pin_llm()
+    config.pin_llm(provider="bedrock_gateway",
+                   base_url="https://llmgateway.crisil.local/api/bedrock",
+                   model="us.anthropic.claude-opus-4-7")
     try:
         settings = Settings()
     finally:
+        config.pin_llm()
         config.pin_llm(**saved)
     monkeypatch.setenv(settings.llm.api_key_env, "my-key")
     seen = {}
@@ -88,6 +95,7 @@ def test_the_shipped_gateway_is_called_at_its_invoke_address_with_the_key_in_a_t
                            "us.anthropic.claude-opus-4-7/invoke")
     assert seen["headers"]["token"] == "my-key" and "Authorization" not in seen["headers"]
     assert seen["body"]["max_tokens"] == 100 and parsed.label == "ok"
+    assert seen["verify"] is True
 
 
 def test_a_gateway_expecting_a_bearer_token_can_be_configured():

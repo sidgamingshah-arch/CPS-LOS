@@ -1506,6 +1506,14 @@ def configured_template_keys(session: Session) -> list[str]:
     return sorted(k for k in keys if k and select_for_template(session, k) is not None)
 
 
+def configured_default_template_key() -> str:
+    """``[extraction] default_template_key`` — the template key this deployment names as the
+    default for a run that pins none, or "" when it names none."""
+    from app.config import get_settings
+
+    return str(getattr(get_settings().extraction, "default_template_key", "") or "").strip()
+
+
 def default_template_id(session: Session) -> str | None:
     """The newest version of THE ONE template with a line-item set in force, else None.
 
@@ -1517,10 +1525,18 @@ def default_template_id(session: Session) -> str | None:
     from app.db.models import TemplateVersion
 
     keys = configured_template_keys(session)
-    if len(keys) != 1:
+    # A DEPLOYMENT'S NAMED DEFAULT (`[extraction] default_template_key`) answers first — but only
+    # while that template has a set in force, so it can never become a default nothing maps
+    # against. Otherwise the rule above stands: one candidate is the default, several are a choice.
+    named = configured_default_template_key()
+    if named and named in keys:
+        key = named
+    elif len(keys) == 1:
+        key = keys[0]
+    else:
         return None
     row = session.execute(
-        select(TemplateVersion).where(TemplateVersion.template_key == keys[0])
+        select(TemplateVersion).where(TemplateVersion.template_key == key)
         .order_by(TemplateVersion.created_at.desc(), TemplateVersion.version.desc(),
                   TemplateVersion.id.desc()).limit(1)).scalars().first()
     return row.id if row is not None else None
@@ -1713,6 +1729,9 @@ def _run_extraction_task(run_id: str, object_key: str, filename: str, options: d
     from app.services.working_view import build_working_view
 
     began = datetime.fromisoformat(started_at) if started_at else datetime.now(timezone.utc)
+    # Who started the run (`start_extraction` records it in the options), for every trail entry
+    # this task writes — succeeded, canceled or failed alike.
+    actor = str((options or {}).get("started_by") or "")
     progress: _RunProgress | None = None
     session = SessionLocal()
     try:
@@ -1942,6 +1961,7 @@ def _run_extraction_task(run_id: str, object_key: str, filename: str, options: d
             # run started. It is the WHOLE run, pipeline and persistence both, which is the duration
             # a reader asking "how long did this take" means.
             duration_ms=audit_svc.elapsed_ms(began),
+            actor=actor,
         ))
     except RunCanceled:
         # AN ORDERLY STOP, NOT A FAILURE, and it must not be filed as one. The row already says
@@ -1963,7 +1983,7 @@ def _run_extraction_task(run_id: str, object_key: str, filename: str, options: d
                 run_id=run_id, entity=entity, action="extraction",
                 provider=provider, model=model_fallback,
                 input_tokens=None, output_tokens=None, status="canceled",
-                duration_ms=audit_svc.elapsed_ms(began)))
+                duration_ms=audit_svc.elapsed_ms(began), actor=actor))
     except BaseException as exc:  # noqa: BLE001 — record failure on the run, don't crash the worker
         # BaseException, not Exception, and that difference is the whole point. asyncio.CancelledError
         # has been a BaseException since Python 3.8 (its MRO is CancelledError -> BaseException), so
@@ -2014,6 +2034,7 @@ def _run_extraction_task(run_id: str, object_key: str, filename: str, options: d
             # the question: a pipeline that died at once and one that died after four minutes are
             # different problems.
             duration_ms=audit_svc.elapsed_ms(began),
+            actor=actor,
         ))
         if not isinstance(exc, Exception):
             # Recorded, not swallowed. A cancellation must still cancel and SystemExit must still
@@ -2032,6 +2053,7 @@ def start_extraction(
     background: BackgroundTasks,
     session: Session = Depends(db),
     settings: Settings = Depends(get_settings_dep),
+    principal: Principal = Depends(current_principal),
 ) -> dict:
     """Kick off extraction as a background job. Returns 202 immediately with a 'running'
     run; the frontend polls GET /extractions/{run_id} (or /documents/{id}/run) until it
@@ -2058,13 +2080,18 @@ def start_extraction(
     # always has — the template is optional; the default is what is gone.
     if template_version_id is None and not body.line_item_version_id:
         keys = configured_template_keys(session)
+        named = configured_default_template_key()
         raise HTTPException(status_code=422, detail={
             "error": "template_required",
             "message": ("Choose a template for this run: no template has a line-item set in force."
                         if not keys else
                         "Choose a template for this run: more than one template has a line-item "
-                        f"set in force ({', '.join(keys)})."),
+                        f"set in force ({', '.join(keys)}).")
+                       # A named default that could not be used is said, not silently passed over.
+                       + (f" The configured default_template_key {named!r} has no line-item set "
+                          f"in force." if named else ""),
             "configured_templates": keys,
+            "default_template_key": named,
         })
     line_item_version_id = resolve_configuration_id(session, body.line_item_version_id,
                                                     template_version_id)
@@ -2274,6 +2301,12 @@ def start_extraction(
                    "page_scope": sorted(doc.page_scope) if doc.page_scope else None,
                    "sections_off": sorted(doc.sections_off) if doc.sections_off else None,
                    "stages": pipeline_stage_names(),
+                   # WHO ASKED FOR THIS RUN, and how they were authenticated — a session user, or,
+                   # embedded in CPS, the `X-Actor` CPS asserted ("cps-actor"). Recorded on the run
+                   # and handed to the worker, which writes it to the audit trail, so the trail
+                   # names the same person CPS's own audit does.
+                   "started_by": principal.username,
+                   "started_via": principal.via,
                    # WHAT PRODUCED THIS RUN beyond its pins: commit/build, the settings in force,
                    # the reply contract's hash, the OCR / document engines and library versions.
                    "provenance": run_provenance.snapshot()}
