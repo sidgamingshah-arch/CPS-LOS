@@ -113,7 +113,7 @@ Three of the seven have not been decided and are not guessed here:
 
 - **Auto-scoring → answers only.** Auto-scoring (AI-Model-scoring) supplies the per-question answers with evidence and citations behind Risk Lab's auto-score. A named human adopts each answer. Helix's deterministic rating engine stays the grade of record.
 - **AI CAM → Helix figures go in as input.** Helix passes its figures of record to AI CAM as input. Sections that are purely figures stay deterministic, rendered by Helix and never re-typed by a model. AI CAM writes the narrative around them.
-- **Built-ins → delete.** Once a product is wired in, Helix's own counterpart is removed rather than kept as a fallback. If the product is down, that step returns an error (502), not a silent fallback.
+- **Built-ins → offline fallback (owner revised the same day).** The imported module is the primary path. Helix's existing counterpart stays only as the offline fallback when the module is unreachable. The fallback is clearly labelled and audited as such (SYSTEM / modelCall=false), never presented as the module's output.
 - **FinExtract basis → the analyst picks per deal.** The person adopting a FinExtract run as a batch (D-A1; one run is one batch) chooses consolidated or standalone. The choice is recorded with the adoption.
 
 Blockers found in the products themselves, to be fixed upstream or with a thin sidecar:
