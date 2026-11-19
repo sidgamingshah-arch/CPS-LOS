@@ -17,6 +17,30 @@ assertion now fails on the old behaviour; everything else is listed as open, wit
 | C-2 | precedent-vocab | The engine-id map was keyed by voter alone over the CURRENT round, so a voter who voted in two rounds (send-back, re-entry) was cited with the wrong round's row. | **Fixed** (this round) by the same change: each projection cites the id of the row it mirrors; no voter-keyed lookup remains. Also removes the per-candidate engine call (C major 2) and the false local-id fallback (C major 1). A gated vote with no recorded engine id is quoted with no followable row rather than a wrong one. |
 | A-1 | projection-ratio | The consolidated BASE year summed every line's base actual, so a line seeded from an intensive cell was published — and read through `prev_`/`base_` — at N× its value. | **Fixed** `6c855b6`. With two or more members, a line whose seed is not canonical money and whose base is consumed by a formula refuses 409 `UNCLASSIFIED_LINE`; one that is not consumed is left out of the published base year, with a methodology note. `e2e_projection` §11d, both directions, with a non-vacuity check that the cell is really on the spread. |
 
+### D — registry all-clear (four more inputs read a possible prior charge as CLEAN)
+
+| # | Finding | Disposition |
+|---|---|---|
+| D-1 | Equal ordinals surfaced, but equal registration DATES (neither side ranked) still read CLEAN on a strict `isBefore` — the ordinary consortium / pari-passu case. | **Fixed** `<d-fix>`: a same-day third-party charge is a PRIOR finding naming the tie; a strictly later one still reads clean. |
+| D-2 | The ladder compared aggregates (best ordinal, earliest date across ALL third-party charges), so adding a harmless junior charge could hide an undated or unranked one. Not monotone. | **Fixed** `<d-fix>`: every third-party charge must be shown to rank behind the bank on its own ordinal or date; the first that cannot be is the finding. |
+| D-3 | A statusless answer whose charge list held only `null` was derived as SEARCHED, mapped to zero entries, and counted as a clean search. | **Fixed** `<d-fix>`: SEARCHED is derived only from a non-null charge. |
+| D-4 | A third-party ordinal published as 0 was discarded in the connector, the dates answered CLEAN, and the basis said "no registry ranking published". | **Fixed** `<d-fix>`: the ordinal is kept as published; a non-positive third-party ordinal is not comparable and surfaces. |
+
+All four: `e2e_collateral_inbound` §8c (199/0), on a new deal so the existing coverage arithmetic is
+undisturbed, with a strictly-later control. **D majors still open:** the word-boundary holder match
+still classes an assignee ("… (ASSIGNEE OF HELIX BANK LTD)") as the bank's own charge; a SEARCHED
+answer whose `charges` field is absent reads clean; coverage counts a search of an asset the holding
+is no longer bound to; an attempt answer consumes the day's idempotency key; the Collateral's single
+ruling slot lets a later DISMISS erase an earlier CONFIRMED charge; the UNSPECIFIED-status fix is
+unasserted.
+
+### B — CP two answers (no blocker)
+
+Two majors, both open: an outage of config-service reads as "no CP template declares a condition"
+(`masters()` swallows and returns an empty list, so the outage reason never fires), and
+`FacilityTypeRegistry` still resolves CP templates by exact recordKey while decision-service
+resolves literal-then-canonical, so an alias reports zero CPs it would in fact seed.
+
 ## Majors fixed alongside
 
 - **A** — a self-recurrence is summed only when its seed is a canonical (money) line; the javadoc's
@@ -34,7 +58,6 @@ assertion now fails on the old behaviour; everything else is listed as open, wit
   linear self-recurrence, so re-deriving reproduces the sum).
 - **C** — no fixture authors an alias-form CANDIDATE, so the candidate half of the canonical match is
   unasserted; the vote-citation fixture still gives rationale to one voter only.
-- **B (cp-two-answers)** and **D (registry all-clear)** — verdicts pending at the time of writing.
 
 ## Wave-2 open item closed alongside
 

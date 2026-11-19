@@ -766,6 +766,73 @@ if stale_rows:
           f"HTTP {st} pending={p4c.get('pendingReviewFindings')} {str(ruled)[:160]}")
 
 # ============================================================ 9. PULL (simulated by default)
+print("\n== 8c. Four inputs that used to read a possible prior charge as CLEAN ==")
+ref5 = rated_deal("E" + sfx)
+H5 = {"tie": "same-day registration, neither side ranked",
+      "later": "CONTROL: third party registered strictly LATER, neither side ranked",
+      "agg": "a dated junior third-party charge beside an undated, unranked one",
+      "nulls": "no status, and a charge list holding only null",
+      "zero": "a third-party ordinal published as 0"}
+h5, asset5 = {}, {}
+for k, desc in H5.items():
+    h5[k] = add_collateral(ref5, desc, 30_000_000)
+    asset5[k] = f"ASSET-{sfx}-E-{k.upper()}"
+    must(*bind_asset(h5[k]["id"], asset5[k]), f"bind {k}")
+
+
+def row5(k):
+    return (searches_for(h5[k]["id"]) or [{}])[0]
+
+
+BANK = "Helix Bank Ltd"
+must(*push_registry(registry_envelope(asset5["tie"], f"CHG-{sfx}-E-TIE", [
+    charge("Consortium Lender Ltd", None, 30), charge(BANK, None, 30, charge_type="HYPOTHECATION")])),
+     "push a same-day pair")
+r = row5("tie")
+check("a SAME-DAY third-party charge (neither ranked) is a finding, not a clean answer",
+      r.get("priorChargeReported") is True and r.get("reviewStatus") == "PENDING"
+      and "SAME day" in str(r.get("priorChargeBasis")), str(r))
+must(*push_registry(registry_envelope(asset5["later"], f"CHG-{sfx}-E-LATER", [
+    charge("Consortium Lender Ltd", None, 10), charge(BANK, None, 30, charge_type="HYPOTHECATION")])),
+     "push a strictly-later third party")
+r = row5("later")
+check("BOTH DIRECTIONS: a third-party charge registered strictly LATER still reads clean",
+      r.get("priorChargeReported") is False and r.get("reviewStatus") == "NOT_REQUIRED", str(r))
+
+undated = {"chargeId": f"CHG-UNDATED-{sfx}", "holder": "Undated Creditor Ltd", "chargeType": "MORTGAGE",
+           "amount": 10_000_000, "currency": "INR", "chargeDate": None, "ranking": None,
+           "status": "ACTIVE"}
+must(*push_registry(registry_envelope(asset5["agg"], f"CHG-{sfx}-E-AGG", [
+    charge("Junior Lender Ltd", None, 10), undated, charge(BANK, None, 30, charge_type="HYPOTHECATION")])),
+     "push a junior charge beside an undated one")
+r = row5("agg")
+check("a harmless junior charge no longer HIDES an undated, unranked one: the undated charge is the"
+      " finding (each third-party charge is judged on its own evidence)",
+      r.get("priorChargeReported") is True and r.get("reviewStatus") == "PENDING"
+      and r.get("priorChargeHolder") == "Undated Creditor Ltd", str(r))
+
+must(*push_registry(registry_envelope(asset5["nulls"], f"CHG-{sfx}-E-NULLS", [None], status=None)),
+     "push a statusless answer whose charge list holds only null")
+r = row5("nulls")
+check("a statusless answer with only NULL charges is NOT derived as SEARCHED",
+      r.get("registrySearchStatus") == "NO_STATUS_REPORTED" and r.get("priorChargeReported") is not True,
+      str(r))
+check("...and the holding counts as UNSEARCHED in the deal's coverage",
+      (holding_posture(posture(ref5), h5["nulls"]["id"]) or {}).get("searched") is False,
+      str(holding_posture(posture(ref5), h5["nulls"]["id"])))
+
+must(*push_registry(registry_envelope(asset5["zero"], f"CHG-{sfx}-E-ZERO", [
+    charge("Rival Finance Co Ltd", 0, 10), charge(BANK, None, 400, charge_type="HYPOTHECATION")])),
+     "push a third-party ordinal of 0")
+r = row5("zero")
+check("a published third-party ordinal of 0 is kept and surfaces as not comparable (it used to be"
+      " discarded and the dates answered CLEAN)",
+      r.get("priorChargeReported") is True and r.get("reviewStatus") == "PENDING"
+      and r.get("priorChargeRanking") == 0 and "cannot order" in str(r.get("priorChargeBasis")), str(r))
+check("...and its basis never claims 'no registry ranking published'",
+      "no registry ranking published" not in str(r.get("priorChargeBasis")), str(r.get("priorChargeBasis")))
+
+
 print("\n== 9. PULL — simulated by default, live is config not code ==")
 st, mode = call("GET", "/origination/api/collateral-registry/mode")
 mode = must(st, mode, "registry mode")

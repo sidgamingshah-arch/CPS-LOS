@@ -165,7 +165,8 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
             }
             if (c.ranking() != null && c.ranking() < 1) {
                 warnings.add("charge #" + (i + 1) + " has a non-positive ranking " + c.ranking()
-                        + " — ignored for priority");
+                        + " — kept as published; it cannot be ordered, so a third-party charge carrying it"
+                        + " is not comparable and surfaces");
             }
             // Surfaced for the same reason as an unrecognised SEARCH status: the charge-status
             // vocabulary is the registry's, not ours. An unrecognised status still counts as
@@ -196,7 +197,10 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
                     blankToNull(c.chargeId()), blankToNull(c.holder()), blankToNull(c.chargeType()),
                     c.amount(), c.currency() == null || c.currency().isBlank() ? null : c.currency().trim(),
                     parseDate(c.chargeDate()),
-                    c.ranking() != null && c.ranking() >= 1 ? c.ranking() : null,
+                    // Kept AS PUBLISHED, including a non-positive ordinal: discarding it here made the
+                    // consumer's basis say "no registry ranking published" when one was. The consumer
+                    // orders only ordinals >= 1 and treats any other as not comparable.
+                    c.ranking(),
                     // NOT defaulted to ACTIVE: inventing the registry's own affirmation would let a
                     // statusless charge establish the bank's security. UNSPECIFIED still counts as
                     // an active charge on the asset (see active()); it just is not read as ours.
@@ -334,7 +338,11 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
         if (raw.status() != null && !raw.status().isBlank()) {
             return raw.status().trim().toUpperCase(Locale.ROOT);
         }
-        return raw.charges() == null || raw.charges().isEmpty() ? NO_STATUS_REPORTED : "SEARCHED";
+        // "Charges came back" means at least one NON-NULL charge — the same filter map() applies.
+        // A list of nulls was derived as SEARCHED and then mapped to zero entries: a clean,
+        // coverage-counting search that demonstrated nothing.
+        return raw.charges() == null || raw.charges().stream().noneMatch(java.util.Objects::nonNull)
+                ? NO_STATUS_REPORTED : "SEARCHED";
     }
 
     private static LocalDate parseDate(String v) {

@@ -405,54 +405,94 @@ public class CollateralRegistryService {
                             .formatted(String.valueOf(oursUnaffirmed.get(0).status())));
         }
 
-        Integer bestTheirs = bestRanking(theirs);
+        // EACH THIRD-PARTY CHARGE ON ITS OWN EVIDENCE. The ladder used to compare aggregates — the
+        // best third-party ordinal and the earliest third-party date — so it was not monotone:
+        // adding a harmless junior charge could HIDE an undated or unranked one that, standing
+        // alone, the same rules surface. Now every third-party charge must be shown to rank behind
+        // the bank by its own ordinal or its own registration date; the first that cannot be is
+        // the finding. `theirs` arrives in priority order (ranked, then dated, then the rest).
         Integer bestOurs = bestRanking(ours);
-        if (bestTheirs != null && bestOurs != null) {
-            if (bestTheirs < bestOurs) {
-                return new Finding(true, firstRanked(theirs, bestTheirs),
-                        "registry ranking: third-party charge at ordinal %d, the bank's at ordinal %d"
-                                .formatted(bestTheirs, bestOurs));
-            }
-            if (bestTheirs.intValue() == bestOurs.intValue()) {
-                // `bestTheirs < bestOurs` alone answered CLEAN here, so a registry publishing the
-                // same ordinal for both charges reported no finding and raised no caveat.
-                return new Finding(true, firstRanked(theirs, bestTheirs),
-                        ("registry ranking: a third-party charge and the bank's own are BOTH published "
-                                + "at ordinal %d — the bank does NOT rank ahead of it (pari passu at "
-                                + "best, a registry contradiction at worst); reported as a PRIOR CHARGE "
-                                + "pending a named human").formatted(bestTheirs));
-            }
-            return new Finding(false, null,
-                    ("registry ranking: the bank's charge at ordinal %d precedes the third-party charge "
-                            + "at ordinal %d — the bank's security ranks ahead of it")
-                            .formatted(bestOurs, bestTheirs));
-        }
-        if (bestTheirs != null) {
-            return new Finding(true, firstRanked(theirs, bestTheirs),
-                    ("the registry published a ranking for the third-party charge (ordinal %d) and NONE "
-                            + "for the bank's own — not comparable, and the bank is absent from the "
-                            + "published ranking; reported as a PRIOR CHARGE pending a named human "
-                            + "(surfacing costs a review; hiding costs the security)")
-                            .formatted(bestTheirs));
-        }
-
-        // Nothing below may say "no registry ranking published" unless that is literally true.
-        String rankings = bestOurs == null
-                ? "no registry ranking published"
-                : "a registry ranking was published for the bank's charge (ordinal %d) and none for "
-                        .formatted(bestOurs) + "the third-party charge";
-        LocalDate earliestTheirs = earliestDate(theirs);
         LocalDate earliestOurs = earliestDate(ours);
-        if (earliestTheirs != null && earliestOurs != null) {
-            boolean prior = earliestTheirs.isBefore(earliestOurs);
-            return new Finding(prior, prior ? firstDated(theirs, earliestTheirs) : null,
-                    "%s; registration dates: third-party %s, the bank's %s"
-                            .formatted(rankings, earliestTheirs, earliestOurs));
+        List<String> behind = new ArrayList<>();
+        for (Canonical.CollateralChargeSearch.ChargeEntry t : theirs) {
+            Integer r = t.ranking();
+            if (r != null && r < 1) {
+                // Published, but not an ordinal this platform can order (ordinals start at 1; a
+                // zero-based registry's 0 is its FIRST charge). Not comparable, so it surfaces —
+                // and the basis says a ranking WAS published rather than that none was.
+                return new Finding(true, t,
+                        ("the registry published an ordinal (%d) for the third-party charge held by %s "
+                                + "that this platform cannot order (ordinals start at 1) — not "
+                                + "comparable; reported as a PRIOR CHARGE pending a named human")
+                                .formatted(r, holderOf(t)));
+            }
+            if (r != null && bestOurs != null) {
+                if (r < bestOurs) {
+                    return new Finding(true, t,
+                            "registry ranking: third-party charge at ordinal %d, the bank's at ordinal %d"
+                                    .formatted(r, bestOurs));
+                }
+                if (r.intValue() == bestOurs.intValue()) {
+                    return new Finding(true, t,
+                            ("registry ranking: a third-party charge and the bank's own are BOTH published "
+                                    + "at ordinal %d — the bank does NOT rank ahead of it (pari passu at "
+                                    + "best, a registry contradiction at worst); reported as a PRIOR CHARGE "
+                                    + "pending a named human").formatted(r));
+                }
+                behind.add(("registry ranking: the bank's charge at ordinal %d precedes the third-party "
+                        + "charge at ordinal %d — the bank's security ranks ahead of it")
+                        .formatted(bestOurs, r));
+                continue;
+            }
+            if (r != null) {
+                return new Finding(true, t,
+                        ("the registry published a ranking for the third-party charge (ordinal %d) and NONE "
+                                + "for the bank's own — not comparable, and the bank is absent from the "
+                                + "published ranking; reported as a PRIOR CHARGE pending a named human "
+                                + "(surfacing costs a review; hiding costs the security)").formatted(r));
+            }
+            // This third-party charge is unranked. Nothing below may say "no registry ranking
+            // published" unless that is literally true.
+            String rankings = bestOurs == null
+                    ? (anyPublishedRanking(theirs) ? "no registry ranking published for this third-party "
+                            + "charge" : "no registry ranking published")
+                    : "a registry ranking was published for the bank's charge (ordinal %d) and none for "
+                            .formatted(bestOurs) + "the third-party charge";
+            LocalDate d = t.chargeDate();
+            if (d != null && earliestOurs != null) {
+                if (d.isAfter(earliestOurs)) {
+                    behind.add("%s; registration dates: third-party %s, the bank's %s"
+                            .formatted(rankings, d, earliestOurs));
+                    continue;
+                }
+                // Strictly earlier, OR THE SAME DAY: a same-day registration (the ordinary
+                // consortium / pari-passu case) used to read CLEAN on `isBefore`, one rung below the
+                // equal-ordinal case the ladder already surfaces.
+                return new Finding(true, t, "%s; registration dates: third-party %s, the bank's %s%s"
+                        .formatted(rankings, d, earliestOurs, d.isEqual(earliestOurs)
+                                ? " — registered the SAME day, so the bank does NOT rank ahead of it "
+                                        + "(pari passu at best); reported as a PRIOR CHARGE pending a named human"
+                                : ""));
+            }
+            return new Finding(true, t,
+                    ("%s, and no comparable registration dates either — reported as a PRIOR CHARGE pending "
+                            + "a named human's determination (surfacing costs a review; hiding costs the "
+                            + "security)").formatted(rankings));
         }
-        return new Finding(true, theirs.get(0),
-                ("%s, and no comparable registration dates either — reported as a PRIOR CHARGE pending "
-                        + "a named human's determination (surfacing costs a review; hiding costs the "
-                        + "security)").formatted(rankings));
+        return new Finding(false, null, behind.size() == 1 ? behind.get(0)
+                : "every third-party charge is shown, on its own evidence, to rank behind the bank's: "
+                        + String.join(" | ", behind));
+    }
+
+    private static String holderOf(Canonical.CollateralChargeSearch.ChargeEntry e) {
+        return e.chargeHolder() == null ? "an unnamed holder" : "'" + e.chargeHolder() + "'";
+    }
+
+    private static boolean anyPublishedRanking(List<Canonical.CollateralChargeSearch.ChargeEntry> charges) {
+        for (Canonical.CollateralChargeSearch.ChargeEntry e : charges) {
+            if (e.ranking() != null) return true;
+        }
+        return false;
     }
 
     /**
@@ -790,7 +830,7 @@ public class CollateralRegistryService {
     private static Integer bestRanking(List<Canonical.CollateralChargeSearch.ChargeEntry> charges) {
         Integer best = null;
         for (Canonical.CollateralChargeSearch.ChargeEntry e : charges) {
-            if (e.ranking() != null && (best == null || e.ranking() < best)) {
+            if (e.ranking() != null && e.ranking() >= 1 && (best == null || e.ranking() < best)) {
                 best = e.ranking();
             }
         }
