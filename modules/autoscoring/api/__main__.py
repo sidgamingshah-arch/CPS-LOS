@@ -1,4 +1,4 @@
-"""python3 -m api  [--host H] [--port P] [--db PATH] [--seed]"""
+"""python3 -m api  [--host H] [--port P] [--db PATH] [--seed] [--cps-embedded]"""
 import argparse
 import os
 import secrets
@@ -27,6 +27,28 @@ DEMO_USERS = (
 
 #: Bound here and nowhere else, so "is this loopback" has one answer.
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+_TRUE = ("1", "true", "yes", "on")
+_FALSE = ("", "0", "false", "no", "off")
+
+
+def _env_flag(name: str) -> bool:
+    """A boolean environment variable, refused when it is neither.
+
+    `CPS_EMBEDDED=enabled` silently meaning "off" would leave a deployment
+    answering 401 to every CPS call with nothing to say why; silently meaning
+    "on" would switch on header trust nobody asked for.
+    """
+    raw = (os.environ.get(name) or "").strip().lower()
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    raise SystemExit("%s=%r is not a boolean. Use 1 or 0." % (name, raw))
+
+
+def _csv(raw):
+    return [part.strip() for part in str(raw or "").split(",") if part.strip()]
 
 
 def main():
@@ -84,7 +106,39 @@ def main():
                     help="provider queries one case may spend (default 40)")
     ap.add_argument("--search-budget-per-day", type=int, default=2000,
                     help="provider queries this process may spend (default 2000)")
+    ap.add_argument("--cps-embedded", action="store_true",
+                    help="run as a built-in CPS service (also CPS_EMBEDDED=1): "
+                         "trust the X-Actor header for the acting principal, "
+                         "as every CPS service does, with roles from "
+                         "X-CPS-Roles; accept the configured CPS host names. "
+                         "Requests without X-Actor still need a session")
+    ap.add_argument("--allowed-hosts", default=None,
+                    help="embedded only: comma-separated Host names to answer "
+                         "(also CPS_AUTOSCORING_ALLOWED_HOSTS; default %s)"
+                         % ",".join(server.CPS_DEFAULT_HOSTS))
+    ap.add_argument("--cps-default-roles", default=None,
+                    help="embedded only: roles for an X-Actor principal that "
+                         "sends no X-CPS-Roles (also "
+                         "CPS_AUTOSCORING_DEFAULT_ROLES; default %s)"
+                         % ",".join(server.CPS_DEFAULT_ROLES))
     args = ap.parse_args()
+
+    embedded = args.cps_embedded or _env_flag("CPS_EMBEDDED")
+    if not embedded and (args.allowed_hosts or args.cps_default_roles):
+        ap.error("--allowed-hosts and --cps-default-roles only apply with "
+                 "--cps-embedded (or CPS_EMBEDDED=1). Standalone, the server "
+                 "answers to loopback names only and authenticates by session.")
+    if embedded:
+        # Before the database is opened or seeded, so a bad list fails with
+        # no side effect.
+        try:
+            server.set_cps_embedded(
+                _csv(args.allowed_hosts
+                     or os.environ.get("CPS_AUTOSCORING_ALLOWED_HOSTS")) or None,
+                _csv(args.cps_default_roles
+                     or os.environ.get("CPS_AUTOSCORING_DEFAULT_ROLES")) or None)
+        except ValueError as exc:
+            raise SystemExit("CPS embedded mode: %s" % exc)
 
     if args.serpapi and args.web_fixtures:
         ap.error("--serpapi and --web-fixtures both wire the search provider. "
@@ -291,6 +345,20 @@ def main():
     elif os.environ.get("SERPAPI_API_KEY") and not args.web_fixtures:
         print("  search provider: none. SERPAPI_API_KEY is set -- pass "
               "--serpapi to use it.")
+
+    if embedded:
+        cps = server.CPS_EMBEDDED
+        print("  CPS embedded:    ON -- %s names the acting principal "
+              "(no session, no CSRF)" % server.CPS_ACTOR_HEADER)
+        print("                   roles from %s, default %s; four-eyes and "
+              "role checks unchanged"
+              % (server.CPS_ROLES_HEADER, ",".join(cps.default_roles)))
+        print("                   hosts: %s"
+              % ", ".join(sorted(cps.allowed_hosts)))
+        if args.host not in LOOPBACK:
+            print("  NOTE: bound to %s. Anything that can reach this port can "
+                  "assert any %s, exactly as with the CPS services; keep it "
+                  "behind the gateway." % (args.host, server.CPS_ACTOR_HEADER))
 
     server.serve(args.host, args.port, args.db)
 
