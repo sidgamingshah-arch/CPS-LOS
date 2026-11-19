@@ -89,7 +89,7 @@ verbatim-in-substance so the next round starts from them:
 
 ## Gate
 
-Final regression at  (code identical to ): **141 suites · 8048 assertions · 0 failures**, fresh stack, database
+Final regression at `faad619` (code identical to `f58d022`): **141 suites · 8048 assertions · 0 failures**, fresh stack, database
 verified empty through the API after startup. Migration harnesses against the populated tables:
-flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. Report  is a
+flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. Report `20261119T051709` is a
 labelled MIXED RUN (scripts edited mid-run) and is not a gate.
