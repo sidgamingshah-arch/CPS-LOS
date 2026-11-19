@@ -40,6 +40,7 @@ Ingestion.Result         { accepted, duplicate, source, idempotencyKey, canonica
 | `SANCTIONS_SCREENING` | `ScreeningResult` | hits[] { listSource, matchedName, matchScore, severity, matchedAttributes } |
 | `CORE_BANKING` | `CoreBankingPosition` | facilityRef, limit, drawn, undrawn, daysPastDue, conductScore, status |
 | `MARKET_DATA` | `MarketDataPoint` | instrument, asOf, value, unit |
+| `AUTOSCORING` | `PdCalibration` | modelCode, revisionId, revision, revisionHash, calibrationHash, status (published), superseded / supersededBy / latestCalibrationHash, publishesPd, grades[] { grade, pd, minScore }, entityTypes, createdBy, publishedBy |
 
 Each carries a `Provenance`. These are the **expected data structures** source data is
 mapped onto; raw vendor payloads are mapped to them by a `Connector`.
@@ -91,6 +92,48 @@ returns `duplicate=true` and creates no new hits. This is the real ingestion pat
 `CoreBankingConnector` maps to `CoreBankingPosition` and the service updates the exposure's
 `daysPastDue`/`status`, performing **round-trip reconciliation** against the booked EAD — a
 drawn-vs-EAD divergence is surfaced as a warning. Idempotent on the key.
+
+### Wired adapter: Auto-scoring PD calibration → config-service
+
+Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
+versions a model's grade → PD calibration. config-service is the only place a calibration can become
+live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engine.
+
+- **Pull, server-to-server, read-only.** `POST /config/api/rulepacks/import/autoscoring`
+  `{modelCode, revisionId, gradeMap, jurisdiction, expectedRevisionHash?, effectiveFrom?, code?, rationale?}`
+  with a named `X-Actor`. config-service reads `GET /api/models/{code}/config/{id}/cps-calibration`
+  (RestClient, HTTP/1.1, connect 3 s / read 15 s, `helix.autoscoring.base-url`) with the importer's
+  X-Actor and no role header, so the module applies its default analyst role. The browser never posts a PD.
+- **Verified by re-fetching, never recomputed.** The package is read twice and both reads must describe
+  the same calibration (`AutoscoringCalibrationConnector.sameContent`); a different answer is a 502. The
+  importer's `expectedRevisionHash` must match (409 otherwise).
+- **Source-side refusals (409).** Not published, superseded (saying whether the PDs actually moved), a
+  scale without PDs (an SME model; `publishes_pd` false is served truthfully and refused here), a PD
+  outside (0, 1], an empty scale. A malformed package is a 502.
+- **The grade map is the human's.** An explicit, total CPS-grade → source-grade map, many-to-one allowed
+  (CCC/CC/C → CORP_V1 `C`) and disclosed; equal names are never an implicit mapping. The derived pack
+  must pass `PdCalibrationValidator` (400).
+- **Idempotent** on `model:revisionId:revisionHash@jurisdiction/base-vHEAD/map-<sha8>` through
+  `IngestionGuard` (`ingestion_records`, unique on source + key). An exact replay returns the existing
+  draft (`duplicate=true`, no write, no audit); a corrected map is a new draft; the stale guard lets only
+  one activate.
+- **Draft-only landing.** An INACTIVE, UNSIGNED RATING_PD_MAP draft whose payload keeps the flat
+  grade → PD shape and adds `calibration {source:'AUTOSCORING', modelCode, revisionId, revision,
+  revisionHash, calibrationHash, gradeMap, sourceGrades, entityTypes, importedBy, importedAt,
+  upstreamAuthors:[created_by, published_by], idempotencyKey}`. The response carries the structured diff
+  vs the active pack, the warnings (jurisdiction-wide reach, collapsed grades, unused source grades) and
+  the canonical `Ingestion.Result`.
+- **Sign-off re-verifies the source.** Every sign-off of an inactive imported pack re-fetches the
+  revision (outside the transaction) and refuses 409 if it was superseded or its hash changed, 502 if the
+  module is unreachable. Identity, SoD and role refusals come first, so a role-less signer is 403 even
+  while the module is down.
+- **Offline fallback.** With the module down (or too old to serve the route) every import read answers
+  502 and names the hand path: a RATING_PD_MAP authored by hand on Rule Packs, which passes the same
+  validator and dual sign-off and is labelled `calibrationSource: HAND_AUTHORED` (with `moduleAvailable`)
+  on the trail. Nothing is written by a refused or failed import. Docker compose ships no module
+  container, so there the import is always the 502.
+- **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
+  RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
 
 ## Contract-only sources (schemas defined, adapters not yet wired)
 

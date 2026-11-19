@@ -144,3 +144,49 @@ How the decisions above are carried out in code (origination `FinExtractService`
 That is a governed key map, not "FinExtract's chart **is** the template". Making the chart itself the FINANCIAL_TEMPLATE needs the template grammar to express FinExtract's full chart (about 110 lines with notes and sub-items). Until then, the default map is the drift risk D-A3 warned about, held to 17 one-for-one or leaf-to-sum entries.
 
 Found and fixed on the way: the built-in reader double-counted short-term debt whenever a statement printed "Total borrowings" as well as the split (total debt = ST + total). It also misread three Schedule III captions: "Profit before tax" as tax, "Total non-current assets" as current assets, and "Other current assets" as current assets. The Kestrel demo case's net leverage was 1.79x because of the double count; the correct figure is 1.22x.
+
+
+---
+
+## Step 3b (config half) delivered (2026-11-19): governed PD calibration import from Auto-scoring
+
+How "Auto-scoring's configuration engine comes in for PD modelling" is carried out in config-service (`/api/rulepacks/import/autoscoring`, design REVIEW-ASSESSMENT (f) with corrections (i)#13 and #14). Three roles, never merged: Auto-scoring authors and versions the calibration; config-service is the only activation point; risk-service stays the only engine. Nothing on this path is AI.
+
+- **(i)#13 first.** X-Actor is required, with no default, on rule-pack draft creation and sign-off (header-less or invisible-only is 400; the old defaults invented `config.author` / `policy.officer`). Each sign-off control is a ProtectedAction: `RULEPACK_SIGNOFF_POLICY` needs POLICY_APPROVER, `RULEPACK_SIGNOFF_MODEL_RISK` needs MODEL_RISK. The roles are resolved in-process from ACTOR_ROLE (config-service has no ActorDirectory). Signer ≠ author/importer, signer ∉ the revision's upstream authors, policy ≠ model-risk. System principals and AI_AGENT holders are refused as makers and as signers. All are 403 `forbiddenAutonomy`.
+- **PdCalibrationValidator on every RATING_PD_MAP draft**, imported or hand-made, at draft time (400) and again at sign-off (409): every grade of the ladder priced, no unknown key, every PD a number in (0, 1], non-decreasing as the grade worsens, D = 1.0. An imported pack also needs an explicit, total CPS-grade → source-grade map (many-to-one allowed and disclosed, never interpolated), a source that publishes PDs, and a published, non-superseded revision. Whole-pack rejection happens at draft and sign-off only; an already-active partial pack keeps per-grade behaviour and is only reported (startup WARN, `GET /api/rulepacks/pd-calibration/status`).
+- **The import.** Pulled server-side, verified by fetching twice, idempotent through IngestionGuard (`SourceSystem.AUTOSCORING`, a helix-common change). It lands an INACTIVE, UNSIGNED draft whose payload keeps the flat PD map and adds the `calibration` provenance the risk half pins (`source`, `modelCode`, `revisionId`, `revisionHash`, `gradeMap`, `importedBy`, `upstreamAuthors`).
+- **Stale guard.** Each version records `based_on_version` (config V2). The activating signature is 409 when the line's head has moved since, which closes the last-signer-wins revert. Pre-V2 rows fall back to version order and activation time.
+- **Evidence.** The model-risk signer must record risk-service's Calibration Impact Preview before signing (`POST /api/rulepacks/{id}/preview-ack`; only an eligible model-risk signer may record it; the preview body's sha256 is stored).
+- **Real source.** The real CORP_V1 revision imports with the explicit map CCC/CC/C → `C` (0.22). Auto-scoring gained one read-only route, `GET /api/models/{code}/config/{id}/cps-calibration` (analyst role, published revisions only, writes nothing).
+- **Offline fallback.** With Auto-scoring down (or too old to serve the route), every import read is a 502 that names the hand path. A RATING_PD_MAP authored by hand passes the same validator and dual sign-off, and is labelled `calibrationSource: HAND_AUTHORED` with `moduleAvailable` on the trail.
+
+**Owner decisions (REVIEW-ASSESSMENT (h) 12-22): what was taken, pending your confirmation.**
+
+| # | Default taken | Basis |
+|---|---|---|
+| 12 | Jurisdiction-wide RATING_PD_MAP for phase 1. MODEL_PD_CALIBRATION is phase 2. | Stated in the brief. |
+| 13 | The CPS ladder is the only target, but the ladder authority is the RATING ENGINE's (risk `MasterScale.GRADES` = AAA..C + D), not the single-checker CODE_VALUE/GRADE_SCALE vocabulary. A GRADE_SCALE that differs from it is "ladder drift" and refuses drafts and sign-offs until restored. Model ladders come in only through the explicit, total map stored as `calibration.gradeMap`. | Recommended option; ladder authority per the adversarial review. |
+| 14 | SME import refused 409 (the SME scale publishes no PD; the module serves it truthfully with `publishes_pd: false`). **Flag for you:** with 12 = jurisdiction-wide, SME deals price from whatever RATING_PD_MAP is active in their jurisdiction. Activating a CORP_V1 import therefore moves SME, FI and project PDs too. "SME keeps its built-in pack" is only true while no import is active. The import response and the dialog disclose this every time. | Stated in the brief; the interplay corrected. |
+| 15 | No cut-points from Auto-scoring; `MasterScale.fromScore` untouched; the package's `min_score` is display-only. | No recommendation stated; status quo kept pending you. |
+| 16 | Overrides and modifiers remap through the PINNED pack. This is the risk half's job; config supplies `GET /api/rulepacks/lookup?code=&version=` (additive; `/rulepacks/drafts` also lists half-signed drafts). | Recommended option. |
+| 17 | MODEL_DEFINITION version stays floating (no change). | No recommendation stated; status quo kept pending you. |
+| 18 | Auto-scoring is extended now with the read-only route serving published revisions; the PD-only calibration revision kind with deterministic replay is phase 3. | Stated in the brief. |
+| 19 | Auto-scoring's publish stays off the CPS path; CPS only reads, sends no role header, and the gateway keeps stripping `X-CPS-Roles`. | Recommended option. |
+| 20 | No grammar extensions in this unit (phase 2b). | No recommendation stated; nothing built pending you. |
+| 21 | No retroactive movement: activation touches no rating or exposure; the e2e asserts an existing rating byte-identical after activation. | Recommended option. |
+| 22 | D = 1.0 always: yes. Signers distinct from Auto-scoring's author and publisher: yes. Impact preview mandatory before model-risk sign-off: yes, for EVERY inactive RATING_PD_MAP, hand-authored included, so the labelled fallback is not a weaker gate than the primary path. Consequence: while risk-service is down, no RATING_PD_MAP can complete its model-risk signature (a module outage does not block the hand path). | Recommended option, applied universally. |
+
+**Other choices made, for you to confirm.**
+- The idempotency key is `model:revisionId:revisionHash@jurisdiction/base-vHEAD/map-<sha8>`. The map hash makes a corrected map a new draft (rule-pack drafts have no withdraw), and the stale guard lets only one activate.
+- For the two rule-pack sign-off actions, config-service honours the ProtectedAction enum's roles and ignores an ACTION_ROLE override (logged). An override is a single maker-checker edit and must not widen a dual-signed gate. The ACTION_ROLE records are still seeded to mirror the enum.
+- The regression signers (policy.betty, modelrisk.carol, wf.policy, wf.modelrisk, and dual.control, which holds both roles so its dual-control 403 is genuine) are seeded with sign-off roles, like the e2e_100_obligors bots. They must move behind the deployment profile when P0-2c lands. demo.user gets no sign-off role; the personas policy.officer and model.risk.officer do (with logins).
+- Refusal order at sign-off: identity (principal, maker, upstream author, dual control, role), then for an inactive pack the validator and source re-verification, the stale guard, and the preview gate. The stale refusal comes before the preview, so nobody records evidence for a draft that can never activate.
+- The importer may be any named human (no RULEPACK_AUTHOR role yet, P0-2e). An import into a jurisdiction with no JurisdictionProfile is allowed, as for hand-made drafts.
+
+**Still open.**
+- (i)#12: MODEL_DEFINITION versions that set `ratingModelOfRecord`, carry cut-points or feed a calibration still pass a single maker-checker. Dual sign-off for them is deferred to phase 2 / 2b, together with the e2e it calls for.
+- (i)#11: structure, weights and grade scale translation (phase 2b) is committed scope and not started. The grammar must first express tree paths, multipliers, `parameter_refs`, exclusive band bounds and option codes, with byte-identity tests.
+- P0-3c principalKind (HUMAN / SERVICE / AI_AGENT) is not built. Non-human principals are refused by the existing name rule (now `ActorIdentity.isSystemPrincipal` in helix-common; workflow's ActorTypeResolver should delegate to it) and the AI_AGENT role.
+- Upstream-author SoD compares Auto-scoring usernames (`config` for file-seeded revisions). Until the D-A4 identity spine maps them to CPS identities, a human who published there under another username is not caught.
+- Re-signing a control that is already signed still overwrites the earlier signer (pre-existing, and e2e_smoke 1b depends on it for active packs).
+- Rule-pack drafts have no withdraw / reject transition, so stale or refused drafts stay in the queue (shown STALE).

@@ -64,7 +64,7 @@ maker-checker; etc.). When you add a new module, add a section to keep this cont
 
 | Service | Port | Gateway prefix | Owns |
 |---|---|---|---|
-| config-service | 8081 | `/config` | Jurisdiction profiles + versioned rule packs; **generic Master-Data engine** (`/api/masters/{type}`) with maker-checker + bulk |
+| config-service | 8081 | `/config` | Jurisdiction profiles + versioned rule packs; **generic Master-Data engine** (`/api/masters/{type}`) with maker-checker + bulk; **governed PD calibration import** `/api/rulepacks/import/autoscoring` (an Auto-scoring PUBLISHED revision, pulled server-side from :8093, lands as an INACTIVE, UNSIGNED RATING_PD_MAP draft with its calibration provenance; `PdCalibrationValidator` runs on every RATING_PD_MAP draft at draft time and again at sign-off; the module down is a 502 naming the hand-authored path) |
 | counterparty-service | 8082 | `/counterparty` | KYC/CDD/UBO/screening + **credit-initiation lifecycle** `/api/initiation` (prospect→obligor, dedup, negative check, source-system check façade, RM ownership, groups, **AI group identification** `POST /counterparties/{id}/group/suggest` — advisory parent-group + sibling fuzzy match, human still tags) |
 | origination-service | 8083 | `/origination` | Applications, document classification, financial spreading with provenance, **proposed facilities + sublimits + interchangeability**, collaterals, **specialised deal structures** (`/api/applications/{ref}/structure` — group / joint / dual-obligor / syndication / FI ICR / copy-from), **GenAI document intelligence** (`/api/doc-intel` — extract / confirm / normalise / translate / checks), **FinExtract adoption** (`/api/applications/{ref}/fin-extract` — the built-in FinExtract module on :8091 extracts the statement; CPS keeps a hashed advisory snapshot; a named human adopts it as ONE batch on a chosen basis, drafting an unconfirmed spread whose adopter cannot confirm it; Doc Intelligence is the labelled offline fallback), **collateral intelligence** (`/api/collateral-intel` — type-aware extraction per PROPERTY/VEHICLE/INSURANCE/TITLE/BOND/PG with missing-mandatory list, LTV-driven revaluation alerts with human apply-gate, and charge-Excel CSV export) |
 | risk-service | 8084 | `/risk` | Scorecard rating (PD/LGD/EAD, notch-limited overrides), capital projection for RAROC, RAROC pricing, **advisory overlays** (`/api/risk/{ref}/rag`, `/macro-impact`), **pricing optimiser + concession-approval sub-workflow** (`/pricing/optimise`, `/pricing/exception`). All AI / overlay paths are advisory; the authoritative `PricingResult` is never mutated |
@@ -175,7 +175,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **`X-Actor` header** on every write; persisted into the audit trail. The frontend's actor
   selector drives this; the e2e scripts pass per-step actors so SoD checks trigger.
 - **Maker-checker / segregation of duties** is enforced server-side in: master records
-  (config), rule-pack sign-off, rating overrides, CAD deviations (raiser ≠ approver, L1 ≠ L2),
+  (config); rule-pack sign-off — X-Actor is REQUIRED with no default on draft and sign-off (400);
+  each control is a ProtectedAction, `RULEPACK_SIGNOFF_POLICY` (POLICY_APPROVER) /
+  `RULEPACK_SIGNOFF_MODEL_RISK` (MODEL_RISK), resolved in-process from ACTOR_ROLE against the enum
+  (an ACTION_ROLE override cannot widen it); signer ≠ author/importer, signer ∉ the imported
+  Auto-scoring revision's created_by/published_by, policy ≠ model-risk; system/engine principals and
+  AI_AGENT holders are refused as makers and signers (all `forbiddenAutonomy` 403); the ACTIVATING
+  sign-off is 409 if the line's head moved since the draft (stale guard, `based_on_version`); and the
+  model-risk sign-off of any inactive RATING_PD_MAP is 409 until THAT signer recorded the Calibration
+  Impact Preview (`POST /api/rulepacks/{id}/preview-ack`, itself limited to an eligible model-risk
+  signer); rating overrides, CAD deviations (raiser ≠ approver, L1 ≠ L2),
   covenant action approvals, FI transaction approvals, ownership claims (receiving RM must
   accept), FinExtract batch adoption (adopter ≠ spread confirmer), MER verify (verifier ≠ submitter) and MER waive (waiver ≠ owner), pricing-exception
   decisions (proposer ≠ approver, L1 ≠ L2), document-generation confirm-lock, commentary review,
