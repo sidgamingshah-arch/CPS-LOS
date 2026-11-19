@@ -122,3 +122,25 @@ Blockers found in the products themselves, to be fixed upstream or with a thin s
 - None of the three accepts Helix's user identity, so each records a service account. Helix's own audit trail keeps the named human.
 
 - **Auto-scoring's configuration engine → PD modelling (owner, 2026-11-19).** Auto-scoring's configuration engine, the governed authoring of model structure, weights, grade scale and grade-to-PD calibration, is brought in for PD modelling in CPS. Read together with the "answers only" decision, CPS's deterministic engine still computes the grade and PD of record. The configuration engine becomes where the PD model is authored and versioned. Design in progress: how a published configuration enters CPS's governed MODEL_DEFINITION / RATING_PD_MAP under maker-checker and dual sign-off, and how the version is pinned on every rating.
+
+---
+
+## Step 2 delivered (2026-11-19): FinExtract replaces financial-statement extraction
+
+How the decisions above are carried out in code (origination `FinExtractService`, `/api/applications/{ref}/fin-extract`):
+
+- **Server-side pull.** Origination sends the statement to the module and reads the run itself. The browser never posts a figure, so the figures a human adopts are the figures the module produced.
+- **Advisory snapshot.** A finished run becomes a READY snapshot: CPS's own hashed copy of the module's figures, mapped onto the canonical chart, with each figure's page and position. It writes no period, cell or ratio. The e2e proves a confirmed spread and its rating are byte-identical after a run is snapshotted and rejected.
+- **D-A1, one run is one batch.** The adoption event names the batch and its size and says it is a batch acceptance. Every drafted cell carries `batch#<id> k/N`. The adopter is the spread version's maker, so `confirmSpread` refuses them.
+- **Basis, the analyst's call.** The adopter picks STANDALONE or CONSOLIDATED. Only figures the module stated on that basis are adopted; a basis it did not state is refused (409).
+- **D-A2, period length.** The module's period end is passed through; no month count is asserted. One reporting date reaches the module as an ISO date, "for the year ended …" and "as at …", and is grouped as one period by that date.
+- **No silent choices.** Several module lines mapped to one spread line are summed and listed. The same module line printed twice in a period is held back as a conflict. A figure with its own unit or scale flag is held back rather than guessed. Printed derived lines (EBITDA, PBT, profit) are never adopted; they are shown beside the engine's own figure as a cross-check.
+- **Offline fallback.** With the module down, the endpoints answer 502 and name Doc Intelligence's built-in extraction. The spread version that path creates is labelled DOC_INTEL, not FINEXTRACT.
+
+**D-A3 is only partly met, and this is a decision for the owner.** The mapping from FinExtract's chart keys (`is_pl__sales_revenues`, `bs_cl__borrowings`, …) to CPS's spread lines lives in two places:
+- a built-in default in `FinExtractService.DEFAULT_MAP`;
+- any entry of FinExtract key shape in the governed FINANCIAL_TEMPLATE master's `extractionMap`, which is maker-checked and overrides the default.
+
+That is a governed key map, not "FinExtract's chart **is** the template". Making the chart itself the FINANCIAL_TEMPLATE needs the template grammar to express FinExtract's full chart (about 110 lines with notes and sub-items). Until then, the default map is the drift risk D-A3 warned about, held to 17 one-for-one or leaf-to-sum entries.
+
+Found and fixed on the way: the built-in reader double-counted short-term debt whenever a statement printed "Total borrowings" as well as the split (total debt = ST + total). It also misread three Schedule III captions: "Profit before tax" as tax, "Total non-current assets" as current assets, and "Other current assets" as current assets. The Kestrel demo case's net leverage was 1.79x because of the double count; the correct figure is 1.22x.

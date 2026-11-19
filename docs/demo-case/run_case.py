@@ -109,32 +109,61 @@ ref = app["reference"]
 OUT["applicationRef"] = ref
 print(f"  application {ref} · status {app.get('status')}")
 
-step(3, "Document intelligence — upload the kit and extract (advisory until a human confirms)")
-docs_by_name = {}
-for f in ["01_Audited_Financial_Statements_FY2025.pdf", "03_GST_Registration_and_Returns.pdf",
-          "04_Bank_Statement_Summary.pdf", "05_Commercial_Credit_Bureau_Report.pdf",
-          "06_Facility_Term_Sheet_CPs_and_Covenants.pdf"]:
+step(3, "Document intelligence — the supporting documents (advisory until a human confirms)")
+for f in ["03_GST_Registration_and_Returns.pdf", "04_Bank_Statement_Summary.pdf",
+          "05_Commercial_Credit_Bureau_Report.pdf", "06_Facility_Term_Sheet_CPs_and_Covenants.pdf"]:
     st, d = upload(f"/origination/api/applications/{ref}/documents/upload", DOCS / f, "analyst.user")
     d = must(st, d, f"upload {f}")
     st, ex = call("POST", f"/origination/api/doc-intel/documents/{d['id']}/extract", actor="analyst.user")
     ex = must(st, ex, f"extract {f}")
-    fields = ex.get("fields") or {}
-    docs_by_name[f] = (d, ex)
-    print(f"  {f:44s} -> {ex.get('classifiedType'):18s} {len(fields):2d} fields · "
+    print(f"  {f:44s} -> {ex.get('classifiedType'):18s} {len(ex.get('fields') or {}):2d} fields · "
           f"modelDrafted={ex.get('llmDrafted')}")
-fs_doc, fs_ex = docs_by_name["01_Audited_Financial_Statements_FY2025.pdf"]
-fx = fs_ex.get("fields") or {}
-print("  FY2025 extracted:", {k: fmt((v or {}).get("value") if isinstance(v, dict) else v)
-                               for k, v in fx.items() if k in ("revenue", "ebitda", "net_worth", "total_debt", "period")})
-st, _ = call("POST", f"/origination/api/doc-intel/extractions/{fs_ex['id']}/confirm", {"note": "Checked to audited accounts"},
-             actor="analyst.user")
-must(st, _, "confirm FS extraction")
-time.sleep(1.0)
+
+FS = "01_Audited_Financial_Statements_FY2025.pdf"
+st, fxs = call("GET", "/origination/api/fin-extract/status")
+fx_up = st == 200 and (fxs or {}).get("available")
+if fx_up:
+    step("3b", "FinExtract — extract the audited statements, adopt the snapshot as ONE batch")
+    st, run = upload(f"/origination/api/applications/{ref}/fin-extract", DOCS / FS, "analyst.user")
+    run = must(st, run, "send statement to FinExtract")
+    for _ in range(60):
+        if run.get("status") != "RUNNING":
+            break
+        time.sleep(2)
+        st, run = call("GET", f"/origination/api/applications/{ref}/fin-extract/{run['id']}", actor="analyst.user")
+    if run.get("status") != "READY":
+        print(f"  !! FinExtract run ended {run.get('status')}: {run.get('error')}")
+        sys.exit(1)
+    snap = run.get("snapshot") or {}
+    print(f"  run #{run['id']} READY: {run.get('mappedFigureCount')} figures map onto the spread, "
+          f"{run.get('unmappedCount')} printed lines held back · module mapping {run.get('moduleMappingStrategy')}")
+    st, ad = call("POST", f"/origination/api/applications/{ref}/fin-extract/{run['id']}/adopt",
+                  {"basis": "STANDALONE", "note": "Checked to the signed audited accounts"}, actor="analyst.user")
+    ad = must(st, ad, "adopt FinExtract batch")
+    print(f"  analyst.user adopted ONE batch of {ad['run']['adoptedFigureCount']} figures (STANDALONE) -> "
+          f"DRAFT spread v{ad['run']['spreadVersionNo']}, confirmed={ad['spread']['spreadConfirmed']}")
+    print("  printed vs engine: " + ", ".join(
+        f"{c['line']} {'agrees' if c['agree'] else 'DIFFERS'}" for c in ad.get("crossChecks") or []))
+    st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="analyst.user")
+    print(f"  the adopter tries to confirm -> HTTP {st} (segregation of duties)")
+    OUT["finExtractRun"] = run["id"]
+else:
+    step("3b", "FinExtract is offline — the built-in extraction is the labelled fallback")
+    st, d = upload(f"/origination/api/applications/{ref}/documents/upload", DOCS / FS, "analyst.user")
+    d = must(st, d, f"upload {FS}")
+    st, fs_ex = call("POST", f"/origination/api/doc-intel/documents/{d['id']}/extract", actor="analyst.user")
+    fs_ex = must(st, fs_ex, "extract FS")
+    st, _ = call("POST", f"/origination/api/doc-intel/extractions/{fs_ex['id']}/confirm",
+                 {"note": "Checked to audited accounts"}, actor="analyst.user")
+    must(st, _, "confirm FS extraction")
+    time.sleep(1.0)
+    print("  NOTE: the built-in reader takes fewer lines from a Schedule III statement (e.g. it cannot tell current "
+          "from non-current 'Borrowings'); complete the DRAFT in the grid before confirming.")
+OUT["extractionPath"] = "FINEXTRACT" if fx_up else "BUILT_IN_FALLBACK"
 st, spread = call("GET", f"/origination/api/applications/{ref}/analysis")
-spread = must(st, spread, "read auto-drafted spread")
+spread = must(st, spread, "read drafted spread")
 periods = spread.get("periods") or []
-print(f"  human confirmed the extraction -> DRAFT spread auto-drafted: {len(periods)} period(s), "
-      f"confirmed={spread.get('spreadConfirmed')}")
+print(f"  DRAFT spread: {len(periods)} period(s), confirmed={spread.get('spreadConfirmed')}")
 
 step(4, "Spreading — a different human confirms the spread (maker != checker)")
 st, _ = call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
@@ -142,6 +171,7 @@ must(st, _, "confirm spread")
 r = (periods[0].get("ratios") if periods else {}) or {}
 print(f"  engine ratios: DSCR {r.get('DSCR')} · NET_LEVERAGE {r.get('NET_LEVERAGE')} · "
       f"CURRENT {r.get('CURRENT_RATIO')} · INT_COV {r.get('INTEREST_COVERAGE')}")
+OUT.update(ratios={k: r.get(k) for k in ("DSCR", "NET_LEVERAGE", "CURRENT_RATIO", "INTEREST_COVERAGE")})
 
 step(5, "Rating — deterministic scorecard, confirmed by a named credit officer")
 st, rt = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")

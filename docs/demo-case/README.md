@@ -16,7 +16,7 @@ takes under a minute.
 | File | Use it at step | What it gives the AI |
 |---|---|---|
 | `documents/02_Certificate_of_Incorporation_and_KYC.pdf` | 1 Onboarding | legal name, CIN, PAN, address, nature of business → pre-fills the new counterparty |
-| `documents/01_Audited_Financial_Statements_FY2025.pdf` | 3 Doc Intelligence | 18 fields: P&L, balance sheet, cash flow, auditor → drafts the spread |
+| `documents/01_Audited_Financial_Statements_FY2025.pdf` | 3 FinExtract (Financial Spreading) | Three pages in Schedule III layout: P&L, balance sheet, cash flow. FinExtract maps 14 figures onto the spread, each with its page and position |
 | `documents/03_GST_Registration_and_Returns.pdf` | 3 | GSTIN, aggregate turnover |
 | `documents/04_Bank_Statement_Summary.pdf` | 3 | lead bank, banking arrangement, account conduct, average balance |
 | `documents/05_Commercial_Credit_Bureau_Report.pdf` | 3 | bureau score, defaulter / willful-defaulter / CRILC status |
@@ -42,19 +42,31 @@ self-approval.
    - TERM_LOAN, ₹1,500,000,000, INR, 84 months.
    - Purpose "Capex for a new 4,000-tonne forging line at Chakan".
    - Collateral PROPERTY, ₹2,250,000,000, secured.
-3. **Doc Intelligence** *(analyst.user)*: pick the deal, upload files 01, 03, 04, 05 and 06, and **Extract** each.
+3. **Doc Intelligence** *(analyst.user)*: pick the deal, upload files 03, 04, 05 and 06, and **Extract** each.
    - Each document is classified, and each field comes with a confidence and the line it came from.
-   - **Confirm** the financial-statement extraction. A **draft, unconfirmed** spread appears.
+3b. **Financial Spreading → FinExtract** *(analyst.user)*: choose file 01 and **Send to FinExtract**.
+   - The snapshot lists 14 figures in one period (31 March 2025, standalone). Click any "read from" link
+     and the source page opens with that figure highlighted.
+   - Operating expenses is shown as the sum of its two printed lines. Lines the spread has no place for
+     (inventories, trade payables, …) are listed under "held back", each with its reason.
+   - Pick the basis (**Standalone**) and click **Adopt as one batch of 14 figures**. A **draft,
+     unconfirmed** spread appears below, and the printed EBITDA, PBT and profit are shown agreeing with
+     the engine's own figures.
+   - Try **Confirm spread** as analyst.user: it is refused, because the person who adopted the batch
+     cannot release it.
+   - If FinExtract is offline, the panel says so. Extract file 01 on Doc Intelligence instead, confirm
+     it, and use **Populate from built-in extraction (fallback)**. The built-in reader takes fewer lines
+     (it cannot tell current from non-current "Borrowings"), so complete the draft by hand.
 4. **Financial Spreading** *(credit.officer)*: review the draft, then **Confirm spread**.
-   - Expect DSCR ≈ 4.57x, net leverage ≈ 1.79x, current ratio ≈ 1.65x and interest cover 5.0x.
+   - Expect DSCR ≈ 4.57x, net leverage ≈ 1.22x, current ratio ≈ 1.65x and interest cover 5.0x.
 5. **Risk Lab**: **rate** *(analyst.user)*, then **confirm the rating** *(credit.officer)*.
-   - Expect grade **A**, PD **0.10%**, LGD 15%, EAD ₹150 Cr.
+   - Expect grade **AA**, PD **0.05%**, LGD 15%, EAD ₹150 Cr.
    - Then run **Governance (RAG)** and **Macro**: AI overlays beside the grade, marked **● PRESERVED**.
 6. **Collateral Journey** *(analyst.user)*: upload `07_…Valuation` and `08_…Insurance`.
    - AI extracts the fields (valuation 6, insurance 7) with no mandatory field missing.
    - **Confirm** to record the collateral.
 7. **Pricing Lab** *(rm.user)*: run capital and pricing.
-   - Expect rate ≈ **8.67%** and RAROC **15.0%**, at the 15% hurdle.
+   - Expect rate ≈ **8.61%** and RAROC **15.0%**, at the 15% hurdle.
    - Run the **optimiser** to a higher target RAROC (AI goal-seek). Optionally raise a concession and
      approve it at **L1** *(credit.officer)* and **L2** *(cro)*. The pricing of record stays **PRESERVED**.
 8. **Covenants** *(credit.officer)*: covenant intelligence. Paste `paste/covenants.txt`, then **Extract**.
@@ -85,17 +97,22 @@ spread, the figures below are identical, because the figure path is deterministi
 
 | Figure | Value |
 |---|---|
-| Grade · PD · LGD · EAD | A · 0.10% · 15% · ₹150 Cr |
-| DSCR · net leverage · current · interest cover | 4.57x · 1.79x · 1.65x · 5.0x |
-| RWA · capital (9%) | ₹7.5 Cr · ₹0.675 Cr (see note) |
-| Rate · RAROC · hurdle | 8.67% · 15.0% · 15.0% |
+| Extraction path | FinExtract: 14 figures adopted as one batch (standalone) |
+| Grade · PD · LGD · EAD | AA · 0.05% · 15% · ₹150 Cr |
+| DSCR · net leverage · current · interest cover | 4.57x · 1.22x · 1.65x · 5.0x |
+| RWA · capital (9%) | ₹3 Cr · ₹0.27 Cr (see note) |
+| Rate · RAROC · hurdle | 8.61% · 15.0% · 15.0% |
 | DoA routing | BOARD_COMMITTEE (decide as `cro`) |
-| IFRS 9 stage · ECL on booking | Stage 1 · ₹2.48 lakh |
+| IFRS 9 stage · ECL on booking | Stage 1 · ₹1.24 lakh |
 
 ## Notes found while building the kit
 
+- **Net leverage was overstated before.** Earlier runs of this kit showed 1.79x. The built-in reader put
+  "Total borrowings" onto long-term debt as well as reading the split, which counted short-term debt
+  twice. That is fixed: total debt is ₹218 Cr, net debt ₹164 Cr, and net leverage 1.22x. The better
+  leverage is why the grade is now AA rather than A.
 - **Capital treats the property as credit-risk mitigation.** The capital pack gives the plant a 40%
-  haircut and weights the secured ₹135 Cr at 0%, so RWA is 5% of exposure (base risk weight 50%).
+  haircut and weights the secured ₹135 Cr at 0%, so RWA is 2% of exposure (base risk weight 20% at AA).
   Under RBI's standardised approach, immovable property is generally not eligible financial
   collateral for a corporate exposure. Check the `rbi_sa_directions_2026` capital pack before showing
   RWA to a risk audience.

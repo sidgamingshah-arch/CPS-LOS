@@ -88,7 +88,7 @@ public class OriginationService {
     private static final double MATERIAL_THRESHOLD = 0.10;
 
     /** Allowed origin markers on the spread version timeline. */
-    private static final Set<String> SPREAD_VERSION_SOURCES = Set.of("MANUAL", "DOC_INTEL", "RESUBMISSION");
+    private static final Set<String> SPREAD_VERSION_SOURCES = Set.of("MANUAL", "DOC_INTEL", "RESUBMISSION", "FINEXTRACT");
 
     /**
      * Sentinel written into {@code spread_cells.confidence} for a cell that has NO extraction
@@ -1073,7 +1073,23 @@ public class OriginationService {
         List<String> unmapped = new ArrayList<>();
         String periodLabel = req != null && req.periodLabel() != null && !req.periodLabel().isBlank()
                 ? req.periodLabel() : null;
+        // total_debt seeds LONG_TERM_DEBT only as a stand-in for a statement that gives no split. When
+        // the statement ALSO states short- or long-term borrowings, seeding it would overwrite the real
+        // long-term figure with the total and count the short-term debt twice (TOTAL_DEBT = ST + total).
+        boolean debtSplitStated = false;
         for (var e : exFields.entrySet()) {
+            String k = e.getKey().toLowerCase(Locale.ROOT);
+            String c = mapping.get(k);
+            if (!"total_debt".equals(k) && ("SHORT_TERM_DEBT".equals(c) || "LONG_TERM_DEBT".equals(c))
+                    && extractNumber(e.getValue()) != null) {
+                debtSplitStated = true;
+            }
+        }
+        for (var e : exFields.entrySet()) {
+            if (debtSplitStated && "total_debt".equalsIgnoreCase(e.getKey())) {
+                unmapped.add(e.getKey());   // the engine derives TOTAL_DEBT from the stated split
+                continue;
+            }
             // reporting_period seeds the DRAFT period label (it is not a figure line).
             if (periodLabel == null && "reporting_period".equalsIgnoreCase(e.getKey())) {
                 Object pv = unwrap(e.getValue());
@@ -1841,6 +1857,15 @@ public class OriginationService {
                     ("Cannot confirm the spread for %s: no spread version records who entered it, so "
                     + "this confirmation cannot be shown to come from a second human. Re-post the "
                     + "spread to restore the version timeline, then confirm it.").formatted(reference));
+        }
+        if (maker.equalsIgnoreCase(actor) && "FINEXTRACT".equals(latest.getSource())) {
+            // D-A1: adopting a FinExtract batch makes the adopter this version's maker. Bulk adoption
+            // changes the granularity of the act, not its segregation of duties.
+            throw ApiException.forbiddenAutonomy(
+                    ("Confirmer '%s' adopted the FinExtract batch that drafted spread version %d for %s — "
+                    + "the human who accepted a batch of extracted figures cannot be the human who releases "
+                    + "them to rating, capital and pricing; maker must differ from checker")
+                            .formatted(actor, latest.getVersionNo(), reference));
         }
         if (maker.equalsIgnoreCase(actor)) {
             throw ApiException.forbiddenAutonomy(

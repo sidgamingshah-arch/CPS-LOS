@@ -971,20 +971,24 @@ public class DocIntelligenceService {
         money(fields, text, "revenue",
                 "(?:total\\s+revenue|revenue\\s+from\\s+operations|revenue|turnover|net\\s+sales|sales)", 0.90);
         money(fields, text, "cogs",
-                "(?:cost\\s+of\\s+goods\\s+sold|cost\\s+of\\s+sales|cogs)", 0.86);
+                "(?:cost\\s+of\\s+goods\\s+sold|cost\\s+of\\s+sales|cost\\s+of\\s+materials\\s+consumed|cogs)", 0.86);
         money(fields, text, "operating_expenses",
                 "(?:operating\\s+expenses|other\\s+expenses|opex)", 0.84);
         money(fields, text, "depreciation",
                 "(?:depreciation(?:\\s+(?:and|&|and\\s+amortisation|amortisation))?|depreciation\\s+amortisation)", 0.84);
         money(fields, text, "interest_expense",
                 "(?:interest\\s+expense|finance\\s+cost[s]?|interest)", 0.84);
-        money(fields, text, "tax", "(?:tax\\s+expense|income\\s+tax|current\\s+tax|tax)", 0.82);
+        // "Profit before tax" precedes the tax line on every statement, and the bare "tax" alternative
+        // took its figure (PBT) as the tax expense. The lookbehind keeps "before tax" out.
+        money(fields, text, "tax", "(?:tax\\s+expense|income\\s+tax|current\\s+tax|(?<!before\\s)tax)", 0.82);
         money(fields, text, "ebitda", "ebitda", 0.88);
         money(fields, text, "total_assets", "(?:total\\s+assets)", 0.86);
-        money(fields, text, "current_assets", "(?:current\\s+assets)", 0.84);
+        // "Total non-current assets" and "Other current assets" both precede "Total current assets" on a
+        // Schedule III balance sheet, and "current assets" matched inside each. Same for liabilities below.
+        money(fields, text, "current_assets", "(?:(?<!non[- ])(?<!other\\s)current\\s+assets)", 0.84);
         money(fields, text, "cash",
                 "(?:cash\\s+and\\s+cash\\s+equivalents|cash\\s+&\\s+cash\\s+equivalents|cash)", 0.84);
-        money(fields, text, "current_liabilities", "(?:current\\s+liabilities)", 0.84);
+        money(fields, text, "current_liabilities", "(?:(?<!non[- ])(?<!other\\s)current\\s+liabilities)", 0.84);
         money(fields, text, "short_term_debt",
                 "(?:short[- ]term\\s+debt|short[- ]term\\s+borrowings)", 0.84);
         money(fields, text, "long_term_debt",

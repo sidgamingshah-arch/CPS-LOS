@@ -27,6 +27,7 @@ h1 { font-size: 17pt; margin: 4px 0 2px; } h2 { font-size: 12.5pt; margin: 18px 
 .sub { color: #55646f; margin-bottom: 10px; } p.l { margin: 3px 0; }
 .foot { margin-top: 26px; font-size: 9pt; color: #55646f; border-top: 1px solid #c9d3da; padding-top: 6px; }
 ol li { margin: 4px 0; }
+.pb { page-break-before: always; }
 """
 
 
@@ -46,29 +47,66 @@ def lines(pairs):
 
 DOCS = {}
 
+# Schedule III (Ind AS) layout, one statement per page, so FinExtract classifies each page by its
+# title. The figures are the deal's: revenue 684 Cr, EBITDA 134 Cr, total borrowings 218 Cr.
 DOCS["01_Audited_Financial_Statements_FY2025"] = page(
-    "Audited Financial Statements — FY2025",
-    f"{CO} · Standalone · Ind AS · Year ended 31 March 2025 (FY2025) · amounts in INR",
-    "<h2>Statement of profit and loss</h2>" + lines([
+    "Statement of Profit and Loss for the year ended 31 March 2025",
+    f"{CO} · Standalone · Ind AS · amounts in INR",
+    # Each statement title stays on ONE line: a title that wraps puts its year on a line of its own,
+    # and the extractor then reads the period as "for the year ended 31 March" with no year.
+    "<style>h1 { font-size: 13.5pt; white-space: nowrap; }</style>"
+    + "<h2>Income</h2>" + lines([
         ("Revenue from operations", "INR 6,840,000,000"),
-        ("Cost of goods sold", "INR 4,380,000,000"),
-        ("Operating expenses", "INR 1,120,000,000"),
-        ("EBITDA", "INR 1,340,000,000"),
-        ("Depreciation and amortisation", "INR 290,000,000"),
+    ])
+    + "<h2>Expenses</h2>" + lines([
+        ("Cost of materials consumed", "INR 4,380,000,000"),
+        ("Employee benefits expense", "INR 520,000,000"),
+        ("Other expenses", "INR 600,000,000"),
         ("Finance costs", "INR 210,000,000"),
-        ("Tax expense", "INR 230,000,000"),
+        ("Depreciation and amortisation expense", "INR 290,000,000"),
+        ("Total expenses", "INR 6,000,000,000"),
+        ("Profit before tax", "INR 840,000,000"),
+        ("Total tax expense", "INR 230,000,000"),
+        ("Profit for the year", "INR 610,000,000"),
     ])
-    + "<h2>Balance sheet as at 31 March 2025</h2>" + lines([
-        ("Total assets", "INR 7,950,000,000"),
-        ("Total current assets", "INR 3,260,000,000"),
+    + "<h2>Memo</h2>" + lines([("EBITDA", "INR 1,340,000,000")])
+    + '<div class="pb"></div><h1>Balance Sheet as at 31 March 2025</h1>'
+      f'<div class="sub">{CO} · Standalone · Ind AS · amounts in INR</div>'
+    + "<h2>Assets</h2><h2>Non-current assets</h2>" + lines([
+        ("Property, plant and equipment", "INR 4,250,000,000"),
+        ("Other non-current assets", "INR 440,000,000"),
+        ("Total non-current assets", "INR 4,690,000,000"),
+    ])
+    + "<h2>Current assets</h2>" + lines([
+        ("Inventories", "INR 1,240,000,000"),
+        ("Trade receivables", "INR 1,310,000,000"),
         ("Cash and cash equivalents", "INR 540,000,000"),
-        ("Total current liabilities", "INR 1,980,000,000"),
-        ("Short-term borrowings", "INR 760,000,000"),
-        ("Long-term borrowings", "INR 1,420,000,000"),
-        ("Total borrowings", "INR 2,180,000,000"),
-        ("Net worth", "INR 3,610,000,000"),
+        ("Other current assets", "INR 170,000,000"),
+        ("Total current assets", "INR 3,260,000,000"),
+        ("Total assets", "INR 7,950,000,000"),
     ])
-    + "<h2>Cash flow statement</h2>" + lines([
+    + "<h2>Equity and liabilities</h2><h2>Equity</h2>" + lines([
+        ("Equity share capital", "INR 400,000,000"),
+        ("Other equity", "INR 3,210,000,000"),
+        ("Total equity", "INR 3,610,000,000"),
+    ])
+    + "<h2>Non-current liabilities</h2>" + lines([
+        ("Borrowings", "INR 1,420,000,000"),
+        ("Deferred tax liabilities (net)", "INR 180,000,000"),
+        ("Other non-current liabilities", "INR 760,000,000"),
+        ("Total non-current liabilities", "INR 2,360,000,000"),
+    ])
+    + "<h2>Current liabilities</h2>" + lines([
+        ("Borrowings", "INR 760,000,000"),
+        ("Trade payables", "INR 980,000,000"),
+        ("Other current liabilities", "INR 240,000,000"),
+        ("Total current liabilities", "INR 1,980,000,000"),
+        ("Total equity and liabilities", "INR 7,950,000,000"),
+    ])
+    + '<div class="pb"></div><h1>Statement of Cash Flows for the year ended 31 March 2025</h1>'
+      f'<div class="sub">{CO} · Standalone · Ind AS · amounts in INR</div>'
+    + lines([
+        ("Profit before tax", "INR 840,000,000"),
         ("Net cash from operating activities", "INR 960,000,000"),
     ])
     + "<h2>Audit</h2>" + lines([

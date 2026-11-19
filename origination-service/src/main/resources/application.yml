@@ -58,6 +58,10 @@ helix:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # Built-in module: FinExtract, the financial-statement extractor (modules/finextract, port 8091).
+  # Unreachable -> the endpoints answer 502 and name the built-in extraction as the offline fallback.
+  finextract:
+    base-url: ${FINEXTRACT_SERVICE_URL:http://localhost:8091}
 
 management:
   endpoints:

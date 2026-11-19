@@ -2921,3 +2921,35 @@ export const modelRepo = {
   scales: () => call<ModelScales>("/config/api/models/scales", "GET"),
 };
 // ---- end [R10-J] --------------------------------------------------------------------------
+
+// ---- FinExtract (built-in module: financial-statement extraction) --------------------------------
+// Origination pulls the module's run server-side; the browser never posts figures. A READY run is an
+// advisory snapshot; adopting it (one batch, basis chosen per deal) drafts an UNCONFIRMED spread that
+// a second human confirms.
+export const finExtract = {
+  status: () => call<{ module: string; available: boolean; primaryPath: string; message: string }>(
+    "/origination/api/fin-extract/status", "GET"),
+  list: (ref: string) => call<any[]>(`/origination/api/applications/${ref}/fin-extract`, "GET"),
+  get: (ref: string, id: number, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}`, "GET", undefined, actor),
+  start: (ref: string, file: File, actor: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return postForm<any>(`/origination/api/applications/${ref}/fin-extract`, form, actor);
+  },
+  refresh: (ref: string, id: number, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/refresh`, "POST", {}, actor),
+  adopt: (ref: string, id: number, body: { basis: string; note?: string }, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/adopt`, "POST", body, actor),
+  reject: (ref: string, id: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/applications/${ref}/fin-extract/${id}/reject`, "POST", { reason }, actor),
+  // The source page as a blob URL (an <img> cannot send X-Actor). The caller revokes it.
+  pageImage: async (ref: string, id: number, page: number, actor: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (actor) headers["X-Actor"] = actor;
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    const res = await fetch(`${GATEWAY}/origination/api/applications/${ref}/fin-extract/${id}/pages/${page}`, { headers });
+    if (!res.ok) throw new Error(`Source page ${page} unavailable (${res.status})`);
+    return URL.createObjectURL(await res.blob());
+  },
+};

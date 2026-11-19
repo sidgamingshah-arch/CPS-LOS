@@ -2,6 +2,7 @@ import { useState } from "react";
 import { config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
 import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, useAsync } from "../ui";
+import FinExtractPanel from "./FinExtractPanel";
 
 /**
  * SpreadJS-style financial spreading grid (PRD spreading UI). Rows are taxonomy line
@@ -126,7 +127,7 @@ export default function Spreading() {
               <Button kind="ghost"
                 onClick={() => run(() => origination.spreadFromExtraction(ref, {}, actor),
                   "Grid pre-filled from confirmed extraction — review & confirm the spread")}>
-                Populate grid from confirmed extraction
+                Populate from built-in extraction (fallback)
               </Button>
             )}
             {ref && periods.length === 0 && !analysis.loading && (
@@ -153,8 +154,8 @@ export default function Spreading() {
         </div>
         {ref && (
           <div style={{ marginTop: 10 }}>
-            <GovFlow lane="deterministic" ai="DOC-INTEL EXTRACTS" human="ANALYST CONFIRMS"
-              note="A confirmed doc-intel extraction pre-fills a DRAFT spread; the analyst still confirms it before it feeds rating. Extraction is deterministic unless a model is configured - see Doc Intelligence for the per-document status." />
+            <GovFlow lane="deterministic" ai="BUILT-IN EXTRACTION · FALLBACK" human="ANALYST CONFIRMS"
+              note="FinExtract (below) is the extraction path for financial statements. When it is offline, a confirmed Doc Intelligence extraction pre-fills a DRAFT spread instead; it reads fewer lines, and the analyst completes and confirms it." />
           </div>
         )}
         {ref && (
@@ -164,10 +165,12 @@ export default function Spreading() {
             document · page. Overridden cells carry a badge; material overrides flip the deal back to DRAFT and re-gate confirmation.
             &nbsp;<strong>Confirm spread</strong> is a maker-checker gate: the analyst who entered this version — or overrode a cell
             standing on it — is refused (403), so switch the actor selector to the checker.
-            &nbsp;<strong>Populate grid from confirmed extraction</strong> maps a confirmed extraction's figures into a DRAFT — never auto-confirmed.
+            &nbsp;<strong>Populate from built-in extraction (fallback)</strong> maps a confirmed Doc Intelligence extraction into a DRAFT — never auto-confirmed.
           </div>
         )}
       </Card>
+
+      {ref && <FinExtractPanel refId={ref} onAdopted={reload} />}
 
       {ref && template.data && <TemplateCard t={template.data} /> }
 

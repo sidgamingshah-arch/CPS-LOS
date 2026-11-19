@@ -75,7 +75,9 @@ export const FALLBACK: RoleWorkspaceMap = {
   RM_HEAD:          { groups: [GROUP_ORIGINATE], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], landing: "home" },
+  // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
+  // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading"], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
