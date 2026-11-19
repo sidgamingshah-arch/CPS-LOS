@@ -268,7 +268,12 @@ public class ConfigService {
         calibration.put("revision", src.revision());
         calibration.put("revisionHash", src.revisionHash());
         calibration.put("calibrationHash", src.calibrationHash());
-        calibration.put("gradeMap", new LinkedHashMap<>(orderedMap(cmd.gradeMap())));
+        // Stored in ladder order (best grade first) so the provenance reads like the pack it explains.
+        Map<String, String> ladderOrdered = new LinkedHashMap<>();
+        for (String g : validator.ladder()) {
+            if (cmd.gradeMap().containsKey(g)) ladderOrdered.put(g, cmd.gradeMap().get(g));
+        }
+        calibration.put("gradeMap", ladderOrdered);
         List<Map<String, Object>> sourceGrades = new ArrayList<>();
         for (Canonical.PdCalibration.Grade g : src.grades()) {
             Map<String, Object> row = new LinkedHashMap<>();

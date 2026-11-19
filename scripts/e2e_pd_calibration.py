@@ -324,6 +324,9 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        # One request per connection: a stopped stub must look DOWN to a client that pools keep-alive
+        # connections (a lingering handler thread would otherwise keep answering after stop()).
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
