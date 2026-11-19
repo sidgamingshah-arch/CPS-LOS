@@ -22,6 +22,26 @@ than pretending otherwise:
 * Serves static files only from web/, only from an extension allowlist, and only
   after realpath containment -- so `..`, encoded traversal and symlinks all fail.
 * Returns structured JSON errors and never a traceback.
+
+CPS EMBEDDED MODE (off unless `--cps-embedded` / `CPS_EMBEDDED=1`) is the one
+deliberate exception, and it is opt-in rather than a relaxed default. Inside
+CPS this module sits behind the CPS gateway, and every CPS service takes the
+acting human from the `X-Actor` header (security mode `none`). When embedded:
+
+* the Host allowlist is a configured list (default localhost, 127.0.0.1, ::1
+  and the docker service name `autoscoring`) rather than loopback only;
+* a request carrying `X-Actor` is authenticated AS that principal, with no
+  session and no CSRF token. Roles come from `X-CPS-Roles` (module role names)
+  or default to `analyst`. Everything downstream of the principal is
+  unchanged: the router's role check, and the four-eyes comparison in
+  service.py, which now compares two CPS principals;
+* a request with no `X-Actor` is authenticated by session exactly as above;
+* a request whose `X-Actor` disagrees with a valid session cookie is refused,
+  and one that agrees is handled as the session (its account roles, its CSRF);
+* the routes that mint or change a password credential refuse a header
+  principal, so an asserted identity cannot leave a credential behind that
+  outlives embedded mode.
+See `_cps_principal` below, `cps-run.sh`, and "Running inside CPS" in README.md.
 """
 import json
 import os
@@ -101,6 +121,72 @@ STATIC_TYPES = {
 ACTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 
 _write_lock = threading.Lock()          # single-writer: sqlite plus WAL, kept simple
+
+
+# ── CPS embedded mode ────────────────────────────────────────────────────────
+# None is the default and the standalone posture: session auth only, loopback
+# hosts only, X-Actor ignored. set_cps_embedded() is called by __main__ when
+# --cps-embedded / CPS_EMBEDDED=1 is given, and by the embedded-mode tests.
+CPS_ACTOR_HEADER = "X-Actor"
+CPS_ROLES_HEADER = "X-CPS-Roles"
+#: The gateway does not preserve the caller's Host: it sends the route URI's
+#: host (localhost:8093 locally, autoscoring:8093 under docker compose).
+CPS_DEFAULT_HOSTS = ("localhost", "127.0.0.1", "::1", "[::1]", "autoscoring")
+CPS_DEFAULT_ROLES = (auth.ANALYST,)
+#: Names the module itself writes into the trail. A header claiming one would
+#: be indistinguishable there from the module's own actions.
+CPS_RESERVED_ACTORS = frozenset({"anonymous", "system", "startup"})
+#: How the principal was established, carried on the user dict and in the
+#: trail, so a reader can tell an asserted identity from a signed-in one.
+CPS_AUTH_VIA = "cps-x-actor"
+
+
+class CpsEmbedded:
+    __slots__ = ("allowed_hosts", "default_roles", "_seen")
+
+    def __init__(self, allowed_hosts: Sequence[str],
+                 default_roles: Sequence[str]):
+        hosts = {str(h).strip().lower() for h in allowed_hosts if str(h).strip()}
+        if not hosts:
+            raise ValueError("CPS embedded mode needs at least one allowed host")
+        roles = sorted({str(r).strip().lower() for r in default_roles
+                        if str(r).strip()})
+        unknown = sorted(set(roles) - set(auth.ROLES))
+        if unknown or not roles:
+            raise ValueError("default roles must be a non-empty subset of %s; "
+                             "got %r" % (", ".join(auth.ROLES), list(default_roles)))
+        self.allowed_hosts = frozenset(hosts)
+        self.default_roles = tuple(roles)
+        self._seen = set()
+
+
+CPS_EMBEDDED: Optional[CpsEmbedded] = None
+
+
+def set_cps_embedded(allowed_hosts: Optional[Sequence[str]] = None,
+                     default_roles: Optional[Sequence[str]] = None) -> CpsEmbedded:
+    global CPS_EMBEDDED
+    CPS_EMBEDDED = CpsEmbedded(
+        CPS_DEFAULT_HOSTS if allowed_hosts is None else allowed_hosts,
+        CPS_DEFAULT_ROLES if default_roles is None else default_roles)
+    return CPS_EMBEDDED
+
+
+def clear_cps_embedded() -> None:
+    """Back to the standalone posture. For tests; the server never calls it."""
+    global CPS_EMBEDDED
+    CPS_EMBEDDED = None
+
+
+def session_only(fn):
+    """Refuse a CPS header principal on this route, whatever its roles.
+
+    Used on the routes that mint, reset or deactivate a PASSWORD credential.
+    An identity asserted by a header must not be able to leave behind a
+    credential that keeps working after embedded mode is switched off.
+    """
+    fn._session_only = True
+    return fn
 
 # Search provider. None unless configured, so the research route answers 501 rather
 # than silently returning nothing. set_search_provider() wires a live or scripted
@@ -208,11 +294,27 @@ def set_demo_credentials(users, password) -> None:
 
 @route("GET", "/api/health", public=True)
 def _health(ctx, params):
-    return {"status": "ok", "schema_version": db.SCHEMA_VERSION,
-            "engine_version": service.ENGINE_VERSION,
-            # Absent rather than empty when there are none, so the sign-in
-            # screen shows nothing at all on a normal deployment.
-            "demo": DEMO_CREDENTIALS}
+    out = {"status": "ok", "schema_version": db.SCHEMA_VERSION,
+           "engine_version": service.ENGINE_VERSION,
+           # Absent rather than empty when there are none, so the sign-in
+           # screen shows nothing at all on a normal deployment.
+           "demo": DEMO_CREDENTIALS}
+    if CPS_EMBEDDED is not None:
+        # Only when embedded, so the standalone payload is unchanged. Says
+        # which model client is wired, because "the assess button answers
+        # 501" and "it answers from a five-code fixture" look the same from
+        # outside until somebody runs a case.
+        out["cps_embedded"] = {
+            "actor_header": CPS_ACTOR_HEADER,
+            "roles_header": CPS_ROLES_HEADER,
+            "default_roles": list(CPS_EMBEDDED.default_roles),
+            "assessment_client": getattr(ASSESSMENT_CLIENT, "model_id", None),
+            "adjudication_client": getattr(ADJUDICATION_CLIENT, "model_id",
+                                           None),
+            "search_provider": ("configured" if SEARCH_CLIENT is not None
+                                else None),
+        }
+    return out
 
 
 # ── authentication ───────────────────────────────────────────────────────────
@@ -251,6 +353,7 @@ def _list_users(ctx, params):
 
 
 @route("POST", "/api/users", roles=(auth.ADMIN,))
+@session_only
 def _create_user(ctx, params):
     body = ctx.json_body()
     roles = body.get("roles") or []
@@ -263,6 +366,7 @@ def _create_user(ctx, params):
 
 
 @route("POST", "/api/users/{user_id}/password", roles=(auth.ADMIN,))
+@session_only
 def _set_password(ctx, params):
     body = ctx.json_body()
     auth.set_password(ctx.conn, _int(params["user_id"], "user id"),
@@ -271,6 +375,7 @@ def _set_password(ctx, params):
 
 
 @route("POST", "/api/users/{user_id}/active", roles=(auth.ADMIN,))
+@session_only
 def _set_active(ctx, params):
     body = ctx.json_body()
     if "active" not in body or not isinstance(body["active"], bool):
@@ -1264,9 +1369,11 @@ class Ctx:
         self.handler = handler
         self.conn = conn
         self.user = user
-        # The actor is now derived from the session the server issued, never from
-        # anything the client sent. That is what makes the four-eyes comparison
-        # in service.py an enforced rule rather than a procedural one.
+        # The actor is derived from the session the server issued, or -- in
+        # CPS embedded mode only -- from the X-Actor principal CPS asserted,
+        # validated and canonicalised in _cps_principal. Either way it is ONE
+        # canonical string, which is what the four-eyes comparison in
+        # service.py compares and what every audit event records.
         self.actor = (user or {}).get("username") or "anonymous"
         self.token = token
         self._body: Optional[dict] = None
@@ -1353,6 +1460,11 @@ class Handler(BaseHTTPRequestHandler):
             self._check_host()
             split = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(split.path)
+            if (CPS_EMBEDDED is not None and method == "GET"
+                    and path in ("/health", "/actuator/health")):
+                # The paths CPS health loops already probe. Embedded only, so
+                # the standalone static-file behaviour is unchanged.
+                path = "/api/health"
 
             if not path.startswith("/api/"):
                 if method != "GET":
@@ -1367,19 +1479,42 @@ class Handler(BaseHTTPRequestHandler):
             conn = self._conn()
             token = self._cookie(auth.SESSION_COOKIE)
             session = None if public else auth.resolve(conn, token)
+            user = None if session is None else session["user"]
             if not public:
-                if session is None:
+                # CPS embedded mode only: an X-Actor principal stands in for a
+                # session. None back means "no header" or "the header names
+                # the session's own user", and the session rules apply.
+                principal = (self._cps_principal(conn, session)
+                             if CPS_EMBEDDED is not None else None)
+                if principal is not None:
+                    if getattr(handler, "_session_only", False):
+                        raise ServiceError(
+                            403, "session_required",
+                            "This route mints or changes a password "
+                            "credential, so it needs a signed-in session. A "
+                            "principal asserted by %s cannot use it."
+                            % CPS_ACTOR_HEADER)
+                    # No CSRF check: nothing here is an ambient credential a
+                    # browser attaches on its own, so there is nothing to
+                    # forge. The role check is the same one a session gets.
+                    user, token = principal, None
+                elif session is None:
+                    if CPS_EMBEDDED is not None:
+                        raise ServiceError(
+                            401, "not_authenticated",
+                            "Send the acting CPS principal in %s (CPS "
+                            "embedded mode), or sign in at POST "
+                            "/api/auth/login." % CPS_ACTOR_HEADER)
                     raise ServiceError(
                         401, "not_authenticated",
                         "Sign in at POST /api/auth/login. This endpoint no "
                         "longer accepts an X-Actor header: the actor is taken "
                         "from the session, so it cannot be asserted by a client.")
-                if method in MUTATING:
+                elif method in MUTATING:
                     self._check_csrf(session)
-                auth.require_roles(session["user"], roles)
+                auth.require_roles(user, roles)
 
-            ctx = Ctx(self, conn, None if session is None else session["user"],
-                      token)
+            ctx = Ctx(self, conn, user, token)
             ctx.query = {k: v[0] for k, v in
                          urllib.parse.parse_qs(split.query).items()}
             payload = handler(ctx, params)
@@ -1403,11 +1538,132 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_host(self):
         host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-        if host and host not in ALLOWED_HOSTS:
+        if not host:
+            return
+        if CPS_EMBEDDED is not None:
+            # Replaces the loopback set rather than adding to it, so an
+            # operator who narrows the list gets exactly the list. The
+            # default list contains the loopback names.
+            if host not in CPS_EMBEDDED.allowed_hosts:
+                raise ServiceError(
+                    421, "bad_host",
+                    "This server answers only to the configured CPS hosts "
+                    "(%s). Refusing a request for host %r."
+                    % (", ".join(sorted(CPS_EMBEDDED.allowed_hosts)), host))
+            return
+        if host not in ALLOWED_HOSTS:
             raise ServiceError(
                 421, "bad_host",
                 "This server only answers to localhost. Refusing a request for "
                 "host %r, which is how a hostile page would try to reach it." % host)
+
+    def _cps_principal(self, conn, session: Optional[dict]) -> Optional[dict]:
+        """The CPS principal named by X-Actor, or None to use the session.
+
+        CPS embedded mode only. CPS's own services trust X-Actor for the
+        acting human (security mode `none`); this mirrors that and nothing
+        more. The name is validated and canonicalised with the same
+        `canonical_actor` the four-eyes check compares, so the principal that
+        is audited and the principal that is compared are one string.
+
+        None means: no X-Actor on the request, or X-Actor names the user of
+        the valid session cookie that came with it -- in which case the
+        session is the stronger identity and its rules (account roles, CSRF)
+        apply. A header that names somebody ELSE than the session is refused
+        rather than resolved either way: honouring it would let a header
+        override a sign-in, and ignoring it would hide a caller bug that
+        decides who is audited.
+        """
+        values = self.headers.get_all(CPS_ACTOR_HEADER) or []
+        if not values:
+            return None
+        if len(values) > 1:
+            raise ServiceError(400, "bad_actor",
+                               "%s was sent %d times. Exactly one acting "
+                               "principal is accepted."
+                               % (CPS_ACTOR_HEADER, len(values)))
+        raw = values[0].strip()
+        if not ACTOR_RE.match(raw):
+            raise ServiceError(
+                400, "bad_actor",
+                "%s must be 1-64 characters of letters, digits and . _ @ -, "
+                "starting with a letter or digit." % CPS_ACTOR_HEADER)
+        actor = service.canonical_actor(raw)
+        if actor in CPS_RESERVED_ACTORS:
+            raise ServiceError(400, "bad_actor",
+                               "%r is a name this module writes into its own "
+                               "audit trail and cannot be asserted." % actor)
+        if session is not None:
+            if service.canonical_actor(session["user"]["username"]) == actor:
+                return None
+            raise ServiceError(
+                400, "actor_conflict",
+                "This request carries a session for %r and %s %r. Send one "
+                "principal: drop the cookie, or drop the header."
+                % (session["user"]["username"], CPS_ACTOR_HEADER, actor))
+
+        roles, source = self._cps_roles()
+        principal = {
+            "id": None, "username": actor, "display_name": raw,
+            "roles": roles, "active": True, "created_at": None,
+            "auth": CPS_AUTH_VIA, "roles_source": source,
+        }
+        self._note_cps_principal(conn, principal)
+        return principal
+
+    def _cps_roles(self) -> Tuple[List[str], str]:
+        """Roles from X-CPS-Roles, or the configured default (analyst).
+
+        Module role names only (analyst, approver, admin), comma or space
+        separated. An unknown name is refused rather than dropped: dropping
+        it would turn a typo for `approver` into a silent analyst. A header
+        that is present but empty is refused for the same reason -- it is not
+        the same statement as no header.
+        """
+        raw = self.headers.get(CPS_ROLES_HEADER)
+        if raw is None:
+            return list(CPS_EMBEDDED.default_roles), "default"
+        names = [n for n in re.split(r"[\s,]+", raw.strip().lower()) if n]
+        if not names:
+            raise ServiceError(400, "bad_roles",
+                               "%s is present but names no role. Omit it for "
+                               "the default (%s)."
+                               % (CPS_ROLES_HEADER,
+                                  ", ".join(CPS_EMBEDDED.default_roles)))
+        unknown = sorted(set(names) - set(auth.ROLES))
+        if unknown:
+            raise ServiceError(400, "unknown_role",
+                               "%s names unknown role(s): %s. Known roles are "
+                               "%s." % (CPS_ROLES_HEADER, ", ".join(unknown),
+                                        ", ".join(auth.ROLES)))
+        return sorted(set(names)), "header"
+
+    def _note_cps_principal(self, conn, principal: dict) -> None:
+        """One `auth.cps_principal` audit event per principal and role set,
+        per process.
+
+        Every event the principal causes already records its name as the
+        actor. What those events cannot say is HOW the name was established,
+        and a trail that reads the same for "signed in with a password" and
+        "asserted by the CPS gateway" overstates what the module verified.
+        This is that statement, written the first time it becomes true rather
+        than on every request.
+        """
+        key = (principal["username"], tuple(principal["roles"]))
+        if key in CPS_EMBEDDED._seen:
+            return
+        with _write_lock:
+            if key in CPS_EMBEDDED._seen:
+                return
+            with db.tx(conn):
+                repo.record_audit(
+                    conn, None, principal["username"], "auth.cps_principal",
+                    "user", principal["username"],
+                    after={"via": CPS_ACTOR_HEADER,
+                           "roles": principal["roles"],
+                           "roles_source": principal["roles_source"]},
+                    at=utcnow())
+            CPS_EMBEDDED._seen.add(key)
 
     def _cookie(self, name: str) -> Optional[str]:
         raw = self.headers.get("Cookie") or ""

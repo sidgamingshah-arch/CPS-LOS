@@ -89,6 +89,57 @@ The demo runs offline: both the LLM and the financial extractor are scripted fro
 `fixtures/acme_case.py`. That is deliberate — it means the failure paths are
 demonstrated rather than described.
 
+## Running inside CPS
+
+```bash
+modules/autoscoring/cps-run.sh start    # 127.0.0.1:8093, health-gated; also stop|restart|status|health
+```
+
+The CPS gateway routes `/autoscoring/**` here with `StripPrefix=1`, so
+`/autoscoring/api/health` is `GET /api/health` (`/health` and `/actuator/health`
+answer too, in embedded mode only). The database is
+`$HELIX_DATA_DIR/autoscoring/workbench.db` (default `<repo>/data`), seeded on the
+first start; the log is `/tmp/cps-autoscoring.log` (mode 600, because the first
+start prints one-time dev-account passwords into it) and the pid
+`/tmp/cps-autoscoring.pid`. Every knob is an environment variable, listed at the
+top of `cps-run.sh`.
+
+The script runs the server in **CPS embedded mode** (`--cps-embedded` /
+`CPS_EMBEDDED=1`). Off by default; standalone nothing below applies.
+
+* **Principal.** A request with `X-Actor` is authenticated as that principal —
+  no session, no CSRF token — the way every CPS service trusts `X-Actor`. The
+  value must match `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}`, sent once, and is
+  case-folded (`Analyst.User` is `analyst.user`). `anonymous`, `system` and
+  `startup` are refused: the module writes those names itself.
+* **Roles.** From `X-CPS-Roles` (module names: `analyst`, `approver`, `admin`,
+  comma or space separated), else `CPS_AUTOSCORING_DEFAULT_ROLES` (default
+  `analyst`). An unknown or empty value is a 400, never a silent downgrade.
+* **Unchanged for that principal:** the router's role check (publish and
+  override approval need `approver`, the cross-case trail needs `admin`) and the
+  four-eyes rule — an override cannot be approved by the principal that
+  requested it, whatever roles it claims.
+* **Audit.** Every event records the principal as its actor. The first time a
+  principal and role set is seen, an `auth.cps_principal` event (no case)
+  records that the identity was asserted by `X-Actor`, with its roles and where
+  they came from.
+* **Without `X-Actor`**, session auth applies exactly as standalone. With both,
+  a header that names the session's user is the session (its roles, its CSRF);
+  one that names somebody else is a 400 `actor_conflict`.
+* **Never by header:** creating a user, setting a password, (de)activating an
+  account — those would leave a credential that outlives embedded mode.
+* **Hosts.** `CPS_AUTOSCORING_ALLOWED_HOSTS`, default `localhost`, `127.0.0.1`,
+  `::1`, `[::1]` and `autoscoring` (the gateway sends the route URI's host).
+
+**The model client defaults to the offline fixture** (`--fixture-llm`). It
+holds scripted answers for five CORPORATE parameter codes and nothing else: it
+cannot read a document (extract and index report `no scripted response`), so a
+new case gets no evidence, its five scripted answers cite fixture evidence ids
+the case does not have, and the validation chain refuses every one. A case on
+the SME model is refused up front with `409 client_cannot_answer_this_model`.
+Real scoring needs `AUTOSCORING_LLM=anthropic` with `ANTHROPIC_API_KEY` — one
+live call per parameter, opt-in only.
+
 ## What the demo shows
 
 The fixture case is not a clean pass. It contains, on purpose:
