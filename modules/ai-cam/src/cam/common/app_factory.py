@@ -8,7 +8,7 @@ import os
 
 from fastapi import FastAPI
 
-from . import limits, logredact
+from . import embedded, limits, logredact
 from .config import DEV_JWT_SECRET, Settings
 from .correlation import CorrelationMiddleware
 from .errors import install_error_handlers
@@ -63,7 +63,18 @@ def refuse_insecure_configuration(settings: Settings) -> None:
     `create_app` must call this itself; `tests/test_dev_mode.py` imports every
     service app module under an insecure configuration and asserts each one
     refuses, which is the check that does not rely on remembering.
+
+    In CPS embedded mode (CPS_EMBEDDED=1) the gateway mints a user token for
+    whoever an X-Actor header names, so the secret is held to a stricter rule
+    first, and in dev mode too: no published value, and no short one.
     """
+    if embedded.enabled():
+        problem = embedded.secret_problem(settings.jwt_secret)
+        if problem:
+            raise InsecureConfiguration(
+                f"refusing to start in CPS embedded mode: {problem}. Let "
+                "modules/ai-cam/cps-run.sh generate one, or set CAM_JWT_SECRET to a "
+                f"secret of your own of at least {embedded.MIN_SECRET_CHARS} characters.")
     if getattr(settings, "dev_mode", False):
         return
     if settings.jwt_secret == DEV_JWT_SECRET:

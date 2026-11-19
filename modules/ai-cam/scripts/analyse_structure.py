@@ -260,7 +260,7 @@ def main() -> int:
     # credentials fall back to the environment and then to the walkthrough
     # password, which only exists in dev mode — on a real deployment the sign-in
     # fails loudly rather than this script guessing.
-    p.add_argument("--base", default=os.environ.get("CAM_BASE_URL", "http://localhost:8080"))
+    p.add_argument("--base", default=os.environ.get("CAM_BASE_URL", "http://localhost:8092"))
     p.add_argument("--user", default=os.environ.get("CAM_ANALYSE_USER", "analyst1"))
     p.add_argument("--password",
                    default=os.environ.get("CAM_DEV_PASSWORD", DEV_PASSWORD))

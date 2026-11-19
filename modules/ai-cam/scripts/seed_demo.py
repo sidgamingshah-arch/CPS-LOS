@@ -13,7 +13,10 @@ from collections import deque
 
 import httpx
 
-GATEWAY = "http://localhost:8080"
+# The CPS copy's gateway is on 8092 (CPS's own holds 8080); CAM_GATEWAY_PORT moves
+# it, as it moves scripts/run_stack.py's, and CAM_BASE_URL names another host.
+GATEWAY = (os.environ.get("CAM_BASE_URL")
+           or f"http://localhost:{os.environ.get('CAM_GATEWAY_PORT') or 8092}")
 PASSWORD = "Demo#2026"
 
 

@@ -7,12 +7,16 @@ Emulated APIM policies:
   * NFR-10: /api/genai is reachable by service identities only, never end users
   * correlation-id injection (X-Correlation-ID) spanning the whole call chain
   * lightweight per-principal throttling + structured access logging
+  * CPS embedded mode (CPS_EMBEDDED=1 only): a request from the CPS gateway that
+    carries X-Actor is authenticated as that principal, and a user token is
+    minted for it here (see cam.common.embedded)
 
 In production these policies live in the bank's APIM; this component exists so
 that the local topology matches the target one (no point-to-point calls).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -21,16 +25,16 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from cam.common import limits
+from cam.common import embedded, limits
 from cam.common.app_factory import (refuse_insecure_configuration,
                                     refuse_out_of_range_configuration)
 from cam.common.config import get_settings
 from cam.common.correlation import CORRELATION_HEADER, CorrelationMiddleware, get_correlation_id
 from cam.common.errors import ApiError, install_error_handlers
-from cam.common.security import decode_token
+from cam.common.security import create_user_token, decode_token
 
 log = logging.getLogger("cam.gateway")
 settings = get_settings("gateway")
@@ -104,6 +108,10 @@ HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding", "upgrade",
 # The range check comes second, as in `create_app`.
 refuse_insecure_configuration(settings)
 refuse_out_of_range_configuration(settings)
+# CPS embedded mode: its role map, default roles and trusted clients are read
+# and checked here, at startup, so a bad value stops the gateway naming it.
+# None when CPS_EMBEDDED is unset, and then nothing below consults X-Actor.
+EMBEDDED = embedded.load_config() if embedded.enabled() else None
 
 app = FastAPI(title="CAM Gateway (APIM stand-in)", version="0.1.0")
 app.add_middleware(CorrelationMiddleware)
@@ -126,6 +134,40 @@ def healthz():
     return {"status": "ok", "service": "gateway", "routes": ROUTE_TABLE}
 
 
+# One prefix per backend service, to find its base URL in the route table.
+SERVICE_PREFIXES: dict[str, str] = {
+    "auth": "/api/auth", "master-config": "/api/masters", "document": "/api/cases",
+    "tagging": "/api/tagging", "orchestration": "/api/runs", "genai": "/api/genai",
+    "output": "/api/cams", "audit": "/api/audit", "rules": "/api/rules",
+    "retrieval": "/api/retrieval",
+}
+
+
+async def _probe(name: str, base: str) -> tuple[str, str]:
+    try:
+        resp = await client.get(base + "/healthz", timeout=3.0)
+    except httpx.HTTPError:
+        return name, "down"
+    return name, "ok" if resp.status_code == 200 else f"http {resp.status_code}"
+
+
+@app.get("/health")
+async def health():
+    """The platform's health, as one URL a host can gate on (CPS routes it as
+    /aicam/health): 200 only when the gateway AND every backend service answer
+    their own /healthz, 503 naming the ones that do not. `/healthz` stays the
+    gateway's own liveness. Unauthenticated, like `/healthz`; it names the
+    services and their state, never a route or a setting."""
+    results = await asyncio.gather(*(_probe(name, ROUTE_TABLE[prefix])
+                                     for name, prefix in SERVICE_PREFIXES.items()))
+    services = dict(results)
+    healthy = all(state == "ok" for state in services.values())
+    return JSONResponse(
+        {"status": "ok" if healthy else "degraded", "service": "gateway",
+         "cps_embedded": EMBEDDED is not None, "services": services},
+        status_code=200 if healthy else 503)
+
+
 def _throttle(key: str, limit: int = RATE_LIMIT) -> None:
     now = time.monotonic()
     window = _hits[key]
@@ -146,12 +188,29 @@ def _resolve(path: str) -> str:
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def proxy(request: Request, rest: str) -> Response:
     path = "/api/" + rest
+    # the bearer token minted for a CPS principal, which replaces whatever
+    # Authorization the request carried; None leaves it as it came
+    minted: str | None = None
 
     if path not in OPEN_PATHS:
-        auth = request.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
-            raise ApiError.unauthorized()
-        principal = decode_token(settings, auth[len("Bearer "):])  # raises 401 on bad/expired
+        principal = None
+        if EMBEDDED is not None:
+            # CPS embedded mode: X-Actor names the principal, from the CPS gateway
+            # only. A blank or absent header names nobody and the token below is
+            # required as usual. Raises 403 for an actor it may not name.
+            principal = embedded.principal_for(
+                request.headers.get(embedded.ACTOR_HEADER),
+                request.headers.get(embedded.ROLES_HEADER),
+                request.client.host if request.client else None, EMBEDDED)
+            if principal is not None:
+                minted, _ttl = create_user_token(
+                    settings, sub=principal.sub, username=principal.username,
+                    display_name=principal.display_name, roles=list(principal.roles))
+        if principal is None:
+            auth = request.headers.get("Authorization", "")
+            if not auth.startswith("Bearer "):
+                raise ApiError.unauthorized()
+            principal = decode_token(settings, auth[len("Bearer "):])  # raises 401 on bad/expired
         principal_key = principal.sub
         limit = SERVICE_RATE_LIMIT if principal.is_service else RATE_LIMIT
         # APIM policy: model + rule planes are service-to-service only (NFR-10)
@@ -186,6 +245,14 @@ async def proxy(request: Request, rest: str) -> Response:
         url += "?" + request.url.query
 
     fwd_headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS}
+    if EMBEDDED is not None:
+        # the identity headers stop here: a service sees only the token
+        dropped = {embedded.ACTOR_HEADER.lower(), embedded.ROLES_HEADER.lower()}
+        if minted is not None:
+            dropped.add("authorization")
+        fwd_headers = {k: v for k, v in fwd_headers.items() if k.lower() not in dropped}
+        if minted is not None:
+            fwd_headers["Authorization"] = f"Bearer {minted}"
     fwd_headers[CORRELATION_HEADER] = get_correlation_id()
 
     body = await request.body()
