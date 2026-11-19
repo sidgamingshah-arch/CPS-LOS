@@ -78,7 +78,12 @@ public class CollateralChargeSearch {
     @Column(length = 200)
     private String ownerName;
 
-    /** SEARCHED | NO_RECORD | ASSET_NOT_FOUND | REGISTRY_UNAVAILABLE — the registry's own answer. */
+    /**
+     * The registry's own answer, verbatim: SEARCHED | NO_RECORD | ASSET_NOT_FOUND |
+     * REGISTRY_UNAVAILABLE, the connector's NO_STATUS_REPORTED when the payload carried neither a
+     * status nor a charge, or any other spelling the registry sent. Only SEARCHED and NO_RECORD are
+     * completed searches — see {@code CollateralRegistryConnector.searchPerformed}.
+     */
     @Column(nullable = false, length = 30)
     private String registrySearchStatus;
 

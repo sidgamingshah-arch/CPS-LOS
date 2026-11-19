@@ -41,19 +41,64 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
     private static final Set<String> DISCHARGED = Set.of("SATISFIED", "RELEASED", "CLOSED", "DISCHARGED",
             "CANCELLED", "VACATED");
 
-    /** Registry answers the connector understands; anything else is passed through and warned on. */
-    private static final Set<String> KNOWN_STATUSES = Set.of("SEARCHED", "NO_RECORD", "ASSET_NOT_FOUND",
-            "REGISTRY_UNAVAILABLE");
+    /**
+     * Charge statuses that AFFIRM the charge binds the asset — an ALLOW-list, read only for the
+     * BANK's OWN charge.
+     *
+     * <p>Asymmetric on purpose, and the asymmetry is the point. {@link #active} keeps the deny-list
+     * reading for a THIRD-PARTY charge, where an unrecognised status is admitted as still-binding
+     * and therefore SURFACES a finding. The bank's own charge is the mirror case: there, an
+     * unrecognised status admitted as binding would make the bank look registered and HIDE the
+     * finding, so it takes an affirmative answer from this list. A satisfied bank charge spelled
+     * {@code PAID} or {@code FORECLOSED} — neither of which is in {@link #DISCHARGED} — must not
+     * read as the bank's live security.
+     */
+    private static final Set<String> BINDING = Set.of("ACTIVE", "REGISTERED", "LIVE", "SUBSISTING",
+            "PERFECTED", "CREATED", "OUTSTANDING", "CURRENT", "VALID", "OPEN", "CONTINUING",
+            "EXISTING");
+
+    /**
+     * Registry answers that mean the registry ACTUALLY LOOKED at this asset — an ALLOW-list.
+     *
+     * <p>{@code SEARCHED} and {@code NO_RECORD} are both completed searches: one found charges, the
+     * other looked and found none. Everything else — a declared outage, an unknown asset, or any
+     * spelling this connector has never seen — is a record of an ATTEMPT.
+     *
+     * <p>An allow-list rather than a deny-list of the two failure spellings, deliberately: the
+     * registry's status vocabulary is NOT ours to control, so a deny-list admits every new value as
+     * a completed search. An unrecognised answer with no charges would then read as a clean,
+     * searched asset — a false all-clear on the one credit-consequential field this seam reports,
+     * and one that also inflates the deal's search coverage.
+     */
+    private static final Set<String> SEARCH_PERFORMED = Set.of("SEARCHED", "NO_RECORD");
+
+    /**
+     * The connector's own marker for a vendor answer that carries NO status and NO charge — see
+     * {@link #normaliseStatus}. Not a registry vocabulary word, so it is named as ours.
+     */
+    public static final String NO_STATUS_REPORTED = "NO_STATUS_REPORTED";
+
+    /** The attempt answers the connector recognises by name; see {@link #SEARCH_PERFORMED}. */
+    private static final Set<String> SEARCH_ATTEMPTED = Set.of("ASSET_NOT_FOUND",
+            "REGISTRY_UNAVAILABLE", NO_STATUS_REPORTED);
 
     /**
      * How this bank's own name appears as a charge holder in the registries it searches. Deployment
      * IDENTITY, not a regime rule, so it is a property rather than a rule pack — but it is still
      * config, never a literal in a comparison.
+     *
+     * <p>The shipped default no longer carries the bare brand token {@code HELIX}. A one-word alias
+     * is not a charge-holder identity: matched against a registry's holder names it claims
+     * {@code HELIX INDUSTRIES PVT LTD} — a borrower, or any third party sharing the token — as the
+     * bank's own charge, which empties the third-party list and hides the finding. Deployments that
+     * genuinely need a short form configure it explicitly, and {@link #heldByUs} still requires it
+     * to match on a word boundary.
      */
     private final List<String> ourAliases;
 
     public CollateralRegistryConnector(
-            @Value("${helix.collateral-registry.charge-holder-aliases:HELIX BANK,HELIX BANK LTD,HELIX}")
+            @Value("${helix.collateral-registry.charge-holder-aliases:"
+                    + "HELIX BANK,HELIX BANK LTD,HELIX BANK LIMITED}")
             String aliases) {
         this.ourAliases = Arrays.stream((aliases == null ? "" : aliases).split(","))
                 .map(s -> s.trim().toUpperCase(Locale.ROOT))
@@ -82,10 +127,14 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
         }
         String status = normaliseStatus(raw);
         if (raw.status() == null || raw.status().isBlank()) {
-            warnings.add("the registry returned no search status — derived as " + status
-                    + " from whether any charge came back");
-        } else if (!KNOWN_STATUSES.contains(status)) {
-            warnings.add("unrecognised registry status '" + raw.status() + "' — carried through verbatim");
+            warnings.add(NO_STATUS_REPORTED.equals(status)
+                    ? "the registry returned no search status AND no charge — it is unknown whether "
+                            + "it looked, so this asset counts as NOT searched, not as searched clean"
+                    : "the registry returned no search status — derived as " + status
+                            + " because charges came back, so it did look");
+        } else if (!knownStatus(status)) {
+            warnings.add("unrecognised registry status '" + raw.status() + "' — carried through "
+                    + "verbatim and counted as an ATTEMPT, not as a completed search");
         }
         LocalDate asOf = parseDate(raw.searchDate());
         if (asOf == null && raw.searchDate() != null && !raw.searchDate().isBlank()) {
@@ -118,6 +167,19 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
                 warnings.add("charge #" + (i + 1) + " has a non-positive ranking " + c.ranking()
                         + " — ignored for priority");
             }
+            // Surfaced for the same reason as an unrecognised SEARCH status: the charge-status
+            // vocabulary is the registry's, not ours. An unrecognised status still counts as
+            // binding for a THIRD-PARTY charge (it surfaces), but it cannot establish that the
+            // BANK's own charge binds (that would hide) — see BINDING.
+            if (c.status() == null || c.status().isBlank()) {
+                warnings.add("charge #" + (i + 1) + " carries no status — recorded as UNSPECIFIED; "
+                        + "it still counts as a charge on the asset but cannot establish the bank's "
+                        + "own security");
+            } else if (!bindingStatusRecognised(c.status()) && !discharged(c.status())) {
+                warnings.add("charge #" + (i + 1) + " carries the unrecognised status '" + c.status()
+                        + "' — it still counts as a charge on the asset but cannot establish the "
+                        + "bank's own security");
+            }
         }
         return warnings;
     }
@@ -135,7 +197,10 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
                     c.amount(), c.currency() == null || c.currency().isBlank() ? null : c.currency().trim(),
                     parseDate(c.chargeDate()),
                     c.ranking() != null && c.ranking() >= 1 ? c.ranking() : null,
-                    c.status() == null || c.status().isBlank() ? "ACTIVE"
+                    // NOT defaulted to ACTIVE: inventing the registry's own affirmation would let a
+                    // statusless charge establish the bank's security. UNSPECIFIED still counts as
+                    // an active charge on the asset (see active()); it just is not read as ours.
+                    c.status() == null || c.status().isBlank() ? "UNSPECIFIED"
                             : c.status().trim().toUpperCase(Locale.ROOT),
                     heldByUs(c.holder())));
         }
@@ -167,16 +232,83 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
         }
         String h = holder.trim().toUpperCase(Locale.ROOT);
         for (String alias : ourAliases) {
-            if (h.equals(alias) || h.contains(alias)) {
+            if (h.equals(alias) || containsAtWordBoundary(h, alias)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** True when the charge still binds the asset (a satisfied charge ranks ahead of nothing). */
+    /**
+     * Whether {@code alias} occurs in {@code holder} as a WHOLE word sequence rather than as a bare
+     * substring.
+     *
+     * <p>A plain {@code contains} is the same error direction as the null-holder case above, taken
+     * from the other end: with an alias such as {@code HELIX BANK}, a holder named
+     * {@code HELIX BANKING CORP} — somebody else entirely — is classified as the bank's own charge,
+     * which empties the third-party list and answers "every active charge on this asset is held by
+     * the bank". No finding, no PENDING row, no human sees it. So the match must end where a word
+     * ends. {@code THE HELIX BANK, MUMBAI} still matches, because a boundary is punctuation or
+     * space, not only the end of the string.
+     */
+    private static boolean containsAtWordBoundary(String holder, String alias) {
+        int from = 0;
+        while (true) {
+            int idx = holder.indexOf(alias, from);
+            if (idx < 0) {
+                return false;
+            }
+            boolean leftOk = idx == 0 || !Character.isLetterOrDigit(holder.charAt(idx - 1));
+            int end = idx + alias.length();
+            boolean rightOk = end == holder.length() || !Character.isLetterOrDigit(holder.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            from = idx + 1;
+        }
+    }
+
+    /**
+     * True when the charge still binds the asset (a satisfied charge ranks ahead of nothing).
+     *
+     * <p>Deny-list reading, and correct HERE: an unrecognised status keeps the charge in scope, so
+     * an answer this connector does not understand costs a review rather than the security. The
+     * mirror question — whether the BANK's own charge binds — is {@link #bindingStatusRecognised}.
+     */
     public static boolean active(Canonical.CollateralChargeSearch.ChargeEntry e) {
         return e.status() == null || !DISCHARGED.contains(e.status().toUpperCase(Locale.ROOT));
+    }
+
+    /** True when the status is one the registry vocabulary AFFIRMS as binding ({@link #BINDING}). */
+    public static boolean bindingStatusRecognised(String status) {
+        return status != null && BINDING.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /** True when the status affirmatively says the charge no longer binds. */
+    public static boolean discharged(String status) {
+        return status != null && DISCHARGED.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * True when the registry ACTUALLY LOOKED at this asset — the allow-list test.
+     *
+     * <p>Null, blank and every unrecognised spelling answer FALSE: the consumer must count such a
+     * row as an attempt. Both readers — the finding in {@code CollateralRegistryService#persist}
+     * and the coverage count in {@code CollateralRegistryService#chargePosture} — go through here,
+     * so neither can drift into admitting a status the other refuses.
+     */
+    public static boolean searchPerformed(String status) {
+        return status != null && SEARCH_PERFORMED.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /** True when the status is an attempt answer this connector recognises BY NAME. */
+    public static boolean knownAttempt(String status) {
+        return status != null && SEARCH_ATTEMPTED.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /** True when the status is a registry answer this connector understands at all. */
+    public static boolean knownStatus(String status) {
+        return searchPerformed(status) || knownAttempt(status);
     }
 
     /** Registry asset identifiers are matched case-insensitively; normalise once, here. */
@@ -187,17 +319,22 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
     /**
      * The registry's own answer for this asset.
      *
-     * <p>When the vendor supplies none it is DERIVED — {@code SEARCHED} if charges came back,
-     * {@code NO_RECORD} if none did. Both are real answers from a registry that did look; neither is
-     * ever {@code REGISTRY_UNAVAILABLE}, which only the registry itself can declare, because
-     * inferring "we could not look" from "nothing came back" is precisely the confusion between a
-     * clean search and an absent one.
+     * <p>When the vendor supplies none and charges DID come back, it is derived as {@code SEARCHED}:
+     * a registry that returned charges demonstrably looked. When neither a status nor a charge came
+     * back, nothing has been demonstrated, and the answer is {@link #NO_STATUS_REPORTED} — an
+     * ATTEMPT.
+     *
+     * <p>That second case used to derive {@code NO_RECORD}, a completed CLEAN search, from two
+     * ABSENT fields — the same false all-clear as admitting an unrecognised status, reached from the
+     * other side: it cleared the asset and counted towards the deal's search coverage on the
+     * strength of a payload that said nothing at all. Nothing here is ever derived as
+     * {@code REGISTRY_UNAVAILABLE} either, which only the registry itself can declare.
      */
     private static String normaliseStatus(RawRegistrySearch raw) {
         if (raw.status() != null && !raw.status().isBlank()) {
             return raw.status().trim().toUpperCase(Locale.ROOT);
         }
-        return raw.charges() == null || raw.charges().isEmpty() ? "NO_RECORD" : "SEARCHED";
+        return raw.charges() == null || raw.charges().isEmpty() ? NO_STATUS_REPORTED : "SEARCHED";
     }
 
     private static LocalDate parseDate(String v) {

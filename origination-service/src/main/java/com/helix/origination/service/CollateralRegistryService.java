@@ -2,6 +2,7 @@ package com.helix.origination.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.ingest.Canonical;
+import com.helix.common.ingest.Canonical.CollateralChargeSearch.ChargeEntry;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.Ingestion.Provenance;
 import com.helix.common.ingest.Ingestion.Result;
@@ -58,10 +59,17 @@ import java.util.Set;
 @Service
 public class CollateralRegistryService {
 
-    /** The registry's own answers that mean this asset was NOT actually looked at. */
-    private static final Set<String> NOT_A_SEARCH = Set.of("ASSET_NOT_FOUND", "REGISTRY_UNAVAILABLE");
+    // Whether the registry ACTUALLY LOOKED at this asset is asked through
+    // CollateralRegistryConnector.searchPerformed(status) — an ALLOW-list of the two
+    // completed-search answers, NOT a deny-list of the failure spellings. It used to be a
+    // two-element deny-list declared here, and that shape WAS the defect: the status vocabulary
+    // belongs to the registry, so anything new — a vendor's PENDING_MANUAL, a typo, a status added
+    // next quarter — was admitted as a completed search. With no charges attached it then read as a
+    // CLEAN search and counted towards the deal's coverage: a false all-clear on the one
+    // credit-consequential field this seam reports. Both readers (persist() and chargePosture())
+    // now ask the connector, so the guard cannot be right in one place and absent at its twin.
 
-    /** Deals whose security was never taken — their holdings are not counted or searched. */
+    /** Deals whose security was never taken — their holdings are not SEARCHED by an ingest. */
     private static final Set<String> TERMINAL_STATUSES = Set.of("DECLINED", "WITHDRAWN");
 
     private final CollateralRegistryConnector connector;
@@ -274,72 +282,37 @@ public class CollateralRegistryService {
     /**
      * Persists one holding's advisory search row and computes the PRIOR-CHARGE finding from it.
      *
-     * <p>Priority is determined deterministically, in this order:
-     * <ol>
-     *   <li>DISCHARGED charges are ignored — a satisfied charge ranks ahead of nothing.</li>
-     *   <li>No active third-party charge → no prior charge. A clean search is a real answer.</li>
-     *   <li>An active third-party charge with NO bank charge registered → PRIOR. The bank's
-     *       security ranks behind, because it is not registered at all.</li>
-     *   <li>Both sides ranked → PRIOR when the best third-party ordinal precedes the bank's.</li>
-     *   <li>Neither ranked → PRIOR when a third-party registration date precedes the bank's.</li>
-     *   <li>Not comparable (no ranking, no usable dates) → PRIOR, conservatively, with the basis
-     *       saying so. The conservative direction here is to SURFACE: a prior charge reported and
-     *       then dismissed by a human costs a review, a prior charge hidden costs the security.</li>
-     * </ol>
+     * <p>Priority is determined deterministically by {@link #assess}; see there for the ladder. The
+     * conservative direction throughout is to SURFACE: a prior charge reported and then dismissed by
+     * a human costs a review, a prior charge hidden costs the security.
      */
     private CollateralChargeSearch persist(Collateral c, Canonical.CollateralChargeSearch search,
                                            Envelope<RawRegistrySearch> envelope, String key, String actor) {
-        List<Canonical.CollateralChargeSearch.ChargeEntry> active = search.charges().stream()
+        List<ChargeEntry> active = search.charges().stream()
                 .filter(CollateralRegistryConnector::active)
                 .toList();
-        List<Canonical.CollateralChargeSearch.ChargeEntry> ours = active.stream()
-                .filter(Canonical.CollateralChargeSearch.ChargeEntry::heldByUs)
+        // The bank's own charge counts as the bank's SECURITY only when the registry affirms that
+        // it binds. An unrecognised status keeps the charge in `active` (it still burdens the
+        // asset) but does not make it ours, because reading it as ours HIDES a prior charge.
+        List<ChargeEntry> ours = active.stream()
+                .filter(ChargeEntry::heldByUs)
+                .filter(e -> CollateralRegistryConnector.bindingStatusRecognised(e.status()))
                 .toList();
-        List<Canonical.CollateralChargeSearch.ChargeEntry> theirs = active.stream()
+        List<ChargeEntry> oursUnaffirmed = active.stream()
+                .filter(ChargeEntry::heldByUs)
+                .filter(e -> !CollateralRegistryConnector.bindingStatusRecognised(e.status()))
+                .toList();
+        List<ChargeEntry> theirs = active.stream()
                 .filter(e -> !e.heldByUs())
                 .toList();
 
         boolean bankChargeFound = !ours.isEmpty();
-        boolean priorCharge = false;
-        String basis;
-        Canonical.CollateralChargeSearch.ChargeEntry reported = null;
+        Finding finding = assess(active, theirs, ours, oursUnaffirmed);
+        boolean priorCharge = finding.priorCharge();
+        String basis = finding.basis();
+        ChargeEntry reported = finding.reported();
 
-        if (theirs.isEmpty()) {
-            basis = active.isEmpty()
-                    ? "no active charge is registered against this asset"
-                    : "every active charge on this asset is held by the bank";
-        } else if (!bankChargeFound) {
-            priorCharge = true;
-            reported = theirs.get(0);
-            basis = "an active third-party charge is registered and the bank has NO registered charge "
-                    + "on this asset — the bank's security ranks behind it";
-        } else {
-            Integer bestTheirs = bestRanking(theirs);
-            Integer bestOurs = bestRanking(ours);
-            if (bestTheirs != null && bestOurs != null) {
-                priorCharge = bestTheirs < bestOurs;
-                reported = priorCharge ? firstRanked(theirs, bestTheirs) : null;
-                basis = "registry ranking: third-party charge at ordinal %d, the bank's at ordinal %d"
-                        .formatted(bestTheirs, bestOurs);
-            } else {
-                LocalDate earliestTheirs = earliestDate(theirs);
-                LocalDate earliestOurs = earliestDate(ours);
-                if (earliestTheirs != null && earliestOurs != null) {
-                    priorCharge = earliestTheirs.isBefore(earliestOurs);
-                    reported = priorCharge ? firstDated(theirs, earliestTheirs) : null;
-                    basis = ("no registry ranking published; registration dates: third-party %s, "
-                            + "the bank's %s").formatted(earliestTheirs, earliestOurs);
-                } else {
-                    priorCharge = true;
-                    reported = theirs.get(0);
-                    basis = "the registry published neither a ranking nor comparable registration dates "
-                            + "for the third-party charge — reported as a PRIOR CHARGE pending a named "
-                            + "human's determination (surfacing costs a review; hiding costs the security)";
-                }
-            }
-        }
-
-        boolean realSearch = !NOT_A_SEARCH.contains(search.searchStatus());
+        boolean realSearch = CollateralRegistryConnector.searchPerformed(search.searchStatus());
 
         CollateralChargeSearch row = new CollateralChargeSearch();
         row.setCollateralId(c.getId());
@@ -360,9 +333,7 @@ public class CollateralRegistryService {
         // all-clear; the posture report counts this row as NOT searched (see searchedHolding()).
         row.setPriorChargeReported(realSearch && priorCharge);
         row.setBankChargeFound(realSearch && bankChargeFound);
-        row.setPriorChargeBasis(realSearch ? trim(basis, 290)
-                : "the registry answered " + search.searchStatus() + " — this asset was NOT searched, so "
-                        + "no finding can be drawn from it either way");
+        row.setPriorChargeBasis(realSearch ? trim(basis, 290) : trim(notSearchedBasis(search), 290));
         if (realSearch && reported != null) {
             row.setPriorChargeHolder(reported.chargeHolder());
             row.setPriorChargeAmount(reported.chargeAmount());
@@ -379,6 +350,133 @@ public class CollateralRegistryService {
         row.setSourceReference(key);
         row.setSourcePayloadVersion(envelope.payloadVersion());
         return searches.save(row);
+    }
+
+    /** The deterministic prior-charge determination: what was found, and the human-facing why. */
+    private record Finding(boolean priorCharge, ChargeEntry reported, String basis) {
+    }
+
+    /**
+     * The priority ladder, in order. Every rung states its own basis, and no rung may state
+     * something the registry did not say.
+     *
+     * <ol>
+     *   <li>DISCHARGED charges are already out of {@code active} — a satisfied charge ranks ahead of
+     *       nothing.</li>
+     *   <li>No third-party charge → no prior charge. A clean search is a real answer.</li>
+     *   <li>A third-party charge with NO bank charge at all → PRIOR: the bank is not registered.</li>
+     *   <li>A third-party charge and the bank's own carrying a status the registry does not affirm
+     *       as binding → PRIOR: the bank's security is not confirmed to rank at all.</li>
+     *   <li>BOTH sides ranked → PRIOR when the third-party ordinal precedes the bank's, and also
+     *       when the two are EQUAL: two charges published at the same ordinal mean the bank does
+     *       not rank ahead (pari passu at best, a registry contradiction at worst). The bank's
+     *       ordinal preceding the third party's is the one clean answer here.</li>
+     *   <li>A third-party ordinal with NO bank ordinal → PRIOR. The two are not comparable, and
+     *       the registry has ranked somebody else while leaving the bank out of that ranking; the
+     *       dates do not settle it. This rung is the hiding-direction fix: the ordinal used to be
+     *       discarded whenever the bank's own was missing, dropping a registry-published FIRST
+     *       ranking to the date branch, which could then answer clean with no finding, no PENDING
+     *       row and no human gate.</li>
+     *   <li>Neither side ranked, or only the BANK ranked → compare registration dates: PRIOR when a
+     *       third-party registration precedes the bank's. A bank ordinal with no third-party one
+     *       does not hide anything (the bank IS in the published ranking), so the dates may speak —
+     *       but the basis says which rankings were published rather than claiming none was.</li>
+     *   <li>Not comparable (no usable ordinals, no usable dates) → PRIOR, conservatively.</li>
+     * </ol>
+     */
+    private static Finding assess(List<ChargeEntry> active, List<ChargeEntry> theirs,
+                                  List<ChargeEntry> ours, List<ChargeEntry> oursUnaffirmed) {
+        if (theirs.isEmpty()) {
+            return new Finding(false, null, active.isEmpty()
+                    ? "no active charge is registered against this asset"
+                    : "every active charge on this asset is held by the bank");
+        }
+        if (ours.isEmpty() && oursUnaffirmed.isEmpty()) {
+            return new Finding(true, theirs.get(0),
+                    "an active third-party charge is registered and the bank has NO registered charge "
+                            + "on this asset — the bank's security ranks behind it");
+        }
+        if (ours.isEmpty()) {
+            return new Finding(true, theirs.get(0),
+                    ("a third-party charge is registered and the bank's own charge carries the status "
+                            + "'%s', which the registry does not affirm as binding — the bank's security "
+                            + "is NOT confirmed to rank at all; reported as a PRIOR CHARGE pending "
+                            + "a named human")
+                            .formatted(String.valueOf(oursUnaffirmed.get(0).status())));
+        }
+
+        Integer bestTheirs = bestRanking(theirs);
+        Integer bestOurs = bestRanking(ours);
+        if (bestTheirs != null && bestOurs != null) {
+            if (bestTheirs < bestOurs) {
+                return new Finding(true, firstRanked(theirs, bestTheirs),
+                        "registry ranking: third-party charge at ordinal %d, the bank's at ordinal %d"
+                                .formatted(bestTheirs, bestOurs));
+            }
+            if (bestTheirs.intValue() == bestOurs.intValue()) {
+                // `bestTheirs < bestOurs` alone answered CLEAN here, so a registry publishing the
+                // same ordinal for both charges reported no finding and raised no caveat.
+                return new Finding(true, firstRanked(theirs, bestTheirs),
+                        ("registry ranking: a third-party charge and the bank's own are BOTH published "
+                                + "at ordinal %d — the bank does NOT rank ahead of it (pari passu at "
+                                + "best, a registry contradiction at worst); reported as a PRIOR CHARGE "
+                                + "pending a named human").formatted(bestTheirs));
+            }
+            return new Finding(false, null,
+                    ("registry ranking: the bank's charge at ordinal %d precedes the third-party charge "
+                            + "at ordinal %d — the bank's security ranks ahead of it")
+                            .formatted(bestOurs, bestTheirs));
+        }
+        if (bestTheirs != null) {
+            return new Finding(true, firstRanked(theirs, bestTheirs),
+                    ("the registry published a ranking for the third-party charge (ordinal %d) and NONE "
+                            + "for the bank's own — not comparable, and the bank is absent from the "
+                            + "published ranking; reported as a PRIOR CHARGE pending a named human "
+                            + "(surfacing costs a review; hiding costs the security)")
+                            .formatted(bestTheirs));
+        }
+
+        // Nothing below may say "no registry ranking published" unless that is literally true.
+        String rankings = bestOurs == null
+                ? "no registry ranking published"
+                : "a registry ranking was published for the bank's charge (ordinal %d) and none for "
+                        .formatted(bestOurs) + "the third-party charge";
+        LocalDate earliestTheirs = earliestDate(theirs);
+        LocalDate earliestOurs = earliestDate(ours);
+        if (earliestTheirs != null && earliestOurs != null) {
+            boolean prior = earliestTheirs.isBefore(earliestOurs);
+            return new Finding(prior, prior ? firstDated(theirs, earliestTheirs) : null,
+                    "%s; registration dates: third-party %s, the bank's %s"
+                            .formatted(rankings, earliestTheirs, earliestOurs));
+        }
+        return new Finding(true, theirs.get(0),
+                ("%s, and no comparable registration dates either — reported as a PRIOR CHARGE pending "
+                        + "a named human's determination (surfacing costs a review; hiding costs the "
+                        + "security)").formatted(rankings));
+    }
+
+    /**
+     * The basis for a row the registry did not actually search.
+     *
+     * <p>Separated from the finding because it must never read as a finding: forcing
+     * {@code priorChargeReported} to false and leaving the basis silent would convert an outage — or
+     * an answer nobody recognises — into an all-clear. The two cases are named apart so a reviewer
+     * can tell a declared outage from a status this platform has never seen.
+     */
+    private static String notSearchedBasis(Canonical.CollateralChargeSearch search) {
+        String status = String.valueOf(search.searchStatus());
+        if (CollateralRegistryConnector.NO_STATUS_REPORTED.equals(status)) {
+            return "the registry reported NO search status and returned no charge, so it is unknown "
+                    + "whether it looked — this asset counts as NOT searched, and no finding can be "
+                    + "drawn from it either way";
+        }
+        if (CollateralRegistryConnector.knownAttempt(status)) {
+            return "the registry answered " + status + " — this asset was NOT searched, so no finding "
+                    + "can be drawn from it either way";
+        }
+        return "the registry answered '" + status + "', which is not a completed-search answer this "
+                + "platform recognises — this asset counts as NOT searched, so no finding can be drawn "
+                + "from it either way";
     }
 
     // ================================================================ 4. the human gate
@@ -506,6 +604,7 @@ public class CollateralRegistryService {
         List<HoldingPosture> detail = new ArrayList<>();
         List<Long> unsearchedIds = new ArrayList<>();
         Set<String> assumedTypes = new LinkedHashSet<>();
+        Set<String> attemptStatuses = new LinkedHashSet<>();
         int registrable = 0;
         int searched = 0;
         int priorChargeHoldings = 0;
@@ -529,10 +628,14 @@ public class CollateralRegistryService {
 
             List<CollateralChargeSearch> holdingSearches =
                     byHolding.getOrDefault(c.getId(), List.of());
-            // "Searched" is per HOLDING and means the registry actually looked: a row whose answer
-            // is ASSET_NOT_FOUND or REGISTRY_UNAVAILABLE is a record of an attempt, not of a search.
+            // "Searched" is per HOLDING and means the registry actually LOOKED. The test is the
+            // connector's ALLOW-list, the same one the finding uses: a row whose answer is an
+            // outage, an unknown asset, or any status this platform does not recognise is a record
+            // of an attempt, not of a search. A deny-list here would let one unrecognised status
+            // count as coverage while the finding refuses to draw anything from it.
             List<CollateralChargeSearch> realSearches = holdingSearches.stream()
-                    .filter(r -> !NOT_A_SEARCH.contains(r.getRegistrySearchStatus()))
+                    .filter(r -> CollateralRegistryConnector.searchPerformed(
+                            r.getRegistrySearchStatus()))
                     .toList();
             boolean holdingSearched = !realSearches.isEmpty();
             CollateralChargeSearch latest = realSearches.isEmpty()
@@ -549,6 +652,8 @@ public class CollateralRegistryService {
                     // holding the coverage count never included.
                     if (!holdingSearches.isEmpty()) {
                         unavailable++;
+                        attemptStatuses.add(String.valueOf(
+                                holdingSearches.get(0).getRegistrySearchStatus()));
                     }
                 }
             }
@@ -607,8 +712,12 @@ public class CollateralRegistryService {
                             coverage * 100));
         }
         if (unavailable > 0) {
-            caveats.add(("%d holding(s) have only an ASSET_NOT_FOUND / REGISTRY_UNAVAILABLE answer on "
-                    + "file — an attempt is not a search and is counted as UNSEARCHED").formatted(unavailable));
+            // The statuses are NAMED rather than listed from a fixed pair: an answer this platform
+            // does not recognise is counted as an attempt too, and a caveat that named only
+            // ASSET_NOT_FOUND / REGISTRY_UNAVAILABLE would misdescribe it.
+            caveats.add(("%d holding(s) have no completed-search answer on file (%s) — an attempt is "
+                    + "not a search and is counted as UNSEARCHED")
+                    .formatted(unavailable, String.join(", ", attemptStatuses)));
         }
         if (!assumedTypes.isEmpty()) {
             caveats.add(("registrability was ASSUMED (no COLLATERAL_MASTER.chargeRegistrable authored) "

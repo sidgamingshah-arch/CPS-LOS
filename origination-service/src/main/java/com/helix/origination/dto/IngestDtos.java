@@ -60,11 +60,14 @@ public final class IngestDtos {
      *                     {@code Collateral.registryAssetId}
      * @param owner        registered owner as the registry has it
      * @param status       the registry's OWN answer: SEARCHED | NO_RECORD | ASSET_NOT_FOUND |
-     *                     REGISTRY_UNAVAILABLE (blank -> derived from whether charges came back,
-     *                     and warned about)
+     *                     REGISTRY_UNAVAILABLE. Only the first two are completed searches; any
+     *                     OTHER spelling is carried through verbatim, warned about, and counted as
+     *                     an ATTEMPT rather than admitted as a clean search. Blank is derived —
+     *                     SEARCHED when charges came back (the registry demonstrably looked),
+     *                     NO_STATUS_REPORTED when nothing came back either
      * @param searchDate   as-of date of the search, ISO {@code yyyy-MM-dd}
-     * @param charges      charges registered against the asset; EMPTY is a clean answer, not a
-     *                     missing one
+     * @param charges      charges registered against the asset; EMPTY is a clean answer when the
+     *                     registry SAID it searched, and a missing one when it said nothing
      */
     public record RawRegistrySearch(String registry, String jurisdiction, String assetClass,
                                     String assetId, String owner, String status, String searchDate,
