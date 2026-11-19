@@ -1270,6 +1270,23 @@ check("...and the alias deal's register is untouched by the refused authoring",
       set(by_code(register(ref_alias, fac_alias))) == {"CP-CANON-1", "CP-CANON-2"},
       str(sorted(by_code(register(ref_alias, fac_alias)))))
 
+# THE REGISTRY MUST GIVE THE CONSUMER'S ANSWER. The alias deal above seeded the canonical template's
+# two conditions, yet the facility-type registry read the alias's OWN row only and reported a hard
+# issue that a facility typed this alias "seeds ZERO conditions precedent".
+invalidate_resolvers()
+st, reg_a = call("GET", "/config/api/facility-types")
+reg_a = must(st, reg_a, "registry with the alias on the canonical fallback")
+alias_entry = next((e for e in reg_a.get("aliases") or [] if e.get("code") == ALIAS_TYPE), None)
+check("the registry counts the alias's CP template the way the consumer resolves it (canonical"
+      " fallback: 2 conditions), matching the register the alias deal actually seeded",
+      alias_entry is not None and alias_entry.get("cpTemplate") is True and alias_entry.get("cpItems") == 2
+      and set(by_code(register(ref_alias, fac_alias))) == {"CP-CANON-1", "CP-CANON-2"},
+      json.dumps(alias_entry)[:300])
+check("...and raises no 'seeds ZERO conditions precedent' issue about it",
+      not [i for i in (reg_a.get("reconciliation") or {}).get("issues") or []
+           if ALIAS_TYPE in i and "ZERO" in i],
+      str([i for i in (reg_a.get("reconciliation") or {}).get("issues") or [] if ALIAS_TYPE in i]))
+
 # The other half of the rule: an AUTHORED literal beats the canonical fallback. Deliberately
 # disjoint codes, so this cannot pass by coincidence.
 author("CP_MASTER", ALIAS_TYPE, {"items": [
@@ -1283,6 +1300,11 @@ check("once a POPULATED literal exists under the alias's own name it WINS — li
       "canonical only as the fallback, an alias never shadowing an authored literal",
       set(lit_rows) == {"CP-LITERAL-1"},
       f"{sorted(lit_rows)} (the canonical template is {sorted(['CP-CANON-1', 'CP-CANON-2'])})")
+st, reg_l = call("GET", "/config/api/facility-types")
+alias_lit = next((e for e in (reg_l or {}).get("aliases") or [] if e.get("code") == ALIAS_TYPE), None)
+check("BOTH DIRECTIONS: once the alias has a populated literal, the registry counts THAT (1 condition),"
+      " as the consumer does", alias_lit is not None and alias_lit.get("cpItems") == 1,
+      json.dumps(alias_lit)[:300])
 check("...and the literal's own axes are read, not the canonical's",
       lit_rows["CP-LITERAL-1"].get("editable") is False
       and lit_rows["CP-LITERAL-1"].get("targetDays") == 3,

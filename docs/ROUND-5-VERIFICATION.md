@@ -32,14 +32,24 @@ still classes an assignee ("… (ASSIGNEE OF HELIX BANK LTD)") as the bank's own
 answer whose `charges` field is absent reads clean; coverage counts a search of an asset the holding
 is no longer bound to; an attempt answer consumes the day's idempotency key; the Collateral's single
 ruling slot lets a later DISMISS erase an earlier CONFIRMED charge; the UNSPECIFIED-status fix is
-unasserted.
+unasserted. **Closed since:** a SEARCHED answer whose `charges` field is absent is now
+`SEARCHED_WITHOUT_CHARGE_LIST`, an attempt (not searched, no finding), with SEARCHED + empty list
+asserted as the clean control.
 
 ### B — CP two answers (no blocker)
 
-Two majors, both open: an outage of config-service reads as "no CP template declares a condition"
-(`masters()` swallows and returns an empty list, so the outage reason never fires), and
-`FacilityTypeRegistry` still resolves CP templates by exact recordKey while decision-service
-resolves literal-then-canonical, so an alias reports zero CPs it would in fact seed.
+- **Fixed:** `FacilityTypeRegistry` counted an alias's CP template by exact recordKey while
+  decision-service resolves literal-then-canonical, so an alias the consumer seeds from its canonical
+  type was reported as seeding ZERO conditions. It now counts the way the consumer resolves, and
+  `e2e_cp_config` asserts it against the register the alias deal actually seeded, in both directions
+  (canonical fallback: 2; populated literal: 1).
+- **Open:** a config-service outage reads as "no CP template declares a condition" (`masters()`
+  swallows and returns an empty list, so the outage reason never fires). Not fixed: an outage is
+  not reproducible from the e2e harness, and a fix that cannot be asserted would be claimed, not
+  shown.
+- **Noted, pre-existing:** `e2e_facility_vocabulary` depends on running BEFORE `e2e_cp_config`
+  (as the regression orders them): run after it, it finds the stamped structured-only template and
+  its own flat-`items` reader reports it empty.
 
 ## Majors fixed alongside
 

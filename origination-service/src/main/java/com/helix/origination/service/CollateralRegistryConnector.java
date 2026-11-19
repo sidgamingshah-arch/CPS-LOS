@@ -78,9 +78,17 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
      */
     public static final String NO_STATUS_REPORTED = "NO_STATUS_REPORTED";
 
+    /**
+     * SEARCHED with the {@code charges} FIELD absent (null, not an empty list). SEARCHED means the
+     * registry found charges — NO_RECORD is its found-none answer — and Jackson ignores unknown
+     * properties, so a vendor that renames the field arrives here. Read as an attempt: it
+     * demonstrates no search result either way, so it can be neither a finding nor an all-clear.
+     */
+    public static final String SEARCHED_NO_CHARGE_LIST = "SEARCHED_WITHOUT_CHARGE_LIST";
+
     /** The attempt answers the connector recognises by name; see {@link #SEARCH_PERFORMED}. */
     private static final Set<String> SEARCH_ATTEMPTED = Set.of("ASSET_NOT_FOUND",
-            "REGISTRY_UNAVAILABLE", NO_STATUS_REPORTED);
+            "REGISTRY_UNAVAILABLE", NO_STATUS_REPORTED, SEARCHED_NO_CHARGE_LIST);
 
     /**
      * How this bank's own name appears as a charge holder in the registries it searches. Deployment
@@ -336,7 +344,8 @@ public class CollateralRegistryConnector implements Connector<RawRegistrySearch,
      */
     private static String normaliseStatus(RawRegistrySearch raw) {
         if (raw.status() != null && !raw.status().isBlank()) {
-            return raw.status().trim().toUpperCase(Locale.ROOT);
+            String st = raw.status().trim().toUpperCase(Locale.ROOT);
+            return "SEARCHED".equals(st) && raw.charges() == null ? SEARCHED_NO_CHARGE_LIST : st;
         }
         // "Charges came back" means at least one NON-NULL charge — the same filter map() applies.
         // A list of nulls was derived as SEARCHED and then mapped to zero entries: a clean,

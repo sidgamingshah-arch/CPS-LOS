@@ -323,9 +323,14 @@ public class FacilityTypeRegistry implements CommandLineRunner {
             MasterRecord literal = fm.get(a);
             // LITERAL_THEN_CANONICAL for the reported classification…
             MasterRecord classRec = str(literal, "classification") != null ? literal : fm.get(target);
-            // …but CP template resolution in decision-service is an EXACT recordKey match, so the
-            // only honest answer here is whether the alias's OWN template exists.
-            MasterRecord cpRec = cp.get(a);
+            // …and the SAME rule for the CP template, because that is the rule the consumer applies:
+            // decision-service's ConditionPrecedentService.pickPack resolves LITERAL_THEN_CANONICAL,
+            // and an empty literal does not shadow a populated canonical. This used to read the
+            // alias's own row only and report "seeds ZERO conditions precedent" for an alias the
+            // consumer in fact seeds from its canonical type's template.
+            MasterRecord ownCp = cp.get(a);
+            boolean literalCp = itemCount(ownCp) > 0;
+            MasterRecord cpRec = literalCp ? ownCp : cp.get(target);
             int cpItems = itemCount(cpRec);
             if (str(literal, "classification") == null) {
                 issues.add("alias " + a + " (-> " + target + ") has no FACILITY_MASTER record;"
@@ -338,12 +343,13 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                         + " collapsing it moves a figure");
             }
             if (cpItems == 0) {
-                issues.add("alias " + a + " has no usable CP_MASTER template of its own ("
-                        + (cpRec == null ? "no record"
-                                : "record present but it declares no usable condition")
-                        + "); CP template resolution is an exact recordKey match, so a facility"
-                        + " typed " + a + " seeds ZERO conditions precedent"
-                        + caseHint(cp, a, CP_MASTER));
+                issues.add("alias " + a + " has no usable CP_MASTER template — neither its own nor its"
+                        + " canonical type " + target + "'s declares a condition (resolution is"
+                        + " literal-then-canonical), so a facility typed " + a + " seeds ZERO"
+                        + " conditions precedent" + caseHint(cp, a, CP_MASTER));
+            } else if (!literalCp) {
+                observations.add("alias " + a + " has no CP_MASTER template of its own; it seeds from"
+                        + " its canonical type " + target + "'s (" + cpItems + " condition(s))");
             }
             if (offered.containsKey(a)) {
                 observations.add("CODE_VALUE FACILITY_TYPE offers the alias " + a + " rather than"

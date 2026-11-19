@@ -510,6 +510,11 @@ public class CollateralRegistryService {
                     + "whether it looked — this asset counts as NOT searched, and no finding can be "
                     + "drawn from it either way";
         }
+        if (CollateralRegistryConnector.SEARCHED_NO_CHARGE_LIST.equals(status)) {
+            return "the registry answered SEARCHED but returned NO charge list at all (the field is "
+                    + "absent, not empty) — nothing was demonstrated, so this asset counts as NOT "
+                    + "searched and no finding can be drawn from it either way";
+        }
         if (CollateralRegistryConnector.knownAttempt(status)) {
             return "the registry answered " + status + " — this asset was NOT searched, so no finding "
                     + "can be drawn from it either way";

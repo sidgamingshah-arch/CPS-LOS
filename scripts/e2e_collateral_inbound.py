@@ -772,7 +772,9 @@ H5 = {"tie": "same-day registration, neither side ranked",
       "later": "CONTROL: third party registered strictly LATER, neither side ranked",
       "agg": "a dated junior third-party charge beside an undated, unranked one",
       "nulls": "no status, and a charge list holding only null",
-      "zero": "a third-party ordinal published as 0"}
+      "zero": "a third-party ordinal published as 0",
+      "nolist": "SEARCHED, with the charges field absent",
+      "emptylist": "CONTROL: SEARCHED with an EMPTY charge list"}
 h5, asset5 = {}, {}
 for k, desc in H5.items():
     h5[k] = add_collateral(ref5, desc, 30_000_000)
@@ -820,6 +822,24 @@ check("a statusless answer with only NULL charges is NOT derived as SEARCHED",
 check("...and the holding counts as UNSEARCHED in the deal's coverage",
       (holding_posture(posture(ref5), h5["nulls"]["id"]) or {}).get("searched") is False,
       str(holding_posture(posture(ref5), h5["nulls"]["id"])))
+
+env_nolist = registry_envelope(asset5["nolist"], f"CHG-{sfx}-E-NOLIST", [])
+del env_nolist["payload"]["charges"]          # the FIELD absent — e.g. a vendor renamed it
+must(*push_registry(env_nolist), "push SEARCHED with no charges field at all")
+r = row5("nolist")
+check("SEARCHED with the charges FIELD absent is not a clean search (it demonstrated nothing)",
+      r.get("registrySearchStatus") == "SEARCHED_WITHOUT_CHARGE_LIST"
+      and r.get("priorChargeReported") is not True
+      and "NOT searched" in str(r.get("priorChargeBasis")), str(r))
+check("...and the holding counts as UNSEARCHED in the deal's coverage",
+      (holding_posture(posture(ref5), h5["nolist"]["id"]) or {}).get("searched") is False,
+      str(holding_posture(posture(ref5), h5["nolist"]["id"])))
+must(*push_registry(registry_envelope(asset5["emptylist"], f"CHG-{sfx}-E-EMPTY", [])),
+     "push SEARCHED with an empty charge list")
+r = row5("emptylist")
+check("BOTH DIRECTIONS: SEARCHED with an EMPTY list (field present) is still a real, clean search",
+      r.get("registrySearchStatus") == "SEARCHED" and r.get("priorChargeReported") is False
+      and (holding_posture(posture(ref5), h5["emptylist"]["id"]) or {}).get("searched") is True, str(r))
 
 must(*push_registry(registry_envelope(asset5["zero"], f"CHG-{sfx}-E-ZERO", [
     charge("Rival Finance Co Ltd", 0, 10), charge(BANK, None, 400, charge_type="HYPOTHECATION")])),
