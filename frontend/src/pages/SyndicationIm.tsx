@@ -2,8 +2,9 @@
  * Syndication IM (gap #80) — author, circulate and finalise the Information Memorandum for a
  * syndicated deal.
  *
- * Lifecycle: DRAFT → CIRCULATED → FINAL (or WITHDRAWN). Sections are free-text (markdown) authored
- * by a named human via the shared RichText editor; edits are only allowed while the IM is a DRAFT.
+ * Lifecycle: DRAFT → CIRCULATED → FINAL (or WITHDRAWN). A new IM is seeded server-side with the
+ * standard sections composed deterministically from deal data; a named human edits them (markdown)
+ * via the shared RichText editor while the IM is DRAFT or CIRCULATED.
  * Circulating shares it with invitees; finalising locks it and is human-gated with segregation of
  * duties — the server returns 403 if the finaliser is the same person who created the IM.
  *
@@ -20,16 +21,22 @@ import {
   StatusChip, humanize, useAction, useAsync, useSyndicatedDeals,
 } from "../ui";
 
-// Standard IM sections. Any non-standard section already present on the IM is merged in below so
-// nothing authored elsewhere is ever hidden.
+// The standard IM sections, keyed exactly as the server stores them (InformationMemorandumService
+// STANDARD_SECTIONS: it seeds these on create and upper-cases every key it is sent). Any other
+// section already on the IM is merged in below, so nothing authored elsewhere is ever hidden.
 const IM_SECTIONS: { key: string; label: string }[] = [
-  { key: "executive_summary", label: "Executive Summary" },
-  { key: "borrower_overview", label: "Counterparty Overview" },
-  { key: "facility_terms", label: "Facility & Terms" },
-  { key: "financial_highlights", label: "Financial Highlights" },
-  { key: "risk_factors", label: "Risk Factors" },
-  { key: "syndication_strategy", label: "Syndication Strategy" },
+  { key: "EXECUTIVE_SUMMARY", label: "Executive Summary" },
+  { key: "TRANSACTION_OVERVIEW", label: "Transaction Overview" },
+  { key: "BORROWER_PROFILE", label: "Counterparty Profile" },
+  { key: "FACILITY_AND_SECURITY", label: "Facility & Security" },
+  { key: "FINANCIALS_SUMMARY", label: "Financials Summary" },
+  { key: "RISK_FACTORS", label: "Risk Factors" },
+  { key: "SYNDICATION_TERMS", label: "Syndication Terms" },
 ];
+/** The server's own normalisation of a section key (trim, upper-case, spaces → underscores). */
+const sectionKey = (k: string) => k.trim().toUpperCase().replace(/ /g, "_");
+/** Sections can be edited while the IM is DRAFT or CIRCULATED (the server refuses FINAL / WITHDRAWN). */
+const EDITABLE = new Set(["DRAFT", "CIRCULATED"]);
 
 export default function SyndicationIm() {
   const synd = useSyndicatedDeals();
@@ -92,7 +99,8 @@ function ImBody({ refId }: { refId: string }) {
         }>
         <GovFlow lane="human" ai="DESK AUTHORS" human="NAMED HUMAN FINALISES" note="finaliser ≠ creator (SoD)" />
         <p className="muted small mt-8">
-          Participants and commitments come from <NavLink to="structuring">Deal Structuring</NavLink>; the syndicate book and fee
+          A new IM is seeded with the standard sections, composed deterministically from the deal's own data (no model is
+          called); the desk edits them before circulating. Participants and commitments come from <NavLink to="structuring">Deal Structuring</NavLink>; the syndicate book and fee
           waterfall are on <NavLink to="syndication">Syndication</NavLink>.
         </p>
         {ims.error && !ims.data ? (
@@ -116,10 +124,11 @@ function ImDetail({ im, onChange }: { im: Im; onChange: () => void }) {
   const ctx = useApp();
   const { run, busy, refusal, refusalKind } = useAction();
   const isDraft = im.status === "DRAFT";
+  const editable = EDITABLE.has(im.status);
   const finaliseBlock = sodReason(ctx.actor, { maker: im.createdBy, rule: "FINALISER ≠ CREATOR", makerRole: "creator" });
 
   // Merge standard sections with any extra keys already stored on the IM.
-  const extraKeys = Object.keys(im.sections ?? {}).filter((k) => !IM_SECTIONS.some((s) => s.key === k));
+  const extraKeys = Object.keys(im.sections ?? {}).filter((k) => !IM_SECTIONS.some((s) => s.key === sectionKey(k)));
   const allSections = [...IM_SECTIONS, ...extraKeys.map((k) => ({ key: k, label: humanize(k) }))];
 
   const circulate = () => run(() => syndicationIm.circulate(im.id, ctx.actor), { success: "IM circulated to invitees", reload: onChange });
@@ -144,8 +153,8 @@ function ImDetail({ im, onChange }: { im: Im; onChange: () => void }) {
         sub={`Created by ${im.createdBy} · ${fmt.dateTime(im.createdAt)}${im.finalisedBy ? ` · Finalised by ${im.finalisedBy}` : ""}`}
         right={<span className="row gap-6"><Badge kind="info">v{im.version}</Badge><StatusChip status={im.status} /><HumanBadge label="SoD · FINALISER ≠ CREATOR" /></span>}>
         <Notice kind="gate">
-          Finalising the IM requires a named human who differs from its creator (enforced by the server). Editing is locked once the
-          IM leaves DRAFT.
+          Finalising the IM requires a named human who differs from its creator (enforced by the server). Sections can be edited
+          while the IM is DRAFT or CIRCULATED; editing is locked once it is FINAL or WITHDRAWN.
         </Notice>
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="FINALISER ≠ CREATOR" />}
         <div className="row mt-8">
@@ -159,7 +168,7 @@ function ImDetail({ im, onChange }: { im: Im; onChange: () => void }) {
 
       <div className="grid cols-2">
         {allSections.map((s) => (
-          <SectionEditor key={`${im.id}:${s.key}`} im={im} sectionKey={s.key} label={s.label} editable={isDraft} onSaved={onChange} />
+          <SectionEditor key={`${im.id}:${s.key}`} im={im} sectionKey={s.key} label={s.label} editable={editable} onSaved={onChange} />
         ))}
       </div>
     </>
