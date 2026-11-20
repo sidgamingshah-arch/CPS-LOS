@@ -17,14 +17,28 @@
  *  - RationaleBox   — a required-rationale field with inline error.
  *  - BulkUpload     — CSV / JSON bulk-load of master rows through the existing
  *                     master maker-checker path, with per-row preview + results.
- *  - useSearchPaginate / PagerBar — inline search + pagination for long lists.
+ *  - masterDecision — approve / reject a pending master record with the checker's note.
  *
  * Schemas are a curated map (no backend schema endpoint exists for masters); any
  * type not in the map falls back to raw JSON automatically.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { masters } from "./api";
-import { Badge, Button, CodeSelect, Field, Select } from "./ui";
+import { Badge, Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs } from "./ui";
+
+/* ============================ checker decisions ============================
+   The config-service approve / reject endpoints take the checker's note as `?comment=`
+   (MasterController.approve / reject), but api.ts's masters.approve / reject do not pass it yet
+   (foundation follow-up). The call below hands the note on as a third argument: today api.ts
+   ignores it, and once its signature gains `comment?` the note reaches the audit trail with no
+   change here. Every config screen decides through this one helper so the gap closes in one place. */
+type MasterDecisionFn = (id: number, actor: string, comment?: string) => Promise<any>;
+export const masterDecision = {
+  approve: (id: number, actor: string, note?: string) =>
+    (masters.approve as MasterDecisionFn)(id, actor, note?.trim() || undefined),
+  reject: (id: number, actor: string, reason: string) =>
+    (masters.reject as MasterDecisionFn)(id, actor, reason.trim()),
+};
 
 /* =============================== schema model ============================== */
 
@@ -376,6 +390,90 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
         hint: "extraction-field → canonical taxonomy key mapping" },
     ],
   },
+
+  /* ---- governed policy masters (shapes mirror the config-service seeds) ---- */
+  RATING_VALIDITY_POLICY: {
+    keyHint: "policy key, e.g. default (jurisdiction-overridable)",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "graceDays", label: "Grace (days)", type: "number", required: true,
+        hint: "days after expiry before the review escalates" },
+      { name: "escalationDays", label: "Escalation (days)", type: "number", required: true },
+      { name: "maxExceptionDays", label: "Max exception deferral (days)", type: "number" },
+      { name: "maxExceptions", label: "Max exceptions per rating", type: "number" },
+      {
+        name: "rules", label: "Validity rules (ordered · first match wins)", type: "list", required: true,
+        itemLabel: "rule",
+        hint: "An empty when {} is the catch-all. when keys: gradeWorseThan, pdGte, segmentIn, …",
+        itemFields: [
+          { name: "id", label: "Rule id", type: "text", required: true },
+          { name: "validityMonths", label: "Validity (months)", type: "number", required: true },
+          { name: "graceDays", label: "Grace (days)", type: "number", hint: "overrides the policy default" },
+          { name: "escalationDays", label: "Escalation (days)", type: "number" },
+          { name: "when", label: "When (JSON)", type: "json", default: {}, hint: '{"gradeWorseThan":"BBB"}' },
+        ],
+      },
+    ],
+  },
+  EXTERNAL_RATING_EQUIVALENCE: {
+    keyHint: "agency code, e.g. FITCH, MOODYS, SP",
+    fields: [
+      { name: "agencyName", label: "Agency name", type: "text", required: true },
+      { name: "scaleType", label: "Scale type", type: "text", required: true, hint: "e.g. LONG_TERM_ISSUER" },
+      { name: "internalLadder", label: "Internal ladder (best → worst)", type: "tags", required: true,
+        hint: "comma-separated master-ladder grades" },
+      { name: "scaleMap", label: "Agency value → internal grade (JSON)", type: "json", required: true,
+        hint: 'e.g. {"AA+":"AA","AA":"AA"} — a value absent here resolves UNMAPPED, never approximated' },
+      { name: "note", label: "Note", type: "textarea" },
+    ],
+  },
+  EXTERNAL_RATING_POLICY: {
+    keyHint: "policy key, e.g. DEFAULT",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "requireHumanAcceptance", label: "A named human accepts each pulled rating", type: "checkbox", default: true },
+      { name: "selection", label: "Selection rule", type: "select", required: true,
+        enum: ["MOST_CONSERVATIVE", "BEST", "HIGHEST_PRIORITY_AGENCY"],
+        hint: "an unknown rule falls back to MOST_CONSERVATIVE on the server" },
+      { name: "ratingTypePreference", label: "Rating-type preference", type: "text", hint: "e.g. ISSUER" },
+      { name: "agencyPriority", label: "Agency priority", type: "tags", hint: "comma-separated agency codes, highest first" },
+      { name: "internalLadder", label: "Internal ladder (best → worst)", type: "tags", required: true },
+    ],
+  },
+  RELEND_POLICY: {
+    keyHint: "policy key, e.g. DEFAULT",
+    fields: [
+      { name: "label", label: "Label", type: "text", required: true },
+      { name: "reopenableLifecycleStatuses", label: "Re-openable lifecycle statuses", type: "tags", required: true },
+      { name: "forbiddenClosureCategories", label: "Closure categories that forbid relending", type: "tags", required: true },
+      { name: "closureCategoryKeywords", label: "Closure category → keywords (JSON)", type: "json",
+        hint: '{"FRAUD":["fraud","forgery"], …}' },
+      { name: "uncategorisedClosureReopenable", label: "An uncategorised closure is re-openable", type: "checkbox" },
+      { name: "requireKycVerified", label: "Require KYC verified", type: "checkbox", default: true },
+      { name: "requireReKycCurrent", label: "Require re-KYC current", type: "checkbox", default: true },
+      { name: "requireProfileComplete", label: "Require a complete profile", type: "checkbox", default: true },
+      { name: "requireCloserDistinctFromReopener", label: "Re-opener must differ from the closer (SoD)", type: "checkbox", default: true },
+      { name: "approverRoles", label: "Approver roles", type: "tags" },
+      { name: "overrideAuthorityRoles", label: "Closure-block override roles", type: "tags" },
+    ],
+  },
+  PROJECTION_SCENARIO_SET: {
+    keyHint: "projection template key, e.g. proj-corp-v1",
+    fields: [
+      { name: "templateKey", label: "Template key", type: "text", required: true },
+      { name: "displayName", label: "Display name", type: "text" },
+      {
+        name: "scenarios", label: "Scenarios", type: "list", required: true, itemLabel: "scenario",
+        hint: "Deltas are ADDITIVE on the analyst's effective drivers, not on the template default.",
+        itemFields: [
+          { name: "code", label: "Code", type: "text", required: true, hint: "LIKELY / BEST / WORST" },
+          { name: "label", label: "Label", type: "text", required: true },
+          { name: "deltas", label: "Driver deltas (JSON)", type: "json", default: {},
+            hint: '{"revenue_growth":0.05,"ebitda_margin":0.02}' },
+        ],
+      },
+    ],
+  },
 };
 
 export function schemaFor(type: string): MasterSchema | null {
@@ -513,11 +611,13 @@ function FieldInput({ f, value, onChange }: {
   }
   if (f.type === "checkbox") {
     return (
-      <label className="inline" style={{ padding: "6px 0" }}>
-        <input type="checkbox" checked={!!value} style={{ width: "auto" }}
-          onChange={(e) => onChange(e.target.checked)} />
-        <span className="muted" style={{ fontSize: 12 }}>{value ? "true" : "false"}</span>
-      </label>
+      <span className="ask-check">
+        <label>
+          <input type="checkbox" checked={!!value} aria-label={f.label}
+            onChange={(e) => onChange(e.target.checked)} />
+          <span className="muted small">{value ? "true" : "false"}</span>
+        </label>
+      </span>
     );
   }
   if (f.type === "textarea") {
@@ -525,8 +625,7 @@ function FieldInput({ f, value, onChange }: {
       onChange={(e) => onChange(e.target.value)} />;
   }
   if (f.type === "json") {
-    return <textarea rows={5} value={value ?? ""} placeholder={f.placeholder}
-      style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
+    return <textarea rows={5} className="mono small" value={value ?? ""} placeholder={f.placeholder}
       onChange={(e) => onChange(e.target.value)} />;
   }
   if (f.type === "number") {
@@ -573,7 +672,7 @@ function ListField({ f, rows, showErrors, onChange }: {
         <span className="cfgform-list-label">
           {f.label}{f.required && <span className="req" aria-hidden="true"> *</span>}
         </span>
-        <button type="button" className="btn subtle cfgform-addbtn" onClick={add}>+ Add {noun}</button>
+        <Button kind="subtle" size="sm" className="cfgform-addbtn" onClick={add}>+ Add {noun}</Button>
       </div>
       {f.hint && <div className="cfgform-list-hint">{f.hint}</div>}
       {list.length === 0 && (
@@ -598,12 +697,12 @@ function ListField({ f, rows, showErrors, onChange }: {
             })}
           </div>
           <div className="cfgform-row-ctrls">
-            <button type="button" className="cfgform-move" title="Move up" aria-label="Move up"
-              disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-            <button type="button" className="cfgform-move" title="Move down" aria-label="Move down"
-              disabled={i === list.length - 1} onClick={() => move(i, 1)}>↓</button>
-            <button type="button" className="cfgform-del" title={`Remove ${noun}`}
-              aria-label={`Remove ${noun}`} onClick={() => remove(i)}>✕</button>
+            <Button kind="subtle" size="sm" title="Move up" ariaLabel="Move up"
+              disabled={i === 0} onClick={() => move(i, -1)}>↑</Button>
+            <Button kind="subtle" size="sm" title="Move down" ariaLabel="Move down"
+              disabled={i === list.length - 1} onClick={() => move(i, 1)}>↓</Button>
+            <Button kind="danger" size="sm" title={`Remove ${noun}`}
+              ariaLabel={`Remove ${noun}`} onClick={() => remove(i)}>✕</Button>
           </div>
         </div>
       ))}
@@ -663,7 +762,7 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
         })}
       </div>
       {extraNames.length > 0 && (
-        <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+        <div className="muted small mt-4">
           + {extraNames.length} unmodelled field(s) preserved: <span className="mono">{extraNames.join(", ")}</span>
           {" "}(edit via Raw JSON)
         </div>
@@ -747,19 +846,17 @@ export function PayloadEditor({ schema, initial, resetKey, onChange }: {
 
   return (
     <div>
-      <div className="btnrow" style={{ marginBottom: 8, gap: 6 }}>
+      <div className="row mb-8 gap-6">
         {schema && (
           <>
-            <button className={`btn ${mode === "form" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-              onClick={() => (mode === "form" ? undefined : toForm())}>Form</button>
-            <button className={`btn ${mode === "raw" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-              onClick={() => (mode === "raw" ? undefined : toRaw())}>Raw JSON</button>
-            <span className="muted" style={{ fontSize: 11 }}>
+            <Tabs active={mode} onChange={(k) => (k === mode ? undefined : k === "form" ? toForm() : toRaw())}
+              tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} />
+            <span className="muted small">
               {mode === "form" ? "schema-guided" : "escape hatch — hand-edit"}
             </span>
           </>
         )}
-        {!schema && <Badge>no schema — raw JSON</Badge>}
+        {!schema && <Badge kind="neutral">NO SCHEMA · RAW JSON</Badge>}
       </div>
 
       {mode === "form" && schema ? (
@@ -769,8 +866,7 @@ export function PayloadEditor({ schema, initial, resetKey, onChange }: {
         </div>
       ) : (
         <Field label="Payload (JSON)" error={rawError || undefined}>
-          <textarea rows={12} value={rawText}
-            style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}
+          <textarea rows={12} className="mono small" value={rawText}
             onChange={(e) => {
               setRawText(e.target.value);
               try {
@@ -820,34 +916,24 @@ export function JsonDiff({ before, after }: { before: any; after: any }) {
   const rows = useMemo(() => diffRows(before, after), [before, after]);
   const changed = rows.filter((r) => r.status !== "same");
   const shown = showAll ? rows : changed;
-  const tone: Record<DiffRow["status"], string> = {
-    added: "ok", removed: "bad", changed: "warn", same: "",
-  };
   return (
     <div>
-      <div className="flexbetween" style={{ marginBottom: 6 }}>
-        <span className="muted" style={{ fontSize: 12 }}>
+      <div className="flexbetween mb-8">
+        <span className="muted small">
           {changed.length === 0 ? "No changes vs the active version." : `${changed.length} field(s) changed`}
         </span>
-        <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-          onClick={() => setShowAll((s) => !s)}>{showAll ? "Only changes" : "Show all fields"}</button>
+        <Button kind="subtle" size="sm" onClick={() => setShowAll((s) => !s)}>{showAll ? "Only changes" : "Show all fields"}</Button>
       </div>
       {shown.length > 0 && (
-        <div className="table-scroll">
-          <table>
-            <thead><tr><th>Field</th><th>Change</th><th>Before</th><th>After</th></tr></thead>
-            <tbody>
-              {shown.map((r) => (
-                <tr key={r.key}>
-                  <td className="mono">{r.key}</td>
-                  <td><Badge kind={tone[r.status]}>{r.status.toUpperCase()}</Badge></td>
-                  <td className="mono cfg-cell">{cell(r.before)}</td>
-                  <td className="mono cfg-cell">{cell(r.after)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable<DiffRow> id="cfg-json-diff" minimal={shown.length <= 12} rows={shown} rowKey={(r) => r.key}
+          initialPageSize={25}
+          columns={[
+            { key: "key", header: "Field", nowrap: true, render: (r) => <span className="mono">{r.key}</span> },
+            // added → ok, removed → bad, changed → warn (statusTone); an unchanged field is neutral
+            { key: "status", header: "Change", render: (r) => <StatusChip status={r.status === "same" ? "UNCHANGED" : r.status.toUpperCase()} /> },
+            { key: "before", header: "Before", sortable: false, value: (r) => cell(r.before), render: (r) => <span className="mono cfg-cell">{cell(r.before)}</span> },
+            { key: "after", header: "After", sortable: false, value: (r) => cell(r.after), render: (r) => <span className="mono cfg-cell">{cell(r.after)}</span> },
+          ]} />
       )}
     </div>
   );
@@ -861,12 +947,11 @@ export function PayloadView({ payload, defaultOpen = false }: { payload: any; de
   const keys = Object.keys(payload);
   return (
     <div>
-      <button className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }}
-        onClick={() => setOpen((o) => !o)}>
+      <Button kind="subtle" size="sm" onClick={() => setOpen((o) => !o)}>
         {open ? "▾" : "▸"} {keys.length} field{keys.length === 1 ? "" : "s"}
-      </button>
+      </Button>
       {open && (
-        <pre className="trace" style={{ marginTop: 6, maxHeight: 260 }}>{JSON.stringify(payload, null, 2)}</pre>
+        <pre className="trace mt-8">{JSON.stringify(payload, null, 2)}</pre>
       )}
     </div>
   );
@@ -884,61 +969,6 @@ export function RationaleBox({ value, onChange, show, required = true, label = "
       <textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)}
         placeholder="Why is this change being made?" />
     </Field>
-  );
-}
-
-/* ============================ search + pagination ========================= */
-export function useSearchPaginate<T>(rows: T[], textOf: (row: T) => string, pageSize = 10) {
-  const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((r) => textOf(r).toLowerCase().includes(q));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, query]);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, pageCount - 1);
-  useEffect(() => { if (page !== safePage) setPage(safePage); }, [page, safePage]);
-  const start = safePage * pageSize;
-  const pageRows = filtered.slice(start, start + pageSize);
-  return {
-    query, setQuery: (q: string) => { setQuery(q); setPage(0); },
-    page: safePage, setPage, pageCount,
-    total: rows.length, filteredTotal: filtered.length,
-    pageRows, start,
-  };
-}
-
-export function PagerBar({ page, pageCount, setPage, start, shown, filteredTotal, total }: {
-  page: number; pageCount: number; setPage: (n: number) => void;
-  start: number; shown: number; filteredTotal: number; total: number;
-}) {
-  if (total === 0) return null;
-  return (
-    <div className="table-more">
-      <span>
-        {filteredTotal === 0 ? "0 matches"
-          : `${start + 1}–${start + shown} of ${filteredTotal}`}
-        {filteredTotal !== total && ` (filtered from ${total})`}
-      </span>
-      {pageCount > 1 && (
-        <div className="btnrow" style={{ gap: 6 }}>
-          <button disabled={page <= 0} onClick={() => setPage(page - 1)}>‹ Prev</button>
-          <span className="mono" style={{ fontSize: 11.5 }}>{page + 1}/{pageCount}</span>
-          <button disabled={page >= pageCount - 1} onClick={() => setPage(page + 1)}>Next ›</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function SearchBox({ value, onChange, placeholder = "Search…" }: {
-  value: string; onChange: (v: string) => void; placeholder?: string;
-}) {
-  return (
-    <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
-      style={{ maxWidth: 280 }} />
   );
 }
 
@@ -1026,8 +1056,8 @@ export function BulkUpload({ type, actor, notify, onDone }: {
   const [results, setResults] = useState<RowResult[] | null>(null);
   const [busy, setBusy] = useState(false);
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  function onFile(files: File[]) {
+    const file = files[0];
     if (!file) return;
     const isJson = file.name.toLowerCase().endsWith(".json");
     setMode(isJson ? "json" : "csv");
@@ -1067,66 +1097,62 @@ export function BulkUpload({ type, actor, notify, onDone }: {
     if (ok > 0) onDone();
   }
 
+  // The sample is example text for the paste box only (placeholder + an explicit "Load sample"); it is
+  // never submitted unless the human loads it, reads the preview and submits it themselves.
   const csvSample = `recordKey,jurisdiction,criticality,enabled\nCHEQUE_RETURNS,,HIGH,true\nGST_MISMATCH,IN-RBI,MEDIUM,true`;
   const jsonSample = `[\n  { "recordKey": "CHEQUE_RETURNS", "payload": { "enabled": true, "criticality": "HIGH" } }\n]`;
+  const indexed = rows.map((r, i) => ({ ...r, _i: i }));
 
   return (
     <div>
-      <div className="btnrow" style={{ marginBottom: 8, gap: 6 }}>
-        <button className={`btn ${mode === "csv" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-          onClick={() => setMode("csv")}>CSV</button>
-        <button className={`btn ${mode === "json" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-          onClick={() => setMode("json")}>JSON</button>
-        <label className="btn subtle" style={{ fontSize: 11, cursor: "pointer" }}>
-          Choose file…
-          <input type="file" accept=".csv,.json,text/csv,application/json" style={{ display: "none" }} onChange={onFile} />
-        </label>
-        <button className="btn subtle" style={{ fontSize: 11 }}
+      <div className="row mb-8 gap-6">
+        <Tabs active={mode} onChange={(k) => setMode(k as "csv" | "json")}
+          tabs={[{ key: "csv", label: "CSV" }, { key: "json", label: "JSON" }]} />
+        <MultiFileInput multiple={false} accept=".csv,.json,text/csv,application/json"
+          buttonLabel="Choose file…" ariaLabel="Bulk upload file" onChange={onFile} />
+        <Button kind="subtle" size="sm"
           onClick={() => { setText(mode === "csv" ? csvSample : jsonSample); setRows([]); setResults(null); }}>
           Load sample
-        </button>
+        </Button>
       </div>
 
       <Field label={mode === "csv" ? "Paste CSV (header row + rows; a recordKey column is required, other columns become payload keys)"
         : "Paste JSON (array of { recordKey, payload, jurisdiction?, comment? })"}
         error={parseError || undefined}>
-        <textarea rows={7} value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={mode === "csv" ? csvSample : jsonSample}
-          style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }} />
+        <textarea rows={7} className="mono small" value={text} onChange={(e) => setText(e.target.value)}
+          placeholder={mode === "csv" ? csvSample : jsonSample} />
       </Field>
 
       <div className="btnrow">
         <Button kind="ghost" onClick={preview}>Parse &amp; preview</Button>
-        <Button kind="primary" busy={busy} disabled={!canSubmit}
+        <Button busy={busy} disabled={!canSubmit}
           onClick={submitAll}>Submit {rows.length || ""} row(s) for approval</Button>
-        {invalidRows.length > 0 && <Badge kind="bad">{invalidRows.length} row(s) missing recordKey</Badge>}
+        {invalidRows.length > 0 && <StatusChip status="BLOCKED" label={`${invalidRows.length} ROW(S) MISSING RECORDKEY`} />}
       </div>
 
       {rows.length > 0 && (
-        <div className="table-scroll" style={{ marginTop: 10 }}>
-          <table>
-            <thead><tr><th>#</th><th>Record key</th><th>Juris.</th><th>Payload</th><th>Rationale</th>{results && <th>Result</th>}</tr></thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
-                  <td className="mono">{i + 1}</td>
-                  <td className="mono">{r.recordKey || <Badge kind="bad">missing</Badge>}</td>
-                  <td className="mono"><small>{r.jurisdiction || "—"}</small></td>
-                  <td><PayloadView payload={r.payload} /></td>
-                  <td><small className="muted">{r.comment || "—"}</small></td>
-                  {results && (
-                    <td>
-                      {results[i]
-                        ? (results[i].ok
-                          ? <Badge kind="ok">#{results[i].id} {results[i].status}</Badge>
-                          : <Badge kind="bad" >{results[i].error}</Badge>)
-                        : "—"}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mt-12">
+          <DataTable<BulkRow & { _i: number }> id="cfg-bulk-preview" rows={indexed} rowKey={(r) => String(r._i)}
+            initialPageSize={10}
+            columns={[
+              { key: "_i", header: "#", align: "right", value: (r) => r._i + 1, render: (r) => <span className="mono">{r._i + 1}</span> },
+              { key: "recordKey", header: "Record key", nowrap: true,
+                render: (r) => r.recordKey ? <span className="ref">{r.recordKey}</span> : <StatusChip status="BLOCKED" label="MISSING" /> },
+              { key: "jurisdiction", header: "Juris.", render: (r) => <span className="mono small">{r.jurisdiction || "—"}</span> },
+              { key: "payload", header: "Payload", sortable: false, value: (r) => JSON.stringify(r.payload), render: (r) => <PayloadView payload={r.payload} /> },
+              { key: "comment", header: "Rationale", render: (r) => <span className="muted small">{r.comment || "—"}</span> },
+              ...(results ? [{
+                key: "result", header: "Result", sortable: false,
+                value: (r: BulkRow & { _i: number }) => (results[r._i]?.ok ? "ok" : results[r._i]?.error ?? ""),
+                render: (r: BulkRow & { _i: number }) => {
+                  const res = results[r._i];
+                  if (!res) return "—";
+                  return res.ok
+                    ? <StatusChip status={res.status ?? "SUBMITTED"} label={`#${res.id} ${(res.status ?? "SUBMITTED").replace(/_/g, " ")}`} />
+                    : <StatusChip status="FAILED" label={res.error} title={res.error} />;
+                },
+              }] : []),
+            ]} />
         </div>
       )}
     </div>
