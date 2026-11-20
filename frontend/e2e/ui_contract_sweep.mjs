@@ -13,7 +13,9 @@
  *     F3 chrome-height     ≤ 120 px of chrome above .content at 390 px (§1.8 / critic 31 i)
  *     F4 topbar-one-row    the topbar is a single row at ≥ 1280 px
  *     F5 shell-overflow    topbar and governance strip fit the viewport
- *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed)
+ *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed), and on
+ *                          provider=none no AI-purple Credit Intel launcher / dock header (class-based
+ *                          tints a badge check cannot see)
  *     F7 deal-chip         no topbar deal chip while a .deal-bar is on screen (critic 13)
  *     F8 errors-shell      no console / page error ATTRIBUTED to a foundation file: a React warning
  *                          that names its component ("Check the render method of `X`") by X's
@@ -193,7 +195,7 @@ for (const width of WIDTHS) {
           && document.querySelector(".crumb-screen")?.textContent?.trim() === label,
           { key, label: s.label }, { timeout: 15000 });
         await page.waitForTimeout(1400);
-        const m = await page.evaluate(({ width }) => {
+        const m = await page.evaluate(({ width, providerNone }) => {
           const q = (sel, root = document) => Array.from(root.querySelectorAll(sel));
           const content = document.querySelector(".content");
           const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
@@ -217,6 +219,21 @@ for (const width of WIDTHS) {
             shellOverflow: [topbar, strip].filter(Boolean).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth, right: Math.round(el.getBoundingClientRect().right) }))
               .filter((x) => x.right > innerWidth + 1 || (x.cls.includes("topbar") && x.sw > x.cw + 1)),
             chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").filter((e) => !e.closest(".topbar-triad")).length,
+            // The AI colour as the browser resolves it, compared with the launcher / dock header.
+            aiTintedShell: (() => {
+              if (!providerNone) return [];
+              const probe = document.createElement("span");
+              probe.style.background = "var(--ai)";
+              document.body.appendChild(probe);
+              const ai = getComputedStyle(probe).backgroundColor;
+              probe.remove();
+              return [".copilot-fab", ".copilot-dock-head"].filter((sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return false;
+                const cs = getComputedStyle(el);
+                return cs.backgroundColor === ai || /120,\s*32,\s*128|250,\s*246,\s*251/.test(cs.backgroundImage);
+              });
+            })(),
             contentMarks: content ? q(".badge.err, .badge.ai", content).length : 0,
             // ActorTypeChip's AI row chip is the audit record's own actorType — allow-listed by its
             // data-chip marker (and its exact text), never by text alone.
@@ -226,7 +243,7 @@ for (const width of WIDTHS) {
             dealChip: !!document.querySelector(".topbar .deal-chip"),
             width,
           };
-        }, { width });
+        }, { width, providerNone: PROVIDER_NONE });
 
         // F1 / F2
         add("F1 shell-screen", "foundation", m.crumb === s.label, `crumb=${m.crumb}`);
@@ -235,7 +252,8 @@ for (const width of WIDTHS) {
         if (width <= 640) add("F3 chrome-height", "foundation", m.contentTop != null && m.contentTop <= 120, `content top ${m.contentTop}px`);
         if (width >= 1280) add("F4 topbar-one-row", "foundation", m.topbarRows <= 1 && (m.topbarH ?? 99) <= 72, `rows=${m.topbarRows} h=${m.topbarH}`);
         add("F5 shell-overflow", "foundation", m.shellOverflow.length === 0, JSON.stringify(m.shellOverflow));
-        add("F6 shell-marks", "foundation", m.chromeMarks === 0, `${m.chromeMarks} err/ai badge(s) in the chrome`);
+        add("F6 shell-marks", "foundation", m.chromeMarks === 0 && m.aiTintedShell.length === 0,
+          `${m.chromeMarks} err/ai badge(s) in the chrome${m.aiTintedShell.length ? ` · AI-tinted on provider=none: ${m.aiTintedShell.join(", ")}` : ""}`);
         if (m.dealBar !== null) add("F7 deal-chip", "foundation", !m.dealChip, "topbar deal chip shown beside a .deal-bar");
 
         // P1
