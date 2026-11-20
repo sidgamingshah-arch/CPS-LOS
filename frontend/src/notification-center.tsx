@@ -45,12 +45,16 @@ const EVENT_VIEW: Record<string, { view: string; focus?: string }> = {
   REKYC_DUE: { view: "counterparties" },
 };
 
-/** Event-specific screen first; then the subject's resolver (routeFor); then the outbox row itself. */
+/**
+ * Event-specific screen first — only when the subject IS the deal, so the screen opens on THAT
+ * deal; then the subject's resolver (routeFor, which never falls back to the active deal); then
+ * the outbox row itself. A notification never opens the active deal's screen for another deal.
+ */
 function routeForItem(n: Item): Route {
   const ev = EVENT_VIEW[n.eventType];
-  const isDeal = /^(application|deal)$/i.test(n.subjectType || "");
-  if (ev) {
-    return { view: ev.view, ref: isDeal ? n.subjectRef || undefined : undefined, opts: ev.focus ? { focus: ev.focus } : undefined };
+  const isDeal = /^(application|deal)$/i.test(n.subjectType || "") && !!n.subjectRef;
+  if (ev && isDeal) {
+    return { view: ev.view, ref: n.subjectRef, opts: ev.focus ? { focus: ev.focus } : undefined };
   }
   const r = routeFor(n.subjectType, n.subjectRef);
   if (r) return r;

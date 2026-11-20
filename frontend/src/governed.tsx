@@ -8,6 +8,7 @@
  */
 import { collateralRegistry, collections, counterpartyLifecycle, fmt, ratingReview, workflow } from "./api";
 import { useApp } from "./app-context";
+import { sameActor, sodReason } from "./authz";
 import {
   DegradedNotice, DeterministicBadge, GateButton, HumanBadge, NavLink, Notice, StatusChip,
   useAction, useAsync,
@@ -93,6 +94,13 @@ export function CommitteeGateChip({ reference, stageKey = "APPROVAL" }: { refere
  * Open re-rate flags for a deal (or a counterparty), each clearable by a named human with a
  * reason. A segment reclassification raises these: the deal's scoring basis is stale until a
  * human re-rates or clears it. Links to Risk Lab's rating tab.
+ *
+ * SoD pre-check (contract §7.4): the server refuses the clear from the human whose approval of the
+ * reclassification put the flag there — the approver of the reclassification the flag CURRENTLY
+ * points at, falling back to the flag's `raisedBy` (CounterpartyLifecycleService.currentAsserterOf).
+ * The flag view carries `reclassificationId` + `raisedBy`, so the banner reads the counterparty's
+ * reclassifications for the approver and blocks that human with a visible reason; when that read
+ * fails it falls back to `raisedBy`, exactly as the server does. The server stays authoritative.
  */
 export function ReRateBanner({ reference, counterpartyId }: { reference?: string; counterpartyId?: number }) {
   const { actor } = useApp();
@@ -102,32 +110,54 @@ export function ReRateBanner({ reference, counterpartyId }: { reference?: string
       : reference ? counterpartyLifecycle.allRerateFlags({ applicationRef: reference, status: "OPEN" }) : Promise.resolve([]),
     [reference, counterpartyId],
   );
+  const open = (q.data ?? []).filter((f: any) => String(f.status ?? "").toUpperCase() === "OPEN"
+    && (!reference || f.applicationRef === reference));
+  const cpIds = Array.from(new Set(open.map((f: any) => f.counterpartyId).filter((id: any) => id != null))) as number[];
+  const cpKey = cpIds.sort((a, b) => a - b).join(",");
+  // The approver of each flag's reclassification (the human the server segregates the clear from).
+  const approvers = useAsync(async () => {
+    if (!cpKey) return {} as Record<number, string>;
+    const lists = await Promise.all(cpIds.map((id) => counterpartyLifecycle.reclassifications(id)));
+    const out: Record<number, string> = {};
+    for (const r of lists.flat()) if (r?.id != null && r.decidedBy) out[Number(r.id)] = String(r.decidedBy);
+    return out;
+  }, [cpKey]);
   const { run, busy } = useAction();
   if (q.loading && !q.data) return null;
   if (q.error) return <DegradedNotice source="Re-rate flags" error={q.error}>re-rate flags are not shown</DegradedNotice>;
-  const open = (q.data ?? []).filter((f: any) => String(f.status ?? "").toUpperCase() === "OPEN"
-    && (!reference || f.applicationRef === reference));
   if (open.length === 0) return null;
+  const RULE = "CLEARER ≠ RECLASSIFICATION APPROVER";
   return (
-    <Notice kind="warn" lane="human" laneLabel="RE-RATE REQUIRED" title={`${open.length} open re-rate flag${open.length === 1 ? "" : "s"}`}>
-      {open.map((f: any) => (
-        <div key={f.id} className="rerate-row">
-          <span className="ref">{f.applicationRef}</span>{" "}
-          <span>{f.reason}</span>{" "}
-          <span className="muted small">raised by {f.raisedBy ?? "SYSTEM"}{f.raisedAt ? ` · ${fmt.dateTime(f.raisedAt)}` : ""}</span>{" "}
-          <NavLink to="risklab" deal={f.applicationRef} opts={{ focus: "tab:rating" }}>Re-rate in Risk Lab →</NavLink>{" "}
-          <GateButton size="sm" kind="ghost" allowed={!!actor} reason="Sign in to clear a flag" busy={busy}
-            onClick={() => run((input) => counterpartyLifecycle.clearRerateFlag(f.id, String(input?.note ?? ""), actor), {
-              confirm: {
-                title: `Clear re-rate flag on ${f.applicationRef}`,
-                body: "Clearing records that this deal's rating basis was reviewed after the reclassification.",
-                confirmLabel: "Clear flag",
-                fields: [{ name: "note", label: "Reason", kind: "textarea", required: true }],
-              },
-              success: "Re-rate flag cleared", reload: q.reload,
-            })}>Clear</GateButton>
-        </div>
-      ))}
+    <Notice kind="warn" lane="human" laneLabel={`SoD · ${RULE}`} title={`${open.length} open re-rate flag${open.length === 1 ? "" : "s"}`}>
+      {approvers.error && (
+        <DegradedNotice source="Reclassification approvers" error={approvers.error}>
+          the clear pre-check uses the flag&apos;s raiser; the server still checks the approver
+        </DegradedNotice>
+      )}
+      {open.map((f: any) => {
+        const asserter = (f.reclassificationId != null ? approvers.data?.[Number(f.reclassificationId)] : undefined) ?? f.raisedBy ?? null;
+        const reason = !actor ? "Sign in to clear a flag"
+          : sodReason(actor, { maker: asserter, rule: RULE, makerRole: "approver of the reclassification behind this flag" });
+        return (
+          <div key={f.id} className="rerate-row">
+            <StatusChip status={f.status} label="OPEN · RE-RATE REQUIRED" />{" "}
+            <span className="ref">{f.applicationRef}</span>{" "}
+            <span>{f.reason}</span>{" "}
+            <span className="muted small">raised by {f.raisedBy ?? "SYSTEM"}{f.raisedAt ? ` · ${fmt.dateTime(f.raisedAt)}` : ""}</span>{" "}
+            <NavLink to="risklab" deal={f.applicationRef} opts={{ focus: "tab:rating" }}>Re-rate in Risk Lab →</NavLink>{" "}
+            <GateButton size="sm" kind="ghost" allowed={!!actor && !sameActor(actor, asserter)} reason={reason} busy={busy}
+              onClick={() => run((input) => counterpartyLifecycle.clearRerateFlag(f.id, String(input?.note ?? ""), actor), {
+                confirm: {
+                  title: `Clear re-rate flag on ${f.applicationRef}`,
+                  body: "Clearing records that this deal's rating basis was re-rated, re-spread or reviewed after the reclassification. The approver of that reclassification may not clear it.",
+                  confirmLabel: "Clear flag",
+                  fields: [{ name: "note", label: "What was re-run (reason)", kind: "textarea", required: true }],
+                },
+                success: "Re-rate flag cleared", reload: q.reload,
+              })}>Clear</GateButton>
+          </div>
+        );
+      })}
     </Notice>
   );
 }

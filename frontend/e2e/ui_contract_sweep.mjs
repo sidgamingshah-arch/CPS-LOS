@@ -198,10 +198,22 @@ for (const width of WIDTHS) {
             if (!content) return out;
             const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && r.bottom > 0 && r.top < innerHeight; };
             const label = (el) => (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 30);
+            // WCAG 2.5.8 "inline" exception: a link that sits INSIDE A SENTENCE (display:inline with
+            // real words beside it in the same parent) is sized by the line it is in. A standalone
+            // link is not exempt — it uses NavLink kind="chip" | "button" or a foundation chrome slot.
+            const inSentence = (el) => {
+              if (el.tagName !== "A" || getComputedStyle(el).display !== "inline") return false;
+              const p = el.parentElement;
+              if (!p) return false;
+              const words = Array.from(p.childNodes).filter((n) => n !== el)
+                .map((n) => (n.nodeType === 3 ? n.textContent : n.nodeType === 1 && getComputedStyle(n).display === "inline" && !n.matches("a, button") ? n.textContent : ""))
+                .join(" ");
+              return /[A-Za-z]{2,}/.test(words);
+            };
             for (const el of content.querySelectorAll("button, a[href], [role=tab]")) {
               if (!vis(el)) continue;
               const r = el.getBoundingClientRect();
-              if (r.height < 40 && !el.closest(".dt-table, .table-scroll table, .xai-table, td, th, .entity-picker-menu, .dp-pop")) out.small.push(`${label(el)} (${Math.round(r.height)}px)`);
+              if (r.height < 40 && !inSentence(el) && !el.closest(".dt-table, .table-scroll table, .xai-table, td, th, .entity-picker-menu, .dp-pop")) out.small.push(`${label(el)} (${Math.round(r.height)}px)`);
               if (el.tagName === "BUTTON") {
                 const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
                 if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;

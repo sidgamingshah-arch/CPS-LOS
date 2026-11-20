@@ -11,7 +11,7 @@ import {
 import { SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta } from "./screens";
 import {
   Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, ensureDealInCache, type ToastMsg,
+  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, type ToastMsg,
 } from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
@@ -247,7 +247,7 @@ function bootRoute(): BootRoute {
 function PortalShell({ token }: { token: string }) {
   const [msg, setMsg] = useState<ToastMsg | null>(null);
   const notify = useCallback((text: string, kind?: NotifyKind) => {
-    const k = kind === true || kind === "err" ? "err" : kind === "sod" ? "sod" : "ok";
+    const k = toastKind(kind);
     setMsg({ text, kind: k, err: k === "err" });
   }, []);
   const ctx = useMemo<AppCtx>(() => ({
@@ -381,7 +381,7 @@ function InternalApp() {
   }, [token]);
 
   const notify = useCallback((text: string, kind?: NotifyKind) => {
-    const k = kind === true || kind === "err" ? "err" : kind === "sod" ? "sod" : "ok";
+    const k = toastKind(kind);
     setMsg({ text, kind: k, err: k === "err" });
   }, []);
 

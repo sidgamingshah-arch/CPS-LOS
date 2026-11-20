@@ -2644,6 +2644,9 @@ a.navlink-btn { display: inline-flex; align-items: center; text-decoration: none
 
 /* ---- toast (§6.4, §7.5) ---- */
 .toast.sod { background: var(--canvas); color: var(--ink); border: 1px solid var(--human); display: flex; flex-direction: column; gap: 6px; }
+/* a role / authority / posture or AI-capability refusal: a permission, not a human gate — neutral */
+.toast.refusal { background: var(--canvas); color: var(--ink); border: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 6px; }
+.toast.refusal .badge, .toast.sod .gov-badge { align-self: flex-start; }
 .toast { overflow-wrap: anywhere; max-width: min(420px, calc(100vw - 32px)); }
 
 /* ---- shell: topbar (§1.8) — one row ≥ 1280 px; ≤ 120 px of chrome at 390 px ---- */
@@ -2755,3 +2758,37 @@ button.topsearch {
 
 /* ---- the external counterparty portal shell (§2.7): no internal chrome at all ---- */
 .portal-external { min-height: 100vh; background: var(--surface-soft); padding: 24px 16px; }
+
+/* ---- touch widths: every foundation-rendered control is a ≥ 40 px tap target (§14, sweep P6) ----
+   Page units may not add CSS (§10.2), so the primitives they compose with must already clear the
+   40 px bar: the header InfoDot, the context-bar pickers and links, Tabs / chip toggles, the
+   DatePicker trigger, the RichText toolbar, NavLink chips / buttons and anchors styled as buttons.
+   A NavLink inside a SENTENCE stays inline (WCAG 2.5.8's inline exception — the sweep exempts it);
+   a standalone link uses NavLink kind="chip" | "button", or sits in a chrome slot listed below. */
+@media (max-width: 980px) {
+  /* InfoDot: the visual stays a 16 px circle; the button itself is a 40 × 40 hit box whose vertical
+     overhang is cancelled by negative margins, so it never grows the line it sits on. */
+  .info-dot {
+    position: relative; z-index: 0; width: 40px; height: 40px; margin: -12px 0 -12px -8px;
+    border: 0; background: transparent; border-radius: 0;
+  }
+  .info-dot::before {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px;
+    box-sizing: border-box; border-radius: 50%; border: 1px solid var(--hairline); background: var(--surface-strong); z-index: -1;
+  }
+  .info-dot:hover, .info-dot[aria-expanded="true"] { background: transparent; }
+  .info-dot:hover::before, .info-dot[aria-expanded="true"]::before { border-color: var(--ocean-6); background: var(--surface); }
+  .page-header.banner .info-dot { background: transparent; }
+  .page-header.banner .info-dot::before { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.24); }
+
+  .entity-picker-trigger, .dp-trigger { min-height: 40px; }
+  .chip-toggle { min-height: 40px; display: inline-flex; align-items: center; padding: 6px 12px; }
+  .rt-tb-btn { min-height: 40px; min-width: 40px; }
+  .multifile-clear { min-height: 40px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  a.navlink-chip { min-height: 40px; padding: 4px 14px; }
+  .deal-bar a.navlink, .cp-bar a.navlink, .empty-action a.navlink, .governed-chip a.navlink, .rerate-row a.navlink,
+  .page-header .ph-actions a.navlink, .page-header .ph-status a.navlink, .refusal a.navlink {
+    display: inline-flex; align-items: center; min-height: 40px;
+  }
+}

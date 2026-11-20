@@ -19,8 +19,13 @@ export type NavOpts = { filter?: string; focus?: string; cp?: string };
  */
 export type Nav = (view: string, ref?: string, opts?: NavOpts) => void;
 
-/** true / "err" = error toast; "sod" = governance refusal (HumanBadge prefix, 7 s); "ok" / omitted = success. */
-export type NotifyKind = boolean | "err" | "sod" | "ok";
+/**
+ * true / "err" = error toast; "ok" / omitted = success. The three refusal kinds stay 7 s and name
+ * the rule that refused (contract §7.5): "sod" = segregation of duties (HumanBadge prefix),
+ * "authority" = role / authority / posture (neutral NOT AUTHORISED), "capability" = an AI capability
+ * switched off (neutral AI CAPABILITY OFF). useAction classifies a 403 with classifyRefusal().
+ */
+export type NotifyKind = boolean | "err" | "sod" | "authority" | "capability" | "ok";
 
 export interface AppCtx {
   actor: string;
@@ -199,14 +204,27 @@ export function buildHash(view: string, ref?: string, opts?: NavOpts): string {
    routeFor — every stored subject type → the screen that resolves it (contract §13, critic 11)
    ============================================================================================ */
 
-export type Route = { view: string; ref?: string; opts?: NavOpts };
+/**
+ * Where a record's link goes. `dealFromFocus`: the landing screen is deal-scoped, the route
+ * carries NO deal, and the focus names the record itself — the landing page reads the record,
+ * calls ctx.setDeal(record's deal) and selects it (contract §2.6 "focus wins"). A link for such a
+ * route never writes the ACTIVE deal into its href (SubjectLink), so it cannot open another deal.
+ */
+export type Route = { view: string; ref?: string; opts?: NavOpts; dealFromFocus?: boolean };
 
 /**
- * focus: the focus kind the id is passed as (`<kind>:<id>`); idIsDeal: the id IS the deal
- * reference; idIsCp: the id is a counterparty reference/id (→ opts.cp); deal: the screen needs a
- * deal, taken from extra.deal when given (else the page resolves it).
+ * focus: the focus kind the id is passed as (`<kind>:<id>`); fixedFocus: a section / tab focus the
+ * id is APPENDED to (`section:collections:<id>`); idIsDeal: the id IS the deal reference; idIsCp:
+ * the id is a counterparty reference (→ opts.cp); deal: the landing screen is deal-scoped and needs
+ * the record's deal (extra.deal) unless the focus alone identifies the record; cp: the landing
+ * screen is counterparty-scoped and needs the record's counterparty (extra.cp) unless the focus
+ * alone identifies the record; focusIsKey: the focus id is a shared KEY (a stage key), not a record
+ * id, so it does not identify the record and the deal is required.
  */
-type RouteRule = { view: string; focus?: string; fixedFocus?: string; idIsDeal?: boolean; idIsCp?: boolean; deal?: boolean };
+type RouteRule = {
+  view: string; focus?: string; fixedFocus?: string; idIsDeal?: boolean; idIsCp?: boolean;
+  deal?: boolean; cp?: boolean; focusIsKey?: boolean;
+};
 
 /**
  * Keyed on the normalised UPPER_SNAKE form of the STORED type. Audit, notifications and tasks
@@ -220,9 +238,9 @@ const ROUTES: Record<string, RouteRule> = {
   COUNTERPARTY: { view: "counterparties", idIsCp: true },
   OBLIGOR: { view: "counterparties", idIsCp: true },
   OWNERSHIP: { view: "counterparties", idIsCp: true },
-  OWNERSHIP_ASSIGNMENT: { view: "counterparties" },
-  SCREENING_HIT: { view: "counterparties", fixedFocus: "tab:screening" },
-  EXTERNAL_RATING: { view: "counterparties", fixedFocus: "tab:external-ratings" },
+  OWNERSHIP_ASSIGNMENT: { view: "counterparties", cp: true },
+  SCREENING_HIT: { view: "counterparties", fixedFocus: "tab:screening", cp: true },
+  EXTERNAL_RATING: { view: "counterparties", fixedFocus: "tab:external-ratings", cp: true },
   GROUP: { view: "groups", focus: "group" },
   NOTING: { view: "notings", focus: "noting" },
   CAD_CASE: { view: "cad", focus: "case", deal: true },
@@ -235,8 +253,8 @@ const ROUTES: Record<string, RouteRule> = {
   COVENANT_SCHEDULE: { view: "covenants", focus: "schedule", deal: true },
   CERT_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true },
   CERTIFICATE_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true },
-  LIMIT: { view: "limits" },
-  LIMIT_NODE: { view: "limits" },
+  LIMIT: { view: "limits", cp: true },
+  LIMIT_NODE: { view: "limits", cp: true },
   COUNTRY_LIMIT: { view: "limits", focus: "country" },
   DEPARTMENT_LIMIT: { view: "limits", fixedFocus: "tab:department" },
   FI_TRANSACTION: { view: "limits", fixedFocus: "tab:fi" },
@@ -267,16 +285,16 @@ const ROUTES: Record<string, RouteRule> = {
   DOC_CHAIN: { view: "docversions", focus: "chain", deal: true },
   DOCUMENT_VERSION: { view: "docversions", deal: true },
   EXECUTION_PACKAGE: { view: "execution", focus: "package", deal: true },
-  COLLATERAL: { view: "collateraljourney", focus: "holding" },
-  CHARGE_FINDING: { view: "collateraljourney" },
-  COLLATERAL_CHARGE_SEARCH: { view: "collateraljourney" },
-  REGISTRY_ASSET: { view: "collateraljourney" },
-  REVALUATION: { view: "collateraljourney" },
-  COLLATERAL_REVALUATION: { view: "collateraljourney" },
-  INSTRUMENT: { view: "collateraljourney" },
+  COLLATERAL: { view: "collateraljourney", focus: "holding", cp: true },
+  CHARGE_FINDING: { view: "collateraljourney", cp: true },
+  COLLATERAL_CHARGE_SEARCH: { view: "collateraljourney", cp: true },
+  REGISTRY_ASSET: { view: "collateraljourney", cp: true },
+  REVALUATION: { view: "collateraljourney", cp: true },
+  COLLATERAL_REVALUATION: { view: "collateraljourney", cp: true },
+  INSTRUMENT: { view: "collateraljourney", cp: true },
   INBOUND_MAIL: { view: "workspace", fixedFocus: "section:documents", deal: true },
   INBOUND_MAIL_ITEM: { view: "workspace", fixedFocus: "section:documents", deal: true },
-  WORKFLOW_STAGE: { view: "workflowtracker", focus: "stage", deal: true },
+  WORKFLOW_STAGE: { view: "workflowtracker", focus: "stage", deal: true, focusIsKey: true },
   EXPORT_BATCH: { view: "exports", focus: "batch" },
   NOTIFICATION: { view: "notifications", focus: "message" },
   RISK_NOTE: { view: "risknotes", deal: true },
@@ -327,24 +345,59 @@ export function normaliseType(type: string): string {
 }
 
 /**
- * The screen that resolves a stored subject. Returns {view, ref?, opts?} for ctx.nav(view, ref, opts),
- * or null when the type has no screen. When a type needs a deal and none is supplied (extra.deal),
- * the route carries no ref and the page resolves it from the focused record (critic correction 12).
+ * The screen that resolves a stored subject → {view, ref?, opts?, dealFromFocus?} for
+ * ctx.nav(view, ref, opts), or null. It NEVER lets a link fall back to the active deal or the
+ * active counterparty for a record it cannot place (contract §13.1 / §13.4):
+ *  - a deal-scoped landing gets `ref = extra.deal`; without it, the route is returned only when the
+ *    focus alone identifies the record (`case:<id>`, `doc:<id>` …) and is marked dealFromFocus —
+ *    the landing page resolves the record's deal; otherwise (a section / tab focus, no focus, or a
+ *    shared stage key) it returns null and SubjectLink renders the plain reference;
+ *  - a counterparty-scoped landing gets `opts.cp = extra.cp` on the same terms;
+ *  - a fixedFocus carries the id (`section:collections:7`, `tab:rating:42`), so the row keeps its
+ *    identity: useFocus("section") yields "collections:7" — split it with focusTarget().
  */
 export function routeFor(type: string | null | undefined, id: string | number | null | undefined,
-                         extra?: { deal?: string }): Route | null {
+                         extra?: { deal?: string | null; cp?: string | null }): Route | null {
   if (!type) return null;
   const rule = ROUTES[normaliseType(type)];
   if (!rule) return null;
   const sid = id == null ? "" : String(id);
+  const deal = extra?.deal || undefined;
+  const cpRef = extra?.cp || undefined;
   const opts: NavOpts = {};
   let ref: string | undefined;
-  if (rule.idIsDeal && sid) ref = sid;
-  else if (rule.deal && extra?.deal) ref = extra.deal;
+  let dealFromFocus = false;
+  // Does the focus alone name THIS record?
+  const identifying = !!rule.focus && !!sid && !rule.focusIsKey;
+  if (rule.idIsDeal) {
+    if (!sid) return null;
+    ref = sid;
+  } else if (rule.deal) {
+    if (deal) ref = deal;
+    else if (identifying) dealFromFocus = true;
+    else return null;
+  }
   if (rule.idIsCp && sid) opts.cp = sid;
-  if (rule.fixedFocus) opts.focus = rule.fixedFocus;
+  else if (rule.cp) {
+    if (cpRef) opts.cp = cpRef;
+    else if (!identifying) return null;
+  }
+  if (rule.fixedFocus) opts.focus = sid ? `${rule.fixedFocus}:${sid}` : rule.fixedFocus;
   else if (rule.focus && sid) opts.focus = `${rule.focus}:${sid}`;
-  return { view: rule.view, ref, opts: Object.keys(opts).length ? opts : undefined };
+  const route: Route = { view: rule.view, ref, opts: Object.keys(opts).length ? opts : undefined };
+  if (dealFromFocus) route.dealFromFocus = true;
+  return route;
+}
+
+/**
+ * Split a consumed focus value into the section / tab name and the record id it carries:
+ * focusTarget("collections:7") → {name: "collections", id: "7"}; focusTarget("rating") →
+ * {name: "rating"}. Use it on the value useFocus("section" | "tab") returns.
+ */
+export function focusTarget(value?: string | null): { name?: string; id?: string } {
+  if (!value) return {};
+  const i = value.indexOf(":");
+  return i < 0 ? { name: value } : { name: value.slice(0, i), id: value.slice(i + 1) || undefined };
 }
 
 /** Master types that have a dedicated screen (contract §13.1). Everything else is Master Data. */

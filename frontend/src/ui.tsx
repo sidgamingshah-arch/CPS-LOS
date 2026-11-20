@@ -264,28 +264,42 @@ export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult
   return { data, error, errorStatus, loading, reload };
 }
 
-export type ToastKind = "ok" | "err" | "sod";
+export type ToastKind = "ok" | "err" | "sod" | "authority" | "capability";
 export type ToastMsg = { text: string; err?: boolean; kind?: ToastKind };
+
+/** ctx.notify's kind → the toast kind (true = the legacy error flag). */
+export function toastKind(kind?: boolean | string): ToastKind {
+  if (kind === true || kind === "err") return "err";
+  if (kind === "sod" || kind === "authority" || kind === "capability") return kind;
+  return "ok";
+}
+
+/** The refusal toasts (contract §7.5) stay 7 s; each names WHICH governance rule refused. */
+const REFUSAL_TOASTS: ReadonlySet<ToastKind> = new Set(["sod", "authority", "capability"]);
 
 /**
  * The shell's single toast (contract §6.4: pages call ctx.notify, they do not mount a Toast).
- * `kind: "sod"` renders a SEGREGATION OF DUTIES prefix and stays 7 s, so a governance refusal
- * reads as the rule working rather than a 4-second error. The legacy `err` flag still works.
+ * A refusal kind stays 7 s and is prefixed with the rule that refused — `sod` a HumanBadge
+ * SEGREGATION OF DUTIES (a real maker-checker gate), `authority` a neutral NOT AUTHORISED (role /
+ * authority / posture — a permission, not a human gate), `capability` a neutral AI CAPABILITY OFF.
+ * The legacy `err` flag still works.
  */
 export function Toast({ msg, onClose }: { msg: ToastMsg | null; onClose: () => void }) {
   const kind: ToastKind = msg?.kind ?? (msg?.err ? "err" : "ok");
+  const refusal = REFUSAL_TOASTS.has(kind);
   useEffect(() => {
-    if (msg) { const t = setTimeout(onClose, kind === "sod" ? 7000 : 4200); return () => clearTimeout(t); }
-  }, [msg, onClose, kind]);
+    if (msg) { const t = setTimeout(onClose, refusal ? 7000 : 4200); return () => clearTimeout(t); }
+  }, [msg, onClose, refusal]);
   if (!msg) return null;
   const alerting = kind !== "ok";
   return (
     <div
-      className={`toast ${kind === "err" ? "err" : kind === "sod" ? "sod" : ""}`}
+      className={`toast ${kind === "err" ? "err" : kind === "sod" ? "sod" : refusal ? "refusal" : ""}`}
       role={alerting ? "alert" : "status"}
       aria-live={alerting ? "assertive" : "polite"}
+      data-refusal={refusal ? kind : undefined}
     >
-      {kind === "sod" && <><HumanBadge label="SEGREGATION OF DUTIES" />{" "}</>}
+      {refusal && <>{refusalPrefix(kind as RefusalKind)}{" "}</>}
       {msg.text}
     </div>
   );
@@ -2337,11 +2351,12 @@ export function useCanOpen(view: string): boolean {
  * Any copy that names another screen (contract §13.1). Renders <a class="navlink" href="#/…">
  * so it can be opened in a new tab; a plain click navigates in place via ctx.nav. Renders null
  * when the identity cannot open the screen, unless `showDisabled` (muted text with the reason).
- * `deal` undefined carries the active deal.
+ * `deal` undefined carries the active deal — unless `withoutDeal`, which keeps the active deal OUT
+ * of the href (the landing page resolves the deal from the focused record; SubjectLink uses it).
  */
-export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, children, className }: {
+export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, withoutDeal, children, className }: {
   to: string; deal?: string; opts?: NavOpts; kind?: "link" | "chip" | "button";
-  title?: string; showDisabled?: boolean; children: React.ReactNode; className?: string;
+  title?: string; showDisabled?: boolean; withoutDeal?: boolean; children: React.ReactNode; className?: string;
 }) {
   const ctx = useApp();
   if (!canOpen(to, ctx)) {
@@ -2349,7 +2364,7 @@ export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, ch
     const reason = cannotOpenReason(to, ctx);
     return <span className="navlink disabled" title={reason}>{children} <span className="small">({reason})</span></span>;
   }
-  const href = buildHash(to, deal ?? ctx.ref, opts);
+  const href = buildHash(to, deal ?? (withoutDeal ? undefined : ctx.ref), opts);
   const cls = ["navlink", kind === "chip" ? "navlink-chip" : kind === "button" ? "btn ghost sm navlink-btn" : "", className ?? ""]
     .filter(Boolean).join(" ");
   return (
@@ -2365,18 +2380,23 @@ export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, ch
 }
 
 /**
- * A reference to another record (contract §13.1): routed by routeFor(type, id) to the screen that
- * resolves it, keeping the record's identity as focus. Falls back to a plain .ref span when the
- * type has no screen or the identity cannot open it.
+ * A reference to another record (contract §13.1): routed by routeFor(type, id, {deal, cp}) to the
+ * screen that resolves it, keeping the record's identity as focus. Pass the record's own `deal`
+ * (and `cp` for counterparty-scoped records) whenever the row carries it: a record that needs a
+ * deal or counterparty the route cannot place renders a plain .ref span — it NEVER inherits the
+ * active deal / counterparty (that would open another deal's section). A route whose focus names
+ * the record (dealFromFocus) keeps the active deal out of its href; the landing page resolves it.
  */
-export function SubjectLink({ type, id, label, deal, title }: {
-  type: string; id: string | number; label?: React.ReactNode; deal?: string; title?: string;
+export function SubjectLink({ type, id, label, deal, cp, title }: {
+  type: string; id: string | number; label?: React.ReactNode; deal?: string | null; cp?: string | null; title?: string;
 }) {
   const ctx = useApp();
   const text = <span className="ref">{label ?? String(id)}</span>;
-  const route = routeFor(type, id, { deal });
+  const route = routeFor(type, id, { deal, cp });
   if (!route || !canOpen(route.view, ctx)) return text;
-  return <NavLink to={route.view} deal={route.ref} opts={route.opts} title={title}>{text}</NavLink>;
+  return (
+    <NavLink to={route.view} deal={route.ref} opts={route.opts} withoutDeal={route.dealFromFocus} title={title}>{text}</NavLink>
+  );
 }
 
 /* ---------------------------------------------------------------- states */
@@ -2391,22 +2411,66 @@ export function LoadingState({ label = "Loading", rows = 3 }: { label?: string; 
   );
 }
 
-const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (person|human|actor|user)|cannot (approve|confirm|verify|decide|review|accept|apply) (your|their|its) own|≠/i;
+/**
+ * Which governance rule a 403 is (contract §7.5). The server's message is the only evidence the
+ * client has, so the classification is by its wording — and it is CONSERVATIVE in the direction
+ * that matters: a refusal is called segregation of duties only when the message says so; anything
+ * unrecognised is a neutral NOT AUTHORISED, never a claimed human gate.
+ *  - capability  "AI capability 'x' is disabled" (AiGovernanceClient)
+ *  - authority   role / rank / posture: "does not hold a role permitted to …", "(insufficient)",
+ *                "needs one of …", "governance posture is FAIL-CLOSED" (ActorDirectory,
+ *                RulePackSignoffAuthority, forbiddenPosture) — checked BEFORE SoD, because a role
+ *                message can name a CHECKER role without being a maker-checker refusal
+ *  - sod         segregation / maker ≠ checker wording ("must differ from", "cannot be the
+ *                proposer", "a different named human", "≠", …)
+ *  - authority   everything else (e.g. "Only the receiving RM can accept")
+ */
+export type RefusalKind = "sod" | "authority" | "capability";
+const CAPABILITY_OFF_TEXT = /\bAI capability\b[^.]*?\b(is disabled|disabled|switched off|is off)\b/i;
+const AUTHORITY_TEXT = /does not hold a role|not hold (a|the) (role|authority)|\(insufficient|insufficient (rank|authority)|needs one of|governance posture|FAIL-CLOSED|cannot be authori[sz]ed|ACTOR_ROLE directory/i;
+const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (named )?(person|human|actor|user)|must (differ|be different)|differ(s|ent)? from the|cannot be the (raiser|proposer|author|submitter|owner|creator|confirmer|drafter|recorder|releaser|requester|maker|transferor|approver|ingest)|may not also|cannot also|cannot (approve|confirm|verify|decide|review|accept|apply) (your|their|its) own|≠|!=/i;
+
+export function classifyRefusal(message?: string | null): RefusalKind {
+  const m = String(message ?? "");
+  if (CAPABILITY_OFF_TEXT.test(m)) return "capability";
+  if (AUTHORITY_TEXT.test(m)) return "authority";
+  if (SOD_TEXT.test(m)) return "sod";
+  return "authority";
+}
+
+/** The capability key named in an "AI capability 'x' is disabled" refusal, if any. */
+function refusedCapability(message?: string | null): string | undefined {
+  return /\bAI capability\s+'([\w-]+)'/i.exec(String(message ?? ""))?.[1];
+}
+
+/** The lane chip that prefixes a refusal: SoD is a human gate; role / capability are permissions. */
+function refusalPrefix(kind: RefusalKind) {
+  if (kind === "sod") return <HumanBadge label="SEGREGATION OF DUTIES" />;
+  return <span className="badge neutral nowrap">{kind === "capability" ? "AI CAPABILITY OFF" : "NOT AUTHORISED"}</span>;
+}
 
 /**
- * A governance refusal (403) rendered as the rule working (contract §7.5): HumanBadge
- * SEGREGATION OF DUTIES when the refusal is SoD (or `rule` is given), else NOT AUTHORISED.
+ * A governance refusal (403) rendered as the rule working (contract §7.5). The kind is the
+ * caller's (`kind`) or classified from the message (classifyRefusal): SEGREGATION OF DUTIES
+ * (HumanBadge — with the `rule` chip, shown ONLY for an SoD refusal), NOT AUTHORISED (neutral) or
+ * AI CAPABILITY OFF (neutral, with a link to AI Governance focused on the capability).
  */
-export function RefusalNotice({ message, rule, kind }: { message: string; rule?: string; kind?: "sod" | "authority" }) {
-  const sod = kind ? kind === "sod" : (!!rule || SOD_TEXT.test(message || ""));
+export function RefusalNotice({ message, rule, kind }: { message: string; rule?: string; kind?: RefusalKind }) {
+  const k = kind ?? classifyRefusal(message);
+  const cap = k === "capability" ? refusedCapability(message) : undefined;
   return (
     // ui-contract: allow undefined-class — RefusalNotice is the gate-kind Notice
-    <div className="notice gate refusal" role="alert">
+    <div className="notice gate refusal" role="alert" data-refusal={k}>
       <div className="notice-head">
-        <HumanBadge label={sod ? "SEGREGATION OF DUTIES" : "NOT AUTHORISED"} />
-        {rule && <span className="badge neutral">SoD · {rule}</span>}
+        {refusalPrefix(k)}
+        {k === "sod" && rule && <span className="badge neutral">SoD · {rule}</span>}
       </div>
-      <div className="notice-body">{message}</div>
+      <div className="notice-body">
+        {message}
+        {k === "capability" && (
+          <>{" "}<NavLink to="governance" opts={cap ? { focus: `capability:${cap}` } : undefined}>See AI Governance →</NavLink></>
+        )}
+      </div>
     </div>
   );
 }
@@ -2778,15 +2842,20 @@ export type RunFn = <T>(fn: (input?: AskResult) => Promise<T>, opts?: RunOpts<T>
 /**
  * Every write runs through this (contract §7.1). With opts.confirm the dialog opens first; on
  * cancel it returns undefined and issues no request; on confirm fn(values) runs — the confirm
- * values are the ONLY source of reason / note fields (critic correction 8). 403 → a 7 s
- * SEGREGATION OF DUTIES toast plus `refusal` for an inline <RefusalNotice/>; 409 → conflict copy;
+ * values are the ONLY source of reason / note fields (critic correction 8). 403 → a 7 s refusal
+ * toast of the CLASSIFIED kind (classifyRefusal: SEGREGATION OF DUTIES only for an SoD message,
+ * else NOT AUTHORISED / AI CAPABILITY OFF) plus `refusal` / `refusalKind` for an inline
+ * <RefusalNotice/>; 409 → conflict copy;
  * any other failure → an error toast. Success → notify(success), then reload(), then onDone(r).
  */
-export function useAction(): { run: RunFn; busy: boolean; refusal: string | null; clearRefusal: () => void } {
+export function useAction(): {
+  run: RunFn; busy: boolean; refusal: string | null; refusalKind: RefusalKind | null; clearRefusal: () => void;
+} {
   const { notify } = useApp();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const refusalKind = useMemo(() => (refusal ? classifyRefusal(refusal) : null), [refusal]);
   const busyRef = useRef(false);
   const run = useCallback(async function run<T>(fn: (input?: AskResult) => Promise<T>, opts: RunOpts<T> = {}): Promise<T | undefined> {
     if (busyRef.current) return undefined;
@@ -2809,8 +2878,10 @@ export function useAction(): { run: RunFn; busy: boolean; refusal: string | null
     } catch (e: any) {
       const m = String(e?.message || "Request failed");
       if (e?.status === 403) {
+        // Only an SoD refusal wears the SEGREGATION OF DUTIES badge; a role / authority / posture
+        // refusal is NOT AUTHORISED and a capability-off refusal is AI CAPABILITY OFF (§7.5).
         setRefusal(m);
-        notify(m, "sod");
+        notify(m, classifyRefusal(m));
       } else if (e?.status === 409) {
         const c = opts.conflict;
         notify(c ? (typeof c === "function" ? c(m) : c) : `Already decided / changed since you loaded it — reload. (${m})`, "err");
@@ -2824,7 +2895,7 @@ export function useAction(): { run: RunFn; busy: boolean; refusal: string | null
       setBusy(false);
     }
   }, [confirm, notify]) as RunFn;
-  return { run, busy, refusal, clearRefusal: useCallback(() => setRefusal(null), []) };
+  return { run, busy, refusal, refusalKind, clearRefusal: useCallback(() => setRefusal(null), []) };
 }
 
 /**
@@ -3167,7 +3238,7 @@ export function PendingApprovals<T>({
   reload?: () => void;
 }) {
   const { actor } = useApp();
-  const { run, busy, refusal } = useAction();
+  const { run, busy, refusal, refusalKind } = useAction();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [seen, setSeen] = useState<Record<string, boolean>>({});
   const toggle = (k: string) => { setOpen((o) => ({ ...o, [k]: !o[k] })); setSeen((s) => ({ ...s, [k]: true })); };
@@ -3179,7 +3250,7 @@ export function PendingApprovals<T>({
         <span className="pa-title">{title}</span>
         <span className="muted small">SoD · {rule}</span>
       </div>
-      {refusal && <RefusalNotice message={refusal} rule={rule} />}
+      {refusal && <RefusalNotice message={refusal} rule={refusalKind === "sod" ? rule : undefined} kind={refusalKind ?? undefined} />}
       {error ? <ErrorState what={title.toLowerCase()} error={error} onRetry={reload} />
         : loading && items.length === 0 ? <LoadingState label={`Loading ${title.toLowerCase()}`} />
         : items.length === 0 ? <div className="muted pa-empty">{empty}</div>
