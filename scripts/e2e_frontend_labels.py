@@ -521,7 +521,10 @@ check("the scanned pages really do use the governance primitives",
       str([rel for rel, src in FILES.items() if "GovFlow" not in src and "Badge" not in src]))
 # The deterministic lane must actually be in USE, or sections 1-2 would be describing a prop
 # nobody passes.
-lane_users = [rel for rel, src in FILES.items() if 'lane="deterministic"' in src]
+# The UI contract renamed the lane value to "det" ("deterministic" stays a deprecated alias) and
+# added PageHeader lanes={[..."det"...]}; any of those is the deterministic lane in use.
+lane_users = [rel for rel, src in FILES.items()
+              if 'lane="deterministic"' in src or 'lane="det"' in src or re.search(r'lanes=\{\[[^\]]*"det"', src)]
 check("the deterministic lane is in use on the corrected screens",
       len(lane_users) >= 8, f"only {len(lane_users)} page(s) use it: {sorted(lane_users)}")
 # ...and the AI lane must still be in use somewhere, so the correction did not simply erase the

@@ -894,6 +894,7 @@ function RationaleCell({ hit, onSaved }: { hit: any; onSaved: () => void }) {
     success: "Rationale recorded",
     reload: onSaved,
   });
+  // ui-contract: allow ai-badge-needs-reason — branch keyed on the server's own rationaleSource === "AI" (critic correction 23 mapping)
   if (src === "AI") return <span title={body}><ProvenanceBadge modelDrafted aiLabel="AI RATIONALE · advisory" /> <span className="small muted">{snippet}</span></span>;
   if (src === "EXTERNAL") return <span title={body}><SourceBadge source="SCREENING VENDOR" /> <span className="small muted">{snippet}</span></span>;
   if (src === "HUMAN") return <span title={body}><HumanBadge label="HUMAN RATIONALE" /> <span className="small muted">{snippet}</span></span>;
