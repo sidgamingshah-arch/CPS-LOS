@@ -215,15 +215,15 @@ export default function RulePacks() {
             {profile ? (
               <KeyValue items={[
                 ["Capital approach", profile.capitalApproach],
-                ["Capital ruleset", <span className="ref">{profile.capitalRuleset}</span>],
-                ["ECRA mapping", <span className="ref">{profile.ecraMapping}</span>],
+                ["Capital ruleset", profile.capitalRuleset],
+                ["ECRA mapping", profile.ecraMapping],
                 ["CVA approach", profile.cvaApproach || "—"],
                 ["Due diligence required", profile.dueDiligenceRequired ? "yes" : "no"],
                 ["Provisioning", (profile.provisioningFrameworks || []).join(", ")],
-                ["Reported provision", <span className="ref">{profile.reportedProvisionPolicy}</span>],
-                ["Large exposure", <span className="ref">{profile.exposureLimits}</span>],
+                ["Reported provision", profile.reportedProvisionPolicy],
+                ["Large exposure", profile.exposureLimits],
                 ["Data residency", profile.dataResidency],
-                ["Reporting pack", <span className="ref">{profile.reportingPack}</span>],
+                ["Reporting pack", profile.reportingPack],
               ]} />
             ) : <LoadingState rows={4} />}
           </Card>
