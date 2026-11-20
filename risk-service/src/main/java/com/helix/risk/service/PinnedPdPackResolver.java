@@ -244,8 +244,10 @@ public class PinnedPdPackResolver {
             if (cached != null) {
                 return cached;
             }
+            // config's lookup is not jurisdiction-scoped: a same-named line elsewhere is not this pin.
             RulePackView hit = packs.lookup(code, version)
                     .filter(v -> TYPE.equals(v.type()))
+                    .filter(v -> jurisdiction == null || jurisdiction.equals(v.jurisdiction()))
                     .orElse(null);
             if (hit == null) {
                 List<String> jurs = jurisdiction != null ? List.of(jurisdiction) : packs.jurisdictions();
