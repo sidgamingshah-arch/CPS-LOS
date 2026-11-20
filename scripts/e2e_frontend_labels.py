@@ -295,8 +295,9 @@ REQUIRED = [
      "scoring names the scorecard and keeps HUMAN CONFIRMS"),
     ("pages/Cpt.tsx", '<DeterministicBadge label="DETERMINISTIC rollup" />',
      "CPT client snapshot labelled a deterministic rollup"),
-    ("pages/Cpt.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"',
-     "CPT generation names the engine and keeps RM CONFIRMS"),
+    # UI contract (cpt-alignment): canonical lane "det" (§3.6) and canonical gate label (§3.3).
+    ("pages/Cpt.tsx", 'lane="det" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
+     "CPT generation names the engine and keeps HUMAN CONFIRMS"),
     # The covenant-intel flow follows the latest run's own extractedBy / assessedBy marker (contract
     # §3.2: no hard-coded lane on a two-branch path); its engine arm names the parser.
     ("pages/Covenants.tsx", 'engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS"',
