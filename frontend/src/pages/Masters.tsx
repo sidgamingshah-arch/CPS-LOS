@@ -1,117 +1,147 @@
 import { useMemo, useState } from "react";
-import { fmt, masters } from "../api";
-import { useApp } from "../app-context";
-import { Badge, Button, Card, Field, useAsync } from "../ui";
+import { config, governance, masters } from "../api";
+import { routeForMaster, useApp } from "../app-context";
+import { screenMeta } from "../screens";
 import {
-  BulkUpload, JsonDiff, PagerBar, PayloadEditor, PayloadView, RationaleBox,
-  SearchBox, schemaFor, useSearchPaginate,
+  AsyncState, Button, Card, DataTable, EntityPicker, Field, GateButton, NavLink, Notice, PageHeader, Panel,
+  PendingApprovals, Select, StatusChip, Tabs, useAction, useAsync, useFocus,
+} from "../ui";
+import {
+  BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor,
 } from "../config-forms";
+import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./CpMasterEditor";
 
 /**
  * Generic master-data admin (PRD Master-Data engine + maker-checker SoD).
- * Pick a master type → view / search the active records, the pending queue, and
- * approve / reject pending submissions. Server-side enforces checker ≠ maker.
+ * Pick a master type → its active records, a guided or raw editor, bulk upload, and — independent of
+ * the selector — the ALL-TYPES pending queue a checker works from. Server-side enforces checker ≠
+ * maker; the client pre-checks it so the reason is visible before anyone clicks.
  *
- * Schema-aware editing: common master types render a guided form (see
- * config-forms.tsx) with inline validation, clone-from-active, a before/after
- * diff and a mandatory change rationale on edits. The raw-JSON escape hatch is
- * always available, and types with no curated schema fall back to it. A bulk
- * CSV/JSON upload feeds the same maker-checker path.
+ * Schema-aware editing: common master types render a guided form (config-forms.tsx) with inline
+ * validation, clone-from-active, a before/after diff and a mandatory change rationale on edits. The
+ * raw-JSON escape hatch is always available. CP_MASTER has its own structured editor with the
+ * validator's live analysis and the checker's finding view (CpMasterEditor.tsx).
  */
-const TYPES: { key: string; label: string }[] = [
-  { key: "ACTOR_ROLE", label: "Actor roles (RBAC)" },
-  { key: "ACTION_ROLE", label: "Action → role catalogue (RBAC)" },
-  { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)" },
-  { key: "MODEL_DEFINITION", label: "Scoring models (definitions)" },
-  { key: "AUTOSCORING_MAP", label: "Auto-scoring answer map (questions ↔ module parameters)" },
-  { key: "FINANCIAL_TEMPLATE", label: "Financial templates (charts of accounts)" },
-  { key: "PROJECTION_TEMPLATE", label: "Projection templates (proforma)" },
-  { key: "ESG_BAND", label: "ESG bands (model-driven options)" },
-  { key: "BENCHMARK", label: "Floating-rate benchmarks" },
-  { key: "DEDUP_RULES", label: "Dedup rules" },
-  { key: "NEGATIVE_LIST", label: "Negative list" },
-  { key: "RISK_FLAG", label: "Risk flags (screening)" },
-  { key: "FACILITY_MASTER", label: "Facility master" },
-  { key: "COLLATERAL_MASTER", label: "Collateral master" },
-  { key: "COVENANT_LIBRARY", label: "Covenant library" },
-  { key: "EWS_TRIGGER", label: "EWS triggers" },
-  { key: "CHECKLIST_MASTER", label: "Documentation checklist" },
-  { key: "DOC_TEMPLATE_MASTER", label: "Doc templates" },
-  { key: "TNC_MASTER", label: "T&C master" },
-  { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)" },
-  { key: "EMAIL_TEMPLATE", label: "Email templates" },
-  { key: "INDUSTRY_BENCHMARK", label: "Industry benchmarks" },
-  { key: "INACTIVITY_THRESHOLD", label: "Inactivity threshold" },
-  { key: "DRAFT_CLEANUP", label: "Draft cleanup policy" },
-  { key: "CHARGE_AGENCY", label: "Charge agencies" },
-  { key: "VALUATION_AGENCY", label: "Valuation agencies" },
-  { key: "EXTERNAL_RATING_AGENCY", label: "External rating agencies" },
-  { key: "PEER_PRICING", label: "Peer / benchmark pricing" },
-  { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks" },
-  { key: "RAROC_FTP", label: "RAROC · FTP" },
-  { key: "RAROC_CCF", label: "RAROC · CCF" },
-  { key: "RAROC_LIQUIDITY_PREMIUM", label: "RAROC · liquidity premium" },
-  { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost" },
-  { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure" },
-  { key: "CODE_VALUE", label: "Code values (dropdown domains)" },
-  { key: "REPORT_DEFINITION", label: "Saved report definitions (ad-hoc reports)" },
-];
+type MasterType = { key: string; label: string; family: string; linkOnly?: boolean };
 
-/**
- * Functional families for the master-type picker. Every TYPES key is mapped to a family so the
- * flat list renders as <optgroup>s; anything unmapped falls back to "Reference / Generic".
- */
 const FAMILY_ORDER = [
-  "Initiation & KYC",
-  "Facilities / Collateral / Covenants",
+  "Initiation, KYC & Screening",
+  "Facilities, Collateral & Covenants",
+  "Documents, CAD & CAM",
   "Rating & Scoring models",
   "Pricing & Funding",
-  "Documents & CAM",
   "Monitoring & EWS",
   "Workflow & RBAC",
   "Notifications",
+  "AI & Reporting",
   "Reference / Generic",
 ];
-const TYPE_FAMILY: Record<string, string> = {
-  DEDUP_RULES: "Initiation & KYC",
-  NEGATIVE_LIST: "Initiation & KYC",
-  FACILITY_MASTER: "Facilities / Collateral / Covenants",
-  COLLATERAL_MASTER: "Facilities / Collateral / Covenants",
-  COVENANT_LIBRARY: "Facilities / Collateral / Covenants",
-  CHARGE_AGENCY: "Facilities / Collateral / Covenants",
-  VALUATION_AGENCY: "Facilities / Collateral / Covenants",
-  MODEL_DEFINITION: "Rating & Scoring models",
-  AUTOSCORING_MAP: "Rating & Scoring models",
-  FINANCIAL_TEMPLATE: "Rating & Scoring models",
-  ESG_BAND: "Rating & Scoring models",
-  EXTERNAL_RATING_AGENCY: "Rating & Scoring models",
-  INDUSTRY_BENCHMARK: "Rating & Scoring models",
-  BENCHMARK: "Pricing & Funding",
-  RAROC_BENCHMARK: "Pricing & Funding",
-  RAROC_FTP: "Pricing & Funding",
-  RAROC_CCF: "Pricing & Funding",
-  RAROC_LIQUIDITY_PREMIUM: "Pricing & Funding",
-  RAROC_OPERATING_COST: "Pricing & Funding",
-  RAROC_PD_TERM_STRUCTURE: "Pricing & Funding",
-  CHECKLIST_MASTER: "Documents & CAM",
-  DOC_TEMPLATE_MASTER: "Documents & CAM",
-  TNC_MASTER: "Documents & CAM",
-  EWS_TRIGGER: "Monitoring & EWS",
-  INACTIVITY_THRESHOLD: "Monitoring & EWS",
-  DRAFT_CLEANUP: "Monitoring & EWS",
-  ACTOR_ROLE: "Workflow & RBAC",
-  EMAIL_TEMPLATE: "Notifications",
-};
 
-/** Build & download a schema-derived CSV template for a master type (recordKey,jurisdiction,<fields>
- *  when a curated schema exists; a recordKey,payload fallback otherwise). */
+// Every type the config-service seeds (verified against the live engine), grouped by family.
+const TYPES: MasterType[] = [
+  { key: "DEDUP_RULES", label: "Dedup rules", family: "Initiation, KYC & Screening" },
+  { key: "NEGATIVE_LIST", label: "Negative list", family: "Initiation, KYC & Screening" },
+  { key: "RISK_FLAG", label: "Risk flags (screening)", family: "Initiation, KYC & Screening" },
+  { key: "VALIDATION_PARAMETER", label: "Identifier validation rules", family: "Initiation, KYC & Screening" },
+  { key: "RELEND_POLICY", label: "Relending to a closed counterparty", family: "Initiation, KYC & Screening" },
+  { key: "SEGMENT_RECLASS_POLICY", label: "Segment reclassification policy", family: "Initiation, KYC & Screening" },
+  { key: "BORROWER_PROFILE_POLICY", label: "Borrower profile policy", family: "Initiation, KYC & Screening" },
+
+  { key: "FACILITY_MASTER", label: "Facility master", family: "Facilities, Collateral & Covenants" },
+  { key: "FACILITY_TYPE_REGISTRY", label: "Facility-type registry (canonical types)", family: "Facilities, Collateral & Covenants" },
+  { key: "COLLATERAL_MASTER", label: "Collateral master", family: "Facilities, Collateral & Covenants" },
+  { key: "COVENANT_LIBRARY", label: "Covenant library", family: "Facilities, Collateral & Covenants" },
+  { key: "CHARGE_AGENCY", label: "Charge agencies", family: "Facilities, Collateral & Covenants" },
+  { key: "VALUATION_AGENCY", label: "Valuation agencies", family: "Facilities, Collateral & Covenants" },
+
+  { key: CP_MASTER, label: "CP templates (pre-disbursement conditions)", family: "Documents, CAD & CAM" },
+  { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },
+  { key: "DOC_TEMPLATE_MASTER", label: "Doc templates", family: "Documents, CAD & CAM" },
+  { key: "TNC_MASTER", label: "T&C master", family: "Documents, CAD & CAM" },
+  { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
+  { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
+  { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
+
+  { key: "MODEL_DEFINITION", label: "Scoring models (definitions)", family: "Rating & Scoring models" },
+  { key: "AUTOSCORING_MAP", label: "Auto-scoring answer map (parameters ↔ module)", family: "Rating & Scoring models" },
+  { key: "FINANCIAL_TEMPLATE", label: "Financial templates (charts of accounts)", family: "Rating & Scoring models" },
+  { key: "PROJECTION_TEMPLATE", label: "Projection templates (proforma)", family: "Rating & Scoring models" },
+  { key: "PROJECTION_SCENARIO_SET", label: "Projection scenario sets", family: "Rating & Scoring models" },
+  { key: "SCORING_APPROVAL_POLICY", label: "Scoring approval policy", family: "Rating & Scoring models" },
+  { key: "RATING_VALIDITY_POLICY", label: "Rating validity & review policy", family: "Rating & Scoring models" },
+  { key: "RATING_MODIFIER_POLICY", label: "Rating modifier policy", family: "Rating & Scoring models" },
+  { key: "RATING_REFERENCE_TYPE", label: "Rating reference types", family: "Rating & Scoring models" },
+  { key: "EXTERNAL_RATING_AGENCY", label: "External rating agencies", family: "Rating & Scoring models" },
+  { key: "EXTERNAL_RATING_EQUIVALENCE", label: "External rating equivalence (agency → internal)", family: "Rating & Scoring models" },
+  { key: "EXTERNAL_RATING_POLICY", label: "External rating selection policy", family: "Rating & Scoring models" },
+  { key: "ESG_BAND", label: "ESG bands (model-driven options)", family: "Rating & Scoring models" },
+  { key: "INDUSTRY_BENCHMARK", label: "Industry benchmarks", family: "Rating & Scoring models" },
+
+  { key: "BENCHMARK", label: "Floating-rate benchmarks", family: "Pricing & Funding" },
+  { key: "PEER_PRICING", label: "Peer / benchmark pricing", family: "Pricing & Funding" },
+  { key: "FTP_CURVE", label: "FTP curves", family: "Pricing & Funding" },
+  { key: "FX_RATE", label: "FX rates", family: "Pricing & Funding" },
+  { key: "SYNDICATION_FEE_MASTER", label: "Syndication fees", family: "Pricing & Funding" },
+  { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks", family: "Pricing & Funding" },
+  { key: "RAROC_FTP", label: "RAROC · FTP", family: "Pricing & Funding" },
+  { key: "RAROC_CCF", label: "RAROC · CCF", family: "Pricing & Funding" },
+  { key: "RAROC_LIQUIDITY_PREMIUM", label: "RAROC · liquidity premium", family: "Pricing & Funding" },
+  { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost", family: "Pricing & Funding" },
+  { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure", family: "Pricing & Funding" },
+
+  { key: "EWS_TRIGGER", label: "EWS triggers", family: "Monitoring & EWS" },
+  { key: "INACTIVITY_THRESHOLD", label: "Inactivity threshold", family: "Monitoring & EWS" },
+  { key: "DRAFT_CLEANUP", label: "Draft cleanup policy", family: "Monitoring & EWS" },
+  { key: "MONITORING_ARTIFACT_TYPE", label: "Monitoring artifact types", family: "Monitoring & EWS" },
+  { key: "SRM_CHECKLIST", label: "SRM review checklist", family: "Monitoring & EWS" },
+
+  { key: "ACTOR_ROLE", label: "Actor roles", family: "Workflow & RBAC" },
+  { key: "ACTION_ROLE", label: "Action → role catalogue", family: "Workflow & RBAC" },
+  { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)", family: "Workflow & RBAC" },
+  { key: "ROLE_WORKSPACE", label: "Role → workspace scope", family: "Workflow & RBAC" },
+  { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC" },
+  { key: "USER_HIERARCHY", label: "User hierarchy", family: "Workflow & RBAC" },
+  { key: "GOVERNANCE_POSTURE", label: "RBAC governance posture", family: "Workflow & RBAC" },
+
+  { key: "EMAIL_TEMPLATE", label: "Email templates", family: "Notifications" },
+  { key: "NOTIFICATION_ROUTE", label: "Notification routes", family: "Notifications" },
+
+  { key: "AI_GOVERNANCE", label: "AI capability switches", family: "AI & Reporting" },
+  // LLM_CONFIG carries the provider's encrypted credentials: it is listed so an administrator can
+  // find where it lives, but its payload is never rendered or edited here.
+  { key: "LLM_CONFIG", label: "LLM provider configuration", family: "AI & Reporting", linkOnly: true },
+  { key: "REPORT_DEFINITION", label: "Saved report definitions", family: "AI & Reporting" },
+
+  { key: "CODE_VALUE", label: "Code values (dropdown domains)", family: "Reference / Generic" },
+  { key: "FIELD_POLICY", label: "Field labels & help text", family: "Reference / Generic" },
+  { key: "VENDOR_MASTER", label: "Vendors", family: "Reference / Generic" },
+];
+const TYPE_BY_KEY: Record<string, MasterType> = Object.fromEntries(TYPES.map((t) => [t.key, t]));
+
+/** Screens that own a master type (routeForMaster), plus the two the router does not know. */
+function managedOn(type: string): { view: string; label: string; verb: string; opts?: any } | null {
+  if (type === "LLM_CONFIG") return { view: "llmconfig", label: screenMeta("llmconfig")?.label ?? "LLM Configuration", verb: "Managed on" };
+  if (type === "EMAIL_TEMPLATE") return { view: "notifications", label: screenMeta("notifications")?.label ?? "Notifications", verb: "Preview the rendered output on" };
+  const r = routeForMaster(type);
+  if (r.view === "masters") return null;
+  return { view: r.view, label: screenMeta(r.view)?.label ?? r.view, verb: "Managed on", opts: r.opts };
+}
+
+/** Never put a credential on screen, even encrypted (LLM_CONFIG apiKey / trustStorePassword …). */
+const SECRET_KEY = /(api[-_]?key|password|secret|token|credential)/i;
+export function redactSecrets(v: any): any {
+  if (Array.isArray(v)) return v.map(redactSecrets);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && x ? "•••• (not shown)" : redactSecrets(x)]));
+  }
+  return v;
+}
+
+/** Build & download a schema-derived CSV template for a master type. */
 function downloadTemplate(type: string) {
   const schema = schemaFor(type);
-  const headers = schema
-    ? ["recordKey", "jurisdiction", ...schema.fields.map((f) => f.name)]
-    : ["recordKey", "payload"];
-  const csv = headers.join(",") + "\n";
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const headers = schema ? ["recordKey", "jurisdiction", ...schema.fields.map((f) => f.name)] : ["recordKey", "payload"];
+  const blob = new Blob([headers.join(",") + "\n"], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -122,180 +152,216 @@ function downloadTemplate(type: string) {
   URL.revokeObjectURL(url);
 }
 
-export default function Masters() {
-  const { actor, notify, nav } = useApp();
-  const [type, setType] = useState(TYPES[0].key);
-  const active = useAsync(() => masters.list(type), [type]);
-  const pending = useAsync(() => masters.pending(), []);
-  const [proposing, setProposing] = useState(false);
-  const [bulking, setBulking] = useState(false);
-  const [cloneSeed, setCloneSeed] = useState<any>(null);
-
-  const reload = () => { active.reload(); pending.reload(); };
-  const run = async (fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
-  };
-
-  const activeRecords = (active.data || []) as any[];
-  const pendingForType = (pending.data || []).filter((p: any) => p.masterType === type);
-  const pendingTotal = (pending.data || []).length;
-  const hasSchema = !!schemaFor(type);
-
-  const search = useSearchPaginate<any>(
-    activeRecords,
-    (r) => `${r.recordKey} ${r.jurisdiction || ""} ${JSON.stringify(r.payload || {})}`,
-    10,
-  );
-
-  function startClone(rec: any) {
-    setCloneSeed(rec);
-    setProposing(true);
-    setBulking(false);
-  }
-
+/** Diff a pending record against the active one it would supersede (same key + jurisdiction). */
+function PendingDiff({ rec }: { rec: any }) {
+  const active = useAsync<any[]>(() => masters.list(rec.masterType), [rec.masterType]);
+  const owner = managedOn(rec.masterType);
   return (
-    <div className="grid">
-      <Card title="Master data · maker-checker"
-        sub="Generic Master-Data engine: dedup rules, negative lists, facility/collateral/covenant masters, RAROC tables, EWS triggers, checklists and email templates. Every change goes through a maker-checker workflow; server-side enforces checker ≠ maker."
-        right={<Badge kind={pendingTotal > 0 ? "warn" : ""}>{pendingTotal} pending</Badge>}>
-        <div className="grid cols-3" style={{ alignItems: "end" }}>
-          <Field label="Master type" hint={hasSchema ? "Guided form available" : "Raw-JSON editing"}>
-            <select value={type} onChange={(e) => { setType(e.target.value); setCloneSeed(null); }}>
-              {FAMILY_ORDER.map((fam) => {
-                const opts = TYPES.filter((t) => (TYPE_FAMILY[t.key] || "Reference / Generic") === fam);
-                if (opts.length === 0) return null;
-                return (
-                  <optgroup key={fam} label={fam}>
-                    {opts.map((t) => <option key={t.key} value={t.key}>{t.label} · {t.key}</option>)}
-                  </optgroup>
-                );
-              })}
-            </select>
-          </Field>
-          <div style={{ gridColumn: "span 2" }} className="btnrow">
-            <Button kind="ghost" onClick={() => { setCloneSeed(null); setProposing((o) => !o); }}>
-              {proposing ? "Cancel" : "+ Propose new"}
-            </Button>
-            <Button kind="subtle" onClick={() => setBulking((o) => !o)}>
-              {bulking ? "Cancel bulk" : "⇪ Bulk upload"}
-            </Button>
-            <span title={hasSchema ? "Download a schema-derived CSV template for this master type" : "Download a recordKey,payload CSV template for this master type"}>
-              <Button kind="subtle" onClick={() => downloadTemplate(type)}>⬇ Download template</Button>
-            </span>
-            {hasSchema && <Badge kind="info">schema</Badge>}
-          </div>
+    <div className="stack">
+      {owner && (
+        <div className="small">
+          {owner.verb} <NavLink to={owner.view} opts={owner.opts}>{owner.label} →</NavLink>
         </div>
-        {type === "MODEL_DEFINITION" && (
-          <div className="prov" style={{ marginTop: 8 }}>
-            Scoring models edit as raw JSON here. For a guided experience (sections · typed questions ·
-            visibility rules · master-driven options), use the dedicated{" "}
-            <button className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }}
-              onClick={() => nav("modelbuilder")}>Model Builder</button> page.
-          </div>
-        )}
-      </Card>
-
-      {bulking && (
-        <Card title={`Bulk upload · ${type}`}
-          sub="Upload or paste CSV / JSON. Each row is submitted through the same maker-checker path (lands as PENDING_APPROVAL for a checker). A recordKey is required per row.">
-          <BulkUpload type={type} actor={actor} notify={notify}
-            onDone={() => reload()} />
-        </Card>
       )}
-
-      {proposing && (
-        <ProposeRecord key={`${type}:${cloneSeed?.id ?? "new"}`}
-          type={type} actor={actor} notify={notify}
-          activeRecords={activeRecords} clone={cloneSeed}
-          onDone={() => { setProposing(false); setCloneSeed(null); reload(); }} />
-      )}
-
-      <div className="grid cols-2">
-        <Card title={`Active records · ${type}`}
-          sub={active.loading ? "Loading…" : `${activeRecords.length} active record(s) · version-controlled`}
-          right={<SearchBox value={search.query} onChange={search.setQuery} placeholder="Search records…" />}>
-          {activeRecords.length === 0 ? (
-            <div className="muted">No active records.</div>
-          ) : (
+      <AsyncState q={active} what={`the active ${rec.masterType} records`}>
+        {(rows) => {
+          const match = rows.find((r) => r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || ""));
+          return (
             <>
-              <div className="table-scroll">
-                <table>
-                  <thead><tr><th>Key</th><th>Ver</th><th>Maker</th><th>Checker</th><th>Payload</th><th /></tr></thead>
-                  <tbody>
-                    {search.pageRows.map((r: any) => (
-                      <tr key={r.id}>
-                        <td><b>{r.recordKey}</b>{r.jurisdiction && <div className="muted" style={{ fontSize: 11 }}>{r.jurisdiction}</div>}</td>
-                        <td className="mono">v{r.version}</td>
-                        <td className="mono"><small>{r.maker || "—"}</small></td>
-                        <td className="mono"><small>{r.checker || "—"}</small></td>
-                        <td><PayloadView payload={r.payload} /></td>
-                        <td><Button kind="ghost" onClick={() => startClone(r)}>Clone / edit</Button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="small muted">
+                {match ? `Supersedes active v${match.version} (approved by ${match.checker ?? "—"})` : "New record — nothing active under this key and scope"}
               </div>
-              <PagerBar page={search.page} pageCount={search.pageCount} setPage={search.setPage}
-                start={search.start} shown={search.pageRows.length}
-                filteredTotal={search.filteredTotal} total={search.total} />
+              <JsonDiff before={match ? redactSecrets(match.payload) : null} after={redactSecrets(rec.payload)} />
             </>
-          )}
-        </Card>
-
-        <Card title="Pending approval"
-          sub={pendingForType.length === 0 ? `No pending records for ${type}.` : `${pendingForType.length} pending for ${type} · SoD enforced`}>
-          {pendingForType.length === 0 ? (
-            (pending.data || []).length > 0
-              ? <div className="muted">{pendingTotal} pending across other master types — switch the selector.</div>
-              : <div className="muted">No pending submissions.</div>
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead><tr><th>Key</th><th>Maker</th><th>When</th><th>Rationale</th><th>Payload</th><th>Decide</th></tr></thead>
-                <tbody>
-                  {pendingForType.map((r: any) => {
-                    const isMaker = r.maker === actor;
-                    return (
-                      <tr key={r.id}>
-                        <td><b>{r.recordKey}</b> <span className="muted">v{r.version}</span></td>
-                        <td className="mono"><small>{r.maker}</small></td>
-                        <td className="mono"><small>{fmt.dateTime(r.makerAt)}</small></td>
-                        <td><small className="muted">{r.comment || "—"}</small></td>
-                        <td><PayloadView payload={r.payload} /></td>
-                        <td>
-                          <div className="btnrow">
-                            <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                              disabled={isMaker}
-                              title={isMaker ? "SoD: the maker cannot approve their own record" : undefined}
-                              onClick={() => run(() => masters.approve(r.id, actor), "Approved")}>Approve</button>
-                            <button className="btn danger" style={{ fontSize: 11, padding: "3px 8px" }}
-                              disabled={isMaker}
-                              onClick={() => {
-                                if (window.confirm(`Reject pending record ${r.recordKey}?`))
-                                  run(() => masters.reject(r.id, actor), "Rejected");
-                              }}>Reject</button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </div>
+          );
+        }}
+      </AsyncState>
     </div>
   );
 }
 
-function ProposeRecord({ type, actor, notify, activeRecords, clone, onDone }: {
-  type: string; actor: string; notify: (t: string, e?: boolean) => void;
-  activeRecords: any[]; clone: any | null; onDone: () => void;
+export default function Masters() {
+  const ctx = useApp();
+  const { actor } = ctx;
+  const [type, setType] = useState(TYPES[0].key);
+  const [tab, setTab] = useState<"records" | "pending">("records");
+  const [proposing, setProposing] = useState(false);
+  const [bulking, setBulking] = useState(false);
+  const [cloneSeed, setCloneSeed] = useState<any>(null);
+  const [focusNote, setFocusNote] = useState<string | null>(null);
+  const [focusRecord, setFocusRecord] = useState<string | null>(null);
+
+  const meta: MasterType = TYPE_BY_KEY[type] ?? { key: type, label: "Unlisted master type", family: "Reference / Generic" };
+  const owner = managedOn(type);
+  const active = useAsync<any[]>(() => (meta.linkOnly ? Promise.resolve([]) : masters.list(type)), [type]);
+  const pending = useAsync<any[]>(() => masters.pending(), []);
+  const pendingRows = pending.data || [];
+  const pendingForType = pendingRows.filter((p) => p.masterType === type);
+  const cpPending = pendingRows.filter((p) => p.masterType === CP_MASTER);
+  const otherPending = pendingRows.filter((p) => p.masterType !== CP_MASTER);
+  const activeRecords = active.data || [];
+  const hasSchema = !!schemaFor(type);
+
+  const pickType = (t: string) => { setType(t); setCloneSeed(null); setProposing(false); setBulking(false); };
+
+  // focus type:<MASTER_TYPE> selects the type; record:<id> opens the all-types queue on that record.
+  useFocus("type", (t) => {
+    const k = t.toUpperCase();
+    pickType(k);
+    setTab("records");
+    setFocusNote(TYPE_BY_KEY[k] ? null : `${k} is not in this catalogue — showing its records as an unlisted type`);
+  });
+  useFocus("record", (id) => { setTab("pending"); setFocusRecord(id); });
+  const focused = focusRecord ? pendingRows.find((p) => String(p.id) === focusRecord) : null;
+
+  const reload = () => { active.reload(); pending.reload(); };
+  const afterDecision = (rec: any) => {
+    reload();
+    // An approved AI_GOVERNANCE switch is enforced by every service's cached client: drop the caches
+    // and re-read the switches so the shell's AI lanes and controls follow at once.
+    if (rec.masterType === "AI_GOVERNANCE") {
+      governance.invalidateCaches().finally(() => { void ctx.refreshAi(); });
+    }
+  };
+
+  const typeItems = useMemo(() => TYPES.map((t) => ({ id: t.key, label: t.label, sublabel: t.key, meta: t.family }))
+    .sort((a, b) => FAMILY_ORDER.indexOf(a.meta) - FAMILY_ORDER.indexOf(b.meta)), []);
+
+  const editBlocked = meta.linkOnly ? `${type} is managed on ${owner?.label}` : null;
+
+  return (
+    <div className="grid">
+      <PageHeader lanes={["human"]} laneLabels={{ human: "MAKER-CHECKER" }}
+        status={pending.data
+          ? <StatusChip status={pendingRows.length ? "PENDING" : "NONE"} label={`${pendingRows.length} PENDING`} />
+          : null}
+        context={
+          <div className="form-grid">
+            <div>
+              <EntityPicker items={typeItems} value={type} onChange={pickType} label="Master type" ariaLabel="Master type" placeholder="Choose a master type" />
+              <div className="muted small mt-4">
+                <span className="ref">{type}</span> · {meta.family} · {meta.linkOnly ? "managed on its own screen" : hasSchema ? "guided form available" : "raw-JSON editing"}
+              </div>
+            </div>
+          </div>
+        }
+        actions={<>
+          <GateButton allowed={!editBlocked} reason={editBlocked}
+            onClick={() => { setCloneSeed(null); setBulking(false); setProposing(true); setTab("records"); }}>+ New record</GateButton>
+          <GateButton kind="ghost" allowed={!editBlocked && type !== CP_MASTER}
+            reason={editBlocked ?? (type === CP_MASTER ? "CP templates are authored in the structured editor" : null)}
+            onClick={() => { setProposing(false); setBulking((o) => !o); setTab("records"); }}>{bulking ? "Close bulk upload" : "Bulk upload"}</GateButton>
+          <Button kind="subtle" disabled={!!meta.linkOnly} onClick={() => downloadTemplate(type)}
+            title={hasSchema ? "Download a schema-derived CSV template" : "Download a recordKey,payload CSV template"}>Download template</Button>
+        </>} />
+
+      {focusNote && <Notice kind="warn">{focusNote}</Notice>}
+
+      <Tabs active={tab} onChange={(k) => setTab(k as "records" | "pending")}
+        tabs={[
+          { key: "records", label: `${type} records` },
+          { key: "pending", label: `All pending${pending.data ? ` · ${pendingRows.length}` : ""}` },
+        ]} />
+
+      {tab === "records" && (
+        <>
+          {owner && (
+            <Notice kind="info" title={`${owner.verb} ${owner.label}`}>
+              {meta.linkOnly
+                ? <>This master carries the provider&apos;s encrypted credentials, so it is never shown or edited here. </>
+                : <>The dedicated screen is the guided editor for {type}; changes made here go through the same maker-checker. </>}
+              <NavLink to={owner.view} opts={owner.opts}>Open {owner.label} →</NavLink>
+            </Notice>
+          )}
+
+          {bulking && !editBlocked && (
+            <Card title={`Bulk upload · ${type}`}
+              sub="Each row is submitted through the same maker-checker path and lands as PENDING APPROVAL for a checker. A recordKey is required per row.">
+              <BulkUpload type={type} actor={actor} notify={ctx.notify} onDone={reload} />
+            </Card>
+          )}
+
+          {proposing && !editBlocked && (type === CP_MASTER
+            ? <CpMasterEditor key={`cp:${cloneSeed?.id ?? "new"}`} activeRecords={activeRecords} cloneFrom={cloneSeed}
+                onCancel={() => { setProposing(false); setCloneSeed(null); }}
+                onDone={() => { setProposing(false); setCloneSeed(null); reload(); }} />
+            : <ProposeRecord key={`${type}:${cloneSeed?.id ?? "new"}`} type={type} activeRecords={activeRecords} clone={cloneSeed}
+                onCancel={() => { setProposing(false); setCloneSeed(null); }}
+                onDone={() => { setProposing(false); setCloneSeed(null); reload(); }} />)}
+
+          {!meta.linkOnly && (
+            <Card title={`Active records · ${type}`} sub={meta.label}
+              right={pendingForType.length > 0
+                ? <Button kind="ghost" size="sm" onClick={() => setTab("pending")}>{pendingForType.length} pending — review</Button>
+                : undefined}>
+              <AsyncState q={active} what={`${type} records`} isEmpty={(d) => d.length === 0}
+                empty={{ title: `No active ${type} records`, sub: "Submit one with + New record; it becomes active once a different person approves it." }}>
+                {(rows) => (
+                  <DataTable<any> id={`masters-${type}`} rows={rows} rowKey={(r) => String(r.id)} initialPageSize={10}
+                    // The row's controls sit in the first columns so a phone keeps them in view while
+                    // the governance columns (maker, checker) scroll.
+                    columns={[
+                      { key: "recordKey", header: "Key",
+                        render: (r) => (
+                          <div className="stack gap-6">
+                            <span className="ref">{r.recordKey}</span>
+                            <span><Button kind="ghost" size="sm" onClick={() => { setCloneSeed(r); setBulking(false); setProposing(true); }}>Clone / edit</Button></span>
+                          </div>
+                        ) },
+                      { key: "version", header: "Ver", align: "right", render: (r) => `v${r.version}` },
+                      { key: "payload", header: "Payload", sortable: false, value: (r) => JSON.stringify(r.payload ?? {}),
+                        render: (r) => <PayloadView payload={redactSecrets(r.payload)} /> },
+                      { key: "jurisdiction", header: "Jurisdiction", sortable: false, render: (r) => r.jurisdiction ? <span className="ref">{r.jurisdiction}</span> : <span className="muted">default</span> },
+                      { key: "maker", header: "Maker", sortable: false, render: (r) => <span className="ref">{r.maker || "—"}</span> },
+                      { key: "checker", header: "Checker", sortable: false, render: (r) => <span className="ref">{r.checker || "—"}</span> },
+                    ]} />
+                )}
+              </AsyncState>
+            </Card>
+          )}
+
+          {type === CP_MASTER && <CpScreensPreview facilityTypes={Array.from(new Set(activeRecords.map((r) => String(r.recordKey)))).sort()} />}
+        </>
+      )}
+
+      {tab === "pending" && (
+        <>
+          {focusRecord && !pending.loading && (focused
+            ? <Notice kind="info" title={`Pending record #${focused.id}`}>{focused.masterType} · <span className="ref">{focused.recordKey}</span> v{focused.version}, submitted by <span className="ref">{focused.maker}</span>.</Notice>
+            : <Notice kind="warn">Record {focusRecord} not found in the pending queue — it may already have been decided.</Notice>)}
+          <Card title="Pending approvals · every master type" sub="Independent of the type selector. Open the changes, then approve with an optional note or reject with a reason.">
+            <PendingApprovals<any>
+              items={focused && focused.masterType !== CP_MASTER ? [focused, ...otherPending.filter((p) => p.id !== focused.id)] : otherPending}
+              rowKey={(r) => String(r.id)} loading={pending.loading} error={pending.error} reload={pending.reload}
+              title="Master records" maker={(r) => r.maker}
+              describe={(r) => ({
+                title: <span>{r.masterType} · <span className="ref">{r.recordKey}</span></span>,
+                subtitle: `v${r.version}${r.jurisdiction ? ` · ${r.jurisdiction}` : ""}`,
+                submittedAt: r.makerAt, rationale: r.comment || undefined,
+              })}
+              renderDiff={(r) => <PendingDiff rec={r} />}
+              onApprove={(r, note) => masterDecision.approve(r.id, actor, note).then((x) => { afterDecision(r); return x; })}
+              onReject={(r, reason) => masterDecision.reject(r.id, actor, reason).then((x) => { reload(); return x; })}
+              empty="No master record is waiting for approval." />
+          </Card>
+          <Card title="CP templates · checker findings" sub="A CP template is approved against the validator's findings, not a JSON diff.">
+            {pending.error ? null : <CpPendingQueue items={cpPending} reload={reload} />}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ProposeRecord({ type, activeRecords, clone, onDone, onCancel }: {
+  type: string; activeRecords: any[]; clone: any | null; onDone: () => void; onCancel: () => void;
 }) {
+  const { actor } = useApp();
+  const { run, busy } = useAction();
   const schema = schemaFor(type);
-  const [recordKey, setRecordKey] = useState(clone?.recordKey || "");
-  const [jurisdiction, setJurisdiction] = useState(clone?.jurisdiction || "");
+  const jurs = useAsync(() => config.jurisdictions(), []);
+  const [recordKey, setRecordKey] = useState<string>(clone?.recordKey || "");
+  const [jurisdiction, setJurisdiction] = useState<string>(clone?.jurisdiction || "");
   const [payload, setPayload] = useState<any>(clone?.payload || {});
   const [editorInitial, setEditorInitial] = useState<any>(clone?.payload || {});
   const [payloadErrors, setPayloadErrors] = useState<Record<string, string>>({});
@@ -304,75 +370,74 @@ function ProposeRecord({ type, actor, notify, activeRecords, clone, onDone }: {
   const [resetKey, setResetKey] = useState(0);
 
   // The active record the edit would supersede (same key + jurisdiction scope).
-  const activeMatch = useMemo(() => {
-    const jur = jurisdiction.trim();
-    return activeRecords.find((r) =>
-      r.recordKey === recordKey.trim() && (r.jurisdiction || "") === jur) || null;
-  }, [activeRecords, recordKey, jurisdiction]);
-  const before = activeMatch?.payload || null;
+  const activeMatch = useMemo(() => activeRecords.find((r) =>
+    r.recordKey === recordKey.trim() && (r.jurisdiction || "") === jurisdiction) || null, [activeRecords, recordKey, jurisdiction]);
   const isEdit = !!activeMatch;
+  const keyError = attempted && !recordKey.trim() ? "Record key is required" : null;
+  const payloadError = attempted && Object.keys(payloadErrors).length > 0 ? "Fix the highlighted payload fields first" : null;
 
-  const submit = async () => {
+  const submit = () => {
     setAttempted(true);
-    if (!recordKey.trim()) { notify("Record key required", true); return; }
-    if (Object.keys(payloadErrors).length > 0) { notify("Fix the highlighted payload fields first", true); return; }
-    if (isEdit && !rationale.trim()) { notify("A change rationale is required for an edit", true); return; }
-    try {
-      const body: any = { recordKey: recordKey.trim(), payload };
-      if (jurisdiction.trim()) body.jurisdiction = jurisdiction.trim();
-      if (rationale.trim()) body.comment = rationale.trim();
-      const m = await masters.submit(type, body, actor);
-      notify(`Proposed ${type}/${recordKey} v${m.version} (pending checker approval)`);
-      onDone();
-    } catch (e: any) { notify(e.message, true); }
+    if (!recordKey.trim() || Object.keys(payloadErrors).length > 0 || (isEdit && !rationale.trim())) return;
+    const body: any = { recordKey: recordKey.trim(), payload };
+    if (jurisdiction) body.jurisdiction = jurisdiction;
+    if (rationale.trim()) body.comment = rationale.trim();
+    run(() => masters.submit(type, body, actor), {
+      success: (m: any) => `Submitted ${type}/${recordKey.trim()} v${m?.version ?? "?"} — a different person must approve it`,
+      onDone: () => onDone(),
+    });
   };
 
   return (
-    <Card title={`${clone ? "Clone / edit" : "Propose new"} ${type}`}
-      sub="The submission enters PENDING_APPROVAL — a different actor must approve before it becomes active."
-      right={isEdit ? <Badge kind="warn">EDIT · supersedes v{activeMatch.version}</Badge>
-        : <Badge kind="ok">NEW</Badge>}>
-      <div className="grid cols-2">
-        <Field label="Record key" required hint={schema?.keyHint}>
-          <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)}
-            placeholder="e.g. NEW_THRESHOLD" />
+    <Card title={clone ? `Clone / edit · ${type}` : `+ New ${type} record`}
+      sub="The submission lands as PENDING APPROVAL — a different person must approve it before it becomes active."
+      right={isEdit ? <StatusChip status="CHANGED" label={`EDIT · SUPERSEDES v${activeMatch.version}`} /> : <StatusChip status="NEW" />}>
+      <div className="form-grid">
+        <Field label="Record key" required hint={schema?.keyHint} error={keyError}>
+          <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} placeholder="e.g. NEW_THRESHOLD" />
         </Field>
-        <Field label="Jurisdiction (optional override)">
-          <input value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)} placeholder="(default)" />
+        <Field label="Jurisdiction override" hint="blank = the default for every jurisdiction">
+          <Select value={jurisdiction} onChange={setJurisdiction} autoSingle={false} ariaLabel="Jurisdiction override"
+            options={(jurs.data || []).map((j: any) => ({ code: j.code, label: `${j.code} · ${j.name ?? ""}` }))}
+            placeholder="(default — no override)" />
         </Field>
       </div>
+      {jurs.error && <Notice kind="warn">Jurisdictions unavailable ({jurs.error}) — only the default scope can be chosen.</Notice>}
 
       {activeRecords.length > 0 && (
-        <div className="btnrow" style={{ marginBottom: 8, gap: 6, alignItems: "center" }}>
-          <span className="muted" style={{ fontSize: 11 }}>Clone from active:</span>
+        <div className="row mb-8 gap-6">
+          <span className="muted small">Clone from active:</span>
           {activeRecords.slice(0, 8).map((r) => (
-            <button key={r.id} className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }}
+            <Button key={r.id} kind="subtle" size="sm"
               onClick={() => {
                 setRecordKey(r.recordKey);
                 setJurisdiction(r.jurisdiction || "");
                 setPayload(r.payload || {});
                 setEditorInitial(r.payload || {});
                 setResetKey((k) => k + 1);
-              }}>{r.recordKey}</button>
+              }}>{r.recordKey}{r.jurisdiction ? ` · ${r.jurisdiction}` : ""}</Button>
           ))}
-          {activeRecords.length > 8 && <span className="muted" style={{ fontSize: 11 }}>…and {activeRecords.length - 8} more (use the list's Clone / edit)</span>}
+          {activeRecords.length > 8 && <span className="muted small">…and {activeRecords.length - 8} more (use Clone / edit in the list)</span>}
         </div>
       )}
 
       <PayloadEditor schema={schema} initial={editorInitial} resetKey={resetKey}
         onChange={(p, errs) => { setPayload(p); setPayloadErrors(errs); }} />
+      {payloadError && <Notice kind="err">{payloadError}</Notice>}
 
       {isEdit && (
-        <Card title="Diff vs active version" sub="What this submission changes on approval.">
-          <JsonDiff before={before} after={payload} />
-        </Card>
+        <Panel title={`Diff vs active v${activeMatch.version}`}>
+          <JsonDiff before={activeMatch.payload} after={payload} />
+        </Panel>
       )}
 
-      <RationaleBox value={rationale} onChange={setRationale}
-        show={attempted} required={isEdit}
+      <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}
         label={isEdit ? "Change rationale (required)" : "Rationale (optional for a new record)"} />
 
-      <Button onClick={submit}>Submit for approval</Button>
+      <div className="btnrow">
+        <Button onClick={submit} busy={busy}>Submit for approval</Button>
+        <Button kind="ghost" onClick={onCancel}>Cancel</Button>
+      </div>
     </Card>
   );
 }
