@@ -149,18 +149,18 @@ h1, h2, h3, h4 { margin: 0 0 .4rem; font-weight: 600; letter-spacing: -0.02em; c
 .nav-group-items { display: flex; flex-direction: column; }
 .nav-group.collapsed .nav-group-items { display: none; }
 
-.nav button.nav-item {
+.nav .nav-item {
   display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
   border: 0; background: transparent; color: #cddbdf;
   padding: 8px 12px; border-radius: var(--r-sm); cursor: pointer;
   font-size: 13.5px; font-weight: 500; margin-bottom: 1px; position: relative;
-  font-family: var(--font-sans);
+  font-family: var(--font-sans); text-decoration: none;
 }
-.nav button.nav-item:hover { background: rgba(255,255,255,.07); color: #fff; }
-.nav button.nav-item.active { background: var(--ocean-8); color: #fff; font-weight: 600; }
+.nav .nav-item:hover { background: rgba(255,255,255,.07); color: #fff; text-decoration: none; }
+.nav .nav-item.active { background: var(--ocean-8); color: #fff; font-weight: 600; }
 .nav .dot { width: 6px; height: 6px; border-radius: 999px; background: #2f6675; flex: 0 0 auto; }
-.nav button.nav-item:hover .dot { background: #79a6b3; }
-.nav button.nav-item.active .dot { background: #fff; }
+.nav .nav-item:hover .dot { background: #79a6b3; }
+.nav .nav-item.active .dot { background: #fff; }
 
 .actor {
   padding: 14px 18px; border-top: 1px solid #073744; font-size: 11.5px;
@@ -223,22 +223,22 @@ h1, h2, h3, h4 { margin: 0 0 .4rem; font-weight: 600; letter-spacing: -0.02em; c
   .app.rail-collapsed .nav-group.collapsed .nav-group-items { display: flex; }
   .app.rail-collapsed .nav .dot,
   .app.rail-collapsed .nav-label { display: none; }
-  .app.rail-collapsed .nav button.nav-item {
+  .app.rail-collapsed .nav .nav-item {
     justify-content: center; gap: 0; padding: 5px 0;
   }
-  .app.rail-collapsed .nav button.nav-item::before {
+  .app.rail-collapsed .nav .nav-item::before {
     content: attr(data-glyph);
     display: inline-flex; align-items: center; justify-content: center;
     width: 34px; height: 34px; border-radius: var(--r-sm);
     font-size: 14px; font-weight: 600; text-transform: uppercase;
     background: rgba(255,255,255,.06); color: #cddbdf;
   }
-  .app.rail-collapsed .nav button.nav-item:hover { background: transparent; }
-  .app.rail-collapsed .nav button.nav-item:hover::before {
+  .app.rail-collapsed .nav .nav-item:hover { background: transparent; }
+  .app.rail-collapsed .nav .nav-item:hover::before {
     background: rgba(255,255,255,.14); color: #fff;
   }
-  .app.rail-collapsed .nav button.nav-item.active { background: transparent; }
-  .app.rail-collapsed .nav button.nav-item.active::before {
+  .app.rail-collapsed .nav .nav-item.active { background: transparent; }
+  .app.rail-collapsed .nav .nav-item.active::before {
     background: var(--ocean-8); color: #fff;
   }
 }
@@ -1212,7 +1212,7 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
   .cmdk-btn { min-height: 40px; }
   .hamburger { width: 40px; height: 40px; }
   .notif-bell-btn { width: 40px; height: 40px; }
-  .nav button.nav-item { min-height: 42px; }
+  .nav .nav-item { min-height: 42px; }
   .topbar-actor select { min-height: 40px; }
   .notif-item { padding-top: 13px; padding-bottom: 13px; }
 }
@@ -1844,6 +1844,11 @@ tr.dt-row-selected td {
   color: var(--ocean-8); border-color: var(--ocean-6); background: var(--surface);
 }
 .info-dot:focus-visible { outline: 2px solid var(--ocean-6); outline-offset: 1px; }
+/* A CLOSED popover is display:none — the hidden-but-laid-out popover is what widened 69 of 74
+   routes on a phone. InfoDot opens it on hover / focus / click and positions it (fixed,
+   viewport-clamped) from JS, so the old CSS hover reveal is gone. */
+.info-dot-pop { display: none; }
+.info-dot-pop.open { display: block; }
 .info-dot-pop {
   position: absolute; top: calc(100% + 7px); left: 0; z-index: 82;
   width: max-content; max-width: min(300px, 78vw);
@@ -2397,3 +2402,356 @@ details.ubo-advanced { margin: 4px 0 8px; }
 details.ubo-advanced > summary {
   cursor: pointer; font-size: 13px; color: var(--ocean-8); font-weight: 600; padding: 4px 0;
 }
+
+/* ============================================================================
+   UI CONTRACT FOUNDATION (docs/UI-CONTRACT.md). APPENDED — later rules win over the
+   legacy ones above on equal specificity. Page units may not add CSS; a missing
+   utility is a foundation follow-up.
+   ============================================================================ */
+
+/* ---- tokens + aliases (§10.1). The aliases make the six undefined tokens pages already
+   reference (--border, --surface, --text, --surface-2, --surface-raised, --bad-soft) resolve. ---- */
+:root {
+  --ok-soft: #e3f3e6;
+  --warn-soft: #fbf0d6;
+  --bad-soft: #f8e0e4;
+  --info-soft: var(--light-blue-soft);
+  --neutral-soft: var(--surface-strong);
+  --paper: #ffffff;
+  --source: #5b5340;
+  --source-soft: #f3efe6;
+  --border: var(--hairline);
+  --surface: var(--canvas);
+  --surface-2: var(--surface-soft);
+  --surface-raised: var(--canvas);
+  --text: var(--ink);
+  --unstated: #59636a;
+  --unstated-soft: #eef1f2;
+}
+
+/* ---- utilities (§10.2) ---- */
+.mt-4 { margin-top: 4px; } .mt-8 { margin-top: 8px; } .mt-12 { margin-top: 12px; } .mt-16 { margin-top: 16px; }
+.mb-0 { margin-bottom: 0; } .mb-8 { margin-bottom: 8px; }
+.gap-6 { gap: 6px; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.nowrap { white-space: nowrap; }
+.small { font-size: 12px; }
+.w-100 { width: 100%; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.right { text-align: right; }
+.ref { font-family: var(--font-mono); white-space: nowrap; font-size: .95em; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 14px; align-items: start; }
+.form-grid > * { min-width: 0; }
+.empty-action { margin-top: 10px; }
+
+/* ---- badges: nowrap, truncate long chips; status + neutral tones (§5, critic 14) ---- */
+.badge, .gov-badge, .unchanged, .sim-chip { white-space: nowrap; max-width: 100%; }
+.badge { overflow: hidden; text-overflow: ellipsis; }
+.badge.neutral { background: var(--neutral-soft); color: var(--body); }
+.badge.err { background: var(--bad-soft); color: #8c0019; }   /* defensive alias of .bad (lint bans kind="err") */
+.status-chip { letter-spacing: .02em; }
+.gov-badge.unstated { background: var(--unstated-soft); color: var(--unstated); border: 1px dashed #c3cacd; }
+.gov-badge.unstated.lane-off { border-style: solid; }
+.gov-badge.source { background: var(--source-soft); color: var(--source); }
+.source-badge-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.source-asof { white-space: nowrap; }
+.posture-chip { font-size: 10.5px; padding: 2px 9px; }
+.module-status-wrap { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+/* ---- buttons (§7.6, §10.4): nowrap; disabled keeps its variant shape and dims ---- */
+button.btn { white-space: nowrap; }
+button.btn.sm { padding: 4px 11px; font-size: 12px; }
+button.btn.primary { background: var(--ocean-8); border-color: var(--ocean-8); color: var(--on-primary); } /* legacy alias */
+button.btn.ok { background: var(--ocean-8); border-color: var(--ocean-8); color: var(--on-primary); }      /* legacy alias */
+button.btn:disabled,
+button.btn:disabled:hover {
+  background: var(--ocean-8); border-color: var(--ocean-8); color: var(--on-primary);
+  opacity: .45; cursor: not-allowed; filter: none;
+}
+button.btn.ghost:disabled, button.btn.ghost:disabled:hover { background: var(--canvas); color: var(--ocean-8); border-color: var(--hairline); }
+button.btn.subtle:disabled, button.btn.subtle:disabled:hover { background: var(--surface-strong); color: var(--ink); border-color: transparent; }
+button.btn.danger:disabled, button.btn.danger:disabled:hover { background: var(--down); border-color: var(--down); }
+.gate-btn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
+.gate-reason { font-size: 11.5px; color: var(--warn); font-weight: 600; line-height: 1.35; white-space: normal; max-width: 360px; }
+
+/* ---- stat tiles + grid (§8.2) ---- */
+.stat-grid, .statgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.stat-grid > *, .statgrid > * { min-width: 0; }
+.card.stat.tone-ok { border-left: 3px solid var(--ok); }
+.card.stat.tone-warn { border-left: 3px solid var(--warn); }
+.card.stat.tone-bad { border-left: 3px solid var(--bad); }
+.card.stat.tone-ok .value { color: var(--ok); }
+.card.stat.tone-warn .value { color: var(--warn); }
+.card.stat.tone-bad .value { color: var(--bad); }
+.card.stat .value { overflow-wrap: anywhere; }
+
+/* ---- key/value (§8.2): values may shrink and wrap anywhere instead of widening the page ---- */
+.kv .v { min-width: 0; overflow-wrap: anywhere; }
+.kv .k { min-width: 0; }
+
+/* ---- tables (§8.3) ---- */
+tr.is-selected td { background: var(--light-blue-soft); box-shadow: inset 3px 0 0 var(--ocean-8); }
+td.nowrap, th.nowrap { white-space: nowrap; }
+.dt-minimal .dt-table-wrap { margin-top: 0; }
+/* TableScroll: horizontal scroll with an edge-shadow cue (shadows sit under the content and
+   only appear while there is more to scroll). */
+.table-scroll {
+  overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%;
+  background:
+    linear-gradient(to right, var(--canvas) 30%, rgba(255,255,255,0)) left center / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--canvas) 30%, rgba(255,255,255,0)) right center / 28px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgba(4,46,57,.16), rgba(4,46,57,0)) left center / 10px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgba(4,46,57,.16), rgba(4,46,57,0)) right center / 10px 100% no-repeat scroll;
+}
+
+/* ---- notices (§10.3 — replaces .gate and the page-local *-note classes) ---- */
+.notice {
+  border-radius: var(--r-md); padding: 10px 13px; font-size: 13px; line-height: 1.5;
+  border: 1px solid var(--hairline); background: var(--surface-soft); color: var(--body);
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere;
+}
+.notice.notice-info { background: var(--info-soft); border-color: #cfe1e6; color: var(--ocean-7); }
+.notice.notice-warn { background: var(--warn-soft); border-color: #f0dcae; color: #6e4700; }
+.notice.notice-err { background: var(--bad-soft); border-color: #f0c4cc; color: #8c0019; }
+.notice.notice-ok { background: var(--ok-soft); border-color: #bfe6c6; color: #136b24; }
+.notice.gate { border-left: 3px solid var(--ocean-8); background: var(--light-blue-soft); color: var(--ocean-7); margin: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.notice.gate.refusal { border-left-color: var(--human); background: var(--human-soft); color: #0f5a1e; }
+.notice-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.notice-title { font-weight: 600; color: inherit; }
+.notice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ---- panel: inset grouping inside a Card (§1.9) ---- */
+.panel { background: var(--surface-soft); border: 1px solid var(--hairline-soft); border-radius: var(--r-md); padding: 12px 14px; min-width: 0; }
+.panel + .panel { margin-top: 10px; }
+.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.panel-title { font-size: 13px; font-weight: 600; color: var(--ink); min-width: 0; }
+
+/* ---- progress ---- */
+.progress-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.progress { flex: 1 1 auto; height: 8px; background: var(--surface-strong); border-radius: var(--r-pill); overflow: hidden; min-width: 60px; }
+.progress-fill { height: 100%; background: var(--ocean-8); border-radius: var(--r-pill); }
+.progress-fill.ok { background: var(--ok); }
+.progress-fill.warn { background: var(--warn); }
+.progress-fill.bad { background: var(--bad); }
+.progress-fill.info { background: var(--ocean-5); }
+
+/* ---- loading skeleton ---- */
+.loading-state { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; }
+.skeleton {
+  height: 14px; border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--surface-strong) 25%, var(--surface-soft) 50%, var(--surface-strong) 75%);
+  background-size: 200% 100%; animation: skeleton-shimmer 1.3s ease-in-out infinite;
+}
+.skeleton:nth-child(3n+2) { width: 82%; }
+.skeleton:nth-child(3n) { width: 64%; }
+@keyframes skeleton-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+/* ---- document frame (§9.5) + inbound mail body + bbox overlay ---- */
+.doc-frame { display: block; width: 100%; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--paper); }
+pre.mail-body {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12.5px;
+  background: var(--surface-soft); border: 1px solid var(--hairline-soft); border-radius: var(--r-md);
+  padding: 10px 12px; margin: 0; max-height: 320px; overflow: auto; color: var(--ink);
+}
+.bbox-overlay { position: absolute; border: 2px solid var(--ocean-6); background: rgba(0,109,137,.12); border-radius: 2px; pointer-events: none; }
+
+/* ---- governance panes follow the resolved lane (§3.5) ---- */
+.gov-pane.det { background: linear-gradient(180deg, var(--det-soft), var(--canvas)); border-color: #cfe1e6; }
+.gov-pane.human { background: linear-gradient(180deg, var(--human-soft), var(--canvas)); border-color: #bfe6c6; }
+.gov-pane.source { background: linear-gradient(180deg, var(--source-soft), var(--canvas)); border-color: #e2dccd; }
+.gov-pane.unstated { background: var(--canvas); border-color: var(--hairline); border-style: dashed; }
+.gov-flow { min-width: 0; }
+.gov-flow .gov-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- links (§13) ---- */
+a.navlink { color: var(--ocean-8); font-weight: 500; }
+a.navlink:hover { text-decoration: underline; }
+a.navlink-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 11px; border-radius: var(--r-pill);
+  font-size: 11.5px; background: var(--canvas); border: 1px solid var(--hairline); white-space: nowrap;
+}
+a.navlink-chip:hover { background: var(--light-blue-soft); border-color: var(--ocean-8); text-decoration: none; }
+a.navlink-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.navlink.disabled { color: var(--muted-soft); cursor: not-allowed; }
+
+/* ---- page header (§1) ---- */
+.page-header {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  padding: 2px 0 4px;
+}
+.ph-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ph-titles { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.page-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.2; overflow-wrap: anywhere; }
+.ph-purpose { color: var(--muted); font-size: 13px; line-height: 1.45; max-width: 860px; }
+.ph-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ph-meta { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.ph-lanes, .ph-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ph-context { min-width: 0; }
+.page-header.banner {
+  border-radius: var(--r-xl); padding: 20px 22px; color: #e9f1f3;
+  background:
+    radial-gradient(900px 240px at 0% 0%, rgba(120,32,128,.30), transparent 70%),
+    radial-gradient(760px 220px at 100% 100%, rgba(0,109,137,.40), transparent 70%),
+    var(--surface-dark);
+  border: 1px solid #0a4150;
+}
+.page-header.banner .page-title { color: #fff; }
+.page-header.banner .ph-purpose { color: var(--on-dark-soft); }
+.page-header.banner .info-dot { background: rgba(255,255,255,.1); color: #e9f1f3; border-color: rgba(255,255,255,.24); }
+.page-header.banner .ph-context { background: var(--canvas); border-radius: var(--r-lg); padding: 10px 12px; color: var(--ink); }
+
+/* ---- deal / counterparty context bars (§2) ---- */
+.deal-bar, .cp-bar { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.deal-bar-row {
+  display: flex; align-items: flex-end; gap: 10px 16px; flex-wrap: wrap;
+  padding: 10px 12px; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-lg);
+}
+.deal-bar-picker { flex: 1 1 280px; min-width: 0; max-width: 460px; }
+.deal-bar-facts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; padding-bottom: 6px; }
+.deal-bar-cp { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.deal-bar-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; padding-bottom: 6px; font-size: 13px; }
+.recent-deals { justify-content: center; }
+
+/* ---- governed chips (governed.tsx) ---- */
+.governed-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.governed-chip .notice { flex-basis: 100%; }
+.rerate-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 0; }
+
+/* ---- confirm dialog (§7.2) ---- */
+.ask-body { font-size: 13px; color: var(--body); line-height: 1.5; }
+.ask-check label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+.ask-check input { width: auto; margin-top: 3px; }
+.ask-check .field-error, .ask-check .field-hint { display: block; font-size: 11.5px; margin: 3px 0 0 24px; }
+.ask-check .field-error { color: var(--bad); font-weight: 600; }
+.ask-check .field-hint { color: var(--muted); }
+
+/* ---- maker-checker queue ---- */
+.pending-approvals { display: flex; flex-direction: column; gap: 10px; }
+.pa-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pa-title { font-weight: 600; }
+.pa-rationale { font-size: 13px; margin-bottom: 8px; }
+.pa-diff { margin-top: 10px; overflow-x: auto; }
+.pa-empty { padding: 8px 0; }
+
+/* ---- xai factor lane ---- */
+.xai-factor-lane { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+
+/* ---- toast (§6.4, §7.5) ---- */
+.toast.sod { background: var(--canvas); color: var(--ink); border: 1px solid var(--human); display: flex; flex-direction: column; gap: 6px; }
+.toast { overflow-wrap: anywhere; max-width: min(420px, calc(100vw - 32px)); }
+
+/* ---- shell: topbar (§1.8) — one row ≥ 1280 px; ≤ 120 px of chrome at 390 px ---- */
+.topbar { padding: 10px 24px; flex-wrap: nowrap; min-height: 60px; }
+.topbar-left { flex: 1 1 auto; min-width: 0; gap: 10px; }
+.topbar-right { flex: 0 0 auto; flex-wrap: nowrap; gap: 10px; min-width: 0; }
+.crumbs { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; flex: 0 1 auto; }
+.crumb-group {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .08em; font-weight: 600; color: var(--muted);
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.crumb-sep { color: var(--muted-soft); flex: 0 0 auto; }
+.crumb-screen {
+  font-size: 16px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis;
+  flex: 0 0 auto; max-width: 340px; letter-spacing: -0.015em;
+}
+.deal-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 72px; max-width: 260px; flex: 0 6 auto;
+  padding: 5px 11px; border-radius: var(--r-pill); background: var(--surface-strong); color: var(--muted);
+  font-size: 12px; white-space: nowrap; text-decoration: none;
+}
+.deal-chip:hover { background: #e2e6e8; color: var(--ink); text-decoration: none; }
+.deal-chip .ci-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ocean-6); flex: 0 0 auto; }
+.deal-chip-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+button.topsearch {
+  font: inherit; color: var(--muted); flex: 0 1 230px; min-width: 40px; max-width: 280px; height: 34px;
+  justify-content: flex-start; overflow: hidden;
+}
+.topsearch .topsearch-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; min-width: 0; flex: 1 1 auto; text-align: left; }
+.topbar-triad { flex-wrap: nowrap; gap: 5px; }
+.topbar-triad .gov-badge { font-size: 9.5px; padding: 3px 8px; letter-spacing: .04em; }
+.topbar-actor { flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.topbar-actor .ta-label { font-size: 10px; white-space: nowrap; }
+.topbar-actor .ta-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.ta-roles { display: inline-flex; gap: 4px; min-width: 0; }
+.ta-roles .badge { font-size: 10.5px; padding: 2px 8px; }
+.topbar-actor .cmdk-btn { white-space: nowrap; }
+.deal-chip { max-width: 240px; }
+@media (max-width: 1600px) {
+  .topsearch .topsearch-label { display: none; }
+  button.topsearch { flex: 0 0 auto; width: auto; }
+  .ta-roles .badge + .badge { display: none; }
+}
+@media (max-width: 1500px) {
+  .topbar-triad .triad-long { display: none; }
+  .ta-roles { display: none; }   /* roles stay in the identity cluster's tooltip */
+}
+@media (max-width: 1320px) {
+  .topbar-actor .ta-label { display: none; }
+  .deal-chip { max-width: 200px; }
+}
+@media (max-width: 980px) {
+  .topbar { flex-wrap: nowrap; padding: 10px 16px; }
+  .topbar-right { width: auto; justify-content: flex-end; }
+  .topsearch kbd { display: none; }
+  .posture-chip { display: none; }
+}
+@media (max-width: 640px) {
+  /* One row (≡ · screen · search · bell · Logout), plus a second compact row for the active-deal
+     chip only when one shows: ≤ 120 px of chrome including the governance strip. */
+  .topbar { padding: 8px 12px; gap: 6px; row-gap: 6px; min-height: 0; flex-wrap: wrap; }
+  .topbar-left { display: contents; }
+  .hamburger { order: 1; }
+  .crumbs { order: 2; flex: 1 1 0; }
+  .topbar-right { order: 3; gap: 6px; flex: 0 0 auto; }
+  .deal-chip { order: 4; flex: 1 1 100%; max-width: none; min-width: 0; padding: 3px 10px; font-size: 11.5px; }
+  .topbar-triad { display: none; }
+  .crumb-group, .crumb-sep { display: none; }
+  .crumb-screen { font-size: 15px; flex: 0 1 auto; min-width: 0; max-width: none; }
+  .topbar-actor .ta-name { display: none; }
+  .topbar-actor .cmdk-btn { padding: 7px 10px; }
+  .gov-strip { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; padding: 6px 12px; scrollbar-width: none; }
+  .gov-strip::-webkit-scrollbar { display: none; }
+  .topbar-right button.topsearch { flex: 0 0 40px; width: 40px; min-width: 40px; max-width: 40px; height: 40px; justify-content: center; padding: 0; }
+}
+
+.nav-identity { display: none; padding: 12px 18px; border-top: 1px solid #073744; font-size: 12px; color: var(--on-dark-soft); }
+.nav-identity b { color: #fff; }
+.nav-identity .ta-label { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.nav-identity-roles { margin-top: 4px; font-size: 11px; }
+@media (max-width: 980px) { .nav-identity { display: block; } }
+
+/* ---- Credit Intel FAB: compact ≤ 980 px, with reserved bottom padding so it never permanently
+   covers a table's action column (§14) ---- */
+@media (max-width: 980px) {
+  .copilot-fab { padding: 0; width: 46px; height: 46px; justify-content: center; bottom: 14px; right: 14px; }
+  .copilot-fab .copilot-fab-label { display: none; }
+  .content { padding-bottom: 76px; }
+}
+
+/* ---- Cockpit sticky decision bar is not sticky on a phone (§14) ---- */
+@media (max-width: 640px) {
+  .dc-actionbar { position: static; }
+  .rb-palette, .rb-zones { max-width: 100%; min-width: 0; }
+  .rb-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- responsive: no element wider than the viewport; fixed-px controls shrink (§14) ---- */
+.content { min-width: 0; }
+.content input, .content select, .content textarea { max-width: 100%; }
+.entity-picker-menu { max-width: min(460px, calc(100vw - 24px)); }
+.dp-pop { max-width: calc(100vw - 24px); }
+@media (max-width: 640px) {
+  .dp-pop { position: fixed; left: 12px !important; right: 12px; width: auto; }
+  .page-title { font-size: 19px; }
+  .deal-bar-links { margin-left: 0; }
+  .deal-bar-picker { max-width: none; flex-basis: 100%; }
+}
+
+/* ---- the external counterparty portal shell (§2.7): no internal chrome at all ---- */
+.portal-external { min-height: 100vh; background: var(--surface-soft); padding: 24px 16px; }

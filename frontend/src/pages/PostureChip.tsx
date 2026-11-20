@@ -2,16 +2,21 @@ import { governance } from "../api";
 import { useAsync } from "../ui";
 
 /**
- * Topbar chip showing the effective RBAC governance posture (G7). Fail-open (default) vs
- * fail-closed on a directory outage — queried from a downstream service (decision).
+ * Identity-cluster chip showing the RBAC directory-outage posture (G7) — fail-open vs fail-closed.
+ * A posture is a NEUTRAL fact, not a governance lane: it is a status Badge (info / warn), never a
+ * HumanBadge or DeterministicBadge, and it sits beside "Signed in as", not in the AI / Human /
+ * Deterministic triad. It reports decision-service's posture only (a platform-wide aggregate is
+ * a deferred backend item), and the title says so.
  */
 export default function PostureChip() {
+  // ui-contract: allow optional-read — a missing posture simply hides the chip
   const { data } = useAsync(() => governance.posture("decision").catch(() => null), []);
   if (!data) return null;
   return (
-    <span className={`gov-badge ${data.failClosed ? "human" : "det"}`}
-      title="RBAC directory-outage posture (G7) — fail-open allows, fail-closed denies">
-      <span className="gdot" />{data.failClosed ? "RBAC FAIL-CLOSED" : "RBAC FAIL-OPEN"}
+    <span className={`badge nowrap posture-chip ${data.failClosed ? "info" : "warn"}`}
+      title={`RBAC directory-outage posture reported by ${data.service || "decision-service"}: `
+        + (data.failClosed ? "fail-closed — a directory outage DENIES actions" : "fail-open — a directory outage ALLOWS actions")}>
+      {data.failClosed ? "RBAC · FAIL-CLOSED" : "RBAC · FAIL-OPEN"}
     </span>
   );
 }

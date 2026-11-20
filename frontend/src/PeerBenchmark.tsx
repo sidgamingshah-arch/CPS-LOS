@@ -6,13 +6,14 @@
  * percentile position.
  *
  * Governance: this is statistics over the real book — advisory context, NOT a figure of
- * record. It is badged DETERMINISTIC · "advisory peer view" and never mutates anything.
+ * record. It carries the ONE peer chip (DETERMINISTIC "PEER VIEW · DETERMINISTIC · ADVISORY");
+ * host pages must not add their own. It never mutates anything.
  *
  * Usage: pass a ready `view`, or a `load` thunk (the component fetches + shows loading /
  * error / empty states itself). When using `load`, re-key the element (`key={ref}`) so a
  * changed subject refetches. `only` narrows the metrics shown (e.g. RAROC + rate on Pricing).
  */
-import { Badge, DeterministicBadge, EmptyState, GradeBadge, useAsync } from "./ui";
+import { Badge, DegradedNotice, DeterministicBadge, EmptyState, GradeBadge, LoadingState, useAsync } from "./ui";
 import { fmt, type PeerBenchmarkView, type PeerGradeShare, type PeerMetricStat } from "./api";
 
 // Fractions render as %; ead is an amount (money). Mirrors the backend metric semantics.
@@ -123,9 +124,9 @@ export function PeerBenchmark({ view, load, only }: {
   );
   const v = load ? asyncView.data : (view ?? null);
 
-  if (load && asyncView.loading) return <div className="loading">Loading peer cohort…</div>;
+  if (load && asyncView.loading) return <LoadingState label="Loading peer cohort" rows={2} />;
   if (load && asyncView.error) {
-    return <div className="muted">Peer benchmark unavailable — {asyncView.error}</div>;
+    return <DegradedNotice source="Peer benchmark" error={asyncView.error}>the peer view is not shown</DegradedNotice>;
   }
   if (!v) {
     return (
@@ -153,7 +154,7 @@ export function PeerBenchmark({ view, load, only }: {
           {v.segment && <Badge kind="info">{v.segment}</Badge>}
           {v.sector && <Badge>{v.sector}</Badge>}
         </div>
-        <DeterministicBadge label="advisory peer view" />
+        <DeterministicBadge label="PEER VIEW · DETERMINISTIC · ADVISORY" />
       </div>
 
       {v.note && <div className="peer-note prov">{v.note}</div>}

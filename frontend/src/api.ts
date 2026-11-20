@@ -83,6 +83,29 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
   return data as T;
 }
 
+// ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
+// in the PATH is the only credential: an internal user's Bearer token (restored from localStorage
+// on a shared browser) and X-Actor must never ride along on a portal request, so these two never
+// read `authToken` or take an actor. A 401 here is a bad/expired token, never a session to tear down.
+async function callAnon<T>(path: string, method: Method, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const res = await fetch(GATEWAY + path, {
+    method, headers, credentials: "omit",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) fail(res.status, data?.message || res.statusText || "Request failed");
+  return data as T;
+}
+async function postFormAnon<T>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit" });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) fail(res.status, data?.message || res.statusText || "Request failed");
+  return data as T;
+}
+
 // ---- authentication ----
 export type LoginResult = {
   token: string; actor: string; displayName: string;
@@ -469,6 +492,9 @@ export const origination = {
     call<any[]>(`/origination/api/collateral-intel/${ref}/revaluations`, "GET"),
   chargeExcelUrl: (ref: string) =>
     `/origination/api/collateral-intel/${ref}/charge-excel`,
+  /** [UI foundation] Bind a holding to a market instrument (ISIN / ticker / commodity code). */
+  colBindInstrument: (collateralId: number, body: { instrumentRef: string; quantity?: number }, actor: string) =>
+    call<any>(`/origination/api/collateral-intel/collaterals/${collateralId}/instrument`, "POST", body, actor),
 };
 
 // ---- config-driven dynamic screen behaviour (FIELD_POLICY, helix-common auto-exposed) ----
@@ -729,6 +755,11 @@ export const decision = {
       applicationReference: string; format: string; label: string; sections: string[];
       markdown: string; html: string; citations: Record<string, any>; llmDrafted: boolean;
     }>(`/decision/api/decisions/${ref}/credit-proposal/preview${format ? `?format=${encodeURIComponent(format)}` : ""}`, "GET"),
+  // ---- [UI foundation] decision history + DoA ladder ----
+  history: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/history`, "GET"),
+  /** The DoA ladder for a jurisdiction (server default IN-RBI when omitted). */
+  doaLadder: (jurisdiction?: string) =>
+    call<Record<string, any>>(`/decision/api/decisions/doa/ladder${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
 };
 
 // ---- conflict-of-interest (COI) attestations ----
@@ -837,6 +868,8 @@ export const portfolio = {
     call<any[]>("/portfolio/api/portfolio/monitoring/sweep", "POST", undefined, actor),
   disposition: (id: number, status: string, actor: string) =>
     call<any>(`/portfolio/api/portfolio/ews/${id}/disposition`, "POST", { status }, actor),
+  /** [UI foundation] READ the deal's EWS signals (no scan — opening a screen must not POST). */
+  signals: (ref: string) => call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/ews`, "GET"),
   ingestCoreBanking: (ref: string, envelope: any, actor: string) =>
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/ingest/core-banking`, "POST", envelope, actor),
   rarocSnapshot: (ref: string, actor: string) =>
@@ -1023,6 +1056,18 @@ export const cad = {
   complete: (id: number, actor: string) => call<any>(`/decision/api/cad/cases/${id}/complete`, "POST", undefined, actor),
   limitRelease: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cad/cases/${id}/limit-release`, "POST", body, actor),
+  // ---- [UI foundation] CAD document verification (capability cad-doc-ai; no SoD server-side) ----
+  verifyDoc: (caseId: number, itemId: number,
+              body: { verificationType?: string; docText?: string; claimedSignatory?: string;
+                      specimenSignatory?: string; mandatoryFields?: string[] },
+              actor: string) =>
+    call<any>(`/decision/api/cad/cases/${caseId}/items/${itemId}/verify-doc`, "POST", body, actor),
+  docVerifications: (caseId: number) => call<any[]>(`/decision/api/cad/cases/${caseId}/doc-verifications`, "GET"),
+  docVerification: (id: number) => call<any>(`/decision/api/cad/doc-verifications/${id}`, "GET"),
+  acceptVerification: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/cad/doc-verifications/${id}/accept`, "POST", { note }, actor),
+  rejectVerification: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/cad/doc-verifications/${id}/reject`, "POST", { note }, actor),
 };
 
 // ---- MOE / mortgage security perfection ----
@@ -1167,6 +1212,14 @@ export const initiation = {
     call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/group/${groupId}`,
               "POST", undefined, actor),
   listGroups: () => call<any[]>("/counterparty/api/initiation/groups", "GET").catch(() => []),
+  // ---- [UI foundation] RM ownership (the receiving RM must accept) ----
+  requestOwnership: (counterpartyId: number, body: { toRm: string; mode?: string; note?: string }, actor: string) =>
+    call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership/request`, "POST", body, actor),
+  /** The receiving RM accepts or rejects. The server takes no note on this decision. */
+  decideOwnership: (assignmentId: number, accept: boolean, actor: string) =>
+    call<any>(`/counterparty/api/initiation/ownership/${assignmentId}/decision?accept=${accept}`, "POST", undefined, actor),
+  ownership: (counterpartyId: number) =>
+    call<any[]>(`/counterparty/api/initiation/counterparties/${counterpartyId}/ownership`, "GET"),
 };
 
 // ---- syndication agency: book · fee waterfall · agency reconciliation · feed ----
@@ -1203,6 +1256,9 @@ export const cps = {
     call<any>(`/decision/api/cps/${id}/amend`, "POST", body, actor),
   withdraw: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cps/${id}/withdraw`, "POST", body, actor),
+  /** [UI foundation] Nudge the owners of open conditions. Returns { nudged }. */
+  nudge: (ref: string, actor: string) =>
+    call<{ nudged: number }>(`/decision/api/cps/${ref}/nudge`, "POST", undefined, actor),
 };
 
 // ---- CP_MASTER authoring: the maker's preview and the CHECKER's finding list ----
@@ -1374,15 +1430,18 @@ function normCtx(c: any): PortalContext {
     messages: ((c && c.messages) || []).map((m: any) => ({ author: m.from ?? m.author ?? "BANK", body: m.body, at: m.at })),
   };
 }
+// The token is the ONLY credential: every portal call goes out with neither Authorization nor
+// X-Actor (callAnon), even when an internal session exists in this browser. The `actor` params are
+// kept (and ignored) so existing callers compile unchanged.
 export const portal = {
   context: (token: string) =>
-    call<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
-  respond: (token: string, message: string, actor: string) =>
-    call<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }, actor).then(normCtx),
-  upload: (token: string, file: File, actor: string) => {
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
+  respond: (token: string, message: string, _actor?: string) =>
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }).then(normCtx),
+  upload: (token: string, file: File, _actor?: string) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return postForm<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form, actor)
+    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form)
       .then((r) => ({ storedDocId: r?.storedDocId, fileName: r?.filename ?? r?.fileName }));
   },
 };
@@ -1475,6 +1534,34 @@ export const workflow = {
     call<WorkflowStage>(`/workflow/api/workflow/instances/${ref}/stages/${stageKey}/unblock`,
                         "POST", undefined, actor),
   slaBreaches: () => call<any[]>("/workflow/api/workflow/sla-breaches", "GET"),
+  // ---- [UI foundation] governed transitions + committee gate (WorkflowController) ----
+  /** Committee / approval gate state. stageKey defaults to decision-service's APPROVAL gate. */
+  gate: (ref: string, stageKey = "APPROVAL") =>
+    call<WorkflowGateView>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}`, "GET"),
+  /** Append-only history of every approval round on the gate (superseded rounds included). */
+  gateHistory: (ref: string, stageKey = "APPROVAL") =>
+    call<WorkflowApproval[]>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}/history`, "GET"),
+  sendBack: (ref: string, body: { toStageKey: string; note: string }, actor: string) =>
+    call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/send-back`, "POST", body, actor),
+  withdraw: (ref: string, body: { note?: string }, actor: string) =>
+    call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/withdraw`, "POST", body, actor),
+  /** Returns { flagged }. */
+  slaSweep: (actor: string) =>
+    call<{ flagged: number }>("/workflow/api/workflow/sla-sweep", "POST", undefined, actor),
+  /** Returns { moved }. */
+  autoMovementSweep: (actor: string) =>
+    call<{ moved: number }>("/workflow/api/workflow/auto-movement/sweep", "POST", undefined, actor),
+};
+export type WorkflowApproval = {
+  id: number; stageKey: string; entryStamp: number; approver: string; approverRole?: string;
+  outcome: string; rationale?: string; conditions?: string; recordedAt?: string; superseded?: boolean;
+  [k: string]: any;
+};
+export type WorkflowGateView = {
+  applicationReference: string; stageKey: string; stageStatus: string; instanceStatus: string;
+  armed: boolean; quorum: number; approvals: number; dissents: number; satisfied: boolean;
+  excludedActor?: string | null; entryStamp?: number | null; slaDueAt?: string | null;
+  slaBreached: boolean; blockedReason?: string | null; recordedApprovals: WorkflowApproval[];
 };
 
 // ---- self-service reporting (ad-hoc query builder over the book) ----
@@ -1571,6 +1658,23 @@ export const projections = {
     call<any>(`/risk/api/risk/${ref}/projection/sensitivity`, "POST", { driver, delta }, actor),
   confirm: (ref: string, actor: string) =>
     call<any>(`/risk/api/risk/${ref}/projection/confirm`, "POST", undefined, actor),
+  // ---- [UI foundation] projection depth + version chain (ProjectionController) ----
+  /** The append-only version chain, oldest first. */
+  versions: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/versions`, "GET"),
+  /** Capture the current projection as the next version. Superseding a CONFIRMED one needs a
+   *  reason (409 without) and a human other than its confirmer (403). */
+  captureVersion: (ref: string, reason: string | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/projection/versions`, "POST", { reason }, actor),
+  /** LIKELY / BEST / WORST; 409 when no scenario set is configured (never a defaulted downside). */
+  scenarios: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/scenarios`, "GET"),
+  /** Rolling TTM; refusals are named buckets (INCOMPLETE_WINDOW / MIXED_CURRENCY / …). */
+  ttm: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/ttm`, "GET"),
+  /** Group consolidation (UN_ELIMINATED_AGGREGATION); 409 no financials, 502 upstream unreadable. */
+  consolidated: (ref: string) => call<any>(`/risk/api/risk/${ref}/projection/consolidated`, "GET"),
+  /** Monte Carlo DSCR distribution (capability monte-carlo-projection). */
+  simulate: (ref: string, iterations: number | undefined, actor: string) =>
+    call<any>(`/risk/api/risk/${ref}/projection/simulate${iterations ? `?iterations=${iterations}` : ""}`,
+      "POST", undefined, actor),
 };
 
 // ---- code values (the generic dropdown source of truth) ----
@@ -3131,3 +3235,219 @@ export const aicam = {
   narratives: (ref: string) => call<any[]>(`/decision/api/commentary/applications/${ref}`, "GET"),
 };
 // ---- end [unit 4] ----
+
+// ============================================================================================
+// [UI foundation] backend surfaces that had no screen. Paths and request bodies are verified
+// against the controllers named on each block; responses are typed `any` unless a page needs a
+// field contract (see docs/UI-CONTRACT.md §16). Every write takes the verified actor.
+// ============================================================================================
+
+/** A source connector's LIVE / SIMULATED posture (GET …/mode on each connector). */
+export type ConnectorMode = { mode?: string; live?: boolean; simulated?: boolean; source?: string; [k: string]: any };
+
+// ---- inbound e-mail capture (origination InboundMailController, /api/inbound-mail) ----
+// Mail subject and body are DATA, never instructions: render as plain text only.
+export const inboundMail = {
+  mode: () => call<ConnectorMode>("/origination/api/inbound-mail/mode", "GET"),
+  /** status: RECEIVED | ACCEPTED | REJECTED (omit for all). */
+  list: (status?: string) =>
+    call<any[]>(`/origination/api/inbound-mail${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET"),
+  forDeal: (ref: string) => call<any[]>(`/origination/api/inbound-mail/deal/${ref}`, "GET"),
+  /** Quarantined attachments: filename, size, sha256 — never opened by the UI. */
+  attachments: (mailItemId: number) =>
+    call<any[]>(`/origination/api/inbound-mail/${mailItemId}/attachments`, "GET"),
+  /** Named-human admit. reference is required when the mail is unmatched; an empty documentKind
+   *  lets the classifier decide from content. Returns MailAcceptResult {promotedDocuments, warnings}. */
+  accept: (mailItemId: number,
+           body: { reference?: string; promoteAttachments?: boolean; documentKind?: string; note?: string },
+           actor: string) =>
+    call<any>(`/origination/api/inbound-mail/${mailItemId}/accept`, "POST", body, actor),
+  reject: (mailItemId: number, note: string | undefined, actor: string) =>
+    call<any>(`/origination/api/inbound-mail/${mailItemId}/reject`, "POST", { note }, actor),
+  /** Poll the monitored mailbox for a deal via the config-gated source (simulated by default). */
+  poll: (ref: string, actor: string) =>
+    call<any>(`/origination/api/inbound-mail/poll/${ref}`, "POST", undefined, actor),
+};
+
+// ---- collateral registry charge search (origination CollateralRegistryController) ----
+export const collateralRegistry = {
+  mode: () => call<ConnectorMode>("/origination/api/collateral-registry/mode", "GET"),
+  bindAssetId: (collateralId: number, registryAssetId: string, actor: string) =>
+    call<any>(`/origination/api/collateral-registry/collaterals/${collateralId}/asset-id`, "POST", { registryAssetId }, actor),
+  search: (collateralId: number, actor: string) =>
+    call<any>(`/origination/api/collateral-registry/collaterals/${collateralId}/search`, "POST", undefined, actor),
+  /** Append-only search history for a holding. */
+  searches: (collateralId: number) =>
+    call<any[]>(`/origination/api/collateral-registry/collaterals/${collateralId}/searches`, "GET"),
+  /** The named-human gate over a reported prior charge (ingesting actor refused, 403). A
+   *  conflicting CONFIRMED ruling on another search needs supersedesSearchId (409 without). */
+  review: (searchId: number,
+           body: { acknowledge: boolean; ourRanking?: number; note?: string; supersedesSearchId?: number },
+           actor: string) =>
+    call<any>(`/origination/api/collateral-registry/searches/${searchId}/review`, "POST", body, actor),
+  /** COVERAGE, not presence: searchStatus, searchCoverage, unsearchedHoldingIds, caveats, … */
+  chargePosture: (ref: string) => call<ChargePosture>(`/origination/api/collateral-registry/${ref}/charge-posture`, "GET"),
+};
+export type ChargePosture = {
+  applicationReference: string; holdings: number; registrableHoldings: number;
+  searchedHoldings: number; unsearchedHoldings: number; searchCoverage: number; searchStatus: string;
+  priorChargeHoldings: number; pendingReviewFindings: number; confirmedPriorCharges: number;
+  dismissedFindings: number; unsearchedHoldingIds: number[]; holdingsDetail: any[]; caveats: string[];
+};
+
+// ---- market data (origination MarketDataIngestController) ----
+export const marketData = {
+  mode: () => call<ConnectorMode>("/origination/api/market-data/mode", "GET"),
+  /** Pull the latest quote for an instrument; a bound holding gets a PENDING revaluation. */
+  pull: (instrument: string, actor: string) =>
+    call<any>(`/origination/api/market-data/pull/${encodeURIComponent(instrument)}`, "POST", undefined, actor),
+};
+
+// ---- external ratings register (counterparty ExternalRatingController, keyed by cp reference) ----
+export const externalRatings = {
+  /** Full register (live + superseded). */
+  list: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}`, "GET"),
+  live: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}/live`, "GET"),
+  summary: (cpRef: string) => call<any>(`/counterparty/api/external-ratings/${cpRef}/summary`, "GET"),
+  equivalence: (cpRef: string) => call<any[]>(`/counterparty/api/external-ratings/${cpRef}/equivalence`, "GET"),
+  /** Read-only ECRA projection (what the pack would consume). exposureClass CORPORATE | BANK. */
+  ecra: (cpRef: string, exposureClass = "CORPORATE") =>
+    call<any>(`/counterparty/api/external-ratings/${cpRef}/ecra?exposureClass=${encodeURIComponent(exposureClass)}`, "GET"),
+  /** Pull from the agency feed (simulated by default). */
+  pull: (cpRef: string, agency: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/${cpRef}/ingest/pull${agency ? `?agency=${encodeURIComponent(agency)}` : ""}`,
+      "POST", undefined, actor),
+  /** Acceptance gate — the ingesting actor (createdBy) is refused; a second decision is 409. */
+  accept: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/records/${id}/accept`, "POST", { note }, actor),
+  reject: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/external-ratings/records/${id}/reject`, "POST", { note }, actor),
+  refreshEquivalence: (cpRef: string, actor: string) =>
+    call<any[]>(`/counterparty/api/external-ratings/${cpRef}/equivalence/refresh`, "POST", undefined, actor),
+};
+
+// ---- collections / NPA cases (decision CollectionsController) ----
+// "Awaiting a write-off decision" = writeOffProposedBy set && writeOffDecidedBy null && status OPEN.
+export const collections = {
+  /** All cases, or one deal's (reference). */
+  list: (ref?: string) =>
+    call<any[]>(`/decision/api/collections${ref ? `?reference=${encodeURIComponent(ref)}` : ""}`, "GET"),
+  get: (id: number) => call<any>(`/decision/api/collections/${id}`, "GET"),
+  open: (ref: string, body: { facilityRef: string; daysPastDue: number; overdueAmount: number }, actor: string) =>
+    call<any>(`/decision/api/collections/${ref}/open`, "POST", body, actor),
+  /** SYSTEM path used by the monitoring sweep; actor-free on the server. */
+  monitoringOpen: (ref: string, body: { daysPastDue: number; overdueAmount: number; trigger?: string }) =>
+    call<any>(`/decision/api/collections/${ref}/monitoring/open`, "POST", body),
+  updateDpd: (id: number, body: { daysPastDue: number; overdueAmount: number; note?: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/dpd`, "POST", body, actor),
+  assign: (id: number, assignee: string, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/assign`, "POST", { assignee }, actor),
+  cure: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/cure`, "POST", { note }, actor),
+  /** Creates a FacilityAmendment — then deep-link to structuring {focus amendment:<id>}. */
+  proposeRestructure: (id: number, body: { newAmount?: number; newTenorMonths?: number; reason: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/restructure/propose`, "POST", body, actor),
+  restructureApplied: (id: number, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/restructure/applied`, "POST", undefined, actor),
+  legal: (id: number, body: { legalRef: string; note?: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/legal`, "POST", body, actor),
+  /** Returns the WriteOffProposal with requiredAuthority + ruleApplied. */
+  proposeWriteOff: (id: number, body: { amount: number; reason: string }, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/propose`, "POST", body, actor),
+  approveWriteOff: (id: number, comment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/approve`, "POST", { comment }, actor),
+  rejectWriteOff: (id: number, comment: string | undefined, actor: string) =>
+    call<any>(`/decision/api/collections/${id}/write-off/reject`, "POST", { comment }, actor),
+};
+
+// ---- rating validity / review-on-expiry (risk RatingReviewController) ----
+export const ratingReview = {
+  list: (q?: { reference?: string; status?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.reference) p.set("reference", q.reference);
+    if (q?.status) p.set("status", q.status);
+    const qs = p.toString();
+    return call<any[]>(`/risk/api/rating-review${qs ? `?${qs}` : ""}`, "GET");
+  },
+  get: (id: number) => call<any>(`/risk/api/rating-review/${id}`, "GET"),
+  /** Derived on the fly; persists nothing. configured=false → "NOT CONFIGURED · SKIPPED". */
+  validity: (q: { reference: string; policyKey?: string; jurisdiction?: string; asOf?: string }) => {
+    const p = new URLSearchParams({ reference: q.reference });
+    if (q.policyKey) p.set("policyKey", q.policyKey);
+    if (q.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    if (q.asOf) p.set("asOf", q.asOf);
+    return call<RatingValidity>(`/risk/api/rating-review/validity?${p.toString()}`, "GET");
+  },
+  policy: (q?: { policyKey?: string; jurisdiction?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.policyKey) p.set("policyKey", q.policyKey);
+    if (q?.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    const qs = p.toString();
+    return call<any>(`/risk/api/rating-review/policy${qs ? `?${qs}` : ""}`, "GET");
+  },
+  /** SYSTEM sweep; returns counts. */
+  sweep: (q: { asOf?: string; policyKey?: string; jurisdiction?: string }, actor: string) => {
+    const p = new URLSearchParams();
+    if (q.asOf) p.set("asOf", q.asOf);
+    if (q.policyKey) p.set("policyKey", q.policyKey);
+    if (q.jurisdiction) p.set("jurisdiction", q.jurisdiction);
+    const qs = p.toString();
+    return call<Record<string, any>>(`/risk/api/rating-review/sweep${qs ? `?${qs}` : ""}`, "POST", undefined, actor);
+  },
+  /** Time-boxed deferral; reason mandatory; the rating confirmer is refused (SoD). */
+  grantException: (id: number, body: { reason: string; deferDays?: number; deferUntil?: string; asOf?: string }, actor: string) =>
+    call<any>(`/risk/api/rating-review/${id}/exception`, "POST", body, actor),
+  complete: (id: number, note: string | undefined, actor: string) =>
+    call<any>(`/risk/api/rating-review/${id}/complete`, "POST", { note }, actor),
+};
+export type RatingValidity = {
+  reference: string; ratingId?: number | null; confirmed: boolean; grade?: string | null; pd?: number | null;
+  anchorAt?: string | null; validityMonths?: number | null; dueDate?: string | null; graceDays?: number | null;
+  escalationDays?: number | null; daysToExpiry?: number | null; expired: boolean; rung?: string | null;
+  masterType?: string | null; policyKey?: string | null; policyJurisdiction?: string | null;
+  policyVersion?: number | null; policyRuleId?: string | null; maxExceptionDays?: number | null;
+  reviewItemId?: number | null; reviewStatus?: string | null; configured: boolean; note?: string | null;
+};
+
+// ---- precedents + rationale synthesis (decision RationaleController) ----
+export const rationale = {
+  /** Deterministic precedent retrieval with its published selection rule. */
+  precedents: (ref: string) => call<any>(`/decision/api/rationale/applications/${ref}/precedents`, "GET"),
+  /** "Why not <candidate>?" — per-criterion verdicts. */
+  candidate: (ref: string, candidateRef: string) =>
+    call<any>(`/decision/api/rationale/applications/${ref}/precedents/candidates/${candidateRef}`, "GET"),
+  /** Advisory synthesis (capability commentary); DRAFT until a different human reviews it. */
+  synthesise: (ref: string, hint: string | undefined, actor: string) =>
+    call<any>(`/decision/api/rationale/applications/${ref}/synthesis`, "POST", { hint }, actor),
+  syntheses: (ref: string) => call<any[]>(`/decision/api/rationale/applications/${ref}/synthesis`, "GET"),
+  synthesis: (id: number) => call<any>(`/decision/api/rationale/synthesis/${id}`, "GET"),
+  review: (id: number, body: { approve: boolean; note?: string }, actor: string) =>
+    call<any>(`/decision/api/rationale/synthesis/${id}/review`, "POST", body, actor),
+};
+
+// ---- counterparty lifecycle (counterparty CounterpartyLifecycleController, numeric id) ----
+export const counterpartyLifecycle = {
+  history: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/lifecycle`, "GET"),
+  newBusiness: (id: number) => call<any>(`/counterparty/api/counterparties/${id}/lifecycle/new-business`, "GET"),
+  proposeReclassify: (id: number, body: { toSegment: string; reason: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify`, "POST", body, actor),
+  approveReclassify: (id: number, reclassId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify/${reclassId}/approve`, "POST", { note }, actor),
+  rejectReclassify: (id: number, reclassId: number, note: string | undefined, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassify/${reclassId}/reject`, "POST", { note }, actor),
+  reclassifications: (id: number) =>
+    call<any[]>(`/counterparty/api/counterparties/${id}/lifecycle/segment/reclassifications`, "GET"),
+  relend: (id: number, body: { reason: string; note?: string; overrideClosureBlock?: boolean; overrideJustification?: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/lifecycle/relend`, "POST", body, actor),
+  rerateFlags: (id: number) => call<any[]>(`/counterparty/api/counterparties/${id}/lifecycle/rerate-flags`, "GET"),
+  /** Book-level re-rate flags, optionally narrowed to a deal and/or status (OPEN / CLEARED). */
+  allRerateFlags: (q?: { applicationRef?: string; status?: string }) => {
+    const p = new URLSearchParams();
+    if (q?.applicationRef) p.set("applicationRef", q.applicationRef);
+    if (q?.status) p.set("status", q.status);
+    const qs = p.toString();
+    return call<any[]>(`/counterparty/api/rerate-flags${qs ? `?${qs}` : ""}`, "GET");
+  },
+  clearRerateFlag: (flagId: number, note: string, actor: string) =>
+    call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
+};

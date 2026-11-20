@@ -458,14 +458,22 @@ check("GovFlow accepts a lane",
 # rather than only a hard-coded lane. The previous needle quoted the implementation verbatim, so
 # extending GovFlow to take the observation reddened it with no behaviour change — a suite that
 # fails on a refactor it should welcome teaches people to edit the suite.
+# UI-contract foundation: GovFlow's lanes were unified onto the canonical Lane type
+# ("ai" | "det" | "human" | "source", with "deterministic" kept as a deprecated alias that
+# normLane() maps to "det"), and a bare call no longer defaults to AI — it renders PROVENANCE
+# NOT STATED. The two needles below follow that vocabulary; the facts they pin are unchanged.
 check("the deterministic lane renders a DeterministicBadge, NOT a relabelled AiBadge",
       '<DeterministicBadge label={label} />' in ui and '<AiBadge label={label} />' in ui
-      and 'resolved === "deterministic"' in ui,
+      and 'resolved === "det"' in ui
+      and 'l === "deterministic" ? "det"' in ui,
       "GovFlow's deterministic lane no longer renders a DeterministicBadge")
 check("the lane can follow the run's OWN observation, not just a hard-coded prop",
       'modelDrafted?: boolean | null' in ui
-      and 'modelDrafted === true ? "ai" : modelDrafted === false ? "deterministic" : lane' in ui,
+      and 'modelDrafted === true ? "ai" : modelDrafted === false ? "det" : (normLane(lane) ?? "unstated")' in ui,
       "GovFlow cannot be driven by an observed llmDrafted — a two-branch screen can only guess")
+check("a GovFlow that states no lane renders the honest NOT STATED left half, not AI",
+      '<UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}' in ui,
+      "GovFlow's default left half is no longer NOT STATED")
 check("an UNKNOWN provenance is its own state, not silently rendered as deterministic",
       'PROVENANCE NOT STATED' in ui,
       "ProvenanceBadge collapses 'the API did not say' into a claim")

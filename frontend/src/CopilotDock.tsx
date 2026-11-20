@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
-import { Badge, AiBadge, GovFlow } from "./ui";
+import { Badge, GovFlow, Notice, ProvenanceBadge } from "./ui";
+import { CREDIT_INTEL_FLOW } from "./CopilotPanel";
 
 /**
  * CopilotDock — the persistent, floating chatbot present on EVERY screen.
@@ -61,29 +62,32 @@ function MessageBubble({ msg }: { msg: Msg }) {
       <div className={`cd-bubble${meta.refused || meta.error ? " refused" : ""}`}>
         <div className="cd-badges">
           {meta.error ? <Badge kind="bad">error</Badge> : <>
+            {/* The copilot answer exposes no llmDrafted flag (copilot-service CopilotAnswer), so
+                every answer states that honestly instead of wearing the AI colour. */}
+            <ProvenanceBadge modelDrafted={undefined} />
             {meta.intent && <Badge kind="info">{meta.intent}</Badge>}
-            {meta.role && <Badge kind="ai">role: {meta.role}</Badge>}
+            {meta.role && <Badge kind="info">role: {meta.role}</Badge>}
             {meta.refused ? <Badge kind="bad">refused</Badge>
               : meta.grounded ? <Badge kind="ok">grounded</Badge> : <Badge kind="warn">no data</Badge>}
           </>}
         </div>
         <div className="cd-answer">{msg.text}</div>
-        {meta.refusalReason && <div className="gate cd-gate">{meta.refusalReason}</div>}
+        {meta.refusalReason && <div className="cd-gate"><Notice kind="gate">{meta.refusalReason}</Notice></div>}
         {meta.suggestedAction && <div className="cd-suggest">→ {meta.suggestedAction}</div>}
         {meta.citations && meta.citations.length > 0 && (
           <div className="cd-cites">
-            <small className="prov">Sources:</small>
+            <small className="muted">Sources:</small>
             <ul>
               {meta.citations.map((c, i) => (
                 <li key={i}>
-                  <small className="prov"><span className="mono">{c.source}</span> {c.endpoint} — {c.field}</small>
+                  <small className="muted"><span className="mono">{c.source}</span> {c.endpoint} — {c.field}</small>
                 </li>
               ))}
             </ul>
           </div>
         )}
         {meta.scope && meta.scope.length > 0 && (
-          <small className="prov cd-inscope">In scope for {meta.role}: {meta.scope.join(", ")}</small>
+          <small className="muted cd-inscope">In scope for {meta.role}: {meta.scope.join(", ")}</small>
         )}
       </div>
     </div>
@@ -147,14 +151,13 @@ export default function CopilotDock({ reference }: { reference?: string }) {
     <div className="copilot-dock" role="dialog" aria-label="Credit Intel chat">
       <div className="copilot-dock-head">
         <div className="cd-title">
-          <AiBadge />
-          <span className="cd-name">Credit Intel</span>
+          <span className="cd-name">CREDIT INTEL</span>
         </div>
         <button className="cd-close" aria-label="Minimise Credit Intel" title="Minimise" onClick={() => setOpen(false)}>×</button>
       </div>
 
       <div className="copilot-dock-sub">
-        <GovFlow ai="AI · ADVISORY" human="HUMAN DECIDES" note="grounded · non-binding" />
+        <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
         {reference
           ? <span className="cd-scope">scoped to <b className="mono">{reference}</b></span>
           : <span className="cd-scope muted">no active deal — ask a general question</span>}

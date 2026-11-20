@@ -14,11 +14,13 @@
  *
  * It is a PRESENTATION layer only. It takes a normalised `explanation` prop, reads the
  * existing advisory endpoints, and is always framed as advisory — it never implies it
- * moved an authoritative figure. Reuses the ui.tsx governance primitives (AiBadge, Badge).
+ * moved an authoritative figure. Reuses the ui.tsx governance primitives (ProvenanceBadge,
+ * DeterministicBadge, Badge). The head chip follows the explained output's own `modelDrafted`
+ * flag and is PROVENANCE NOT STATED when the caller does not pass one.
  */
 
 import React from "react";
-import { AiBadge, Badge } from "./ui";
+import { Badge, DeterministicBadge, ProvenanceBadge } from "./ui";
 
 // ── normalized explanation model ─────────────────────────────────────────────
 
@@ -235,8 +237,22 @@ export interface ExplainCardProps {
   title?: string;
   subtitle?: React.ReactNode;
   explanation?: Explanation;
-  /** Governance chip label (kept advisory). */
+  /**
+   * The explained output's OWN provenance: true → AI chip (labelled `badgeLabel`), false →
+   * DeterministicBadge, undefined / null → PROVENANCE NOT STATED. There is deliberately no AI
+   * default any more (contract §16): an explanation of a deterministic scorecard must say so.
+   */
+  modelDrafted?: boolean | null;
+  /** Chip label when modelDrafted is true (default "EXPLAINABLE AI"). */
   badgeLabel?: string;
+  /** Chip label when modelDrafted is false (default "DETERMINISTIC · EXPLAINED"). */
+  engineBadgeLabel?: string;
+  /**
+   * The factor rows are deterministic engine figures (RAG factors, macro drivers, scorecard
+   * contributions, model composite) and carry a DeterministicBadge (default true). Pass false for
+   * a factor table whose rows are not engine output.
+   */
+  factorsDeterministic?: boolean;
   /**
    * The advisory framing line under the panel. Defaults to a reminder that this
    * explains the advisory signal and does not move any authoritative figure.
@@ -258,7 +274,10 @@ export function ExplainCard({
   title = "Why this output",
   subtitle,
   explanation,
+  modelDrafted,
   badgeLabel = "EXPLAINABLE AI",
+  engineBadgeLabel = "DETERMINISTIC · EXPLAINED",
+  factorsDeterministic = true,
   advisoryNote = "Explains how the advisory signal was formed — it does not move any authoritative figure.",
   compact,
   right,
@@ -279,7 +298,7 @@ export function ExplainCard({
           {subtitle && <div className="xai-sub">{subtitle}</div>}
         </div>
         <div className="xai-head-right">
-          <AiBadge label={badgeLabel} />
+          <ProvenanceBadge modelDrafted={modelDrafted} aiLabel={badgeLabel} engineLabel={engineBadgeLabel} />
           {right}
         </div>
       </div>
@@ -292,6 +311,9 @@ export function ExplainCard({
             <ConfidenceMeter value={e.confidence} note={e.confidenceNote} compact={compact} />
           )}
 
+          {hasFactors && factorsDeterministic && (
+            <div className="xai-factor-lane"><DeterministicBadge label="FACTORS · DETERMINISTIC" /></div>
+          )}
           {hasFactors && <FactorTable factors={e.factors!} headers={e.factorHeaders} />}
 
           {hasCitations && (

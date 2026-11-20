@@ -1,5 +1,18 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, {
+  forwardRef, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+} from "react";
 import { useCodes } from "./code-values";
+import {
+  useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
+} from "./app-context";
+import { screenMeta, BANNER_SCREENS, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
+import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+
+/** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
+export type Lane = "ai" | "human" | "det" | "source";
+/** A lane prop also accepts the deprecated alias "deterministic" (flagged by the lint). */
+export type LaneProp = Lane | "deterministic";
+const normLane = (l?: LaneProp | null): Lane | undefined => (l === "deterministic" ? "det" : l ?? undefined);
 
 export function Card({ title, sub, right, children, id }: {
   title?: string; sub?: string; right?: React.ReactNode; children: React.ReactNode;
@@ -19,12 +32,37 @@ export function Card({ title, sub, right, children, id }: {
   );
 }
 
+/**
+ * A stat tile. `tone` "ok" | "warn" | "bad" colours the VALUE and the tile's left rule (contract
+ * §8.2 — before this, a breach rendered as healthy because tone only tinted the delta); any other
+ * string keeps the legacy behaviour of colouring the delta text. Stat tiles hold numbers, grades or
+ * ≤ 10-char codes; text facts belong in KeyValue. Group tiles in StatGrid.
+ */
 export function Stat({ label, value, delta, tone, onClick, title }: {
-  label: string; value: React.ReactNode; delta?: string; tone?: string;
+  label: string; value: React.ReactNode; delta?: string; tone?: "ok" | "warn" | "bad" | string;
   /** When set, the whole tile becomes a keyboard-accessible drill-down control. */
   onClick?: () => void; title?: string;
 }) {
   const clickable = !!onClick;
+  const tokenTone = tone === "ok" || tone === "warn" || tone === "bad" ? tone : null;
+  if (tokenTone) {
+    return (
+      <div
+        className={`card stat tone-${tokenTone}${clickable ? " stat-click" : ""}`}
+        title={title}
+        role={clickable ? "button" : undefined}
+        tabIndex={clickable ? 0 : undefined}
+        onClick={onClick}
+        onKeyDown={clickable ? (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
+        } : undefined}
+      >
+        <div className="label">{label}</div>
+        <div className="value">{value}</div>
+        {delta && <div className="delta">{delta}</div>}
+      </div>
+    );
+  }
   return (
     <div
       className={`card stat${clickable ? " stat-click" : ""}`}
@@ -55,17 +93,68 @@ export function GradeBadge({ grade }: { grade?: string }) {
   return <span className={`badge grade ${GRADE_TONE[grade] || ""}`}>{grade}</span>;
 }
 
-export function statusTone(status?: string): string {
+/* ---- the ONE status vocabulary (contract §5 + critic correction 14) ---- */
+export type Tone = "ok" | "warn" | "bad" | "info" | "neutral";
+const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
+  ok: ["APPROVED", "CONFIRMED", "VERIFIED", "DECIDED", "AUTHORIZED", "ACCEPTED", "ADOPTED", "APPLIED", "COMPLIED",
+    "CLEARED", "RELEASED", "SIGNED", "RECEIVED", "COMPLETED", "DONE", "PASS", "PASSED", "AGREES", "COMPLIANT", "CURED",
+    "SETTLED", "FINAL", "FINALISED", "CONVERTED", "ACTIVE", "LIVE", "ENABLED", "ONLINE", "ELIGIBLE", "SATISFIED",
+    "RECONCILES", "FULLY_SEARCHED", "MEETS_HURDLE", "WITHIN_DP", "STANDARD", "STAGE_1", "OK", "STRONG", "ADDED",
+    "DISBURSED"],
+  warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
+    "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
+    "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
+    "NOT_SEARCHED", "ASSUMED_REGISTRABLE", "SENT", "CIRCULATED", "WARNING", "WARN", "WATCH", "STALE", "DISAGREES",
+    "DIFFERS", "CHANGED", "OFFLINE", "HIGH", "MAJOR", "CONDITIONALLY_APPROVED", "LEGAL", "NOT_ENQUEUED", "UNMAPPED"],
+  bad: ["REJECTED", "DECLINED", "DECLINE", "FAILED", "FAIL", "BREACH", "BREACHED", "OVERDUE", "EXPIRED", "BLOCKED",
+    "FROZEN", "SHORTFALL", "BELOW_HURDLE", "CONFLICTED", "WRITTEN_OFF", "NPA", "STAGE_3", "SEVERE", "CRITICAL", "LOSS",
+    "EXIT", "REMOVED", "INSECURE", "NOT_ELIGIBLE", "DOES_NOT_RECONCILE", "UNREACHABLE"],
+  info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
+    "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
+    "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO"],
+  neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
+    "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW"],
+};
+const TONE_OF: Record<string, Tone> = {};
+for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;
+const warnedStatuses = new Set<string>();
+const normStatus = (status: string) => status.trim().toUpperCase().replace(/[\s-]+/g, "_");
+
+/**
+ * The single status → tone map. Unknown statuses are NEUTRAL (never info) and warn once in dev, so
+ * a missing vocabulary entry is visible rather than silently painted blue. DRAFT is never purple.
+ */
+export function statusTone(status?: string | null): string {
   if (!status) return "";
-  const s = status.toUpperCase();
-  if (["VERIFIED", "APPROVED", "DECIDED", "STANDARD", "STAGE_1", "OK", "STRONG"].includes(s)) return "ok";
-  if (["DECLINED", "REJECTED", "STAGE_3", "SEVERE", "LOSS", "EXIT"].includes(s)) return "bad";
-  if (["PENDING_APPROVAL", "RE_KYC_DUE", "STAGE_2", "HIGH", "ESCALATED", "CONDITIONAL_APPROVE", "OPEN"].includes(s)) return "warn";
-  return "info";
+  const s = normStatus(String(status));
+  const t = TONE_OF[s];
+  if (t) return t;
+  if ((import.meta as any).env?.DEV && !warnedStatuses.has(s)) {
+    warnedStatuses.add(s);
+    // eslint-disable-next-line no-console
+    console.warn(`[ui-contract] status "${s}" is not in the statusTone vocabulary — rendered neutral`);
+  }
+  return "neutral";
 }
 
-export function Button({ children, onClick, kind = "", disabled, busy, title }: {
-  children: React.ReactNode; onClick?: () => void; kind?: string; disabled?: boolean;
+/**
+ * The only way to render a workflow status (contract §5): the enum uppercased with spaces
+ * ("PENDING L1"), toned by statusTone. A context-specific override passes `tone` WITH a comment at
+ * the call site (e.g. inbound-mail RECEIVED is warn "RECEIVED · AWAITING REVIEW").
+ */
+export function StatusChip({ status, label, tone, title }: {
+  status?: string | null; label?: React.ReactNode; tone?: Tone; title?: string;
+}) {
+  if (!status && !label) return <span className="muted">—</span>;
+  const text = label ?? String(status).trim().toUpperCase().replace(/_/g, " ");
+  const t = tone ?? (statusTone(status ?? "") || "neutral");
+  return <span className={`badge status-chip ${t}`} data-status={status ?? undefined} title={title}>{text}</span>;
+}
+
+export type ButtonProps = {
+  children: React.ReactNode; onClick?: () => void;
+  /** default (primary), "ghost", "subtle" or "danger". "primary" / "ok" are legacy (lint button-kinds). */
+  kind?: string; disabled?: boolean;
   busy?: boolean;
   /**
    * Hover text. Worth having on the shared control rather than per-screen: a DISABLED button
@@ -74,9 +163,19 @@ export function Button({ children, onClick, kind = "", disabled, busy, title }: 
    * act on once they know it.
    */
   title?: string;
-}) {
+  /** "sm" replaces the hand-sized inline style={{fontSize:11,padding:'3px 8px'}} buttons. */
+  size?: "sm";
+  /** Defaults to "button" so a Button inside a form never double-submits. */
+  type?: "button" | "submit";
+  ariaLabel?: string;
+  className?: string;
+};
+
+export function Button({ children, onClick, kind = "", disabled, busy, title, size, type = "button", ariaLabel, className }: ButtonProps) {
+  const cls = ["btn", kind, size === "sm" ? "sm" : "", className ?? ""].filter(Boolean).join(" ");
   return (
-    <button className={`btn ${kind}`} onClick={onClick} disabled={disabled || busy} title={title}>
+    <button type={type} className={cls} onClick={onClick} disabled={disabled || busy} title={title}
+      aria-label={ariaLabel} aria-busy={busy || undefined}>
       {busy ? "Working…" : children}
     </button>
   );
@@ -130,43 +229,61 @@ export function EmptyState({ glyph = "◴", title, sub, action }: {
       <div className="empty-glyph" aria-hidden="true">{glyph}</div>
       <div className="empty-title">{title}</div>
       {sub && <div className="empty-sub">{sub}</div>}
-      {action && <div style={{ marginTop: 10 }}>{action}</div>}
+      {action && <div className="empty-action">{action}</div>}
     </div>
   );
 }
 
+/** The shape useAsync returns; AsyncState and ErrorState take it whole. */
+export type AsyncResult<T> = {
+  data: T | null; error: string | null;
+  /** The HTTP status of the failure (undefined for a network failure or no error). */
+  errorStatus?: number;
+  loading: boolean; reload: () => void;
+};
+
 /** Async data hook with a manual refresh trigger. */
-export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): {
-  data: T | null; error: string | null; loading: boolean; reload: () => void;
-} {
+export function useAsync<T>(fn: () => Promise<T>, deps: any[] = []): AsyncResult<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    fn().then((d) => { if (alive) { setData(d); setError(null); } })
-      .catch((e) => { if (alive) setError(e.message); })
+    fn().then((d) => { if (alive) { setData(d); setError(null); setErrorStatus(undefined); } })
+      .catch((e) => { if (alive) { setError(e?.message ?? String(e)); setErrorStatus(typeof e?.status === "number" ? e.status : undefined); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
-  return { data, error, loading, reload };
+  return { data, error, errorStatus, loading, reload };
 }
 
-export function Toast({ msg, onClose }: { msg: { text: string; err?: boolean } | null; onClose: () => void }) {
+export type ToastKind = "ok" | "err" | "sod";
+export type ToastMsg = { text: string; err?: boolean; kind?: ToastKind };
+
+/**
+ * The shell's single toast (contract §6.4: pages call ctx.notify, they do not mount a Toast).
+ * `kind: "sod"` renders a SEGREGATION OF DUTIES prefix and stays 7 s, so a governance refusal
+ * reads as the rule working rather than a 4-second error. The legacy `err` flag still works.
+ */
+export function Toast({ msg, onClose }: { msg: ToastMsg | null; onClose: () => void }) {
+  const kind: ToastKind = msg?.kind ?? (msg?.err ? "err" : "ok");
   useEffect(() => {
-    if (msg) { const t = setTimeout(onClose, 4200); return () => clearTimeout(t); }
-  }, [msg, onClose]);
+    if (msg) { const t = setTimeout(onClose, kind === "sod" ? 7000 : 4200); return () => clearTimeout(t); }
+  }, [msg, onClose, kind]);
   if (!msg) return null;
+  const alerting = kind !== "ok";
   return (
     <div
-      className={`toast ${msg.err ? "err" : ""}`}
-      role={msg.err ? "alert" : "status"}
-      aria-live={msg.err ? "assertive" : "polite"}
+      className={`toast ${kind === "err" ? "err" : kind === "sod" ? "sod" : ""}`}
+      role={alerting ? "alert" : "status"}
+      aria-live={alerting ? "assertive" : "polite"}
     >
+      {kind === "sod" && <><HumanBadge label="SEGREGATION OF DUTIES" />{" "}</>}
       {msg.text}
     </div>
   );
@@ -178,15 +295,74 @@ export function Toast({ msg, onClose }: { msg: { text: string; err?: boolean } |
    action is AI-generated, human-gated, or a deterministic figure that AI never touches. */
 
 export function AiBadge({ label = "AI · ADVISORY" }: { label?: string }) {
-  return <span className="gov-badge ai" title="AI-generated · advisory · non-binding"><span className="gdot" aria-hidden="true" />{label}</span>;
+  return <span className="gov-badge ai" data-lane="ai" title="AI-generated · advisory · non-binding"><span className="gdot" aria-hidden="true" />{label}</span>;
 }
 
 export function HumanBadge({ label = "HUMAN-GATED" }: { label?: string }) {
-  return <span className="gov-badge human" title="Requires a named accountable human"><span className="gdot" aria-hidden="true" />{label}</span>;
+  return <span className="gov-badge human" data-lane="human" title="Requires a named accountable human"><span className="gdot" aria-hidden="true" />{label}</span>;
 }
 
 export function DeterministicBadge({ label = "DETERMINISTIC" }: { label?: string }) {
-  return <span className="gov-badge det" title="Deterministic figure — AI never produces this"><span className="gdot" aria-hidden="true" />{label}</span>;
+  return <span className="gov-badge det" data-lane="det" title="Deterministic figure — AI never produces this"><span className="gdot" aria-hidden="true" />{label}</span>;
+}
+
+/** The honest third state: the producer is not stated by the API. Neutral, never a lane colour. */
+function UnstatedBadge({ label = "PROVENANCE NOT STATED", title }: { label?: string; title?: string }) {
+  return (
+    <span className="gov-badge unstated" data-lane="unstated"
+      title={title ?? "This response does not state whether a model drafted it"}>{label}</span>
+  );
+}
+
+/**
+ * Data admitted from an external feed or connector (registry, bureau, mail, market data, agency
+ * rating) — the SOURCE lane (contract §3.1). `simulated` adds a SimChip; `asOf` is rendered after.
+ */
+export function SourceBadge({ source, simulated, asOf, label }: {
+  source: string; simulated?: boolean; asOf?: string | null; label?: string;
+}) {
+  return (
+    <span className="source-badge-wrap">
+      <span className="gov-badge source" data-lane="source" title={`Admitted from an external source: ${source}`}>
+        <span className="gdot" aria-hidden="true" />{label ?? `SOURCE · ${source.toUpperCase()}`}
+      </span>
+      {simulated && <>{" "}<SimChip /></>}
+      {asOf && <span className="source-asof muted small">as of {fmt.date(asOf)}</span>}
+    </span>
+  );
+}
+
+/** Actor type chip for audit / timeline rows: HUMAN → human lane, AI → AI lane, else neutral. */
+export function ActorTypeChip({ type }: { type?: string | null }) {
+  const t = String(type ?? "").toUpperCase();
+  if (t === "HUMAN") return <HumanBadge label="HUMAN" />;
+  if (t === "AI") return <AiBadge label="AI" />;
+  return <span className="badge neutral">{t || "UNKNOWN"}</span>;
+}
+
+/** Built-in fallback output — no model was called (contract §4.4). */
+export function FallbackBadge({ label = "BUILT-IN FALLBACK · NO MODEL" }: { label?: string }) {
+  return <DeterministicBadge label={label} />;
+}
+
+/**
+ * Parse an actor / extractor stamp into a provenance flag: `ai:…`, `llm…`, `model…` → true;
+ * `engine:…` / `system…` → false; anything else (a bare human name, null) → undefined (NOT STATED).
+ */
+export function provenanceFromActor(by?: string | null): boolean | undefined {
+  const s = String(by ?? "").trim().toLowerCase();
+  if (!s) return undefined;
+  if (s.startsWith("ai:") || s.startsWith("llm") || s.startsWith("model")) return true;
+  if (s.startsWith("engine:") || s.startsWith("engine") || s.startsWith("system")) return false;
+  return undefined;
+}
+
+/** A lane's badge, by lane (used by PageHeader, GovSplit and Notice). */
+function LaneBadge({ lane, label }: { lane: Lane; label: string }) {
+  if (lane === "ai") return <AiBadge label={label} />;
+  if (lane === "human") return <HumanBadge label={label} />;
+  if (lane === "det") return <DeterministicBadge label={label} />;
+  return <span className="gov-badge source" data-lane="source"><span className="gdot" aria-hidden="true" />{label}</span>;
 }
 
 /** A small "● UNCHANGED / PRESERVED" tag for an authoritative figure an AI overlay left untouched. */
@@ -195,22 +371,24 @@ export function Unchanged({ label = "UNCHANGED" }: { label?: string }) {
 }
 
 /**
- * Suggests → human-confirms flow indicator for suggest/confirm screens.
+ * Producer → human-gate flow indicator for suggest/confirm screens.
  *
- * `lane` names WHICH producer the left half is. It defaults to "ai", but a great many
- * suggest→confirm screens in this product are fed by a DETERMINISTIC engine — a parser, a
- * master-data catalogue, a template renderer — that calls no model on the shipped
- * `provider: none` default (several call none under ANY configuration, having no LlmClient
- * at all). Rendering those through the AI lane is the same false claim as an `audit.ai`
- * stamp on a run no model touched, only in the place an RM or an examiner actually reads;
- * note that AiBadge also carries the title "AI-generated · advisory · non-binding", so a
- * relabelled AiBadge would still assert AI to a screen reader and on hover. `lane="deterministic"`
- * renders the left half as a DeterministicBadge so the engine names itself. The HUMAN half is
- * unchanged in both lanes — the human gate is real either way.
+ * `lane` names WHICH producer the left half is: "ai", "det" (alias "deterministic"), "human" (a
+ * human authoring step, e.g. "ANALYST SETS DRIVERS") or "source" (an external feed). There is NO
+ * default lane any more: a bare `<GovFlow ai=… human=…/>` renders the honest PROVENANCE NOT STATED
+ * left half (contract §3.6), because a great many suggest→confirm screens here are fed by a
+ * DETERMINISTIC engine — a parser, a master-data catalogue, a template renderer — that calls no
+ * model on the shipped `provider: none` default, and defaulting those to AI was the same false
+ * claim as an `audit.ai` stamp on a run no model touched. AiBadge also carries the title
+ * "AI-generated · advisory · non-binding", so a relabelled AiBadge would still assert AI to a
+ * screen reader. The deterministic lane renders a DeterministicBadge so the engine names itself.
+ * The HUMAN half is unchanged in every lane — the human gate is real either way.
  */
-export function GovFlow({ ai, human, note, lane = "ai", modelDrafted, aiLabel, engineLabel }:
+export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLabel }:
   {
-    ai: string; human: string; note?: string; lane?: "ai" | "deterministic";
+    ai: string; human: string; note?: string;
+    /** "ai" | "det" | "human" | "source"; "deterministic" is the deprecated alias of "det". */
+    lane?: "ai" | "deterministic" | "det" | "human" | "source";
     /**
      * The run's OWN observation of whether a model drafted this object, when the API exposes it
      * (`llmDrafted`, `aiStatus`, `extractedBy`, …). Pass it on any TWO-BRANCH path and the lane
@@ -228,12 +406,18 @@ export function GovFlow({ ai, human, note, lane = "ai", modelDrafted, aiLabel, e
     /** Left-lane text when it was deterministic (defaults to `ai`). */
     engineLabel?: string;
   }) {
-  const resolved: "ai" | "deterministic" =
-    modelDrafted === true ? "ai" : modelDrafted === false ? "deterministic" : lane;
-  const label = resolved === "deterministic" ? (engineLabel ?? ai) : (aiLabel ?? ai);
+  // The run's own observation wins; then the caller's declared lane; else NOT STATED.
+  const resolved: Lane | "unstated" =
+    modelDrafted === true ? "ai" : modelDrafted === false ? "det" : (normLane(lane) ?? "unstated");
+  const label = resolved === "det" ? (engineLabel ?? ai) : resolved === "ai" ? (aiLabel ?? ai) : ai;
   return (
-    <div className="gov-flow">
-      {resolved === "deterministic" ? <DeterministicBadge label={label} /> : <AiBadge label={label} />}
+    <div className="gov-flow" data-lane={resolved}>
+      {resolved === "det" ? <DeterministicBadge label={label} />
+        : resolved === "ai" ? <AiBadge label={label} />
+        : resolved === "unstated"
+          ? <UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}
+              title="This flow does not state whether a model or an engine produced the left-hand output" />
+          : <LaneBadge lane={resolved} label={label} />}
       {" "}<span className="gov-flow-arrow" aria-hidden="true">→</span> <HumanBadge label={human} />
       {note && <span className="gov-flow-note">{note}</span>}
     </div>
@@ -249,7 +433,7 @@ export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engi
   { modelDrafted?: boolean | null; aiLabel?: string; engineLabel?: string }) {
   if (modelDrafted === true) return <AiBadge label={aiLabel} />;
   if (modelDrafted === false) return <DeterministicBadge label={engineLabel} />;
-  return <span className="gov-badge" title="This response does not state whether a model drafted it">PROVENANCE NOT STATED</span>;
+  return <UnstatedBadge label="PROVENANCE NOT STATED" />;
 }
 
 /** The three-part governance promise, rendered as a slim strip (used in the app shell). */
@@ -265,28 +449,45 @@ export function GovernanceStrip() {
   );
 }
 
+const ADVISORY_LANE_LABEL: Record<Lane, string> = {
+  ai: "AI · ADVISORY", det: "DETERMINISTIC · ADVISORY", human: "HUMAN-AUTHORED · ADVISORY", source: "SOURCE · ADVISORY",
+};
+
 /**
- * The signature governance frame: AI ADVISORY on the left, the AUTHORITATIVE figure
- * on the right marked UNCHANGED. One glance says "AI recommends, humans decide,
- * the figure of record is preserved."
+ * The signature governance frame: the ADVISORY output on the left, the AUTHORITATIVE figure on the
+ * right marked UNCHANGED. Head precedence (contract §3.5): `modelDrafted` (the object's own flag)
+ * → ProvenanceBadge; else `advisoryLane` → that lane's badge; else PROVENANCE NOT STATED. The left
+ * pane's tint follows the resolved lane, so a deterministic engine never sits in a purple pane.
  */
-export function GovSplit({ advisoryLabel, advisory, authLabel, auth, modelDrafted }: {
+export function GovSplit({
+  advisoryLabel, advisory, authLabel, auth, modelDrafted, advisoryLane,
+  authBadgeLabel = "AUTHORITATIVE", unchangedLabel = "UNCHANGED",
+}: {
   advisoryLabel: string; advisory: React.ReactNode; authLabel: string; auth: React.ReactNode;
-  /**
-   * The advisory object's OWN record of whether a model drafted it. Omitted (undefined) keeps the
-   * original AI chip for existing callers; pass it on a two-branch path so the head follows the object.
-   */
+  /** The advisory object's OWN record of whether a model drafted it (true / false). */
   modelDrafted?: boolean | null;
+  /** The declared lane of the advisory pane when the object carries no flag. */
+  advisoryLane?: LaneProp;
+  authBadgeLabel?: string;
+  /** UNCHANGED | PRESERVED | PRICING OF RECORD · PRESERVED | OF RECORD · UNCHANGED | SOURCE DOCUMENT · UNCHANGED */
+  unchangedLabel?: string;
 }) {
+  const lane: Lane | "unstated" =
+    modelDrafted === true ? "ai" : modelDrafted === false ? "det" : (normLane(advisoryLane) ?? "unstated");
   return (
     <div className="gov-split">
-      <div className="gov-pane ai">
-        <div className="gov-pane-head">{modelDrafted === undefined ? <AiBadge /> : <ProvenanceBadge modelDrafted={modelDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />} <span>{advisoryLabel}</span></div>
+      <div className={`gov-pane ${lane}`} data-lane={lane}>
+        <div className="gov-pane-head">
+          {modelDrafted === true || modelDrafted === false
+            ? <ProvenanceBadge modelDrafted={modelDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
+            : lane === "unstated" ? <UnstatedBadge /> : <LaneBadge lane={lane} label={ADVISORY_LANE_LABEL[lane]} />}
+          {" "}<span>{advisoryLabel}</span>
+        </div>
         <div className="gov-pane-body">{advisory}</div>
       </div>
       <div className="gov-arrow" aria-hidden="true">→</div>
       <div className="gov-pane auth">
-        <div className="gov-pane-head"><DeterministicBadge label="AUTHORITATIVE" /> <Unchanged /></div>
+        <div className="gov-pane-head"><DeterministicBadge label={authBadgeLabel} /> <Unchanged label={unchangedLabel} /></div>
         <div className="gov-pane-body">
           <div className="gov-auth-label">{authLabel}</div>
           {auth}
@@ -327,9 +528,20 @@ export type Col<T> = {
    * (Enter commits, Escape / blur cancel).
    */
   editable?: boolean;
+  /** Keep the cell on one line (references, codes, money). */
+  nowrap?: boolean;
 };
 
 export type DataTableProps<T> = {
+  /**
+   * Small fixed breakdown (≤ 12 rows): no toolbar and no pager (contract §8.1). Sorting by
+   * header click still works.
+   */
+  minimal?: boolean;
+  /** Render a skeleton instead of the empty state while the rows load. */
+  loading?: boolean;
+  /** Render the failure instead of the empty state ("No rows" is only true after a good read). */
+  error?: string | null;
   /** Stable id → localStorage key for the column chooser, page size + saved views. */
   id: string;
   columns: Col<T>[];
@@ -384,9 +596,16 @@ function dtStore(key: string, val: unknown) {
   }
 }
 
-export function DataTable<T>({
+export function DataTable<T>(props: DataTableProps<T>) {
+  const { loading, error, rows } = props;
+  if (error) return <div className="dt"><ErrorState what="these rows" error={error} /></div>;
+  if (loading && rows.length === 0) return <div className="dt"><LoadingState rows={3} /></div>;
+  return <DataTableInner {...props} />;
+}
+
+function DataTableInner<T>({
   id, columns, rows, rowKey, onRowClick, initialPageSize = 25, empty, toolbarRight,
-  rowClassName, onCellSave, initialSort,
+  rowClassName, onCellSave, initialSort, minimal,
 }: DataTableProps<T>) {
   const colsKey = `helix.dt.${id}.cols`;
   const sizeKey = `helix.dt.${id}.size`;
@@ -537,7 +756,7 @@ export function DataTable<T>({
   }, [filtered, sort, columns, basis]);
 
   const total = sorted.length;
-  const eff = pageSize === 0 ? (total || 1) : pageSize;
+  const eff = minimal || pageSize === 0 ? (total || 1) : pageSize;
   const pageCount = Math.max(1, Math.ceil(total / eff));
   const safePage = Math.min(page, pageCount - 1);
   const start = safePage * eff;
@@ -596,11 +815,13 @@ export function DataTable<T>({
   };
   const deleteView = (name: string) => setViews((prev) => prev.filter((x) => x.name !== name));
 
-  const alignCls = (c: Col<T>) => (c.align === "right" ? "num" : c.align === "center" ? "dt-center" : "");
+  const alignCls = (c: Col<T>) =>
+    [c.align === "right" ? "num" : c.align === "center" ? "dt-center" : "", c.nowrap ? "nowrap" : ""]
+      .filter(Boolean).join(" ");
 
   return (
-    <div className="dt">
-      <div className="dt-toolbar" ref={toolbarRef}>
+    <div className={`dt${minimal ? " dt-minimal" : ""}`}>
+      {!minimal && <div className="dt-toolbar" ref={toolbarRef}>
         <div className="dt-toolbar-left">
           <div className="dt-search">
             <span className="dt-search-ico" aria-hidden="true">⌕</span>
@@ -657,7 +878,8 @@ export function DataTable<T>({
           <button className="btn subtle dt-btn" onClick={exportCsv}>Export CSV</button>
         </div>
         {toolbarRight && <div className="dt-toolbar-right">{toolbarRight}</div>}
-      </div>
+      </div>}
+      {minimal && toolbarRight && <div className="dt-toolbar"><div className="dt-toolbar-right">{toolbarRight}</div></div>}
 
       {rows.length === 0 ? (
         <div className="dt-empty">{empty ?? <div className="muted">No rows.</div>}</div>
@@ -767,7 +989,7 @@ export function DataTable<T>({
             </table>
           </div>
 
-          <div className="dt-footer">
+          {!minimal && <div className="dt-footer">
             <label className="dt-pagesize">
               <span>Rows</span>
               <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page">
@@ -787,7 +1009,7 @@ export function DataTable<T>({
               <button className="btn subtle dt-btn" aria-label="Next page"
                 disabled={safePage >= pageCount - 1} onClick={() => setPage(Math.min(pageCount - 1, safePage + 1))}>Next</button>
             </div>
-          </div>
+          </div>}
         </>
       )}
     </div>
@@ -1059,35 +1281,71 @@ export function SimChip({ label = "SIMULATED", title }: { label?: string; title?
  * the popover to open leftward for dots that sit near the right screen edge.
  */
 export function InfoDot({ text, title, align = "left" }: { text: React.ReactNode; title?: string; align?: "left" | "right" }) {
-  const [open, setOpen] = useState(false);
+  // pinned = opened by a click (stays until Escape / outside click / re-click); hovered = transient.
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const open = pinned || hovered;
   const popId = useId();
   const wrapRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLSpanElement>(null);
+  // Viewport-clamped fixed position. A CLOSED popover is display:none (it no longer takes part in
+  // layout — the hidden popover was what widened 69 of 74 routes on a phone); an OPEN one is
+  // measured and flipped / clamped so it never leaves the viewport.
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!pinned) return;
     const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setPinned(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setPinned(false); setHovered(false); } };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDoc);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [pinned]);
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return; }
+    const place = () => {
+      const b = btnRef.current?.getBoundingClientRect();
+      const p = popRef.current;
+      if (!b || !p) return;
+      const gutter = 8;
+      const w = p.offsetWidth, h = p.offsetHeight;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      let left = align === "right" ? b.right - w : b.left;
+      left = Math.max(gutter, Math.min(left, vw - w - gutter));
+      let top = b.bottom + 7;
+      if (top + h > vh - gutter && b.top - h - 7 >= gutter) top = b.top - h - 7;
+      setPos({ top, left });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [open, align]);
   return (
-    <span className="info-dot-wrap" ref={wrapRef}>
+    <span className="info-dot-wrap" ref={wrapRef}
+      onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       <button
+        ref={btnRef}
         type="button"
         className="info-dot"
         aria-label={title ? `${title} — more information` : "More information"}
         aria-expanded={open}
         aria-describedby={popId}
-        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
+        onClick={(e) => { e.stopPropagation(); setPinned((o) => !o); }}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
       >
         ⓘ
       </button>
-      <span id={popId} className={"info-dot-pop" + (open ? " open" : "") + (align === "right" ? " right" : "")} role="note">
+      <span id={popId} ref={popRef} role="note"
+        className={"info-dot-pop" + (open ? " open" : "") + (align === "right" ? " right" : "")}
+        // ui-contract: allow inline-style — computed viewport-clamped geometry
+        style={open ? (pos ? { position: "fixed", top: pos.top, left: pos.left } : { position: "fixed", visibility: "hidden", top: 0, left: 0 }) : undefined}>
         {title && <b className="info-dot-pop-title">{title}</b>}
         {text}
       </span>
@@ -1203,6 +1461,7 @@ export function RichText({
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [preview, setPreview] = useState(false);
+  const confirm = useConfirm();
 
   const surround = (before: string, after: string, ph: string) => {
     const ta = taRef.current;
@@ -1238,11 +1497,24 @@ export function RichText({
     });
   };
 
-  const insertLink = () => {
-    const url = window.prompt("Link URL (https://…)");
-    if (!url) return;
-    const href = sanitizeHref(url);
-    if (!href) { window.alert("Only http(s), mailto or relative links are allowed."); return; }
+  // The link URL is captured in the shared confirm dialog (no window.prompt — contract DoD 6).
+  // Only https is accepted here; the selection is restored after the dialog closes.
+  const insertLink = async () => {
+    const ta = taRef.current;
+    const sel = ta ? { start: ta.selectionStart ?? value.length, end: ta.selectionEnd ?? value.length } : null;
+    const res = await confirm({
+      title: "Insert link",
+      confirmLabel: "Insert link",
+      fields: [{
+        name: "url", label: "Link URL", kind: "text", required: true, placeholder: "https://…",
+        validate: (v) => (/^https:\/\/\S+$/i.test(String(v ?? "").trim()) && sanitizeHref(String(v).trim())
+          ? null : "Enter an https:// link"),
+      }],
+    });
+    if (!res) return;
+    const href = sanitizeHref(String(res.url).trim());
+    if (!href) return;
+    if (ta && sel) { ta.selectionStart = sel.start; ta.selectionEnd = sel.end; }
     surround("[", `](${href})`, "link text");
   };
 
@@ -1334,6 +1606,7 @@ export function Select({
 
 export function CodeSelect({
   domain, value, onChange, placeholder, autoSingle = true, disabled, ariaLabel, id, className, filter,
+  applyMasterDefault = true,
 }: {
   domain: string;
   value: string;
@@ -1346,6 +1619,12 @@ export function CodeSelect({
   className?: string;
   /** Optional client-side narrowing (a conditional dropdown); pairs naturally with auto-single. */
   filter?: (code: string, label: string) => boolean;
+  /**
+   * Pre-select the admin-marked CODE_VALUE default on an empty field (default true). Pass false
+   * where an empty value is the HUMAN's declaration — e.g. inbound-mail documentKind, where a
+   * pre-filled kind would be treated as ground truth at 0.99 and suppress review (critic 7).
+   */
+  applyMasterDefault?: boolean;
 }) {
   const values = useCodes(domain);
   const shown = filter ? values.filter((v) => filter(v.code, v.label)) : values;
@@ -1359,7 +1638,7 @@ export function CodeSelect({
   useEffect(() => {
     // Single-option auto-fill is handled by the inner <Select>; here we only apply the admin
     // default when the field is empty and there is a genuine multi-option choice.
-    if (disabled || defaultApplied.current) return;
+    if (disabled || defaultApplied.current || !applyMasterDefault) return;
     if (opts.length <= 1) return;          // wait until the real (loaded) option set is present
     if (value && inList) { defaultApplied.current = true; return; }  // had a value → never override
     if (!value) {
@@ -1881,6 +2160,1044 @@ export function MultiFileInput({
           })}
         </ul>
       )}
+    </div>
+  );
+}
+
+/* ============================================================================================
+   UI CONTRACT FOUNDATION (docs/UI-CONTRACT.md §16). Everything below is what page units code
+   against: shared stores + context hooks, links, the page shell, states, the confirm dialog and
+   useAction, layout primitives, module chips and PendingApprovals.
+   ============================================================================================ */
+
+/* ---------------------------------------------------------------- shared session stores */
+
+type StoreSnap<T> = { data: T | null; error: string | null; errorStatus?: number; loading: boolean; loaded: boolean };
+function makeStore<T>(loader: () => Promise<T>) {
+  const initial: StoreSnap<T> = { data: null, error: null, errorStatus: undefined, loading: false, loaded: false };
+  let snap: StoreSnap<T> = initial;
+  let inflight: Promise<void> | null = null;
+  const listeners = new Set<() => void>();
+  const set = (patch: Partial<StoreSnap<T>>) => { snap = { ...snap, ...patch }; listeners.forEach((l) => l()); };
+  return {
+    get: () => snap,
+    subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+    load: (force = false): Promise<void> => {
+      if (inflight) return inflight;
+      if (snap.loaded && !force) return Promise.resolve();
+      set({ loading: true });
+      inflight = loader()
+        .then((d) => set({ data: d, error: null, errorStatus: undefined, loading: false, loaded: true }))
+        .catch((e: any) => set({ error: e?.message ?? String(e), errorStatus: typeof e?.status === "number" ? e.status : undefined, loading: false, loaded: true }))
+        .finally(() => { inflight = null; });
+      return inflight;
+    },
+  };
+}
+const dealsStore = makeStore<any[]>(() => origination.list());
+const counterpartiesStore = makeStore<any[]>(() => counterpartyApi.list());
+const syndicatedStore = makeStore<any[]>(() => syndication.deals());
+
+function useStore<T>(store: ReturnType<typeof makeStore<T>>) {
+  const snap = useSyncExternalStore(store.subscribe, store.get, store.get);
+  useEffect(() => { store.load(); }, [store]);
+  return snap;
+}
+
+/** Invalidate the session deal cache (after "+ New deal", an IP-note conversion, …). */
+export function reloadDeals(): Promise<void> { return dealsStore.load(true); }
+/** Invalidate the session counterparty cache (after onboarding a counterparty). */
+export function reloadCounterparties(): Promise<void> { return counterpartiesStore.load(true); }
+/** Called by the shell's setDeal: a ref the cache does not know triggers a refetch (critic 35). */
+export function ensureDealInCache(ref?: string): void {
+  if (!ref) return;
+  const s = dealsStore.get();
+  if (s.loaded && !s.loading && !(s.data ?? []).some((d) => d?.reference === ref)) dealsStore.load(true);
+}
+
+/** Every deal (session-cached, shared by every DealContextBar). reload() invalidates the cache. */
+export function useDeals(): { deals: any[]; loading: boolean; error: string | null; errorStatus?: number; reload: () => void } {
+  const s = useStore(dealsStore);
+  return { deals: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, errorStatus: s.errorStatus, reload: () => { reloadDeals(); } };
+}
+
+/** Every counterparty (session-cached). */
+export function useCounterparties(): { counterparties: any[]; loading: boolean; error: string | null; reload: () => void } {
+  const s = useStore(counterpartiesStore);
+  return { counterparties: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, reload: () => { reloadCounterparties(); } };
+}
+
+/** References of SYNDICATION-structured deals + the predicate DealContextBar's dealFilter takes. */
+export function useSyndicatedDeals(): { refs: ReadonlySet<string>; loading: boolean; error: string | null; filter: (d: any) => boolean; label: string } {
+  const s = useStore(syndicatedStore);
+  const refs = useMemo(() => new Set<string>((s.data ?? []).map((d: any) => d?.reference).filter(Boolean)), [s.data]);
+  const filter = useCallback((d: any) => isSyndicatedDeal(d, refs), [refs]);
+  return { refs, loading: s.loading || !s.loaded, error: s.error, filter, label: SYNDICATED_LABEL };
+}
+
+/**
+ * The active deal (contract §2.1). `deal` comes from the shared cache, or from a single fetch when
+ * the ref is not cached yet (a deal created this session) — which then refreshes the cache.
+ * errorStatus 404 means "Deal <ref> not found". setRef is ctx.setDeal.
+ */
+export function useDeal(): { ref?: string; deal: any | null; loading: boolean; error: string | null; errorStatus?: number; setRef: (ref?: string) => void } {
+  const { ref, setDeal } = useApp();
+  const { deals, loading: listLoading } = useDeals();
+  const found = ref ? deals.find((d) => d?.reference === ref) : undefined;
+  const needSingle = !!ref && !found && !listLoading;
+  const single = useAsync<any>(() => (needSingle ? origination.get(ref!) : Promise.resolve(null)), [ref, needSingle]);
+  const refetched = useRef<string | null>(null);
+  useEffect(() => {
+    if (ref && single.data && !found && refetched.current !== ref) { refetched.current = ref; reloadDeals(); }
+  }, [ref, single.data, found]);
+  const deal = found ?? (needSingle ? single.data : null) ?? null;
+  return {
+    ref, deal,
+    loading: !!ref && !deal && (listLoading || single.loading),
+    error: deal ? null : (needSingle ? single.error : null),
+    errorStatus: deal ? undefined : (needSingle ? single.errorStatus : undefined),
+    setRef: setDeal,
+  };
+}
+
+/**
+ * The active counterparty (contract §2.3): ctx.cp when set explicitly, else derived from the
+ * active deal's counterpartyRef. Matches on reference or numeric id.
+ */
+export function useCounterparty(): { cpRef?: string; cp: any | null; loading: boolean; error: string | null; setCp: (cp?: string) => void; derivedFromDeal: boolean } {
+  const { cp: explicit, setCounterparty } = useApp();
+  const { deal } = useDeal();
+  const { counterparties, loading, error } = useCounterparties();
+  const derived = !explicit && deal?.counterpartyRef ? String(deal.counterpartyRef) : undefined;
+  const cpRef = explicit ?? derived;
+  const cp = cpRef ? counterparties.find((c) => c?.reference === cpRef || String(c?.id) === cpRef) ?? null : null;
+  return { cpRef, cp, loading: !!cpRef && !cp && loading, error, setCp: setCounterparty, derivedFromDeal: !!derived };
+}
+
+/** The book filter channel (contract §2.5): [filter, setFilter]. Never touches the active deal. */
+export function useFilter(): [string | undefined, (f?: string) => void] {
+  const { filter, setFilter } = useApp();
+  return [filter, setFilter];
+}
+
+/**
+ * The focus channel (contract §2.6). Returns the text after the first `<kind>:` of a pending
+ * focus, once — the pending focus is then consumed so a reload or a later nav does not re-apply
+ * it. `onFocus` fires every time a new focus of this kind arrives (even the same value twice).
+ * A focused record that belongs to another deal: call ctx.setDeal(record's deal) FIRST, then
+ * select it; focus wins over auto-select; an unknown id renders Notice warn "Record <id> not found".
+ */
+export function useFocus(kind: string, onFocus?: (value: string) => void): string | undefined {
+  const { focus, focusSeq, consumeFocus } = useApp();
+  const prefix = `${kind}:`;
+  const parse = (f?: string) => (f && f.startsWith(prefix) ? f.slice(prefix.length) : undefined);
+  const [val, setVal] = useState<string | undefined>(() => parse(focus));
+  const seen = useRef<number | null>(null);
+  const cb = useRef(onFocus);
+  cb.current = onFocus;
+  useEffect(() => {
+    const v = parse(focus);
+    if (v === undefined || seen.current === focusSeq) return;
+    seen.current = focusSeq;
+    setVal(v);
+    cb.current?.(v);
+    consumeFocus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, focusSeq, kind]);
+  return val;
+}
+
+/** True unless AI Governance has switched the capability off (empty map = all on). */
+export function useAiCapability(key: string): boolean {
+  const { aiEnabled } = useApp();
+  return aiEnabled[key] !== false;
+}
+
+/** True when the current identity may open the screen (wholly-AI gate + role scope). */
+export function useCanOpen(view: string): boolean {
+  const ctx = useApp();
+  return canOpen(view, ctx);
+}
+
+/* ---------------------------------------------------------------- links */
+
+/**
+ * Any copy that names another screen (contract §13.1). Renders <a class="navlink" href="#/…">
+ * so it can be opened in a new tab; a plain click navigates in place via ctx.nav. Renders null
+ * when the identity cannot open the screen, unless `showDisabled` (muted text with the reason).
+ * `deal` undefined carries the active deal.
+ */
+export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, children, className }: {
+  to: string; deal?: string; opts?: NavOpts; kind?: "link" | "chip" | "button";
+  title?: string; showDisabled?: boolean; children: React.ReactNode; className?: string;
+}) {
+  const ctx = useApp();
+  if (!canOpen(to, ctx)) {
+    if (!showDisabled) return null;
+    const reason = cannotOpenReason(to, ctx);
+    return <span className="navlink disabled" title={reason}>{children} <span className="small">({reason})</span></span>;
+  }
+  const href = buildHash(to, deal ?? ctx.ref, opts);
+  const cls = ["navlink", kind === "chip" ? "navlink-chip" : kind === "button" ? "btn ghost sm navlink-btn" : "", className ?? ""]
+    .filter(Boolean).join(" ");
+  return (
+    <a className={cls} href={href} title={title ?? screenMeta(to)?.label}
+      onClick={(e) => {
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        ctx.nav(to, deal, opts);
+      }}>
+      {children}
+    </a>
+  );
+}
+
+/**
+ * A reference to another record (contract §13.1): routed by routeFor(type, id) to the screen that
+ * resolves it, keeping the record's identity as focus. Falls back to a plain .ref span when the
+ * type has no screen or the identity cannot open it.
+ */
+export function SubjectLink({ type, id, label, deal, title }: {
+  type: string; id: string | number; label?: React.ReactNode; deal?: string; title?: string;
+}) {
+  const ctx = useApp();
+  const text = <span className="ref">{label ?? String(id)}</span>;
+  const route = routeFor(type, id, { deal });
+  if (!route || !canOpen(route.view, ctx)) return text;
+  return <NavLink to={route.view} deal={route.ref} opts={route.opts} title={title}>{text}</NavLink>;
+}
+
+/* ---------------------------------------------------------------- states */
+
+/** Loading skeleton with aria-busy — never empty-state copy while loading (contract §6.1). */
+export function LoadingState({ label = "Loading", rows = 3 }: { label?: string; rows?: number }) {
+  return (
+    <div className="loading-state" aria-busy="true" aria-live="polite">
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: Math.max(1, rows) }, (_, i) => <div key={i} className="skeleton" />)}
+    </div>
+  );
+}
+
+const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (person|human|actor|user)|cannot (approve|confirm|verify|decide|review|accept|apply) (your|their|its) own|≠/i;
+
+/**
+ * A governance refusal (403) rendered as the rule working (contract §7.5): HumanBadge
+ * SEGREGATION OF DUTIES when the refusal is SoD (or `rule` is given), else NOT AUTHORISED.
+ */
+export function RefusalNotice({ message, rule, kind }: { message: string; rule?: string; kind?: "sod" | "authority" }) {
+  const sod = kind ? kind === "sod" : (!!rule || SOD_TEXT.test(message || ""));
+  return (
+    <div className="notice gate refusal" role="alert">
+      <div className="notice-head">
+        <HumanBadge label={sod ? "SEGREGATION OF DUTIES" : "NOT AUTHORISED"} />
+        {rule && <span className="badge neutral">SoD · {rule}</span>}
+      </div>
+      <div className="notice-body">{message}</div>
+    </div>
+  );
+}
+
+/**
+ * A failed primary read (contract §6.1): 403 → RefusalNotice; 502/503/504 → service-unreachable
+ * copy; otherwise "Couldn't load <what>" with the server message and Retry.
+ */
+export function ErrorState({ what, error, status, onRetry }: {
+  what: string; error: string | null | undefined; status?: number; onRetry?: () => void;
+}) {
+  if (status === 403) return <RefusalNotice message={error || `You are not authorised to see ${what}`} />;
+  const unreachable = status === 502 || status === 503 || status === 504;
+  return (
+    <div className="notice notice-err error-state" role="alert">
+      <div className="notice-title">Couldn&apos;t load {what}</div>
+      <div className="notice-body">
+        {unreachable ? `The service behind ${what} is unreachable right now. ` : ""}
+        {status === 409 ? "It changed since you loaded it. " : ""}
+        {error || "The request failed."}
+      </div>
+      {onRetry && <div className="notice-actions"><Button kind="ghost" size="sm" onClick={onRetry}>Retry</Button></div>}
+    </div>
+  );
+}
+
+/** An optional enrichment that could not be read (contract §6.2) — never a silent blank. */
+export function DegradedNotice({ source, error, children }: { source: string; error?: string | null; children?: React.ReactNode }) {
+  return (
+    <div className="notice notice-warn degraded" role="status">
+      <b>{source} unavailable</b> — {children ?? "this section is not shown"}
+      {error && <span className="muted small"> ({error})</span>}
+    </div>
+  );
+}
+
+/**
+ * The one way to render a primary read (contract §6.1). Loading → skeleton; 401 → nothing (the
+ * shell handles it); 403 → RefusalNotice; 404 with notFoundIsEmpty → the empty state; 409 →
+ * conflict notice; any other failure → ErrorState with Retry; empty → EmptyState whose action
+ * links to the resolving screen. "None exists" is only ever claimed after a good read.
+ */
+export function AsyncState<T>({ q, what, isEmpty, empty, notFoundIsEmpty, children }: {
+  q: AsyncResult<T>; what: string;
+  isEmpty?: (data: T) => boolean;
+  empty?: { title: string; sub?: string; action?: React.ReactNode; glyph?: string };
+  notFoundIsEmpty?: boolean;
+  children: (data: T) => React.ReactNode;
+}) {
+  const emptyNode = empty ? <EmptyState glyph={empty.glyph} title={empty.title} sub={empty.sub} action={empty.action} /> : null;
+  if (q.loading && q.data == null) return <LoadingState label={`Loading ${what}`} />;
+  if (q.error) {
+    if (q.errorStatus === 404 && notFoundIsEmpty) return emptyNode;
+    if (q.errorStatus === 401) return null;
+    if (q.errorStatus === 409) {
+      return <Notice kind="warn" title={`${what} changed since you loaded it`}>{q.error} <Button kind="ghost" size="sm" onClick={q.reload}>Reload</Button></Notice>;
+    }
+    return <ErrorState what={what} error={q.error} status={q.errorStatus} onRetry={q.reload} />;
+  }
+  if (q.data == null || (isEmpty && isEmpty(q.data))) return emptyNode;
+  return <>{children(q.data)}</>;
+}
+
+/* ---------------------------------------------------------------- layout primitives */
+
+const NOTICE_LANE_LABEL: Record<Lane, string> = { ai: "AI · ADVISORY", human: "HUMAN-GATED", det: "DETERMINISTIC", source: "SOURCE" };
+
+/**
+ * An inline notice (contract §10.3 — replaces .gate, the page-local *-note classes and inline
+ * alert boxes). kind "gate" is the only producer of the legacy .gate look.
+ */
+export function Notice({ kind = "info", lane, laneLabel, title, children, role }: {
+  kind?: "gate" | "info" | "warn" | "err" | "ok"; lane?: LaneProp; laneLabel?: string;
+  title?: React.ReactNode; children?: React.ReactNode; role?: string;
+}) {
+  const l = normLane(lane);
+  return (
+    <div className={`notice notice-${kind}${kind === "gate" ? " gate" : ""}`}
+      role={role ?? (kind === "err" ? "alert" : undefined)}>
+      {(l || title) && (
+        <div className="notice-head">
+          {l && <LaneBadge lane={l} label={laneLabel ?? NOTICE_LANE_LABEL[l]} />}
+          {title && <span className="notice-title">{title}</span>}
+        </div>
+      )}
+      {children != null && <div className="notice-body">{children}</div>}
+    </div>
+  );
+}
+
+/** Inset grouping inside a Card — never a Card inside a Card (contract §1.9). */
+export function Panel({ title, right, children, className }: {
+  title?: React.ReactNode; right?: React.ReactNode; children: React.ReactNode; className?: string;
+}) {
+  return (
+    <div className={`panel${className ? " " + className : ""}`}>
+      {(title || right) && <div className="panel-head"><div className="panel-title">{title}</div>{right}</div>}
+      {children}
+    </div>
+  );
+}
+
+/** Stat row: auto-fit minmax(170px,1fr), 2-up on a phone. */
+export function StatGrid({ children }: { children: React.ReactNode }) {
+  return <div className="stat-grid">{children}</div>;
+}
+
+/** Key/value facts (contract §8.2) as a keyed div.kv — never table.kv. */
+export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.ReactNode, React.ReactNode]>; keyPrefix?: string }) {
+  return (
+    <div className="kv">
+      {items.map(([k, v], i) => (
+        <React.Fragment key={`${keyPrefix}-${i}`}>
+          <div className="k">{k}</div>
+          <div className="v">{v}</div>
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** A progress bar (quorum, coverage, confidence). `value` of `max` (default 1). */
+export function Progress({ value, max = 1, tone, label }: { value: number; max?: number; tone?: "ok" | "warn" | "bad" | "info"; label?: React.ReactNode }) {
+  const safeMax = max > 0 ? max : 1;
+  const pct = Math.max(0, Math.min(100, ((Number(value) || 0) / safeMax) * 100));
+  return (
+    <div className="progress-wrap">
+      <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={Number(value) || 0}
+        aria-label={typeof label === "string" ? label : undefined}>
+        {/* ui-contract: allow inline-style — data-driven bar width */}
+        <div className={`progress-fill${tone ? " " + tone : ""}`} style={{ width: `${pct}%` }} />
+      </div>
+      {label != null && <span className="progress-label small muted">{label}</span>}
+    </div>
+  );
+}
+
+/** The only sanctioned horizontal scroll container for a raw table (with an edge-shadow cue). */
+export function TableScroll({ children }: { children: React.ReactNode }) {
+  return <div className="table-scroll">{children}</div>;
+}
+
+function cssToken(name: string): string {
+  try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); } catch { return ""; }
+}
+function frameDoc(html: string): string {
+  const paper = cssToken("--paper"), ink = cssToken("--ink"), font = cssToken("--font-sans");
+  const style = `<style>html,body{margin:0}body{padding:18px 22px;${paper ? `background:${paper};` : ""}${ink ? `color:${ink};` : ""}`
+    + `${font ? `font-family:${font};` : ""}font-size:13px;line-height:1.55}a{pointer-events:none}img{max-width:100%}`
+    + `table{border-collapse:collapse;max-width:100%}td,th{padding:4px 6px}</style>`;
+  const head = `<meta charset="utf-8"><base target="_blank">${style}`;
+  if (/<head[\s>]/i.test(html)) return html.replace(/<head([^>]*)>/i, `<head$1>${head}`);
+  if (/<html[\s>]/i.test(html)) return html.replace(/<html([^>]*)>/i, `<html$1><head>${head}</head>`);
+  return `<!doctype html><html><head>${head}</head><body>${html}</body></html>`;
+}
+
+/**
+ * Server HTML (proposal, sanction letter, document preview, notification body) renders ONLY here
+ * (contract §9.5; dangerouslySetInnerHTML is forbidden). A sandboxed iframe: `allow-same-origin`
+ * with NO allow-scripts, so scripts stay inert while the parent can measure the height and call
+ * print() on it (critic correction 10; `allow-modals` is what lets print() run). Height =
+ * min(scrollHeight, maxHeight), re-measured on load, with internal scrolling past that. Links get
+ * target=_blank rel=noopener and are inert. The ref is the iframe: ref.current?.contentWindow?.print().
+ */
+export const DocumentFrame = forwardRef<HTMLIFrameElement, { html: string; title: string; maxHeight?: number; className?: string }>(
+  function DocumentFrame({ html, title, maxHeight = 560, className }, ref) {
+    const inner = useRef<HTMLIFrameElement | null>(null);
+    const [height, setHeight] = useState(160);
+    const srcDoc = useMemo(() => frameDoc(html || ""), [html]);
+    const setRefs = (el: HTMLIFrameElement | null) => {
+      inner.current = el;
+      if (typeof ref === "function") ref(el); else if (ref) (ref as React.MutableRefObject<HTMLIFrameElement | null>).current = el;
+    };
+    const measure = () => {
+      const doc = inner.current?.contentDocument;
+      if (!doc) return;
+      doc.querySelectorAll("a").forEach((a) => { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener noreferrer"); });
+      const h = Math.max(doc.documentElement?.scrollHeight ?? 0, doc.body?.scrollHeight ?? 0);
+      if (h > 0) setHeight(Math.min(h + 2, maxHeight));
+    };
+    return (
+      // ui-contract: allow inline-style — measured document height
+      <iframe ref={setRefs} title={title} className={`doc-frame${className ? " " + className : ""}`}
+        sandbox="allow-same-origin allow-modals" srcDoc={srcDoc} onLoad={measure} style={{ height }} />
+    );
+  },
+);
+
+/** Print a DocumentFrame (its iframe element). */
+export function printDocumentFrame(frame: HTMLIFrameElement | null | undefined): void {
+  try { frame?.contentWindow?.focus(); frame?.contentWindow?.print(); } catch { /* sandboxed or detached */ }
+}
+
+/* ---------------------------------------------------------------- confirm dialog */
+
+export type AskField = {
+  name: string;
+  label: string;
+  /** text (default) | textarea | number | date (DatePicker, ISO) | select (Select, no master default) | checkbox */
+  kind?: "text" | "textarea" | "number" | "date" | "select" | "checkbox";
+  /** On a checkbox, required means it must be TICKED (e.g. the CAD limit-release attestations). */
+  required?: boolean;
+  options?: SelectOption[];
+  hint?: string;
+  /** Prefill. Never prefill an amount on a write to a record (lint no-canned-payload). */
+  initial?: string | boolean;
+  min?: number | string;
+  max?: number | string;
+  placeholder?: string;
+  /** Extra validation; return the error text or null. */
+  validate?: (value: string | boolean, all: AskResult) => string | null;
+};
+export type AskSpec = {
+  title: string;
+  body?: React.ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  /** "danger" for destructive acts; "default" otherwise. */
+  tone?: "default" | "danger";
+  fields?: AskField[];
+  wide?: boolean;
+};
+/** checkbox → boolean; number → the string as typed; date → ISO YYYY-MM-DD; others → string. */
+export type AskResult = Record<string, string | boolean>;
+
+type AskRequest = { id: number; spec: AskSpec; resolve: (r: AskResult | null) => void };
+const askStore = (() => {
+  let queue: AskRequest[] = [];
+  let seq = 0;
+  const listeners = new Set<() => void>();
+  const emit = () => listeners.forEach((l) => l());
+  return {
+    current: () => queue[0] ?? null,
+    subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+    push: (spec: AskSpec) => new Promise<AskResult | null>((resolve) => { queue = [...queue, { id: ++seq, spec, resolve }]; emit(); }),
+    settle: (id: number, r: AskResult | null) => {
+      const req = queue.find((q) => q.id === id);
+      queue = queue.filter((q) => q.id !== id);
+      emit();
+      req?.resolve(r);
+    },
+  };
+})();
+
+/**
+ * Ask a human before a governed write (contract §7.2). Resolves the typed values, or null when
+ * cancelled — the caller must then send NO request. Requires <ConfirmHost/> (mounted by App).
+ */
+export function useConfirm(): (spec: AskSpec) => Promise<AskResult | null> {
+  return useCallback((spec: AskSpec) => askStore.push(spec), []);
+}
+
+function fieldError(f: AskField, v: string | boolean, all: AskResult): string | null {
+  const kind = f.kind ?? "text";
+  if (kind === "checkbox") {
+    if (f.required && v !== true) return "Tick to confirm";
+    return f.validate ? f.validate(v, all) : null;
+  }
+  const s = String(v ?? "").trim();
+  if (f.required && !s) return `${f.label} is required`;
+  if (s && kind === "number") {
+    const n = Number(s);
+    if (!Number.isFinite(n)) return "Enter a valid number";
+    if (f.min != null && n < Number(f.min)) return `Must be at least ${f.min}`;
+    if (f.max != null && n > Number(f.max)) return `Must be at most ${f.max}`;
+  }
+  if (s && kind === "date") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "Pick a date";
+    if (f.min != null && s < String(f.min)) return `On or after ${fmt.date(String(f.min))}`;
+    if (f.max != null && s > String(f.max)) return `On or before ${fmt.date(String(f.max))}`;
+  }
+  if (s && (kind === "text" || kind === "textarea")) {
+    if (f.min != null && s.length < Number(f.min)) return `At least ${f.min} characters`;
+    if (f.max != null && s.length > Number(f.max)) return `At most ${f.max} characters`;
+  }
+  return f.validate ? f.validate(v, all) : null;
+}
+
+function ConfirmDialog({ spec, onDone }: { spec: AskSpec; onDone: (r: AskResult | null) => void }) {
+  const fields = spec.fields ?? [];
+  const [values, setValues] = useState<AskResult>(() => {
+    const init: AskResult = {};
+    for (const f of fields) init[f.name] = f.kind === "checkbox" ? f.initial === true : String(f.initial ?? "");
+    return init;
+  });
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const errors = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const f of fields) { const e = fieldError(f, values[f.name], values); if (e) out[f.name] = e; }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values]);
+  const valid = Object.keys(errors).length === 0;
+  const set = (name: string, v: string | boolean) => { setValues((p) => ({ ...p, [name]: v })); setTouched((t) => ({ ...t, [name]: true })); };
+  const submit = () => {
+    if (!valid) { setTouched(Object.fromEntries(fields.map((f) => [f.name, true]))); return; }
+    const out: AskResult = {};
+    for (const f of fields) out[f.name] = f.kind === "checkbox" ? values[f.name] === true : String(values[f.name] ?? "").trim();
+    onDone(out);
+  };
+  return (
+    <Modal title={spec.title} onClose={() => onDone(null)} wide={spec.wide}
+      footer={<>
+        <Button kind="subtle" onClick={() => onDone(null)}>{spec.cancelLabel ?? "Cancel"}</Button>
+        <Button kind={spec.tone === "danger" ? "danger" : ""} disabled={!valid} onClick={submit}>{spec.confirmLabel ?? "Confirm"}</Button>
+      </>}>
+      {spec.body != null && <div className="ask-body">{spec.body}</div>}
+      {fields.map((f) => {
+        const err = touched[f.name] ? errors[f.name] ?? null : null;
+        const kind = f.kind ?? "text";
+        const v = values[f.name];
+        if (kind === "checkbox") {
+          return (
+            <div key={f.name} className={`ask-check${err ? " has-error" : ""}`}>
+              <label>
+                <input type="checkbox" checked={v === true} onChange={(e) => set(f.name, e.target.checked)} />
+                <span>{f.label}{f.required && <span className="req" aria-hidden="true"> *</span>}</span>
+              </label>
+              {err ? <span className="field-error" role="alert">{err}</span> : f.hint && <span className="field-hint">{f.hint}</span>}
+            </div>
+          );
+        }
+        return (
+          <Field key={f.name} label={f.label} required={f.required} hint={f.hint} error={err}>
+            {kind === "textarea" ? (
+              <textarea rows={3} value={String(v ?? "")} placeholder={f.placeholder}
+                onChange={(e) => set(f.name, e.target.value)} />
+            ) : kind === "date" ? (
+              <DatePicker value={String(v ?? "")} onChange={(x) => set(f.name, x)} ariaLabel={f.label}
+                min={f.min != null ? String(f.min) : undefined} max={f.max != null ? String(f.max) : undefined} />
+            ) : kind === "select" ? (
+              <Select value={String(v ?? "")} onChange={(x) => set(f.name, x)} options={f.options ?? []}
+                placeholder={f.placeholder ?? "Select…"} autoSingle={false} ariaLabel={f.label} />
+            ) : (
+              <input type={kind === "number" ? "number" : "text"} value={String(v ?? "")} placeholder={f.placeholder}
+                min={kind === "number" && f.min != null ? Number(f.min) : undefined}
+                max={kind === "number" && f.max != null ? Number(f.max) : undefined}
+                onChange={(e) => set(f.name, e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} />
+            )}
+          </Field>
+        );
+      })}
+    </Modal>
+  );
+}
+
+/** Mounted ONCE by App; renders the pending useConfirm() dialog. */
+export function ConfirmHost() {
+  const cur = useSyncExternalStore(askStore.subscribe, askStore.current, askStore.current);
+  if (!cur) return null;
+  return <ConfirmDialog key={cur.id} spec={cur.spec} onDone={(r) => askStore.settle(cur.id, r)} />;
+}
+
+/* ---------------------------------------------------------------- actions */
+
+export type RunOpts<T> = {
+  success?: string | ((r: T) => string);
+  reload?: () => void;
+  /** Ask first; the typed values are passed to fn. Cancel sends NO request. */
+  confirm?: AskSpec;
+  onDone?: (r: T) => void;
+  onError?: (e: any) => void;
+  /** Override the 409 copy (e.g. "A newer revaluation exists — apply that one"). */
+  conflict?: string | ((serverMessage: string) => string);
+};
+export type RunFn = <T>(fn: (input?: AskResult) => Promise<T>, opts?: RunOpts<T>) => Promise<T | undefined>;
+
+/**
+ * Every write runs through this (contract §7.1). With opts.confirm the dialog opens first; on
+ * cancel it returns undefined and issues no request; on confirm fn(values) runs — the confirm
+ * values are the ONLY source of reason / note fields (critic correction 8). 403 → a 7 s
+ * SEGREGATION OF DUTIES toast plus `refusal` for an inline <RefusalNotice/>; 409 → conflict copy;
+ * any other failure → an error toast. Success → notify(success), then reload(), then onDone(r).
+ */
+export function useAction(): { run: RunFn; busy: boolean; refusal: string | null; clearRefusal: () => void } {
+  const { notify } = useApp();
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const run = useCallback(async function run<T>(fn: (input?: AskResult) => Promise<T>, opts: RunOpts<T> = {}): Promise<T | undefined> {
+    if (busyRef.current) return undefined;
+    let input: AskResult | undefined;
+    if (opts.confirm) {
+      const r = await confirm(opts.confirm);
+      if (!r) return undefined;
+      input = r;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const r = await fn(input);
+      const msg = typeof opts.success === "function" ? opts.success(r) : opts.success;
+      if (msg) notify(msg, "ok");
+      opts.reload?.();
+      opts.onDone?.(r);
+      return r;
+    } catch (e: any) {
+      const m = String(e?.message || "Request failed");
+      if (e?.status === 403) {
+        setRefusal(m);
+        notify(m, "sod");
+      } else if (e?.status === 409) {
+        const c = opts.conflict;
+        notify(c ? (typeof c === "function" ? c(m) : c) : `Already decided / changed since you loaded it — reload. (${m})`, "err");
+      } else {
+        notify(m, "err");
+      }
+      opts.onError?.(e);
+      return undefined;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }, [confirm, notify]) as RunFn;
+  return { run, busy, refusal, clearRefusal: useCallback(() => setRefusal(null), []) };
+}
+
+/**
+ * An action button with a client-side SoD / precondition pre-check (contract §7.4). Disabled when
+ * !allowed, with the reason as VISIBLE text (.gate-reason), not only a tooltip. The server stays
+ * authoritative — a GateButton never grants anything.
+ */
+export function GateButton({ allowed, reason, ...rest }: ButtonProps & { allowed: boolean; reason?: string | null }) {
+  return (
+    <span className={`gate-btn${allowed ? "" : " blocked"}`}>
+      <Button {...rest} disabled={!allowed || rest.disabled} title={!allowed && reason ? reason : rest.title} />
+      {!allowed && reason && <span className="gate-reason">{reason}</span>}
+    </span>
+  );
+}
+
+/* ---------------------------------------------------------------- built-in modules (contract §4) */
+
+export type ModuleName = "FinExtract" | "Auto-scoring" | "AI CAM";
+export type ModuleStatusValue = { available: boolean; message?: string; clientCallsAModel?: boolean } | null | undefined;
+
+/**
+ * The module's status chip for the host Card's right slot (contract §4.2): "<MODULE> · ONLINE",
+ * "<MODULE> OFFLINE · BUILT-IN FALLBACK" or "<MODULE> STATUS UNKNOWN"; clientCallsAModel === false
+ * adds "MODULE CLIENT · SCRIPTED · NO MODEL" (critic correction 16).
+ */
+export function ModuleStatus({ module, status }: { module: ModuleName | string; status: ModuleStatusValue }) {
+  const M = module.toUpperCase();
+  if (status == null) {
+    return <span className="badge neutral nowrap module-status" title="The module's status could not be read">{M} STATUS UNKNOWN</span>;
+  }
+  return (
+    <span className="module-status-wrap">
+      {status.available
+        ? <span className="badge ok nowrap module-status" title={status.message}>{M} · ONLINE</span>
+        : <span className="badge warn nowrap module-status" title={status.message}>{M} OFFLINE · BUILT-IN FALLBACK</span>}
+      {status.clientCallsAModel === false && (
+        <span className="badge neutral nowrap" title="The module client is scripted in this deployment — it calls no model">
+          MODULE CLIENT · SCRIPTED · NO MODEL
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The module run's flow (contract §4.3): "<MODULE> <VERB> · MODEL CALLED" / "· NO MODEL CALLED"
+ * from the run's own flag. Returns null before a run is READY (modelCalled undefined); null renders
+ * the NOT STATED left half.
+ */
+export function ModuleFlow({ module, verb, modelCalled, human, note }: {
+  module: ModuleName | string; verb: string; modelCalled?: boolean | null; human: string; note?: string;
+}) {
+  if (modelCalled === undefined) return null;
+  const base = `${module.toUpperCase()} ${verb.toUpperCase()}`;
+  return (
+    <GovFlow ai={base} aiLabel={`${base} · MODEL CALLED`} engineLabel={`${base} · NO MODEL CALLED`}
+      modelDrafted={modelCalled} human={human} note={note} />
+  );
+}
+
+/* ---------------------------------------------------------------- context bars */
+
+const dealItem = (d: any, note?: string): EntityPickerItem => ({
+  id: d.reference, label: d.reference, sublabel: d.counterpartyName ?? undefined,
+  meta: note ? `${d.status ?? ""} · ${note}` : (d.status ?? undefined),
+});
+
+/**
+ * The one deal picker (contract §2.2): EntityPicker labelled "Deal" over every deal, recent first;
+ * onChange → ctx.setDeal. Facts + Deal Workspace / Customer-360 links beside it. With `filter`, an
+ * ineligible active deal is SAID so — the active deal is never silently replaced or auto-picked.
+ * Registers itself while mounted so the topbar hides its deal chip.
+ */
+export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
+  filter?: (d: any) => boolean; filterLabel?: string; label?: string;
+}) {
+  const ctx = useApp();
+  const { registerDealBar } = ctx;
+  useEffect(() => registerDealBar(), [registerDealBar]);
+  const { deals, loading, error } = useDeals();
+  const { deal } = useDeal();
+  const eligible = !deal || !filter || filter(deal);
+  const items = useMemo(() => {
+    const list = (filter ? deals.filter((d) => filter(d)) : deals).map((d) => dealItem(d));
+    if (deal && !list.some((i) => i.id === deal.reference)) list.unshift(dealItem(deal, eligible ? undefined : "not eligible here"));
+    return list;
+  }, [deals, filter, deal, eligible]);
+  return (
+    <div className="deal-bar" data-deal={ctx.ref ?? ""}>
+      <div className="deal-bar-row">
+        <EntityPicker label={label} items={items} value={ctx.ref ?? null} onChange={(id) => ctx.setDeal(id)}
+          loading={loading && deals.length === 0} recentIds={ctx.recentDeals} placeholder="Select a deal"
+          className="deal-bar-picker" />
+        {deal && (
+          <div className="deal-bar-facts">
+            {deal.counterpartyName && <span className="deal-bar-cp" title="Counterparty">{deal.counterpartyName}</span>}
+            <StatusChip status={deal.status} />
+            {deal.requestedAmount != null && <span className="num nowrap" title="Requested amount (captured input)">{fmt.money(deal.requestedAmount, deal.currency)}</span>}
+          </div>
+        )}
+        {ctx.ref && (
+          <div className="deal-bar-links">
+            {ctx.view !== "workspace" && <NavLink to="workspace">Deal Workspace →</NavLink>}
+            {ctx.view !== "customer360" && <NavLink to="customer360">Customer-360</NavLink>}
+          </div>
+        )}
+      </div>
+      {error && <DegradedNotice source="Deal list" error={error}>the picker cannot list deals</DegradedNotice>}
+      {deal && !eligible && (
+        <Notice kind="warn">
+          <span className="ref">{deal.reference}</span> is {String(deal.status ?? "").replace(/_/g, " ")} — this screen works on {filterLabel ?? "eligible deals"}.
+        </Notice>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The counterparty picker (contract §2.3): EntityPicker over every counterparty; onChange →
+ * ctx.setCounterparty. Defaults to the active deal's counterparty when none is chosen.
+ */
+export function CounterpartyContextBar({ filter, label = "Counterparty" }: { filter?: (c: any) => boolean; label?: string }) {
+  const ctx = useApp();
+  const { counterparties, loading, error } = useCounterparties();
+  const { cpRef, cp, derivedFromDeal } = useCounterparty();
+  const { deal } = useDeal();
+  const items = useMemo(() => {
+    const list = (filter ? counterparties.filter((c) => filter(c)) : counterparties).map((c) => ({
+      id: String(c.reference ?? c.id), label: c.legalName ?? c.reference ?? String(c.id), sublabel: c.reference ?? undefined,
+      meta: [c.recordType, c.lifecycleStatus].filter(Boolean).join(" · ") || undefined,
+    }));
+    return list;
+  }, [counterparties, filter]);
+  const value = cp ? String(cp.reference ?? cp.id) : (cpRef ?? null);
+  return (
+    <div className="cp-bar" data-cp={value ?? ""}>
+      <div className="deal-bar-row">
+        <EntityPicker label={label} items={items} value={value} onChange={(id) => ctx.setCounterparty(id)}
+          loading={loading && counterparties.length === 0} placeholder="Select a counterparty" className="deal-bar-picker" />
+        {cp && (
+          <div className="deal-bar-facts">
+            {cp.reference && <span className="ref">{cp.reference}</span>}
+            {cp.lifecycleStatus && <StatusChip status={cp.lifecycleStatus} />}
+            {derivedFromDeal && deal && <span className="muted small">from deal <span className="ref">{deal.reference}</span></span>}
+          </div>
+        )}
+        {value && (
+          <div className="deal-bar-links">
+            {ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            {deal && deal.counterpartyRef === (cp?.reference ?? cpRef) && <NavLink to="customer360">Customer-360</NavLink>}
+          </div>
+        )}
+      </div>
+      {error && <DegradedNotice source="Counterparty list" error={error}>the picker cannot list counterparties</DegradedNotice>}
+    </div>
+  );
+}
+
+/**
+ * Body guard for deal-scoped screens (contract §2.2): no deal → "Pick a deal" with recent deals;
+ * 404 → "Deal <ref> not found"; filtered out → the explanation; else children(ref, deal).
+ */
+export function RequireDeal({ children, title, sub, filter, filterLabel }: {
+  children: (ref: string, deal: any) => React.ReactNode;
+  title?: string; sub?: string; filter?: (d: any) => boolean; filterLabel?: string;
+}) {
+  const ctx = useApp();
+  const { ref, deal, loading, error, errorStatus } = useDeal();
+  if (!ref) {
+    const recent = ctx.recentDeals.slice(0, 5);
+    return (
+      <EmptyState glyph="◴" title={title ?? "Pick a deal"}
+        sub={sub ?? "Choose a deal in the Deal picker above. It stays the active deal on every deal-scoped screen."}
+        action={recent.length > 0 ? (
+          <div className="btnrow recent-deals">
+            {recent.map((r) => <Button key={r} kind="subtle" size="sm" onClick={() => ctx.setDeal(r)}>{r}</Button>)}
+          </div>
+        ) : <NavLink to="deals">Open the pipeline →</NavLink>} />
+    );
+  }
+  if (!deal && loading) return <LoadingState label={`Loading ${ref}`} />;
+  if (!deal) {
+    if (errorStatus === 404) {
+      return <EmptyState glyph="?" title={`Deal ${ref} not found`} sub="The link names a deal that does not exist. Pick another deal above."
+        action={<NavLink to="deals">Open the pipeline →</NavLink>} />;
+    }
+    if (error) return <ErrorState what={`deal ${ref}`} error={error} status={errorStatus} />;
+    return <LoadingState label={`Loading ${ref}`} />;
+  }
+  if (filter && !filter(deal)) {
+    return <EmptyState glyph="◴" title={`${ref} is ${String(deal.status ?? "").replace(/_/g, " ")}`}
+      sub={`This screen works on ${filterLabel ?? SANCTIONED_LABEL}. Pick one in the Deal picker above.`} />;
+  }
+  return <>{children(ref, deal)}</>;
+}
+
+/** Body guard for counterparty-scoped screens. */
+export function RequireCounterparty({ children, title, sub }: {
+  children: (cpRef: string, cp: any) => React.ReactNode; title?: string; sub?: string;
+}) {
+  const { cpRef, cp, loading, error } = useCounterparty();
+  if (!cpRef) {
+    return <EmptyState glyph="◴" title={title ?? "Pick a counterparty"}
+      sub={sub ?? "Choose a counterparty in the picker above, or open a deal to use its counterparty."} />;
+  }
+  if (!cp && loading) return <LoadingState label={`Loading ${cpRef}`} />;
+  if (!cp) {
+    if (error) return <ErrorState what={`counterparty ${cpRef}`} error={error} />;
+    return <EmptyState glyph="?" title={`Counterparty ${cpRef} not found`} sub="Pick another counterparty above." />;
+  }
+  return <>{children(cpRef, cp)}</>;
+}
+
+/* ---------------------------------------------------------------- page shell */
+
+const LANE_ORDER: Lane[] = ["ai", "human", "det", "source"];
+const LANE_DEFAULT_LABEL: Record<Lane, string> = { ai: "AI · ADVISORY", human: "HUMAN-GATED", det: "DETERMINISTIC", source: "SOURCE FEEDS" };
+
+/**
+ * The page's AI lane chip (critic correction 20): AI · ADVISORY only when a provider is live;
+ * MODEL-CAPABLE · NO PROVIDER on provider=none; AI · OFF when the capability is switched off.
+ * The two neutral states never use the AI colour.
+ */
+function AiLaneChip({ capability, label }: { capability?: string; label?: string }) {
+  const { aiEnabled, llmProvider } = useApp();
+  if (capability && aiEnabled[capability] === false) {
+    return <span className="gov-badge unstated lane-off" data-lane="ai-off" title={`AI capability ${capability} is switched off — see AI Governance`}>AI · OFF</span>;
+  }
+  if (llmProvider === undefined) {
+    return <span className="gov-badge unstated" data-lane="ai-capable" title="Reading the model provider…">MODEL-CAPABLE</span>;
+  }
+  if (llmProvider === null) {
+    return <span className="gov-badge unstated" data-lane="ai-capable" title="The model provider could not be read">MODEL-CAPABLE · PROVIDER UNKNOWN</span>;
+  }
+  if (String(llmProvider).toLowerCase() === "none" || !llmProvider) {
+    return <span className="gov-badge unstated" data-lane="ai-capable" title="No model provider is configured — every capability runs its deterministic built-in path">MODEL-CAPABLE · NO PROVIDER</span>;
+  }
+  return <AiBadge label={label ?? LANE_DEFAULT_LABEL.ai} />;
+}
+
+export type PageHeaderProps = {
+  /** The governance lanes the page carries (contract §1.4), rendered in canonical order. */
+  lanes: Lane[];
+  laneLabels?: Partial<Record<Lane, string>>;
+  /** The capability the AI lane reflects (defaults to the registry's aiCapability). */
+  aiCapability?: string;
+  /** Only for a sub-view; the title is otherwise the registry label. */
+  title?: string;
+  /** One line ≤ 140 chars; defaults to the registry purpose. */
+  purpose?: string;
+  /** Behind the single InfoDot; defaults to the registry info. */
+  info?: React.ReactNode;
+  /** "deal" → DealContextBar; "counterparty" → CounterpartyContextBar; a node → a labelled picker. */
+  context?: "deal" | "counterparty" | "none" | React.ReactNode;
+  dealFilter?: (d: any) => boolean;
+  dealFilterLabel?: string;
+  cpFilter?: (c: any) => boolean;
+  /** At most two default-kind Buttons; the rest ghost/subtle. */
+  actions?: React.ReactNode;
+  /** Status chips beside the lanes. */
+  status?: React.ReactNode;
+  /** "banner" (dark hero) only on risklab, pricinglab and cockpit. */
+  variant?: "standard" | "banner";
+};
+
+/**
+ * Exactly one per routed screen, first child of its root (contract §1.1). Title, purpose and info
+ * default to the screen registry, so a page that passes nothing still reads its own name.
+ */
+export function PageHeader({
+  lanes, laneLabels, aiCapability, title, purpose, info, context, dealFilter, dealFilterLabel, cpFilter,
+  actions, status, variant = "standard",
+}: PageHeaderProps) {
+  const ctx = useApp();
+  const meta = screenMeta(ctx.view);
+  const banner = variant === "banner";
+  useEffect(() => {
+    if (banner && !BANNER_SCREENS.has(ctx.view)) {
+      // eslint-disable-next-line no-console
+      console.error(`[ui-contract] PageHeader variant="banner" is reserved for risklab, pricinglab and cockpit (got "${ctx.view}")`);
+    }
+  }, [banner, ctx.view]);
+  const t = title ?? meta?.label ?? "";
+  const p = purpose ?? meta?.purpose;
+  const inf = info ?? meta?.info;
+  const cap = aiCapability ?? meta?.aiCapability;
+  const laneSet = new Set(lanes.map((l) => normLane(l as LaneProp) as Lane));
+  const chips = LANE_ORDER.filter((l) => laneSet.has(l)).map((l) => (
+    l === "ai"
+      ? <AiLaneChip key="ai" capability={cap} label={laneLabels?.ai} />
+      : <LaneBadge key={l} lane={l} label={laneLabels?.[l] ?? LANE_DEFAULT_LABEL[l]} />
+  ));
+  let contextNode: React.ReactNode = null;
+  if (context === "deal") contextNode = <DealContextBar filter={dealFilter} filterLabel={dealFilterLabel} />;
+  else if (context === "counterparty") contextNode = <CounterpartyContextBar filter={cpFilter} />;
+  else if (context && context !== "none") contextNode = context;
+  return (
+    <header className={`page-header${banner ? " banner" : ""}`} data-view={ctx.view}>
+      <div className="ph-top">
+        <div className="ph-titles">
+          <h1 className="page-title">{t}</h1>
+          {inf && <InfoDot title={t} text={inf} />}
+        </div>
+        {actions && <div className="ph-actions">{actions}</div>}
+      </div>
+      {p && <div className="ph-purpose">{p}</div>}
+      {(chips.length > 0 || status) && (
+        <div className="ph-meta">
+          {chips.length > 0 && <div className="ph-lanes">{chips}</div>}
+          {status && <div className="ph-status">{status}</div>}
+        </div>
+      )}
+      {contextNode && <div className="ph-context">{contextNode}</div>}
+    </header>
+  );
+}
+
+/* ---------------------------------------------------------------- maker-checker queue */
+
+/**
+ * A maker-checker pending queue (contract §7, used by Masters, BPP, Approval Rules, Model Builder,
+ * Formula Builder, AI Governance). Each row expands to renderDiff; Approve stays disabled until the
+ * diff has been opened once; Approve and Reject are GateButtons disabled for the maker with the
+ * visible SoD reason. Approve takes an optional note, Reject a required reason (useConfirm).
+ */
+export function PendingApprovals<T>({
+  items, rowKey, title = "Pending approvals", rule = "MAKER ≠ CHECKER", maker, describe, renderDiff,
+  onApprove, onReject, loading, error, empty = "Nothing is waiting for approval.", reload,
+}: {
+  items: T[]; rowKey: (t: T) => string; title?: string; rule?: string;
+  maker: (t: T) => string | null | undefined;
+  describe: (t: T) => { title: React.ReactNode; subtitle?: React.ReactNode; submittedAt?: string; rationale?: string };
+  renderDiff: (t: T) => React.ReactNode;
+  onApprove: (t: T, note?: string) => Promise<unknown>;
+  onReject: (t: T, reason: string) => Promise<unknown>;
+  loading?: boolean; error?: string | null; empty?: string;
+  /** Called after a successful decision (e.g. the parent's useAsync reload). */
+  reload?: () => void;
+}) {
+  const { actor } = useApp();
+  const { run, busy, refusal } = useAction();
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [seen, setSeen] = useState<Record<string, boolean>>({});
+  const toggle = (k: string) => { setOpen((o) => ({ ...o, [k]: !o[k] })); setSeen((s) => ({ ...s, [k]: true })); };
+  return (
+    <div className="pending-approvals">
+      <div className="pa-head">
+        <HumanBadge label="MAKER-CHECKER" />
+        <StatusChip status="PENDING" label={`${items.length} PENDING`} />
+        <span className="pa-title">{title}</span>
+        <span className="muted small">SoD · {rule}</span>
+      </div>
+      {refusal && <RefusalNotice message={refusal} rule={rule} />}
+      {error ? <ErrorState what={title.toLowerCase()} error={error} onRetry={reload} />
+        : loading && items.length === 0 ? <LoadingState label={`Loading ${title.toLowerCase()}`} />
+        : items.length === 0 ? <div className="muted pa-empty">{empty}</div>
+        : items.map((t) => {
+          const k = rowKey(t);
+          const d = describe(t);
+          const m = maker(t);
+          const mine = !!m && !!actor && m.trim().toLowerCase() === actor.trim().toLowerCase();
+          const sodText = mine ? `You (${actor}) submitted this — a different person must approve (SoD · ${rule})` : null;
+          return (
+            <Panel key={k} className="pa-row"
+              title={<span>{d.title}{d.subtitle && <span className="muted small"> · {d.subtitle}</span>}</span>}
+              right={<span className="muted small">by <span className="ref">{m ?? "—"}</span>{d.submittedAt ? ` · ${fmt.dateTime(d.submittedAt)}` : ""}</span>}>
+              {d.rationale && <div className="pa-rationale"><span className="muted small">Rationale:</span> {d.rationale}</div>}
+              <div className="btnrow">
+                <Button kind="ghost" size="sm" onClick={() => toggle(k)}>{open[k] ? "Hide changes" : "Show changes"}</Button>
+                <GateButton size="sm" allowed={!mine && !!seen[k]} busy={busy}
+                  reason={sodText ?? (!seen[k] ? "Open the changes before approving" : null)}
+                  onClick={() => run((input) => onApprove(t, input && input.note ? String(input.note) : undefined), {
+                    confirm: { title: "Approve", confirmLabel: "Approve", fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }] },
+                    success: "Approved", reload,
+                  })}>Approve</GateButton>
+                <GateButton size="sm" kind="danger" allowed={!mine} busy={busy} reason={sodText}
+                  onClick={() => run((input) => onReject(t, String(input?.reason ?? "")), {
+                    confirm: { title: "Reject", tone: "danger", confirmLabel: "Reject", fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
+                    success: "Rejected", reload,
+                  })}>Reject</GateButton>
+              </div>
+              {open[k] && <div className="pa-diff">{renderDiff(t)}</div>}
+            </Panel>
+          );
+        })}
     </div>
   );
 }

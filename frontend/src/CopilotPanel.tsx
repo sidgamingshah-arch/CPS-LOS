@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
-import { Badge, Button, Field } from "./ui";
+import { SCREENS } from "./screens";
+import {
+  Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SubjectLink, Tabs,
+} from "./ui";
 
 const EXAMPLES = [
-  // deal-scoped (name a reference, or leave it blank for a general question)
+  // deal-scoped (pick "This deal" with an active deal, or leave the scope on the whole book)
   "Summarise this deal",
   "What's the rating and why?",
   // book-wide / cross-cutting — no deal reference needed
@@ -18,69 +21,103 @@ const EXAMPLES = [
   "Approve this deal",          // demonstrates the refusal guardrail
 ];
 
+/** One flow wording for Credit Intel everywhere — page and dock (contract §3.6). */
+export const CREDIT_INTEL_FLOW = { ai: "CREDIT INTEL ANSWERS", human: "HUMAN ACTS" } as const;
+
+const DEAL_REF = /HLX-\d{4}-[A-Z0-9]+/;
+
+/** A citation's endpoint names a deal → link it; otherwise it stays a plain mono reference. */
+function CitationRef({ endpoint }: { endpoint: string }) {
+  const m = DEAL_REF.exec(endpoint || "");
+  if (m) return <SubjectLink type="Application" id={m[0]} label={endpoint} />;
+  return <span className="ref">{endpoint}</span>;
+}
+
+/** A suggested action that names a screen becomes a link to it; otherwise plain text. */
+function SuggestedAction({ text }: { text: string }) {
+  const hit = SCREENS.filter((s) => s.nav).find((s) => text.toLowerCase().includes(s.label.toLowerCase()));
+  return (
+    <Notice kind="info" title="Suggested next step">
+      {text}{hit && <> <NavLink to={hit.key}>{hit.label} →</NavLink></>}
+    </Notice>
+  );
+}
+
+/**
+ * Credit Intel, the panel form (the dedicated screen and the Deal Workspace embed). Scope follows
+ * the active deal through "This deal | Whole book" — there is no free-text reference box. Every
+ * answer carries PROVENANCE NOT STATED: the copilot response exposes no llmDrafted flag
+ * (copilot-service Dtos.java CopilotAnswer), so the panel does not guess.
+ */
 export default function CopilotPanel({ reference, compact }: { reference?: string; compact?: boolean }) {
-  const { actor, notify } = useApp();
-  const [q, setQ] = useState(reference ? "Summarise this deal" : "");
-  const [ref, setRef] = useState(reference || "");
+  const { actor, notify, ref: activeRef } = useApp();
+  const dealRef = reference ?? activeRef;
+  const [scope, setScope] = useState<"deal" | "book">(dealRef ? "deal" : "book");
+  const [q, setQ] = useState(dealRef ? "Summarise this deal" : "");
   const [ans, setAns] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const scopedRef = scope === "deal" ? dealRef : undefined;
 
   const ask = async (question?: string) => {
     const text = question ?? q;
     if (!text.trim()) return;
     setBusy(true);
     try {
-      const a = await copilot.ask({ question: text, reference: ref || undefined }, actor);
+      const a = await copilot.ask({ question: text, reference: scopedRef || undefined }, actor);
       setAns(a);
     } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
   };
 
   return (
-    <div>
-      <div className="sub">
-        Acting as <b>{actor}</b> — answers are scoped to your role, grounded in platform data, and never bind credit.
-        Ask about a single deal (name a reference) <b>or the whole book</b> (leave the reference blank) — exposure,
-        concentration, watchlist, RAROC variance, pending queues, TAT.
-      </div>
-      <div className="grid cols-2" style={{ gap: 10 }}>
-        <Field label="Question">
-          <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()}
-            placeholder="Ask about a deal…" />
-        </Field>
-        <Field label="Deal reference (optional)">
-          <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="HLX-…" disabled={!!reference} />
-        </Field>
-      </div>
+    <div className="stack copilot-panel">
+      <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
+      {!reference && (
+        <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "book")}
+          tabs={[
+            { key: "deal", label: dealRef ? <>This deal · <span className="ref">{dealRef}</span></> : "This deal (none active)" },
+            { key: "book", label: "Whole book" },
+          ]} />
+      )}
+      {scope === "deal" && !dealRef && (
+        <Notice kind="info">No deal is active. Pick one in a deal screen&apos;s Deal picker, or ask about the whole book.</Notice>
+      )}
+      <Field label="Question">
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ask()}
+          placeholder={scopedRef ? `Ask about ${scopedRef}…` : "Ask about the book, or a deal HLX-2026-…"} />
+      </Field>
       <div className="btnrow">
         <Button onClick={() => ask()} busy={busy}>Ask Credit Intel</Button>
         {!compact && EXAMPLES.map((ex) => (
-          <button key={ex} className="btn subtle" style={{ fontSize: 11 }} onClick={() => { setQ(ex); ask(ex); }}>{ex}</button>
+          <Button key={ex} kind="subtle" size="sm" onClick={() => { setQ(ex); ask(ex); }}>{ex}</Button>
         ))}
       </div>
 
       {ans && (
-        <div className="card" style={{ marginTop: 12, background: ans.refused ? "#fff7ed" : "#f8fafc" }}>
-          <div className="btnrow" style={{ marginBottom: 8 }}>
-            <Badge kind="info">{ans.intent}</Badge>
-            <Badge kind="ai">role: {ans.role}</Badge>
+        <Panel className={ans.refused ? "copilot-answer refused" : "copilot-answer"}
+          title={<span className="btnrow">
+            <ProvenanceBadge modelDrafted={undefined} />
+            {ans.intent && <Badge kind="info">{ans.intent}</Badge>}
+            {ans.role && <Badge kind="info">role: {ans.role}</Badge>}
             {ans.refused ? <Badge kind="bad">refused</Badge>
               : ans.grounded ? <Badge kind="ok">grounded</Badge> : <Badge kind="warn">no data</Badge>}
-          </div>
-          <div style={{ fontSize: 14, lineHeight: 1.5 }}>{ans.answer}</div>
-          {ans.refusalReason && <div className="gate" style={{ marginTop: 8 }}>{ans.refusalReason}</div>}
-          {ans.suggestedAction && <div className="alert" style={{ background: "#eef2ff", color: "#3730a3", marginTop: 8 }}>→ {ans.suggestedAction}</div>}
+          </span>}>
+          <div className="copilot-answer-text">{ans.answer}</div>
+          {ans.refusalReason && <Notice kind="gate">{ans.refusalReason}</Notice>}
+          {ans.suggestedAction && <SuggestedAction text={ans.suggestedAction} />}
           {ans.citations?.length > 0 && (
-            <div style={{ marginTop: 8 }}>
-              <small className="prov">Sources:</small>
-              <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            <div className="copilot-cites">
+              <small className="muted">Sources:</small>
+              <ul>
                 {ans.citations.map((c: any, i: number) => (
-                  <li key={i}><small className="prov"><span className="mono">{c.source}</span> {c.endpoint} — {c.field}</small></li>
+                  <li key={i}><small><span className="mono">{c.source}</span> <CitationRef endpoint={c.endpoint} /> — {c.field}</small></li>
                 ))}
               </ul>
             </div>
           )}
-          <small className="prov" style={{ display: "block", marginTop: 8 }}>In scope for {ans.role}: {ans.scope.join(", ")}</small>
-        </div>
+          {Array.isArray(ans.scope) && ans.scope.length > 0 && (
+            <small className="muted copilot-inscope">In scope for {ans.role}: {ans.scope.join(", ")}</small>
+          )}
+        </Panel>
       )}
     </div>
   );

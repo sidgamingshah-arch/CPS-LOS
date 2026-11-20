@@ -1,0 +1,489 @@
+/**
+ * screens.ts — the single screen registry (docs/UI-CONTRACT.md §1, §12).
+ *
+ * Every routed view is declared here ONCE: its nav label (which is also the page title), the
+ * display group it sits under in the sidebar, the LEGACY role-scope group it had before the
+ * redesign (role-scope.ts FALLBACK and the seeded ROLE_WORKSPACE master records are keyed by
+ * those old titles, so RBAC-shaped navigation is evaluated against `scopeGroup`, never against
+ * the display group), the context it carries (deal / counterparty / record / book / config),
+ * a one-line purpose, the longer `info` text that sits behind the page header's single InfoDot,
+ * and the AI capability the screen hosts.
+ *
+ * The sidebar, the topbar breadcrumb, the command palette, the page header title, the
+ * Deal Workspace "Modules for this deal" row and the contract sweep are all derived from this
+ * file, so they cannot drift from one another.
+ */
+import { GROUP_ASSESS, GROUP_CONFIG, GROUP_LIMITS, GROUP_ORIGINATE, GROUP_OVERVIEW, GROUP_PORTFOLIO } from "./role-scope";
+
+/**
+ * What a screen is scoped to.
+ *  - deal          carries the DealContextBar (PageHeader context="deal").
+ *  - record-deal   lists records that BELONG to a deal; the header also carries the DealContextBar.
+ *  - record        lists records that are not deal-owned; the header carries a labelled EntityPicker.
+ *  - counterparty  carries the CounterpartyContextBar.
+ *  - book          book-wide; no deal bar, the active deal stays in memory but leaves the URL.
+ *  - config        configuration / governance screens.
+ *  - none          neither (My Workspace, Credit Intel, the portal, NotFound).
+ */
+export type ScreenContext = "deal" | "record-deal" | "record" | "counterparty" | "book" | "config" | "none";
+
+export type ScreenMeta = {
+  key: string;
+  label: string;
+  /** Display group (sidebar section) per contract §12. */
+  group: string;
+  /** The legacy role-scope group title the item had before the redesign. */
+  scopeGroup: string;
+  context: ScreenContext;
+  /** One line, <= 140 chars. */
+  purpose: string;
+  /** Longer explanatory copy; rendered behind the page header's single InfoDot. */
+  info: string;
+  /** The AI capability the screen hosts (a key from AiCapability.java). */
+  aiCapability?: string;
+  /** True only for a screen that is WHOLLY AI (nothing on it works with the capability off). */
+  wholeAi?: boolean;
+  /** Shown in the sidebar / command palette. */
+  nav: boolean;
+};
+
+/** Display groups in lifecycle order (contract §12). */
+export const DISPLAY_GROUPS = [
+  "Overview",
+  "Counterparties",
+  "Originate",
+  "Assess",
+  "Decide",
+  "Document & Disburse",
+  "Limits",
+  "Monitor",
+  "Report",
+  "Workflow",
+  "Configure & Govern",
+] as const;
+
+const S = (
+  key: string, label: string, group: string, scopeGroup: string, context: ScreenContext,
+  purpose: string, info: string, extra: Partial<Pick<ScreenMeta, "aiCapability" | "wholeAi" | "nav">> = {},
+): ScreenMeta => ({ key, label, group, scopeGroup, context, purpose, info, nav: true, ...extra });
+
+export const SCREENS: ScreenMeta[] = [
+  // ---- 1. Overview ----
+  S("home", "My Workspace", "Overview", GROUP_OVERVIEW, "none",
+    "Your tasks, queries, approvals and pipeline, scoped to your role.",
+    "Role-scoped workspace: the tasks, queries, approvals and pipeline that need you, with a deep link to the screen that resolves each one."),
+  S("dashboard", "Portfolio Dashboard", "Overview", GROUP_OVERVIEW, "book",
+    "Book-level figures of record, early-warning signals and concentrations.",
+    "Portfolio and book-level intelligence. Every figure is quoted from the deterministic engines; drill-downs open Exposures with a filter and never change the active deal."),
+  S("copilot", "Credit Intel", "Overview", GROUP_OVERVIEW, "none",
+    "Scoped, grounded, non-binding answers about a deal or the whole book.",
+    "Credit Intel answers within your role's scope, grounded in platform data. It never approves, prices or books anything; a named human acts on what it says.",
+    { aiCapability: "copilot", wholeAi: true }),
+
+  // ---- 2. Counterparties ----
+  S("counterparties", "Counterparties", "Counterparties", GROUP_ORIGINATE, "counterparty",
+    "Onboarding, KYC/CDD, UBO, screening and the counterparty lifecycle.",
+    "Onboarding, KYC/KYB and UBO. Screening hits, external ratings and lifecycle changes are admitted only by a named human; the counterparty you pick here is carried to Client Planning, Limits, Source Feeds and Collateral Journey."),
+  S("groups", "Borrower Groups", "Counterparties", GROUP_ORIGINATE, "record",
+    "Group identification, group insights and the combined credit proposal.",
+    "Advisory group identification, group insights and the combined credit proposal. Member figures are quoted unchanged; only a human tags a group.",
+    { aiCapability: "group-suggest" }),
+  S("cpt", "Client Planning", "Counterparties", GROUP_ORIGINATE, "counterparty",
+    "Client planning template: wallet sizing, cross-sell whitespace and completeness nudges.",
+    "Client Planning Template: client overview, exposure roll-up, cross-sell whitespace, three-scenario wallet sizing and completeness nudges. Deterministic figures are quoted verbatim; the RM confirms.",
+    { aiCapability: "cpt" }),
+  S("sourcefeeds", "Source Feeds", "Counterparties", GROUP_ORIGINATE, "counterparty",
+    "Registry, tax and bureau feeds, source documents and news signals for a counterparty.",
+    "Source-system auto-populate: registry, GST/tax and bureau feeds propose profile fields with per-field provenance; a human accept is the only authoritative write. Source documents go into the governed DMS; news and adverse-media signals never become screening results."),
+  S("ipnotes", "IP Notes", "Counterparties", GROUP_ORIGINATE, "record",
+    "In-principle sponsorship notes that precede a full application.",
+    "In-principle notes: raised, approved by a different named human, and converted into a deal."),
+
+  // ---- 3. Originate ----
+  S("workspace", "Deal Workspace", "Originate", GROUP_OVERVIEW, "deal",
+    "The case file for the active deal: lifecycle, figures of record and every module for it.",
+    "Deal workspace: the lifecycle strip, the figures of record and a link to every module that works on this deal. AI drafts and extracts; named humans confirm and decide."),
+  S("deals", "Deals", "Originate", GROUP_ORIGINATE, "book",
+    "The origination pipeline.",
+    "Origination pipeline. Open a deal to make it the active deal across every deal-scoped screen."),
+  S("structuring", "Deal Structuring", "Originate", GROUP_ORIGINATE, "deal",
+    "Specialised structures: group, joint or dual obligor, syndication, FI ICR and renewal copy.",
+    "Specialised CP variants: group, joint/dual-obligor, syndication, FI ICR and renewal copy, plus DoA-routed amendments to the facility of record."),
+  S("spreading", "Financial Spreading", "Originate", GROUP_ORIGINATE, "deal",
+    "Multi-period spread with cell provenance, overrides with reasons and ratios.",
+    "Multi-period spreading grid with cell provenance, an override-with-reason gate and deterministic ratios. FinExtract is the built-in extraction module; the built-in parser is its labelled offline fallback.",
+    { aiCapability: "financial-extraction" }),
+  S("docintel", "Document Intelligence", "Originate", GROUP_ORIGINATE, "deal",
+    "Document classification, extraction for human confirmation, language tools and checks.",
+    "Document intelligence: classification, structured extraction that a human confirms, language normalisation, translation and document checks. Extraction is parser-based and model-enhanced when enabled.",
+    { aiCapability: "doc-intel" }),
+  S("bankingasr", "Banking ASR", "Originate", GROUP_ORIGINATE, "record-deal",
+    "Account statement review: deterministic conduct metrics and a human-confirmed summary.",
+    "Account statement review: deterministic conduct metrics and an advisory narrative a human confirms. It never touches a figure of record."),
+  S("collateraljourney", "Collateral Journey", "Originate", GROUP_ORIGINATE, "counterparty",
+    "Counterparty-level collateral, multi-borrower allocation, revaluation and charge posture.",
+    "Collateral held at counterparty level: multi-borrower allocation capped server-side at effective value, climate bands confirmed by a second human, cash margin with its own lien, and advisory triggers from COLLATERAL_MASTER thresholds. Market value moves only through the revaluation apply-gate.",
+    { aiCapability: "collateral-intel" }),
+  S("scf", "Supply-Chain Finance", "Originate", GROUP_ORIGINATE, "record",
+    "Anchor programmes, deterministic spoke eligibility and the programme limit.",
+    "Supply-chain finance: anchor programme, deterministic spoke eligibility, PRODUCT_PAPER noting and the programme limit via limit-service."),
+  S("syndication", "Syndication", "Originate", GROUP_ORIGINATE, "deal",
+    "Syndicate book, fee waterfall, agency reconciliation and participant feed.",
+    "Agency desk for syndicated deals: syndicate book, fee waterfall, agency reconciliation and participant statements."),
+  S("syndicationim", "Syndication IM", "Originate", GROUP_ORIGINATE, "record-deal",
+    "Information memorandum: draft, circulate and finalise, versioned and human-gated.",
+    "Information memorandum for a syndicated deal: draft, circulate, finalise. Versioned; the finaliser must differ from the creator."),
+
+  // ---- 4. Assess ----
+  S("risklab", "Risk Lab", "Assess", GROUP_ASSESS, "deal",
+    "The rating of record, capital, the scoring model and advisory overlays beside it.",
+    "Rating of record, capital and the scoring model, with advisory overlays (statistical RAG band, macro directional impact) shown beside the authoritative grade, which they never move.",
+    { aiCapability: "rag-overlay" }),
+  S("ratingquestionnaire", "Rating Questionnaire", "Assess", GROUP_ASSESS, "deal",
+    "Guided questionnaire for the scoring model, with evidence suggestions a human confirms.",
+    "Guided dynamic questionnaire from the MODEL_DEFINITION master: resumable, server-enforced constraints, evidence suggestions with provenance that a human confirms. The rating of record never moves."),
+  S("ratingmodifiers", "Rating Modifiers", "Assess", GROUP_ASSESS, "deal",
+    "Support uplift and credit-policy notches, proposed and confirmed by a different human.",
+    "Parent / government / guarantee support uplift and credit-policy notch. Every cap, threshold and notch comes from the RATING_MODIFIER_POLICY master; proposing moves nothing, and a different named human confirms within their notch authority."),
+  S("projections", "Projections", "Assess", GROUP_ASSESS, "deal",
+    "Multi-year proforma, driver assumptions, projected DSCR and sensitivity.",
+    "Multi-year proforma: analyst-set driver assumptions, projected DSCR, sensitivity, scenarios, rolling TTM, group consolidation and the version chain.",
+    { aiCapability: "monte-carlo-projection" }),
+  S("risknotes", "Risk Notes", "Assess", GROUP_ASSESS, "record-deal",
+    "Independent risk-function opinion: draft, submit, review and approve.",
+    "Independent risk note: the risk function's opinion record, draft to submit to review to approve. The rating of record never moves."),
+  S("pricinglab", "Pricing Lab", "Assess", GROUP_ASSESS, "deal",
+    "RAROC pricing of record, the goal-seek optimiser and concession approvals.",
+    "Pricing of record with the goal-seek scenario optimiser beside it and the L1 / L2 concession-approval workflow. The authoritative price is never mutated by the optimiser.",
+    { aiCapability: "pricing-optimiser" }),
+  S("raroccase", "RAROC Cases", "Assess", GROUP_ASSESS, "record",
+    "Price a transaction that has no deal yet, on the same deterministic engines.",
+    "Standalone RAROC: price a transaction with no deal yet, using the same deterministic engines as the deal path. Attaching a case to a deal is human-gated."),
+
+  // ---- 5. Decide ----
+  S("creditproposal", "Credit Proposal", "Decide", GROUP_ASSESS, "deal",
+    "CAM authoring: format, versioned generation, format compare and AI CAM narrative.",
+    "CAM authoring: format picker, versioned generation and a non-persisting side-by-side format compare. Figures are identical across formats; the AI CAM narrative and proposal commentary are advisory until a human confirms them.",
+    { aiCapability: "commentary" }),
+  S("commentary", "Proposal Commentary", "Decide", GROUP_OVERVIEW, "deal",
+    "Grounded narrative sections for the proposal, confirmed or rejected by a reviewer.",
+    "Proposal commentary: grounded section drafts, each stating whether a model drafted it. A reviewer who is not the drafter confirms or rejects; only confirmed text reaches the proposal.",
+    { aiCapability: "commentary" }),
+  S("annexures", "CAM Annexures", "Decide", GROUP_ASSESS, "record-deal",
+    "Master-driven annexures: draft, submit, review and approve with SoD.",
+    "CAM annexures driven by the ANNEXURE_TYPE master: sections materialised and version-pinned, an optional advisory draft, and DRAFT to SUBMITTED to REVIEWED to APPROVED with reviewer and approver different from the author. Deal figures are untouched."),
+  S("doccompare", "Document Compare", "Decide", GROUP_ASSESS, "deal",
+    "Deterministic change table between two generated documents.",
+    "Deterministic incremental-change diff between two generated documents: ADDED / REMOVED / CHANGED / UNCHANGED, side by side, read-only over the sources."),
+  S("cockpit", "Decision Cockpit", "Decide", GROUP_ASSESS, "deal",
+    "One read-first screen for the approver: rating, pricing, covenants, exposure and the decision.",
+    "Approver decision cockpit: rating, pricing, covenants, exposure, precedents and the advisory credit summary on one screen, with the named-human decision routed per DoA.",
+    { aiCapability: "commentary" }),
+  S("committee", "Committee Room", "Decide", GROUP_ASSESS, "deal",
+    "Committee quorum voting, round history and the sanction letter.",
+    "Committee and quorum voting with SoD (the router cannot vote, no double vote), round history and the sanction letter, which a human confirms."),
+  S("coi", "Conflict of Interest", "Decide", GROUP_ASSESS, "deal",
+    "Named-human conflict-of-interest declarations for the decision and the vote.",
+    "Conflict-of-interest attestations: a named human's own declaration. They gate the decision or vote only where the DoA pack requires it."),
+  S("notings", "Notings", "Decide", GROUP_ASSESS, "record",
+    "Governed decision records: raise, approve, CAD authorize.",
+    "Notings: governed decision records with an approver who differs from the raiser."),
+
+  // ---- 6. Document & Disburse ----
+  S("cad", "CAD · Documentation", "Document & Disburse", GROUP_ASSESS, "record-deal",
+    "Credit administration checklist, waivers and deviations, and limit release.",
+    "Credit administration: checklist from the master, two-level waiver / deviation approval and the limit-release trigger with explicit human attestations.",
+    { aiCapability: "cad-doc-ai" }),
+  S("docgen", "Doc Generation", "Document & Disburse", GROUP_ASSESS, "deal",
+    "Template-driven documents with clause surgery and a human confirm-lock.",
+    "Template-driven document generation: add, remove and edit clauses, then a human confirms and the document locks."),
+  S("docversions", "Doc Versions", "Document & Disburse", GROUP_ASSESS, "deal",
+    "Pre-populated documents, the append-only DMS version chain and per-stage templates.",
+    "Pre-populated document generation with figures quoted from the source of record, an append-only DMS version chain (immutable, SHA-256 verified, governed confirm-lock supersede) and per-stage EMAIL_TEMPLATE bindings."),
+  S("execution", "Document Execution", "Document & Disburse", GROUP_ASSESS, "record-deal",
+    "Signatory matrix, e-sign facade and execution status; the source document stays unchanged.",
+    "Document execution: signatory matrix (internal / customer), e-sign facade, status stepper and deferral / waiver tags. The source document is unchanged."),
+  S("perfection", "MOE Perfection", "Document & Disburse", GROUP_ASSESS, "record-deal",
+    "Mortgage / MOE security perfection: ordered, role-gated steps and vendor RFQ.",
+    "Mortgage / MOE security perfection: ordered role-gated steps, MOE-vetting SoD, vendor RFQ and an optional limit-release gate."),
+  S("disbursement", "Disbursement · CPs", "Document & Disburse", GROUP_LIMITS, "deal",
+    "Pre-disbursement gate, CP register, drawdown maker-checker and limit booking.",
+    "Pre-disbursement gate: condition-precedent register, drawdown maker-checker and limit-utilise booking."),
+  S("drawingpower", "Drawing Power", "Document & Disburse", GROUP_LIMITS, "deal",
+    "Working-capital drawing power from the borrowing base; the ledger is unchanged.",
+    "Working-capital drawing power: deterministic borrowing-base assessment against values quoted from limit-service. The ledger is unchanged."),
+
+  // ---- 7. Limits ----
+  S("limits", "Limits", "Limits", GROUP_LIMITS, "counterparty",
+    "Multi-level limit tree, fungibility, utilisation and the EOD batch.",
+    "Multi-level limit tree built from the deal, fungibility roll-up, View / Validation / Utilisation APIs, country and department limits and FI transactions."),
+  S("icrcountry", "Country ICR Review", "Limits", GROUP_LIMITS, "record",
+    "Country review of tagged FIs with simultaneous renewal and a per-FI outcome.",
+    "Country ICR review: FIs tagged by the FI_ICR structure tag and counterparty country, deterministic quoted line / utilisation / rating / expiry, simultaneous renewal with a per-FI outcome, maker-checker and combined-band escalation."),
+
+  // ---- 8. Monitor ----
+  S("monitoring", "Monitoring · MER", "Monitor", GROUP_PORTFOLIO, "deal",
+    "Deferred documents, conditions subsequent, renewals, reminders and escalation.",
+    "Monitoring and the MER register: deferred documents, conditions subsequent, renewals, reminders, escalation and the DMS feed. Verifier differs from submitter; waiver differs from owner."),
+  S("covenants", "Covenants", "Monitor", GROUP_ASSESS, "deal",
+    "Covenants of record, scheduled testing, tracking and covenant intelligence.",
+    "Covenants of record, scheduled testing, the tracking state machine and covenant intelligence (extraction from CP text that a human confirms). The deterministic recompute is the arbiter.",
+    { aiCapability: "covenant-intel" }),
+  S("srm", "SRM · Renewals", "Monitor", GROUP_PORTFOLIO, "record",
+    "Structured review and renewal on the Noting engine.",
+    "Structured review / renewal on the Noting engine: SRM_CHECKLIST, a linked SRM_RENEWAL noting, and AUTHORIZED advances the MER next-review date."),
+  S("monitoringartifacts", "Monitoring Artifacts", "Monitor", GROUP_PORTFOLIO, "record",
+    "Call memos, plant visits, stock audits and other governed monitoring records.",
+    "One master-driven lifecycle for call memo, plant visit, LCR, QPR, broker, stock audit and audit note: review, approve and authorize with SoD, vendor RFQ. ECL and exposure are untouched."),
+  S("escrow", "Escrow Monitoring", "Monitor", GROUP_PORTFOLIO, "record",
+    "Versioned budget lines, tagged transactions and a deterministic budget variance band.",
+    "Escrow monitoring: append-only versioned budget lines, category-tagged transactions and a deterministic budget-vs-actual variance band from VALIDATION_PARAMETER. ECL, exposure and limits are untouched."),
+  S("exceptions", "Exceptions · Ticklers", "Monitor", GROUP_PORTFOLIO, "deal",
+    "Cross-module roll-up of open exceptions, manual ticklers and rating reviews.",
+    "Unified exception cockpit: a read-only roll-up of open covenant / MER / CAD / limit / EWS items (it never mutates a source), plus manual ticklers resolved maker-checker (resolver differs from owner)."),
+  S("customer360", "Customer-360", "Monitor", GROUP_PORTFOLIO, "deal",
+    "Counterparty 360: profile, limits, triggers, financials, RAROC and provisioning.",
+    "Borrower 360: profile, limits, triggers, financials, RAROC and provisioning, quoted from the figures of record."),
+  S("exposures", "Exposures", "Monitor", GROUP_PORTFOLIO, "book",
+    "Booked exposures, filterable from any dashboard tile.",
+    "Booked exposures: a filterable book list you drill into from any dashboard tile, composition or concentration. A row opens Customer-360."),
+  S("globalcashflow", "Global Cash-flow", "Monitor", GROUP_PORTFOLIO, "record",
+    "Consolidated debt service across obligor, guarantors and group members.",
+    "Global / combined cash-flow: relationship-consolidated debt service across obligor, guarantors and group members, a deterministic combined DSCR and per-member contribution. Member spreads are untouched."),
+
+  // ---- 9. Report ----
+  S("mis", "Book MIS", "Report", GROUP_PORTFOLIO, "book",
+    "Composition, RAROC variance, ECL, ageing and watchlist across the book.",
+    "Book MIS: composition, RAROC variance, ECL, days on book and the watchlist, quoted from the figures of record."),
+  S("reportbuilder", "Ad-hoc Reports", "Report", GROUP_PORTFOLIO, "book",
+    "Self-service reports over whitelisted datasets; saved definitions are maker-checker.",
+    "Self-service reporting over whitelisted datasets with deterministic figures. Saved definitions are approved by a checker."),
+  S("ratingtransitions", "Rating Transitions", "Report", GROUP_PORTFOLIO, "book",
+    "Rating transition matrix from origination to current over booked exposures.",
+    "Rating transition matrix from origination to current over booked exposures (not period over period), on ladder-ordered axes. Deterministic and read-only."),
+  S("companyrating", "Company Rating", "Report", GROUP_PORTFOLIO, "deal",
+    "The per-counterparty rating document, assembled from the record and never recomputed.",
+    "Company Rating document: grade with PD / LGD / EAD, scorecard factors, override and approval provenance, capital, pricing, peers and grade history. Assembled from the record, never recomputed; print / PDF."),
+  S("rarocrollup", "RAROC Roll-ups", "Report", GROUP_PORTFOLIO, "book",
+    "RAROC roll-up from facility to group, quoted from the source of record.",
+    "RAROC roll-up: facility to transaction to CIF to group, detailed or summary; of-record aggregate vs granular per-facility vs booked. Quoted, never recomputed; deterministic and read-only."),
+  S("exports", "Downstream Exports", "Report", GROUP_PORTFOLIO, "book",
+    "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC as idempotent batches.",
+    "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC. Each as-of day is one idempotent batch; re-running returns the existing batch."),
+
+  // ---- 10. Workflow ----
+  S("casework", "Delegation · Casework", "Workflow", GROUP_PORTFOLIO, "record",
+    "Inbox, queues, claims, reassign, send-back, delegation and per-task timelines.",
+    "Delegation and casework: inbox and team roll-up, queues and claim, reassign / send-back / complete / withdraw, round-robin and out-of-office delegation, per-task TAT timeline. SoD is server-enforced."),
+  S("workflowtracker", "Workflow Tracker", "Workflow", GROUP_PORTFOLIO, "deal",
+    "The deal's lifecycle from the WORKFLOW_DEFINITION pack, human gates and SLAs.",
+    "Lifecycle from the WORKFLOW_DEFINITION pack: human gates, the autonomy guard and SLAs per stage."),
+  S("tatreports", "TAT · Operations Reports", "Workflow", GROUP_PORTFOLIO, "book",
+    "Cycle time, SLA breach, rework and throughput over cases and queries.",
+    "TAT and operations reporting over the case and query layer: cycle time, SLA breach, rework and throughput. Deterministic."),
+
+  // ---- 11. Configure & Govern ----
+  S("rulepacks", "Jurisdictions & Rule Packs", "Configure & Govern", GROUP_CONFIG, "config",
+    "Versioned, dual-signed rule packs per jurisdiction.",
+    "The regulatory abstraction layer: versioned rule packs per jurisdiction, each activated by two sign-offs."),
+  S("calibrationpreview", "Calibration Impact Preview", "Configure & Govern", GROUP_CONFIG, "config",
+    "RATING_PD_MAP candidate vs active: grade counts, PD and EL deltas, DoA routing effect.",
+    "RATING_PD_MAP candidate vs active: per-grade counts, PD and EL deltas and the DoA routing effect. Read-only; no outcome-based evidence."),
+  S("masters", "Master Data", "Configure & Govern", GROUP_CONFIG, "config",
+    "The generic master-data engine with maker-checker and bulk upsert.",
+    "Generic master-data engine behind every 'X Master' in the platform, with maker-checker SoD and bulk upsert."),
+  S("borrowerprofilepolicy", "Borrower Profile Policy", "Configure & Govern", GROUP_CONFIG, "config",
+    "Field-level borrower-profile policy: mandatory and hidden fields per tab.",
+    "Field-level borrower-profile policy: mandatory / hidden per tab and a deterministic completeness gate, maker-checker."),
+  S("modelbuilder", "Model Builder", "Configure & Govern", GROUP_CONFIG, "config",
+    "Scoring models: sections, typed parameters, visibility rules and master-driven options.",
+    "Configure scoring models: sections, typed parameters, visibility rules and master-driven options, maker-checker."),
+  S("formulabuilder", "Formula Builder", "Configure & Govern", GROUP_CONFIG, "config",
+    "Visual FINANCIAL_TEMPLATE formula authoring with live validation and a dry run.",
+    "Visual FINANCIAL_TEMPLATE authoring: extra input / derived lines and ratios, references from the resolved chart, live validation mirroring the server's authoring gate, and a dry run against a real deal's period (never persisted). Maker-checker."),
+  S("approvalrules", "Approval Rules", "Configure & Govern", GROUP_CONFIG, "config",
+    "Scoring-approval policy as a visual matrix, first match wins, with simulation.",
+    "Scoring-approval policy: visual matrix, first-match-wins routing, simulate, maker-checker save. Never touches a figure."),
+  S("governance", "AI Governance", "Configure & Govern", GROUP_CONFIG, "config",
+    "The AI off-switch per capability, with per-jurisdiction overrides.",
+    "AI off-switch per capability with per-jurisdiction override. Toggles are maker-checker; the server enforces them with 403."),
+  S("llmconfig", "LLM Configuration", "Configure & Govern", GROUP_CONFIG, "config",
+    "The governed model provider, model, limits and per-capability overrides.",
+    "Governed LLM chokepoint: provider, model, limits and per-capability overrides. The API key is write-only; provider none means fully deterministic. A save invalidates every service cache."),
+  S("llmusage", "LLM Usage", "Configure & Govern", GROUP_CONFIG, "config",
+    "Tokens used by each capability, captured at the single governed chokepoint.",
+    "LLM token usage per capability and per call, captured at the governed chokepoint. A capability with zero tokens ran deterministically."),
+  S("integrationhub", "Integration Hub", "Configure & Govern", GROUP_CONFIG, "config",
+    "Inbound connectors, outbound feeds and the append-only audit event stream.",
+    "Integration Hub: inbound connectors (canonical ingestion), outbound feeds (symmetric export) and the append-only audit event stream. Read-only."),
+  S("notifications", "Notifications", "Configure & Govern", GROUP_CONFIG, "config",
+    "Outbound notification outbox rendered from EMAIL_TEMPLATE masters.",
+    "Outbound notification outbox: EMAIL_TEMPLATE-rendered, system-sent and idempotent."),
+  S("audit", "Audit Trail", "Configure & Govern", GROUP_CONFIG, "config",
+    "The immutable, examiner-ready trail of every act, stamped AI, HUMAN or SYSTEM.",
+    "Immutable, examiner-ready trail. Every write carries the verified actor and an actor type of AI, HUMAN or SYSTEM."),
+
+  // ---- non-nav routes ----
+  S("portal", "Counterparty portal", "Overview", GROUP_OVERVIEW, "none",
+    "Token-secured RFI response and document upload for a counterparty.",
+    "External counterparty portal: the one-time token is the only credential. It renders without the internal shell or identity.",
+    { nav: false }),
+  S("notfound", "Screen not found", "Overview", GROUP_OVERVIEW, "none",
+    "This link does not name a screen.",
+    "The link names a screen that does not exist. Use the navigation or search to find the screen you need.",
+    { nav: false }),
+];
+
+const BY_KEY: Record<string, ScreenMeta> = Object.fromEntries(SCREENS.map((s) => [s.key, s]));
+
+/** The registry entry for a view key, or undefined when the key is not a screen. */
+export function screenMeta(key: string | undefined | null): ScreenMeta | undefined {
+  return key ? BY_KEY[key] : undefined;
+}
+
+/** True when the key names a routed screen. */
+export function isScreen(key: string | undefined | null): boolean {
+  return !!screenMeta(key);
+}
+
+/** Sidebar groups in display order, nav items only. */
+export function navGroups(): { title: string; items: ScreenMeta[] }[] {
+  return DISPLAY_GROUPS
+    .map((title) => ({ title, items: SCREENS.filter((s) => s.nav && s.group === title) }))
+    .filter((g) => g.items.length > 0);
+}
+
+/** True when the screen carries the deal in its header (DealContextBar). */
+export function isDealScoped(key: string | undefined | null): boolean {
+  const c = screenMeta(key)?.context;
+  return c === "deal" || c === "record-deal";
+}
+
+/** True when the active deal belongs in the URL for this screen (contract §2.7). */
+export function writesDealToUrl(key: string | undefined | null): boolean {
+  const c = screenMeta(key)?.context;
+  return c === "deal" || c === "record-deal" || c === "record";
+}
+
+/**
+ * Deal-scoped screens grouped by display group, in nav order, for the Deal Workspace
+ * "Modules for this deal" row (contract §13.3). The workspace itself is excluded.
+ */
+export function dealScreens(): { group: string; items: ScreenMeta[] }[] {
+  return DISPLAY_GROUPS
+    .map((group) => ({
+      group,
+      items: SCREENS.filter((s) => s.nav && s.group === group && s.key !== "workspace"
+        && (s.context === "deal" || s.context === "record-deal")),
+    }))
+    .filter((g) => g.items.length > 0);
+}
+
+/** Display groups whose items include the view (for the sidebar's default expansion). */
+export function groupOf(key: string | undefined | null): string | undefined {
+  return screenMeta(key)?.group;
+}
+
+/** The three screens allowed the dark banner header variant (contract §1.7). */
+export const BANNER_SCREENS: ReadonlySet<string> = new Set(["risklab", "pricinglab", "cockpit"]);
+
+/* ---------------------------------------------------------------- subject types */
+
+const SUBJECT_LABELS: Record<string, string> = {
+  APPLICATION: "Deal", DEAL: "Deal", COUNTERPARTY: "Counterparty", OBLIGOR: "Counterparty",
+  FACILITY: "Facility", PROPOSED_FACILITY: "Facility", PROPOSEDFACILITY: "Facility",
+  COLLATERAL: "Collateral", EXPOSURE: "Exposure", GROUP: "Borrower group",
+  LIMIT: "Limit", LIMIT_NODE: "Limit", LIMITNODE: "Limit",
+};
+
+/**
+ * Canonical display label for a stored subject-type code (contract §11): accepts the stored
+ * PascalCase entity name (Application, Counterparty) and the UPPER_SNAKE form (APPLICATION).
+ */
+export function subjectTypeLabel(code: string | null | undefined): string {
+  if (!code) return "";
+  const norm = String(code).replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase();
+  const flat = norm.replace(/_/g, "");
+  if (SUBJECT_LABELS[norm]) return SUBJECT_LABELS[norm];
+  if (SUBJECT_LABELS[flat]) return SUBJECT_LABELS[flat];
+  const t = norm.replace(/_/g, " ").toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/* ---------------------------------------------------------------- AI capability controls */
+
+/**
+ * Control → AI capability key (critic correction 19; keys from AiCapability.java). Every unit
+ * names its key from here. A control whose service enforces no capability (Annexures draft) is
+ * listed under the capability it is CLIENT-gated on, with that caveat — the server stays the gate.
+ */
+export const CAPABILITY_CONTROLS = {
+  "docintel.extract": "doc-intel",
+  "docintel.language": "doc-intel",
+  "collateral.extract": "collateral-intel",
+  "risklab.rag": "rag-overlay",
+  "risklab.macro": "macro-impact",
+  "risklab.autoscoring": "model-scoring",
+  "ratingexplain.narrative": "commentary",
+  "risknotes.draft": "commentary",
+  "pricinglab.optimiser": "pricing-optimiser",
+  "pricinglab.exception": "pricing-exception",
+  "commentary.draft": "commentary",
+  "aicam.narrative": "commentary",
+  "cockpit.precedentSynthesis": "commentary",
+  "annexures.draft": "commentary", // client-side only — AnnexureService enforces no capability
+  "covenants.intel": "covenant-intel",
+  "cpt.generate": "cpt",
+  "groups.identify": "group-suggest",
+  "copilot.ask": "copilot",
+  "spreading.finextract": "financial-extraction",
+  "projections.montecarlo": "monte-carlo-projection",
+  "cad.docVerify": "cad-doc-ai",
+  "calibration.import": "model-scoring",
+} as const;
+export type CapabilityControl = keyof typeof CAPABILITY_CONTROLS;
+
+/* ---------------------------------------------------------------- shared deal predicates */
+
+/** Deal statuses that count as sanctioned (critic correction 15). */
+export const SANCTIONED_STATUSES: ReadonlySet<string> = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
+export const SANCTIONED_LABEL = "approved deals";
+/** True for a deal CAD, Disbursement and Drawing Power work on. */
+export function isSanctionedDeal(d: { status?: string | null } | null | undefined): boolean {
+  return !!d && SANCTIONED_STATUSES.has(String(d.status ?? "").toUpperCase());
+}
+
+export const SYNDICATED_LABEL = "syndicated deals";
+/**
+ * True for a SYNDICATION-structured deal. The deal list does not carry the structure type, so
+ * pass the set of syndicated references (useSyndicatedDeals() in ui.tsx loads it from
+ * /origination/api/syndication/deals), or a deal / structure object that carries structureType.
+ */
+export function isSyndicatedDeal(
+  d: { reference?: string; structureType?: string | null; structure?: { structureType?: string | null } | null } | null | undefined,
+  syndicatedRefs?: ReadonlySet<string>,
+): boolean {
+  if (!d) return false;
+  const t = d.structureType ?? d.structure?.structureType;
+  if (t) return String(t).toUpperCase() === "SYNDICATION";
+  return !!(syndicatedRefs && d.reference && syndicatedRefs.has(d.reference));
+}
+
+/* ---------------------------------------------------------------- CodeSelect domains */
+
+/**
+ * CODE_VALUE domains seeded by MasterSeeder (critic correction 6). A vocabulary not listed here
+ * has no seeded domain: use a typed Select over a local constant with
+ * `// ui-contract: allow raw-vocab — no CODE_VALUE domain <X>` and record a backend follow-up.
+ * Jurisdiction is never a code domain: it always comes from config.jurisdictions() via Select.
+ */
+export const CODE_DOMAINS = [
+  "ADDRESS_TYPE", "BANKING_ARRANGEMENT", "BUREAU_NAME", "COLLATERAL_TYPE", "COUNTRY", "CRS_STATUS",
+  "CURRENCY", "CUSTOMER_RISK_CATEGORY", "DECISION_OUTCOME", "DEFAULTER_STATUS", "DOC_KIND",
+  "FACILITY_TYPE", "FATCA_STATUS", "GRADE_SCALE", "HOLDER_CATEGORY", "INDUSTRY_CODE_TYPE",
+  "LEGAL_FORM", "LIABILITY_TYPE", "LISTING_STATUS", "MSME_CATEGORY", "OVERRIDE_REASON",
+  "OVERRIDE_ROLE", "OWNERSHIP_TYPE", "PARTICIPANT_ROLE", "PERSON_TYPE", "PRIORITY_SECTOR_CATEGORY",
+  "PRODUCT", "PURPOSE", "RATING_AGENCY", "RATING_OUTLOOK", "RELATIONSHIP_TYPE", "SECTOR",
+  "SECTOR_OUTLOOK", "SEGMENT", "SORT_DIRECTION", "STRUCTURE_TYPE", "TRANSLATION_LANGUAGE",
+] as const;
+export type CodeDomain = (typeof CODE_DOMAINS)[number];

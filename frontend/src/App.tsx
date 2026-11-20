@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppContext, AI_BY_NAV, isNavEnabled } from "./app-context";
-import { auth, governance, masters, origination, setAuthToken } from "./api";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AppContext, canOpen, buildHash, parseHash, isFilterShaped,
+  type AppCtx, type NavOpts, type NotifyKind,
+} from "./app-context";
+import { auth, governance, llm, masters, origination, setAuthToken } from "./api";
 import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
   type RoleWorkspaceMap,
 } from "./role-scope";
-import { Toast, AiBadge, HumanBadge, DeterministicBadge, GovernanceStrip, InfoDot } from "./ui";
+import { SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta } from "./screens";
+import {
+  Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
+  EmptyState, NavLink, Badge, ensureDealInCache, type ToastMsg,
+} from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -53,9 +60,7 @@ import Execution from "./pages/Execution";
 import Commentary from "./pages/Commentary";
 import Covenants from "./pages/Covenants";
 import PricingLab from "./pages/PricingLab";
-// ---- [R10-E] ----
 import RarocCase from "./pages/RarocCase";
-// ---- [R10-E] end
 import Spreading from "./pages/Spreading";
 import Exports from "./pages/Exports";
 import IntegrationHub from "./pages/IntegrationHub";
@@ -66,16 +71,10 @@ import Casework from "./pages/Casework";
 import TatReports from "./pages/TatReports";
 import ReportBuilder from "./pages/ReportBuilder";
 import RatingTransitions from "./pages/RatingTransitions";
-// ---- [R10-D] RAROC roll-ups ----
 import RarocRollup from "./pages/RarocRollup";
-// ---- [R10-D] end ----
-// ---- [R9-D] Company Rating report (per-obligor rating document) ----
 import CompanyRating from "./pages/CompanyRating";
-// ---- [R9-D] end ----
 import ModelBuilder from "./pages/ModelBuilder";
-// ---- [R9-E] visual Formula Builder (FINANCIAL_TEMPLATE formula authoring) ----
 import FormulaBuilder from "./pages/FormulaBuilder";
-// ---- [R9-E] end
 import Projections from "./pages/Projections";
 import Committee from "./pages/Committee";
 import Coi from "./pages/Coi";
@@ -86,315 +85,214 @@ import Annexures from "./pages/Annexures";
 import IpNotes from "./pages/IpNotes";
 import BankingAsr from "./pages/BankingAsr";
 import PostureChip from "./pages/PostureChip";
-// ---- [R9-K] source-system auto-populate · inbound DMS · news feed ----
 import SourceFeeds from "./pages/SourceFeeds";
-// ---- [/R9-K] ----
-// ---- [R9-J] ICR country review (multi-FI tagged, simultaneous renewal) ----
 import IcrCountryReview from "./pages/IcrCountryReview";
-// ---- [R9-J] end ----
 import NotificationBell from "./notification-center";
 import { prefetchAllCodes } from "./code-values";
-// ---- [R9-F] guided rating questionnaire ----
 import RatingQuestionnaire from "./pages/RatingQuestionnaire";
-// ---- [R9-F] end ----
-// ---- [R9-H] advanced collateral journey ----
 import CollateralJourney from "./pages/CollateralJourney";
-// ---- end [R9-H] ----
-
-/**
- * Navigation grouped by the credit-lifecycle spine (counterparty → origination →
- * risk → decision → limit → portfolio → config). Each section maps to a phase of
- * work rather than to a service, so the IA reads as a journey, not a server list.
- */
-type NavItem = { key: string; label: string };
-type NavGroup = { title: string; items: NavItem[] };
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    title: "Overview",
-    items: [
-      { key: "home", label: "My Workspace" },
-      { key: "dashboard", label: "Portfolio Dashboard" },
-      { key: "copilot", label: "Credit Intel" },
-      { key: "portal", label: "Customer Portal" },
-    ],
-  },
-  {
-    title: "Originate",
-    items: [
-      { key: "counterparties", label: "Counterparties" },
-      { key: "groups", label: "Borrower Groups" },
-      { key: "cpt", label: "Client Planning" },
-      { key: "ipnotes", label: "IP Notes" },
-      { key: "deals", label: "Deals" },
-      { key: "structuring", label: "Deal Structuring" },
-      { key: "scf", label: "Supply-Chain Finance" },
-      { key: "syndication", label: "Syndication" },
-      { key: "syndicationim", label: "Syndication IM" },
-      { key: "spreading", label: "Financial Spreading" },
-      { key: "bankingasr", label: "Banking ASR" },
-      { key: "docintel", label: "Doc Intelligence" },
-      // ---- [R9-K] ----
-      { key: "sourcefeeds", label: "Source Feeds" },
-      // ---- [/R9-K] ----
-      // ---- [R9-H] advanced collateral journey ----
-      { key: "collateraljourney", label: "Collateral Journey" },
-      // ---- end [R9-H] ----
-    ],
-  },
-  {
-    title: "Assess & Decide",
-    items: [
-      { key: "cockpit", label: "Decision Cockpit" },
-      { key: "risklab", label: "Risk Lab" },
-      { key: "risknotes", label: "Risk Notes" },
-      { key: "projections", label: "Projections" },
-      { key: "pricinglab", label: "Pricing Lab" },
-      { key: "cad", label: "CAD · Documentation" },
-      { key: "perfection", label: "MOE Perfection" },
-      { key: "docgen", label: "Doc Generation" },
-      { key: "execution", label: "Document Execution" },
-      { key: "creditproposal", label: "Credit Proposal" },
-      { key: "covenants", label: "Covenants" },
-      { key: "annexures", label: "CAM Annexures" },
-      { key: "doccompare", label: "Document Compare" },
-      { key: "committee", label: "Committee Room" },
-      { key: "coi", label: "Conflict of Interest" },
-      { key: "notings", label: "Notings" },
-    ],
-  },
-  {
-    title: "Limits",
-    items: [
-      { key: "limits", label: "Limits" },
-      { key: "disbursement", label: "Disbursement · CPs" },
-      { key: "drawingpower", label: "Drawing Power" },
-      // ---- [R9-J] ----
-      { key: "icrcountry", label: "Country ICR Review" },
-      // ---- [R9-J] end ----
-    ],
-  },
-  {
-    title: "Portfolio & Monitoring",
-    items: [
-      { key: "monitoring", label: "Monitoring · MER" },
-      { key: "srm", label: "SRM · Renewals" },
-      { key: "monitoringartifacts", label: "Monitoring Artifacts" },
-      { key: "escrow", label: "Escrow Monitoring" },
-      { key: "globalcashflow", label: "Global Cash-flow" },
-      { key: "exceptions", label: "Exceptions · Ticklers" },
-      { key: "customer360", label: "Customer-360" },
-      { key: "exposures", label: "Exposures" },
-      { key: "mis", label: "MIS · Reports" },
-      { key: "reportbuilder", label: "Ad-hoc Reports" },
-      { key: "ratingtransitions", label: "Rating Transitions" },
-      // ---- [R9-D] the fifth rating report: the per-obligor rating document ----
-      { key: "companyrating", label: "Company Rating" },
-      // ---- [R9-D] end ----
-      { key: "workflowtracker", label: "Workflow Tracker" },
-      { key: "casework", label: "Delegation · Casework" },
-      { key: "tatreports", label: "TAT · MIS Reports" },
-      { key: "exports", label: "Downstream Exports" },
-    ],
-  },
-  {
-    title: "Configure & Govern",
-    items: [
-      { key: "rulepacks", label: "Jurisdictions & Rule Packs" },
-      { key: "calibrationpreview", label: "Calibration Impact Preview" },
-      { key: "masters", label: "Master Data" },
-      { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
-      { key: "modelbuilder", label: "Model Builder" },
-      // ---- [R9-E] ----
-      { key: "formulabuilder", label: "Formula Builder" },
-      // ---- [R9-E] end
-      { key: "approvalrules", label: "Approval Rules" },
-      { key: "integrationhub", label: "Integration Hub" },
-      { key: "governance", label: "AI Governance" },
-      { key: "llmconfig", label: "LLM Configuration" },
-      { key: "llmusage", label: "LLM Usage" },
-      { key: "notifications", label: "Notifications" },
-      { key: "audit", label: "Audit Trail" },
-    ],
-  },
-];
-
-// ---- [R9-F] guided rating questionnaire — registered by APPENDING to the owning group
-// rather than editing the literal above, so parallel additions here merge without conflict.
-// Deliberately NOT added to AI_BY_NAV: the questionnaire is a HUMAN surface that must stay
-// reachable with every AI capability switched off (only its auto-fill panel is AI-gated).
-NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
-  .push({ key: "ratingquestionnaire", label: "Rating Questionnaire" });
-// ---- [R9-F] end ----
-// ---- [R10-A] rating modifiers — appended to the owning group rather than edited into the
-// literal above, so parallel additions merge cleanly. Registered BEFORE NAV / SCREENS are derived
-// from NAV_GROUPS, so all three pick it up.
-// Deliberately NOT added to AI_BY_NAV: the notch is DETERMINISTIC (computed from the
-// RATING_MODIFIER_POLICY master + the deal's own captured data) and HUMAN-CONFIRMED. Gating it on an
-// AI capability would misdescribe it and hide a governance surface when AI is switched off.
-NAV_GROUPS.find((g) => g.title === "Assess & Decide")?.items
-  .push({ key: "ratingmodifiers", label: "Rating Modifiers" });
-// ---- [R10-A] end ----
-
-// ---- [R10-D] RAROC roll-ups — registered by APPENDING to the owning group rather than editing
-// the literal above, so parallel additions here merge without conflict. Deliberately NOT added to
-// AI_BY_NAV: this is a DETERMINISTIC report that quotes figures of record, with no AI in the path,
-// so it must stay reachable with every AI capability switched off.
-NAV_GROUPS.find((g) => g.title === "Portfolio & Monitoring")?.items
-  .push({ key: "rarocrollup", label: "RAROC Roll-ups" });
-// ---- [R10-D] end ----
-// ---- [R10-E] ----
-// Appended AFTER the NAV_GROUPS literal (conflict-free convention: parallel units append their
-// own fenced block rather than editing the array literal). Standalone RAROC workflow — a
-// deterministic price for a transaction that has no deal yet. Deliberately NOT in AI_BY_NAV:
-// nothing on that screen is AI.
-// Falls back to the last group rather than `?.push` so a renamed group can never silently
-// swallow the nav entry and leave the screen unreachable.
-(NAV_GROUPS.find((g) => g.title === "Assess & Decide") ?? NAV_GROUPS[NAV_GROUPS.length - 1])
-  .items.push({ key: "raroccase", label: "RAROC Cases" });
-// ---- [R10-E] end
-
-/** Flat key→label lookup derived from the groups (topbar title). */
-const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
-
-/** Flat screen list (with section) for the command palette. */
-const SCREENS = NAV_GROUPS.flatMap((g) =>
-  g.items.map((n) => ({ section: g.title, key: n.key, label: n.label })),
-);
-
-const CRUMB: Record<string, string> = {
-  home: "Role-scoped workspace — my tasks, queries, approvals & pipeline",
-  dashboard: "Portfolio & book-level intelligence",
-  deals: "Origination pipeline",
-  spreading: "SpreadJS-style grid · multi-period · cell provenance · override-with-reason gate · ratios",
-  bankingasr: "Account statement review · deterministic conduct metrics · advisory narrative (human-confirmed) · never touches a figure",
-  structuring: "Specialised CP variants · group · joint/dual-obligor · syndication · FI ICR · renewal copy",
-  scf: "Supply-chain finance · anchor programme · deterministic spoke eligibility · PRODUCT_PAPER noting · limit via limit-service",
-  syndication: "Syndicate book · fee waterfall · agency reconciliation · participant feed",
-  syndicationim: "Information Memorandum · draft → circulate → finalise · versioned · human-gated (finaliser ≠ creator)",
-  portal: "External counterparty portal · token-secured RFI response + document upload",
-  docintel: "GenAI document intelligence · extraction (human-confirmed) · language · translation · checks",
-  counterparties: "Onboarding · KYC/KYB · UBO",
-  groups: "Advisory group identification · group insights · combined credit proposal (member figures unchanged)",
-  cpt: "Client Planning Template · wallet sizing · cross-sell whitespace · completeness nudges (advisory)",
-  limits: "Multi-level limit tree · fungibility · View/Validation/Utilisation APIs",
-  disbursement: "Pre-disbursement gate · CP register · drawdown maker-checker · limit-utilise booking",
-  cad: "Credit Administration · checklist · waivers/deviations · limit release",
-  perfection: "Mortgage / MOE security perfection · ordered role-gated steps · MOE-vetting SoD · vendor RFQ · optional limit-release gate",
-  docgen: "Template-driven document generation · clause add/remove/edit · human-confirm gate",
-  execution: "Document execution workflow · signatory matrix (INTERNAL/CUSTOMER) · e-sign facade · status stepper · deferral/waiver tags · source document unchanged",
-  commentary: "AI narrative commentary · grounded · advisory · human-confirm gate",
-  creditproposal: "CAM authoring · format picker · generate (versioned) · side-by-side format compare (non-persisting preview) · figures identical across formats · AI commentary (advisory → human-confirmed)",
-  covenants: "Covenants of record · scheduled testing · tracking state machine · AI covenant intelligence (extract from CP text → human confirm) · deterministic recompute is the arbiter",
-  annexures: "CAM annexures · ANNEXURE_TYPE-master-driven · sections materialised + version-pinned · optional advisory AI draft · DRAFT→SUBMITTED→REVIEWED→APPROVED (SoD reviewer/approver≠author) · deal grade/PD/spread untouched",
-  doccompare: "Deterministic incremental-change diff · two proposal or document versions · ADDED/REMOVED/CHANGED/UNCHANGED change table · side-by-side · read-only over sources",
-  approvalrules: "Scoring-approval policy · visual matrix · first-match-wins routing · simulate · maker-checker save · never touches a figure",
-  pricinglab: "Pricing scenario optimiser · goal-seek · advisory (authoritative pricing untouched)",
-  monitoring: "Deferred docs · conditions subsequent · renewals · reminders · escalation · DMS feed",
-  srm: "Structured review / renewal on the Noting engine · SRM_CHECKLIST · linked SRM_RENEWAL noting · AUTHORIZED advances the MER next-review date",
-  monitoringartifacts: "One master-driven lifecycle · call memo/plant visit/LCR/QPR/broker/stock audit/audit note · review→approve→authorize SoD · vendor RFQ · ECL/exposure untouched",
-  escrow: "Escrow monitoring · append-only versioned budget lines · category-tagged transactions · deterministic budget-vs-actual + RAG (VALIDATION_PARAMETER) · ECL/exposure/limit untouched",
-  globalcashflow: "Global / combined cash-flow · relationship consolidated debt-service across obligor + guarantors + group members · deterministic combined DSCR + per-member contribution · member spreads untouched",
-  exceptions: "Unified exception cockpit · read-only rollup of open covenant/MER/CAD/limit/EWS items (best-effort, never mutates a source) · manual ticklers with maker-checker resolve (resolver ≠ owner)",
-  customer360: "Borrower 360 · profile · limits · triggers · financials · RAROC · provisioning",
-  exposures: "Booked exposures · filterable book list · drill in from any dashboard tile / composition / concentration · click a row for Customer-360",
-  cockpit: "Approver decision cockpit · one read-first screen · rating · pricing · covenants · exposure · AI summary · sticky decision bar",
-  risklab: "Advisory overlays · statistical RAG scoring · macro directional impact (non-binding)",
-  risknotes: "Independent risk note · risk-function opinion record · draft → submit → review → approve · reassign / reject / reverse · rating of record never moves",
-  projections: "Multi-year proforma · driver assumptions · projected DSCR · sensitivity (advisory)",
-  mis: "Composition · RAROC variance · ECL · ageing · watchlist",
-  reportbuilder: "Self-service · whitelisted datasets · maker-checker on saved defs · deterministic figures",
-  ratingtransitions: "Rating transition matrix · origination → current over booked exposures (not period-over-period) · AAA..D ladder-ordered axes · deterministic, read-only",
-  // ---- [R9-D] ----
-  companyrating: "Company Rating document · grade with PD/LGD/EAD · scorecard factors · override & approval provenance · capital · pricing · peers · grade history · ASSEMBLED, never recomputed · print/PDF",
-  // ---- [R9-D] end ----
-  workflowtracker: "Lifecycle from WORKFLOW_DEFINITION pack · humanGate / autonomy guard · SLA",
-  casework: "Delegation & casework · inbox + team roll-up · queues + claim · reassign / send-back / complete / withdraw · round-robin & OOO delegation · per-task TAT timeline · server-enforced SoD",
-  tatreports: "TAT / MIS over the case & query layer · cycle time · SLA breach · rework · throughput · deterministic",
-  exports: "Canonical outbound feeds · ERM · Finance/GL · CPR · idempotent batches",
-  copilot: "Scoped, grounded, non-binding assistant",
-  rulepacks: "Regulatory abstraction layer",
-  calibrationpreview: "RATING_PD_MAP candidate vs active · per-grade counts · PD and EL deltas · DoA routing effect · read-only · no outcome-based evidence",
-  masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
-  borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
-  modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
-  // ---- [R9-E] ----
-  formulabuilder: "Visual FINANCIAL_TEMPLATE authoring · extra input/derived lines + ratios · references inserted from the resolved chart · MIN/MAX/ABS/ROUND/IF + ^ + comparisons · live validation mirroring the server's authoring gate · dry run against a real deal's period (never persisted) · maker-checker",
-  // ---- [R9-E] end
-  integrationhub: "Integration Hub · inbound connectors (canonical ingestion) · outbound feeds (symmetric export) · append-only audit event stream · read-only",
-  governance: "AI off-switch · capability-level · per-jurisdiction override · 403 enforced",
-  llmconfig: "Governed LLM chokepoint · provider / model / limits / per-capability overrides · API key write-only (never returned) · provider none = fully deterministic · save invalidates every service cache",
-  llmusage: "LLM token usage · tokens taken by each agent for every task · captured at the single governed chokepoint · per-capability rollup + recent calls · zero-token agents ran deterministically",
-  committee: "Committee/quorum voting · SoD (router can't vote · no double-vote) · sanction letter (AI draft → human confirm)",
-  coi: "Conflict-of-interest attestations · named-human self-declaration · gates the decision/vote only where the DOA pack requires it (default-off)",
-  drawingpower: "Working-capital drawing power · borrowing base · deterministic + advisory · ledger unchanged",
-  notifications: "Outbound notification outbox · EMAIL_TEMPLATE-rendered · SYSTEM · idempotent",
-  audit: "Immutable, examiner-ready trail",
-  workspace: "Deal workspace — AI-executed, human-gated",
-  // ---- [R9-K] ----
-  sourcefeeds: "Source-system auto-populate · registry / GST-tax / bureau → advisory profile fields with per-field provenance · human accept is the only authoritative write · source documents into the governed DMS · news / adverse-media signals (never screening)",
-  // ---- [/R9-K] ----
-  // ---- [R9-J] ----
-  icrcountry: "Country ICR review · FIs tagged by the FI_ICR structure tag ∧ counterparty country · deterministic quoted line/utilisation/rating/expiry · simultaneous renewal with a per-FI outcome · maker-checker + combined-band escalation · PARTIAL when one FI is blocked",
-  // ---- [R9-J] end ----
-  // ---- [R9-H] advanced collateral journey ----
-  collateraljourney: "Obligor-level collateral held outside any single deal · multi-borrower allocation capped server-side at the asset's effective value · climate bands (advisory → second-human confirm) · cash margin for derivatives with its own lien/mark · advisory pre/post-disbursement triggers from COLLATERAL_MASTER thresholds · market value still only via the revaluation apply-gate",
-  // ---- end [R9-H] ----
-  // ---- [R10-E] ----
-  raroccase: "Standalone RAROC · price a transaction with no deal · same deterministic engines as the deal path · facility / cover / limit / guarantor / group / rating / repayment captured · attach-to-deal is human-gated",
-  // ---- [R10-E] end
-};
-
-// ---- [R9-G] pre-populated document versions · DMS version chain · per-stage e-mail templates ----
-// Registered by mutation rather than by editing the literals above, so this unit's screen is one
-// contiguous additive block (NAV / SCREENS are derived eagerly from NAV_GROUPS, hence all three are
-// extended together). ESM hoists the import, so declaring it here is equivalent to a top import.
 import DocVersions from "./pages/DocVersions";
-
-const R9G_DOCVERSIONS: NavItem = { key: "docversions", label: "Doc Versions · Stages" };
-const R9G_SECTION = "Assess & Decide";
-NAV_GROUPS.find((g) => g.title === R9G_SECTION)?.items.push(R9G_DOCVERSIONS);
-NAV.push(R9G_DOCVERSIONS);
-SCREENS.push({ section: R9G_SECTION, key: R9G_DOCVERSIONS.key, label: R9G_DOCVERSIONS.label });
-CRUMB[R9G_DOCVERSIONS.key] =
-  "Pre-populated document generation (figures quoted from the source of record) · ordered "
-  + "append-only DMS version chain (immutable, SHA-256 verified, confirm-lock supersede is governed) "
-  + "· per-stage EMAIL_TEMPLATE bindings as master data";
-// ---- [R9-G] end ----
-// ---- [R9-F] guided rating questionnaire — crumb appended, not edited into the map above ----
-CRUMB["ratingquestionnaire"] = "Guided dynamic questionnaire · steps + questions + rules from the "
-  + "MODEL_DEFINITION master · resumable, server-enforced constraints · advisory ETB auto-fill with "
-  + "provenance (AI suggests → human confirms) · rating of record never moves";
-// ---- [R9-F] end ----
-// ---- [R10-A] rating modifiers — crumb + page import appended, not edited into the maps above ----
 import RatingModifiers from "./pages/RatingModifiers";
 
-CRUMB["ratingmodifiers"] = "Parent / government / guarantee support uplift + credit-policy notch · "
-  + "every cap, coverage threshold and notch from the RATING_MODIFIER_POLICY master (no figure in "
-  + "code) · propose moves NOTHING · a different named human confirms, within the same per-actor "
-  + "notch authority an override needs · model grade never touched";
-// ---- [R10-A] end ----
-// ---- [R10-D] RAROC roll-ups — crumb appended, not edited into the map above ----
-CRUMB["rarocrollup"] = "RAROC roll-up · facility → transaction → CIF → group · detailed/summary · "
-  + "of-record aggregate vs granular per-facility vs booked/drawn · quoted from the source of "
-  + "record, never recomputed · deterministic, read-only";
-// ---- [R10-D] end ----
+/**
+ * The shell. Navigation, the breadcrumb, the command palette and every page title are derived from
+ * the screen registry (screens.ts). Routing is hash-first (contract §2.7):
+ *   #/<view>[/<dealRef>][?filter=…&focus=…&cp=…]
+ * parsed on boot (overriding localStorage), pushed on a view change so Back works, replaced on a
+ * deal / filter / focus change within a view. #/portal?token=… (or the legacy ?token=) renders the
+ * counterparty portal in an EXTERNAL shell: no Login, sidebar, topbar, copilot dock or internal
+ * identity, and the internal Bearer token is never installed (critic correction 3).
+ */
+
+/** Routed screens (key → element). `workspace` and `notfound` are handled in renderView. */
+const ROUTES: Record<string, () => React.ReactElement> = {
+  home: () => <RoleDashboard />,
+  dashboard: () => <Dashboard />,
+  copilot: () => <Copilot />,
+  counterparties: () => <Counterparties />,
+  groups: () => <Groups />,
+  cpt: () => <Cpt />,
+  sourcefeeds: () => <SourceFeeds />,
+  ipnotes: () => <IpNotes />,
+  deals: () => <Deals />,
+  structuring: () => <Structuring />,
+  spreading: () => <Spreading />,
+  docintel: () => <DocIntel />,
+  bankingasr: () => <BankingAsr />,
+  collateraljourney: () => <CollateralJourney />,
+  scf: () => <Scf />,
+  syndication: () => <Syndication />,
+  syndicationim: () => <SyndicationIm />,
+  risklab: () => <RiskLab />,
+  ratingquestionnaire: () => <RatingQuestionnaire />,
+  ratingmodifiers: () => <RatingModifiers />,
+  projections: () => <Projections />,
+  risknotes: () => <RiskNotes />,
+  pricinglab: () => <PricingLab />,
+  raroccase: () => <RarocCase />,
+  creditproposal: () => <CreditProposal />,
+  commentary: () => <Commentary />,
+  annexures: () => <Annexures />,
+  doccompare: () => <DocCompare />,
+  cockpit: () => <DecisionCockpit />,
+  committee: () => <Committee />,
+  coi: () => <Coi />,
+  notings: () => <Notings />,
+  cad: () => <Cad />,
+  docgen: () => <DocGen />,
+  docversions: () => <DocVersions />,
+  execution: () => <Execution />,
+  perfection: () => <Perfection />,
+  disbursement: () => <Disbursement />,
+  drawingpower: () => <DrawingPower />,
+  limits: () => <Limits />,
+  icrcountry: () => <IcrCountryReview />,
+  monitoring: () => <Monitoring />,
+  covenants: () => <Covenants />,
+  srm: () => <Srm />,
+  monitoringartifacts: () => <MonitoringArtifacts />,
+  escrow: () => <Escrow />,
+  exceptions: () => <Exceptions />,
+  customer360: () => <Customer360 />,
+  exposures: () => <Exposures />,
+  globalcashflow: () => <GlobalCashflow />,
+  mis: () => <Mis />,
+  reportbuilder: () => <ReportBuilder />,
+  ratingtransitions: () => <RatingTransitions />,
+  companyrating: () => <CompanyRating />,
+  rarocrollup: () => <RarocRollup />,
+  exports: () => <Exports />,
+  casework: () => <Casework />,
+  workflowtracker: () => <WorkflowTracker />,
+  tatreports: () => <TatReports />,
+  rulepacks: () => <RulePacks />,
+  calibrationpreview: () => <CalibrationPreview />,
+  masters: () => <Masters />,
+  borrowerprofilepolicy: () => <BorrowerProfilePolicy />,
+  modelbuilder: () => <ModelBuilder />,
+  formulabuilder: () => <FormulaBuilder />,
+  approvalrules: () => <ApprovalRules />,
+  governance: () => <Governance />,
+  llmconfig: () => <LlmConfig />,
+  llmusage: () => <LlmUsage />,
+  integrationhub: () => <IntegrationHub />,
+  notifications: () => <Notifications />,
+  audit: () => <AuditLog />,
+  portal: () => <Portal />,
+};
+
+/** The command palette's screen list, derived from the registry (nav screens only). */
+const PALETTE_SCREENS = SCREENS.filter((s) => s.nav).map((s) => ({ section: s.group, key: s.key, label: s.label }));
+
+/*
+ * Portal is owned by another unit; until it declares these props it ignores them. The shell
+ * passes the parsed token as a prop (critic correction 3) AND keeps the legacy ?token= form in
+ * the URL so the current Portal's own parser finds it either way.
+ */
+const PortalScreen = Portal as unknown as React.ComponentType<{ external?: boolean; token?: string }>;
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
   try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; }
 };
 const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
 /* Wipe every auth/session key. Pure UI-preference keys (helix.nav.*, helix.dt.*,
-   helix.copilot.*) are identity-free and deliberately left intact. */
-const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref"];
-const clearSessionStorage = () => {
-  for (const k of SESSION_KEYS) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
-};
+   helix.copilot.*) are identity-free and deliberately left intact. Recent deals and the active
+   counterparty are the previous user's working set, so they go too. */
+const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view", "helix.ref", "helix.cp", "helix.recentDeals"];
+const clearSessionStorage = () => { for (const k of SESSION_KEYS) lsDel(k); };
+const RECENT_MAX = 8;
+const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
+
+/** The external portal token from #/portal?token=… or the legacy ?token=, else null. */
+function detectPortalToken(): string | null {
+  try {
+    const h = parseHash(window.location.hash);
+    if (h?.view === "portal" && h.token) {
+      // Bridge for the current Portal (which reads ?token= / #token=): normalise to the legacy form.
+      window.history.replaceState(null, "", `${window.location.pathname}?token=${encodeURIComponent(h.token)}#/portal`);
+      return h.token;
+    }
+    const legacy = new URLSearchParams(window.location.search).get("token");
+    if (legacy) return legacy;
+  } catch { /* ignore */ }
+  return null;
+}
+
+type BootRoute = { view: string; unknownKey?: string; ref?: string; filter?: string; focus?: string; cp?: string };
+
+/** The route on load: the URL hash wins over localStorage; a filter-shaped stored ref is dropped. */
+function bootRoute(): BootRoute {
+  let storedRef = lsGet("helix.ref", "") || undefined;
+  if (isFilterShaped(storedRef)) { lsDel("helix.ref"); storedRef = undefined; }
+  const storedCp = lsGet("helix.cp", "") || undefined;
+  const h = parseHash(window.location.hash);
+  if (h) {
+    let ref = h.ref;
+    let filter = h.filter;
+    if (isFilterShaped(ref)) { filter = filter ?? ref; ref = undefined; }
+    const known = isScreen(h.view);
+    return {
+      view: known ? h.view : "notfound", unknownKey: known ? undefined : h.view,
+      ref: ref ?? storedRef, filter, focus: h.focus, cp: h.cp ?? storedCp,
+    };
+  }
+  const stored = lsGet("helix.view", "dashboard");
+  const view = isScreen(stored) && stored !== "portal" && stored !== "notfound" ? stored : "dashboard";
+  return { view, ref: storedRef, cp: storedCp };
+}
+
+/** The minimal external shell: the token is the only credential; no internal identity at all. */
+function PortalShell({ token }: { token: string }) {
+  const [msg, setMsg] = useState<ToastMsg | null>(null);
+  const notify = useCallback((text: string, kind?: NotifyKind) => {
+    const k = kind === true || kind === "err" ? "err" : kind === "sod" ? "sod" : "ok";
+    setMsg({ text, kind: k, err: k === "err" });
+  }, []);
+  const ctx = useMemo<AppCtx>(() => ({
+    actor: "", roles: [], notify, nav: () => {}, aiEnabled: {}, view: "portal", focusSeq: 0,
+    setDeal: () => {}, setCounterparty: () => {}, setFilter: () => {}, consumeFocus: () => {},
+    refreshAi: async () => {}, recentDeals: [], registerDealBar: () => () => {}, dealBarMounted: false,
+  }), [notify]);
+  return (
+    <AppContext.Provider value={ctx}>
+      <div className="portal-external">
+        <PortalScreen external token={token} />
+      </div>
+      <ConfirmHost />
+      <Toast msg={msg} onClose={() => setMsg(null)} />
+    </AppContext.Provider>
+  );
+}
 
 export default function App() {
-  const [view, setView] = useState(() => lsGet("helix.view", "dashboard"));
-  const [ref, setRef] = useState<string | undefined>(() => lsGet("helix.ref", "") || undefined);
+  const [portalToken] = useState<string | null>(() => detectPortalToken());
+  // A link pasted into an already-open tab switches shells with a reload (the shells never mix).
+  useEffect(() => {
+    const onHash = () => {
+      const h = parseHash(window.location.hash);
+      if ((h?.view === "portal" && h.token) !== !!portalToken) window.location.reload();
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [portalToken]);
+  if (portalToken) return <PortalShell token={portalToken} />;
+  return <InternalApp />;
+}
+
+function InternalApp() {
+  const boot = useMemo(bootRoute, []);
+  const [view, setView] = useState(boot.view);
+  const [unknownKey, setUnknownKey] = useState<string | undefined>(boot.unknownKey);
+  const [ref, setRef] = useState<string | undefined>(boot.ref);
+  const [filter, setFilterState] = useState<string | undefined>(boot.filter);
+  const [focus, setFocus] = useState<string | undefined>(boot.focus);
+  const [focusSeq, setFocusSeq] = useState(boot.focus ? 1 : 0);
+  const [cp, setCp] = useState<string | undefined>(boot.cp);
+  const [recentDeals, setRecentDeals] = useState<string[]>(() => {
+    try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
+  });
   // Auth: token + logged-in identity. The token is restored into the api client on
   // boot; without one the app renders the Login screen.
   const [token, setToken] = useState<string | null>(() => lsGet("helix.token", "") || null);
@@ -406,46 +304,53 @@ export default function App() {
     try { return JSON.parse(lsGet("helix.roles", "[]")) as string[]; } catch { return []; }
   });
   if (token) setAuthToken(token);
-  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [msg, setMsg] = useState<ToastMsg | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
-    const stored = lsGet("helix.nav.collapsed", "");
-    if (stored) { try { return JSON.parse(stored); } catch { /* fall through to curated default */ } }
-    // First-time user (no saved preference): keep the secondary groups collapsed so
-    // fewer options show upfront. A returning user's saved map is honoured verbatim.
-    return { "Limits": true, "Portfolio & Monitoring": true, "Configure & Govern": true };
+    try { return JSON.parse(lsGet(NAV_COLLAPSE_KEY, "{}")) as Record<string, boolean>; } catch { return {}; }
   });
   const [railCollapsed, setRailCollapsed] = useState(() => lsGet("helix.nav.rail", "0") === "1");
   const [navOpen, setNavOpen] = useState(false);   // mobile drawer
   const [cmdkOpen, setCmdkOpen] = useState(false); // ⌘K palette
   const [aiEnabled, setAiEnabled] = useState<Record<string, boolean>>({});
-  // Obligor name for the active deal — so the topbar chip reads "Acme Ltd · APP-123"
-  // rather than a bare reference. Best-effort; falls back to just the reference.
+  const [llmProvider, setLlmProvider] = useState<string | null | undefined>(undefined);
+  // Obligor name for the active deal — so the topbar chip reads "Acme Ltd · HLX-…" rather than a
+  // bare reference. Best-effort; falls back to just the reference.
   const [dealName, setDealName] = useState<string | null>(null);
-  // Config-driven role→workspace overrides from the ROLE_WORKSPACE master (generic
-  // master engine). Empty until fetched; role-scope.ts falls back to its baked-in
-  // conservative map when this is empty, so the nav works even if the master is absent.
+  // Config-driven role→workspace overrides from the ROLE_WORKSPACE master (generic master engine).
+  // Empty until fetched; role-scope.ts falls back to its baked-in conservative map when empty.
   const [roleWorkspace, setRoleWorkspace] = useState<RoleWorkspaceMap>({});
+  // DealContextBars currently mounted — the topbar hides its deal chip only while one is.
+  const [dealBars, setDealBars] = useState(0);
   // The main content region, focused on view change so keyboard / screen-reader
   // users land on the freshly-rendered screen (skipped on first mount).
   const mainRef = useRef<HTMLElement>(null);
   const didMountRef = useRef(false);
   // Guards the one-shot boot token validation so it can never re-fire into a loop.
   const bootTokenCheckedRef = useRef(false);
+  // The view the URL last reflected — a change pushes history, anything else replaces.
+  const lastUrlView = useRef<string | null>(null);
 
-  // Pull the resolved AI-governance map on boot. Conservative fallback: if the
-  // call fails we treat every capability as enabled (matches the server's TTL'd
-  // client fallback), so a brief outage on config-service doesn't blank the UI.
-  useEffect(() => {
-    governance.resolved()
-      .then((m) => {
-        const out: Record<string, boolean> = {};
-        for (const [k, v] of Object.entries(m.capabilities || {})) {
-          out[k] = (v as any).enabled !== false;
-        }
-        setAiEnabled(out);
-      })
-      .catch(() => setAiEnabled({}));
+  const loadAi = useCallback(async () => {
+    // Conservative fallback: if the call fails we treat every capability as enabled (matches the
+    // server's TTL'd client fallback), so a brief config-service outage doesn't blank the UI.
+    try {
+      const m = await governance.resolved();
+      const out: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(m.capabilities || {})) out[k] = (v as any).enabled !== false;
+      setAiEnabled(out);
+    } catch { setAiEnabled({}); }
   }, []);
+  useEffect(() => { loadAi(); }, [loadAi]);
+
+  // The configured LLM provider: the PageHeader AI lane reads "AI · ADVISORY" only when one is live.
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    llm.getConfig()
+      .then((c) => { if (alive) setLlmProvider(c?.provider ? String(c.provider) : null); })
+      .catch(() => { if (alive) setLlmProvider(null); });
+    return () => { alive = false; };
+  }, [token]);
 
   // Pull the config-driven role→workspace map (ROLE_WORKSPACE master) on boot.
   // Best-effort: any failure/empty simply leaves the baked-in fallback map in force.
@@ -456,13 +361,8 @@ export default function App() {
   }, []);
 
   // Validate a token restored from localStorage on boot, so a stale/expired token never
-  // silently drops us into a "logged-in" shell. Calls the lightweight /auth/me probe:
-  //  - success → the token is accepted (in security mode=none the backend accepts anything,
-  //    which is fine — the point is only to never crash and to catch a real rejection);
-  //  - HTTP 401 → clear the session (see onLogout) and re-render the Login gate;
-  //  - any other failure (e.g. config-service briefly unreachable) → keep the session, so a
-  //    transient outage doesn't log the user out.
-  // Runs at most once (bootTokenCheckedRef) and only when a token exists, so it cannot loop.
+  // silently drops us into a "logged-in" shell (/auth/me): 401 → clear the session and render
+  // Login; any other failure keeps the session, so a transient outage doesn't log the user out.
   useEffect(() => {
     if (bootTokenCheckedRef.current || !token) return;
     bootTokenCheckedRef.current = true;
@@ -478,22 +378,108 @@ export default function App() {
     return () => { alive = false; };
   }, [token]);
 
-  const notify = useCallback((text: string, err?: boolean) => setMsg({ text, err }), []);
-  const nav = useCallback((v: string, r?: string) => {
-    setView(v);
-    if (r !== undefined) setRef(r);
+  const notify = useCallback((text: string, kind?: NotifyKind) => {
+    const k = kind === true || kind === "err" ? "err" : kind === "sod" ? "sod" : "ok";
+    setMsg({ text, kind: k, err: k === "err" });
+  }, []);
+
+  const nav = useCallback((v: string, r?: string, opts?: NavOpts) => {
+    let rr = r;
+    let o: NavOpts = opts ?? {};
+    // Permanent guard (contract §2.5): a filter passed as the deal ref goes to the filter channel.
+    if (rr !== undefined && isFilterShaped(rr)) {
+      // eslint-disable-next-line no-console
+      console.warn(`[ui-contract] nav("${v}", "${rr}") passed a filter as the deal ref — rerouted to opts.filter`);
+      o = { ...o, filter: o.filter ?? rr };
+      rr = undefined;
+    }
+    const known = isScreen(v);
+    setView(known ? v : "notfound");
+    setUnknownKey(known ? undefined : v);
+    if (rr !== undefined) setRef(rr || undefined);
+    setFilterState(o.filter || undefined);
+    if (o.focus) { setFocus(o.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
+    if (o.cp !== undefined) setCp(o.cp || undefined);
     setNavOpen(false); // close the mobile drawer on navigation
   }, []);
-  // Nav-free entry point (unit 3b-risk): a page without the nav prop (e.g. Rule Packs) dispatches
-  // `helix:navigate` with a view key — openCalibrationPreview(null, packId) does exactly that.
+
+  const setDeal = useCallback((r?: string) => {
+    if (r && isFilterShaped(r)) {
+      // eslint-disable-next-line no-console
+      console.warn(`[ui-contract] setDeal("${r}") is a filter, not a deal — ignored`);
+      return;
+    }
+    setRef(r || undefined);
+    ensureDealInCache(r);
+  }, []);
+  const setCounterparty = useCallback((c?: string) => setCp(c || undefined), []);
+  const setFilter = useCallback((f?: string) => setFilterState(f || undefined), []);
+  const consumeFocus = useCallback(() => setFocus(undefined), []);
+  const registerDealBar = useCallback(() => {
+    setDealBars((n) => n + 1);
+    return () => setDealBars((n) => Math.max(0, n - 1));
+  }, []);
+
+  // Nav-free entry point: a page without the nav prop (e.g. Rule Packs, CalibrationPreview's
+  // openCalibrationPreview) dispatches `helix:navigate` with a view key — or {view, ref?, opts?}.
   useEffect(() => {
     const onNavigate = (e: Event) => {
-      const v = (e as CustomEvent).detail;
-      if (typeof v === "string" && v) nav(v);
+      const d = (e as CustomEvent).detail;
+      if (typeof d === "string" && d) nav(d);
+      else if (d && typeof d === "object" && typeof d.view === "string") nav(d.view, d.ref, d.opts);
     };
     window.addEventListener("helix:navigate", onNavigate);
     return () => window.removeEventListener("helix:navigate", onNavigate);
   }, [nav]);
+
+  // Back / Forward and a hand-edited hash re-apply the route (the hash is the source of truth).
+  useEffect(() => {
+    const onPop = () => {
+      const h = parseHash(window.location.hash);
+      if (!h) return;
+      let rr = h.ref;
+      let f = h.filter;
+      if (isFilterShaped(rr)) { f = f ?? rr; rr = undefined; }
+      const known = isScreen(h.view);
+      const v = known ? h.view : "notfound";
+      lastUrlView.current = v; // the URL already shows this view — canonicalise with replace, never push
+      setView(v);
+      setUnknownKey(known ? undefined : h.view);
+      if (rr) setRef(rr);
+      setFilterState(f);
+      if (h.focus) { setFocus(h.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
+      if (h.cp) setCp(h.cp);
+    };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("hashchange", onPop);
+    return () => { window.removeEventListener("popstate", onPop); window.removeEventListener("hashchange", onPop); };
+  }, []);
+
+  // Keep the URL in sync: push on a view change (so Back works), replace otherwise. Not while
+  // logged out — the Login screen must not overwrite a deep link the user opened.
+  useEffect(() => {
+    if (!token) return;
+    const urlView = view === "notfound" && unknownKey ? unknownKey : view;
+    const ctxCp = screenMeta(view)?.context === "counterparty" ? cp : undefined;
+    const hash = buildHash(urlView, ref, { filter, focus, cp: ctxCp });
+    if (window.location.hash !== hash) {
+      const url = window.location.pathname + window.location.search + hash;
+      if (lastUrlView.current !== null && lastUrlView.current !== view) window.history.pushState(null, "", url);
+      else window.history.replaceState(null, "", url);
+    }
+    lastUrlView.current = view;
+  }, [token, view, unknownKey, ref, filter, focus, cp]);
+
+  // Record recent deals (most recent first, max 8).
+  useEffect(() => {
+    if (!ref) return;
+    setRecentDeals((prev) => {
+      if (prev[0] === ref) return prev;
+      const next = [ref, ...prev.filter((r) => r !== ref)].slice(0, RECENT_MAX);
+      lsSet("helix.recentDeals", JSON.stringify(next));
+      return next;
+    });
+  }, [ref]);
 
   const onLogin = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
     setAuthToken(tok);
@@ -501,16 +487,19 @@ export default function App() {
     setActor(who);
     setRoles(rolesArg);
     lsSet("helix.roles", JSON.stringify(rolesArg));
-    // Route a role-scoped (non-see-all) identity to its landing view. See-all
-    // identities (demo / admin / CRO) are left exactly where they were, so the
-    // existing demo UX is unchanged.
+    // A role-scoped (non-see-all) identity lands on its workspace landing — UNLESS the user opened
+    // a deep link that is in scope (critic correction 2): then they land exactly where it points.
     const ws = resolveWorkspace(who, rolesArg, roleWorkspace);
-    if (!ws.seeAll) setView(ws.landing);
+    if (ws.seeAll) return;
+    const h = parseHash(window.location.hash);
+    const m = h && isScreen(h.view) ? screenMeta(h.view) : undefined;
+    if (!m) { setView(ws.landing); return; }
+    if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.landing);
   }, [roleWorkspace]);
   const onLogout = useCallback(() => {
-    // Full teardown: drop every auth/session key, reset the api client + all in-memory
-    // identity state, then hard-reload so no stale component/context survives into the
-    // next session. UI-preference keys (nav collapse, datatable prefs) are kept.
+    // Full teardown: drop every auth/session key, reset the api client + all in-memory identity
+    // state, clear the URL hash so the next person does not land on this user's deal, then
+    // hard-reload so no stale component/context survives into the next session.
     clearSessionStorage();
     setAuthToken(null);
     setToken(null);
@@ -518,33 +507,39 @@ export default function App() {
     setRoles([]);
     setView("dashboard");
     setRef(undefined);
+    try { window.history.replaceState(null, "", window.location.pathname); } catch { /* ignore */ }
     window.location.reload();
   }, []);
+  const currentGroup = groupOf(view);
+  const isGroupCollapsed = useCallback(
+    (title: string) => collapsed[title] ?? !(title === "Overview" || title === currentGroup),
+    [collapsed, currentGroup],
+  );
   const toggleGroup = useCallback(
-    (title: string) => setCollapsed((c) => ({ ...c, [title]: !c[title] })),
-    [],
+    (title: string) => setCollapsed((c) => ({ ...c, [title]: !(c[title] ?? !(title === "Overview" || title === currentGroup)) })),
+    [currentGroup],
   );
 
   // Prefetch the CODE_VALUE catalogue once so dropdowns paint immediately.
   useEffect(() => { prefetchAllCodes(); }, []);
 
-  // Persist UI state so a reload lands you where you left off.
-  useEffect(() => { lsSet("helix.view", view); }, [view]);
+  // Persist UI state so a reload lands you where you left off (the URL hash still wins).
+  useEffect(() => { if (view !== "notfound" && view !== "portal") lsSet("helix.view", view); }, [view]);
   useEffect(() => { lsSet("helix.ref", ref ?? ""); }, [ref]);
-  // Resolve the active deal's obligor name for the topbar chip (best-effort; clears + reloads on
-  // ref change, degrades to the bare reference on any error).
+  useEffect(() => { lsSet("helix.cp", cp ?? ""); }, [cp]);
+  // Resolve the active deal's counterparty name for the topbar chip (best-effort).
   useEffect(() => {
     let alive = true;
     setDealName(null);
-    if (ref) {
+    if (ref && token) {
       origination.get(ref).then((d: any) => { if (alive) setDealName(d?.counterpartyName ?? null); }).catch(() => {});
     }
     return () => { alive = false; };
-  }, [ref]);
+  }, [ref, token]);
   useEffect(() => { lsSet("helix.actor", actor); }, [actor]);
   useEffect(() => { lsSet("helix.roles", JSON.stringify(roles)); }, [roles]);
   useEffect(() => { if (token) lsSet("helix.token", token); }, [token]);
-  useEffect(() => { lsSet("helix.nav.collapsed", JSON.stringify(collapsed)); }, [collapsed]);
+  useEffect(() => { lsSet(NAV_COLLAPSE_KEY, JSON.stringify(collapsed)); }, [collapsed]);
   useEffect(() => { lsSet("helix.nav.rail", railCollapsed ? "1" : "0"); }, [railCollapsed]);
 
   // Global ⌘K / Ctrl-K to open the command palette.
@@ -559,47 +554,72 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // On view change, move focus to the main region so keyboard / screen-reader users
-  // land on the new content. Additive: skipped on first mount, and preventScroll keeps
-  // the viewport still, so there is no observable change for mouse users.
+  // On view change, move focus to the main region (skipped on first mount; preventScroll).
   useEffect(() => {
     if (!didMountRef.current) { didMountRef.current = true; return; }
     mainRef.current?.focus({ preventScroll: true });
   }, [view]);
 
-  // Resolve the effective role workspace (nav scope + landing). Default-permissive:
-  // see-all identities (demo / admin / CRO / unmapped) resolve to "show everything".
+  // Resolve the effective role workspace (nav scope + landing). Default-permissive.
   const workspace = useMemo(
     () => resolveWorkspace(actor, roles, roleWorkspace),
     [actor, roles, roleWorkspace],
   );
 
-  // Guard: if a role-scoped user lands on a nav screen outside their scope (e.g. a
-  // persisted view after login as a narrower role), bounce them to their landing.
-  // Never fires for see-all identities, and Overview screens are always in scope,
-  // so the deal workspace + dashboards stay reachable for everyone.
+  // Guard: a role-scoped user on a nav screen outside their scope bounces to their landing. Never
+  // fires for see-all identities; always-allowed screens (scopeGroup Overview) and non-nav routes
+  // (portal, notfound) are never bounced.
   useEffect(() => {
     if (workspace.seeAll) return;
-    const group = NAV_GROUPS.find((g) => g.items.some((n) => n.key === view));
-    if (!group) return; // non-nav views (e.g. "workspace") are always allowed
-    if (!isNavItemInScope(workspace, group.title, view)) setView(workspace.landing);
+    const m = screenMeta(view);
+    if (!m || !m.nav) return;
+    if (!isNavItemInScope(workspace, m.scopeGroup, view)) setView(workspace.landing);
   }, [workspace, view]);
 
-  const ctx = useMemo(() => ({ actor, roles, notify, nav, aiEnabled, ref }),
-                       [actor, roles, notify, nav, aiEnabled, ref]);
+  const ctx = useMemo<AppCtx>(() => ({
+    actor, roles, notify, nav, aiEnabled, ref,
+    view, filter, focus, focusSeq, cp,
+    setDeal, setCounterparty, setFilter, consumeFocus, refreshAi: loadAi,
+    llmProvider, recentDeals, workspace, registerDealBar, dealBarMounted: dealBars > 0,
+  }), [actor, roles, notify, nav, aiEnabled, ref, view, filter, focus, focusSeq, cp, setDeal, setCounterparty,
+       setFilter, consumeFocus, loadAi, llmProvider, recentDeals, workspace, registerDealBar, dealBars]);
 
-  const title = NAV.find((n) => n.key === view)?.label || "Deal Workspace";
-  // The active-deal context chip: show whenever a deal is selected but we're not
-  // already inside its workspace (one-click way back into the deal you're on).
-  const showDealChip = !!ref && view !== "workspace";
+  const meta: ScreenMeta | undefined = screenMeta(view);
+  // The compact active-deal chip: shown while a deal is active and NO DealContextBar is on screen
+  // (critic correction 13 — record screens without a deal bar keep the chip).
+  const showDealChip = !!ref && dealBars === 0 && view !== "workspace";
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
 
+  const renderView = () => {
+    if (view === "workspace") {
+      if (ref) return <DealWorkspace reference={ref} />;
+      return (
+        <div className="grid">
+          <PageHeader lanes={["ai", "human", "det"]} context="deal" />
+          <RequireDeal sub="Pick a deal in the Deal picker above to open its case file.">{() => null}</RequireDeal>
+        </div>
+      );
+    }
+    if (view === "notfound" || !ROUTES[view]) {
+      return (
+        <div className="grid">
+          <PageHeader lanes={[]} />
+          <EmptyState glyph="?" title={unknownKey ? `No screen called “${unknownKey}”` : "Screen not found"}
+            sub="The link names a screen that does not exist. Use the navigation or search (⌘K) to find the screen you need."
+            action={<NavLink to="home" kind="button">Go to My Workspace</NavLink>} />
+        </div>
+      );
+    }
+    if (view === "portal") return <PortalScreen />;
+    return ROUTES[view]();
+  };
+
   return (
     <AppContext.Provider value={ctx}>
       <div className={`app${navOpen ? " nav-open" : ""}${railCollapsed ? " rail-collapsed" : ""}`}>
-        <a href="#main" className="skip-link">Skip to content</a>
+        <a href="#main" className="skip-link" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to content</a>
         <div className="scrim" onClick={() => setNavOpen(false)} />
         <aside className="sidebar">
           <div className="brand">
@@ -616,24 +636,20 @@ export default function App() {
             </button>
           </div>
           <nav className="nav" aria-label="Primary">
-            {NAV_GROUPS.map((g) => {
-              const isCollapsed = !!collapsed[g.title];
-              // Hide AI-disabled screens from the nav. The server-side enforcement
-              // (403 forbiddenAutonomy) is the real gate; this just stops users
-              // landing on a screen whose primary action wouldn't work. On top of
-              // that, layer the ROLE scope (default-permissive: see-all identities
-              // pass every item — see role-scope.ts).
-              const items = g.items.filter(
-                (n) => isNavEnabled(n.key, aiEnabled) && isNavItemInScope(workspace, g.title, n.key),
-              );
+            {navGroups().map((g) => {
+              const groupCollapsed = isGroupCollapsed(g.title);
+              // canOpen: hides only a WHOLLY-AI screen when its capability is off (critic 18 — Risk
+              // Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates
+              // and stay reachable), plus the role scope on each item's LEGACY scopeGroup.
+              const items = g.items.filter((n) => canOpen(n.key, { aiEnabled, workspace }));
               if (items.length === 0) return null;
               const groupId = `navgrp-${g.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
               return (
-                <div key={g.title} className={`nav-group${isCollapsed ? " collapsed" : ""}`}>
+                <div key={g.title} className={`nav-group${groupCollapsed ? " collapsed" : ""}`}>
                   <button
                     className="nav-group-title"
                     onClick={() => toggleGroup(g.title)}
-                    aria-expanded={!isCollapsed}
+                    aria-expanded={!groupCollapsed}
                     aria-controls={groupId}
                   >
                     <span>{g.title}</span>
@@ -641,169 +657,98 @@ export default function App() {
                   </button>
                   <div className="nav-group-items" id={groupId}>
                     {items.map((n) => (
-                      <button
+                      <a
                         key={n.key}
+                        href={buildHash(n.key, ref)}
                         className={`nav-item${view === n.key ? " active" : ""}`}
-                        onClick={() => nav(n.key)}
+                        onClick={(e) => {
+                          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                          e.preventDefault();
+                          nav(n.key);
+                        }}
                         title={n.label}
                         data-glyph={n.label.charAt(0)}
+                        data-view={n.key}
                         aria-current={view === n.key ? "page" : undefined}
                       >
                         <span className="dot" aria-hidden="true" /> <span className="nav-label">{n.label}</span>
-                      </button>
+                      </a>
                     ))}
                   </div>
                 </div>
               );
             })}
           </nav>
+          {/* On a phone / tablet the topbar shows only Logout; the drawer carries the identity. */}
+          <div className="nav-identity">
+            <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
+            {roles.length > 0 && <div className="nav-identity-roles">{roles.map((r) => r.replace(/_/g, " ")).join(" · ")}</div>}
+          </div>
         </aside>
 
         <main className="main" id="main" tabIndex={-1} ref={mainRef}>
           <header className="topbar">
             <div className="topbar-left">
               <button className="hamburger" aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>≡</button>
-              <div>
-                {/* The screen's descriptive blurb (long "information item") now lives behind an ⓘ
-                    rather than as a heavy always-on crumb line — hover or click to read it. */}
-                <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 4 }}>
-                  {title}
-                  {CRUMB[view] && <InfoDot title={title} text={CRUMB[view]} />}
-                </h2>
-              </div>
+              <nav className="crumbs" aria-label="Breadcrumb">
+                <span className="crumb-group">{meta?.group ?? "Overview"}</span>
+                <span className="crumb-sep" aria-hidden="true">›</span>
+                <span className="crumb-screen" aria-current="page">{meta?.label ?? "Screen not found"}</span>
+              </nav>
               {showDealChip && (
-                <button className="cmdk-btn" title="Open the deal workspace" onClick={() => nav("workspace", ref)}>
-                  <span className="ci-dot" style={{ background: "var(--ocean-6)" }} />
-                  Deal {dealName && <span>{dealName} · </span>}<b style={{ fontFamily: "var(--font-mono)" }}>{ref}</b> →
-                </button>
+                <a className="deal-chip" href={buildHash("workspace", ref)} title={`Open the deal workspace for ${ref}`}
+                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey) return; e.preventDefault(); nav("workspace", ref); }}>
+                  <span className="ci-dot" aria-hidden="true" />
+                  <span className="deal-chip-text">{dealName && <span className="deal-chip-name">{dealName} · </span>}<b className="ref">{ref}</b></span>
+                  <span aria-hidden="true">→</span>
+                </a>
               )}
             </div>
             <div className="topbar-right">
-              <div className="topsearch" onClick={() => setCmdkOpen(true)}>
-                <span className="ico">⌕</span>
-                <input
-                  className="topsearch-input"
-                  placeholder="Search everything — screens, borrowers, deals, masters…"
-                  aria-label="Universal search"
-                  readOnly
-                  onFocus={(e) => { setCmdkOpen(true); e.currentTarget.blur(); }}
-                />
+              <button type="button" className="topsearch" onClick={() => setCmdkOpen(true)} aria-label="Search screens, counterparties and deals">
+                <span className="ico" aria-hidden="true">⌕</span>
+                <span className="topsearch-label">Search screens, counterparties, deals…</span>
                 <kbd>⌘K</kbd>
-              </div>
-              <div className="gov-chips">
-                <AiBadge />
-                <HumanBadge />
-                <DeterministicBadge label="DETERMINISTIC FIGURES" />
-                <PostureChip />
+              </button>
+              {/* The compact governance triad (CLAUDE.md chrome). Same lane classes and titles as
+                  AiBadge / HumanBadge / DeterministicBadge; the second half of each label drops
+                  below 1500 px so the topbar stays one row, and the whole triad hides ≤ 640 px
+                  where the GovernanceStrip and the page lanes carry it. */}
+              <div className="gov-chips topbar-triad" aria-label="Governance">
+                <span className="gov-badge ai" data-lane="ai" title="AI where it helps — AI-generated output is advisory and non-binding">
+                  <span className="gdot" aria-hidden="true" />AI<span className="triad-long"> · ADVISORY</span>
+                </span>
+                <span className="gov-badge human" data-lane="human" title="Humans where regulation demands — a named accountable human gates every decision">
+                  <span className="gdot" aria-hidden="true" />HUMAN<span className="triad-long">-GATED</span>
+                </span>
+                <span className="gov-badge det" data-lane="det" title="Deterministic figures throughout — AI never produces a figure of record">
+                  <span className="gdot" aria-hidden="true" />DETERMINISTIC<span className="triad-long"> FIGURES</span>
+                </span>
               </div>
               <NotificationBell />
-              <div className="topbar-actor" title="Verified identity from your login token — drives every SoD check">
-                <span className="ta-label">Signed in</span>
-                <span className="mono" style={{ fontWeight: 600 }}>{actor}</span>
-                <button className="cmdk-btn" style={{ marginLeft: 8 }} onClick={onLogout}>Logout</button>
+              <div className="topbar-actor" title={`Verified identity from your login token — drives every SoD check${roles.length ? ` · roles: ${roles.join(", ")}` : ""}`}>
+                <span className="ta-label">Signed in as</span>
+                <span className="mono ta-name">{actor}</span>
+                {roles.length > 0 && (
+                  <span className="ta-roles" title={roles.join(", ")}>
+                    {roles.slice(0, 2).map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}
+                    {roles.length > 2 && <Badge kind="info">+{roles.length - 2}</Badge>}
+                  </span>
+                )}
+                <PostureChip />
+                <button type="button" className="cmdk-btn" onClick={onLogout}>Logout</button>
               </div>
             </div>
           </header>
           <GovernanceStrip />
-          <div className="content">
-            {view === "home" && <RoleDashboard />}
-            {view === "dashboard" && <Dashboard />}
-            {view === "deals" && <Deals />}
-            {view === "ipnotes" && <IpNotes />}
-            {view === "bankingasr" && <BankingAsr />}
-            {view === "spreading" && <Spreading />}
-            {view === "structuring" && <Structuring />}
-            {view === "scf" && <Scf />}
-            {view === "syndication" && <Syndication />}
-            {view === "syndicationim" && <SyndicationIm />}
-            {view === "portal" && <Portal />}
-            {view === "docintel" && <DocIntel />}
-            {view === "counterparties" && <Counterparties />}
-            {view === "groups" && <Groups />}
-            {view === "cpt" && <Cpt />}
-            {view === "limits" && <Limits />}
-            {view === "disbursement" && <Disbursement />}
-            {view === "cad" && <Cad />}
-            {view === "perfection" && <Perfection />}
-            {view === "docgen" && <DocGen />}
-            {view === "execution" && <Execution />}
-            {view === "commentary" && <Commentary />}
-            {view === "creditproposal" && <CreditProposal />}
-            {view === "covenants" && <Covenants />}
-            {view === "annexures" && <Annexures />}
-            {view === "doccompare" && <DocCompare />}
-            {view === "committee" && <Committee />}
-            {view === "coi" && <Coi />}
-            {view === "notings" && <Notings />}
-            {view === "drawingpower" && <DrawingPower />}
-            {/* ---- [R9-J] ---- */}
-            {view === "icrcountry" && <IcrCountryReview />}
-            {/* ---- [R9-J] end ---- */}
-            {view === "notifications" && <Notifications />}
-            {view === "pricinglab" && <PricingLab />}
-            {/* ---- [R10-E] ---- */}
-            {view === "raroccase" && <RarocCase />}
-            {/* ---- [R10-E] end ---- */}
-            {view === "monitoring" && <Monitoring />}
-            {view === "srm" && <Srm />}
-            {view === "monitoringartifacts" && <MonitoringArtifacts />}
-            {view === "escrow" && <Escrow />}
-            {view === "globalcashflow" && <GlobalCashflow />}
-            {view === "exceptions" && <Exceptions />}
-            {view === "customer360" && <Customer360 />}
-            {view === "exposures" && <Exposures />}
-            {view === "risklab" && <RiskLab />}
-            {view === "risknotes" && <RiskNotes />}
-            {view === "projections" && <Projections />}
-            {view === "mis" && <Mis />}
-            {view === "reportbuilder" && <ReportBuilder />}
-            {view === "ratingtransitions" && <RatingTransitions />}
-            {/* ---- [R10-D] ---- */}
-            {view === "rarocrollup" && <RarocRollup />}
-            {/* ---- [R10-D] end ---- */}
-            {/* ---- [R9-D] ---- */}
-            {view === "companyrating" && <CompanyRating />}
-            {/* ---- [R9-D] end ---- */}
-            {view === "workflowtracker" && <WorkflowTracker />}
-            {view === "casework" && <Casework />}
-            {view === "tatreports" && <TatReports />}
-            {view === "exports" && <Exports />}
-            {view === "integrationhub" && <IntegrationHub />}
-            {view === "copilot" && <Copilot />}
-            {view === "rulepacks" && <RulePacks />}
-            {view === "calibrationpreview" && <CalibrationPreview />}
-            {view === "governance" && <Governance />}
-            {view === "llmconfig" && <LlmConfig />}
-            {view === "llmusage" && <LlmUsage />}
-            {view === "masters" && <Masters />}
-            {view === "borrowerprofilepolicy" && <BorrowerProfilePolicy />}
-            {view === "modelbuilder" && <ModelBuilder />}
-            {/* ---- [R9-E] ---- */}
-            {view === "formulabuilder" && <FormulaBuilder />}
-            {/* ---- [R9-E] end ---- */}
-            {view === "approvalrules" && <ApprovalRules />}
-            {view === "audit" && <AuditLog />}
-            {view === "cockpit" && <DecisionCockpit />}
-            {view === "workspace" && ref && <DealWorkspace reference={ref} />}
-            {/* ---- [R9-G] pre-populated doc versions · DMS version chain · stage templates ---- */}
-            {view === "docversions" && <DocVersions />}
-            {/* ---- [R9-F] ---- */}
-            {view === "ratingquestionnaire" && <RatingQuestionnaire />}
-            {/* ---- [R9-F] end ---- */}
-            {/* ---- [R9-K] ---- */}
-            {view === "sourcefeeds" && <SourceFeeds />}
-            {/* ---- [/R9-K] ---- */}
-            {/* ---- [R9-H] advanced collateral journey ---- */}
-            {view === "collateraljourney" && <CollateralJourney />}
-            {/* ---- end [R9-H] ---- */}
-            {/* ---- [R10-A] rating modifiers (deterministic + human-confirmed) ---- */}
-            {view === "ratingmodifiers" && <RatingModifiers />}
-            {/* ---- [R10-A] end ---- */}
+          <div className="content" data-view={view}>
+            {renderView()}
           </div>
         </main>
       </div>
-      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={SCREENS} onPick={nav} />
-      <CopilotDock reference={ref} />
+      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav} />
+      {view !== "copilot" && <CopilotDock reference={ref} />}
+      <ConfirmHost />
       <Toast msg={msg} onClose={() => setMsg(null)} />
     </AppContext.Provider>
   );

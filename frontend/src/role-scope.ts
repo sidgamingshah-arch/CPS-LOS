@@ -1,10 +1,10 @@
 /**
  * Role → workspace scope + landing view.
  *
- * The sidebar was historically filtered ONLY by the AI-capability gate
- * (`isNavEnabled` in app-context). This module layers a ROLE gate on top:
- * an item is shown when BOTH the AI-capability gate passes AND the acting
- * role's scope allows it.
+ * The sidebar is filtered by `canOpen` (app-context): the AI-capability gate
+ * (which hides only a WHOLLY-AI screen — Credit Intel) plus a ROLE gate from
+ * this module: an item is shown when BOTH pass. The role gate is evaluated
+ * against each screen's LEGACY `scopeGroup` (screens.ts), not its display group.
  *
  * Two invariants govern the design and are the reason nothing is ever hidden
  * from the demo super-user, an ADMIN, or the CRO:
@@ -24,7 +24,12 @@
  * in scope for everyone, so no role is ever stranded without a landing page.
  */
 
-/* ---- nav-group titles (MUST match the NAV_GROUPS titles in App.tsx) ---- */
+/* ---- LEGACY role-scope group titles ----
+   These are the sidebar group titles the nav had BEFORE the lifecycle redesign. The sidebar now
+   displays different groups (screens.ts DISPLAY_GROUPS), but every screen keeps its legacy
+   `scopeGroup` (screens.ts), and role scope is evaluated against THAT — because the FALLBACK map
+   below and the seeded ROLE_WORKSPACE master records are keyed by these exact strings. Renaming
+   one here silently narrows or widens every role that names it, so they stay frozen. */
 export const GROUP_OVERVIEW = "Overview";
 export const GROUP_ORIGINATE = "Originate";
 export const GROUP_ASSESS = "Assess & Decide";
@@ -35,6 +40,9 @@ export const GROUP_CONFIG = "Configure & Govern";
 export const ALL_GROUPS = [
   GROUP_OVERVIEW, GROUP_ORIGINATE, GROUP_ASSESS, GROUP_LIMITS, GROUP_PORTFOLIO, GROUP_CONFIG,
 ];
+
+/** The legacy role-scope group titles (frozen; see above). Alias of ALL_GROUPS for clarity. */
+export const LEGACY_SCOPE_GROUPS: readonly string[] = ALL_GROUPS;
 
 /** Roles that see the entire platform (default-permissive escape). */
 export const SEE_ALL_ROLES = new Set<string>(["CRO", "BOARD_COMMITTEE", "ADMIN", "SUPER"]);

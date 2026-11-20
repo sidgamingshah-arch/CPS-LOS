@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useApp } from "./app-context";
+import { useApp, routeFor, type Route } from "./app-context";
 import { fmt, notifications } from "./api";
+import { subjectTypeLabel } from "./screens";
 
 /**
  * Notification center — the live counterpart to the full-page outbox viewer.
@@ -27,27 +28,33 @@ type Item = {
   readAt?: string | null;
 };
 
-/** eventType → screen (most specific). Falls back to subjectType, then the Notifications page. */
-const EVENT_VIEW: Record<string, string> = {
-  COVENANT_BREACH: "monitoring",
-  COVENANT_DUE: "monitoring",
-  MER_DUE: "monitoring",
-  MER_OVERDUE: "monitoring",
-  MER_ESCALATED: "monitoring",
-  CP_NUDGE: "disbursement",
-  COMMITTEE_QUORUM_PENDING: "committee",
-  EWS_BREACH: "customer360",
-  CRILC_REPORT_DUE: "exports",
-  REKYC_DUE: "counterparties",
-};
-const SUBJECT_VIEW: Record<string, string> = {
-  Counterparty: "counterparties",
+/**
+ * eventType → the screen that resolves it (most specific; contract §13.2). The subject ref is the
+ * deal for every Application-subject event here, so it rides as the active deal.
+ */
+const EVENT_VIEW: Record<string, { view: string; focus?: string }> = {
+  COVENANT_BREACH: { view: "covenants" },
+  COVENANT_DUE: { view: "covenants" },
+  MER_DUE: { view: "monitoring" },
+  MER_OVERDUE: { view: "monitoring" },
+  MER_ESCALATED: { view: "monitoring" },
+  CP_NUDGE: { view: "disbursement" },
+  COMMITTEE_QUORUM_PENDING: { view: "committee" },
+  EWS_BREACH: { view: "workspace", focus: "section:monitor" },
+  CRILC_REPORT_DUE: { view: "exports" },
+  REKYC_DUE: { view: "counterparties" },
 };
 
-function routeFor(n: Item): { view: string; ref?: string } {
-  const view = EVENT_VIEW[n.eventType] || SUBJECT_VIEW[n.subjectType || ""] || "notifications";
-  // Deal-scoped screens seed their own selector from ref; the Notifications page ignores it.
-  return { view, ref: n.subjectRef || undefined };
+/** Event-specific screen first; then the subject's resolver (routeFor); then the outbox row itself. */
+function routeForItem(n: Item): Route {
+  const ev = EVENT_VIEW[n.eventType];
+  const isDeal = /^(application|deal)$/i.test(n.subjectType || "");
+  if (ev) {
+    return { view: ev.view, ref: isDeal ? n.subjectRef || undefined : undefined, opts: ev.focus ? { focus: ev.focus } : undefined };
+  }
+  const r = routeFor(n.subjectType, n.subjectRef);
+  if (r) return r;
+  return { view: "notifications", opts: { focus: `message:${n.id}` } };
 }
 
 /**
@@ -135,10 +142,10 @@ export default function NotificationBell() {
   }, [loadItems, refreshCount]);
 
   const onOpenItem = useCallback(async (n: Item) => {
-    const { view, ref } = routeFor(n);
+    const { view, ref, opts } = routeForItem(n);
     try { await notifications.markRead(n.svc, n.id, actor); } catch { /* best-effort */ }
     setOpen(false);
-    nav(view, ref);
+    nav(view, ref, opts);
     // Reflect the read locally, then reconcile with the server.
     setItems((prev) => prev.filter((x) => !(x.svc === n.svc && x.id === n.id)));
     refreshCount();
@@ -194,7 +201,7 @@ export default function NotificationBell() {
                     <span className="notif-item-title">{n.renderedSubject || n.eventType.replace(/_/g, " ")}</span>
                     <span className="notif-item-meta">
                       <span className="notif-item-subject mono">
-                        {[n.subjectType, n.subjectRef].filter(Boolean).join(" ") || n.svc}
+                        {[subjectTypeLabel(n.subjectType), n.subjectRef].filter(Boolean).join(" ") || n.svc}
                       </span>
                       <span className="notif-item-time">{fmt.dateTime(n.createdAt)}</span>
                     </span>

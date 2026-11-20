@@ -8,32 +8,35 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { config, counterparty, initiation, limits, origination, portfolio } from "./api";
+import type { NavOpts } from "./app-context";
 
 export type NavTarget = { key: string; label: string };
 
 type Row =
-  | { kind: "recent"; view: string; label: string; meta: string; ref?: string }
+  | { kind: "recent"; view: string; label: string; meta: string; ref?: string; opts?: NavOpts }
   | { kind: "screen"; key: string; label: string; section: string }
   | { kind: "counterparty"; label: string; meta: string; ref?: string }
   | { kind: "deal"; label: string; meta: string; ref: string }
-  | { kind: "group"; label: string; meta: string }
+  | { kind: "group"; label: string; meta: string; ref?: string }
   | { kind: "jurisdiction"; label: string; meta: string }
-  | { kind: "country"; label: string; meta: string }
-  | { kind: "exposure"; label: string; meta: string };
+  | { kind: "country"; label: string; meta: string; code?: string }
+  | { kind: "exposure"; label: string; meta: string; name?: string };
 
-// Where each row routes to, plus what we persist as a recent target.
-type Target = { view: string; ref?: string; label: string; meta: string };
+// Where each row routes to, plus what we persist as a recent target. Directory hits carry the
+// target's identity through the cp / focus / filter channels (contract §2.5–2.6), so picking a
+// counterparty opens THAT counterparty rather than the bare Counterparties screen.
+type Target = { view: string; ref?: string; opts?: NavOpts; label: string; meta: string };
 
 function toTarget(row: Row): Target {
   switch (row.kind) {
-    case "recent": return { view: row.view, ref: row.ref, label: row.label, meta: row.meta };
+    case "recent": return { view: row.view, ref: row.ref, opts: row.opts, label: row.label, meta: row.meta };
     case "screen": return { view: row.key, label: row.label, meta: row.section };
-    case "counterparty": return { view: "counterparties", label: row.label, meta: row.meta };
+    case "counterparty": return { view: "counterparties", opts: row.ref ? { cp: row.ref } : undefined, label: row.label, meta: row.meta };
     case "deal": return { view: "workspace", ref: row.ref, label: row.label, meta: row.meta };
-    case "group": return { view: "groups", label: row.label, meta: row.meta };
+    case "group": return { view: "groups", opts: row.ref ? { focus: `group:${row.ref}` } : undefined, label: row.label, meta: row.meta };
     case "jurisdiction": return { view: "rulepacks", label: row.label, meta: row.meta };
-    case "country": return { view: "limits", label: row.label, meta: row.meta };
-    case "exposure": return { view: "mis", label: row.label, meta: row.meta };
+    case "country": return { view: "limits", opts: row.code ? { focus: `country:${row.code}` } : undefined, label: row.label, meta: row.meta };
+    case "exposure": return { view: "exposures", opts: row.name ? { filter: `name:${row.name}` } : undefined, label: row.label, meta: row.meta };
   }
 }
 
@@ -65,7 +68,8 @@ export default function CommandPalette({
   open: boolean;
   onClose: () => void;
   screens: { section: string; key: string; label: string }[];
-  onPick: (view: string, ref?: string) => void;
+  /** The shell's nav(view, ref?, opts?). */
+  onPick: (view: string, ref?: string, opts?: NavOpts) => void;
 }) {
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
@@ -109,7 +113,7 @@ export default function CommandPalette({
     // Recent shortcuts only when the query is empty.
     const recentRows: Row[] = needle
       ? []
-      : recent.map((t) => ({ kind: "recent", view: t.view, ref: t.ref, label: t.label, meta: t.meta }));
+      : recent.map((t) => ({ kind: "recent", view: t.view, ref: t.ref, opts: t.opts, label: t.label, meta: t.meta }));
 
     const screenRows: Row[] = screens
       .filter((s) => matchAny(s.label, s.section))
@@ -142,6 +146,7 @@ export default function CommandPalette({
         kind: "group",
         label: g.groupName ?? g.name ?? g.reference ?? "Group",
         meta: `${g.reference ?? "—"} · group`,
+        ref: g.reference ?? (g.id != null ? String(g.id) : undefined),
       }));
 
     const jurisdictionRows: Row[] = (jurisdictions ?? [])
@@ -160,6 +165,7 @@ export default function CommandPalette({
         kind: "country",
         label: c.country ?? c.name ?? c.code ?? "Country",
         meta: `${c.code ?? c.country ?? "—"} · country limit`,
+        code: c.code ?? c.country ?? undefined,
       }));
 
     const exposureRows: Row[] = (exposures ?? [])
@@ -169,6 +175,7 @@ export default function CommandPalette({
         kind: "exposure",
         label: e.counterpartyName ?? e.reference ?? "Exposure",
         meta: `${e.reference ?? "—"} · ${e.iracStage ?? e.stage ?? e.status ?? "exposure"}`,
+        name: e.counterpartyName ?? undefined,
       }));
 
     return [
@@ -187,7 +194,8 @@ export default function CommandPalette({
 
   const recordRecent = useCallback((t: Target) => {
     setRecent((prev) => {
-      const deduped = prev.filter((p) => !(p.view === t.view && p.ref === t.ref && p.label === t.label));
+      const deduped = prev.filter((p) => !(p.view === t.view && p.ref === t.ref && p.label === t.label
+        && JSON.stringify(p.opts ?? null) === JSON.stringify(t.opts ?? null)));
       const next = [t, ...deduped].slice(0, RECENT_MAX);
       saveRecent(next);
       return next;
@@ -198,7 +206,7 @@ export default function CommandPalette({
     (row: Row) => {
       const t = toTarget(row);
       recordRecent(t);
-      onPick(t.view, t.ref);
+      onPick(t.view, t.ref, t.opts);
       onClose();
     },
     [onPick, onClose, recordRecent],
