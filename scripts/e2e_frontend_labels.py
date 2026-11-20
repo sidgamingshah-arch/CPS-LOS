@@ -270,9 +270,11 @@ print("\n== 2. and the TRUTHFUL replacement is actually rendered (not merely del
 REQUIRED = [
     ("pages/Counterparties.tsx", 'title="Suggested from documents"',
      "profile-prefill card keeps a title"),
-    ("pages/Counterparties.tsx", '<GovFlow lane="deterministic" ai="PARSER SUGGESTS" human="HUMAN APPLIES"',
-     "profile-prefill flow names the parser and keeps HUMAN APPLIES"),
-    ("pages/Counterparties.tsx", 'lane="deterministic" ai="PARSER EXTRACTS" human="HUMAN CONFIRMS"',
+    # counterparty-onboarding (UI contract §3.6 / §11): lane="det" is the canonical spelling of the
+    # deterministic lane, and admitting a suggestion is "Accept" — the human half is HUMAN ACCEPTS.
+    ("pages/Counterparties.tsx", '<GovFlow lane="det" ai="PARSER SUGGESTS" human="HUMAN ACCEPTS"',
+     "profile-prefill flow names the parser and keeps the human ACCEPT gate"),
+    ("pages/Counterparties.tsx", 'lane="det" ai="PARSER EXTRACTS" human="HUMAN CONFIRMS"',
      "document autofill names the parser and keeps HUMAN CONFIRMS"),
     ("pages/Covenants.tsx", "library-suggested covenants",
      "covenant suggestions credited to the COVENANT_LIBRARY master"),
