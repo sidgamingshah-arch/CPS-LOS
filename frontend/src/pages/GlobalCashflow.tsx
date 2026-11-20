@@ -78,7 +78,7 @@ export default function GlobalCashflow() {
             <EntityPicker label="Borrower group" items={items} value={groupRef}
               onChange={(id) => { setPick(id); setOpenRef(null); }}
               loading={groups.loading && groupList.length === 0} placeholder="Select a borrower group" />
-            {groupRef && <NavLink to="groups" opts={{ focus: `group:${groupRef}` }}>Borrower Groups →</NavLink>}
+            {groupRef && <NavLink to="groups" kind="chip" opts={{ focus: `group:${groupRef}` }}>Borrower Groups →</NavLink>}
           </div>
         }
         actions={<Button onClick={consolidate} busy={act.busy} disabled={!groupRef}>Consolidate cash-flow…</Button>} />

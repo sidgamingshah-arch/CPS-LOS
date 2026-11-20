@@ -189,7 +189,7 @@ function SrmDetail({ reviewId, onChange }: { reviewId: number; onChange: () => v
             ["Raised by", r.raisedBy ?? "—"],
             ["Checklist", <span key="c" className="mono">{r.checklistKey ?? "—"}</span>],
             ["Linked noting", r.notingRef
-              ? <NavLink key="n" to="notings" opts={{ focus: `noting:${r.notingRef}` }}><span className="ref">{r.notingRef}</span></NavLink>
+              ? <NavLink key="n" to="notings" kind="chip" opts={{ focus: `noting:${r.notingRef}` }}><span className="ref">{r.notingRef}</span></NavLink>
               : "—"],
             ["Noting status", ns ? <StatusChip key="ns" status={ns} /> : "—"],
             ...(r.renewalDueDate ? [["Next review advanced to", fmt.date(r.renewalDueDate)] as [string, string]] : []),

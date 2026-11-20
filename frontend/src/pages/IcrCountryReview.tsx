@@ -348,7 +348,7 @@ function ReviewDetail({ reviewRef, onChanged }: { reviewRef: string; onChanged: 
 
           <Panel title="Country limit"
             right={<div className="row gap-6"><DeterministicBadge label="OF RECORD" />
-              <NavLink to="limits" opts={{ focus: `country:${r.country}` }}>Country limits →</NavLink></div>}>
+              <NavLink to="limits" kind="chip" opts={{ focus: `country:${r.country}` }}>Country limits →</NavLink></div>}>
             {assessment.unavailableReason ? (
               <Notice kind="warn" title="Country assessment not readable">
                 {String(assessment.unavailableReason)}. No figure is substituted; nothing here is a zero standing in for an unread source.
