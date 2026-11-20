@@ -9,7 +9,7 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
-import { focusTarget, useApp } from "../app-context";
+import { canOpen, focusTarget, useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
 import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
@@ -320,7 +320,12 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
 }) {
   const inst = wf.data?.instance;
   const stage = inst ? (wf.data?.stages || []).find((s) => s.stageKey === inst.currentStageKey) : undefined;
-  const groups = useMemo(() => dealScreens(), []);
+  // Only the modules this user can open (NavLink renders nothing for the rest), and no group heading
+  // left standing over an empty row — a role-scoped user otherwise saw bare LIMITS / REPORT labels.
+  const app = useApp();
+  const groups = useMemo(() => dealScreens()
+    .map((g) => ({ ...g, items: g.items.filter((m) => canOpen(m.key, app)) }))
+    .filter((g) => g.items.length > 0), [app.aiEnabled, app.workspace]);
   return (
     <Card title="Lifecycle">
       {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the lifecycle stage is not shown</DegradedNotice>}
