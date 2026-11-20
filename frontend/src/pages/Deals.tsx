@@ -54,7 +54,7 @@ export default function Deals() {
     { key: "facilityType", header: "Facility" },
     {
       key: "requestedAmount", header: "Requested amount", align: "right", nowrap: true,
-      render: (a) => fmt.money(a.requestedAmount, a.currency), value: (a) => a.requestedAmount ?? 0,
+      render: (a) => fmt.money(a.requestedAmount, a.currency ?? ""), value: (a) => a.requestedAmount ?? 0,
     },
     { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
   ];

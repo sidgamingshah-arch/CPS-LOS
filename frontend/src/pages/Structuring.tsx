@@ -146,6 +146,7 @@ function StructureCard({ refId, ccy, view }: { refId: string; ccy: string; view:
     <Card title="Structure"
       right={<span className="row gap-6">
         <DeterministicBadge />
+        {/* tone override: VALID / INVALID is the structure validator verdict, not a workflow status */}
         <StatusChip status={view.valid ? "VALID" : "INVALID"} tone={view.valid ? "ok" : "bad"} />
       </span>}>
       <div className="row gap-6">

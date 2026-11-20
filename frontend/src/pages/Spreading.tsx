@@ -141,7 +141,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     if (raw === undefined) return;
     const v = parseFloat(raw.replace(/[, ]/g, ""));
     if (!Number.isFinite(v) || Math.abs(v - cell.value) < 1e-9) { dropDraft(cell.id); return; }
-    const ccy = period.currency;
+    const ccy: string = period.currency || "";
     const facts = (
       <KeyValue items={[
         ["Line", `${cell.label} · ${period.label}`],
@@ -251,7 +251,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
           Confirm spread is maker-checker: whoever entered the latest version, adopted the FinExtract batch behind it, or overrode a cell
           on it is refused, so a different person confirms.
         </Notice>
-        <Panel title="Spread versions" right={<DeterministicBadge label="FROM THE AUDIT TRAIL" />}>
+        <Panel title="Spread versions" right={<Badge kind="info">FROM THE AUDIT TRAIL</Badge>}>
           {trail.error ? (
             <DegradedNotice source="Audit trail" error={trail.error}>the version list and the maker pre-check are not shown — the server still enforces maker ≠ checker</DegradedNotice>
           ) : trail.loading && !trail.data ? (
@@ -357,7 +357,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                           const c = cellOf(p, key);
                           if (!c) return <td key={p.periodId} className="num muted">—</td>;
                           const shown = showPres && p.presentationValues && p.presentationValues[key] != null ? p.presentationValues[key] : c.value;
-                          const shownCcy = showPres ? (presCcy as string) : p.currency;
+                          const shownCcy: string = (showPres ? presCcy : p.currency) || "";
                           const overrideChip = c.overridden && (
                             <div className="right mt-4" title={`${c.overriddenBy ? `by ${c.overriddenBy}` : ""}${c.overrideReason ? ` · ${c.overrideReason}` : ""}`}>
                               <Badge kind={c.materialOverride ? "warn" : "info"}>{c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"}</Badge>
@@ -367,7 +367,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                           // In presentation view, a restated cell is read-only (edits are always native-currency).
                           if (showPres && p.currency !== presCcy) {
                             return (
-                              <td key={p.periodId} className="num nowrap" title={`native ${fmt.moneyFull(c.value, p.currency)}`}>
+                              <td key={p.periodId} className="num nowrap" title={`native ${fmt.moneyFull(c.value, p.currency || "")}`}>
                                 {fmt.money(shown, shownCcy)}{overrideChip}
                               </td>
                             );

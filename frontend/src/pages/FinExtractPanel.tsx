@@ -157,9 +157,9 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
       sub="Send the audited statements. CPS keeps its own snapshot of what the module read, with the page and position of every figure. Nothing reaches the spread until a named person adopts the snapshot as one batch, and a different person then confirms the spread."
       right={moduleStatus === undefined ? undefined : <ModuleStatus module="FinExtract" status={moduleStatus} />}>
       <ModuleFlow module="FinExtract" verb="EXTRACTS"
-        modelCalled={run && run.snapshotAt ? !!run.modelCalled : undefined}
+        modelCalled={run && run.snapshotAt ? (typeof run.modelCalled === "boolean" ? run.modelCalled : null) : undefined}
         human="ANALYST ADOPTS ONE BATCH → CHECKER CONFIRMS"
-        note={run && run.snapshotAt ? (run.modelCalled
+        note={run && run.snapshotAt && typeof run.modelCalled === "boolean" ? (run.modelCalled
           ? "the module called a model to map captions on this run"
           : "the module mapped captions with its own rules on this run; no model was called") : undefined} />
 
@@ -276,7 +276,7 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
 
       {run && run.status === "READY" && (
         <div className="row mt-12">
-          <HumanBadge label="SECOND HUMAN CONFIRMS" />
+          <HumanBadge label="SoD · ADOPTER ≠ CONFIRMER" />
           <Button busy={busy} onClick={adopt}>Adopt as one batch of {batchSize} figures</Button>
           <Button kind="danger" busy={busy} onClick={reject}>Reject run</Button>
         </div>
