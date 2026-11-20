@@ -4,6 +4,11 @@ Imported into CPS from `sidgamingshah-arch/AI-Credit-Memo` at commit `8befae0` (
 
 ## Changes made in CPS
 
+- **CPS figures of record as a structured run input** (ADR-0054, module step 4). `POST /api/runs`
+  takes an optional `cps_input` (text + hashes + skip list): frozen on the run, sent whole ahead of the
+  documents, listed sections skipped with CPS's reason, an acknowledgement echoed on the run, and each
+  drafted section's own `cps.drafted_offline` record. Inert when absent (`tests/test_cps_input.py`).
+
 Embedding as a built-in CPS service (`cps-run.sh`):
 
 - **Ports.** The gateway listens on **8092**, not 8080: CPS's own gateway holds 8080 (its services
