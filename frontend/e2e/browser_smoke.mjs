@@ -115,6 +115,56 @@ try {
     await page.keyboard.press("Escape").catch(() => {});
   } catch (e) { ok("create-modal flow", false, (e.message || String(e)).slice(0, 160)); }
 
+  // Foundation — keyboard contract of the shared dialogs / tabs / palette (the dialog effect used to
+  // re-run per keystroke and steal focus to ×; Escape inside a popup closed the whole dialog).
+  screen = "keyboard";
+  try {
+    await gotoView(page, "governance", LABEL.governance);
+    await page.waitForTimeout(900);
+    const dis = page.locator(".content button", { hasText: /^Disable/ }).first();
+    if (await dis.count()) {
+      await dis.click();
+      await page.waitForSelector(".qc-modal", { timeout: 6000 });
+      const first = await page.evaluate(() => ({ close: !!document.activeElement?.closest(".qc-close"), inBody: !!document.activeElement?.closest(".qc-body") }));
+      ok("dialog: initial focus is the first field, not the × button", first.inBody && !first.close, JSON.stringify(first));
+      const field = page.locator(".qc-modal textarea, .qc-modal input[type=text]").first();
+      if (await field.count()) {
+        await field.click();
+        await page.keyboard.type("abcdef");
+        const v = await field.inputValue();
+        const still = await field.evaluate((el) => el === document.activeElement);
+        ok("dialog: six typed characters stay in the field (focus not stolen)", v === "abcdef" && still, `value=${JSON.stringify(v)} focused=${still}`);
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(250);
+      const after = await page.evaluate(() => ({ open: !!document.querySelector(".qc-modal"), focus: (document.activeElement?.textContent || "").trim().slice(0, 20) }));
+      ok("dialog: Escape closes it and focus returns to the opener", !after.open && /^Disable/.test(after.focus), JSON.stringify(after));
+    } else warn("dialog keyboard: no 'Disable…' confirm on AI Governance", false);
+
+    await gotoView(page, "exceptions", LABEL.exceptions ?? "Exceptions");
+    await page.waitForTimeout(900);
+    const sel = page.locator(".content [role=tablist] [role=tab][aria-selected=true]").first();
+    if (await sel.count()) {
+      const before = (await sel.textContent())?.trim();
+      await sel.focus();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(250);
+      const st = await page.evaluate(() => ({ focus: document.activeElement?.getAttribute("role"), text: document.activeElement?.textContent?.trim(), sel: document.querySelector(".content [role=tab][aria-selected=true]")?.textContent?.trim() }));
+      ok("tabs: ArrowRight moves focus and selection to the next tab", st.focus === "tab" && st.text === st.sel && st.sel !== before, JSON.stringify({ before, ...st }));
+      await page.keyboard.press("Home");
+    } else warn("tabs keyboard: no tab strip on Exceptions", false);
+
+    await page.click(".topsearch");
+    await page.waitForSelector(".cmdk", { timeout: 4000 });
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+    const pal = await page.evaluate(() => ({ role: document.querySelector(".cmdk")?.getAttribute("role"), inside: !!document.activeElement?.closest(".cmdk") }));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    const palAfter = await page.evaluate(() => ({ open: !!document.querySelector(".cmdk"), focus: document.activeElement?.className || "" }));
+    ok("palette: a modal dialog — Tab stays inside, Escape closes, focus returns to the search button",
+      pal.role === "dialog" && pal.inside && !palAfter.open && /topsearch/.test(palAfter.focus), JSON.stringify({ ...pal, ...palAfter }));
+  } catch (e) { ok("keyboard flow", false, (e.message || String(e)).slice(0, 160)); }
+
   // Feature — Borrower Profile Policy editor renders its field grid.
   screen = "policy-editor";
   try {

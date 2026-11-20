@@ -1785,11 +1785,12 @@ export function DatePicker({
   const gridRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
-  // Vertical offset that keeps the open calendar inside the viewport (§14): 0 when it fits below
-  // the trigger, otherwise flipped above it, otherwise clamped to the viewport.
-  const [shiftY, setShiftY] = useState(0);
+  // Keep the open calendar inside the viewport (§14): left where it is when it fits below the
+  // trigger, otherwise flipped above it, otherwise clamped to the viewport. Measured before paint
+  // and applied as a translate on the freshly-mounted popup (works for the absolute desktop popup
+  // and the fixed phone one alike).
   useLayoutEffect(() => {
-    if (!open) { setShiftY(0); return; }
+    if (!open) return;
     const pop = popRef.current, wrap = wrapRef.current;
     if (!pop || !wrap) return;
     const r = pop.getBoundingClientRect();
@@ -1798,7 +1799,7 @@ export function DatePicker({
     if (r.bottom <= vh - pad) return;
     const aboveTop = t.top - gap - r.height;
     const top = aboveTop >= pad ? aboveTop : Math.max(pad, vh - pad - r.height);
-    setShiftY(Math.round(top - r.top));
+    pop.style.transform = `translateY(${Math.round(top - r.top)}px)`;
   }, [open]);
   const closeAndReturn = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
 
@@ -1878,8 +1879,7 @@ export function DatePicker({
         <span className="dp-ico" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="dp-pop" role="dialog" aria-label={ariaLabel || "Choose a date"} ref={popRef} onKeyDown={onPopKey}
-          style={shiftY ? { transform: `translateY(${shiftY}px)` } : undefined}>
+        <div className="dp-pop" role="dialog" aria-label={ariaLabel || "Choose a date"} ref={popRef} onKeyDown={onPopKey}>
           <div className="dp-head">
             <button type="button" className="dp-nav" aria-label="Previous year" onClick={() => setView((v) => dpNormMonth(v.y - 1, v.m))}>«</button>
             <button type="button" className="dp-nav" aria-label="Previous month" onClick={() => setView((v) => dpNormMonth(v.y, v.m - 1))}>‹</button>
