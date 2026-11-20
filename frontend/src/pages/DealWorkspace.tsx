@@ -8,10 +8,10 @@
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowView } from "../api";
-import { useApp } from "../app-context";
+import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
+import { focusTarget, useApp } from "../app-context";
 import { authorityLabel, sameActor, sodReason } from "../authz";
-import { dealScreens } from "../screens";
+import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame,
@@ -26,6 +26,9 @@ import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
+import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
+import { useSpreadConfirmCheck } from "./spread-confirm";
 import {
   ChargePostureStrip, HoldingRegistry, MarketDataControls, PriorChargeCell, RegistryIdCell, RegistrySearchCell,
   RevaluationTable, postureIndex, useConnectorMode, type Revaluation,
@@ -96,9 +99,12 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-booking", label: "Book & monitor" },
   { id: "ws-collections", label: "Collections" },
 ];
+/** focus `section:<name>[:<id>]` → anchor. `monitor` is the EWS disposition inside Book & monitor. */
 const FOCUS_SECTION: Record<string, string> = {
-  documents: "ws-documents", collateral: "ws-collateral", covenants: "ws-covenants", approval: "ws-approval",
-  monitor: "ws-booking", collections: "ws-collections",
+  facilities: "ws-facilities", collateral: "ws-collateral", documents: "ws-documents", spreading: "ws-spreading",
+  rating: "ws-rating", capital: "ws-capital", pricing: "ws-pricing", approval: "ws-approval",
+  covenants: "ws-covenants", proposal: "ws-proposal", booking: "ws-booking", monitor: "ws-booking",
+  collections: "ws-collections",
 };
 const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Intake: { label: "Add facilities", anchor: "ws-facilities" },
@@ -111,6 +117,43 @@ const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Decided: { label: "Route for decision", anchor: "ws-approval" },
 };
 const scrollToSection = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+
+/** Any of these from the user ends a focus pin — the user is now steering the scroll. */
+const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+/** How long a focused section is held in view while the cards above it finish loading. */
+const PIN_MS = 10000;
+
+/**
+ * Bring a focused section into view and HOLD it there while the case file settles: every card
+ * above it loads on its own, so a single scroll lands on the wrong place once their heights grow.
+ * Re-pins on each layout change of the section list until the user scrolls / clicks / types, or
+ * PIN_MS passes. Each effect run owns its own timers and listeners (no "already scrolled" ref), so
+ * StrictMode's mount → cleanup → mount still scrolls, and a repeated focus (seq) re-pins.
+ */
+function useSectionPin(anchor: string | undefined, seq: number) {
+  useEffect(() => {
+    if (!anchor) return;
+    let done = false;
+    let ro: ResizeObserver | null = null;
+    const pin = () => { if (!done) document.getElementById(anchor)?.scrollIntoView({ block: "start" }); };
+    const stop = () => {
+      if (done) return;
+      done = true;
+      ro?.disconnect();
+      window.clearTimeout(start);
+      window.clearTimeout(cap);
+      USER_SCROLL_EVENTS.forEach((ev) => window.removeEventListener(ev, stop, true));
+    };
+    const start = window.setTimeout(() => {
+      pin();
+      const host = document.getElementById(anchor)?.parentElement;
+      if (host && typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(pin); ro.observe(host); }
+    }, 60);
+    const cap = window.setTimeout(stop, PIN_MS);
+    USER_SCROLL_EVENTS.forEach((ev) => window.addEventListener(ev, stop, { capture: true, passive: true }));
+    return stop;
+  }, [anchor, seq]);
+}
 
 // The deal STRUCTURE may only be edited pre-sanction — mirrors OriginationService.STRUCTURE_EDITABLE_STATUSES.
 const STRUCTURE_EDITABLE_STATUSES = new Set(["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
@@ -131,21 +174,23 @@ const COLLATERAL_DOC_KINDS = ["VALUATION_REPORT", "TITLE_DEED", "INSURANCE_POLIC
 
 export default function DealWorkspace({ reference }: { reference: string }) {
   const app = useAsync(() => origination.get(reference), [reference]);
-  const section = useFocus("section");
+  // Counts every arriving section focus, so the same section twice still re-pins it.
+  const [focusSeq, setFocusSeq] = useState(0);
+  const section = useFocus("section", () => setFocusSeq((n) => n + 1));
   return (
     <div className="stack">
       <PageHeader lanes={["ai", "human", "det", "source"]} context="deal"
         actions={<NavLink to="deals" kind="button" withoutDeal>Pipeline</NavLink>} />
       <AsyncState q={app} what={`deal ${reference}`} notFoundIsEmpty
         empty={{ title: `Deal ${reference} not found`, sub: "Pick another deal in the Deal picker above.", action: <NavLink to="deals" kind="button" withoutDeal>Open the pipeline</NavLink> }}>
-        {(a) => <WorkspaceBody reference={reference} a={a} reloadApp={app.reload} section={section} />}
+        {(a) => <WorkspaceBody reference={reference} a={a} reloadApp={app.reload} section={section} focusSeq={focusSeq} />}
       </AsyncState>
     </div>
   );
 }
 
-function WorkspaceBody({ reference, a, reloadApp, section }: {
-  reference: string; a: any; reloadApp: () => void; section?: string;
+function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
+  reference: string; a: any; reloadApp: () => void; section?: string; focusSeq: number;
 }) {
   const analysis = useMaybe(() => origination.analysis(reference), [reference]);
   const docs = useAsync<any[]>(() => origination.docs(reference), [reference]);
@@ -179,26 +224,23 @@ function WorkspaceBody({ reference, a, reloadApp, section }: {
   const nextStep = steps.find((s) => !s.done);
   const nextAction = nextStep ? NEXT_ACTION[nextStep.k] : undefined;
 
-  // useFocus("section") — scroll once the case file has rendered.
-  const scrolled = useRef<string | null>(null);
-  useEffect(() => {
-    const id = section ? FOCUS_SECTION[section] : undefined;
-    if (!id || scrolled.current === section) return;
-    scrolled.current = section ?? null;
-    const t = window.setTimeout(() => scrollToSection(id), 120);
-    return () => window.clearTimeout(t);
-  }, [section]);
+  // useFocus("section") — `section:<name>[:<record id>]`. The anchor is pinned into view while the
+  // cards above it load (their heights change), and the record id preselects its row below.
+  const { name: focusName, id: focusId } = focusTarget(section);
+  const focusAnchor = focusName ? FOCUS_SECTION[focusName] : undefined;
+  useSectionPin(focusAnchor, focusSeq);
+  const focusIdFor = (name: string) => (focusName === name ? focusId : undefined);
 
   return (
     <>
-      <LifecycleCard reference={reference} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
+      <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
 
       <nav className="ws-jumpbar" aria-label="Deal sections">
         {WS_SECTIONS.map((s) => (
           <Button key={s.id} size="sm" kind="subtle" onClick={() => scrollToSection(s.id)}>{s.label}</Button>
         ))}
       </nav>
-      {section && !FOCUS_SECTION[section] && <Notice kind="warn">Section “{section}” not found on the Deal Workspace.</Notice>}
+      {focusName && !focusAnchor && <Notice kind="warn">Section “{focusName}” not found on the Deal Workspace.</Notice>}
 
       <section id="ws-facilities" className="ws-anchor">
         <FacilitiesCard reference={reference} deal={a} q={facs} editable={editable} onChange={() => { facs.reload(); reloadApp(); }} />
@@ -215,7 +257,7 @@ function WorkspaceBody({ reference, a, reloadApp, section }: {
       <section id="ws-documents" className="ws-anchor">
         <div className="stack">
           <DocumentsCard reference={reference} q={docs} />
-          <InboundMailCard reference={reference} onAccepted={docs.reload} />
+          <InboundMailCard reference={reference} onAccepted={docs.reload} focusMailId={focusIdFor("documents")} focusSeq={focusSeq} />
         </div>
       </section>
 
@@ -256,11 +298,11 @@ function WorkspaceBody({ reference, a, reloadApp, section }: {
       <RarocCard reference={reference} deal={a} />
 
       <section id="ws-booking" className="ws-anchor">
-        <BookCard reference={reference} deal={a} decided={d?.status === "DECIDED"} />
+        <BookCard reference={reference} deal={a} decided={d?.status === "DECIDED"} focusSignalId={focusIdFor("monitor")} />
       </section>
 
       <section id="ws-collections" className="ws-anchor">
-        <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} />
+        <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} focusCaseId={focusIdFor("collections")} focusSeq={focusSeq} />
       </section>
 
       <Card title="Ask Credit Intel about this deal" sub="Scoped to your role, grounded in this deal's data, non-binding.">
@@ -272,8 +314,8 @@ function WorkspaceBody({ reference, a, reloadApp, section }: {
 
 /* ------------------------------------------------------------------ lifecycle */
 
-function LifecycleCard({ reference, wf, steps, nextStep, nextAction }: {
-  reference: string; wf: AsyncResult<WorkflowView | null>; steps: { k: string; done: boolean }[];
+function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAction }: {
+  reference: string; counterpartyRef?: string | null; wf: AsyncResult<WorkflowView | null>; steps: { k: string; done: boolean }[];
   nextStep?: string; nextAction?: { label: string; anchor: string };
 }) {
   const inst = wf.data?.instance;
@@ -307,7 +349,12 @@ function LifecycleCard({ reference, wf, steps, nextStep, nextAction }: {
       {groups.map((g) => (
         <div key={g.group} className="ws-links">
           <span className="ws-links-label">{g.group}</span>
-          {g.items.map((m) => <NavLink key={m.key} to={m.key} deal={reference} kind="chip">{m.label}</NavLink>)}
+          {g.items.map((m) => {
+            // §13.3: a counterparty-scoped module (Limits, Collateral Journey) opens on THIS deal's
+            // counterparty, never on whichever counterparty was chosen last.
+            const r = dealModuleRoute(m, { reference, counterpartyRef });
+            return <NavLink key={m.key} to={r.to} deal={r.deal} opts={r.opts} kind="chip">{m.label}</NavLink>;
+          })}
         </div>
       ))}
     </Card>
@@ -798,13 +845,14 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
   const latest = an?.periods?.[0];
   const ccy = latest?.currency ?? deal.currency;
   const lines: any[] = latest?.lines ?? [];
-  const simulated = (an?.periods ?? []).some((p: any) => (p.lines ?? []).some((c: any) => c.sourceDocument === "SIMULATED"));
-  const overrode = lines.some((c) => sameActor(actor, c.overriddenBy));
+  // The same maker ≠ checker pre-check as Financial Spreading: the latest version's maker, the
+  // FinExtract adopter behind it, and anyone who overrode a cell on ANY period.
+  const check = useSpreadConfirmCheck(reference, actor, an?.periods);
+  const simulated = check.simulated;
   const confirmReason = !an?.periods?.length ? "No spread yet"
     : deal.spreadConfirmed ? "Already confirmed"
-    : simulated ? "Demo data cannot become a spread of record"
-    : overrode ? `You (${actor}) overrode a cell on this spread — a different person must confirm it (SoD · CONFIRMER ≠ MAKER)`
-    : null;
+    : check.block;
+  const changed = () => { check.trail.reload(); onChange(); };
 
   const overrideCell = async (c: any, v: number) => {
     let reasonNeeded: string | null = null;
@@ -814,7 +862,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
         body: `${fmt.num(c.value, 0)} → ${fmt.num(v, 0)}. The source value is kept beside the override.`,
         fields: [{ name: "reason", label: "Reason", kind: "textarea", hint: "Optional here — the server decides whether the override is material and needs one" }],
       },
-      success: "Override applied", reload: onChange,
+      success: "Override applied", reload: changed,
       onError: (e) => { if (e?.status === 400 && /requires a reason/i.test(String(e?.message))) reasonNeeded = String(e.message); },
     });
     if (first === undefined && reasonNeeded) {
@@ -823,7 +871,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
           title: `Material override · ${c.label}`, confirmLabel: "Apply override", body: reasonNeeded,
           fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
         },
-        success: "Material override applied — the spread must be re-confirmed", reload: onChange,
+        success: "Material override applied — the spread must be re-confirmed", reload: changed,
       });
     }
   };
@@ -835,15 +883,15 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
           <>
             <Button kind="ghost" busy={act.busy} onClick={() => act.run(() => origination.spread(reference, demoPeriods(deal.currency), actor), {
               confirm: { title: "Load demo financials?", body: "Writes SIMULATED sample periods onto this deal. A spread holding demo data can never be confirmed.", confirmLabel: "Load demo data" },
-              success: "Demo spread loaded", reload: onChange,
+              success: "Demo spread loaded", reload: changed,
             })}>Load demo financials</Button>
             <SimChip label="DEMO DATA" />
           </>
         )}
         <GateButton allowed={!confirmReason} reason={an?.periods?.length && !deal.spreadConfirmed ? confirmReason : null} busy={act.busy}
           onClick={() => act.run(() => origination.confirmSpread(reference, actor), {
-            confirm: { title: "Confirm the spread?", body: "The confirmed spread feeds rating, capital and pricing. The analyst who entered it, or overrode a cell on it, is refused (maker ≠ checker).", confirmLabel: "Confirm spread" },
-            success: "Spread confirmed", reload: onChange,
+            confirm: { title: "Confirm the spread?", body: "The confirmed spread feeds rating, capital and pricing. Whoever entered the latest version, adopted the FinExtract batch behind it, or overrode a cell on it is refused (maker ≠ checker).", confirmLabel: "Confirm spread" },
+            success: "Spread confirmed", reload: changed,
           })}>Confirm spread</GateButton>
       </span>}>
       <AsyncState q={q} what="the spread" isEmpty={(x) => !x?.periods?.length}
@@ -853,11 +901,14 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
           <>
             <div className="row">
               {deal.spreadConfirmed ? <StatusChip status="CONFIRMED" label="CONFIRMED · FEEDS RATING / CAPITAL / PRICING" />
-                : <HumanBadge label="SoD · CONFIRMER ≠ MAKER" />}
+                : <HumanBadge label="SoD · MAKER ≠ CHECKER" />}
               <DeterministicBadge label="RATIOS · DETERMINISTIC" />
               {simulated && <SimChip label="DEMO DATA" title="This spread holds SIMULATED sample lines" />}
               <NavLink to="spreading" deal={reference} kind="chip">Financial Spreading</NavLink>
             </div>
+            {check.trail.error && !deal.spreadConfirmed && (
+              <DegradedNotice source="Audit trail" error={check.trail.error}>who entered the latest spread version cannot be read, so the maker pre-check on Confirm is incomplete — the server still enforces maker ≠ checker</DegradedNotice>
+            )}
             {!deal.spreadConfirmed && (
               <Notice kind="gate">A second human must confirm the spread before it feeds rating — the analyst who entered it, or overrode a cell on it, is refused. A material override re-opens this gate.</Notice>
             )}
@@ -894,7 +945,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
                 )}
               </div>
             </div>
-            {act.refusal && <RefusalNotice message={act.refusal} />}
+            {act.refusal && <RefusalNotice message={act.refusal} rule={/adopted the FinExtract/i.test(act.refusal) ? "ADOPTER ≠ CONFIRMER" : check.rule} />}
           </>
         )}
       </AsyncState>
@@ -911,8 +962,8 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
   const reasons = useCodes("OVERRIDE_REASON");
   const rating = summary.data?.rating;
   const ccy = deal.currency;
-  const confirmSod = rating ? (sodReason(actor, { maker: rating.overriddenBy, rule: "CONFIRMER ≠ OVERRIDER", makerRole: "overrider" })
-    ?? sodReason(actor, { maker: rating.gradeMovedBy, rule: "CONFIRMER ≠ GRADE MOVER", makerRole: "last mover of this grade" })) : null;
+  // One pre-check with Risk Lab's Approve score (pages/rating-sod.ts) — overrider, then grade mover.
+  const confirmSod = ratingConfirmBlock(actor, rating)?.reason ?? null;
   const rate = () => act.run(() => risk.rate(reference, actor), {
     confirm: rating ? {
       title: "Re-rate the deal?", tone: "danger", confirmLabel: "Re-rate",
@@ -981,7 +1032,7 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
                   })}>Override…</Button>
                   <NavLink to="risklab" deal={reference} opts={{ focus: "tab:rating" }} kind="chip">Risk Lab</NavLink>
                 </div>
-                {act.refusal && <RefusalNotice message={act.refusal} />}
+                {act.refusal && <RefusalNotice message={act.refusal} rule={ratingRefusalRule(act.refusal)} />}
               </div>
               <div>
                 <h4>Factor contributions</h4>
@@ -1126,13 +1177,13 @@ function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
             ["Status", <StatusChip status={d.status} />],
             ["Routed by", <span className="ref">{d.routedBy ?? "—"}</span>],
             ...(d.status === "DECIDED" ? [
-              ["Outcome", <StatusChip status={d.outcome} />] as [string, ReactNode],
+              ["Outcome", <StatusChip status={d.outcome} label={outcomeLabel(d.outcome).toUpperCase()} />] as [string, ReactNode],
               ["Decided by", <span className="ref">{d.decidedBy}</span>] as [string, ReactNode],
             ] : []),
           ]} />
           {(d.deviations ?? []).length > 0 && <Notice kind="warn" title="Deviations">{d.deviations.join(" · ")}</Notice>}
           <CommitteeNote reference={reference} />
-          {d.status !== "DECIDED" && <DecideForm reference={reference} d={d} onDone={onChange} />}
+          {d.status !== "DECIDED" && <DecideForm reference={reference} d={d} rating={rating} pricing={pricing} onDone={onChange} />}
           {d.status === "DECIDED" && (d.conditions ?? []).length > 0 && (
             <div><b>Conditions:</b><ul>{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul></div>
           )}
@@ -1187,31 +1238,58 @@ function CommitteeNote({ reference }: { reference: string }) {
   );
 }
 
-function DecideForm({ reference, d, onDone }: { reference: string; d: any; onDone: () => void }) {
+/**
+ * The DoA decision — the SAME outcome control the Decision Cockpit and Committee Room use
+ * (DecisionOutcome: Approve · Approve with conditions · Decline · Refer back; rationale typed in
+ * the outcome dialog). The SoD pre-check matches the Cockpit: the router is excluded only on a
+ * committee-tier deal, where an outcome is a named vote and a member votes once per round (the
+ * server enforces no router exclusion on the single-approver path).
+ */
+const ROUTER_RULE = "ROUTER ≠ VOTER";
+
+function DecideForm({ reference, d, rating, pricing, onDone }: { reference: string; d: any; rating: any; pricing: any; onDone: () => void }) {
   const { actor } = useApp();
-  const act = useAction();
-  const [outcome, setOutcome] = useState("");
-  const [conds, setConds] = useState("");
-  const [rationale, setRationale] = useState("");
-  const routerSod = sodReason(actor, { maker: d.routedBy, rule: "DECIDER ≠ ROUTER", makerRole: "router" });
-  const needsRationale = outcome === "DECLINE" || outcome === "REFER";
-  const reason = routerSod ?? (!outcome ? "Pick an outcome" : needsRationale && !rationale.trim() ? "A decline or referral needs a rationale" : null);
+  const committee = !!d.committeeMode;
+  const stageKey: string = d.approvalGateStageKey || "APPROVAL";
+  const gateA = useAsync<WorkflowGateView | null>(() => (committee ? workflow.gate(reference, stageKey) : Promise.resolve(null)), [reference, stageKey, committee]);
+  let block: string | null = null;
+  if (committee) {
+    const excluded = gateA.data?.excludedActor || d.routedBy || null;
+    if (sameActor(actor, excluded)) block = `You (${actor}) routed this deal — a different person must vote (SoD · ${ROUTER_RULE})`;
+    else if (gateA.error) block = "Committee state unknown — the workflow engine could not be read";
+    else if ((gateA.data?.recordedApprovals ?? []).some((v) => !v.superseded && sameActor(v.approver, actor))) {
+      block = `You (${actor}) have already voted in this round — a member votes once (SoD · NO DOUBLE VOTE)`;
+    }
+  }
+  const reload = () => { gateA.reload(); onDone(); };
   return (
-    <Panel title="Record the decision" right={<span className="row gap-6"><HumanBadge label="NAMED HUMAN DECIDES" /><HumanBadge label="DoA-ROUTED" /></span>}>
-      <div className="small">Required authority: <b>{authorityLabel(d.requiredAuthority)}</b> <span className="muted">— resolved from your verified roles server-side; AI cannot approve.</span></div>
-      <div className="form-grid mt-8">
-        <Field label="Outcome" required><CodeSelect domain="DECISION_OUTCOME" value={outcome} onChange={setOutcome} placeholder="Select" autoSingle={false} applyMasterDefault={false} /></Field>
+    <Panel title={committee ? "Cast your committee vote" : "Record the decision"} right={<span className="row gap-6"><HumanBadge label="DoA-ROUTED" /></span>}>
+      <div className="small">Required authority: <b>{authorityLabel(d.requiredAuthority)}</b>{committee ? " · committee tier" : ""} <span className="muted">— resolved from your verified roles server-side; AI cannot approve.</span></div>
+      {committee && (
+        <Notice kind="info">
+          Quorum is tallied in the <NavLink to="committee" deal={reference}>Committee Room</NavLink>. An outcome recorded here is your named vote.
+        </Notice>
+      )}
+      <DecisionOutcome
+        verb={committee ? "vote" : "decision"}
+        allowed={!block} reason={block} rule={committee ? ROUTER_RULE : undefined}
+        reload={reload}
+        summary={
+          <KeyValue items={[
+            ["Deal", <span className="ref">{reference}</span>],
+            ["Required authority", authorityLabel(d.requiredAuthority)],
+            ["Grade of record", rating?.finalGrade ? <GradeBadge grade={rating.finalGrade} /> : "—"],
+            ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
+            ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
+            ["Recorded as", <span className="ref">{actor}</span>],
+          ]} />
+        }
+        onDecide={(o) => decision.decide(reference,
+          { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
+      />
+      <div className="small muted">
+        The full decision view is on the <NavLink to="cockpit" deal={reference}>Decision Cockpit</NavLink>.
       </div>
-      <Field label="Conditions (one per line)"><textarea rows={2} value={conds} onChange={(e) => setConds(e.target.value)} /></Field>
-      <Field label="Rationale" required={needsRationale}><textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} /></Field>
-      <GateButton allowed={!reason} reason={reason} busy={act.busy} onClick={() => act.run(() => decision.decide(reference, {
-        outcome, role: d.requiredAuthority, rationale: rationale.trim() || undefined,
-        conditions: conds.split("\n").map((s) => s.trim()).filter(Boolean),
-      }, actor), {
-        confirm: { title: `Record ${outcome.replace(/_/g, " ")} on ${reference}?`, body: "A named-human credit decision at the routed authority. It is recorded under your verified identity.", confirmLabel: "Record decision", tone: outcome === "DECLINE" ? "danger" : "default" },
-        success: "Decision recorded", reload: onDone,
-      })}>Record decision</GateButton>
-      {act.refusal && <RefusalNotice message={act.refusal} />}
     </Panel>
   );
 }
@@ -1460,11 +1538,13 @@ function RarocCard({ reference, deal }: { reference: string; deal: any }) {
 
 /* ------------------------------------------------------------------ book & monitor */
 
-function BookCard({ reference, deal, decided }: { reference: string; deal: any; decided: boolean }) {
+function BookCard({ reference, deal, decided, focusSignalId }: { reference: string; deal: any; decided: boolean; focusSignalId?: string }) {
   const { actor } = useApp();
   const act = useAction();
   const [ecl, setEcl] = useState<any>(null);
   const signals = useAsync<any[]>(() => portfolio.signals(reference), [reference]);
+  // section:monitor:<signal id> — the linked EWS signal is the selected row.
+  const focusMissing = !!focusSignalId && !!signals.data && !signals.data.some((s) => String(s.id) === focusSignalId);
   const ccy = deal.currency;
   const sigCols: Col<any>[] = [
     { key: "signalType", header: "Signal", render: (s) => <span className="mono">{s.signalType}</span> },
@@ -1503,7 +1583,9 @@ function BookCard({ reference, deal, decided }: { reference: string; deal: any; 
         <Button size="sm" kind="subtle" busy={act.busy} onClick={() => act.run(() => portfolio.scan(reference, actor), { success: (r: any) => `EWS scan ran — ${Array.isArray(r) ? r.length : 0} signal(s)`, reload: signals.reload })}>Run EWS scan</Button>
         <NavLink to="exceptions" deal={reference} kind="chip">Exceptions · Ticklers</NavLink>
       </span>}>
+        {focusMissing && <Notice kind="warn">Early-warning signal #{focusSignalId} not found on this deal.</Notice>}
         <DataTable id="ws-ews" minimal columns={sigCols} rows={signals.data ?? []} rowKey={(s) => String(s.id)} loading={signals.loading} error={signals.error}
+          rowClassName={(s) => (focusSignalId && String(s.id) === focusSignalId ? "is-selected" : undefined)}
           empty={<span className="muted">No early-warning signal is recorded for this deal. A scan runs only when you ask for one.</span>} />
       </Panel>
       {act.refusal && <RefusalNotice message={act.refusal} />}

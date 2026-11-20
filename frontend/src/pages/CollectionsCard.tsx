@@ -8,7 +8,7 @@
  * pre-checked here for the proposer, and the authority is shown as a hint from the signed-in roles
  * (the server stays authoritative). The event timeline is the case's own audit trail.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { audit, collections, fmt } from "../api";
 import { useApp } from "../app-context";
 import { authorityLabel, meetsAuthority, sameActor } from "../authz";
@@ -21,8 +21,10 @@ import {
 const CLOSED = new Set(["CLOSED", "CURED", "WRITTEN_OFF"]);
 const isOpen = (c: any) => !CLOSED.has(String(c?.status ?? "").toUpperCase());
 
-export default function CollectionsCard({ reference, deal, facilities }: {
+export default function CollectionsCard({ reference, deal, facilities, focusCaseId, focusSeq }: {
   reference: string; deal: any; facilities: any[];
+  /** section:collections:<case id> — the linked case is the one shown (focus wins over auto-select). */
+  focusCaseId?: string; focusSeq?: number;
 }) {
   const { actor } = useApp();
   const act = useAction();
@@ -31,6 +33,11 @@ export default function CollectionsCard({ reference, deal, facilities }: {
     .sort((a, b) => b.id - a.id);
   const active = cases.find(isOpen);
   const [pickedId, setPickedId] = useState<number | null>(null);
+  useEffect(() => {
+    const n = Number(focusCaseId);
+    if (focusCaseId && Number.isFinite(n)) setPickedId(n);
+  }, [focusCaseId, focusSeq]);
+  const focusMissing = !!focusCaseId && !!q.data && !cases.some((c) => String(c.id) === focusCaseId);
   const shown = cases.find((c) => c.id === pickedId) ?? active ?? cases[0];
   const sanctioned = isSanctionedDeal(deal);
   const facOptions = facilities.map((f: any) => ({ code: String(f.reference), label: `#${f.ordinal} ${f.facilityType} · ${f.reference}` }));
@@ -58,6 +65,7 @@ export default function CollectionsCard({ reference, deal, facilities }: {
           <Button size="sm" kind="ghost" busy={act.busy} onClick={openCase}>Open collections case</Button>
         )}
       </span>}>
+      {focusMissing && <Notice kind="warn">Collections case #{focusCaseId} not found on this deal.</Notice>}
       {q.loading && !q.data ? <div className="small muted" aria-busy="true">Reading collections cases…</div>
         : q.error ? <Notice kind="err" title="Couldn't load collections cases">{q.error} <Button size="sm" kind="ghost" onClick={q.reload}>Retry</Button></Notice>
         : cases.length === 0 ? (

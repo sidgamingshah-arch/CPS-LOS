@@ -8,7 +8,7 @@
  * preselected: an empty kind lets the classifier decide from content, and a declared kind is taken
  * as ground truth by the server, so it must be the human's own declaration.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { inboundMail, origination, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
@@ -41,7 +41,11 @@ function MailStatus({ status }: { status: string }) {
   return <StatusChip status={status} />;
 }
 
-export default function InboundMailCard({ reference, onAccepted }: { reference: string; onAccepted?: () => void }) {
+export default function InboundMailCard({ reference, onAccepted, focusMailId, focusSeq }: {
+  reference: string; onAccepted?: () => void;
+  /** section:documents:<mail id> — the linked mail is selected on its own tab (focus wins). */
+  focusMailId?: string; focusSeq?: number;
+}) {
   const { actor } = useApp();
   const act = useAction();
   const mode = useConnectorMode(inboundMail.mode);
@@ -50,6 +54,26 @@ export default function InboundMailCard({ reference, onAccepted }: { reference: 
   const [tab, setTab] = useState("RECEIVED");
   const unmatched = useAsync<Mail[]>(() => (tab === "UNMATCHED" ? inboundMail.list("RECEIVED") : Promise.resolve([])), [tab]);
   const [selected, setSelected] = useState<number | null>(null);
+  // Apply a focused mail once its home is known: this deal's list first (its status is the tab),
+  // then the unmatched inbox (a mail no deal matched yet). Not in either → say so.
+  const [focusState, setFocusState] = useState<"none" | "deal" | "inbox" | "missing" | "unreadable">("none");
+  useEffect(() => { setFocusState(focusMailId ? "deal" : "none"); }, [focusMailId, focusSeq]);
+  useEffect(() => {
+    if (focusState !== "deal" || !forDeal.data) return;
+    const m = forDeal.data.find((x) => String(x.id) === focusMailId);
+    if (m) { setTab(m.status); setSelected(m.id); setFocusState("none"); }
+    else setFocusState("inbox");
+  }, [focusState, forDeal.data, focusMailId]);
+  useEffect(() => {
+    if (focusState !== "inbox") return;
+    let live = true;
+    inboundMail.list("RECEIVED").then((all) => {
+      if (!live) return;
+      const m = (all ?? []).find((x) => String(x.id) === focusMailId && !x.matchedSubjectRef);
+      if (m) { setTab("UNMATCHED"); setSelected(m.id); setFocusState("none"); } else setFocusState("missing");
+    }).catch(() => { if (live) setFocusState("unreadable"); });
+    return () => { live = false; };
+  }, [focusState, focusMailId]);
   const [accepting, setAccepting] = useState<Mail | null>(null);
   const [result, setResult] = useState<AcceptResult | null>(null);
 
@@ -99,6 +123,8 @@ export default function InboundMailCard({ reference, onAccepted }: { reference: 
           { key: "UNMATCHED", label: "Unmatched inbox" },
         ]} />
       </div>
+      {focusState === "missing" && <Notice kind="warn">Mail #{focusMailId} not found on this deal or in the unmatched inbox.</Notice>}
+      {focusState === "unreadable" && <Notice kind="warn">Mail #{focusMailId} is not on this deal, and the unmatched inbox could not be read to find it.</Notice>}
       <DataTable id={`inbound-mail-${tab}`} columns={cols} rows={rows} rowKey={(m) => String(m.id)}
         loading={tab === "UNMATCHED" ? unmatched.loading : forDeal.loading}
         error={tab === "UNMATCHED" ? unmatched.error : forDeal.error}

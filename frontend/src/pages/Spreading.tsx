@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { audit, config, fmt, origination, spreadExport } from "../api";
+import { useEffect, useState } from "react";
+import { config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
-import { sameActor } from "../authz";
 import {
   type AskSpec, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState,
   ErrorState, FallbackBadge, GateButton, GovFlow, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel,
   RefusalNotice, RequireDeal, SimChip, StatusChip, TableScroll, Tabs, useAction, useAsync,
 } from "../ui";
 import FinExtractPanel from "./FinExtractPanel";
+import { useSpreadConfirmCheck, type SpreadVersion } from "./spread-confirm";
 
 /**
  * Financial spreading grid (PRD spreading UI). Rows are taxonomy line items, columns are reporting
@@ -58,8 +58,6 @@ const VERSION_SOURCE: Record<string, string> = {
   RESUBMISSION: "Resubmitted",
 };
 
-type SpreadVersion = { versionNo: number; source: string; maker: string; at?: string };
-
 /** Sentinel: the server refused an override without a reason (a material override). */
 const NEED_REASON = { needReason: true } as const;
 
@@ -84,9 +82,6 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
   // draft, so the input shows the stored figure again.
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const analysis = useAsync(() => origination.analysis(refId), [refId]);
-  // Who entered each spread version, read from the trail (SPREAD_VERSION_RECORDED). Used for the
-  // maker ≠ checker pre-check on Confirm and for the version list; the server stays authoritative.
-  const trail = useAsync(() => audit.subject("origination", "Application", refId), [refId]);
   // The governed FINANCIAL_TEMPLATE (chart augmentation + extraction map) for this deal.
   const template = useAsync(async () => {
     const rec = await config.resolveFinancialTemplate(deal?.jurisdiction, deal?.sector, deal?.segment);
@@ -101,11 +96,9 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
   const presCcy: string | null = a?.presentationCurrency || null;
   const showPres = ccyView === "presentation" && !!presCcy;
 
-  const versions: SpreadVersion[] = useMemo(() => (trail.data || [])
-    .filter((e: any) => e?.eventType === "SPREAD_VERSION_RECORDED" && e?.detail?.versionNo != null)
-    .map((e: any) => ({ versionNo: Number(e.detail.versionNo), source: String(e.detail.source ?? ""), maker: String(e.actor ?? ""), at: e.occurredAt }))
-    .sort((x: SpreadVersion, y: SpreadVersion) => y.versionNo - x.versionNo), [trail.data]);
-  const latest = versions[0];
+  // Who entered each spread version (the audit trail's SPREAD_VERSION_RECORDED) and the maker ≠
+  // checker pre-check on Confirm — one shared check with the Deal Workspace spread card.
+  const { trail, versions, simulated, block: confirmBlock, rule: confirmRule } = useSpreadConfirmCheck(refId, ctx.actor, periods);
 
   // Row order from the first period; union of any extra keys from later periods.
   const rowKeys: string[] = [];
@@ -117,22 +110,6 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     for (const p of periods) { const c = cellOf(p, key); if (c) return { label: c.label as string, derived: !!c.derived }; }
     return { label: key, derived: false };
   };
-  const allCells: any[] = periods.flatMap((p: any) => p.lines || []);
-  const simulated = allCells.some((c) => c.sourceDocument === SIMULATED);
-  const overriders = Array.from(new Set(allCells.filter((c) => c.overridden && c.overriddenBy).map((c) => String(c.overriddenBy))));
-
-  // Confirm spread pre-check (contract §7.4): the maker of the latest version and anyone who
-  // overrode a cell standing on it are refused by the server; say so before the click.
-  const latestBlock: string | null = latest && sameActor(ctx.actor, latest.maker)
-    ? (latest.source === "FINEXTRACT"
-      ? `You (${ctx.actor}) adopted the FinExtract batch behind spread version ${latest.versionNo} — a different person must confirm it (SoD · ADOPTER ≠ CONFIRMER)`
-      : `You (${ctx.actor}) entered spread version ${latest.versionNo} — a different person must confirm it (SoD · MAKER ≠ CHECKER)`)
-    : null;
-  const overrideBlock: string | null = overriders.some((o) => sameActor(o, ctx.actor))
-    ? `You (${ctx.actor}) overrode a cell on this spread — a different person must confirm it (SoD · MAKER ≠ CHECKER)`
-    : null;
-  const confirmBlock: string | null = simulated ? "Demo data cannot become a spread of record" : latestBlock ?? overrideBlock;
-
   const reloadAll = () => { analysis.reload(); trail.reload(); };
   const dropDraft = (id: number) => setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
 
@@ -230,7 +207,12 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
             </span>
           )}
           {periods.length > 0 && (a?.spreadConfirmed
-            ? <span className="row gap-6"><StatusChip status="CONFIRMED" /><NavLink to="risklab" kind="chip">Rate it on Risk Lab →</NavLink></span>
+            ? <span className="row gap-6">
+                <StatusChip status="CONFIRMED" />
+                {/* Rating runs on the Deal Workspace's rating section; Risk Lab reads and governs it. */}
+                <NavLink to="workspace" opts={{ focus: "section:rating" }} kind="chip">Rate it on the Deal Workspace →</NavLink>
+                <NavLink to="risklab" kind="chip">Risk Lab →</NavLink>
+              </span>
             : <GateButton allowed={!confirmBlock} reason={confirmBlock} busy={busy} onClick={confirmSpread}>Confirm spread</GateButton>)}
           {periods.length > 0 && (
             <Button kind="ghost" onClick={() => spreadExport.download(refId, ctx.actor, (m, err) => ctx.notify(m, err ? "err" : "ok"))}>
@@ -238,7 +220,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
             </Button>
           )}
         </div>
-        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule={/adopted the FinExtract/i.test(refusal) ? "ADOPTER ≠ CONFIRMER" : confirmRule} />}
         <div className="mt-12">{fallbackFlow}</div>
         <Notice kind="info">
           FinExtract (below) is the extraction path for financial statements. When it is offline, extract the statement

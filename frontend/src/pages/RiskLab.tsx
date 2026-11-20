@@ -24,6 +24,7 @@ import { EcraReadout } from "./EcraReadout";
 import { useCodes } from "../code-values";
 import { bandTone } from "./rating-bands";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor } from "../authz";
+import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
 
 const CAP_RAG = CAPABILITY_CONTROLS["risklab.rag"];
 const CAP_MACRO = CAPABILITY_CONTROLS["risklab.macro"];
@@ -64,8 +65,8 @@ const BLANK_MACRO: MacroForm = {
 function RateFirst({ what }: { what: string }) {
   return (
     <EmptyState glyph="◎" title="Rate the deal first"
-      sub={`This deal has no rating of record yet, so ${what} cannot be shown. Rating runs on the Deal Workspace.`}
-      action={<NavLink to="workspace" kind="button">Rate on the Deal Workspace →</NavLink>} />
+      sub={`This deal has no rating of record yet, so ${what} cannot be shown. Rating runs on the Deal Workspace's rating section.`}
+      action={<NavLink to="workspace" opts={{ focus: "section:rating" }} kind="button">Rate on the Deal Workspace →</NavLink>} />
   );
 }
 
@@ -98,10 +99,12 @@ function ScoringApproval({ refValue, rating, approval, onDone }: {
   // permissive here — the server is the source of truth.
   const ranked = AUTHORITY_RANK[String(authority).toUpperCase()] != null;
   const mayApprove = !ranked || meetsAuthority(roles, authority);
-  const overrider: string | null = rating?.overridden ? (rating?.overriddenBy ?? null) : null;
+  // The same maker ≠ checker pre-check as the Deal Workspace's Confirm rating (pages/rating-sod.ts):
+  // the overrider, then whoever last moved the grade of record through a confirmed modifier.
+  const sod = ratingConfirmBlock(actor, rating);
   const reason = decided ? null
     : !actor ? "Sign in to approve the score"
-    : sameActor(actor, overrider) ? `You (${actor}) overrode this rating — a different person must approve it (SoD · OVERRIDER ≠ APPROVER)`
+    : sod ? sod.reason
     : !mayApprove ? `Requires ${authorityLabel(authority)} authority — your roles: ${(roles ?? []).join(", ") || "none"}`
     : null;
   return (
@@ -132,7 +135,7 @@ function ScoringApproval({ refValue, rating, approval, onDone }: {
         </GateButton>
         {decided && rating?.confirmedBy && <span className="small muted">confirmed by {rating.confirmedBy}{rating.confirmedAt ? ` · ${fmt.dateTime(rating.confirmedAt)}` : ""}</span>}
       </div>
-      {refusal && <RefusalNotice message={refusal} rule="OVERRIDER ≠ APPROVER" />}
+      {refusal && <RefusalNotice message={refusal} rule={ratingRefusalRule(refusal)} />}
     </div>
   );
 }
