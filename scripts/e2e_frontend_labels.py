@@ -280,7 +280,7 @@ REQUIRED = [
      "covenant suggestions credited to the COVENANT_LIBRARY master"),
     ("pages/DealWorkspace.tsx", "library-suggested covenants",
      "covenant suggestions credited to the master in DealWorkspace too"),
-    ("pages/DocGen.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
+    ("pages/DocGen.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "document generation names the template and keeps HUMAN CONFIRMS"),
     # contract §3.6: "deterministic" is the deprecated alias of the lane "det" (lint govflow-lane).
     ("pages/Committee.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
@@ -297,8 +297,12 @@ REQUIRED = [
      "CPT client snapshot labelled a deterministic rollup"),
     ("pages/Cpt.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"',
      "CPT generation names the engine and keeps RM CONFIRMS"),
-    ("pages/Covenants.tsx", 'lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS"',
+    # The covenant-intel flow follows the latest run's own extractedBy / assessedBy marker (contract
+    # §3.2: no hard-coded lane on a two-branch path); its engine arm names the parser.
+    ("pages/Covenants.tsx", 'engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS"',
      "covenant intelligence names the parser and keeps HUMAN CONFIRMS"),
+    ("pages/Covenants.tsx", "<GovFlow modelDrafted={flowDrafted}",
+     "covenant intelligence flow is driven by the run's own marker, not a literal lane"),
     ("pages/Spreading.tsx", '<DeterministicBadge label="MASTER-DRIVEN" />',
      "the extraction map is labelled master-driven"),
     ("pages/DecisionCockpit.tsx", 'title="Credit summary"',
@@ -423,9 +427,9 @@ GENUINE = [
      "BankingAsr reads that flag from what the API returned for THIS record"),
     # DocGenService.addClause appends " · llm-polished" to the clause's own `source` only when
     # llmPolishClause returned usable text on that call.
-    ("pages/DocGen.tsx", 'cl.source.includes("llm-polished")',
+    ("pages/DocGen.tsx", 's.includes("llm-polished")',
      "DocGen badges the individual clauses a model actually polished"),
-    ("pages/DocGen.tsx", '<AiBadge label="AI-POLISHED" />',
+    ("pages/DocGen.tsx", 'aiLabel="AI · POLISHED CLAUSE"',
      "DocGen keeps an AI badge for that clause"),
     # CollateralIntelligenceService persists extractedBy per row, already conditional.
     ("pages/DealWorkspace.tsx", 'e.extractedBy === "ai:collateral-extraction"',
