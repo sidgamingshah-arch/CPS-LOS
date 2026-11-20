@@ -1768,6 +1768,30 @@ st, freq_ext = call("POST", f"/decision/api/covenants/intel/{ref}/extract",
 dscr_freq = next((e for e in (freq_ext or []) if e.get("metric") == "DSCR"), None)
 check("'12-month projections' does NOT flip frequency to MONTHLY (word-boundary fix)",
       dscr_freq is not None and dscr_freq["testFrequency"] == "ANNUAL", str(dscr_freq))
+# 'detectOperator' must read a negation with words in between: "shall not be less than" is a FLOOR
+# (>=), "shall not be more than" a CEILING (<=). The adjacent-phrase list used to miss both, so the
+# floor fell through to "less than" and was proposed as the opposite covenant (<).
+neg_text = ("DSCR shall not be less than 1.25x, tested annually.\n"
+            "Net leverage shall not be more than 3.0x, tested annually.\n"
+            "The Borrower undertakes that the current ratio will be at least 1.10x, tested annually.")
+st, neg_ext = call("POST", f"/decision/api/covenants/intel/{ref}/extract", {"text": neg_text}, actor="analyst.user")
+neg = {e["metric"]: e for e in (neg_ext or [])}
+check("'shall not be less than 1.25x' is a FLOOR (>=), not '<'",
+      neg.get("DSCR", {}).get("operator") == ">=" and abs((neg.get("DSCR", {}).get("threshold") or 0) - 1.25) < 1e-6,
+      str(neg.get("DSCR")))
+check("'shall not be more than 3.0x' is a CEILING (<=), not '>'",
+      neg.get("NET_LEVERAGE", {}).get("operator") == "<=", str(neg.get("NET_LEVERAGE")))
+check("'undertakes ... at least' stays a FLOOR ('under' is word-bounded)",
+      neg.get("CURRENT_RATIO", {}).get("operator") == ">=", str(neg.get("CURRENT_RATIO")))
+# A method the route does not take is the caller's error (405 + Allow), never a 500.
+_req = urllib.request.Request(f"{GW}/origination/api/applications/{ref}/spread", method="GET")
+try:
+    urllib.request.urlopen(_req, timeout=15)
+    _st, _allow = 200, ""
+except urllib.error.HTTPError as _e:
+    _st, _allow = _e.code, _e.headers.get("Allow") or ""
+check("GET on the POST-only /spread route is 405 with an Allow header (was 500)",
+      _st == 405 and "POST" in _allow, f"{_st} Allow={_allow!r}")
 # 'detectStatus' must not match 'met' inside 'metrics'.
 status_text = "Key metrics: DSCR 2.00x — Complied."
 st, st_assess = call("POST", f"/decision/api/covenants/intel/{ref}/certificate/assess",

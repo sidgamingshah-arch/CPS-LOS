@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.ErrorResponse;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
@@ -81,6 +82,24 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * A framework exception that already knows its HTTP status — 405 for a method the route does
+     * not take, 404 for no such route, 415 for a body type it does not read — keeps that status and
+     * its headers (a 405 carries {@code Allow}). Before this, the last-resort handler below turned
+     * each of them into a 500, so "GET on a POST-only route" read as a server fault, not a caller's.
+     * The message is the framework's own detail (e.g. "Method 'GET' is not supported."), which names
+     * no internals.
+     */
+    private static ResponseEntity<ApiError> frameworkStatus(ErrorResponse er) {
+        HttpStatus status = HttpStatus.resolve(er.getStatusCode().value());
+        if (status == null || status.is5xxServerError()) {
+            return null;
+        }
+        String detail = er.getBody().getDetail();
+        return ResponseEntity.status(status).headers(er.getHeaders())
+                .body(ApiError.of(status, detail == null ? status.getReasonPhrase() : detail, null));
+    }
+
+    /**
      * Last-resort 500. The raw exception message can carry internals (hostnames,
      * connection strings, partial upstream payloads), so the client gets a generic
      * message + a correlation id; the full stack trace goes to the server log under
@@ -88,6 +107,12 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleGeneric(Exception ex) {
+        if (ex instanceof ErrorResponse er) {
+            ResponseEntity<ApiError> own = frameworkStatus(er);
+            if (own != null) {
+                return own;
+            }
+        }
         String correlationId = UUID.randomUUID().toString().substring(0, 8);
         log.error("Unhandled exception [{}]", correlationId, ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

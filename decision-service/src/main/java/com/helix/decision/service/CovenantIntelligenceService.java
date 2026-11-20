@@ -687,14 +687,31 @@ public class CovenantIntelligenceService {
         return chunks;
     }
 
+    /**
+     * A negated comparison with words between "not" and the comparative: "shall not be less than",
+     * "will not fall below", "must not be more than". The plain phrase lists below only see the
+     * adjacent forms ("not less than"), so without these the floor in "DSCR shall not be less than
+     * 1.25x" fell through to "less than" and was read as a CEILING ({@code <}), the opposite covenant.
+     */
+    private static final Pattern NEGATED_FLOOR = Pattern.compile(
+            "\\b(?:not|never)\\s+(?:\\w+\\s+){0,2}?(?:less|lower|fewer)\\s+than\\b"
+                    + "|\\b(?:not|never)\\s+(?:\\w+\\s+){0,2}?below\\b");
+    private static final Pattern NEGATED_CEILING = Pattern.compile(
+            "\\b(?:not|never)\\s+(?:\\w+\\s+){0,2}?(?:more|greater|higher)\\s+than\\b"
+                    + "|\\b(?:not|never)\\s+(?:\\w+\\s+){0,2}?(?:above|exceed|exceeds)\\b");
+    private static final Pattern STRICT_BELOW = Pattern.compile("\\bless\\s+than\\b|\\bbelow\\b|\\bunder\\b");
+
     private static String detectOperator(String lower) {
-        if (containsAny(lower, "at least", "minimum", "min.", "not less than", "no less than",
+        // Floor before ceiling, as before; the negated forms join their own side rather than jumping
+        // the queue, so a clause carrying both kinds keeps the operator it was read with until now.
+        if (NEGATED_FLOOR.matcher(lower).find() || containsAny(lower, "at least", "minimum", "min.", "not less than", "no less than",
                 "greater than or equal", "at minimum", "floor of", "≥", ">=")) return ">=";
         if (containsAny(lower, "at most", "maximum", "max.", "not more than", "no more than",
                 "not exceed", "shall not exceed", "not to exceed", "ceiling of", "cap of",
-                "up to", "≤", "<=")) return "<=";
+                "up to", "≤", "<=") || NEGATED_CEILING.matcher(lower).find()) return "<=";
         if (containsAny(lower, "greater than", "more than", "above", "exceeds")) return ">";
-        if (containsAny(lower, "less than", "below", "under")) return "<";
+        // Word-bounded: a bare substring "under" matched "undertakes" and turned a clause into a ceiling.
+        if (STRICT_BELOW.matcher(lower).find()) return "<";
         return null;
     }
 
