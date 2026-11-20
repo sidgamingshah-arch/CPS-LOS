@@ -112,6 +112,8 @@ FILES = {
         "pages/PricingLab.tsx",
         "pages/Groups.tsx",
         "pages/DocVersions.tsx",
+        # unit 3b-risk: rating calibration pins + the RATING_PD_MAP impact preview (no model).
+        "pages/CalibrationPreview.tsx",
     )
 }
 
@@ -242,6 +244,15 @@ BANNED += [
      "a standalone question is no longer labelled 'model-scored'"),
 ]
 
+# (e) unit 3b-risk — the calibration chip and the impact preview are deterministic: a calibration is
+# human-authored (or imported) and dual-signed, the preview is arithmetic over the book. No model.
+BANNED += [
+    ("pages/CalibrationPreview.tsx", "<AiBadge",
+     "calibration preview renders no AI badge — no model computes it"),
+    ("pages/CalibrationPreview.tsx", "<GovSplit",
+     "calibration preview does not use GovSplit, whose left pane is a hard-coded AiBadge"),
+]
+
 for rel, needle, name in BANNED:
     check(name, needle not in FILES[rel], f"{rel} still contains {needle!r}")
 
@@ -327,6 +338,16 @@ REQUIRED = [
      "the built-in heuristic's recommendations are labelled as the fallback"),
     ("pages/RiskLab.tsx", 'right={<Badge>ADVISORY · CONFIGURABLE</Badge>}',
      "the empty scoring-model card keeps a neutral chip (nothing has been drafted)"),
+]
+REQUIRED += [
+    ("pages/CalibrationPreview.tsx", '<DeterministicBadge label="DETERMINISTIC · IMPACT PREVIEW"',
+     "the impact preview is labelled deterministic"),
+    ("pages/CalibrationPreview.tsx", "No outcome-based discriminatory evidence",
+     "the impact preview states plainly that it carries no outcome-based discriminatory evidence"),
+    ("pages/RiskLab.tsx", "<CalibrationChip rating={rating}",
+     "Risk Lab names the calibration the rating is pinned to"),
+    ("pages/DealWorkspace.tsx", "<CalibrationChip rating={rating}",
+     "the deal header / rating card names the calibration the rating is pinned to"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
@@ -482,7 +503,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 94
+MIN_ASSERTIONS = 100   # +6 by unit 3b-risk (2 banned, 4 required)
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")
