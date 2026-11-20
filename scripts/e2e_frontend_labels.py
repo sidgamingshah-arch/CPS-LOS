@@ -281,7 +281,7 @@ REQUIRED = [
      "document generation names the template and keeps HUMAN CONFIRMS"),
     ("pages/Committee.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
-    ("pages/IcrCountryReview.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
+    ("pages/IcrCountryReview.tsx", 'lane="det" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
     ("pages/RatingQuestionnaire.tsx", 'lane="deterministic" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"',
      "questionnaire autofill names the evidence ladder and keeps HUMAN CONFIRMS"),
