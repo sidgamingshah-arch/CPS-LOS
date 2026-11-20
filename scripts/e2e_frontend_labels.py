@@ -284,7 +284,8 @@ REQUIRED = [
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
     ("pages/IcrCountryReview.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
-    ("pages/RatingQuestionnaire.tsx", 'lane="deterministic" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"',
+    # UI contract §3.6: the canonical lane name is "det" ("deterministic" is the deprecated alias).
+    ("pages/RatingQuestionnaire.tsx", 'lane="det" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"',
      "questionnaire autofill names the evidence ladder and keeps HUMAN CONFIRMS"),
     # UI contract (risk-rating): canonical lane "det" (§3.6) and canonical gate label (§3.3).
     ("pages/RiskLab.tsx", 'lane="det" ai="SCORECARD SCORES" human="HUMAN CONFIRMS"',

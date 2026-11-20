@@ -11,7 +11,7 @@ import {
   Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, EmptyState, ErrorState, FallbackBadge, Field,
   GateButton, GovFlow, GovSplit, GradeBadge, HumanBadge, LoadingState, ModuleFlow, ModuleStatus, NavLink, Notice,
   PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select, Stat, StatGrid, StatusChip, TableScroll, Tabs,
-  Unchanged, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col, type ModuleStatusValue, type Tone,
+  Unchanged, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col, type ModuleStatusValue,
 } from "../ui";
 import { CAPABILITY_CONTROLS } from "../screens";
 import { ReRateBanner } from "../governed";
@@ -22,6 +22,7 @@ import { RatingExplainPanel } from "./RatingExplain";
 import { RatingValidityPanel } from "./RatingValidityPanel";
 import { EcraReadout } from "./EcraReadout";
 import { useCodes } from "../code-values";
+import { bandTone } from "./rating-bands";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor } from "../authz";
 
 const CAP_RAG = CAPABILITY_CONTROLS["risklab.rag"];
@@ -58,20 +59,6 @@ const BLANK_MACRO: MacroForm = {
   sectorOutlook: "STABLE",
   commodityShockPct: "0",
 };
-
-/**
- * Band / direction words are not workflow statuses, so they are not in the statusTone vocabulary:
- * each StatusChip below passes its tone explicitly from this one map (contract §5 override rule).
- * RAG RED/AMBER/GREEN, composite STRONG/ADEQUATE/MODERATE/WEAK, macro UP (PD rises) / DOWN.
- */
-const BAND_TONE: Record<string, Tone> = {
-  RED: "bad", AMBER: "warn", GREEN: "ok",
-  STRONG: "ok", ADEQUATE: "warn", MODERATE: "warn", SATISFACTORY: "warn", WEAK: "bad",
-  UP: "bad", DOWN: "ok", FLAT: "neutral", NEUTRAL: "neutral",
-};
-function bandTone(band?: string | null): Tone {
-  return BAND_TONE[String(band ?? "").toUpperCase()] ?? "neutral";
-}
 
 /** The "rate the deal first" state — a domain state, shown only after a GOOD read said so. */
 function RateFirst({ what }: { what: string }) {
@@ -381,7 +368,7 @@ export default function RiskLab() {
                       advisory={ragAsync.loading && !ragAsync.data ? <LoadingState label="Loading RAG history" rows={1} />
                         : latestRag ? (
                           <div className="row">
-                            {/* tone from BAND_TONE: a RAG colour, not a workflow status */}
+                            {/* tone from bandTone(): a RAG colour, not a workflow status */}
                             <StatusChip status={latestRag.band} tone={bandTone(latestRag.band)} />
                             <span className="num"><b>{latestRag.score}</b> <span className="muted small">/ 100</span></span>
                           </div>
@@ -543,7 +530,7 @@ export default function RiskLab() {
                     <>
                       <div className="mt-12">
                         <StatGrid>
-                          {/* tone from BAND_TONE: a PD direction, not a workflow status */}
+                          {/* tone from bandTone(): a PD direction, not a workflow status */}
                           <Stat label="Direction" value={<StatusChip status={latestMacro.direction} tone={bandTone(latestMacro.direction)} />} />
                           <Stat label="PD delta (bps)" value={<span className="num">{latestMacro.pdDeltaBps}</span>}
                             tone={latestMacro.pdDeltaBps > 0 ? "bad" : undefined} />
@@ -974,7 +961,7 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
             <span className="row">
               <span>Model composite</span>
               <b>{(model.compositeScore ?? 0).toFixed(1)}/100</b>
-              {/* tone from BAND_TONE: a composite band, not a workflow status */}
+              {/* tone from bandTone(): a composite band, not a workflow status */}
               {model.compositeBand && <StatusChip status={model.compositeBand} tone={bandTone(model.compositeBand)} />}
               {model.status !== "CONFIRMED" && <span className="muted">(not yet confirmed)</span>}
               <span className="muted">— read-only reference; it suggests no grade and does not drive this override.</span>
@@ -1201,7 +1188,7 @@ function ModelCard({ refValue, grade, model }: {
       <div className="mt-12">
         <StatGrid>
           <Stat label="Composite" value={v.compositeHeld ? "HELD" : `${(v.compositeScore ?? 0).toFixed(1)}/100`} />
-          {/* tone from BAND_TONE: a composite band, not a workflow status */}
+          {/* tone from bandTone(): a composite band, not a workflow status */}
           <Stat label="Band" value={v.compositeBand ? <StatusChip status={v.compositeBand} tone={bandTone(v.compositeBand)} /> : "—"} />
           <Stat label="Model answers" value={<StatusChip status={v.status} />} />
           <Stat label="Grade of record" value={<span className="row gap-6"><GradeBadge grade={grade ?? v.authoritativeGrade} /><Unchanged label="OF RECORD · UNCHANGED" /></span>} />
