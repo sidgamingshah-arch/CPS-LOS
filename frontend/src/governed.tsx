@@ -137,7 +137,7 @@ export function ReRateBanner({ reference, counterpartyId }: { reference?: string
       {open.map((f: any) => {
         const asserter = (f.reclassificationId != null ? approvers.data?.[Number(f.reclassificationId)] : undefined) ?? f.raisedBy ?? null;
         const reason = !actor ? "Sign in to clear a flag"
-          : sodReason(actor, { maker: asserter, rule: RULE, makerRole: "approver of the reclassification behind this flag" });
+          : sodReason(actor, { maker: asserter, rule: RULE, makerRole: "reclassification approver" });
         return (
           <div key={f.id} className="rerate-row">
             <StatusChip status={f.status} label="OPEN · RE-RATE REQUIRED" />{" "}
