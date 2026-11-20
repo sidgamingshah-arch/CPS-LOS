@@ -94,7 +94,9 @@ public final class NarrativeFigureCheck {
             m.put("checked", checked);
             m.put("matched", matched);
             List<Map<String, Object>> fl = new ArrayList<>();
-            for (Flag f : flagged) {
+            // Bounded for the 20,000-character figure_check column; the count is always exact.
+            m.put("flaggedTotal", flagged.size());
+            for (Flag f : flagged.subList(0, Math.min(flagged.size(), 60))) {
                 Map<String, Object> x = new LinkedHashMap<>();
                 x.put("token", f.token());
                 x.put("value", f.value());

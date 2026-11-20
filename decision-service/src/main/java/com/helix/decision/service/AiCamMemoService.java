@@ -381,7 +381,7 @@ public class AiCamMemoService {
             src.put("moduleHeadSource", headSource);
             src.put("moduleHeadBy", cs.get("head_by"));
             src.put("moduleCitationSummary", rs.get("citation_summary"));
-            src.put("moduleUntraceable", rs.get("untraceable"));
+            src.put("moduleUntraceableCount", rs.get("untraceable") instanceof List<?> ul ? ul.size() : 0);
             src.put("moduleRecord", cpsRec == null ? "MISSING" : cpsRec);
             src.put("cpsSlot", p.cpsSlot());
             c.setSources(src);

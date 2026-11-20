@@ -246,7 +246,7 @@ export default function CreditProposal() {
               shipped provider=none default every section here is composed deterministically. The
               per-section lane is rendered inside CommentaryPanel from each row's own llmDrafted,
               which is the only place the fact is actually known. */}
-          <Card title="Advisory commentary (drafted → human-confirmed)"
+          <Card title="Advisory commentary · built-in drafter (offline fallback)"
             sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below; each entry states whether a model drafted it."
             right={<GovFlow lane="deterministic" ai="DRAFTED" human="HUMAN APPROVES" note="per-entry provenance below — figures untouched" />}>
             <CommentaryPanel selectedRef={selectedRef} />
