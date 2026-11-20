@@ -273,7 +273,8 @@ export default function App() {
   useEffect(() => {
     const onHash = () => {
       const h = parseHash(window.location.hash);
-      if ((h?.view === "portal" && h.token) !== !!portalToken) window.location.reload();
+      const wantsPortal = !!(h?.view === "portal" && h.token) || new URLSearchParams(window.location.search).has("token");
+      if (wantsPortal !== !!portalToken) window.location.reload();
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);

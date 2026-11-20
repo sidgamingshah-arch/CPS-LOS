@@ -2257,11 +2257,12 @@ export function useDeal(): { ref?: string; deal: any | null; loading: boolean; e
   const found = ref ? deals.find((d) => d?.reference === ref) : undefined;
   const needSingle = !!ref && !found && !listLoading;
   const single = useAsync<any>(() => (needSingle ? origination.get(ref!) : Promise.resolve(null)), [ref, needSingle]);
+  const fetched = needSingle && single.data && single.data.reference === ref ? single.data : null;
   const refetched = useRef<string | null>(null);
   useEffect(() => {
-    if (ref && single.data && !found && refetched.current !== ref) { refetched.current = ref; reloadDeals(); }
-  }, [ref, single.data, found]);
-  const deal = found ?? (needSingle ? single.data : null) ?? null;
+    if (ref && fetched && !found && refetched.current !== ref) { refetched.current = ref; reloadDeals(); }
+  }, [ref, fetched, found]);
+  const deal = found ?? fetched ?? null;
   return {
     ref, deal,
     loading: !!ref && !deal && (listLoading || single.loading),
