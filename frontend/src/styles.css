@@ -277,9 +277,14 @@ h1, h2, h3, h4 { margin: 0 0 .4rem; font-weight: 600; letter-spacing: -0.02em; c
 
 /* ============================ Cards & layout ============================== */
 .grid { display: grid; gap: 16px; }
-.cols-2 { grid-template-columns: 1fr 1fr; }
-.cols-3 { grid-template-columns: repeat(3, 1fr); }
-.cols-4 { grid-template-columns: repeat(4, 1fr); }
+/* A grid track must be allowed to shrink below its content, at every width: with a plain 1fr a wide
+   DataTable / TableScroll inside a Card widened the whole page on desktop (Rating Transitions was
+   1792px at 1440). The table scrolls inside its own TableScroll instead. */
+.grid > * { min-width: 0; }
+.grid:not(.cols-2):not(.cols-3):not(.cols-4) { grid-template-columns: minmax(0, 1fr); }
+.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 980px) { .cols-2, .cols-3, .cols-4 { grid-template-columns: 1fr; } }
 
 .card {
