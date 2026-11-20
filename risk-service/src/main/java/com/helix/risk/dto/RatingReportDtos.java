@@ -123,7 +123,21 @@ public final class RatingReportDtos {
             double pd,
             double modelScore,
             double ead,
-            Instant occurredAt) {
+            Instant occurredAt,
+            // ---- calibration pins (risk V109.15), APPENDED: a snapshot of the row's pins at the
+            // transition. Null on a pre-V109.15 row the backfill could not parse truthfully.
+            String pdPackCode,
+            Integer pdPackVersion,
+            String calibrationSource,
+            String calibrationRef,
+            String lgdPackCode,
+            Integer lgdPackVersion,
+            String scorecardPackCode,
+            Integer scorecardPackVersion,
+            String modelKey,
+            Integer modelVersion,
+            /** STAMPED | BACKFILLED | STAMPED_ON_MOVE. */
+            String pinBasis) {
     }
 
     /**
@@ -159,6 +173,14 @@ public final class RatingReportDtos {
             double pd,
             double lgd,
             double ead,
-            Instant ratedAt) {
+            Instant ratedAt,
+            // ---- calibration pins (risk V109.15), APPENDED. The RATING_BOOK dataset whitelists its
+            // fields, so the reporting engine is unaffected.
+            String jurisdiction,
+            Long pdPackId,
+            String pdPackCode,
+            Integer pdPackVersion,
+            String calibrationSource,
+            String calibrationRef) {
     }
 }

@@ -8,6 +8,7 @@ import com.helix.risk.dto.RiskDtos.ScoringApprovalSimulateRequest;
 import com.helix.risk.entity.CapitalResult;
 import com.helix.risk.entity.PricingResult;
 import com.helix.risk.entity.Rating;
+import com.helix.risk.service.PinnedPdPackResolver;
 import com.helix.risk.service.RiskService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,9 +28,11 @@ import java.util.Map;
 public class RiskController {
 
     private final RiskService risk;
+    private final PinnedPdPackResolver pinnedPdPacks;
 
-    public RiskController(RiskService risk) {
+    public RiskController(RiskService risk, PinnedPdPackResolver pinnedPdPacks) {
         this.risk = risk;
+        this.pinnedPdPacks = pinnedPdPacks;
     }
 
     // ---- rating ----
@@ -43,7 +46,10 @@ public class RiskController {
     @PostMapping("/{reference}/rating/override")
     public Rating override(@PathVariable String reference, @Valid @RequestBody OverrideRatingRequest req,
                            @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return risk.overrideRating(reference, req, actor);
+        // The rating's PINNED RATING_PD_MAP is read HERE, before the override's transaction opens:
+        // no new config-service call runs while the one-connection pool is held.
+        PinnedPdPackResolver.Prefetched pinned = pinnedPdPacks.prefetch(reference);
+        return risk.overrideRating(reference, req, actor, pinned);
     }
 
     @PostMapping("/{reference}/rating/confirm")

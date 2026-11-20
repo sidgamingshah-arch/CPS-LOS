@@ -5,6 +5,7 @@ import com.helix.risk.dto.RatingModifierDtos.ModifierBoard;
 import com.helix.risk.dto.RatingModifierDtos.PolicyView;
 import com.helix.risk.dto.RatingModifierDtos.ProposeRequest;
 import com.helix.risk.entity.RatingModifier;
+import com.helix.risk.service.PinnedPdPackResolver;
 import com.helix.risk.service.RatingModifierService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,9 +32,11 @@ import java.util.List;
 public class RatingModifierController {
 
     private final RatingModifierService service;
+    private final PinnedPdPackResolver pinnedPdPacks;
 
-    public RatingModifierController(RatingModifierService service) {
+    public RatingModifierController(RatingModifierService service, PinnedPdPackResolver pinnedPdPacks) {
         this.service = service;
+        this.pinnedPdPacks = pinnedPdPacks;
     }
 
     /** Compute + persist a PROPOSED modifier. The grade of record is untouched. */
@@ -54,7 +57,9 @@ public class RatingModifierController {
     public RatingModifier confirm(@PathVariable Long id,
                                   @RequestBody(required = false) DecisionRequest req,
                                   @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return service.confirm(id, req == null ? null : req.note(), actor);
+        // The rating's PINNED RATING_PD_MAP is read before the confirm's transaction opens.
+        PinnedPdPackResolver.Prefetched pinned = pinnedPdPacks.prefetchForModifier(id);
+        return service.confirm(id, req == null ? null : req.note(), actor, pinned);
     }
 
     /** Reject a proposed modifier. Nothing moves. */

@@ -220,15 +220,22 @@ public class RatingEngine {
      * pack keys are untouched, and it needs no application: it reads only the credit inputs.
      */
     public static double lgd(CreditInputsDto in, RulePackDto lgdPack) {
-        String key;
-        if (in.secured() && in.collateralValue() >= in.requestedAmount() && in.requestedAmount() > 0) {
-            key = "FULLY_COLLATERALISED";
-        } else if (in.secured()) {
-            key = "SENIOR_SECURED";
-        } else {
-            key = "SENIOR_UNSECURED";
-        }
+        String key = lgdKey(in);
         return lgdPack.number(key, "SENIOR_UNSECURED".equals(key) ? 0.45 : 0.25);
+    }
+
+    /**
+     * The LGD_MAP key the inputs resolve to — the ONE resolution {@link #lgd} uses, exposed so the
+     * rating's LGD provenance can say whether the pack itself carried that key (extracted verbatim;
+     * the figure is unchanged).
+     */
+    public static String lgdKey(CreditInputsDto in) {
+        if (in.secured() && in.collateralValue() >= in.requestedAmount() && in.requestedAmount() > 0) {
+            return "FULLY_COLLATERALISED";
+        } else if (in.secured()) {
+            return "SENIOR_SECURED";
+        }
+        return "SENIOR_UNSECURED";
     }
 
     /** Nominal exposure-at-default; capital applies CCF for off-balance items. */

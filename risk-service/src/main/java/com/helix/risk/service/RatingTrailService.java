@@ -214,6 +214,18 @@ public class RatingTrailService {
      */
     @Transactional(readOnly = true)
     public List<RatingBookRow> book() {
+        return latestRatingsPerApplication().stream()
+                .map(RatingTrailService::toBookRow)
+                .toList();
+    }
+
+    /**
+     * The LATEST rating row per application (newest scoring run; ties broken by id), ordered by
+     * application reference — the population behind {@link #book()} and the calibration impact
+     * preview, so both count the same book. Read-only.
+     */
+    @Transactional(readOnly = true)
+    public List<Rating> latestRatingsPerApplication() {
         Map<String, Rating> latest = new LinkedHashMap<>();
         // Ascending ROW_ORDER, so the LAST row per application wins — the same currency rule the
         // trail snapshot uses.
@@ -222,7 +234,6 @@ public class RatingTrailService {
         return latest.values().stream()
                 .sorted(Comparator.comparing(Rating::getApplicationReference,
                         Comparator.nullsFirst(Comparator.naturalOrder())))
-                .map(RatingTrailService::toBookRow)
                 .toList();
     }
 
@@ -362,7 +373,18 @@ public class RatingTrailService {
                 h.getPd(),
                 h.getModelScore(),
                 h.getEad(),
-                h.getOccurredAt());
+                h.getOccurredAt(),
+                h.getPdPackCode(),
+                h.getPdPackVersion(),
+                h.getCalibrationSource(),
+                h.getCalibrationRef(),
+                h.getLgdPackCode(),
+                h.getLgdPackVersion(),
+                h.getScorecardPackCode(),
+                h.getScorecardPackVersion(),
+                h.getModelKey(),
+                h.getModelVersion(),
+                h.getPinBasis());
     }
 
     /** Reads the deprecated legacy notch field in one place, so the warning is suppressed once. */
@@ -389,7 +411,13 @@ public class RatingTrailService {
                 r.getPd(),
                 r.getLgd(),
                 r.getEad(),
-                r.getCreatedAt());
+                r.getCreatedAt(),
+                r.getJurisdiction(),
+                r.getPdPackId(),
+                r.getPdPackCode(),
+                r.getPdPackVersion(),
+                r.getCalibrationSource(),
+                r.getCalibrationRef());
     }
 
     /**
