@@ -1,26 +1,32 @@
 /**
- * Credit Proposal — a dedicated CAM authoring & compare workspace (complements the inline card on
- * the Deal Workspace). Pick a deal, choose a CAM format and generate the formal proposal
- * (persisting, versioned), download the PDF, and compare two formats SIDE-BY-SIDE — both the
- * section layouts and, optionally, the fully-rendered bodies via a NON-persisting preview so
- * comparing never spams versions.
+ * Credit Proposal — the CAM authoring & compare workspace (complements the inline card on the
+ * Deal Workspace). For the active deal: draft the AI CAM narrative (or use the built-in drafter,
+ * the labelled offline fallback), choose a CAM format and generate the formal proposal
+ * (persisting, versioned), download it, view any earlier version, and compare two formats
+ * SIDE-BY-SIDE via a NON-persisting preview so comparing never spams versions.
  *
- * Governance: the AI narrative is advisory (AI drafts → human approves & signs); the FIGURES
- * (grade / PD / pricing / DSCR) are deterministic and byte-identical across every format — a CAM
- * format is a RENDERING, not a figure source.
+ * Governance: every narrative is advisory until a named human confirms it; each proposal and
+ * preview states whether a model drafted any of it from its own `llmDrafted`. The FIGURES (grade /
+ * PD / pricing / DSCR) are deterministic and byte-identical across every format — a CAM format is a
+ * RENDERING, not a figure source.
  */
-import { useEffect, useMemo, useState } from "react";
-import { origination, decision, printing, peers, fmt } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
+import { ChargePostureChip } from "../governed";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, Select, Unchanged, useAsync,
+  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Field,
+  GovFlow, LoadingState, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Select, StatusChip,
+  Unchanged, printDocumentFrame, useAction, useAsync, type Col,
 } from "../ui";
+import { CitationList, normalizeCitations } from "../xai";
 import { PeerBenchmark } from "../PeerBenchmark";
-import { CommentaryPanel } from "./Commentary";
+import { FallbackCommentaryCard } from "./Commentary";
 import AiCamMemoPanel from "./AiCamMemoPanel";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
 const SEGMENT_SECTION_KEYS = new Set(["dscr_waterfall", "rent_roll", "scf_program"]);
+const STANDARD = { code: "STANDARD", label: "Standard universal CAM" };
 
 type Section = { key: string; title: string };
 type FormatView = { code: string; label: string; segment?: string; sections: Section[]; recommended?: boolean };
@@ -28,112 +34,65 @@ type Preview = {
   applicationReference: string; format: string; label: string; sections: string[];
   markdown: string; html: string; citations: Record<string, any>; llmDrafted: boolean;
 };
+type CompareRow = { key: string; title: string; inA: boolean; inB: boolean; seg: boolean };
 
-/** A rendered proposal HTML pane, matching the Deal Workspace's proposal frame. */
-function ProposalPane({ html, maxHeight = 460 }: { html: string; maxHeight?: number }) {
+export default function CreditProposal() {
   return (
-    <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 10, padding: 16, maxHeight, overflow: "auto", fontSize: 13 }}
-      dangerouslySetInnerHTML={{ __html: html }} />
-  );
-}
-
-function Citations({ citations }: { citations: Record<string, any> }) {
-  const entries = Object.entries(citations || {});
-  if (entries.length === 0) return null;
-  return (
-    <div style={{ marginTop: 10 }}>
-      <small className="prov">Citations (every figure traces to a platform service):</small>
-      <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-        {entries.map(([k, v]) => (
-          <li key={k}><small className="prov"><span className="mono">{k}</span> — {String(v)}</small></li>
-        ))}
-      </ul>
+    <div className="grid">
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
+        actions={<NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>} />
+      <RequireDeal title="Pick a deal to author its credit proposal"
+        sub="Choose a deal in the Deal picker above. The proposal is grounded in the deal's data; figures are deterministic and identical across CAM formats.">
+        {(ref, deal) => <ProposalBody key={ref} reference={ref} deal={deal} />}
+      </RequireDeal>
     </div>
   );
 }
 
-export default function CreditProposal() {
-  const { actor, notify, ref: ctxRef, nav } = useApp();
+function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
+  const { actor, notify } = useApp();
+  const segment: string | undefined = deal?.segment;
+  const sector: string | undefined = deal?.sector;
 
-  const deals = useAsync(() => origination.list(), []);
-  const [selectedRef, setSelectedRef] = useState<string>(ctxRef ?? "");
-
-  // The selected deal (for its segment → format default) and the format catalogue for that segment.
-  const deal = useAsync(() => (selectedRef ? origination.get(selectedRef).catch(() => null) : Promise.resolve(null)), [selectedRef]);
-  const segment: string | undefined = deal.data?.segment;
-  const sector: string | undefined = deal.data?.sector;
-
-  // Peer-cohort benchmark — reuses the deal record already fetched (segment/sector). A BOOKED deal
-  // auto-fills the subject metrics; a pre-booking deal falls back to a segment/sector cohort.
-  // Deterministic statistics over the real book; advisory context, never a figure of record.
-  const peerReady = !!(selectedRef && segment);
-  const peersKey = `${selectedRef}:${segment ?? ""}:${sector ?? ""}`;
-  const loadPeers = async () => {
-    try {
-      return await peers.forDeal(selectedRef);
-    } catch {
-      return await peers.adhoc({ segment: segment as string, sector, excludeRef: selectedRef });
-    }
-  };
-  const formats = useAsync<FormatView[]>(
-    () => (selectedRef ? decision.proposalFormats(segment).catch(() => [] as any) : Promise.resolve([] as any)),
-    [selectedRef, segment],
-  );
+  const formats = useAsync<FormatView[]>(() => decision.proposalFormats(segment), [segment]);
   const fmtList = formats.data || [];
-  const segDefault = useMemo(
-    () => fmtList.find((f) => f.recommended)?.code || "STANDARD",
-    [fmtList],
-  );
+  const formatOptions = fmtList.length === 0
+    ? [STANDARD]
+    : fmtList.map((f) => ({ code: f.code, label: `${f.label || f.code}${f.recommended ? " · default" : ""}` }));
+  const segDefault = useMemo(() => fmtList.find((f) => f.recommended)?.code || "STANDARD", [fmtList]);
 
-  // Persisting-generate side
-  const latest = useAsync<any>(
-    () => (selectedRef ? decision.latestProposal(selectedRef).catch(() => null) : Promise.resolve(null)),
-    [selectedRef],
-  );
-  const versions = useAsync<any[]>(
-    () => (selectedRef ? decision.proposalVersions(selectedRef).catch(() => [] as any[]) : Promise.resolve([] as any[])),
-    [selectedRef],
-  );
+  // Persisting-generate side. 404 = none generated yet.
+  const latest = useAsync<any>(() => decision.latestProposal(reference), [reference]);
+  const versions = useAsync<any[]>(() => decision.proposalVersions(reference), [reference]);
+  const latestDoc = latest.errorStatus === 404 ? null : latest.data;
   const [genFormat, setGenFormat] = useState<string>("");
   const chosenFormat = genFormat || segDefault;
-  const [generating, setGenerating] = useState(false);
+  const gen = useAction();
+  const latestFrame = useRef<HTMLIFrameElement>(null);
+  const [viewVersion, setViewVersion] = useState<number | null>(null);
+  const viewed = (versions.data || []).find((v) => v.version === viewVersion) ?? null;
 
-  // Keep the picker in sync with the resolved segment default until the user overrides it.
-  useEffect(() => { setGenFormat(""); }, [selectedRef]);
-
-  const generate = async () => {
-    if (!selectedRef) return;
-    setGenerating(true);
-    try {
-      await decision.generateProposal(selectedRef, actor, chosenFormat);
-      notify(`Credit proposal generated (${chosenFormat}) — a named human reviews & signs`);
-      latest.reload();
-      versions.reload();
-    } catch (e: any) { notify(e.message, true); } finally { setGenerating(false); }
-  };
-
-  const downloadPdf = () => printing.print(printing.proposalHtml(selectedRef, actor), notify);
+  const downloadPdf = () => printing.print(printing.proposalHtml(reference, actor), notify);
   // Word (.rtf) / Excel (SpreadsheetML) office output — every figure quoted verbatim from the
-  // authoritative proposal body; served as an attachment, the proposal stays byte-identical.
-  const downloadRtf = () => printing.downloadProposal(selectedRef, "rtf", actor, notify);
-  const downloadExcel = () => printing.downloadProposal(selectedRef, "xlsx", actor, notify);
+  // proposal of record; served as an attachment, the proposal stays byte-identical.
+  const downloadRtf = () => printing.downloadProposal(reference, "rtf", actor, notify);
+  const downloadExcel = () => printing.downloadProposal(reference, "xlsx", actor, notify);
 
   // Compare side
   const [fmtA, setFmtA] = useState<string>("");
   const [fmtB, setFmtB] = useState<string>("");
   useEffect(() => {
-    // Seed A = segment default, B = STANDARD (or the first format that isn't A).
+    // Seed A = segment default, B = the first format that isn't A.
     if (fmtList.length === 0) return;
     setFmtA((prev) => prev || segDefault);
     setFmtB((prev) => prev || (fmtList.find((f) => f.code !== segDefault)?.code ?? "STANDARD"));
   }, [fmtList, segDefault]);
-
   const defA = fmtList.find((f) => f.code === fmtA);
   const defB = fmtList.find((f) => f.code === fmtB);
 
   // Ordered union of section keys across A then B (preserve A's order, append B-only).
   const compareRows = useMemo(() => {
-    const rows: { key: string; title: string; inA: boolean; inB: boolean; seg: boolean }[] = [];
+    const rows: CompareRow[] = [];
     const seen = new Set<string>();
     const push = (s: Section) => {
       if (seen.has(s.key)) return;
@@ -150,234 +109,173 @@ export default function CreditProposal() {
     return rows;
   }, [defA, defB]);
 
-  const [previewA, setPreviewA] = useState<Preview | null>(null);
-  const [previewB, setPreviewB] = useState<Preview | null>(null);
-  const [rendering, setRendering] = useState(false);
+  const [previews, setPreviews] = useState<[Preview, Preview] | null>(null);
+  const cmp = useAction();
+  // Clear stale previews when the chosen formats change.
+  useEffect(() => { setPreviews(null); }, [fmtA, fmtB]);
 
-  const renderBoth = async () => {
-    if (!selectedRef) return;
-    setRendering(true);
+  const compareCols: Col<CompareRow>[] = [
+    { key: "title", header: "Section", render: (r) => <span>{r.title}{r.seg && <> <Badge kind="info">segment-specific</Badge></>}</span> },
+    { key: "inA", header: defA?.label || fmtA || "A", align: "center", render: (r) => (r.inA ? <span className="cmp-yes">✓</span> : <span className="cmp-no">—</span>) },
+    { key: "inB", header: defB?.label || fmtB || "B", align: "center", render: (r) => (r.inB ? <span className="cmp-yes">✓</span> : <span className="cmp-no">—</span>) },
+    { key: "differs", header: "", sortable: false, render: (r) => (r.inA !== r.inB ? <StatusChip status="DIFFERS" /> : null) },
+  ];
+
+  const peersKey = `${reference}:${segment ?? ""}:${sector ?? ""}`;
+  const loadPeers = async () => {
     try {
-      const [pa, pb] = await Promise.all([
-        decision.previewProposal(selectedRef, fmtA),
-        decision.previewProposal(selectedRef, fmtB),
-      ]);
-      setPreviewA(pa); setPreviewB(pb);
-    } catch (e: any) { notify(e.message, true); } finally { setRendering(false); }
+      return await peers.forDeal(reference);
+    } catch {
+      // A pre-booking deal has no booked subject metrics: fall back to its segment / sector cohort.
+      return await peers.adhoc({ segment: segment as string, sector, excludeRef: reference });
+    }
   };
-  // Clear stale previews when the deal or chosen formats change.
-  useEffect(() => { setPreviewA(null); setPreviewB(null); }, [selectedRef, fmtA, fmtB]);
-
-  const formatOptions = () =>
-    fmtList.length === 0
-      ? [<option key="STANDARD" value="STANDARD">Standard universal CAM</option>]
-      : fmtList.map((f) => (
-          <option key={f.code} value={f.code}>{f.label || f.code}{f.recommended ? " · default" : ""}</option>
-        ));
 
   return (
-    <div className="grid">
-      {/* ── governance header ──
-          The lane follows THIS proposal, not the screen. `llmDrafted` is what the backend observed
-          on the run that produced it, and it is the same fact the generated PDF prints in its own
-          provenance block — so the screen and the document it downloads can no longer disagree,
-          which they did: the header claimed "AI DRAFTS NARRATIVE" while the PDF said no model was
-          called. `undefined` (nothing loaded yet) renders neither claim. */}
-      <Card title="Credit Proposal · CAM"
-        sub="Assemble the formal committee memo in a chosen CAM format, compare formats, and download the signed PDF. Any narrative is advisory; the figures it quotes are deterministic and identical across formats."
-        right={<GovFlow modelDrafted={latest.data ? !!latest.data.llmDrafted : undefined}
-                        aiLabel="AI DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED"
-                        ai="NARRATIVE" human="HUMAN APPROVES & SIGNS" note="figures are deterministic" />}>
-        <div className="muted" style={{ fontSize: 13, lineHeight: 1.65 }}>
-          A CAM format reshapes only the section <b>layout</b> — the grade, PD, pricing and DSCR are quoted verbatim
-          from the engines and are <Unchanged label="IDENTICAL ACROSS FORMATS" />. <DeterministicBadge /> figures are
-          never produced or altered here; the format is a rendering, not a figure source.
+    <>
+      {/* ── the narrative paths: AI CAM first, then the built-in drafter (offline fallback) ── */}
+      <AiCamMemoPanel refId={reference} onChanged={() => { latest.reload(); versions.reload(); }} />
+      <FallbackCommentaryCard selectedRef={reference} />
+
+      {/* ── generate (persisting) ── */}
+      <Card title="Generate proposal · persisting"
+        sub="Assembles a NEW, versioned proposal under the chosen CAM format and records it. Compare below uses a non-persisting preview instead."
+        right={latestDoc ? <ProvenanceBadge modelDrafted={latestDoc.llmDrafted} aiLabel="AI-DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED" /> : undefined}>
+        <div className="stack">
+          <Notice kind="info">
+            A CAM format reshapes only the section <b>layout</b>: the grade, PD, pricing and DSCR are quoted verbatim from the
+            engines. <DeterministicBadge label="FIGURES · IDENTICAL ACROSS FORMATS" />
+          </Notice>
+          {formats.error && <DegradedNotice source="Format catalogue" error={formats.error}>only the standard format is offered</DegradedNotice>}
+          <div className="form-grid">
+            <Field label="CAM format">
+              <Select value={chosenFormat} onChange={setGenFormat} options={formatOptions} ariaLabel="CAM format" />
+            </Field>
+            <div className="row mt-16">
+              {segment && <Badge kind="info">segment · {segment}</Badge>}
+              <Badge kind="info">default format · {segDefault}</Badge>
+            </div>
+          </div>
+          <div className="row">
+            <Button busy={gen.busy} onClick={() => gen.run(() => decision.generateProposal(reference, actor, chosenFormat), {
+              success: `Credit proposal generated (${chosenFormat}) — a named human reviews and signs it`,
+              reload: () => { latest.reload(); versions.reload(); },
+            })}>{latestDoc ? "Re-generate" : "Generate proposal"}</Button>
+            <ChargePostureChip reference={reference} />
+          </div>
+          {latest.loading && !latest.data ? <LoadingState label="Loading the latest proposal" />
+            : latest.error && latest.errorStatus !== 404 ? <ErrorState what="the latest proposal" error={latest.error} status={latest.errorStatus} onRetry={latest.reload} />
+            : !latestDoc ? <EmptyState glyph="§" title="No proposal generated yet" sub="Pick a format and generate." />
+            : (
+              <div className="stack">
+                <GovFlow modelDrafted={!!latestDoc.llmDrafted} aiLabel="AI DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED"
+                  ai="NARRATIVE" human="HUMAN CONFIRMS" note="figures are deterministic" />
+                <div className="row">
+                  <Badge kind="info">v{latestDoc.version}</Badge>
+                  {latestDoc.format && <Badge kind="info">CAM · {latestDoc.format}</Badge>}
+                  <span className="muted small">Generated {fmt.dateTime(latestDoc.generatedAt)} by {latestDoc.generatedBy}</span>
+                </div>
+                <div className="row">
+                  <Button kind="ghost" onClick={downloadPdf}>Download PDF</Button>
+                  <Button kind="ghost" onClick={downloadRtf}>Word (.rtf)</Button>
+                  <Button kind="ghost" onClick={downloadExcel}>Excel</Button>
+                  <Button kind="ghost" onClick={() => printDocumentFrame(latestFrame.current)}>Print</Button>
+                </div>
+                <DocumentFrame ref={latestFrame} html={latestDoc.html} title={`Credit proposal v${latestDoc.version}`} maxHeight={460} />
+                <details>
+                  <summary className="small">Citations (every figure traces to a platform service)</summary>
+                  <CitationList citations={normalizeCitations(latestDoc.citations || {})} />
+                </details>
+              </div>
+            )}
+          {gen.refusal && <RefusalNotice message={gen.refusal} kind={gen.refusalKind ?? undefined} />}
         </div>
       </Card>
 
-      {/* ── deal selector ── */}
-      <Card title="Deal selector">
-        <div className="grid cols-2" style={{ alignItems: "end" }}>
-          <Field label="Deal">
-            <Select value={selectedRef} onChange={setSelectedRef} placeholder="— select deal —"
-              options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
-          </Field>
-          {selectedRef && (
-            <div className="btnrow" style={{ gap: 10, alignItems: "center" }}>
-              {segment && <Badge kind="info">segment · {segment}</Badge>}
-              <Badge kind="ok">default format · {segDefault}</Badge>
-              <Button kind="ghost" onClick={() => nav("workspace", selectedRef)}>Open deal workspace →</Button>
+      {/* ── version history ── */}
+      <Card title="Version history"
+        sub="Every generate creates a new version so the trail is intact. Comparing formats below never adds a version."
+        right={<NavLink to="doccompare" kind="chip">Document Compare →</NavLink>}>
+        {versions.error && versions.errorStatus !== 404
+          ? <ErrorState what="proposal versions" error={versions.error} status={versions.errorStatus} onRetry={versions.reload} />
+          : (
+            <div className="stack">
+              <DataTable id="proposal-versions" loading={versions.loading && !versions.data}
+                rows={versions.errorStatus === 404 ? [] : (versions.data || [])} rowKey={(v: any) => String(v.id)}
+                initialSort={{ key: "version", dir: "desc" }}
+                onRowClick={(v: any) => setViewVersion((x) => (x === v.version ? null : v.version))}
+                rowClassName={(v: any) => (v.version === viewVersion ? "is-selected" : undefined)}
+                empty={<EmptyState glyph="§" title="No versions yet" sub="Generate the proposal above." />}
+                columns={[
+                  { key: "version", header: "Version", nowrap: true, render: (v: any) => <span className="ref">v{v.version}</span> },
+                  { key: "format", header: "Format", render: (v: any) => (v.format ? <Badge kind="info">{v.format}</Badge> : "—") },
+                  { key: "llmDrafted", header: "Narrative", sortable: false, render: (v: any) => (
+                    <ProvenanceBadge modelDrafted={v.llmDrafted} aiLabel="AI-DRAFTED" engineLabel="DETERMINISTIC" />
+                  ) },
+                  { key: "sections", header: "Sections", align: "right", value: (v: any) => (v.sections || []).length, render: (v: any) => (v.sections || []).length },
+                  { key: "generatedAt", header: "Generated", nowrap: true, value: (v: any) => v.generatedAt ?? "", render: (v: any) => fmt.dateTime(v.generatedAt) },
+                  { key: "generatedBy", header: "By", render: (v: any) => <span className="ref">{v.generatedBy || "—"}</span> },
+                ]} />
+              {viewed && (
+                <Panel title={<>Version <span className="ref">v{viewed.version}</span>{viewed.format ? ` · ${viewed.format}` : ""}</>}
+                  right={<Button kind="ghost" size="sm" onClick={() => setViewVersion(null)}>Close</Button>}>
+                  <DocumentFrame html={viewed.html} title={`Credit proposal v${viewed.version}`} maxHeight={460} />
+                </Panel>
+              )}
             </div>
+          )}
+      </Card>
+
+      {/* ── side-by-side format compare ── */}
+      <Card title="Compare formats · side-by-side"
+        sub="Choose two CAM formats to see how their section layouts differ, and optionally render both bodies through a NON-persisting preview."
+        right={<DeterministicBadge label="COMPARE · NO PERSIST" />}>
+        <div className="stack">
+          <div className="form-grid">
+            <Field label="Format A"><Select value={fmtA} onChange={setFmtA} options={formatOptions} /></Field>
+            <Field label="Format B"><Select value={fmtB} onChange={setFmtB} options={formatOptions} /></Field>
+          </div>
+          <DataTable minimal={compareRows.length <= 12} id="proposal-format-compare" rows={compareRows} rowKey={(r) => r.key}
+            rowClassName={(r) => (r.inA !== r.inB ? "cmp-differs" : undefined)} columns={compareCols}
+            empty="Pick two formats to compare their sections." />
+          <div className="row">
+            <Button busy={cmp.busy} disabled={!fmtA || !fmtB || fmtA === fmtB}
+              onClick={() => cmp.run(() => Promise.all([decision.previewProposal(reference, fmtA), decision.previewProposal(reference, fmtB)]), {
+                onDone: (r) => setPreviews(r as [Preview, Preview]),
+              })}>Render both (no version)</Button>
+            {fmtA === fmtB && <span className="muted small">Pick two different formats to render a comparison.</span>}
+          </div>
+          {previews && (
+            <>
+              <span className="muted small">
+                Rendered from a non-persisting preview — no proposal version was created. The figures are identical in both;
+                only the section layout changes. <Unchanged label="PRESERVED" />
+              </span>
+              <div className="grid cols-2">
+                {previews.map((p, i) => (
+                  <div key={i} className="stack">
+                    <div className="row">
+                      <Badge kind="info">{p.format}</Badge>
+                      <ProvenanceBadge modelDrafted={p.llmDrafted} aiLabel="AI-DRAFTED NARRATIVE" engineLabel="DETERMINISTICALLY ASSEMBLED" />
+                      <span className="muted small">{p.sections.length} sections</span>
+                    </div>
+                    <DocumentFrame html={p.html} title={`Preview · ${p.format}`} maxHeight={520} />
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </div>
       </Card>
 
-      {!selectedRef && (
-        <Card>
-          <EmptyState glyph="§" title="Select a deal to author its credit proposal"
-            sub="Pick an application above. The proposal is grounded in the deal's data; the AI narrative is advisory and a named human signs. Figures are deterministic and identical across CAM formats." />
-        </Card>
-      )}
-
-      {selectedRef && (
-        <>
-          {/* ── peer comparison (cross-cutting peer-cohort benchmark) ── */}
-          <Card
-            title="Peer comparison"
-            sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Deterministic statistics over the real book; advisory context for the memo, never a figure of record."
-            right={<DeterministicBadge label="advisory peer view" />}
-          >
-            {peerReady ? (
-              <PeerBenchmark key={peersKey} load={loadPeers} />
-            ) : (
-              <EmptyState
-                glyph="◴"
-                title="Segment unavailable"
-                sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
-              />
-            )}
-          </Card>
-
-          {/* ── AI CAM memo narrative (module step 4): AI CAM is the primary narrative path ── */}
-          <AiCamMemoPanel refId={selectedRef} />
-
-          {/* ── AI commentary (advisory → human-confirmed) ── */}
-          {/* "Advisory commentary", not "AI commentary": the drafter is two-branch, so on the
-              shipped provider=none default every section here is composed deterministically. The
-              per-section lane is rendered inside CommentaryPanel from each row's own llmDrafted,
-              which is the only place the fact is actually known. */}
-          <Card title="Advisory commentary · built-in drafter (offline fallback)"
-            sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below; each entry states whether a model drafted it."
-            right={<GovFlow lane="deterministic" ai="DRAFTED" human="HUMAN APPROVES" note="per-entry provenance below — figures untouched" />}>
-            <CommentaryPanel selectedRef={selectedRef} />
-          </Card>
-
-          {/* ── generate (persisting) ── */}
-          <Card title="Generate proposal · persisting"
-            sub="Generate assembles a NEW, versioned proposal under the chosen CAM format and records it (the real action). Compare below uses a non-persisting preview instead."
-            right={
-              <div className="btnrow">
-                <select value={chosenFormat} onChange={(e) => setGenFormat(e.target.value)} title="CAM format" style={{ maxWidth: 240 }}>
-                  {formatOptions()}
-                </select>
-                <Button onClick={generate} busy={generating}>{latest.data ? "Re-generate" : "Generate proposal"}</Button>
-              </div>
-            }>
-            {!latest.data ? (
-              <div className="muted">No proposal generated yet. Pick a format and generate.</div>
-            ) : (
-              <>
-                <div className="btnrow" style={{ marginBottom: 10, alignItems: "center" }}>
-                  <Badge kind="info">v{latest.data.version}</Badge>
-                  {latest.data.format && <Badge kind="info">CAM · {latest.data.format}</Badge>}
-                  <small className="prov">Generated {fmt.dateTime(latest.data.generatedAt)} by {latest.data.generatedBy}</small>
-                  <Button kind="ghost" onClick={downloadPdf}>Download PDF</Button>
-                  <Button kind="ghost" onClick={downloadRtf}>Word (.rtf)</Button>
-                  <Button kind="ghost" onClick={downloadExcel}>Excel</Button>
-                </div>
-                <ProposalPane html={latest.data.html} />
-                <Citations citations={latest.data.citations || {}} />
-              </>
-            )}
-          </Card>
-
-          {/* ── version history ── */}
-          <Card title="Version history"
-            sub="Every generate creates a new version so the trail is intact. Comparing formats below never adds a version.">
-            {(versions.data || []).length === 0 ? (
-              <div className="muted">No versions yet.</div>
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead><tr><th>Ver</th><th>Format</th><th>Sections</th><th>Generated</th><th>By</th></tr></thead>
-                  <tbody>
-                    {(versions.data || []).map((v: any) => (
-                      <tr key={v.id}>
-                        <td className="mono">v{v.version}</td>
-                        <td>{v.format ? <Badge kind="info">{v.format}</Badge> : "—"}</td>
-                        <td className="mono"><small>{(v.sections || []).length}</small></td>
-                        <td className="mono"><small>{fmt.dateTime(v.generatedAt)}</small></td>
-                        <td className="mono"><small>{v.generatedBy || "—"}</small></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          {/* ── side-by-side format compare ── */}
-          <Card title="Compare formats · side-by-side"
-            sub="Choose two CAM formats to see how their section layouts differ. Optionally render both bodies via a NON-persisting preview — no version is created, so you can compare freely."
-            right={<DeterministicBadge label="COMPARE · NO PERSIST" />}>
-            <div className="grid cols-2" style={{ alignItems: "end" }}>
-              <Field label="Format A">
-                <select value={fmtA} onChange={(e) => setFmtA(e.target.value)}>{formatOptions()}</select>
-              </Field>
-              <Field label="Format B">
-                <select value={fmtB} onChange={(e) => setFmtB(e.target.value)}>{formatOptions()}</select>
-              </Field>
-            </div>
-
-            {/* section-layout diff */}
-            <div className="table-scroll" style={{ marginTop: 10 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Section</th>
-                    <th className="dt-center">{defA?.label || fmtA}</th>
-                    <th className="dt-center">{defB?.label || fmtB}</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {compareRows.map((r) => {
-                    const differs = r.inA !== r.inB;
-                    return (
-                      <tr key={r.key} className={differs ? "cmp-differs" : undefined}>
-                        <td>{r.title}{r.seg && <Badge kind="warn" >segment-specific</Badge>}</td>
-                        <td className="dt-center">{r.inA ? <span className="cmp-yes">✓</span> : <span className="cmp-no">—</span>}</td>
-                        <td className="dt-center">{r.inB ? <span className="cmp-yes">✓</span> : <span className="cmp-no">—</span>}</td>
-                        <td>{differs && <Badge kind="warn">differs</Badge>}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="btnrow" style={{ marginTop: 10 }}>
-              <Button onClick={renderBoth} busy={rendering} disabled={fmtA === fmtB}>Render both (no version)</Button>
-              {fmtA === fmtB && <small className="prov">Pick two different formats to render a comparison.</small>}
-            </div>
-
-            {(previewA || previewB) && (
-              <>
-                <div className="muted" style={{ fontSize: 12, margin: "10px 0 6px" }}>
-                  Rendered from a non-persisting preview — no proposal version was created. The figures are
-                  identical in both; only the section layout changes. <Unchanged label="FIGURES PRESERVED" />
-                </div>
-                <div className="grid cols-2">
-                  <div>
-                    <div className="btnrow" style={{ marginBottom: 6 }}>
-                      <Badge kind="info">{previewA?.format}</Badge>
-                      <small className="prov">{previewA?.sections.length} sections</small>
-                    </div>
-                    {previewA && <ProposalPane html={previewA.html} maxHeight={520} />}
-                  </div>
-                  <div>
-                    <div className="btnrow" style={{ marginBottom: 6 }}>
-                      <Badge kind="info">{previewB?.format}</Badge>
-                      <small className="prov">{previewB?.sections.length} sections</small>
-                    </div>
-                    {previewB && <ProposalPane html={previewB.html} maxHeight={520} />}
-                  </div>
-                </div>
-              </>
-            )}
-          </Card>
-        </>
-      )}
-    </div>
+      {/* ── peer comparison (cross-cutting peer-cohort benchmark; carries its own lane chip) ── */}
+      <Card title="Peer comparison"
+        sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Context for the memo, never a figure of record.">
+        {segment ? <PeerBenchmark key={peersKey} load={loadPeers} /> : (
+          <EmptyState glyph="◴" title="Segment unavailable"
+            sub="The peer cohort is keyed on the deal's segment. Once the deal carries a segment, the benchmark appears here." />
+        )}
+      </Card>
+    </>
   );
 }

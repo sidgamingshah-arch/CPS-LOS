@@ -279,7 +279,8 @@ REQUIRED = [
      "covenant suggestions credited to the master in DealWorkspace too"),
     ("pages/DocGen.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "document generation names the template and keeps HUMAN CONFIRMS"),
-    ("pages/Committee.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
+    # contract §3.6: "deterministic" is the deprecated alias of the lane "det" (lint govflow-lane).
+    ("pages/Committee.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
     ("pages/IcrCountryReview.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
@@ -349,7 +350,8 @@ REQUIRED = [
      "the AI CAM narrative/figures split follows the row's own model record"),
     ("pages/AiCamMemoPanel.tsx", "<ProvenanceBadge modelDrafted={r.llmDrafted}",
      "each AI CAM narrative section's chip follows its llmDrafted"),
-    ("pages/AiCamMemoPanel.tsx", "<GovFlow modelDrafted={memo.modelCalled}",
+    # contract §4.3: ModuleFlow renders the module run's GovFlow from its own modelCalled flag.
+    ("pages/AiCamMemoPanel.tsx", 'modelCalled={memo.status === "READY" ? (typeof memo.modelCalled === "boolean" ? memo.modelCalled : null) : undefined}',
      "the memo flow chip follows memo.modelCalled (the module's own record)"),
     ("pages/AiCamMemoPanel.tsx", 'DeterministicBadge label="CPS FIGURES · DETERMINISTIC"',
      "figure sections are labelled CPS's deterministic render"),
@@ -392,7 +394,9 @@ GENUINE = [
      "RatingExplain shows the deterministic branch when no model answered"),
     # AnnexureService keeps audit.ai: aiSections is non-empty only if a model returned text, and
     # the screen badges only the sections that actually came back filled.
-    ("pages/Annexures.tsx", 'aiDrafted.has(k) && <AiBadge label="AI-DRAFTED" />',
+    # contract §3.2: the chip is ProvenanceBadge(true) for a section this session saw a model fill;
+    # every other filled section is PROVENANCE NOT STATED (the server persists no per-section flag).
+    ("pages/Annexures.tsx", 'aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" />',
      "Annexures keeps its per-section AI badge"),
     # BankingAsrService writes summaryModel = r.model() on the AI branch and the literal
     # "banking-asr-summary-v1" otherwise — the same r.usable() observation as its audit stamp.
