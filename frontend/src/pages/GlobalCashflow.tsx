@@ -1,151 +1,202 @@
-import { useState } from "react";
-import { globalCashflow, initiation, fmt } from "../api";
+import { useMemo, useState } from "react";
+import { fmt, globalCashflow, initiation } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
+import {
+  AsyncState, Button, Card, type Col, DataTable, DeterministicBadge, EmptyState, EntityPicker, NavLink, Notice,
+  PageHeader, RefusalNotice, Stat, StatGrid, SubjectLink, useAction, useAsync, useCounterparty, useFocus,
+} from "../ui";
 
 /**
- * Global / combined cash-flow (relationship consolidated debt-service). Consolidates each
- * group member's latest CONFIRMED spread figures (revenue, EBITDA proxy, CFO, total debt
- * service) into a combined coverage view with a per-member contribution breakdown. Every
- * figure is a DETERMINISTIC sum of the members' confirmed spreads — a read-side consolidation
- * that never mutates any member's authoritative spread / rating / exposure.
+ * Global / combined cash-flow (relationship consolidated debt-service). Consolidates each group
+ * member's latest CONFIRMED spread (revenue, EBITDA proxy, CFO, total debt service) into a
+ * combined coverage view with a per-member contribution breakdown. Every figure is a
+ * DETERMINISTIC sum the server computed from the members' confirmed spreads — a read-side
+ * consolidation that never moves any member's spread, rating or exposure. The UI quotes the
+ * server's figures verbatim and never re-sums them (contract §8.6).
  */
-function dscrKind(dscr?: number | null): string {
-  if (dscr == null) return "";
-  if (dscr < 1.0) return "bad";
-  if (dscr < 1.25) return "warn";
-  return "ok";
-}
+
+/** The server labels a run whose members report different currencies "MIXED". */
+const MIXED = "MIXED";
+
+const ratio = (v: number | null | undefined) => (v == null ? "—" : `${fmt.num(Number(v), 2)}x`);
 
 export default function GlobalCashflow() {
-  const { actor } = useApp();
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
-  const [groupRef, setGroupRef] = useState("");
-  const [busy, setBusy] = useState(false);
-
+  const ctx = useApp();
+  const act = useAction();
+  // initiation.listGroups swallows its own failure (api.ts is foundation-owned), so an empty list
+  // renders a "none were listed" notice, never a "none exist" claim.
   const groups = useAsync(() => initiation.listGroups(), []);
+  const { cp } = useCounterparty();
+  const [pick, setPick] = useState<string | null>(null);
+  useFocus("group", (g) => setPick(g));
+
+  const groupList = (groups.data ?? []) as any[];
+  // Default: the active counterparty's tagged group (contract §2.3); a pick always wins.
+  const cpGroupRef = useMemo(() => {
+    if (cp?.groupId == null) return undefined;
+    return groupList.find((g) => String(g.id) === String(cp.groupId))?.reference as string | undefined;
+  }, [cp?.groupId, groupList]);
+  const groupRef = pick ?? cpGroupRef ?? null;
+  const group = groupList.find((g) => g.reference === groupRef);
+
   const history = useAsync(
     () => (groupRef ? globalCashflow.list(groupRef) : Promise.resolve([] as any[])),
     [groupRef],
   );
-  const [current, setCurrent] = useState<any | null>(null);
+  const runs = useMemo(
+    () => [...((history.data ?? []) as any[])].sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))),
+    [history.data],
+  );
+  const [openRef, setOpenRef] = useState<string | null>(null);
+  // The latest run opens on group select; clicking a history row opens that run instead.
+  const current = runs.find((r) => r.gcfRef === openRef) ?? runs[0] ?? null;
 
-  async function consolidate() {
+  const consolidate = () => {
     if (!groupRef) return;
-    setBusy(true);
-    try {
-      const a = await globalCashflow.assemble(groupRef, actor);
-      setCurrent(a);
-      setToast({ text: `Consolidated ${a.gcfRef} · ${a.membersIncluded}/${a.membersConsidered} member(s)` });
-      history.reload();
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
+    act.run(() => globalCashflow.assemble(groupRef, ctx.actor), {
+      confirm: {
+        title: `Consolidate cash-flow · ${group?.name ?? groupRef}`,
+        body: "Creates a new consolidation run from each member's latest confirmed spread. Earlier runs are kept; no member's spread, rating or exposure is changed.",
+        confirmLabel: "Create run",
+      },
+      success: (a: any) => `Consolidated ${a.gcfRef} · ${a.membersIncluded}/${a.membersConsidered} member(s)`,
+      reload: history.reload,
+      onDone: (a: any) => setOpenRef(a?.gcfRef ?? null),
+    });
+  };
 
-  async function openAssessment(gcfRef: string) {
-    try {
-      setCurrent(await globalCashflow.get(gcfRef));
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    }
-  }
+  const items = groupList.map((g) => ({
+    id: String(g.reference), label: String(g.name ?? g.reference), sublabel: String(g.reference),
+    meta: g.country ? String(g.country) : undefined,
+  }));
 
-  const ccy = current?.currency ?? "INR";
+  return (
+    <div className="grid">
+      <PageHeader lanes={["det"]}
+        context={
+          <div className="row gap-6">
+            <EntityPicker label="Borrower group" items={items} value={groupRef}
+              onChange={(id) => { setPick(id); setOpenRef(null); }}
+              loading={groups.loading && groupList.length === 0} placeholder="Select a borrower group" />
+            {groupRef && <NavLink to="groups" opts={{ focus: `group:${groupRef}` }}>Borrower Groups →</NavLink>}
+          </div>
+        }
+        actions={<Button onClick={consolidate} busy={act.busy} disabled={!groupRef}>Consolidate cash-flow…</Button>} />
+
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+
+      {!groupRef ? (
+        groups.loading ? null : groupList.length === 0 ? (
+          <Notice kind="warn" title="No borrower groups were listed">
+            Groups are created and tagged on <NavLink to="groups">Borrower Groups</NavLink>; a consolidation needs one.
+          </Notice>
+        ) : (
+          <Card title="Combined coverage">
+            <EmptyState glyph="◴" title="Choose a borrower group"
+              sub="Pick a group in the Borrower group picker above. The active counterparty's group opens by default."
+              action={<NavLink to="groups" kind="button">Open Borrower Groups</NavLink>} />
+          </Card>
+        )
+      ) : (
+        <AsyncState q={history} what="consolidation runs" isEmpty={() => runs.length === 0}
+          empty={{
+            title: "No consolidation yet",
+            sub: `${group?.name ?? groupRef} has no consolidation run. Consolidating reads each member's latest confirmed spread.`,
+            action: <Button onClick={consolidate} busy={act.busy}>Consolidate cash-flow…</Button>,
+          }}>
+          {() => (
+            <>
+              {current && <Coverage run={current} />}
+              <Card title="Consolidation history" sub={`${runs.length} run(s) for ${group?.name ?? groupRef}. Select a run to open it.`}>
+                <DataTable id="gcf-history" columns={historyCols} rows={runs} rowKey={(a: any) => String(a.gcfRef)}
+                  onRowClick={(a: any) => setOpenRef(a.gcfRef)}
+                  rowClassName={(a: any) => (current && a.gcfRef === current.gcfRef ? "is-selected" : undefined)} />
+              </Card>
+            </>
+          )}
+        </AsyncState>
+      )}
+    </div>
+  );
+}
+
+const historyCols: Col<any>[] = [
+  { key: "gcfRef", header: "Run", nowrap: true, render: (a) => <span className="ref">{a.gcfRef}</span> },
+  { key: "members", header: "Members", align: "right", render: (a) => `${a.membersIncluded}/${a.membersConsidered}`, value: (a) => a.membersIncluded ?? 0 },
+  { key: "combinedCfo", header: "Combined CFO", align: "right", nowrap: true,
+    render: (a) => (a.currency === MIXED ? <span className="muted">not quoted</span> : fmt.money(a.combinedCfo, a.currency ?? "")), value: (a) => a.combinedCfo ?? 0 },
+  { key: "combinedDebtService", header: "Combined debt service", align: "right", nowrap: true,
+    render: (a) => (a.currency === MIXED ? <span className="muted">not quoted</span> : fmt.money(a.combinedDebtService, a.currency ?? "")), value: (a) => a.combinedDebtService ?? 0 },
+  { key: "combinedDscr", header: "Combined DSCR", align: "right", nowrap: true,
+    render: (a) => (a.currency === MIXED ? <span className="muted">not quoted</span> : ratio(a.combinedDscr)), value: (a) => a.combinedDscr ?? 0 },
+  { key: "currency", header: "Currency", nowrap: true, render: (a) => a.currency ?? "—" },
+  { key: "createdBy", header: "By", nowrap: true, render: (a) => a.createdBy ?? "—" },
+  { key: "createdAt", header: "When", nowrap: true, render: (a) => fmt.dateTime(a.createdAt), value: (a) => a.createdAt ?? "" },
+];
+
+function Coverage({ run }: { run: any }) {
+  const ctx = useApp();
+  const mixed = run.currency === MIXED;
+  const ccy = mixed ? "" : (run.currency ?? "");
+  const quoted = (v: number) => (mixed ? "not quoted" : fmt.money(v, ccy));
+  const warnings = (run.warnings ?? []) as string[];
 
   const memberCols: Col<any>[] = [
-    { key: "ref", header: "Member", render: (r) => <span className="mono">{r.ref}</span>, value: (r) => r.ref ?? "" },
+    { key: "ref", header: "Member", nowrap: true, render: (r) => <SubjectLink type="Counterparty" id={r.ref} />, value: (r) => r.ref ?? "" },
     { key: "name", header: "Name", render: (r) => r.name ?? "—" },
-    { key: "revenue", header: "Revenue", align: "right", render: (r) => fmt.money(r.revenue, r.currency ?? ccy), value: (r) => r.revenue },
-    { key: "ebitda", header: "EBITDA (proxy)", align: "right", render: (r) => fmt.money(r.ebitda, r.currency ?? ccy), value: (r) => r.ebitda },
-    { key: "cfo", header: "CFO", align: "right", render: (r) => fmt.money(r.cfo, r.currency ?? ccy), value: (r) => r.cfo },
-    { key: "debtService", header: "Debt service", align: "right", render: (r) => fmt.money(r.debtService, r.currency ?? ccy), value: (r) => r.debtService },
-    { key: "dscr", header: "DSCR", align: "right",
-      render: (r) => r.dscr == null ? "—" : <Badge kind={dscrKind(r.dscr)}>{r.dscr.toFixed(2)}x</Badge>,
-      value: (r) => r.dscr ?? 0 },
+    { key: "applicationRef", header: "Deal", nowrap: true,
+      render: (r) => (r.applicationRef ? <SubjectLink type="Application" id={r.applicationRef} /> : "—"), value: (r) => r.applicationRef ?? "" },
+    { key: "revenue", header: "Revenue", align: "right", nowrap: true, render: (r) => fmt.money(r.revenue, r.currency ?? ""), value: (r) => r.revenue ?? 0 },
+    { key: "ebitda", header: "EBITDA (proxy)", align: "right", nowrap: true, render: (r) => fmt.money(r.ebitda, r.currency ?? ""), value: (r) => r.ebitda ?? 0 },
+    { key: "cfo", header: "CFO", align: "right", nowrap: true, render: (r) => fmt.money(r.cfo, r.currency ?? ""), value: (r) => r.cfo ?? 0 },
+    { key: "debtService", header: "Debt service", align: "right", nowrap: true, render: (r) => fmt.money(r.debtService, r.currency ?? ""), value: (r) => r.debtService ?? 0 },
+    { key: "dscr", header: "DSCR (CFO ÷ debt service)", align: "right", nowrap: true, render: (r) => ratio(r.dscr), value: (r) => r.dscr ?? 0 },
+    { key: "links", header: "Open", sortable: false, filterable: false, csv: false, render: (r) => (r.applicationRef ? (
+      <div className="row gap-6 nowrap">
+        <NavLink to="spreading" deal={r.applicationRef}>Spreading</NavLink>
+        <NavLink to="customer360" deal={r.applicationRef}>Customer-360</NavLink>
+      </div>
+    ) : <span className="muted">—</span>) },
   ];
 
   return (
-    <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
-
-      <Card title="Global / combined cash-flow"
-        sub="Relationship consolidated debt-service. Combined DSCR + per-member contributions are a DETERMINISTIC sum of each member's latest confirmed spread — obligor + guarantors + group members. A read-side consolidation: no member's spread, rating or exposure is ever moved."
-        right={<div className="gov-chips"><DeterministicBadge label="DETERMINISTIC · CONSOLIDATED" /></div>}>
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Borrower group">
-            <Select value={groupRef} onChange={(v) => { setGroupRef(v); setCurrent(null); }} placeholder="— select group —"
-              options={(groups.data ?? []).map((g: any) => ({ code: String(g.reference), label: `${g.reference} · ${g.name}` }))} />
-          </Field>
-          <Button onClick={consolidate} busy={busy} disabled={!groupRef}>Consolidate cash-flow</Button>
-        </div>
-      </Card>
-
-      {current && (
-        <Card title="Combined coverage"
-          sub={`${current.gcfRef} · group ${current.groupName ?? current.groupReference} · ${current.membersIncluded} of ${current.membersConsidered} member(s) included · ${current.currency ?? "—"}`}
-          right={<div className="btnrow" style={{ gap: 8 }}>
-            <DeterministicBadge />
-            <Badge kind={dscrKind(current.combinedDscr)}>DSCR {Number(current.combinedDscr).toFixed(2)}x</Badge>
-          </div>}>
-          <div className="statgrid gcf-stats">
-            <Stat label="Combined revenue" value={fmt.money(current.combinedRevenue, ccy)} />
-            <Stat label="Combined EBITDA (proxy)" value={fmt.money(current.combinedEbitda, ccy)} />
-            <Stat label="Combined CFO" value={fmt.money(current.combinedCfo, ccy)} />
-            <Stat label="Combined debt service" value={fmt.money(current.combinedDebtService, ccy)} />
-            <Stat label="Combined DSCR"
-              value={<Badge kind={dscrKind(current.combinedDscr)}>{Number(current.combinedDscr).toFixed(2)}x</Badge>} />
-          </div>
-          <div className="gcf-formula">
+    <Card title="Combined coverage"
+      sub={`${run.gcfRef} · ${run.groupName ?? run.groupReference} · ${run.membersIncluded} of ${run.membersConsidered} member(s) included · ${run.currency ?? "no currency stated"} · by ${run.createdBy ?? "—"} ${fmt.dateTime(run.createdAt)}`}
+      right={<DeterministicBadge label="DETERMINISTIC · CONSOLIDATED" />}>
+      <div className="stack">
+        {mixed && (
+          <Notice kind="warn" title="Mixed-currency total — not quoted">
+            The members report different currencies, so the combined figures and combined DSCR are not quoted. See the members below, each in its own currency.
+          </Notice>
+        )}
+        <StatGrid>
+          <Stat label="Combined revenue" value={quoted(run.combinedRevenue)} />
+          <Stat label="Combined EBITDA (proxy)" value={quoted(run.combinedEbitda)} />
+          <Stat label="Combined CFO" value={quoted(run.combinedCfo)} />
+          <Stat label="Combined debt service" value={quoted(run.combinedDebtService)} />
+          <Stat label="Combined DSCR" value={mixed ? "not quoted" : ratio(run.combinedDscr)} />
+        </StatGrid>
+        {!mixed && (
+          <div className="small muted">
             Combined DSCR = combined CFO ÷ combined debt service ={" "}
-            <span className="mono">{fmt.money(current.combinedCfo, ccy)} ÷ {fmt.money(current.combinedDebtService, ccy)} = {Number(current.combinedDscr).toFixed(4)}x</span>.
-            Debt service = interest expense + current-portion LTD.
+            <span className="mono">{fmt.money(run.combinedCfo, ccy)} ÷ {fmt.money(run.combinedDebtService, ccy)} = {fmt.num(Number(run.combinedDscr), 4)}x</span>.
+            Debt service = interest expense + current-portion LTD. The response states no DSCR threshold, so coverage is shown untoned.
           </div>
-
-          {(current.warnings ?? []).length > 0 && (
-            <div className="gcf-warn">
-              <strong>Fail-soft skips:</strong>
-              <ul>{current.warnings.map((w: string, i: number) => <li key={i}>{w}</li>)}</ul>
-            </div>
-          )}
-
-          <div style={{ marginTop: 12 }}>
-            <DataTable
-              id="gcf-members"
-              columns={memberCols}
-              rows={current.members ?? []}
-              rowKey={(r: any) => String(r.ref)}
-              empty={<EmptyState glyph="◴" title="No members with a confirmed spread" sub="A member needs a live application with a confirmed spread to contribute." />}
-            />
-          </div>
-          <div className="gcf-note">Advisory consolidation. Every member figure is quoted verbatim from that member's authoritative confirmed spread; nothing here writes back.</div>
-        </Card>
-      )}
-
-      {groupRef && (history.data ?? []).length > 0 && (
-        <Card title="Consolidation history" sub={`${(history.data ?? []).length} run(s) for this group`}>
-          <div className="table-scroll">
-            <table>
-              <thead><tr><th>Ref</th><th>Members</th><th>Combined CFO</th><th>Combined debt service</th><th>Combined DSCR</th><th>By</th><th>When</th></tr></thead>
-              <tbody>
-                {(history.data ?? []).map((a: any) => (
-                  <tr key={a.gcfRef} className="clickable" onClick={() => openAssessment(a.gcfRef)}>
-                    <td className="mono">{a.gcfRef}</td>
-                    <td>{a.membersIncluded}/{a.membersConsidered}</td>
-                    <td>{fmt.money(a.combinedCfo, a.currency ?? "INR")}</td>
-                    <td>{fmt.money(a.combinedDebtService, a.currency ?? "INR")}</td>
-                    <td><Badge kind={dscrKind(a.combinedDscr)}>{Number(a.combinedDscr).toFixed(2)}x</Badge></td>
-                    <td className="mono">{a.createdBy}</td>
-                    <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(a.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-    </div>
+        )}
+        {warnings.length > 0 && (
+          <Notice kind="warn" title="Members skipped (no confirmed spread)">
+            <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </Notice>
+        )}
+        <DataTable id="gcf-members" columns={memberCols} rows={run.members ?? []} rowKey={(r: any) => String(r.ref)}
+          empty={<EmptyState glyph="◴" title="No member had a confirmed spread"
+            sub="A member contributes once its latest live deal has a confirmed spread."
+            action={<NavLink to="spreading" kind="button">Open Financial Spreading</NavLink>} />} />
+        <div className="small muted">
+          Every member figure is quoted verbatim from that member&apos;s confirmed spread; nothing here writes back.
+          {ctx.ref && <> See also <NavLink to="projections" opts={{ focus: "tab:consolidated" }}>consolidated projections</NavLink> for {ctx.ref}.</>}
+        </div>
+      </div>
+    </Card>
   );
 }
