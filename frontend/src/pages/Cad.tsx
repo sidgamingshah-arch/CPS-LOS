@@ -1,185 +1,361 @@
-import { useState } from "react";
-import { cad, fmt, mer, origination, printing } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { cad, fmt, mer, printing } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, EntityPicker, Field, Modal, statusTone, useAsync, Workspace } from "../ui";
+import { sodReason } from "../authz";
+import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
+import {
+  AsyncState, Button, Card, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
+  PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, Tabs, useAction, useAiCapability, useAsync,
+  useDeal, useDeals, useFocus, type AskSpec, type Tone,
+} from "../ui";
+import { CAD_DOC_CAP, CadDocAiOff, DocVerificationHistory, VerifyDocModal } from "./CadDocVerification";
 
 /**
- * CAD inbox + per-case workspace (PRD CAD module).
- * Open a case, comply / waiver / deviation per item with SoD-enforced 2-level
- * approval, complete, then run the limit-release checklist.
+ * CAD · Documentation (contract §2.4: a record-deal screen). The header carries the deal; the body
+ * shows that deal's CAD case (auto-selected when it has one) with Tabs "This deal | CAD inbox".
+ * Comply / waive / deviation per item with the server's two-level SoD, complete, then the
+ * limit-release trigger with explicit human attestations. Nothing here is pre-filled for the human.
  */
 export default function Cad() {
-  const { actor, notify } = useApp();
+  const ctx = useApp();
+  const { ref } = useDeal();
+  const { deals } = useDeals();
+  const { run, busy } = useAction();
   const inbox = useAsync(() => cad.inbox(), []);
-  const apps = useAsync(() => origination.list(), []);
+  const [tab, setTab] = useState<"deal" | "inbox">("deal");
   const [selected, setSelected] = useState<number | null>(null);
-  const [opening, setOpening] = useState(false);
+  const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+  const [focusMissing, setFocusMissing] = useState<string | null>(null);
+  useFocus("case", (id) => { setPendingFocus(id); setFocusMissing(null); });
 
-  const cases = inbox.data || [];
-  const caseItems = cases.map((c: any) => ({
-    id: String(c.id),
-    label: c.applicationRef,
-    sublabel: `${c.counterpartyName || "—"} · ${c.cpType}`,
-    meta: c.status,
-  }));
+  const cases: any[] = useMemo(() => inbox.data ?? [], [inbox.data]);
+  // Focus wins over auto-select (critic 12): a focused case of another deal moves the deal first.
+  useEffect(() => {
+    if (!pendingFocus || !inbox.data) return;
+    const c = cases.find((x) => String(x.id) === pendingFocus);
+    if (!c) { setFocusMissing(pendingFocus); setPendingFocus(null); return; }
+    if (c.applicationRef && c.applicationRef !== ref) ctx.setDeal(c.applicationRef);
+    setSelected(c.id);
+    setTab("deal");
+    setPendingFocus(null);
+  }, [pendingFocus, inbox.data, cases, ref, ctx]);
+
+  const sanctioned = useMemo(() => deals.filter(isSanctionedDeal), [deals]);
+  const openCase = (defaultRef?: string) => {
+    const spec: AskSpec = {
+      title: "Open a CAD case",
+      body: "Opens the post-approval documentation checklist from the CHECKLIST_MASTER for one approved deal.",
+      confirmLabel: "Open case",
+      fields: [
+        {
+          name: "deal", label: "Deal", kind: "select", required: true,
+          initial: defaultRef && sanctioned.some((d) => d.reference === defaultRef) ? defaultRef : "",
+          options: sanctioned.map((d) => ({ code: d.reference, label: `${d.reference} · ${d.counterpartyName ?? "—"} · ${d.status}` })),
+          hint: sanctioned.length === 0 ? "No approved deals yet — a CAD case opens only on an approved deal." : undefined,
+        },
+        {
+          name: "cpType", label: "Case type", kind: "select", required: true,
+          options: [{ code: "NEW", label: "New sanction" }, { code: "RENEWAL", label: "Renewal" }, { code: "AMENDMENT", label: "Amendment" }],
+        },
+      ],
+    };
+    return run(async (input) => {
+      const dealRef = String(input?.deal ?? "");
+      const d = sanctioned.find((x) => x.reference === dealRef);
+      return cad.initiate({ applicationRef: dealRef, counterpartyName: d?.counterpartyName, cpType: String(input?.cpType ?? "") }, ctx.actor);
+    }, {
+      confirm: spec,
+      success: (r: any) => `CAD case opened for ${r?.cadCase?.applicationRef ?? "the deal"}`,
+      onDone: (r: any) => {
+        const id = r?.cadCase?.id;
+        if (r?.cadCase?.applicationRef && r.cadCase.applicationRef !== ref) ctx.setDeal(r.cadCase.applicationRef);
+        if (id != null) setSelected(id);
+        setTab("deal");
+        inbox.reload();
+      },
+    });
+  };
 
   return (
-    <Workspace
-      picker={
-        <EntityPicker
-          label="CAD inbox"
-          ariaLabel="CAD case"
-          placeholder="— select a case —"
-          items={caseItems}
-          value={selected != null ? String(selected) : null}
-          onChange={(id) => setSelected(Number(id))}
-          loading={inbox.loading}
-        />
-      }
-      actions={<Button kind="ghost" onClick={() => setOpening(true)}>+ Open case</Button>}
-    >
-      {selected != null ? (
-        <CaseDetail caseId={selected} onChange={inbox.reload} />
-      ) : cases.length === 0 ? (
-        <Card>
-          <EmptyState
-            glyph="◰"
-            title="No CAD cases yet"
-            sub="Open a case from an approved deal using +&nbsp;Open case to start its post-approval checklist."
-            action={<Button kind="ghost" onClick={() => setOpening(true)}>+ Open case</Button>}
-          />
+    <div className="grid">
+      <PageHeader lanes={["ai", "human", "det"]} aiCapability={CAD_DOC_CAP} context="deal"
+        dealFilter={isSanctionedDeal} dealFilterLabel={SANCTIONED_LABEL}
+        actions={<Button busy={busy} onClick={() => openCase(ref)}>+ Open case</Button>} />
+      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "inbox")}
+        tabs={[{ key: "deal", label: "This deal" }, { key: "inbox", label: `CAD inbox${inbox.data ? ` (${cases.length})` : ""}` }]} />
+      {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
+      {tab === "inbox" ? (
+        <Card title="Every CAD case" sub="Click a case to open it on its deal.">
+          <AsyncState q={inbox} what="the CAD inbox" isEmpty={(d) => (d ?? []).length === 0}
+            empty={{ title: "No CAD cases yet", sub: "Open a case on an approved deal with + Open case." }}>
+            {(rows) => (
+              <DataTable<any> id="cad-inbox" rows={rows} rowKey={(c) => String(c.id)} initialSort={{ key: "id", dir: "desc" }}
+                rowClassName={(c) => (c.id === selected ? "is-selected" : undefined)}
+                onRowClick={(c) => { if (c.applicationRef) ctx.setDeal(c.applicationRef); setSelected(c.id); setTab("deal"); }}
+                columns={[
+                  { key: "applicationRef", header: "Deal", nowrap: true, render: (c) => <span className="ref">{c.applicationRef}</span> },
+                  { key: "counterpartyName", header: "Counterparty", render: (c) => c.counterpartyName || "—" },
+                  { key: "cpType", header: "Type" },
+                  { key: "status", header: "Status", render: (c) => <CadStatus status={c.status} /> },
+                  { key: "createdBy", header: "Opened by", render: (c) => c.createdBy ?? "—" },
+                  { key: "createdAt", header: "Opened", nowrap: true, render: (c) => fmt.dateTime(c.createdAt) },
+                ]} />
+            )}
+          </AsyncState>
         </Card>
       ) : (
-        <Card>
-          <EmptyState
-            glyph="◧"
-            title="Select a case to open its checklist"
-            sub="Pick a case above to load its CAD checklist — comply, waive or raise a deviation per item, then complete and trigger the limit release."
-          />
-        </Card>
+        <RequireDeal filter={isSanctionedDeal} filterLabel={SANCTIONED_LABEL}>
+          {(dealRef) => (
+            <AsyncState q={inbox} what="CAD cases">
+              {(all) => {
+                const mine = (all ?? []).filter((c: any) => c.applicationRef === dealRef);
+                const sel = mine.find((c: any) => c.id === selected) ?? (mine.length === 1 ? mine[0] : null);
+                if (mine.length === 0) {
+                  return (
+                    <Card>
+                      <EmptyState glyph="◰" title={`No CAD case for ${dealRef}`}
+                        sub="Open the post-approval documentation checklist for this deal."
+                        action={<Button kind="ghost" busy={busy} onClick={() => openCase(dealRef)}>+ Open case</Button>} />
+                    </Card>
+                  );
+                }
+                return (
+                  <>
+                    {mine.length > 1 && (
+                      <Card title="CAD cases on this deal">
+                        <DataTable<any> id="cad-deal-cases" minimal rows={mine} rowKey={(c) => String(c.id)}
+                          rowClassName={(c) => (sel?.id === c.id ? "is-selected" : undefined)} onRowClick={(c) => setSelected(c.id)}
+                          columns={[
+                            { key: "id", header: "Case", render: (c) => <span className="ref">#{c.id}</span> },
+                            { key: "cpType", header: "Type" },
+                            { key: "status", header: "Status", render: (c) => <CadStatus status={c.status} /> },
+                            { key: "createdAt", header: "Opened", nowrap: true, render: (c) => fmt.dateTime(c.createdAt) },
+                          ]} />
+                      </Card>
+                    )}
+                    {sel
+                      ? <CaseDetail key={sel.id} caseId={sel.id} onChange={inbox.reload} />
+                      : <Card><EmptyState glyph="◧" title="Select a case" sub="This deal has more than one CAD case — pick one above." /></Card>}
+                  </>
+                );
+              }}
+            </AsyncState>
+          )}
+        </RequireDeal>
       )}
-
-      {opening && (
-        <Modal title="Open new CAD case" onClose={() => setOpening(false)}>
-          <OpenCase apps={apps.data || []} actor={actor} notify={notify}
-            onDone={(id) => { setOpening(false); inbox.reload(); setSelected(id); }} />
-        </Modal>
-      )}
-    </Workspace>
+    </div>
   );
 }
 
-function OpenCase({ apps, actor, notify, onDone }: { apps: any[]; actor: string; notify: any; onDone: (id: number) => void }) {
-  const approved = apps.filter((a) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(a.status));
-  const [ref, setRef] = useState<string>(approved[0]?.reference || "");
-  const submit = async () => {
-    const cp = approved.find((a) => a.reference === ref);
-    if (!cp) { notify("Pick an approved application", true); return; }
-    try {
-      const c = await cad.initiate({ applicationRef: cp.reference, counterpartyName: cp.counterpartyName, cpType: "NEW" }, actor);
-      notify(`CAD case opened for ${cp.reference}`);
-      onDone(c.cadCase.id);
-    } catch (e: any) { notify(e.message, true); }
-  };
-  return (
-    <>
-      <Field label="Approved deal">
-        <select value={ref} onChange={(e) => setRef(e.target.value)}>
-          {approved.length === 0 ? <option>(no approved deals)</option>
-            : approved.map((a) => <option key={a.reference} value={a.reference}>{a.reference} · {a.counterpartyName}</option>)}
-        </select>
-      </Field>
-      <Button onClick={submit} disabled={approved.length === 0}>Open case</Button>
-    </>
-  );
+const OPEN_STATUSES = ["CHECKLIST", "IN_PROGRESS", "DEVIATION"];
+// CAD-case and checklist-item statuses the shared statusTone vocabulary does not list yet
+// (foundation follow-up). Everything else falls through to statusTone.
+const CAD_TONE: Record<string, Tone> = { CHECKLIST: "info", DEVIATION: "warn", LIMIT_RELEASED: "ok", NON_COMPLIED: "bad" };
+function CadStatus({ status }: { status?: string }) {
+  // tone override: CAD-local statuses missing from the shared vocabulary (see CAD_TONE)
+  return <StatusChip status={status} tone={CAD_TONE[String(status ?? "")]} />;
 }
 
 function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void }) {
-  const { actor, notify } = useApp();
+  const ctx = useApp();
   const view = useAsync(() => cad.view(caseId), [caseId]);
-  const run = async (fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); view.reload(); onChange(); }
-    catch (e: any) { notify(e.message, true); }
-  };
-  if (view.loading) return <Card title="Loading…"><div className="loading" /></Card>;
-  const d = view.data;
-  const c = d.cadCase;
+  const { run, busy, refusal, refusalKind } = useAction();
+  const aiOn = useAiCapability(CAD_DOC_CAP);
+  const [verifying, setVerifying] = useState<any>(null);
+  const [verKey, setVerKey] = useState(0);
+  const reload = () => { view.reload(); onChange(); };
+
   return (
-    <div className="grid">
-      <Card title={`CAD ${c.applicationRef}`} sub={`${c.cpType} · ${c.checklistKey}`}
-        right={<Badge kind={statusTone(c.status)}>{c.status}</Badge>}>
-        <div className="gate">HITL gate: every item must be complied or waived before completion. Waivers go through a 2-level approval (raiser ≠ approver, L2 ≠ L1).</div>
-        <div className="btnrow print-actions" style={{ margin: "8px 0" }}>
-          <Button kind="ghost"
-            onClick={() => printing.print(printing.proposalHtml(c.applicationRef, actor), notify)}>
-            Download credit proposal PDF
-          </Button>
-        </div>
-        <h4>Checklist items</h4>
-        <table>
-          <thead><tr><th>Item</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>
-            {(d.items || []).map((it: any) => (
-              <tr key={it.id}>
-                <td>{it.description}<br /><small className="prov">{it.code}{it.docRef && ` · ${it.docRef}`}</small></td>
-                <td><Badge kind={it.status === "COMPLIED" ? "ok" : it.status === "WAIVED" ? "info" : it.status === "DEVIATION" ? "warn" : ""}>{it.status}</Badge></td>
-                <td>
-                  {!["COMPLIED", "WAIVED"].includes(it.status) && (
-                    <div className="btnrow">
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => run(() => cad.updateItem(it.id, { status: "COMPLIED", docRef: "DMS-1" }, actor), "Marked complied")}>Comply</button>
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => {
-                          const reason = window.prompt("Waiver reason:");
-                          if (reason) run(() => cad.raiseDeviation(it.id, { type: "WAIVER", reason }, actor), "Waiver raised");
-                        }}>Waive…</button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
+    <AsyncState q={view} what={`CAD case #${caseId}`}>
+      {(d) => {
+        const c = d.cadCase ?? {};
+        const items: any[] = d.items ?? [];
+        const devs: any[] = d.deviations ?? [];
+        const itemName = (id: number) => items.find((i) => i.id === id)?.description ?? `#${id}`;
+        const comply = (it: any) => run((input) => cad.updateItem(it.id, {
+          status: "COMPLIED", docRef: String(input?.docRef ?? "").trim(), comment: String(input?.comment ?? "").trim() || undefined,
+        }, ctx.actor), {
+          confirm: {
+            title: "Mark complied", body: it.description, confirmLabel: "Mark complied",
+            fields: [
+              { name: "docRef", label: "Evidence reference (DMS)", required: true, hint: "The DMS reference of the document that satisfies this item." },
+              { name: "comment", label: "Comment (optional)", kind: "textarea" },
+            ],
+          },
+          success: "Item marked complied", reload,
+        });
+        const waive = (it: any) => run((input) => cad.raiseDeviation(it.id, {
+          type: String(input?.type ?? ""), reason: String(input?.reason ?? "").trim(),
+        }, ctx.actor), {
+          confirm: {
+            title: "Raise a waiver or deviation", body: it.description, confirmLabel: "Raise",
+            fields: [
+              { name: "type", label: "Type", kind: "select", required: true, options: [{ code: "WAIVER", label: "Waiver" }, { code: "DEVIATION", label: "Deviation" }] },
+              { name: "reason", label: "Reason", kind: "textarea", required: true },
+            ],
+          },
+          success: "Raised — it now needs two approvals by other people", reload,
+        });
+        const decide = (dv: any, approve: boolean) => run((input) => cad.decideDeviation(dv.id, {
+          approve, comment: String(input?.note ?? "").trim() || undefined,
+        }, ctx.actor), {
+          confirm: approve
+            ? {
+              title: dv.status === "PENDING_L2" ? "Approve at level 2" : "Approve at level 1",
+              body: `${dv.type} on “${itemName(dv.checklistItemId)}”: ${dv.reason}`,
+              confirmLabel: "Approve", fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }],
+            }
+            : {
+              title: `Reject this ${String(dv.type ?? "").toLowerCase()}`, tone: "danger", confirmLabel: "Reject",
+              body: `${dv.type} on “${itemName(dv.checklistItemId)}”: ${dv.reason}`,
+              fields: [{ name: "note", label: "Reason", kind: "textarea", required: true }],
+            },
+          success: approve ? (dv.status === "PENDING_L2" ? "Approved — the item is waived" : "Level 1 approved — level 2 is next") : "Rejected",
+          reload,
+        });
+        const complete = () => run(() => cad.complete(caseId, ctx.actor), {
+          confirm: { title: "Complete the checklist?", body: "Every mandatory item must be complied or waived. The server refuses otherwise.", confirmLabel: "Complete checklist" },
+          success: "Checklist completed", reload,
+        });
+        const release = () => run((input) => cad.limitRelease(caseId, {
+          processingFeeAmortised: input?.processingFeeAmortised === true,
+          lienMarked: input?.lienMarked === true,
+          cashMarginCaptured: input?.cashMarginCaptured === true,
+          comment: String(input?.comment ?? "").trim(),
+        }, ctx.actor), {
+          confirm: {
+            title: "Trigger the limit release", confirmLabel: "Trigger limit release",
+            body: "Releasing activates this deal's limit nodes in limit-service so the line becomes utilisable. Tick each attestation yourself.",
+            fields: [
+              { name: "processingFeeAmortised", label: "Processing fee amortised", kind: "checkbox", required: true },
+              { name: "lienMarked", label: "Lien marked", kind: "checkbox", required: true },
+              { name: "cashMarginCaptured", label: "Cash margin captured (where the sanction requires one)", kind: "checkbox", required: true },
+              { name: "comment", label: "Comment", kind: "textarea", required: true },
+            ],
+          },
+          success: "Limit release triggered — the line is utilisable in Limits", reload,
+        });
+        const buildMer = () => run(() => mer.generateFromCad(caseId, ctx.actor, ctx.actor), {
+          success: (r: any[]) => `Built ${r?.length ?? 0} monitoring item(s)`, reload,
+        });
+        return (
+          <>
+            <Card title={`Checklist · ${c.checklistKey ?? "—"}`}
+              sub={`Case #${c.id} · ${c.cpType} · opened by ${c.createdBy ?? "—"}`}
+              right={<div className="row gap-6"><DeterministicBadge label="CHECKLIST · FROM MASTER" /><CadStatus status={c.status} /></div>}>
+              <Notice kind="gate" lane="human" laneLabel="SoD · RAISER ≠ APPROVER">
+                Every mandatory item must be complied or waived before completion. A waiver or deviation needs two approvals:
+                the approver differs from the raiser, and level 2 differs from level 1.
+              </Notice>
+              <div className="row print-actions mt-8">
+                <span className="small muted">Deal <SubjectLink type="Application" id={c.applicationRef} deal={c.applicationRef} /></span>
+                <Button kind="ghost" size="sm" onClick={() => printing.print(printing.proposalHtml(c.applicationRef, ctx.actor), ctx.notify)}>
+                  Download credit proposal PDF
+                </Button>
+              </div>
+              <div className="mt-8">
+                <DataTable<any> id="cad-items" minimal={items.length <= 12} rows={items} rowKey={(it) => String(it.id)}
+                  empty="The checklist master produced no items for this case."
+                  columns={[
+                    {
+                      key: "description", header: "Item", render: (it) => (
+                        <div>
+                          <div>{it.description}</div>
+                          <div className="small muted"><span className="ref">{it.code}</span>{it.docRef && <> · evidence <span className="ref">{it.docRef}</span></>}{it.updatedBy && <> · {it.updatedBy}</>}</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: "mandatory", header: "Required",
+                      // tone override: MANDATORY is a requirement flag, not a workflow status
+                      render: (it) => (it.mandatory ? <StatusChip status="MANDATORY" tone="info" /> : <StatusChip status="OPTIONAL" />),
+                    },
+                    { key: "status", header: "Status", render: (it) => <CadStatus status={it.status} /> },
+                    {
+                      key: "actions", header: "Actions", sortable: false, filterable: false, csv: false, render: (it) => (
+                        <div className="btnrow">
+                          {!["COMPLIED", "WAIVED"].includes(it.status) && OPEN_STATUSES.includes(c.status) && (
+                            <>
+                              <Button kind="subtle" size="sm" busy={busy} onClick={() => comply(it)}>Comply…</Button>
+                              {it.status !== "DEVIATION" && <Button kind="subtle" size="sm" busy={busy} onClick={() => waive(it)}>Waive / deviate…</Button>}
+                            </>
+                          )}
+                          <GateButton kind="ghost" size="sm" allowed={aiOn} reason={aiOn ? null : `AI capability ${CAD_DOC_CAP} is off`}
+                            onClick={() => setVerifying(it)}>Verify document</GateButton>
+                        </div>
+                      ),
+                    },
+                  ]} />
+              </div>
+              {!aiOn && <div className="mt-8"><CadDocAiOff /></div>}
+            </Card>
 
-      {(d.deviations || []).length > 0 && (
-        <Card title="Deviations / waivers" sub="Sequential 2-level approval; SoD enforced.">
-          <table>
-            <thead><tr><th>When</th><th>Type</th><th>Reason</th><th>Status</th><th>Approve</th></tr></thead>
-            <tbody>
-              {d.deviations.map((dv: any) => (
-                <tr key={dv.id}>
-                  <td className="mono">{fmt.dateTime(dv.createdAt)}</td>
-                  <td>{dv.type}</td>
-                  <td>{dv.reason}</td>
-                  <td><Badge kind={dv.status === "APPROVED" ? "ok" : dv.status === "REJECTED" ? "bad" : "warn"}>{dv.status}</Badge></td>
-                  <td>
-                    {dv.status.startsWith("PENDING") && (
-                      <Button kind="subtle" onClick={() => run(() => cad.decideDeviation(dv.id, { approve: true, comment: "ok" }, actor), "Approved")}>Approve</Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
-      )}
+            <Card title="Waivers and deviations" sub="Two-level approval, enforced by the server."
+              right={<HumanBadge label="SoD · RAISER ≠ APPROVER" />}>
+              <DataTable<any> id="cad-deviations" minimal={devs.length <= 12} rows={devs} rowKey={(dv) => String(dv.id)}
+                empty="No waiver or deviation raised on this case."
+                columns={[
+                  { key: "createdAt", header: "Raised", nowrap: true, render: (dv) => fmt.dateTime(dv.createdAt) },
+                  { key: "item", header: "Item", value: (dv) => itemName(dv.checklistItemId), render: (dv) => itemName(dv.checklistItemId) },
+                  { key: "type", header: "Type" },
+                  { key: "reason", header: "Reason" },
+                  { key: "raisedBy", header: "Raised by", render: (dv) => dv.raisedBy ?? "—" },
+                  { key: "approverL1", header: "Level 1", render: (dv) => dv.approverL1 ?? "—" },
+                  { key: "status", header: "Status", render: (dv) => <StatusChip status={dv.status} /> },
+                  {
+                    key: "decide", header: "Decision", sortable: false, filterable: false, csv: false, render: (dv) => {
+                      if (!String(dv.status ?? "").startsWith("PENDING")) return dv.decisionComment ? <span className="small muted">{dv.decisionComment}</span> : null;
+                      const sod = sodReason(ctx.actor, {
+                        maker: dv.raisedBy, makerRole: "raiser",
+                        checker: dv.status === "PENDING_L2" ? dv.approverL1 : null, rule: dv.status === "PENDING_L2" ? "L2 ≠ L1" : "RAISER ≠ APPROVER",
+                      });
+                      const rejSod = sodReason(ctx.actor, { maker: dv.raisedBy, makerRole: "raiser", rule: "RAISER ≠ APPROVER" });
+                      return (
+                        <div className="btnrow">
+                          <GateButton size="sm" allowed={!sod} reason={sod} busy={busy} onClick={() => decide(dv, true)}>
+                            {dv.status === "PENDING_L2" ? "Approve (L2)" : "Approve (L1)"}
+                          </GateButton>
+                          <GateButton size="sm" kind="danger" allowed={!rejSod} reason={sod ? null : rejSod} busy={busy} onClick={() => decide(dv, false)}>Reject</GateButton>
+                        </div>
+                      );
+                    },
+                  },
+                ]} />
+            </Card>
 
-      <Card title="Completion + limit release">
-        <div className="btnrow">
-          <Button onClick={() => run(() => cad.complete(caseId, actor), "Case completed")}
-            disabled={c.status !== "IN_PROGRESS" && c.status !== "CHECKLIST" && c.status !== "DEVIATION"}>Complete checklist</Button>
-          <Button kind="ghost" disabled={c.status !== "COMPLETED"}
-            onClick={() => run(() => cad.limitRelease(caseId, { processingFeeAmortised: true, lienMarked: true, cashMarginCaptured: true, comment: "all set" }, actor),
-              "Limit release triggered")}>Trigger limit release</Button>
-          <Button kind="ghost" disabled={!["COMPLETED", "LIMIT_RELEASED"].includes(c.status)}
-            onClick={() => run(async () => {
-              const built = await mer.generateFromCad(caseId, actor, actor);
-              notify(`Built ${built.length} monitoring item(s) — see Monitoring · MER`);
-            }, "Monitoring register built")}>Build monitoring register</Button>
-        </div>
-        <small className="prov">On release, a LIMIT_RELEASE_TRIGGER event feeds limit-service so the line becomes utilisable. Building the monitoring register carries deferred documents and renewals (insurance · valuation · annual review) into the MER tracker.</small>
-      </Card>
-    </div>
+            <Card title="Completion and limit release" right={<HumanBadge label="HUMAN CONFIRMS" />}>
+              <div className="btnrow">
+                <Button busy={busy} onClick={complete} disabled={!OPEN_STATUSES.includes(c.status)}>Complete checklist</Button>
+                <Button kind="ghost" busy={busy} disabled={c.status !== "COMPLETED"} onClick={release}>Trigger limit release…</Button>
+                <Button kind="ghost" busy={busy} disabled={!["COMPLETED", "LIMIT_RELEASED"].includes(c.status)} onClick={buildMer}>
+                  Build monitoring register
+                </Button>
+              </div>
+              {c.status === "LIMIT_RELEASED" && (
+                <Notice kind="ok" title="Limit released">
+                  The deal&apos;s limit nodes are active. <NavLink to="limits" showDisabled>Open Limits →</NavLink>{" "}
+                  <NavLink to="disbursement" showDisabled>Disbursement · CPs →</NavLink>
+                </Notice>
+              )}
+              <div className="small muted mt-8">
+                On release a LIMIT_RELEASE_TRIGGER event feeds limit-service so the line becomes utilisable. Building the
+                monitoring register carries deferred documents and renewals (insurance, valuation, annual review) into{" "}
+                <NavLink to="monitoring" showDisabled>Monitoring · MER</NavLink>.
+              </div>
+              {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+            </Card>
+
+            <Card title="Document checks" sub="Advisory checks per checklist item; a human accepts or rejects each finding.">
+              <DocVerificationHistory caseId={caseId} items={items} reloadKey={verKey} />
+            </Card>
+
+            {verifying && (
+              <VerifyDocModal caseId={caseId} item={verifying} onClose={() => setVerifying(null)}
+                onDone={() => setVerKey((k) => k + 1)} />
+            )}
+          </>
+        );
+      }}
+    </AsyncState>
   );
 }
