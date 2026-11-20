@@ -12,11 +12,16 @@
  *     F2 url-hash          the URL hash is #/<view>[/<deal>] (the deal for deal- and record-scoped screens)
  *     F3 chrome-height     ≤ 120 px of chrome above .content at 390 px (§1.8 / critic 31 i)
  *     F4 topbar-one-row    the topbar is a single row at ≥ 1280 px
- *     F5 shell-overflow    topbar and governance strip fit the viewport
+ *     F5 shell-overflow    topbar and governance strip fit the viewport (the strip's own content too:
+ *                          scrollWidth ≤ clientWidth, so no promise is clipped behind a hidden scroll)
  *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed), and on
  *                          provider=none no AI-purple Credit Intel launcher / dock header (class-based
  *                          tints a badge check cannot see)
  *     F7 deal-chip         no topbar deal chip while a .deal-bar is on screen (critic 13)
+ *     F10 chrome-tap       390: every topbar control has a ≥ 40 × 40 HIT AREA (probed with
+ *                          elementFromPoint, so a ::after hit-area extension counts), and every
+ *                          sortable DataTable header cell (whose button's ::after fills it) is ≥ 40 × 40
+ *     F11 popover-viewport 390 (once per width): the notification bell's panel opens inside the viewport
  *     F8 errors-shell      no console / page error ATTRIBUTED to a foundation file: a React warning
  *                          that names its component ("Check the render method of `X`") by X's
  *                          component-stack frame, else the file that defines X; any other error
@@ -29,9 +34,12 @@
  *     P3 errors            no console / page errors not attributed to a foundation file
  *     P4 marks             no .badge.err / .badge.ai inside .content
  *     P5 deal-bar          deal-scoped: .deal-bar shows the sample deal
- *     P6 tap-targets       390: visible buttons / links / tabs ≥ 40 px tall (dense tables exempt)
- *     P7 not-covered       390: nothing fixed covers a visible button
+ *     P6 tap-targets       390: buttons / links / tabs ≥ 40 px tall ANYWHERE on the page, not only in the
+ *                          first viewport (dense tables exempt)
+ *     P7 not-covered       390: nothing fixed covers a button once it is scrolled to the middle of the
+ *                          viewport (each candidate is scrolled into view before elementFromPoint)
  *     P8 fixed-width       390: no fixed-width input / select wider than 160 px outside a scroll container
+ *                          (whole page)
  *     P9 provider-none     provider=none: no .gov-badge.ai inside .content (ActorTypeChip "AI" rows —
  *                          identified by data-chip="actor-type", not by their text — and the Model
  *                          Builder prompt-field badge are allow-listed)
@@ -162,6 +170,7 @@ const PROVIDER_NONE = await providerIsNone();
 console.log(`ui_contract_sweep: ${ROUTES.length} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
 
 const results = [];
+const popoverChecked = new Set();   // F11 runs once per width
 for (const width of WIDTHS) {
   const height = width <= 640 ? 844 : 900;
   const { browser, page } = await launch({ width, height });
@@ -217,7 +226,7 @@ for (const width of WIDTHS) {
             topbarH: tb ? Math.round(tb.height) : null,
             topbarRows: oneRow ? 1 : 2,
             shellOverflow: [topbar, strip].filter(Boolean).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth, right: Math.round(el.getBoundingClientRect().right) }))
-              .filter((x) => x.right > innerWidth + 1 || (x.cls.includes("topbar") && x.sw > x.cw + 1)),
+              .filter((x) => x.right > innerWidth + 1 || x.sw > x.cw + 1),
             chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").filter((e) => !e.closest(".topbar-triad")).length,
             // The AI colour as the browser resolves it, compared with the launcher / dock header.
             aiTintedShell: (() => {
@@ -260,7 +269,8 @@ for (const width of WIDTHS) {
         add("P1 page-header", "page", m.headers === 1 && m.h1[0] === s.label, `headers=${m.headers} h1=${JSON.stringify(m.h1)}`);
 
         // P2 — overflow with the clip disabled and the header InfoDot opened
-        await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }).catch(() => {});
+        let unclip = null;
+        try { unclip = await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }); } catch { /* measured clipped */ }
         const dot = await page.$(".content .page-header .info-dot");
         if (dot) { await dot.click().catch(() => {}); await page.waitForTimeout(150); }
         const ov = await page.evaluate(() => {
@@ -287,6 +297,8 @@ for (const width of WIDTHS) {
         });
         add("P2 overflow", "page", ov.sw <= ov.iw + 1 && ov.bad.length === 0, `scrollWidth ${ov.sw} vs ${ov.iw}${ov.bad.length ? " · " + ov.bad.join(" | ") : ""}`);
         await page.keyboard.press("Escape").catch(() => {});
+        // The later checks measure the page as users get it: the shell's overflow clip restored.
+        if (unclip) { try { await unclip.evaluate((el) => el.remove()); } catch { /* page navigated */ } }
 
         // P4 / P5 / P9
         add("P4 marks", "page", m.contentMarks === 0, `${m.contentMarks} .badge.err/.badge.ai in .content`);
@@ -302,7 +314,10 @@ for (const width of WIDTHS) {
             const content = document.querySelector(".content");
             const out = { small: [], covered: [], coveredByShell: [], fixedWide: [] };
             if (!content) return out;
-            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && r.bottom > 0 && r.top < innerHeight; };
+            // Whole page, not only the first viewport: getBoundingClientRect works below the fold.
+            // A control inside a CLOSED <details> keeps a layout box but is neither painted nor hit-testable
+            // (content-visibility) — it is not on screen, so it is not measured.
+            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true })) && !el.closest("details:not([open]) > :not(summary)"); };
             const label = (el) => (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 30);
             // WCAG 2.5.8 "inline" exception: a link that sits INSIDE A SENTENCE (display:inline with
             // real words beside it in the same parent) is sized by the line it is in. A standalone
@@ -316,19 +331,57 @@ for (const width of WIDTHS) {
                 .join(" ");
               return /[A-Za-z]{2,}/.test(words);
             };
+            const buttons = [];
             for (const el of content.querySelectorAll("button, a[href], [role=tab]")) {
               if (!vis(el)) continue;
               const r = el.getBoundingClientRect();
               if (r.height < 40 && !inSentence(el) && !el.closest(".dt-table, .table-scroll table, .xai-table, td, th, .entity-picker-menu, .dp-pop")) out.small.push(`${label(el)} (${Math.round(r.height)}px)`);
-              if (el.tagName === "BUTTON") {
-                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
-                const hit = document.elementFromPoint(cx, cy);
-                if (hit && hit !== el && !el.contains(hit)) {
-                  const shell = hit.closest(".copilot-fab, .copilot-dock, .topbar, .gov-strip, .toast");
-                  (shell ? out.coveredByShell : out.covered).push(`${label(el)} under ${hit.className || hit.tagName}`);
-                }
+              if (el.tagName === "BUTTON") buttons.push(el);
+            }
+            // P7: scroll each button to the middle of the viewport, then ask what is on top of it.
+            const sx = window.scrollX, sy = window.scrollY;
+            for (const el of buttons) {
+              el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+              // The PAGE never scrolls sideways (P2 owns that); undo any horizontal window scroll
+              // scrollIntoView made, so later buttons are tested where users see them.
+              if (window.scrollX) window.scrollTo({ left: 0, top: window.scrollY, behavior: "instant" });
+              const r = el.getBoundingClientRect();
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
+              const hit = document.elementFromPoint(cx, cy);
+              if (hit && hit !== el && !el.contains(hit)) {
+                const shell = hit.closest(".copilot-fab, .copilot-dock, .topbar, .gov-strip, .toast");
+                (shell ? out.coveredByShell : out.covered).push(`${label(el)} under ${hit.className || hit.tagName}`);
               }
+            }
+            window.scrollTo({ left: sx, top: sy, behavior: "instant" });
+            // F10: the chrome's hit areas (elementFromPoint, so a ::after extension counts) and the
+            // sortable header cells (the .dt-sort ::after fills its th).
+            // The contiguous run of pixels through the centre that still hits the control (an
+            // asymmetric ::after extension counts as long as the run is ≥ 40 px).
+            const hits = (el, x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+            const span = (el, cx, cy, dx, dy) => {
+              let n = hits(el, cx, cy) ? 1 : 0;
+              if (!n) return 0;
+              for (const s of [1, -1]) for (let i = 1; i < 40; i++) { if (!hits(el, cx + s * i * dx, cy + s * i * dy)) break; n++; }
+              return n;
+            };
+            const hitOk = (el) => {
+              const r = el.getBoundingClientRect();
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              return (r.height >= 40 || span(el, cx, cy, 0, 1) >= 40) && (r.width >= 40 || span(el, cx, cy, 1, 0) >= 40);
+            };
+            out.chromeSmall = [];
+            const topbar = document.querySelector(".topbar");
+            for (const el of topbar ? topbar.querySelectorAll("button, a[href]") : []) {
+              if (!vis(el) || hitOk(el)) continue;
+              const r = el.getBoundingClientRect();
+              out.chromeSmall.push(`${label(el)} (${Math.round(r.width)}×${Math.round(r.height)})`);
+            }
+            for (const el of content.querySelectorAll(".dt-table thead th > .dt-sort")) {
+              if (!vis(el)) continue;
+              const th = el.parentElement.getBoundingClientRect();
+              if (th.height < 39.5 || th.width < 39.5) out.chromeSmall.push(`sort header ${label(el)} (${Math.round(th.width)}×${Math.round(th.height)})`);
             }
             for (const el of content.querySelectorAll("input, select")) {
               if (!vis(el) || el.closest(".table-scroll, .dt, .data-table, .dt-table-wrap")) continue;
@@ -344,6 +397,22 @@ for (const width of WIDTHS) {
           add("P7 not-covered", "page", ph.covered.length === 0, ph.covered.join(" | "));
           add("F9 shell-covers", "foundation", ph.coveredByShell.length === 0, ph.coveredByShell.join(" | "));
           add("P8 fixed-width", "page", ph.fixedWide.length === 0, ph.fixedWide.join(" | "));
+          add("F10 chrome-tap", "foundation", ph.chromeSmall.length === 0, ph.chromeSmall.join(" | "));
+          // F11 — once per width: the bell's popover stays inside the viewport (§14).
+          if (!popoverChecked.has(width)) {
+            popoverChecked.add(width);
+            const bell = await page.$(".topbar .notif-bell-btn");
+            if (bell) {
+              try { await bell.click(); await page.waitForSelector(".notif-panel", { timeout: 4000 }); } catch { /* reported below */ }
+              const pr = await page.evaluate(() => {
+                const r = document.querySelector(".notif-panel")?.getBoundingClientRect();
+                return r ? { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), iw: innerWidth, ih: innerHeight } : null;
+              });
+              add("F11 popover-viewport", "foundation", !!pr && pr.l >= 0 && pr.r <= pr.iw && pr.t >= 0 && pr.b <= pr.ih,
+                pr ? `notif-panel ${pr.l}..${pr.r} × ${pr.t}..${pr.b} in ${pr.iw}×${pr.ih}` : "bell panel did not open");
+              await page.keyboard.press("Escape");
+            }
+          }
         }
       } catch (e) {
         add("F0 render", "foundation", false, `route did not render: ${String(e?.message || e).slice(0, 200)}`);

@@ -470,12 +470,14 @@ export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engi
 /** The three-part governance promise, rendered as a slim strip (used in the app shell). */
 export function GovernanceStrip() {
   return (
+    // On a phone the tails drop (styles.css) so the three promises fit one line without a hidden
+    // scroll: "AI · Humans · Deterministic figures" (each keeps its full sentence as a tooltip).
     <div className="gov-strip">
-      <span><b>AI</b> where it helps</span>
-      <span className="gsep" />
-      <span><b>Humans</b> where regulation demands</span>
-      <span className="gsep" />
-      <span><b>Deterministic figures</b> throughout</span>
+      <span title="AI where it helps"><b>AI</b><span className="gs-tail"> where it helps</span></span>
+      <span className="gsep" aria-hidden="true" />
+      <span title="Humans where regulation demands"><b>Humans</b><span className="gs-tail"> where regulation demands</span></span>
+      <span className="gsep" aria-hidden="true" />
+      <span title="Deterministic figures throughout"><b>Deterministic figures</b><span className="gs-tail"> throughout</span></span>
     </div>
   );
 }
@@ -691,6 +693,7 @@ function DataTableInner<T>({
     menuRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();   // claimed: a host dialog (trapDialog) leaves itself open
         e.stopPropagation();
         const trigger = menu === "cols" ? colsBtnRef.current : viewsBtnRef.current;
         setMenu(null);
@@ -1049,6 +1052,57 @@ function DataTableInner<T>({
   );
 }
 
+/* ---- dialog focus management shared by QuickCreate, Modal and the command palette ----
+   A stack keeps nested dialogs honest: only the TOPMOST traps Tab and answers Escape. Listeners
+   sit in the bubble phase on window, after React's root handlers and any document listener, so a
+   popup inside the dialog that claims Escape (preventDefault / stopPropagation) closes alone.
+   Initial focus goes to the first enabled field in the body, never the × close button. */
+const dialogStack: HTMLElement[] = [];
+const DIALOG_FOCUSABLE = 'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])';
+const DIALOG_FIRST_FIELD =
+  '.qc-body input:not([disabled]):not([type="hidden"]), .qc-body textarea:not([disabled]), .qc-body select:not([disabled])';
+export function trapDialog(
+  dlg: HTMLElement | null,
+  onEscape: () => void,
+  opts: { restoreFocus?: boolean; initial?: HTMLElement | null } = {},
+): () => void {
+  if (!dlg) return () => {};
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  dialogStack.push(dlg);
+  const focusables = () =>
+    Array.from(dlg.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE))
+      .filter((el) => !el.hasAttribute("disabled") && el.getClientRects().length > 0);
+  const start = opts.initial ?? dlg.querySelector<HTMLElement>(DIALOG_FIRST_FIELD) ?? focusables()[0];
+  start?.focus({ preventScroll: true });
+  const onKey = (e: KeyboardEvent) => {
+    if (dialogStack[dialogStack.length - 1] !== dlg) return;
+    if (e.key === "Escape") {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      onEscape();
+      return;
+    }
+    if (e.key === "Tab") {
+      const els = focusables();
+      if (els.length === 0) { e.preventDefault(); return; }
+      const first = els[0], last = els[els.length - 1];
+      const a = document.activeElement;
+      if (!a || !dlg.contains(a)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+      else if (e.shiftKey && a === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && a === last) { e.preventDefault(); first.focus(); }
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  return () => {
+    window.removeEventListener("keydown", onKey);
+    const i = dialogStack.lastIndexOf(dlg);
+    if (i >= 0) dialogStack.splice(i, 1);
+    if (opts.restoreFocus && opener && opener !== document.body && opener.isConnected) {
+      opener.focus({ preventScroll: true });
+    }
+  };
+}
+
 /* ============================================================================
    QuickCreate — a reusable "＋ Quick create" modal (gap #52). A compact,
    config-driven form rendered inside a focus-trapped, Escape-dismissable dialog.
@@ -1111,27 +1165,12 @@ export function QuickCreate({
     triggerRef.current?.focus();
   }, []);
 
-  // Move focus in, trap Tab within the dialog, and close on Escape while open.
+  // Move focus in (the first field, never the × button), trap Tab within the dialog, and close on
+  // Escape while open — in the BUBBLE phase on window, so an open DatePicker / EntityPicker /
+  // menu inside the dialog handles (and claims) its own Escape first. close() refocuses the trigger.
   useEffect(() => {
     if (!open) return;
-    const dlg = dialogRef.current;
-    const focusables = () =>
-      Array.from(dlg?.querySelectorAll<HTMLElement>(
-        'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])',
-      ) ?? []).filter((el) => !el.hasAttribute("disabled"));
-    focusables()[0]?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
-      if (e.key === "Tab") {
-        const els = focusables();
-        if (els.length === 0) return;
-        const first = els[0], last = els[els.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    return trapDialog(dialogRef.current, () => close(), { restoreFocus: false });
   }, [open, close]);
 
   const validate = (): boolean => {
@@ -1231,26 +1270,12 @@ export function Modal({ title, sub, onClose, wide, children, footer }: {
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const dlg = dialogRef.current;
-    const focusables = () =>
-      Array.from(dlg?.querySelectorAll<HTMLElement>(
-        'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])',
-      ) ?? []).filter((el) => !el.hasAttribute("disabled"));
-    focusables()[0]?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); return; }
-      if (e.key === "Tab") {
-        const els = focusables();
-        if (els.length === 0) return;
-        const first = els[0], last = els[els.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  // The callback lives in a ref and the effect runs ONCE: callers pass inline arrows
+  // (ConfirmDialog's onClose={() => onDone(null)}), and re-running the effect on every render
+  // re-focused the first control after each keystroke. Focus returns to the opener on close.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => trapDialog(dialogRef.current, () => onCloseRef.current(), { restoreFocus: true }), []);
   return (
     <div className="qc-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`qc-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
@@ -1276,8 +1301,25 @@ export function Tabs({ tabs, active, onChange }: {
   active: string;
   onChange: (key: string) => void;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  // Roving tabIndex needs the WAI-ARIA arrow keys, or the inactive tabs are unreachable from the
+  // keyboard: ←/→ move with wrap-around, Home/End jump to the ends; each move selects and focuses.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (tabs.length === 0) return;
+    const i = tabs.findIndex((t) => t.key === active);
+    let n = -1;
+    if (e.key === "ArrowRight") n = i < 0 ? 0 : (i + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") n = i < 0 ? tabs.length - 1 : (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") n = 0;
+    else if (e.key === "End") n = tabs.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    onChange(tabs[n].key);
+    const idx = n;
+    requestAnimationFrame(() => listRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')[idx]?.focus());
+  };
   return (
-    <div className="chip-row tabs" role="tablist" aria-label="Sections">
+    <div className="chip-row tabs" role="tablist" aria-label="Sections" ref={listRef} onKeyDown={onKeyDown}>
       {tabs.map((t) => (
         <button
           key={t.key} type="button" role="tab" id={`tab-${t.key}`}
@@ -1332,7 +1374,7 @@ export function InfoDot({ text, title, align = "left" }: { text: React.ReactNode
     const onDoc = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setPinned(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setPinned(false); setHovered(false); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setPinned(false); setHovered(false); } };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -1741,6 +1783,25 @@ export function DatePicker({
   const [focusISO, setFocusISO] = useState<string>(dpParse(value) ? value : todayISO);
   const wrapRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  // Keep the open calendar inside the viewport (§14): left where it is when it fits below the
+  // trigger, otherwise flipped above it, otherwise clamped to the viewport. Measured before paint
+  // and applied as a translate on the freshly-mounted popup (works for the absolute desktop popup
+  // and the fixed phone one alike).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const pop = popRef.current, wrap = wrapRef.current;
+    if (!pop || !wrap) return;
+    const r = pop.getBoundingClientRect();
+    const t = wrap.getBoundingClientRect();
+    const vh = window.innerHeight, pad = 8, gap = 6;
+    if (r.bottom <= vh - pad) return;
+    const aboveTop = t.top - gap - r.height;
+    const top = aboveTop >= pad ? aboveTop : Math.max(pad, vh - pad - r.height);
+    pop.style.transform = `translateY(${Math.round(top - r.top)}px)`;
+  }, [open]);
+  const closeAndReturn = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
 
   // Follow the value when it changes externally (form load / reset).
   useEffect(() => { const p = dpParse(value); if (p) setView({ y: p.y, m: p.m }); }, [value]);
@@ -1759,11 +1820,11 @@ export function DatePicker({
   useEffect(() => {
     if (!open || !gridRef.current) return;
     const el = gridRef.current.querySelector<HTMLButtonElement>(`button[data-iso="${focusISO}"]`);
-    el?.focus();
+    el?.focus({ preventScroll: true });
   }, [open, focusISO, view.y, view.m]);
 
   const outOfRange = (iso: string) => (!!min && iso < min) || (!!max && iso > max);
-  const commit = (iso: string) => { if (outOfRange(iso)) return; onChange(iso); setOpen(false); };
+  const commit = (iso: string) => { if (outOfRange(iso)) return; onChange(iso); closeAndReturn(); };
   const moveFocus = (deltaDays: number) => {
     const p = dpParse(focusISO);
     if (!p) return;
@@ -1780,8 +1841,14 @@ export function DatePicker({
       case "PageUp": e.preventDefault(); setView((v) => dpNormMonth(v.y, v.m - 1)); break;
       case "PageDown": e.preventDefault(); setView((v) => dpNormMonth(v.y, v.m + 1)); break;
       case "Enter": case " ": e.preventDefault(); commit(focusISO); break;
-      case "Escape": e.preventDefault(); setOpen(false); break;
     }
+  };
+  // Escape anywhere in the calendar closes ONLY the calendar (claimed, so a host dialog stays
+  // open) and returns focus to the trigger.
+  const onPopKey = (e: React.KeyboardEvent) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault(); e.stopPropagation();
+    closeAndReturn();
   };
   const openPopup = () => {
     if (disabled) return;
@@ -1804,6 +1871,7 @@ export function DatePicker({
   return (
     <div className={`datepicker${className ? ` ${className}` : ""}`} ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button" id={id} className="dp-trigger" aria-label={ariaLabel}
         aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={openPopup}
       >
@@ -1811,7 +1879,7 @@ export function DatePicker({
         <span className="dp-ico" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="dp-pop" role="dialog" aria-label={ariaLabel || "Choose a date"}>
+        <div className="dp-pop" role="dialog" aria-label={ariaLabel || "Choose a date"} ref={popRef} onKeyDown={onPopKey}>
           <div className="dp-head">
             <button type="button" className="dp-nav" aria-label="Previous year" onClick={() => setView((v) => dpNormMonth(v.y - 1, v.m))}>«</button>
             <button type="button" className="dp-nav" aria-label="Previous month" onClick={() => setView((v) => dpNormMonth(v.y, v.m - 1))}>‹</button>
@@ -1841,7 +1909,7 @@ export function DatePicker({
           </div>
           <div className="dp-foot">
             <button type="button" className="dp-quick" disabled={outOfRange(todayISO)} onClick={() => commit(todayISO)}>Today</button>
-            {value && <button type="button" className="dp-quick dp-clear" onClick={() => { onChange(""); setOpen(false); }}>Clear</button>}
+            {value && <button type="button" className="dp-quick dp-clear" onClick={() => { onChange(""); closeAndReturn(); }}>Clear</button>}
           </div>
         </div>
       )}
@@ -2443,7 +2511,7 @@ export function LoadingState({ label = "Loading", rows = 3 }: { label?: string; 
 export type RefusalKind = "sod" | "authority" | "capability";
 const CAPABILITY_OFF_TEXT = /\bAI capability\b[^.]*?\b(is disabled|disabled|switched off|is off)\b/i;
 const AUTHORITY_TEXT = /does not hold a role|not hold (a|the) (role|authority)|\(insufficient|insufficient (rank|authority)|needs one of|governance posture|FAIL-CLOSED|cannot be authori[sz]ed|ACTOR_ROLE directory|^\s*only the\b|can only be \w+ by (its|the)\b|through maker-checker|a checker (may|should|can)\b/i;
-const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (named )?(person|human|actor|user)|must (differ|be different)|differ(s|ent)? from the|cannot be the (raiser|proposer|author|submitter|owner|creator|confirmer|drafter|recorder|releaser|requester|maker|transferor|approver|ingest)|may not also|cannot also|someone other than the|(by|from) the \w+'s own (confirmer|maker|author|drafter|proposer|submitter)|who routed this deal|(second|third) (named )?human|cannot (approve|confirm|verify|decide|review|accept|apply|reject) (your|their|its) own|≠|!=/i;
+const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (named )?(person|human|actor|user)|must (differ|be different)|differ(s|ent)? from the|cannot be the (raiser|proposer|author|submitter|owner|creator|confirmer|drafter|recorder|releaser|requester|maker|transferor|approver|ingest)|may not also|cannot also|someone other than the|(by|from) the \w+'s own (confirmer|maker|author|drafter|proposer|submitter)|who routed this deal|(second|third) (named )?human|cannot (approve|confirm|verify|decide|review|accept|apply|reject) (your|their|its) own|already recorded an approval|≠|!=/i;
 
 export function classifyRefusal(message?: string | null): RefusalKind {
   const m = String(message ?? "");
@@ -2979,6 +3047,19 @@ const dealItem = (d: any, note?: string): EntityPickerItem => ({
   meta: note ? `${d.status ?? ""} · ${note}` : (d.status ?? undefined),
 });
 
+const dealStatusText = (d: any) => String(d?.status ?? "").replace(/_/g, " ");
+/**
+ * Why the active deal is outside a screen's deal filter. Only the sanctioned filter is about the
+ * deal's STATUS; any other filter (syndicated deals: the structure) is phrased neutrally, so the
+ * copy never blames a status that is not the reason.
+ */
+function ineligibleDealText(deal: any, filterLabel: string): React.ReactNode {
+  if (filterLabel === SANCTIONED_LABEL) {
+    return <><span className="ref">{deal.reference}</span> is {dealStatusText(deal)} — this screen works on {filterLabel}.</>;
+  }
+  return <><span className="ref">{deal.reference}</span> is not among the {filterLabel} — this screen works on {filterLabel}.</>;
+}
+
 /**
  * The one deal picker (contract §2.2): EntityPicker labelled "Deal" over every deal, recent first;
  * onChange → ctx.setDeal. Facts + Deal Workspace / Customer-360 links beside it. With `filter`, an
@@ -3021,9 +3102,7 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
       </div>
       {error && <DegradedNotice source="Deal list" error={error}>the picker cannot list deals</DegradedNotice>}
       {deal && !eligible && (
-        <Notice kind="warn">
-          <span className="ref">{deal.reference}</span> is {String(deal.status ?? "").replace(/_/g, " ")} — this screen works on {filterLabel ?? "eligible deals"}.
-        </Notice>
+        <Notice kind="warn">{ineligibleDealText(deal, filterLabel ?? "eligible deals")}</Notice>
       )}
     </div>
   );
@@ -3046,6 +3125,10 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
     return list;
   }, [counterparties, filter]);
   const value = cp ? String(cp.reference ?? cp.id) : (cpRef ?? null);
+  // An explicit counterparty that is not the active deal's is SAID so (the shell clears the
+  // explicit choice when the deal changes; one chosen afterwards may still differ on purpose).
+  const dealCp = deal?.counterpartyRef ? String(deal.counterpartyRef) : undefined;
+  const cpMismatch = !derivedFromDeal && !!value && !!dealCp && value !== dealCp && cpRef !== dealCp;
   return (
     <div className="cp-bar" data-cp={value ?? ""}>
       <div className="deal-bar-row">
@@ -3066,6 +3149,13 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
         )}
       </div>
       {error && <DegradedNotice source="Counterparty list" error={error}>the picker cannot list counterparties</DegradedNotice>}
+      {cpMismatch && deal && (
+        <Notice kind="warn">
+          Active deal <span className="ref">{deal.reference}</span> belongs to {deal.counterpartyName ?? <span className="ref">{dealCp}</span>}
+          {" "}— this screen shows <span className="ref">{value}</span>.{" "}
+          <Button kind="subtle" size="sm" onClick={() => ctx.setCounterparty(dealCp)}>Use its counterparty</Button>
+        </Notice>
+      )}
     </div>
   );
 }
@@ -3102,8 +3192,10 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
     return <LoadingState label={`Loading ${ref}`} />;
   }
   if (filter && !filter(deal)) {
-    return <EmptyState glyph="◴" title={`${ref} is ${String(deal.status ?? "").replace(/_/g, " ")}`}
-      sub={`This screen works on ${filterLabel ?? SANCTIONED_LABEL}. Pick one in the Deal picker above.`} />;
+    const lbl = filterLabel ?? SANCTIONED_LABEL;
+    return <EmptyState glyph="◴"
+      title={lbl === SANCTIONED_LABEL ? `${ref} is ${dealStatusText(deal)}` : `${ref} is not among the ${lbl}`}
+      sub={`This screen works on ${lbl}. Pick one in the Deal picker above.`} />;
   }
   return <>{children(ref, deal)}</>;
 }

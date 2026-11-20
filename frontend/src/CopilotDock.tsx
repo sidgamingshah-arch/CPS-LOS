@@ -109,6 +109,20 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  // Focus follows the user's own open / minimise (never on a reload that restores an open dock):
+  // opening moves focus into the question field (the dock is last in DOM order, so a keyboard user
+  // would otherwise tab through the whole page); minimising returns it to the re-mounted launcher.
+  const focusMove = useRef<"input" | "fab" | null>(null);
+  const openDock = () => { focusMove.current = "input"; setOpen(true); };
+  const closeDock = () => { focusMove.current = "fab"; setOpen(false); };
+  useEffect(() => {
+    const m = focusMove.current;
+    focusMove.current = null;
+    if (m === "input" && open) inputRef.current?.focus();
+    else if (m === "fab" && !open) fabRef.current?.focus();
+  }, [open]);
 
   // Persist open/closed (best-effort) so the dock keeps its state across reloads.
   useEffect(() => { lsSet("helix.copilot.dock", open ? "open" : "closed"); }, [open]);
@@ -147,9 +161,9 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   // Collapsed → a single floating launcher (FAB) in the bottom-right corner.
   if (!open) {
     return (
-      <button className={`copilot-fab${tint}`} aria-label="Open Credit Intel" data-provider={live ? "live" : "none"}
+      <button ref={fabRef} className={`copilot-fab${tint}`} aria-label="Open Credit Intel" data-provider={live ? "live" : "none"}
         title={live ? "Credit Intel — grounded, non-binding assistant" : "Credit Intel — grounded, non-binding; no model provider is configured"}
-        onClick={() => setOpen(true)}>
+        onClick={openDock}>
         <span className="copilot-fab-glyph" aria-hidden="true">✦</span>
         <span className="copilot-fab-label">Credit Intel</span>
       </button>
@@ -157,12 +171,16 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   }
 
   return (
-    <div className={`copilot-dock${tint}`} role="dialog" aria-label="Credit Intel chat" data-provider={live ? "live" : "none"}>
+    <div className={`copilot-dock${tint}`} role="dialog" aria-label="Credit Intel chat" data-provider={live ? "live" : "none"}
+      onKeyDown={(e) => {
+        // Escape minimises (unless something inside claimed it) and returns focus to the launcher.
+        if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); closeDock(); }
+      }}>
       <div className="copilot-dock-head">
         <div className="cd-title">
           <span className="cd-name">CREDIT INTEL</span>
         </div>
-        <button className="cd-close" aria-label="Minimise Credit Intel" title="Minimise" onClick={() => setOpen(false)}>×</button>
+        <button className="cd-close" aria-label="Minimise Credit Intel" title="Minimise" onClick={closeDock}>×</button>
       </div>
 
       <div className="copilot-dock-sub">
@@ -197,6 +215,7 @@ export default function CopilotDock({ reference }: { reference?: string }) {
 
       <div className="copilot-dock-input">
         <input
+          ref={inputRef}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && ask()}

@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AppContext, canOpen, buildHash, parseHash, isFilterShaped,
+  AppContext, canOpen, cannotOpenReason, buildHash, parseHash, isFilterShaped,
   type AppCtx, type NavOpts, type NotifyKind,
 } from "./app-context";
 import { auth, governance, llm, LLM_CHANGED_EVENT, masters, origination, setAuthToken } from "./api";
 import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
-  type RoleWorkspaceMap,
+  type RoleWorkspaceMap, type Workspace,
 } from "./role-scope";
 import { SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta } from "./screens";
 import {
   Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, type ToastMsg,
+  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, trapDialog, type ToastMsg,
 } from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
@@ -292,6 +292,13 @@ function InternalApp() {
   const [focus, setFocus] = useState<string | undefined>(boot.focus);
   const [focusSeq, setFocusSeq] = useState(boot.focus ? 1 : 0);
   const [cp, setCp] = useState<string | undefined>(boot.cp);
+  // Mirror of the active deal for the stable nav/setDeal callbacks: a CHANGE of deal clears an
+  // explicit counterparty (unless the same call names one), so counterparty-scoped screens
+  // re-derive it from the new deal instead of silently keeping the previous deal's borrower.
+  const refNow = useRef<string | undefined>(boot.ref);
+  refNow.current = ref;
+  // The identity's scope for the stable nav() guard (set once the workspace resolves, below).
+  const scopeRef = useRef<Pick<AppCtx, "aiEnabled"> & { workspace?: Workspace }>({ aiEnabled: {} });
   const [recentDeals, setRecentDeals] = useState<string[]>(() => {
     try { const v = JSON.parse(lsGet("helix.recentDeals", "[]")); return Array.isArray(v) ? v.slice(0, RECENT_MAX) : []; } catch { return []; }
   });
@@ -431,14 +438,28 @@ function InternalApp() {
       rr = undefined;
     }
     const known = isScreen(v);
+    // Role-scope / capability guard: an out-of-scope target (a palette recent, a bell item, a
+    // helix:navigate) is REFUSED with the reason, never silently bounced to the landing screen.
+    const scope = scopeRef.current;
+    if (known && !canOpen(v, scope)) {
+      const m = screenMeta(v);
+      const capOff = !!(m?.wholeAi && m.aiCapability && scope.aiEnabled[m.aiCapability] === false);
+      notify(cannotOpenReason(v, scope), capOff ? "capability" : "authority");
+      return;
+    }
     setView(known ? v : "notfound");
     setUnknownKey(known ? undefined : v);
-    if (rr !== undefined) setRef(rr || undefined);
+    if (rr !== undefined) {
+      const next = rr || undefined;
+      if (next !== refNow.current && o.cp === undefined) setCp(undefined);
+      refNow.current = next;
+      setRef(next);
+    }
     setFilterState(o.filter || undefined);
     if (o.focus) { setFocus(o.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
     if (o.cp !== undefined) setCp(o.cp || undefined);
     setNavOpen(false); // close the mobile drawer on navigation
-  }, []);
+  }, [notify]);
 
   const setDeal = useCallback((r?: string) => {
     if (r && isFilterShaped(r)) {
@@ -446,7 +467,10 @@ function InternalApp() {
       console.warn(`[ui-contract] setDeal("${r}") is a filter, not a deal — ignored`);
       return;
     }
-    setRef(r || undefined);
+    const next = r || undefined;
+    if (next !== refNow.current) setCp(undefined);   // re-derive the counterparty from the new deal
+    refNow.current = next;
+    setRef(next);
     ensureDealInCache(r);
   }, []);
   const setCounterparty = useCallback((c?: string) => setCp(c || undefined), []);
@@ -482,7 +506,11 @@ function InternalApp() {
       lastUrlView.current = v; // the URL already shows this view — canonicalise with replace, never push
       setView(v);
       setUnknownKey(known ? undefined : h.view);
-      if (rr) setRef(rr);
+      if (rr) {
+        if (rr !== refNow.current && !h.cp) setCp(undefined);
+        refNow.current = rr;
+        setRef(rr);
+      }
       setFilterState(f);
       if (h.focus) { setFocus(h.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
       if (h.cp) setCp(h.cp);
@@ -596,6 +624,19 @@ function InternalApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // The mobile drawer behaves as a modal while open: focus moves to the active nav item, Tab
+  // stays inside it, and Escape closes it and returns focus to the hamburger (§14). Closed, it is
+  // visibility:hidden (styles.css), so its off-screen links leave the tab order.
+  const hamburgerRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!navOpen) return;
+    const hb = hamburgerRef.current, side = sidebarRef.current;
+    if (!hb || !side || getComputedStyle(hb).display === "none") return;
+    const initial = side.querySelector<HTMLElement>(".nav-item.active") ?? side.querySelector<HTMLElement>(".nav-item, .nav-group-title");
+    return trapDialog(side, () => { setNavOpen(false); hamburgerRef.current?.focus(); }, { initial });
+  }, [navOpen]);
+
   // On view change, move focus to the main region (skipped on first mount; preventScroll).
   useEffect(() => {
     if (!didMountRef.current) { didMountRef.current = true; return; }
@@ -607,6 +648,8 @@ function InternalApp() {
     () => resolveWorkspace(actor, roles, roleWorkspace),
     [actor, roles, roleWorkspace],
   );
+  scopeRef.current = { aiEnabled, workspace };
+  const canOpenView = useCallback((v: string) => canOpen(v, { aiEnabled, workspace }), [aiEnabled, workspace]);
 
   // Guard: a role-scoped user on a nav screen outside their scope bounces to their landing. Never
   // fires for see-all identities; always-allowed screens (scopeGroup Overview) and non-nav routes
@@ -668,8 +711,8 @@ function InternalApp() {
     <AppContext.Provider value={ctx}>
       <div className={`app${navOpen ? " nav-open" : ""}${railCollapsed ? " rail-collapsed" : ""}`}>
         <a href="#main" className="skip-link" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to content</a>
-        <div className="scrim" onClick={() => setNavOpen(false)} />
-        <aside className="sidebar">
+        <div className="scrim" onClick={() => { setNavOpen(false); hamburgerRef.current?.focus(); }} />
+        <aside className="sidebar" id="app-sidebar" ref={sidebarRef}>
           <div className="brand">
             <div className="logo">Heli<span>x</span></div>
             <div className="tag">Governed AI for Wholesale Credit</div>
@@ -737,7 +780,8 @@ function InternalApp() {
         <main className="main" id="main" tabIndex={-1} ref={mainRef}>
           <header className="topbar">
             <div className="topbar-left">
-              <button className="hamburger" aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>≡</button>
+              <button ref={hamburgerRef} className="hamburger" aria-label="Toggle navigation"
+                aria-expanded={navOpen} aria-controls="app-sidebar" onClick={() => setNavOpen((o) => !o)}>≡</button>
               <nav className="crumbs" aria-label="Breadcrumb">
                 <span className="crumb-group">{meta?.group ?? "Overview"}</span>
                 <span className="crumb-sep" aria-hidden="true">›</span>
@@ -794,7 +838,8 @@ function InternalApp() {
           </div>
         </main>
       </div>
-      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav} />
+      <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav}
+        canOpen={canOpenView} />
       {/* Credit Intel is the one wholly-AI capability (contract §3.7): its launcher follows the same
           gate as its nav entry, so switching `copilot` off on AI Governance removes it everywhere —
           not only from the sidebar. Hidden on the Credit Intel screen itself. */}

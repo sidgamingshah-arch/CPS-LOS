@@ -864,10 +864,30 @@ function chains(S) {
       const bell = p.locator(".topbar .notif-bell-btn").first();
       try { await bell.waitFor({ state: "visible", timeout: 8000 }); } catch { return null; }
       await bell.click();
-      const item = p.locator(".notif-panel .notif-item").first();
-      try { await item.waitFor({ state: "visible", timeout: 8000 }); } catch { return null; }
+      const any = p.locator(".notif-panel .notif-item").first();
+      try { await any.waitFor({ state: "visible", timeout: 8000 }); } catch { return null; }
+      // Prefer an item the bell ROUTES (its screen is openable for rm.user). An item whose resolver
+      // and the Notifications outbox are both outside the persona's scope is read IN PLACE: it must
+      // expand, keep the panel open and write no navigation (it used to bounce to the landing).
+      const routed = p.locator('.notif-panel .notif-item[data-inplace="0"]').first();
+      const item = (await routed.count()) ? routed : any;
       const text = ((await item.textContent()) || "").trim().slice(0, 60);
       const before = await navMark(p);
+      if ((await item.getAttribute("data-inplace")) === "1") {
+        const hash = await p.evaluate(() => location.hash);
+        await item.click();
+        await p.waitForTimeout(600);
+        const st = await p.evaluate((n) => ({
+          expanded: document.querySelector('.notif-panel .notif-item[aria-expanded="true"] .notif-item-detail') != null,
+          panel: !!document.querySelector(".notif-panel"), hash: location.hash,
+          navs: window.__navlog.slice(n).filter((e) => e.k !== "hashchange").length,
+        }), before);
+        if (!st.expanded || !st.panel || st.navs > 0 || st.hash !== hash) {
+          throw new Error(`in-place bell item misbehaved: ${JSON.stringify(st)}`);
+        }
+        await p.keyboard.press("Escape");
+        return { href: decodeURIComponent(hash), text: `in place (no openable screen): ${text}` };
+      }
       await item.click();
       // The item is a button: its emitted route IS the navigation it wrote.
       const u = await p.waitForFunction((n) => window.__navlog.slice(n).find((e) => e.k !== "hashchange")?.u ?? null, before, { timeout: 8000 })

@@ -177,9 +177,11 @@ h1, h2, h3, h4 { margin: 0 0 .4rem; font-weight: 600; letter-spacing: -0.02em; c
 @media (max-width: 980px) {
   .sidebar {
     position: fixed; top: 0; left: 0; transform: translateX(-100%);
-    transition: transform .2s ease; box-shadow: var(--shadow-hover);
+    /* Closed, the drawer is also visibility:hidden (after the slide) so its off-screen links leave
+       the tab order and the accessibility tree; open, it is visible at once. */
+    visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; box-shadow: var(--shadow-hover);
   }
-  .app.nav-open .sidebar { transform: translateX(0); }
+  .app.nav-open .sidebar { transform: translateX(0); visibility: visible; transition: transform .2s ease; }
   .app.nav-open .scrim {
     display: block; position: fixed; inset: 0; background: rgba(4,46,57,.4); z-index: 35;
   }
@@ -836,7 +838,8 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
   min-width: 200px; max-width: 320px; flex: 1 1 220px;
   transition: background .12s ease, border-color .12s ease;
 }
-.dt-search:focus-within { background: var(--canvas); border-color: var(--hairline); }
+/* A real focus ring (WCAG 2.4.7): the input inside suppresses its own, so the pill carries it. */
+.dt-search:focus-within { background: var(--canvas); border-color: var(--ocean-8); box-shadow: 0 0 0 3px var(--light-blue-soft); }
 .dt-search .dt-search-ico { color: var(--muted); font-size: 14px; flex: 0 0 auto; }
 .dt-search .dt-search-input {
   flex: 1; min-width: 0; width: auto; border: 0; padding: 0; background: transparent;
@@ -900,6 +903,10 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
 .dt-sort.active { color: var(--ocean-8); }
 .dt-sort-arrow { font-size: 9px; }
 .dt-table th.num .dt-sort { justify-content: flex-end; width: 100%; }
+/* The sort button's hit area is its whole header cell (the label alone can be 8 × 14 px): the th
+   is the containing block and the ::after fills it. The th holds nothing else to cover. */
+.dt-table thead th { position: relative; }
+.dt-sort::after { content: ""; position: absolute; inset: 0; }
 
 /* per-column filter row */
 .dt-filter-row th { padding-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }
@@ -985,6 +992,12 @@ tr.inline-panel-row > td { padding: 6px 6px 10px; }
 .notif-item-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
 .notif-item-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
 .notif-item-time { white-space: nowrap; }
+/* A bell item whose screen this identity cannot open is read in place. */
+.notif-item-detail {
+  display: flex; flex-direction: column; gap: 4px; margin-top: 4px; font-size: 12px; color: var(--body);
+  line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
+}
+.notif-item-note { font-size: 11px; color: var(--muted); }
 .notif-panel-foot { padding: 10px 14px; border-top: 1px solid var(--hairline-soft); text-align: center; }
 .notif-viewall {
   background: none; border: none; color: var(--ocean-8); font-size: 12px; font-weight: 600; cursor: pointer;
@@ -1739,6 +1752,9 @@ tr.dt-row-selected td {
 .qc-close {
   border: 0; background: transparent; color: var(--muted); font-size: 22px; line-height: 1;
   cursor: pointer; padding: 0 4px; border-radius: var(--r-sm);
+  /* a 40 × 40 tap target (§14); the negative margin keeps the header's visual rhythm */
+  min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  margin: -8px -8px 0 0; flex: 0 0 auto;
 }
 .qc-close:hover { color: var(--ink); background: var(--surface-strong); }
 .qc-body { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
@@ -1751,6 +1767,8 @@ tr.dt-row-selected td {
    RichText markdown editor + MarkdownView (gap #58) — XSS-safe, no dependency.
    ============================================================================ */
 .rt { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); overflow: hidden; }
+/* The textarea suppresses its own ring (it sits flush in the frame), so the frame carries focus. */
+.rt:focus-within { border-color: var(--ocean-8); box-shadow: 0 0 0 3px var(--light-blue-soft); }
 .rt.disabled { opacity: .7; }
 .rt-toolbar {
   display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
@@ -2728,6 +2746,14 @@ button.topsearch {
   .crumbs { order: 2; flex: 1 1 0; }
   .topbar-right { order: 3; gap: 6px; flex: 0 0 auto; }
   .deal-chip { order: 4; flex: 1 1 100%; max-width: none; min-width: 0; padding: 3px 10px; font-size: 11.5px; }
+  /* The chip keeps its compact 20 px look (the chrome budget is 120 px), but its HIT AREA is 40 px:
+     6 px up (exactly the row gap — never over the first row's buttons) and 15 px down. */
+  .deal-chip { position: relative; }
+  .deal-chip::after { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -15px; }
+  /* The bell's popover spans the viewport width instead of hanging off the bell's right edge
+     (which pushed 50 px of it past the left edge at 390 — §14). */
+  .notif-panel { position: fixed; top: 58px; left: 12px; right: 12px; width: auto; max-width: none; }
+  .notif-list { max-height: calc(100vh - 170px); }
   .topbar-triad { display: none; }
   .crumb-group, .crumb-sep { display: none; }
   .crumb-screen { font-size: 15px; flex: 0 1 auto; min-width: 0; max-width: none; }
@@ -2735,6 +2761,7 @@ button.topsearch {
   .topbar-actor .cmdk-btn { padding: 7px 10px; }
   .gov-strip { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; padding: 6px 12px; scrollbar-width: none; }
   .gov-strip::-webkit-scrollbar { display: none; }
+  .gov-strip .gs-tail { display: none; }   /* "AI · Humans · Deterministic figures" — fits, nothing clipped */
   .topbar-right button.topsearch { flex: 0 0 40px; width: 40px; min-width: 40px; max-width: 40px; height: 40px; justify-content: center; padding: 0; }
 }
 
@@ -2755,6 +2782,12 @@ button.topsearch {
 /* ---- Cockpit sticky decision bar is not sticky on a phone (§14) ---- */
 @media (max-width: 640px) {
   .dc-actionbar { position: static; }
+  /* below-the-fold tap targets the full-page sweep found (§14, P6): Report Builder's add-to-zone
+     chips and the config-form move / remove buttons (Model / Formula / Form builders) */
+  .rb-add { min-height: 40px; padding: 8px 12px; font-size: 12px; }
+  .rb-field-add { flex-wrap: wrap; gap: 6px; }
+  .cfgform-move, .cfgform-del { width: 40px; height: 40px; }
+  .rb-x { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
   .rb-palette, .rb-zones { max-width: 100%; min-width: 0; }
   .rb-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2797,13 +2830,17 @@ button.topsearch {
   .page-header.banner .info-dot::before { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.24); }
 
   .entity-picker-trigger, .dp-trigger { min-height: 40px; }
+  .hamburger { width: 40px; height: 40px; }
+  /* a sortable header cell is ≥ 40 × 40 (its button's ::after fills the cell) */
+  .dt-table thead th:has(> .dt-sort) { height: 40px; min-width: 40px; }
   .chip-toggle { min-height: 40px; display: inline-flex; align-items: center; padding: 6px 12px; }
   .rt-tb-btn { min-height: 40px; min-width: 40px; }
   .multifile-clear { min-height: 40px; }
   a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
   a.navlink-chip { min-height: 40px; padding: 4px 14px; }
   .deal-bar a.navlink, .cp-bar a.navlink, .empty-action a.navlink, .governed-chip a.navlink, .rerate-row a.navlink,
-  .page-header .ph-actions a.navlink, .page-header .ph-status a.navlink, .refusal a.navlink {
+  .page-header .ph-actions a.navlink, .page-header .ph-status a.navlink, .refusal a.navlink,
+  .kv > .v > a.navlink /* a KeyValue value that IS a link (SubjectLink / NavLink) — standalone, not in a sentence */ {
     display: inline-flex; align-items: center; min-height: 40px;
   }
 }

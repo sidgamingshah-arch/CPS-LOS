@@ -290,7 +290,10 @@ const ROUTES: Record<string, RouteRule> = {
   QUERY: { view: "home", focus: "query" },
   QUERY_THREAD: { view: "home", focus: "query" },
   DOCUMENT: { view: "docintel", focus: "doc", deal: true },
-  STORED_DOCUMENT: { view: "docintel", focus: "doc", deal: true },
+  // STORED_DOCUMENT is deliberately NOT routed: it is the per-service DMS StoredDocument
+  // (helix-common), whose ids are a separate id space per service — `doc:<id>` on Document
+  // Intelligence would select an unrelated origination Document with the same number. It renders
+  // as plain text until a screen resolves (service, id) itself.
   GENERATED_DOC: { view: "docgen", focus: "doc", deal: true },
   GENERATED_DOCUMENT: { view: "docgen", focus: "doc", deal: true },
   DOC_CHAIN: { view: "docversions", focus: "chain", deal: true },
