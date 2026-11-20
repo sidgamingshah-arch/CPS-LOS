@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { audit, config, fmt, origination, spreadExport } from "../api";
 import { useApp } from "../app-context";
-import { sodReason } from "../authz";
+import { sameActor } from "../authz";
 import {
   type AskSpec, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState,
   ErrorState, FallbackBadge, GateButton, GovFlow, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel,
@@ -123,15 +123,15 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
 
   // Confirm spread pre-check (contract §7.4): the maker of the latest version and anyone who
   // overrode a cell standing on it are refused by the server; say so before the click.
-  const confirmBlock: string | null = simulated
-    ? "Demo data cannot become a spread of record"
-    : (latest && sodReason(ctx.actor, {
-        maker: latest.maker, rule: "MAKER ≠ CHECKER",
-        makerRole: latest.source === "FINEXTRACT" ? `adopter of the FinExtract batch behind spread version ${latest.versionNo}` : `maker of spread version ${latest.versionNo}`,
-      }))
-      ?? (overriders.some((o) => o.toLowerCase() === ctx.actor.toLowerCase())
-        ? sodReason(ctx.actor, { maker: ctx.actor, rule: "MAKER ≠ CHECKER", makerRole: "author of a cell override on this spread" })
-        : null);
+  const latestBlock: string | null = latest && sameActor(ctx.actor, latest.maker)
+    ? (latest.source === "FINEXTRACT"
+      ? `You (${ctx.actor}) adopted the FinExtract batch behind spread version ${latest.versionNo} — a different person must confirm it (SoD · ADOPTER ≠ CONFIRMER)`
+      : `You (${ctx.actor}) entered spread version ${latest.versionNo} — a different person must confirm it (SoD · MAKER ≠ CHECKER)`)
+    : null;
+  const overrideBlock: string | null = overriders.some((o) => sameActor(o, ctx.actor))
+    ? `You (${ctx.actor}) overrode a cell on this spread — a different person must confirm it (SoD · MAKER ≠ CHECKER)`
+    : null;
+  const confirmBlock: string | null = simulated ? "Demo data cannot become a spread of record" : latestBlock ?? overrideBlock;
 
   const reloadAll = () => { analysis.reload(); trail.reload(); };
   const dropDraft = (id: number) => setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
@@ -383,7 +383,9 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                                   title={`${c.sourceDocument || "—"}${c.sourcePage ? " · " + c.sourcePage : ""}`}
                                   onChange={(e) => { const val = e.target.value; setDrafts((d) => ({ ...d, [c.id]: val })); }}
                                   onKeyDown={(e) => {
-                                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                                    // preventDefault: the Enter must not fall through to the override
+                                    // dialog that the blur opens (it would activate its focused button).
+                                    if (e.key === "Enter") { e.preventDefault(); (e.currentTarget as HTMLInputElement).blur(); }
                                     if (e.key === "Escape") dropDraft(c.id);
                                   }}
                                   onBlur={() => { void commitCell(c, p); }} />
