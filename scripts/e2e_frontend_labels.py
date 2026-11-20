@@ -524,7 +524,13 @@ check("the deterministic lane is in use on the corrected screens",
       len(lane_users) >= 8, f"only {len(lane_users)} page(s) use it: {sorted(lane_users)}")
 # ...and the AI lane must still be in use somewhere, so the correction did not simply erase the
 # AI vocabulary from the product.
-ai_users = [rel for rel, src in FILES.items() if "<AiBadge" in src]
+# Since the UI contract, an AI mark is expressed per object: an <AiBadge>, a ProvenanceBadge /
+# GovFlow / GovSplit / ExplainCard driven by the object's OWN flag (modelDrafted={x.llmDrafted},
+# never a literal), or a ModuleFlow fed the module's own modelCalled. Any of those counts; a bare
+# literal does not, so erasing the AI vocabulary (or faking it) still fails here.
+_ai_flag = re.compile(r"(?:ProvenanceBadge|GovFlow|GovSplit|ExplainCard)[^>]*?modelDrafted=\{(?!true\}|false\}|undefined\})[^}]+\}")
+ai_users = [rel for rel, src in FILES.items()
+            if "<AiBadge" in src or "<ModuleFlow" in src or _ai_flag.search(src)]
 check("the AI lane is still in use where a model genuinely acts",
       len(ai_users) >= 4, f"only {len(ai_users)} page(s) still badge AI: {sorted(ai_users)}")
 # ProvenanceBadge is the D7 answer: a chip that follows the object and has an explicit UNKNOWN

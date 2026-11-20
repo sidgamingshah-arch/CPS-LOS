@@ -216,6 +216,7 @@ function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
             <div key={k} className="anx-section">
               <div className="anx-sec-label">
                 <span className="lbl">{label}</span>
+                {/* ui-contract: allow ai-badge-needs-reason — observed this session: the server fills an empty section only when a model returned text (no deterministic fallback on this path); otherwise NOT STATED */}
                 {aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" /> : hasText ? <ProvenanceBadge modelDrafted={undefined} /> : null}
               </div>
               <RichText rows={4} disabled={!canEdit} value={edits[k] ?? ""} ariaLabel={label}
