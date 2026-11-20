@@ -292,7 +292,7 @@ export function ExplainCard({
     hasCitations || e.whatIf != null || e.method != null || children != null;
 
   return (
-    <section className={`xai-card${compact ? " xai-compact" : ""}`}>
+    <section className={`xai-card lane-${modelDrafted === true ? "ai" : modelDrafted === false ? "det" : "unstated"}${compact ? " xai-compact" : ""}`}>
       <div className="xai-head">
         <div className="xai-title-wrap">
           <h4 className="xai-title">{title}</h4>

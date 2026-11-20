@@ -1519,6 +1519,10 @@ button.btn.small { padding: 3px 10px; font-size: 12px; }
   margin: 10px 0;
 }
 .xai-card.xai-compact { padding: 12px 14px; }
+/* The tint follows the card's lane (contract §10.1: no --ai on a non-AI output). An AI card keeps the
+   purple rule above; a deterministic one takes --det; an unstated one is neutral. */
+.xai-card.lane-det { border-left-color: var(--det); background: linear-gradient(180deg, var(--det-soft), var(--canvas) 62%); }
+.xai-card.lane-unstated { border-left-color: var(--hairline); background: var(--canvas); }
 .xai-head {
   display: flex; align-items: flex-start; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; margin-bottom: 10px;

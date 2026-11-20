@@ -330,6 +330,7 @@ function InternalApp() {
   // Guards the one-shot boot token validation so it can never re-fire into a loop.
   const bootTokenCheckedRef = useRef(false);
   // The view the URL last reflected — a change pushes history, anything else replaces.
+  const [hashSeq, setHashSeq] = useState(0);
   const lastUrlView = useRef<string | null>(null);
 
   const loadAi = useCallback(async () => {
@@ -485,6 +486,10 @@ function InternalApp() {
       setFilterState(f);
       if (h.focus) { setFocus(h.focus); setFocusSeq((s) => s + 1); } else setFocus(undefined);
       if (h.cp) setCp(h.cp);
+      // A hash that names the current view without its deal (#/risklab/<ref> -> #/risklab) changes no
+      // state above, so the URL-sync effect would not re-run and the address bar would keep the
+      // deal-less hash. Bump a counter so the effect canonicalises it (replace, never push).
+      setHashSeq((n) => n + 1);
     };
     window.addEventListener("popstate", onPop);
     window.addEventListener("hashchange", onPop);
@@ -504,7 +509,7 @@ function InternalApp() {
       else window.history.replaceState(null, "", url);
     }
     lastUrlView.current = view;
-  }, [token, view, unknownKey, ref, filter, focus, cp]);
+  }, [token, view, unknownKey, ref, filter, focus, cp, hashSeq]);
 
   // Record recent deals (most recent first, max 8).
   useEffect(() => {
