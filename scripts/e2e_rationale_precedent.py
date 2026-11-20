@@ -75,11 +75,18 @@ set for each subject is exactly this run's rows and the matched counts can be as
 than as lower bounds.
 
 ONE shared-config change, for the committee-vote column: the shipped DOA_MATRIX flags no tier as a
-committee tier, so `castCommitteeVote` is unreachable and no CommitteeVote row can exist. The fixture
-therefore authors a committee-flagged DOA_MATRIX (the same maker-checker path e2e_decisioning uses),
-casts the votes, and restores the original payload in a `finally` -- and asserts the restoration. The
-window is opened AFTER every other fixture deal is already decided and closed before the first
-assertion, so no other deal in this suite is routed while a committee tier is live.
+committee tier. Since the committee-class invariant (P0-3a) a CREDIT_COMMITTEE / BOARD_COMMITTEE route
+is a committee whatever the pack says, so the committee fixture would convene without it -- but the
+fixture still authors a committee-flagged DOA_MATRIX (the same maker-checker path e2e_decisioning
+uses), pinning quorum 2 explicitly, casts the votes, and restores the original payload in a `finally`
+-- and asserts the restoration. The window is opened AFTER every other fixture deal is already decided
+and closed before the first assertion, so no other deal in this suite is routed while it is live. A
+control whose attributes land it on a committee-class tier (the distressed GRADE control, the
+AE-CBUAE control) is decided by two distinct members (see record_decision).
+
+MAJORS U5 additions: an ALIAS-authored candidate is retrieved for a CANONICAL-authored subject (the
+candidate side of the vocabulary match), and a committee peer whose BOTH voters recorded rationale
+quotes each vote with a citation naming ITS OWN workflow-service workflow_approvals#<id>.
 """
 import copy
 import json
@@ -101,6 +108,8 @@ SECTOR_THIN = f"PRCTHIN{STAMP}"      # the second subject, used to walk the suff
 SECTOR_OTHER = f"PRCOTHR{STAMP}"     # the SECTOR_MISMATCH control's own sector
 SECTOR_ALIAS = f"PRCALIA{STAMP}"     # the alias-vs-canonical facility-type subject and its peers
 SECTOR_CMTE = f"PRCCMTE{STAMP}"      # the committee-decided subject and its committee-voted peer
+SECTOR_CMTE2 = f"PRCCMT2{STAMP}"     # a committee peer whose BOTH voters recorded rationale
+SECTOR_ALIAS2 = f"PRCALI2{STAMP}"    # a canonical-authored subject and its ALIAS-authored candidate
 
 BASE_AMOUNT = 120_000_000.0          # inside the CREDIT_OFFICER band of the seeded DOA_MATRIX
 DECIDER = "credit.officer.bot"       # seeded with CREDIT_OFFICER + CREDIT_COMMITTEE + BOARD_COMMITTEE
@@ -241,19 +250,43 @@ def route(ref):
     return must(*call("POST", f"/decision/api/decisions/{ref}/route", actor=ROUTER), f"route {ref}")
 
 
+COMMITTEE_SECOND = "cro"   # the second distinct member when a control lands on a committee-class tier
+
+
 def record_decision(ref, rationale, conditions=None, outcome="APPROVE", actor=DECIDER,
-                    role="CREDIT_OFFICER"):
+                    role="CREDIT_OFFICER", single_vote=False):
     """Record the decision on an ALREADY-ROUTED deal. This is where `decidedAt` is stamped.
 
     Split from `route` on purpose: the row id is assigned at route time and decidedAt at decide
     time, so routing a batch and then deciding it in a different order is the only way to make the
     declared decidedAt-desc ordering differ from decision-id-desc -- i.e. the only way the ordering
-    assertion in section C can fail when the sort is deleted."""
+    assertion in section C can fail when the sort is deleted.
+
+    COMMITTEE-AWARE (P0-3a). A control whose attributes land it on a committee-class tier (the
+    distressed GRADE control routes BOARD_COMMITTEE; the AE-CBUAE control's 120M is above that pack's
+    CREDIT_OFFICER band) is a COMMITTEE, so one /decide leaves it PENDING -- and an undecided row
+    would fail NOT_DECIDED as well, turning a single-criterion control into a double exclusion. Such a
+    deal is decided by `actor` and then a second distinct member, both casting the same body.
+    `single_vote=True` casts exactly one vote (the committee sub-fixture drives its votes itself)."""
     body = {"outcome": outcome, "role": role}
     if rationale is not None:
         body["rationale"] = rationale
     if conditions:
         body["conditions"] = conditions
+    if not single_vote:
+        st, cur = call("GET", f"/decision/api/decisions/{ref}")
+        cur = must(st, cur, f"decision {ref}")
+        if cur.get("committeeMode"):
+            body["role"] = cur.get("requiredAuthority")
+            d = cur
+            for member in [actor, COMMITTEE_SECOND]:
+                if member == ROUTER:
+                    continue
+                st, d = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=member)
+                d = must(st, d, f"committee vote {ref} ({member})")
+                if d.get("status") == "DECIDED":
+                    break
+            return d
     st, d = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=actor)
     return must(st, d, f"decide {ref}")
 
@@ -416,6 +449,16 @@ if len(DISTINCT_PAIRS) >= 2:
     print(f"    facility vocabulary: {ALIAS_TYPE}->{ALIAS_CANONICAL} (must match), "
           f"{OTHER_ALIAS_TYPE}->{OTHER_CANONICAL} (must not)")
 
+# ---- the REVERSE direction (MAJORS U5): an ALIAS-authored CANDIDATE meets a CANONICAL subject -------
+# The pair above proves the subject side is canonicalised. This proves the CANDIDATE side is too: the
+# decided row is authored with the alias form, the subject with its canonical form. Its own sector, so
+# the alias subject's matched == 1 above is unaffected.
+ALIAS2_SUBJECT = ALIAS2_PEER = None
+if ALIAS_TYPE is not None:
+    ALIAS2_SUBJECT, _ = make_deal("AL2S", sector=SECTOR_ALIAS2, facility=ALIAS_CANONICAL)
+    ALIAS2_PEER, _ = make_deal("AL2P", sector=SECTOR_ALIAS2, facility=ALIAS_TYPE)
+    decide(ALIAS2_PEER, "Alias-authored candidate: approved on the same financial profile.")
+
 # ---- the COMMITTEE-VOTE sub-fixture --------------------------------------------------------------
 # The second rationale column. A CommitteeVote row exists only on a committee-flagged tier, and the
 # shipped DOA_MATRIX flags none, so the pack is authored (maker-checker, dual sign-off) for the
@@ -464,6 +507,14 @@ CMTE_SUBJECT, _ = make_deal("CMTS", sector=SECTOR_CMTE, amount=COMMITTEE_AMOUNT)
 CMTE_PEER, _ = make_deal("CMTP", sector=SECTOR_CMTE, amount=COMMITTEE_AMOUNT)
 CMTE_ROUTED = None
 CMTE_VOTE_ROW = None
+# The both-voters-rationale committee pair, in its OWN sector so CMTE_SUBJECT's set stays exactly one.
+CMTE2_SUBJECT, _ = make_deal("CM2S", sector=SECTOR_CMTE2, amount=COMMITTEE_AMOUNT)
+CMTE2_PEER, _ = make_deal("CM2P", sector=SECTOR_CMTE2, amount=COMMITTEE_AMOUNT)
+CMTE2_ROUTED = None
+CMTE2_RATIONALE = {
+    VOTER_1: "First member: the contracted offtake carries the debt service through the ramp-up.",
+    VOTER_2: "Second member: the escrowed promoter infusion covers the construction overrun case.",
+}
 try:
     _committee_payload = copy.deepcopy(DOA_ORIGINAL)
     for _lv in _committee_payload.get("levels") or []:
@@ -475,11 +526,19 @@ try:
     # Vote 1 CARRIES the rationale; vote 2 meets quorum with NONE. On quorum the decision copies the
     # LAST voter's rationale, so the finalised decision row has no rationale of its own while a vote
     # does -- the one combination the feature exists for and the one nothing used to exercise.
-    record_decision(CMTE_PEER, COMMITTEE_RATIONALE, actor=VOTER_1, role="CREDIT_COMMITTEE")
+    record_decision(CMTE_PEER, COMMITTEE_RATIONALE, actor=VOTER_1, role="CREDIT_COMMITTEE", single_vote=True)
     st, _votes_now = call("GET", f"/decision/api/decisions/{CMTE_PEER}/votes")
     _votes_now = _votes_now if isinstance(_votes_now, list) else []
     CMTE_VOTE_ROW = next((v for v in _votes_now if v.get("rationale") == COMMITTEE_RATIONALE), None)
-    record_decision(CMTE_PEER, None, actor=VOTER_2, role="CREDIT_COMMITTEE")
+    record_decision(CMTE_PEER, None, actor=VOTER_2, role="CREDIT_COMMITTEE", single_vote=True)
+    # BOTH voters carry rationale (MAJORS U5): every vote is quoted, and each quote must cite ITS OWN
+    # engine row -- a citation that named the first vote's row for the second vote's words would
+    # point a reader at the wrong human's reasoning.
+    CMTE2_ROUTED = route(CMTE2_PEER)
+    record_decision(CMTE2_PEER, CMTE2_RATIONALE[VOTER_1], actor=VOTER_1, role="CREDIT_COMMITTEE",
+                    single_vote=True)
+    record_decision(CMTE2_PEER, CMTE2_RATIONALE[VOTER_2], actor=VOTER_2, role="CREDIT_COMMITTEE",
+                    single_vote=True)
 finally:
     author_doa(DOA_ORIGINAL, "restore seeded DOA_MATRIX", fatal=False)
 
@@ -937,6 +996,30 @@ if ALIAS_SUBJECT is not None:
           ALIAS_OTHER.upper() not in a_returned and alias_set["matched"] == 1,
           f"returned={sorted(a_returned)}")
 
+if ALIAS2_SUBJECT is not None:
+    # THE CANDIDATE SIDE (MAJORS U5). Only the subject's alias was resolved above; an alias-authored
+    # DECIDED row meeting a canonical subject proves the candidate's facility type is canonicalised too.
+    alias2_set = retrieve(ALIAS2_SUBJECT)
+    a2_subj = alias2_set["subject"]
+    a2_returned = {p["applicationReference"].upper(): p for p in alias2_set["precedents"]}
+    check("precondition: the canonical-authored subject and its alias-authored candidate share a grade band",
+          band_of(grade_of(ALIAS2_SUBJECT)) is not None
+          and band_of(grade_of(ALIAS2_SUBJECT)) == band_of(grade_of(ALIAS2_PEER)),
+          str({r: band_of(grade_of(r)) for r in (ALIAS2_SUBJECT, ALIAS2_PEER)}))
+    check("non-vacuity: the subject is authored in the CANONICAL form (no alias of its own to resolve)",
+          a2_subj["facilityType"] == ALIAS_CANONICAL, str(a2_subj.get("facilityType")))
+    check(f"an ALIAS-authored candidate ({ALIAS_TYPE}) IS retrieved for a canonical {ALIAS_CANONICAL} subject",
+          ALIAS2_PEER.upper() in a2_returned and alias2_set["matched"] == 1,
+          f"matched={alias2_set.get('matched')} returned={sorted(a2_returned)}")
+    a2v = verdicts(ALIAS2_SUBJECT, ALIAS2_PEER)["verdicts"]
+    a2_facility = next((x for x in a2v[0]["verdicts"]
+                        if x["criterion"] == "FACILITY_TYPE_MISMATCH"), None) if a2v else None
+    check("the candidate's verdict shows ITS alias resolved to the canonical form it matched on",
+          a2_facility is not None and a2_facility["passed"] is True
+          and ALIAS_TYPE in a2_facility["candidateValue"]
+          and ALIAS_CANONICAL in a2_facility["candidateValue"],
+          json.dumps(a2_facility))
+
 # ============================= C3. the committee-vote rationale column (the other half of quoting)
 print("\n== C3. A committee vote's rationale is quoted and cited, including with a blank decision ==")
 
@@ -1026,6 +1109,43 @@ if vote_quotes:
           st == 200 and len(hit) == 1 and hit[0].get("rationale") == vq["rationale"]
           and hit[0].get("voter") == vq["author"],
           f"HTTP {st}, {len(hit)} row(s) matched id={vq['rowId']}")
+
+# BOTH VOTERS CARRY RATIONALE (MAJORS U5). With one rationale-bearing vote, a citation that always
+# named the FIRST vote's row would still pass. Two votes with two different texts make the pairing
+# observable: each quote must name workflow-service workflow_approvals#<ITS OWN engine id>.
+check("precondition: the both-rationale peer routed to a committee tier and DECIDED by quorum",
+      CMTE2_ROUTED is not None and CMTE2_ROUTED.get("committeeMode") is True
+      and CMTE2_ROUTED.get("quorumRequired", 0) >= 2
+      and must(*call("GET", f"/decision/api/decisions/{CMTE2_PEER}"), "cmte2 row").get("status") == "DECIDED",
+      json.dumps({k: (CMTE2_ROUTED or {}).get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired")}))
+cmte2_set = retrieve(CMTE2_SUBJECT)
+c2_returned = {p["applicationReference"].upper(): p for p in cmte2_set["precedents"]}
+c2_vote_quotes = [q for q in c2_returned.get(CMTE2_PEER.upper(), {}).get("quotes", [])
+                  if q["source"] == "COMMITTEE_VOTE"]
+st, eg2 = call("GET", f"/workflow/api/workflow/instances/{CMTE2_PEER}/approval-gates/APPROVAL/history")
+eg2 = eg2 if isinstance(eg2, list) else []
+engine_id_of = {}
+for a in eg2:
+    if a.get("approving"):
+        engine_id_of.setdefault((a.get("approver") or "").lower(), set()).add(a.get("id"))
+check("both voters' rationales are quoted, each byte-identical to what THAT voter cast",
+      CMTE2_PEER.upper() in c2_returned and len(c2_vote_quotes) == 2
+      and {q["author"]: q["rationale"] for q in c2_vote_quotes} == CMTE2_RATIONALE,
+      str([(q.get("author"), q.get("rationale")) for q in c2_vote_quotes]))
+check("each vote citation names workflow-service workflow_approvals#<its OWN engine id> (two distinct rows)",
+      len(c2_vote_quotes) == 2
+      and len({q["rowId"] for q in c2_vote_quotes}) == 2
+      and all(f"workflow-service workflow_approvals#{q['rowId']}" in q["citation"]
+              and q["rowId"] in engine_id_of.get((q["author"] or "").lower(), set())
+              for q in c2_vote_quotes),
+      str([(q.get("author"), q.get("rowId"), q.get("citation")) for q in c2_vote_quotes])
+      + f" engine={ {k: sorted(v) for k, v in engine_id_of.items()} }")
+_c2_followed = must(*call("GET", f"/decision/api/decisions/{CMTE2_PEER}/votes"), "cmte2 votes")
+check("each vote citation resolves, on the votes path, to the row of the voter it quotes",
+      len(c2_vote_quotes) == 2 and all(
+          [(r.get("voter"), r.get("rationale")) for r in _c2_followed if r.get("id") == q["rowId"]]
+          == [(q["author"], q["rationale"])] for q in c2_vote_quotes),
+      str([(r.get("id"), r.get("voter")) for r in _c2_followed]))
 
 # ============================================================ D. honest thinness
 print("\n== D. Thinness reported honestly across all four sufficiency buckets ==")

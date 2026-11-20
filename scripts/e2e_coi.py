@@ -157,6 +157,12 @@ try:
     routedA = must(st, routedA, "route default-off deal")
     check("routed decision carries requireCoiAttestation=false (key absent)",
           routedA.get("requireCoiAttestation") is False, str(routedA.get("requireCoiAttestation")))
+    # Non-vacuity for every decidedBy == 'cro' below: a 40M deal routes to an INDIVIDUAL tier, so it is
+    # decided by one signatory. A committee-class tier would be decided by a quorum ("COMMITTEE").
+    check("the 40M fixture routes single-signatory (individual tier, quorum 1, no committee)",
+          routedA.get("requiredAuthority") in ("RM_HEAD", "CREDIT_OFFICER")
+          and routedA.get("committeeMode") is False and routedA.get("quorumRequired") == 1,
+          str({k: routedA.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired")}))
     # No attestation exists for this deal; the decision must still go through untouched.
     st, decidedA = call("POST", f"/decision/api/decisions/{aref}/decide", APPROVE, actor="cro")
     decidedA = must(st, decidedA, "decide default-off deal")
