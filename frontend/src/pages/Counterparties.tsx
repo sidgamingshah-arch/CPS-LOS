@@ -468,6 +468,16 @@ function CreateForm({ onClose, onDone }: {
   const rmDir = useRmDirectory();
   const jur = useOnboardingJurisdictions();
   const groupsQ = useAsync<any[]>(() => initiation.listGroups(), []);
+  // The create path tags a group BY NAME (the server resolves groupTag case-insensitively), so a
+  // name two groups share cannot be targeted from here — those are left out and tagged on Borrower
+  // Groups instead, where the tag names the group's id.
+  const groupNameCount = new Map<string, number>();
+  for (const g of groupsQ.data ?? []) {
+    const k = String(g?.name ?? "").trim().toLowerCase();
+    if (k) groupNameCount.set(k, (groupNameCount.get(k) ?? 0) + 1);
+  }
+  const taggableGroups = (groupsQ.data ?? []).filter((g: any) => groupNameCount.get(String(g?.name ?? "").trim().toLowerCase()) === 1);
+  const ambiguousGroups = (groupsQ.data ?? []).length - taggableGroups.length;
   const [f, setF] = useState<any>({
     legalName: "", legalForm: "", registrationNo: "", cin: "", gstin: "",
     jurisdiction: "", segment: "", sector: "", country: "",
@@ -639,13 +649,14 @@ function CreateForm({ onClose, onDone }: {
         </Field>
         <Field label="Borrower group (optional)" hint="Tags the obligor to an existing group for combined exposure">
           <Select value={f.groupTag} onChange={(v) => setF({ ...f, groupTag: v })} placeholder="— ungrouped —" autoSingle={false}
-            options={(groupsQ.data ?? []).map((g: any) => ({ code: String(g.name), label: `${g.name} · ${g.reference}` }))}
+            options={taggableGroups.map((g: any) => ({ code: String(g.name), label: `${g.name} · ${g.reference}` }))}
             ariaLabel="Borrower group" />
         </Field>
       </div>
       {rmDir.error && <DegradedNotice source="RM directory" error={rmDir.error}>no RM can be picked — the RM defaults server-side to you, the creator</DegradedNotice>}
       <div className="small muted">
         A new group is created on <NavLink to="groups">Borrower Groups</NavLink>, then picked here.
+        {ambiguousGroups > 0 && <> {ambiguousGroups} group(s) share a name with another group and are tagged on Borrower Groups instead.</>}
       </div>
       <div className="sub mt-8">
         Risk flags <InfoDot text="Each flag's advisory screening (severity/score/list) is configurable in the RISK_FLAG master; CDD-tier triggers are authored in the jurisdiction's CDD_TIERS pack. Flags never move an authoritative rating, pricing or CDD figure of record." />
