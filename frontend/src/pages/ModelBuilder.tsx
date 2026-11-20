@@ -44,13 +44,13 @@ import {
   type ModelRepositoryRow, type ModelScales, type ModelSelectorPreview, type ModelValidationReport,
 } from "../api";
 import { useApp } from "../app-context";
-import { useCodes } from "../code-values";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, type Col, DataTable, DegradedNotice, DeterministicBadge,
   EmptyState, Field, HumanBadge, InfoDot, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals,
   Select, type SelectOption, StatusChip, TableScroll, Tabs, useAction, useAsync,
 } from "../ui";
 import { JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
+import { approveMaster, jurisdictionOptions as toJurisdictionOptions, rejectMaster, SelectorPick, withCurrent } from "./selector-pickers";
 
 const STARTER = {
   modelKey: "my-model-v1",
@@ -771,26 +771,6 @@ const INFO = (
   </>
 );
 
-// masters.approve / reject do not yet forward the checker's note (the endpoint takes ?comment=);
-// typed with the optional third argument so the note is passed the moment api.ts forwards it.
-const approveMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.approve;
-const rejectMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.reject;
-
-/** Options plus the current value when it is not among them, so a stored value is never shown as blank. */
-function withCurrent(options: SelectOption[], value: string | null | undefined, note: string): SelectOption[] {
-  if (!value || options.some((o) => o.code === value)) return options;
-  return [{ code: value, label: `${value} · ${note}` }, ...options];
-}
-
-/** A selector picker over a seeded CODE_VALUE domain; blank means "any". */
-function SelectorPick({ domain, value, onChange, ariaLabel }: {
-  domain: "SECTOR" | "SEGMENT"; value: string; onChange: (v: string) => void; ariaLabel: string;
-}) {
-  const codes = useCodes(domain);
-  const options = withCurrent(codes.map((c) => ({ code: c.code, label: c.label })), value, `not in ${domain}`);
-  return <Select value={value} onChange={onChange} options={options} placeholder="(any)" autoSingle={false} ariaLabel={ariaLabel} />;
-}
-
 type ResolveQuery = { jurisdiction: string; sector: string; segment: string };
 
 export default function ModelBuilder() {
@@ -803,8 +783,7 @@ export default function ModelBuilder() {
   const repo = useAsync(() => modelRepo.list(), []);
   const scales = useAsync(() => modelRepo.scales(), []);
   const jurisdictions = useAsync(() => config.jurisdictions(), []);
-  const jurisdictionOptions: SelectOption[] = (jurisdictions.data ?? [])
-    .map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }));
+  const jurisdictionOptions = toJurisdictionOptions(jurisdictions.data);
   const [recordKey, setRecordKey] = useState("my-model-v1");
   const [jurisdiction, setJurisdiction] = useState("");
   const [model, setModel] = useState<any>(() => clone(STARTER));
