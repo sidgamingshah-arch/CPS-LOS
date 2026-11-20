@@ -7,10 +7,10 @@
  * stated in advance; every write goes through useAction (typed dialogs, no canned payloads, the
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { focusTarget, useApp } from "../app-context";
-import { authorityLabel, sameActor, sodReason } from "../authz";
+import { authorityLabel, sameActor } from "../authz";
 import { dealModuleRoute, dealScreens } from "../screens";
 import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {

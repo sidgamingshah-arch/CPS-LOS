@@ -194,7 +194,7 @@ export function RatingExplainPanel({ reference, dealTitle }: { reference: string
         {explain.loading && !ex && <LoadingState label="Recomputing the explanation" />}
         {explain.error && explain.errorStatus === 404 && (
           <EmptyState glyph="◎" title="Rate the deal first" sub={explain.error}
-            action={<NavLink to="workspace" kind="button">Rate on the Deal Workspace →</NavLink>} />
+            action={<NavLink to="workspace" opts={{ focus: "section:rating" }} kind="button">Rate on the Deal Workspace →</NavLink>} />
         )}
         {explain.error && explain.errorStatus !== 404 && (
           <ErrorState what="the rating explanation" error={explain.error} status={explain.errorStatus} onRetry={explain.reload} />

@@ -43,6 +43,9 @@ const TABS = [
 ];
 const TAB_KEYS = new Set(TABS.map((t) => t.key));
 
+/** Section bands meaning "nothing was scored" (Scorer.BAND_NOT_SCORED = "N/A", and HELD). */
+const NOT_SCORED_BANDS = new Set(["N/A", "NOT_SCORED", "HELD"]);
+
 interface MacroForm {
   scenarioName: string;
   interestRateBps: string;
@@ -283,7 +286,13 @@ export default function RiskLab() {
   return (
     <div className="grid">
       <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability={CAP_RAG}
-        actions={ref ? <Button kind="subtle" onClick={reloadAll}>Refresh</Button> : undefined} />
+        actions={ref ? (
+          <span className="row gap-6">
+            {/* §13.3 spine: Spreading → Risk Lab → Pricing Lab (Pricing Lab links back to tab:capital). */}
+            <NavLink to="pricinglab" kind="chip">Pricing Lab →</NavLink>
+            <Button kind="subtle" onClick={reloadAll}>Refresh</Button>
+          </span>
+        ) : undefined} />
 
       <RequireDeal title="Pick a deal to open its rating"
         sub="Choose a deal in the Deal picker above. Risk Lab shows its rating of record, capital and scoring model, with the advisory overlays beside them.">
@@ -444,7 +453,7 @@ export default function RiskLab() {
                     : !capital ? (
                       <EmptyState glyph="◴" title="No capital projection yet"
                         sub="Rate the deal and compute capital on the Deal Workspace to see RWA here."
-                        action={<NavLink to="workspace" kind="button">Open the Deal Workspace →</NavLink>} />
+                        action={<NavLink to="workspace" opts={{ focus: rating ? "section:capital" : "section:rating" }} kind="button">{rating ? "Compute capital on the Deal Workspace →" : "Rate on the Deal Workspace →"}</NavLink>} />
                     ) : (
                       <>
                         <StatGrid>
@@ -1109,8 +1118,19 @@ function ModelCard({ refValue, grade, model }: {
   // confirmation, so a screen driven by the narrower list would leave the flow with no way forward.
   const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
   const allQuestions: any[] = (v.sections || []).flatMap((s: any) => s.questions || []);
-  const adopters = new Set(allQuestions.map((q: any) => String(q.adoptedBy ?? "").toLowerCase()).filter(Boolean));
-  const iAdopted = !!actor && adopters.has(actor.toLowerCase());
+  // ADOPTER ≠ CONFIRMER, scoped as the server scopes it (ModelEngine.confirm): only a question that is
+  // VISIBLE and SCORED with a positive weight — the set that can reach the composite. The server also
+  // counts whoever DISCARDED a recommendation and answered in its place; the view does not expose
+  // that (disposedBy), so this pre-check sees adopters only and the server stays authoritative.
+  const questionScored = (q: any) => {
+    const t = String(q?.type ?? "").toUpperCase();
+    return (t === "DROPDOWN" && (!!q.optionsFromMaster || (q.options || []).length > 0))
+      || (t === "NUMBER" && (q.scoreBands || []).length > 0);
+  };
+  const adopters = new Set(allQuestions
+    .filter((q: any) => q.visible !== false && Number(q.weight) > 0 && questionScored(q))
+    .map((q: any) => String(q.adoptedBy ?? "").trim().toLowerCase()).filter(Boolean));
+  const iAdopted = !!actor && adopters.has(actor.trim().toLowerCase());
 
   // The latest Auto-scoring run on this instance (null when no Auto-scoring map was ever in play).
   const as = v.autoscoring || null;
@@ -1125,21 +1145,34 @@ function ModelCard({ refValue, grade, model }: {
     ? `Auto-scoring run #${as.runId} ${as.status}${as.status === "CONSULTED" ? "" : ` (${fallbackText(as.fallbackReason)})`} · ${asAnswered} answered · ${asFallbacks} built-in`
     : "no Auto-scoring map for this model · built-in heuristic recommends";
 
-  const modelFactors: XaiFactor[] = (v.sections || []).map((s: any) => ({
-    label: s.label,
-    subScore: s.sectionScore != null ? fmt.num(s.sectionScore, 1) : undefined,
-    weight: `${(s.weight * 100).toFixed(0)}%`,
-    // A HELD section scored only the questions not awaiting a human — a partial figure, never a
-    // weighted contribution to a composite that does not exist.
-    contribution: s.sectionHeld || s.sectionScore == null ? undefined : fmt.num(s.sectionScore * s.weight, 1),
-    tag: s.sectionHeld ? { label: "HELD", kind: "warn" }
-      : s.sectionBand ? { label: s.sectionBand, kind: bandTone(s.sectionBand) } : undefined,
-  }));
+  // The server's composite (Scorer.score) is a weighted MEAN over the sections that were actually
+  // scored: Σ(sectionScore × weight) / Σ(weight of scored sections). A section with nothing scored
+  // carries sectionScore 0.0 and band N/A and is left out of both sums — so it shows "—", never a
+  // scored 0.0, and each scored section's weighted share is divided by the SAME Σw, which makes the
+  // column add up to the composite printed beside it. Weights are shown as the model defines them:
+  // shipped models do not normalise them to 1, so a percentage would misstate them.
+  const sectionScored = (s: any) => !s.sectionHeld && s.sectionScore != null && Number(s.weight) > 0
+    && !NOT_SCORED_BANDS.has(String(s.sectionBand ?? "").toUpperCase());
+  const scoredWeight: number = (v.sections || []).filter(sectionScored).reduce((t: number, s: any) => t + Number(s.weight), 0);
+  const modelFactors: XaiFactor[] = (v.sections || []).map((s: any) => {
+    const scored = sectionScored(s);
+    return {
+      label: s.label,
+      // A HELD section scored only the questions not awaiting a human — a partial figure, shown, but
+      // never a weighted share of a composite that does not exist.
+      subScore: scored || s.sectionHeld ? fmt.num(s.sectionScore, 1) : undefined,
+      weight: s.weight != null ? fmt.num(s.weight, 2) : undefined,
+      contribution: scored && scoredWeight > 0 && !v.compositeHeld ? fmt.num((s.sectionScore * s.weight) / scoredWeight, 1) : undefined,
+      tag: s.sectionHeld ? { label: "HELD", kind: "warn" }
+        : !scored ? { label: "NOT SCORED", kind: "neutral" }
+        : s.sectionBand ? { label: s.sectionBand, kind: bandTone(s.sectionBand) } : undefined,
+    };
+  });
 
   const confirmReason = heldKeys.length > 0
     ? `A named human must adopt or discard ${heldKeys.length} recommendation(s) first`
     : !v.valid ? "Unmet constraints — see below"
-    : iAdopted ? `You (${actor}) adopted recommendation(s) on this model — a different person must confirm the answers (SoD · ADOPTER ≠ CONFIRMER)`
+    : iAdopted ? `You (${actor}) adopted a recommendation on a scored question of this model — a different person must confirm the answers (SoD · ADOPTER ≠ CONFIRMER)`
     : v.status === "CONFIRMED" ? "The model answers are already confirmed"
     : null;
 
@@ -1229,7 +1262,7 @@ function ModelCard({ refValue, grade, model }: {
           onClick={() => run(() => models.confirm(refValue, actor), {
             confirm: {
               title: "Confirm model answers",
-              body: "Confirms the answered parameters and the deterministic composite. The grade of record does not move; whoever adopted a recommendation may not confirm.",
+              body: "Confirms the answered parameters and the deterministic composite. The grade of record does not move; whoever adopted, or discarded and answered, a recommendation on a scored question may not confirm.",
               confirmLabel: "Confirm model answers",
             },
             success: "Model answers confirmed", reload: model.reload,
@@ -1263,8 +1296,8 @@ function ModelCard({ refValue, grade, model }: {
             modelDrafted={false}
             explanation={{
               factors: modelFactors,
-              factorHeaders: { factor: "Section", subScore: "Score / 100", weight: "Weight", contribution: "Weighted" },
-              method: `Model ${v.modelKey} v${v.modelVersion} · composite ${(v.compositeScore ?? 0).toFixed(1)}/100 (${v.compositeBand ?? "—"})`,
+              factorHeaders: { factor: "Section", subScore: "Score / 100", weight: "Weight", contribution: "Share of composite" },
+              method: `Model ${v.modelKey} v${v.modelVersion} · composite ${v.compositeHeld ? "HELD" : `${(v.compositeScore ?? 0).toFixed(1)}/100 (${v.compositeBand ?? "—"})`} = Σ(score × weight) ÷ Σ(weight of scored sections); a section with nothing scored is left out`,
             }}
           />
         </div>
@@ -1273,7 +1306,7 @@ function ModelCard({ refValue, grade, model }: {
       {(v.sections || []).map((s: any) => (
         <div key={s.key} className="mt-16">
           <div className="flexbetween">
-            <b>{s.label} <span className="muted">· {(s.weight * 100).toFixed(0)}% · {s.kind}</span></b>
+            <b>{s.label} <span className="muted">· weight {fmt.num(s.weight, 2)} · {s.kind}</span></b>
             <span className="row gap-6">
               {s.sectionBand && <StatusChip status={s.sectionBand} tone={bandTone(s.sectionBand)} />}
               {s.sectionScore != null && <span className="mono">{s.sectionScore.toFixed(1)}/100</span>}
@@ -1323,7 +1356,7 @@ function ModelCard({ refValue, grade, model }: {
                           <div className="muted small">adopted by {q.adoptedBy}</div>}
                       </td>
                       <td><QuestionInput q={q} disabled={busy || isModule} onAnswer={submit} /></td>
-                      <td className="num">{q.weight ? (q.weight * 100).toFixed(0) + "%" : "—"}</td>
+                      <td className="num">{q.weight ? fmt.num(q.weight, 2) : "—"}</td>
                       {/* A held slot holds a RECOMMENDATION, so it has no score — HELD, with what adopting it would score. */}
                       <td className="num">{q.held
                         ? <span title="Machine recommendation — not scored until a named human adopts it">
