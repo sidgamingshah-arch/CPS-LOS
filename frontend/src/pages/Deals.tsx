@@ -60,8 +60,9 @@ export default function Deals() {
     {
       // §13.3 Deals → Customer-360: the row's own deal, never the active one.
       key: "c360", header: "", sortable: false, filterable: false, csv: false,
+      // The row itself opens the workspace: keep this link's click from reaching the row.
       render: (a) => a.reference
-        ? <NavLink to="customer360" deal={a.reference}>Customer-360</NavLink>
+        ? <span onClick={(e) => e.stopPropagation()}><NavLink to="customer360" deal={a.reference}>Customer-360</NavLink></span>
         : null,
     },
   ];

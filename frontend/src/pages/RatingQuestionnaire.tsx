@@ -361,8 +361,8 @@ function QuestionnaireBody({ reference: ref }: { reference: string }) {
         <Card
           title="Auto-fill from what we already know (Existing-To-Bank)"
           sub="Proposes answers it can evidence from prior confirmed questionnaires, prior ratings, booked exposure and the confirmed spread."
-          right={<GovFlow lane="det" ai="EVIDENCE SUGGESTS" human="HUMAN ADOPTS"
-                          note="advisory until adopted · never scored unadopted" />}
+          right={<GovFlow lane="det" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"
+                          note="advisory until adopted · never scored until a human adopts it" />}
         >
           <div className="row">
             <Button busy={fill.busy} onClick={runAutofill}>Run auto-fill</Button>
