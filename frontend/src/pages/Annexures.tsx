@@ -159,6 +159,9 @@ function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
   if (!a) return null;
   const isDraft = a.status === "DRAFT";
   const isAuthor = sameActor(actor, a.author);
+  const canEdit = isDraft && isAuthor;
+  // The server lets only the author edit, draft or submit (AnnexureService: forbiddenAutonomy).
+  const authorOnly = `Only the author (${a.author}) edits, drafts or submits this annexure`;
   const sod = sodReason(actor, { maker: a.author, rule: RULE, makerRole: "author" });
   const done = () => { detail.reload(); onChanged(); };
 
@@ -215,23 +218,25 @@ function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
                 <span className="lbl">{label}</span>
                 {aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" /> : hasText ? <ProvenanceBadge modelDrafted={undefined} /> : null}
               </div>
-              <RichText rows={4} disabled={!isDraft} value={edits[k] ?? ""} ariaLabel={label}
+              <RichText rows={4} disabled={!canEdit} value={edits[k] ?? ""} ariaLabel={label}
                 onChange={(v) => setEdits((e) => ({ ...e, [k]: v }))}
-                placeholder={isDraft ? "Enter annexure content" : "(locked)"} />
+                placeholder={canEdit ? "Enter annexure content" : isDraft ? `Only the author (${a.author}) writes this section` : "(locked)"} />
             </div>
           );
         })}
 
         {isDraft && (
           aiOn ? (
-            <div className="form-grid">
+            <div className="stack">
               {/* client-side only — server does not enforce (backend follow-up: an ANNEXURE capability). */}
-              <Field label="Draft hint (optional)">
-                <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="What a model draft should focus on" />
-              </Field>
-              <div className="stack mt-16">
-                <Button kind="subtle" busy={busy} onClick={aiDraft}>Draft empty sections</Button>
-                <span className="muted small">Fills empty sections only when a model is configured · you review before submit</span>
+              <div className="form-grid">
+                <Field label="Draft hint (optional)">
+                  <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="What a model draft should focus on" disabled={!isAuthor} />
+                </Field>
+              </div>
+              <div className="row">
+                <GateButton kind="subtle" allowed={isAuthor} reason={authorOnly} busy={busy} onClick={aiDraft}>Draft empty sections</GateButton>
+                <span className="muted small">Fills empty sections only when a model is configured · the author reviews before submit</span>
               </div>
             </div>
           ) : (
@@ -244,12 +249,14 @@ function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
 
         <div className="row">
           {isDraft && (
-            <Button kind="subtle" busy={busy} onClick={() => run(() => annexures.updateSections(a.annexureRef, { sections: cells() }, actor), {
-              success: "Sections saved", reload: done,
-            })}>Save sections</Button>
+            // The visible reason sits on Submit beside it; Save carries it as its title.
+            <GateButton kind="subtle" allowed={isAuthor} reason={null} title={authorOnly} busy={busy}
+              onClick={() => run(() => annexures.updateSections(a.annexureRef, { sections: cells() }, actor), {
+                success: "Sections saved", reload: done,
+              })}>Save sections</GateButton>
           )}
           {isDraft && (
-            <GateButton allowed={isAuthor} reason={`Only the author (${a.author}) submits this annexure`} busy={busy}
+            <GateButton allowed={isAuthor} reason={authorOnly} busy={busy}
               onClick={() => run(() => annexures.submit(a.annexureRef, actor), {
                 confirm: { title: `Submit ${a.annexureRef}`, confirmLabel: "Submit for approval",
                   body: "Sections lock after submission. Save any edits first." },

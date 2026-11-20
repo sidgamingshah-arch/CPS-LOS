@@ -66,6 +66,9 @@ function CompareBody({ reference }: { reference: string }) {
 
   const history = useAsync<Comparison[]>(() => docCompare.list(reference), [reference]);
 
+  const opts = artifacts.data ?? [];
+  const enough = !artifacts.error && opts.length >= 2;
+  const what = kind === "PROPOSAL_VERSIONS" ? "proposal versions" : "generated documents";
   const changeKind = (k: string) => { setKind(k as Kind); setLeftRef(""); setRightRef(""); setResult(null); };
   const same = !!leftRef && leftRef === rightRef;
 
@@ -108,42 +111,40 @@ function CompareBody({ reference }: { reference: string }) {
           <Field label="Artifact kind">
             <Select value={kind} onChange={changeKind} options={KINDS} autoSingle={false} />
           </Field>
+          <Field label="Left (baseline)" required>
+            <Select value={leftRef} onChange={setLeftRef} placeholder="Select the baseline" options={opts} autoSingle={false} disabled={!enough} />
+          </Field>
+          <Field label="Right (revised)" required error={same ? "Pick two different versions" : undefined}>
+            <Select value={rightRef} onChange={setRightRef} placeholder="Select the revision" options={opts} autoSingle={false} disabled={!enough} />
+          </Field>
         </div>
-        <div className="mt-12">
-          <AsyncState q={artifacts} what={kind === "PROPOSAL_VERSIONS" ? "proposal versions" : "generated documents"}
-            isEmpty={(o) => o.length < 2}
-            empty={kind === "PROPOSAL_VERSIONS"
-              ? {
-                title: "At least two proposal versions are needed",
-                sub: "Generate the credit proposal more than once to compare its versions.",
-                action: <NavLink to="creditproposal" kind="button">Open Credit Proposal</NavLink>,
-                glyph: "⇄",
-              }
-              : {
-                title: "At least two generated documents are needed",
-                sub: "Generate more than one document for this deal to compare them.",
-                action: <NavLink to="docgen" kind="button">Open Doc Generation</NavLink>,
-                glyph: "⇄",
-              }}>
-            {(opts) => (
-              <>
-                <div className="form-grid">
-                  <Field label="Left (baseline)" required>
-                    <Select value={leftRef} onChange={setLeftRef} placeholder="Select the baseline" options={opts} autoSingle={false} />
-                  </Field>
-                  <Field label="Right (revised)" required error={same ? "Pick two different versions" : undefined}>
-                    <Select value={rightRef} onChange={setRightRef} placeholder="Select the revision" options={opts} autoSingle={false} />
-                  </Field>
-                </div>
-                <div className="row mt-12">
-                  <Button onClick={runCompare} busy={compare.busy} disabled={!leftRef || !rightRef || same}>Compare</Button>
-                  <span className="muted small">Left is the baseline, right the revision — the same pair always yields the same diff.</span>
-                </div>
-                {compare.refusal && <RefusalNotice message={compare.refusal} kind={compare.refusalKind ?? undefined} />}
-              </>
-            )}
-          </AsyncState>
-        </div>
+        {!enough && (
+          <div className="mt-12">
+            <AsyncState q={artifacts} what={what} isEmpty={(o) => o.length < 2}
+              empty={kind === "PROPOSAL_VERSIONS"
+                ? {
+                  title: "At least two proposal versions are needed",
+                  sub: "Generate the credit proposal more than once to compare its versions.",
+                  action: <NavLink to="creditproposal" kind="button">Open Credit Proposal</NavLink>,
+                  glyph: "⇄",
+                }
+                : {
+                  title: "At least two generated documents are needed",
+                  sub: "Generate more than one document for this deal to compare them.",
+                  action: <NavLink to="docgen" kind="button">Open Doc Generation</NavLink>,
+                  glyph: "⇄",
+                }}>
+              {() => null}
+            </AsyncState>
+          </div>
+        )}
+        {enough && (
+          <div className="row mt-12">
+            <Button onClick={runCompare} busy={compare.busy} disabled={!leftRef || !rightRef || same}>Compare</Button>
+            <span className="muted small">Left is the baseline, right the revision — the same pair always yields the same diff.</span>
+          </div>
+        )}
+        {compare.refusal && <RefusalNotice message={compare.refusal} kind={compare.refusalKind ?? undefined} />}
       </Card>
 
       {result && <ComparisonResult c={result} />}
