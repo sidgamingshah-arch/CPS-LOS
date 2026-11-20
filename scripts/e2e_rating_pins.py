@@ -320,7 +320,7 @@ try:
               cal.get("coverage") == "TOTAL" and cal.get("gradeServedByPack") is True
               and cal.get("packVersion") == ACT0["version"], str(cal))
     st, hist = call("GET", f"/risk/api/risk/ratings/history?application={OLD_A}")
-    prop = [h for h in (hist or []) if h.get("eventType") == "PROPOSED"] if st == 200 else []
+    prop = [h for h in (hist or []) if h.get("event") == "PROPOSED"] if st == 200 else []
     check("§1 the PROPOSED history row carries the pins",
           bool(prop) and prop[-1].get("pdPackCode") == ACT0["code"] and prop[-1].get("pdPackVersion") == ACT0["version"]
           and prop[-1].get("calibrationSource") == "RULE_PACK" and prop[-1].get("pinBasis") == "STAMPED",
@@ -518,7 +518,7 @@ try:
         check("§7 RATING_OVERRIDDEN says PINNED through the old pack",
               det.get("pd_remap_basis") == "PINNED" and det.get("pd_remap_pack") == label(ACT0), str(det))
         st, h7 = call("GET", f"/risk/api/risk/ratings/history?application={OLD_A}")
-        ovr = [h for h in (h7 or []) if h.get("eventType") == "OVERRIDDEN"]
+        ovr = [h for h in (h7 or []) if h.get("event") == "OVERRIDDEN"]
         check("§7 the OVERRIDDEN history row keeps the old pin",
               bool(ovr) and ovr[-1].get("pdPackVersion") == ACT0["version"], str(ovr[-1] if ovr else h7)[:300])
     R_A7 = rating_of(OLD_A)
@@ -526,9 +526,10 @@ try:
     # =========================================================================== §8
     print("== 8. A confirmed modifier on the old deal remaps through the OLD pack ==")
     st, pol = call("GET", f"/risk/api/rating-modifiers/policy/resolve?jurisdiction={JUR}&segment=MID_CORPORATE")
-    reasons = (pol or {}).get("creditPolicy") or [] if st == 200 else []
-    if isinstance(reasons, dict):
-        reasons = [dict(v, code=k) for k, v in reasons.items()]
+    # The resolved RATING_MODIFIER_POLICY master: payload.creditPolicy.reasons = [{code, direction, notches}].
+    cpol = (((pol or {}).get("payload") or {}).get("creditPolicy") or (pol or {}).get("creditPolicy") or {}) \
+        if st == 200 and isinstance(pol, dict) else {}
+    reasons = cpol.get("reasons", []) if isinstance(cpol, dict) else (cpol if isinstance(cpol, list) else [])
     pick = next((r for r in reasons if str(r.get("direction")).upper() == "DOWNGRADE" and r.get("notches") == 1), None)
     if pick is None or idx(G) > len(LADDER) - 2:
         note(f"§8 skipped: no 1-notch CREDIT_POLICY downgrade reason ({str(reasons)[:200]}) or grade {G} at the floor")
@@ -563,10 +564,10 @@ try:
           rB2.get("pdPackVersion") == D["version"] and abs(rB2["pd"] - CAND[rB2["finalGrade"]]) < 1e-12,
           f"v{rB2.get('pdPackVersion')} {rB2['pd']}")
     st, h9 = call("GET", f"/risk/api/risk/ratings/history?application={OLD_B}")
-    props = [h for h in (h9 or []) if h.get("eventType") == "PROPOSED"]
+    props = [h for h in (h9 or []) if h.get("event") == "PROPOSED"]
     check("§9 OLD-B's first PROPOSED row keeps the old pin, the new one names the candidate",
           len(props) >= 2 and {props[0].get("pdPackVersion"), props[-1].get("pdPackVersion")} == {ACT0["version"], D["version"]},
-          str([(h.get("eventType"), h.get("pdPackVersion")) for h in (h9 or [])]))
+          str([(h.get("event"), h.get("pdPackVersion")) for h in (h9 or [])]))
 
     # =========================================================================== §10
     print("== 10. The preview shows the pin mix ==")
