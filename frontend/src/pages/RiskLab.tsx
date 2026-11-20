@@ -1,29 +1,53 @@
 /**
- * RiskLab — advisory risk overlays: statistical RAG scoring + macro directional
- * impact assessments. Non-binding; never rewrites the authoritative deterministic
- * rating produced by the risk engine.
+ * Risk Lab — the rating of record, capital and the scoring model, with the advisory overlays
+ * (statistical RAG band, macro directional impact) shown BESIDE the authoritative grade, which they
+ * never move. Every overlay figure (band, score, PD deltas, composite) is deterministic; only the
+ * prose narratives can be a model's, and their chip reads the object's own llmDrafted flag.
  */
-import { useState } from "react";
-import { origination, risk, models, peers, audit, fmt, withdrawalNotice, autoscoringAnswers } from "../api";
+import { useState, type ReactNode } from "react";
+import { risk, models, peers, audit, fmt, withdrawalNotice, autoscoringAnswers } from "../api";
 import { useApp } from "../app-context";
-import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, ProvenanceBadge, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import {
+  Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, EmptyState, ErrorState, FallbackBadge, Field,
+  GateButton, GovFlow, GovSplit, GradeBadge, HumanBadge, LoadingState, ModuleFlow, ModuleStatus, NavLink, Notice,
+  PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select, Stat, StatGrid, StatusChip, TableScroll, Tabs,
+  Unchanged, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col, type ModuleStatusValue,
+} from "../ui";
+import { CAPABILITY_CONTROLS } from "../screens";
+import { ReRateBanner } from "../governed";
 import { CalibrationChip } from "./CalibrationPreview";
 import { PeerBenchmark } from "../PeerBenchmark";
-import { ExplainCard, type XaiFactor } from "../xai";
-// ---- [R9-F] rating explainability + risk-entity manual reference (own tab below) ----
+import { CitationList, ExplainCard, type XaiCitation, type XaiFactor } from "../xai";
 import { RatingExplainPanel } from "./RatingExplain";
-// ---- [R9-F] end ----
+import { RatingValidityPanel } from "./RatingValidityPanel";
+import { EcraReadout } from "./EcraReadout";
 import { useCodes } from "../code-values";
-import { authorityLabel, canRole } from "../authz";
+import { bandTone } from "./rating-bands";
+import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor } from "../authz";
 
-type SectorOutlook = string;
+const CAP_RAG = CAPABILITY_CONTROLS["risklab.rag"];
+const CAP_MACRO = CAPABILITY_CONTROLS["risklab.macro"];
+const CAP_AUTOSCORING = CAPABILITY_CONTROLS["risklab.autoscoring"];
+
+const TABS = [
+  { key: "rating", label: "Rating & scorecard" },
+  { key: "trail", label: "Rating trail" },
+  { key: "explain", label: "Explainability" },
+  { key: "rag", label: "RAG overlay" },
+  { key: "capital", label: "Capital" },
+  { key: "macro", label: "Macro" },
+  { key: "model", label: "Model" },
+  { key: "peers", label: "Peers" },
+  { key: "override", label: "Override" },
+];
+const TAB_KEYS = new Set(TABS.map((t) => t.key));
 
 interface MacroForm {
   scenarioName: string;
   interestRateBps: string;
   gdpGrowthDeltaPct: string;
   fxDepreciationPct: string;
-  sectorOutlook: SectorOutlook;
+  sectorOutlook: string;
   commodityShockPct: string;
 }
 
@@ -36,236 +60,147 @@ const BLANK_MACRO: MacroForm = {
   commodityShockPct: "0",
 };
 
-function ragBandKind(band: string): string {
-  if (band === "RED") return "bad";
-  if (band === "AMBER") return "warn";
-  return "ok";
+/** The "rate the deal first" state — a domain state, shown only after a GOOD read said so. */
+function RateFirst({ what }: { what: string }) {
+  return (
+    <EmptyState glyph="◎" title="Rate the deal first"
+      sub={`This deal has no rating of record yet, so ${what} cannot be shown. Rating runs on the Deal Workspace.`}
+      action={<NavLink to="workspace" kind="button">Rate on the Deal Workspace →</NavLink>} />
+  );
 }
 
-function directionKind(dir: string): string {
-  if (dir === "UP") return "bad";
-  if (dir === "DOWN") return "ok";
-  return "info";
-}
-
-function approvalStatusKind(status?: string): string {
-  if (status === "APPROVED") return "ok";
-  if (status === "PENDING_APPROVAL") return "warn";
-  return "info";
+/** A capability-off line for an AI control (contract §3.7). */
+function CapabilityOff({ capability }: { capability: string }) {
+  return (
+    <Notice kind="warn">
+      AI capability {capability} is switched off —{" "}
+      <NavLink to="governance" opts={{ focus: `capability:${capability}` }}>see AI Governance</NavLink>.
+    </Notice>
+  );
 }
 
 /**
- * Configurable, parameter-routed scoring approval. The score is computed deterministically (AI
- * where it helps stays out of the figure path); a named human holding the routed authority
- * APPROVES it. Approval is a gate — it never moves the authoritative grade / PD.
+ * Configurable, parameter-routed scoring approval. The score is computed deterministically; a named
+ * human holding the routed authority CONFIRMS it. Approval is a gate — it never moves the grade / PD.
  */
-function ScoringApproval({ approval, confirmed, busy, actor, onApprove }: {
-  approval: any;
-  confirmed: boolean;
-  busy: boolean;
-  actor: string;
-  onApprove: () => void;
+function ScoringApproval({ refValue, rating, approval, onDone }: {
+  refValue: string; rating: any; approval: { data: any; error: string | null; reload: () => void }; onDone: () => void;
 }) {
-  const { roles } = useApp();
-  const authority: string = approval?.requiredAuthority ?? "CREDIT_OFFICER";
-  const status: string = approval?.approvalStatus ?? (confirmed ? "APPROVED" : "PENDING_APPROVAL");
-  const required: boolean = approval?.approvalRequired !== false;
+  const { actor, roles } = useApp();
+  const { run, busy, refusal } = useAction();
+  const a = approval.data;
+  const authority: string = a?.requiredAuthority ?? rating?.requiredAuthority ?? "CREDIT_OFFICER";
+  const confirmed = !!rating?.confirmed;
+  const status: string = a?.approvalStatus ?? rating?.approvalStatus ?? (confirmed ? "APPROVED" : "PENDING_APPROVAL");
+  const required: boolean = (a?.approvalRequired ?? rating?.approvalRequired) !== false;
   const decided = status === "APPROVED" || confirmed;
-  // Advisory authority hint — mirrors the server confirm-rank gate (default-permissive).
-  const mayApprove = canRole(authority, roles, actor);
+  // Advisory mirror of the server's confirm-rank gate. An authority the client cannot rank stays
+  // permissive here — the server is the source of truth.
+  const ranked = AUTHORITY_RANK[String(authority).toUpperCase()] != null;
+  const mayApprove = !ranked || meetsAuthority(roles, authority);
+  const overrider: string | null = rating?.overridden ? (rating?.overriddenBy ?? null) : null;
+  const reason = decided ? null
+    : !actor ? "Sign in to approve the score"
+    : sameActor(actor, overrider) ? `You (${actor}) overrode this rating — a different person must approve it (SoD · OVERRIDER ≠ APPROVER)`
+    : !mayApprove ? `Requires ${authorityLabel(authority)} authority — your roles: ${(roles ?? []).join(", ") || "none"}`
+    : null;
   return (
-    <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border, #e5e7eb)" }}>
-      <div className="inline" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-        <GovFlow lane="deterministic" ai="SCORECARD SCORES" human="HUMAN APPROVES" note="deterministic figure · human gate" />
-        <Badge kind="info">Routed to {authority}</Badge>
-        <Badge kind={approvalStatusKind(status)}>{status}</Badge>
-        {!required && <Badge>approval not required</Badge>}
-        <Unchanged label="GRADE / PD PRESERVED" />
+    <div className="mt-16">
+      <div className="row">
+        <GovFlow lane="det" ai="SCORECARD SCORES" human="HUMAN CONFIRMS" note="deterministic figure · human gate" />
+        <Badge kind="info">Routed to {authorityLabel(authority)}</Badge>
+        <StatusChip status={status} />
+        {!required && <StatusChip status="NOT_APPLICABLE" label="APPROVAL NOT REQUIRED" />}
       </div>
-      <div className="inline" style={{ gap: 10, marginTop: 10, alignItems: "center" }}>
-        <span className="authz-gate"
-          title={mayApprove ? undefined : `Requires ${authorityLabel(authority)} authority`}>
-          <Button kind="primary" busy={busy} disabled={busy || decided || !mayApprove} onClick={onApprove}>
-            {decided ? "Approved" : `Approve as ${authority}`}
-          </Button>
-        </span>
-        <span className="muted" style={{ fontSize: 12 }}>
-          Acting as {actor} · confirming actor must hold {authority} authority; the overrider cannot self-approve.
-        </span>
+      {approval.error && (
+        // The routed authority is an enrichment: the rating's own requiredAuthority is the fallback.
+        <Notice kind="warn">Scoring-approval routing could not be read ({approval.error}) — showing the rating&apos;s own routed authority.</Notice>
+      )}
+      <div className="row mt-8">
+        <GateButton busy={busy} allowed={!decided && !reason} reason={reason}
+          onClick={() => run(() => risk.confirmRating(refValue, actor), {
+            confirm: {
+              title: `Approve the score on ${refValue}`,
+              body: <>Confirms grade <b>{rating?.finalGrade}</b> / PD <b>{fmt.pct(rating?.pd, 2)}</b> as the rating of record.
+                The approving human must hold {authorityLabel(authority)} authority; approval never moves the grade or PD.</>,
+              confirmLabel: "Approve score",
+            },
+            success: "Score approved (rating confirmed)",
+            reload: () => { approval.reload(); onDone(); },
+          })}>
+          {decided ? "Approved" : `Approve score (${authorityLabel(authority)} authority)`}
+        </GateButton>
+        {decided && rating?.confirmedBy && <span className="small muted">confirmed by {rating.confirmedBy}{rating.confirmedAt ? ` · ${fmt.dateTime(rating.confirmedAt)}` : ""}</span>}
       </div>
+      {refusal && <RefusalNotice message={refusal} rule="OVERRIDER ≠ APPROVER" />}
     </div>
   );
 }
 
 export default function RiskLab() {
-  const { actor, notify, ref: ctxRef } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
-  // Which workflow tab is showing (Item: Risk Lab is a tabbed workspace, not one long scroll).
+  const { actor } = useApp();
+  const { ref, deal } = useDeal();
   const [tab, setTab] = useState<string>("rating");
+  const [focusMiss, setFocusMiss] = useState<string | null>(null);
+  useFocus("tab", (t) => {
+    if (TAB_KEYS.has(t)) { setTab(t); setFocusMiss(null); } else setFocusMiss(t);
+  });
 
-  // Authoritative rating summary
-  const ratingAsync = useAsync(
-    () => (ref ? risk.summary(ref) : Promise.reject(new Error("no-ref"))),
-    [ref],
-  );
-
-  // RAG history
-  const ragAsync = useAsync(
-    () => (ref ? risk.ragHistory(ref) : Promise.resolve([] as any[])),
-    [ref],
-  );
-
-  // Macro history
-  const macroAsync = useAsync(
-    () => (ref ? risk.macroHistory(ref) : Promise.resolve([] as any[])),
-    [ref],
-  );
-
-  // Scoring model — shared so the manual-override card can echo the advisory
-  // composite as read-only context (stays in sync as answers are captured/confirmed).
-  const modelAsync = useAsync(
-    () => (ref ? models.render(ref).catch(() => null) : Promise.resolve(null)),
-    [ref],
-  );
-
-  // Configurable, parameter-routed scoring approval — the routed authority + status.
-  const approvalAsync = useAsync(
-    () => (ref ? risk.scoringApproval(ref).catch(() => null) : Promise.resolve(null)),
-    [ref],
-  );
-
-  // Rating trail (append-only rating history). Two sources, in preference order:
-  //   1. risk-service GET /api/risk/{ref}/rating/trail — the purpose-built endpoint (delivered by
-  //      a sibling unit; may not exist in a given build);
-  //   2. the universal append-only audit trail for the deal (helix-common /api/audit/subject),
-  //      filtered to the RATING_* events — always present, so the panel is useful today.
-  // Fetched LAZILY (only while the trail tab is open) so no other Risk Lab visit pays for a
-  // request, and wrapped in a result envelope so a failure is an in-panel notice, never a
-  // page-level error.
+  // The rating of record (risk summary: rating, capital, pricing). A deal with no rating answers
+  // 200 with rating = null — "Rate the deal first" is shown only then (or on a 404).
+  const ratingAsync = useAsync(() => (ref ? risk.summary(ref) : Promise.resolve(null)), [ref]);
+  const ragAsync = useAsync(() => (ref ? risk.ragHistory(ref) : Promise.resolve([] as any[])), [ref]);
+  const macroAsync = useAsync(() => (ref ? risk.macroHistory(ref) : Promise.resolve([] as any[])), [ref]);
+  // The scoring model — shared so the override card can echo the composite as read-only context.
+  const modelAsync = useAsync(() => (ref ? models.render(ref) : Promise.resolve(null)), [ref]);
+  const approvalAsync = useAsync(() => (ref ? risk.scoringApproval(ref) : Promise.resolve(null)), [ref]);
+  // Fetched lazily (only while the trail tab is open), in a result envelope: a failure is an
+  // in-panel state, never a page-level error.
   const trailAsync = useAsync<{ ok: boolean; source?: TrailSource; data?: any; error?: string } | null>(
     () => (ref && tab === "trail" ? loadRatingTrail(ref) : Promise.resolve(null)),
     [ref, tab],
   );
 
-  // RAG busy state
-  const [ragBusy, setRagBusy] = useState(false);
-  const [approveBusy, setApproveBusy] = useState(false);
-
-  // Macro form state
   const [macroForm, setMacroForm] = useState<MacroForm>(BLANK_MACRO);
-  const [macroBusy, setMacroBusy] = useState(false);
+  const [macroError, setMacroError] = useState<string | null>(null);
+  const ragOn = useAiCapability(CAP_RAG);
+  const macroOn = useAiCapability(CAP_MACRO);
+  const rag = useAction();
+  const macro = useAction();
 
   const reloadAll = () => {
-    ratingAsync.reload();
-    ragAsync.reload();
-    macroAsync.reload();
-    modelAsync.reload();
-    approvalAsync.reload();
-    trailAsync.reload();
+    ratingAsync.reload(); ragAsync.reload(); macroAsync.reload(); modelAsync.reload();
+    approvalAsync.reload(); trailAsync.reload();
   };
 
-  // Human approval gate: confirming the score (the confirming actor must hold ≥ the routed
-  // authority; the overrider cannot self-confirm). The authoritative figures never move.
-  const handleApproveScore = async () => {
-    if (!ref) return;
-    setApproveBusy(true);
-    try {
-      await risk.confirmRating(ref, actor);
-      notify("Score approved (rating confirmed)");
-      ratingAsync.reload();
-      approvalAsync.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setApproveBusy(false);
-    }
-  };
-
-  const handleAssessRag = async () => {
-    if (!ref) return;
-    setRagBusy(true);
-    try {
-      await risk.assessRag(ref, actor);
-      notify("RAG assessment complete");
-      ragAsync.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setRagBusy(false);
-    }
-  };
-
-  const handleMacroSubmit = async () => {
-    if (!ref || !macroForm.scenarioName.trim()) {
-      notify("Enter a scenario name first", true);
-      return;
-    }
-    setMacroBusy(true);
-    try {
-      await risk.macroImpact(
-        ref,
-        {
-          scenarioName: macroForm.scenarioName,
-          interestRateBps: Number(macroForm.interestRateBps),
-          gdpGrowthDeltaPct: Number(macroForm.gdpGrowthDeltaPct),
-          fxDepreciationPct: Number(macroForm.fxDepreciationPct),
-          sectorOutlook: macroForm.sectorOutlook,
-          commodityShockPct: Number(macroForm.commodityShockPct),
-        },
-        actor,
-      );
-      notify("Macro impact assessment complete");
-      macroAsync.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setMacroBusy(false);
-    }
-  };
-
-  const applyPreset = (preset: Partial<MacroForm>) => {
-    setMacroForm((f) => ({ ...f, ...preset }));
-  };
-
-  // The obligor name for the selected deal (from the applications list) so headers read
-  // "Acme Ltd · APP-123" rather than a bare reference.
-  const selectedApp = (apps.data ?? []).find((a: any) => a.reference === ref) ?? null;
-  const dealTitle = ref ? [selectedApp?.counterpartyName, ref].filter(Boolean).join(" · ") : "";
-
+  const ccy: string | undefined = deal?.currency ?? undefined;
+  const dealTitle = ref ? [deal?.counterpartyName, ref].filter(Boolean).join(" · ") : "";
   const sum = ratingAsync.data;
   const rating = sum?.rating ?? null;
   const capital = sum?.capital ?? null;
   const pricing = sum?.pricing ?? null;
   const perFacilityCapital: any[] = capital?.trace?.perFacility ?? [];
+  const summaryNotFound = ratingAsync.errorStatus === 404;
+  const summaryFailed = !!ratingAsync.error && !summaryNotFound;
+  const ratingLoading = ratingAsync.loading && !sum;
 
-  // Peer-cohort benchmark — reuses the metrics already loaded by risk.summary (rating / capital /
-  // pricing) + the deal's segment/sector. Segment is the only hard requirement; every other metric
-  // is optional and simply enriches the subject's percentile position. Advisory & deterministic.
-  const peerSegment: string | undefined = selectedApp?.segment;
+  // Peer-cohort benchmark — reuses the figures already loaded (rating / capital / pricing) plus the
+  // deal's segment / sector. Deterministic statistics; PeerBenchmark carries its own peer chip.
+  const peerSegment: string | undefined = deal?.segment ?? undefined;
   const peerReady = !!(ref && peerSegment);
-  // Re-key the PeerBenchmark on the metric signature so it refetches once the summary arrives.
   const peersKey = [
     ref, peerSegment ?? "", rating?.finalGrade ?? "", rating?.pd ?? "", capital?.ead ?? "",
     capital?.rwa ?? "", pricing?.raroc ?? "", pricing?.recommendedRate ?? "",
   ].join(":");
   const loadPeers = () =>
     peers.adhoc({
-      segment: peerSegment as string,
-      sector: selectedApp?.sector,
-      grade: rating?.finalGrade,
-      pd: rating?.pd,
-      lgd: rating?.lgd,
-      ead: capital?.ead,
-      rwa: capital?.rwa,
-      raroc: pricing?.raroc,
-      rate: pricing?.recommendedRate,
-      excludeRef: ref,
+      segment: peerSegment as string, sector: deal?.sector, grade: rating?.finalGrade, pd: rating?.pd,
+      lgd: rating?.lgd, ead: capital?.ead, rwa: capital?.rwa, raroc: pricing?.raroc,
+      rate: pricing?.recommendedRate, excludeRef: ref,
     });
   const latestRag = (ragAsync.data ?? [])[0] ?? null;
   const latestMacro = (macroAsync.data ?? [])[0] ?? null;
 
-  // Advisory RAG overlay — factor breakdown, mapped onto the unified XAI factor model.
   const ragFactors: XaiFactor[] = (latestRag?.factors?.breakdown ?? []).map((r: any) => ({
     label: <span className="mono">{r.key}</span>,
     value: fmt.num(r.value, 2),
@@ -275,7 +210,6 @@ export default function RiskLab() {
     tag: r.imputed ? { label: "imputed", kind: "info" } : undefined,
   }));
 
-  // Advisory macro overlay — per-driver PD-multiplier contributions, unified XAI model.
   const macroFactors: XaiFactor[] = latestMacro?.contributions
     ? Object.entries(latestMacro.contributions).map(([k, v]: [string, any]) => {
         const isObj = v && typeof v === "object";
@@ -287,15 +221,14 @@ export default function RiskLab() {
           contribution: isNet
             ? <b>×{typeof v === "number" ? v.toFixed(2) : String(v)}</b>
             : (typeof deltaVal === "number" ? (deltaVal >= 0 ? "+" : "") + (deltaVal * 100).toFixed(1) + "%" : String(deltaVal)),
-          note: note ? <small className="prov">{note}</small> : undefined,
+          note: note ? <small className="muted">{note}</small> : undefined,
           emphasise: isNet,
         } as XaiFactor;
       })
     : [];
 
-  // Authoritative scorecard — the QUANTITATIVE rating basis. Every factor is a ratio auto-derived
-  // from the analyst-confirmed financial spread; the weighted roll-up is deterministic and AI-free.
-  // Shown for transparency only — no advisory overlay ever moves it.
+  // The quantitative scorecard: every factor is a ratio auto-derived from the analyst-confirmed
+  // spread; the weighted roll-up is deterministic and AI-free.
   const scorecardFactors: XaiFactor[] = Object.entries(rating?.scoreBreakdown?.factors ?? {}).map(
     ([k, v]: [string, any]) => ({
       label: <span className="mono">{k}</span>,
@@ -308,523 +241,373 @@ export default function RiskLab() {
   const gradeSource: string | undefined = rating?.scoreBreakdown?.gradeSource;
   const scorecardSource: string | undefined = rating?.scoreBreakdown?.scorecardSource;
 
+  /** The rating summary's own state for a tab that needs the rating: loading / error / rate first. */
+  const ratingGate = (what: string): ReactNode | null => {
+    if (ratingLoading) return <LoadingState label="Loading the rating of record" />;
+    if (summaryFailed) return <ErrorState what="the rating of record" error={ratingAsync.error} status={ratingAsync.errorStatus} onRetry={ratingAsync.reload} />;
+    if (!rating) return <RateFirst what={what} />;
+    return null;
+  };
+
+  const runRag = () => rag.run(() => risk.assessRag(ref as string, actor), {
+    success: "RAG assessment complete", reload: ragAsync.reload,
+  });
+  const runMacro = () => {
+    if (!macroForm.scenarioName.trim()) { setMacroError("Enter a scenario name first"); return; }
+    setMacroError(null);
+    macro.run(() => risk.macroImpact(ref as string, {
+      scenarioName: macroForm.scenarioName,
+      interestRateBps: Number(macroForm.interestRateBps),
+      gdpGrowthDeltaPct: Number(macroForm.gdpGrowthDeltaPct),
+      fxDepreciationPct: Number(macroForm.fxDepreciationPct),
+      sectorOutlook: macroForm.sectorOutlook,
+      commodityShockPct: Number(macroForm.commodityShockPct),
+    }, actor), { success: "Macro impact assessment complete", reload: macroAsync.reload });
+  };
+  const applyPreset = (preset: Partial<MacroForm>) => setMacroForm((f) => ({ ...f, ...preset }));
+
+  const facilityCols: Col<any>[] = [
+    { key: "facilityReference", header: "Facility", nowrap: true, render: (f) => <span className="ref">{f.facilityReference}</span> },
+    { key: "facilityType", header: "Type" },
+    { key: "nominalAmount", header: "Amount", align: "right", nowrap: true, render: (f) => fmt.money(f.nominalAmount, ccy) },
+    { key: "ccf", header: "CCF", align: "right", render: (f) => fmt.num(f.ccf, 2) },
+    { key: "exposureAfterCcf", header: "Exposure", align: "right", nowrap: true, render: (f) => fmt.money(f.exposureAfterCcf, ccy) },
+    { key: "collateralCover", header: "Collateral cover", align: "right", nowrap: true, render: (f) => fmt.money(f.collateralCover, ccy) },
+    { key: "rwa", header: "RWA", align: "right", nowrap: true, render: (f) => fmt.money(f.rwa, ccy) },
+    { key: "capitalRequired", header: "Capital", align: "right", nowrap: true, render: (f) => fmt.money(f.capitalRequired, ccy) },
+  ];
+
   return (
     <div className="grid">
-      {/* Governance banner */}
-      <div className="gov-banner">
-        <h3>AI recommends. Humans decide. The rating of record never moves. <InfoDot text={<>
-          Risk Lab runs statistical RAG scoring and macro stress overlays as <b>advisory, non-binding</b> signals.
-          They read the same ratios the deterministic scorecard reads — but they never rewrite the authoritative rating.
-        </>} /></h3>
-        <div className="gb-chips">
-          <span className="gb-chip"><b>AI</b> · advisory overlays</span>
-          <span className="gb-chip"><b>Human</b> · credit decision</span>
-          <span className="gb-chip"><b>Deterministic</b> · PD / LGD / EAD</span>
-          <span className="gb-chip">Every output <b>audited</b> as an AI event</span>
-        </div>
-      </div>
+      <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability={CAP_RAG}
+        actions={ref ? <Button kind="subtle" onClick={reloadAll}>Refresh</Button> : undefined} />
 
-      {/* Deal selector */}
-      <Card title="Deal selector">
-        <div className="grid cols-2" style={{ alignItems: "end" }}>
-          <Field label="Application">
-            <Select
-              value={ref}
-              onChange={(v) => { setRef(v); }}
-              placeholder="— select a deal —"
-              options={(apps.data ?? []).map((a: any) => ({
-                code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}`,
-              }))}
-            />
-          </Field>
-          <Button kind="subtle" onClick={reloadAll} disabled={!ref}>Refresh</Button>
-        </div>
+      <RequireDeal title="Pick a deal to open its rating"
+        sub="Choose a deal in the Deal picker above. Risk Lab shows its rating of record, capital and scoring model, with the advisory overlays beside them.">
+        {(r) => (
+          <>
+            {focusMiss && <Notice kind="warn">Risk Lab has no section “{focusMiss}” — showing {TABS.find((t) => t.key === tab)?.label}.</Notice>}
+            <Tabs tabs={TABS} active={tab} onChange={setTab} />
 
-        {/* Selected-deal context — the obligor name concatenated with the reference. */}
-        {ref && (
-          <div className="inline" style={{ marginTop: 12, gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <span className="muted" style={{ fontSize: 12 }}>Selected deal</span>
-            <b>{dealTitle}</b>
-            {rating && <GradeBadge grade={rating.finalGrade} />}
-            {rating && <CalibrationChip rating={rating} compact />}
-          </div>
-        )}
-      </Card>
-
-      {!ref && (
-        <Card>
-          <EmptyState
-            glyph="◎"
-            title="Select a deal to run advisory overlays"
-            sub="Pick an application above. Risk Lab then offers a statistical RAG band and macro stress overlays — both advisory, neither ever rewrites the authoritative rating."
-          />
-        </Card>
-      )}
-
-      {ref && (
-      <>
-        {/* Tabbed workspace — the sections that used to stack in one long scroll. */}
-        <Tabs
-          tabs={[
-            { key: "rating", label: "Rating & scorecard" },
-            { key: "trail", label: "Rating trail" },
-            /* ---- [R9-F] ---- */
-            { key: "explain", label: "Explainability" },
-            /* ---- [R9-F] end ---- */
-            { key: "rag", label: "Governance (RAG)" },
-            { key: "capital", label: "Capital" },
-            { key: "macro", label: "Macro" },
-            { key: "model", label: "Model" },
-            { key: "peers", label: "Peers" },
-            { key: "override", label: "Override" },
-          ]}
-          active={tab}
-          onChange={setTab}
-        />
-
-        {/* ── Rating & scorecard ── */}
-        {tab === "rating" && (
-          <div role="tabpanel" id="tabpanel-rating" aria-labelledby="tab-rating" className="grid">
-            <Card title="Rating & scorecard" sub={dealTitle}>
-              {ratingAsync.loading && <div className="loading">Loading rating…</div>}
-              {!ratingAsync.loading && ratingAsync.error && (
-                <div className="muted">Rate the deal first to see the authoritative rating here.</div>
-              )}
-              {!ratingAsync.loading && rating && (
-                <>
-                  <div className="grid cols-3">
-                    <Stat label="Final grade" value={<GradeBadge grade={rating.finalGrade} />} />
-                    <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
-                    <Stat label="PD" value={fmt.pct(rating.pd, 2)} />
-                  </div>
-                  <div className="inline" style={{ gap: 8, marginTop: 6 }}>
-                    <span className="muted" style={{ fontSize: 12 }}>Calibration of record</span>
-                    <CalibrationChip rating={rating} />
-                  </div>
-                  <ScoringApproval
-                    approval={approvalAsync.data}
-                    confirmed={!!rating.confirmed}
-                    busy={approveBusy}
-                    actor={actor}
-                    onApprove={handleApproveScore}
-                  />
-
-                  {/* Quantitative rating basis — the deterministic scorecard, auto from the spread. */}
-                  {scorecardFactors.length > 0 && (
-                    <div style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border, #e5e7eb)" }}>
-                      <div className="inline" style={{ gap: 10, marginBottom: 8, alignItems: "center", flexWrap: "wrap" }}>
-                        <DeterministicBadge label="QUANTITATIVE · AUTO FROM SPREAD" />
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          The default scorecard is 100% quantitative — computed from ratios in the analyst-confirmed
-                          spread. Deterministic and AI-free; qualitative parameters live in the scoring model below.
-                          {gradeSource === "MODEL_OF_RECORD" &&
-                            " (This deal's grade of record is the qualitative model composite; the scorecard is the quantitative reference.)"}
-                        </span>
+            {/* ── Rating & scorecard ── */}
+            {tab === "rating" && (
+              <div role="tabpanel" id="tabpanel-rating" aria-labelledby="tab-rating" className="grid">
+                <ReRateBanner reference={r} />
+                <Card title="Rating of record" sub={dealTitle} right={<DeterministicBadge label="OF RECORD" />}>
+                  {ratingGate("the rating") ?? (
+                    <>
+                      <StatGrid>
+                        <Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />
+                        <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
+                        <Stat label="PD" value={fmt.pct(rating.pd, 2)} />
+                        {rating.overridden && <Stat label="Override" value={fmt.notchMovement(rating)} />}
+                      </StatGrid>
+                      <div className="row mt-8">
+                        <span className="small muted">Calibration of record</span>
+                        <CalibrationChip rating={rating} />
                       </div>
-                      <ExplainCard
-                        title="Quantitative scorecard — auto from spread"
-                        subtitle="Each factor is a ratio derived from the analyst-confirmed financial spread; the weighted roll-up is the deterministic scorecard score. Deliberately AI-free."
-                        compact
-                        explanation={{
-                          factors: scorecardFactors,
-                          factorHeaders: { factor: "Factor", value: "Ratio", subScore: "Score / 100", weight: "Weight", contribution: "Contribution" },
-                          method: `Deterministic scorecard · source ${scorecardSource ?? "built-in"}`,
-                        }}
-                      />
-                    </div>
+                      <ScoringApproval refValue={r} rating={rating} approval={approvalAsync} onDone={ratingAsync.reload} />
+
+                      {scorecardFactors.length > 0 && (
+                        <div className="mt-16">
+                          <div className="row">
+                            <DeterministicBadge label="QUANTITATIVE · AUTO FROM SPREAD" />
+                            <span className="small muted">
+                              The default scorecard is 100% quantitative — computed from ratios in the analyst-confirmed
+                              spread. Qualitative parameters live in the scoring model (Model tab).
+                              {gradeSource === "MODEL_OF_RECORD" &&
+                                " This deal's grade of record is the qualitative model composite; the scorecard is the quantitative reference."}
+                            </span>
+                          </div>
+                          <ExplainCard
+                            title="Quantitative scorecard — auto from spread"
+                            subtitle="Each factor is a ratio derived from the analyst-confirmed financial spread; the weighted roll-up is the deterministic scorecard score."
+                            compact
+                            modelDrafted={false}
+                            explanation={{
+                              factors: scorecardFactors,
+                              factorHeaders: { factor: "Factor", value: "Ratio", subScore: "Score / 100", weight: "Weight", contribution: "Contribution" },
+                              method: `Deterministic scorecard · source ${scorecardSource ?? "built-in"}`,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
-                </>
-              )}
-            </Card>
-          </div>
-        )}
-
-        {/* ── Rating trail — the append-only rating history (was missing entirely) ── */}
-        {tab === "trail" && (
-          <div role="tabpanel" id="tabpanel-trail" aria-labelledby="tab-trail" className="grid">
-            <RatingTrailCard
-              dealTitle={dealTitle}
-              loading={trailAsync.loading}
-              result={trailAsync.data}
-              onReload={() => trailAsync.reload()}
-            />
-
-          </div>
-        )}
-
-        {/* ---- [R9-F] Explainability — deterministic per-factor contributions, band-boundary
-             drivers, distance to the next grade, an advisory narrative beside the unchanged
-             grade, and the risk-entity manual reference. ---- */}
-        {tab === "explain" && (
-          <div role="tabpanel" id="tabpanel-explain" aria-labelledby="tab-explain" className="grid">
-            <RatingExplainPanel reference={ref} dealTitle={dealTitle} />
-          </div>
-        )}
-        {/* ---- [R9-F] end ---- */}
-
-        {/* ── Governance (RAG) — the signature AI-advisory ↔ authoritative-unchanged split + RAG assessment ── */}
-        {tab === "rag" && (
-          <div role="tabpanel" id="tabpanel-rag" aria-labelledby="tab-rag" className="grid">
-            {rating && (
-              <Card title="Governance view" sub="One glance: the AI overlay on the left, the figure of record on the right — untouched.">
-                <GovSplit
-                  advisoryLabel="Statistical RAG (advisory)"
-                  advisory={
-                    latestRag ? (
-                      <div className="inline" style={{ gap: 14 }}>
-                        <Badge kind={ragBandKind(latestRag.band)}>{latestRag.band}</Badge>
-                        <span style={{ fontSize: 22, fontWeight: 750 }}>{latestRag.score}<span className="muted" style={{ fontSize: 13, fontWeight: 500 }}> / 100</span></span>
-                      </div>
-                    ) : <span className="muted">Run “Assess RAG” to generate the advisory band.</span>
-                  }
-                  authLabel="Authoritative rating"
-                  auth={
-                    <div className="inline" style={{ gap: 12 }}>
-                      <GradeBadge grade={rating.finalGrade} />
-                      <span className="muted" style={{ fontSize: 13 }}>PD {fmt.pct(rating.pd, 2)}</span>
-                    </div>
-                  }
-                />
-              </Card>
+                </Card>
+                <RatingValidityPanel reference={r} confirmer={rating?.confirmedBy} ratingId={rating?.id} />
+              </div>
             )}
 
-            {/* The chip follows the LATEST assessment's own persisted llmDrafted (RagAssessment
-                publishes it, from the same observation as its RAG_ASSESSED stamp), so it is
-                correct on BOTH branches. The band, the 0-100 score and every per-factor
-                contribution are deterministic either way — only the prose narrative can be a
-                model's. With no assessment yet there is no object whose provenance could be
-                stated, so the card says what it IS rather than asserting a lane for nothing. */}
-            <Card
-              title="RAG Assessment"
-              sub="Statistical scoring of deal-level risk indicators into RED / AMBER / GREEN bands. Advisory overlay — does not modify the authoritative rating."
-              right={latestRag
-                ? <ProvenanceBadge modelDrafted={latestRag.llmDrafted}
-                    aiLabel="AI NARRATIVE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
-                : <Badge kind="det">ADVISORY OVERLAY</Badge>}
-            >
-              <div className="btnrow">
-                <Button onClick={handleAssessRag} disabled={!ref || ragBusy} busy={ragBusy}>
-                  Assess RAG
-                </Button>
-                <span className="muted">Acting as {actor}</span>
+            {/* ── Rating trail — the append-only rating history ── */}
+            {tab === "trail" && (
+              <div role="tabpanel" id="tabpanel-trail" aria-labelledby="tab-trail" className="grid">
+                <RatingTrailCard dealTitle={dealTitle} loading={trailAsync.loading} result={trailAsync.data}
+                  onReload={() => trailAsync.reload()} />
               </div>
+            )}
 
-              {ragAsync.loading && ref && <div className="loading">Loading RAG history…</div>}
+            {/* ── Explainability — deterministic factors, the narrative beside the unchanged grade ── */}
+            {tab === "explain" && (
+              <div role="tabpanel" id="tabpanel-explain" aria-labelledby="tab-explain" className="grid">
+                <RatingExplainPanel reference={r} dealTitle={dealTitle} />
+              </div>
+            )}
 
-              {latestRag && (
-                <>
-                  <div className="grid cols-3" style={{ marginTop: 12 }}>
-                    <Stat
-                      label="Band"
-                      value={
-                        <Badge kind={ragBandKind(latestRag.band)}>
-                          {latestRag.band}
-                        </Badge>
+            {/* ── RAG overlay — the signature advisory ↔ authoritative-unchanged split ── */}
+            {tab === "rag" && (
+              <div role="tabpanel" id="tabpanel-rag" aria-labelledby="tab-rag" className="grid">
+                <Card title="RAG overlay"
+                  sub="A statistical roll-up of deal-level risk indicators into a RED / AMBER / GREEN band, beside the grade of record it never moves."
+                  right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+                  {ragAsync.error && <ErrorState what="RAG assessments" error={ragAsync.error} status={ragAsync.errorStatus} onRetry={ragAsync.reload} />}
+                  {ratingGate("the overlay beside it") ?? (
+                    <GovSplit
+                      advisoryLane="det"
+                      advisoryLabel="Statistical RAG band (advisory)"
+                      advisory={ragAsync.loading && !ragAsync.data ? <LoadingState label="Loading RAG history" rows={1} />
+                        : latestRag ? (
+                          <div className="row">
+                            {/* tone from bandTone(): a RAG colour, not a workflow status */}
+                            <StatusChip status={latestRag.band} tone={bandTone(latestRag.band)} />
+                            <span className="num"><b>{latestRag.score}</b> <span className="muted small">/ 100</span></span>
+                          </div>
+                        ) : <span className="muted">No RAG assessment yet — run “Assess RAG” below.</span>}
+                      authLabel="Grade of record"
+                      auth={
+                        <div className="row">
+                          <GradeBadge grade={rating.finalGrade} />
+                          <span className="muted small">PD {fmt.pct(rating.pd, 2)}</span>
+                        </div>
                       }
                     />
-                    <Stat label="Score" value={`${latestRag.score} / 100`} />
-                    <Stat label="Grade snapshot" value={<GradeBadge grade={latestRag.gradeSnapshot} />} />
-                  </div>
-
-                  {latestRag.advisory && (
-                    <div className="prov" style={{ marginTop: 10 }}>{latestRag.advisory}</div>
                   )}
+
+                  <div className="row mt-12">
+                    <GateButton onClick={runRag} busy={rag.busy} allowed={ragOn}
+                      reason={ragOn ? null : `AI capability ${CAP_RAG} is switched off — see AI Governance`}>
+                      Assess RAG
+                    </GateButton>
+                  </div>
+                  {!ragOn && <CapabilityOff capability={CAP_RAG} />}
+                  {rag.refusal && <RefusalNotice message={rag.refusal} />}
 
                   {latestRag && (
-                    <div style={{ marginTop: 14 }}>
-                      <ExplainCard
-                        title="Why this RAG band"
-                        subtitle="Statistical roll-up of deal-level risk indicators into the advisory band."
-                        compact
-                        explanation={{
-                          factors: ragFactors,
-                          factorHeaders: { factor: "Factor", value: "Value", subScore: "Sub-score", weight: "Weight", contribution: "Contribution" },
-                          method: `Assessed ${new Date(latestRag.createdAt).toLocaleString()} · method: ${latestRag.method}`,
-                        }}
-                      />
-                    </div>
+                    <>
+                      <StatGrid>
+                        <Stat label="Band" value={<StatusChip status={latestRag.band} tone={bandTone(latestRag.band)} />} />
+                        <Stat label="Score" value={`${latestRag.score} / 100`} />
+                        <Stat label="Grade snapshot" value={<GradeBadge grade={latestRag.gradeSnapshot} />} />
+                      </StatGrid>
+                      {latestRag.advisory && (
+                        <div className="mt-12">
+                          {/* Only the prose can be a model's: its chip follows the assessment's own llmDrafted. */}
+                          <Notice kind="info" title={<ProvenanceBadge modelDrafted={latestRag.llmDrafted}
+                            aiLabel="AI NARRATIVE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />}>
+                            {latestRag.advisory}
+                          </Notice>
+                        </div>
+                      )}
+                      <div className="mt-12">
+                        <ExplainCard
+                          title="Why this RAG band"
+                          subtitle="Statistical roll-up of deal-level risk indicators into the advisory band."
+                          compact
+                          modelDrafted={false}
+                          explanation={{
+                            factors: ragFactors,
+                            factorHeaders: { factor: "Factor", value: "Value", subScore: "Sub-score", weight: "Weight", contribution: "Contribution" },
+                            method: `Assessed ${fmt.dateTime(latestRag.createdAt)} · method: ${latestRag.method}`,
+                          }}
+                        />
+                      </div>
+                    </>
                   )}
-                </>
-              )}
-
-              {!ragAsync.loading && !latestRag && ref && (
-                <div className="muted" style={{ marginTop: 8 }}>No RAG assessments yet — click Assess RAG.</div>
-              )}
-            </Card>
-          </div>
-        )}
-
-        {/* ── Capital ── */}
-        {tab === "capital" && (
-          <div role="tabpanel" id="tabpanel-capital" aria-labelledby="tab-capital" className="grid">
-            {capital ? (
-              <Card
-                title="Capital — deterministic RWA"
-                sub="Standardised-approach RWA & capital. Multi-facility deals aggregate a per-facility RWA (each facility's CCF + its linked/apportioned collateral); a single facility is the historical single-figure computation."
-                right={<DeterministicBadge label="CAPITAL · DETERMINISTIC" />}
-              >
-                <div className="grid cols-3">
-                  <Stat label="Exposure class" value={capital.exposureClass} />
-                  <Stat label="EAD (post-CCF)" value={<span className="num">{fmt.money(capital.ead)}</span>} />
-                  <Stat label="Applied risk weight" value={fmt.pct(capital.appliedRiskWeight, 0)} />
-                  <Stat label="Secured portion" value={<span className="num">{fmt.money(capital.securedPortion)}</span>} />
-                  <Stat label="RWA" value={<span className="num">{fmt.money(capital.rwa)}</span>} />
-                  <Stat label="Capital required" value={<span className="num">{fmt.money(capital.capitalRequired)}</span>} />
-                </div>
-
-                {perFacilityCapital.length > 0 ? (
-                  <div style={{ marginTop: 12 }}>
-                    <div className="prov" style={{ marginBottom: 6 }}>
-                      Per-facility RWA (aggregates to the deal RWA above):
-                    </div>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Facility</th>
-                          <th>Type</th>
-                          <th className="num">Amount</th>
-                          <th className="num">CCF</th>
-                          <th className="num">Exposure</th>
-                          <th className="num">Collateral cover</th>
-                          <th className="num">RWA</th>
-                          <th className="num">Capital</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {perFacilityCapital.map((f: any) => (
-                          <tr key={f.facilityReference}>
-                            <td className="mono">{f.facilityReference}</td>
-                            <td>{f.facilityType}</td>
-                            <td className="num">{fmt.money(f.nominalAmount)}</td>
-                            <td className="num">{fmt.num(f.ccf, 2)}</td>
-                            <td className="num">{fmt.money(f.exposureAfterCcf)}</td>
-                            <td className="num">{fmt.money(f.collateralCover)}</td>
-                            <td className="num">{fmt.money(f.rwa)}</td>
-                            <td className="num">{fmt.money(f.capitalRequired)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="muted" style={{ marginTop: 10 }}>
-                    Single-facility deal — RWA is the historical single-figure computation (no per-facility split).
-                  </div>
-                )}
-              </Card>
-            ) : (
-              <Card title="Capital — deterministic RWA" right={<DeterministicBadge label="CAPITAL · DETERMINISTIC" />}>
-                <div className="muted">No capital projection yet — rate the deal and compute capital on the deal workspace to see RWA here.</div>
-              </Card>
+                  {!ragAsync.loading && !ragAsync.error && !latestRag && (
+                    <EmptyState glyph="◴" title="No RAG assessments yet" sub="Run Assess RAG to compute the advisory band for this deal." />
+                  )}
+                </Card>
+              </div>
             )}
-          </div>
-        )}
 
-        {/* ── Macro ── */}
-        {tab === "macro" && (
-          <div role="tabpanel" id="tabpanel-macro" aria-labelledby="tab-macro" className="grid">
-            {/* Same rule as the RAG card: every PD, Δbps, notch and direction is deterministic;
-                a configured model only rewrites the rationale text. */}
-            <Card
-              title="Macro Impact Assessment"
-              sub="Directional overlay estimating PD impact under macro scenario assumptions. Non-binding; never overwrites the authoritative rating."
-              right={latestMacro
-                ? <ProvenanceBadge modelDrafted={latestMacro.llmDrafted}
-                    aiLabel="AI RATIONALE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
-                : <Badge kind="det">ADVISORY OVERLAY</Badge>}
-            >
-              <div className="btnrow" style={{ marginBottom: 10 }}>
-                <Button
-                  kind="ghost"
-                  onClick={() =>
-                    applyPreset({
-                      scenarioName: "Stagflation",
-                      interestRateBps: "200",
-                      gdpGrowthDeltaPct: "-2",
-                      sectorOutlook: "DETERIORATING",
-                    })
-                  }
-                >
-                  Stagflation
-                </Button>
-                <Button
-                  kind="ghost"
-                  onClick={() =>
-                    applyPreset({
-                      scenarioName: "Soft landing",
-                      interestRateBps: "-100",
-                      gdpGrowthDeltaPct: "2",
-                      sectorOutlook: "IMPROVING",
-                    })
-                  }
-                >
-                  Soft landing
-                </Button>
+            {/* ── Capital ── */}
+            {tab === "capital" && (
+              <div role="tabpanel" id="tabpanel-capital" aria-labelledby="tab-capital" className="grid">
+                <Card title="Capital — RWA of record"
+                  sub="Standardised-approach RWA and capital. Multi-facility deals aggregate a per-facility RWA (each facility's CCF and its linked collateral)."
+                  right={<DeterministicBadge label="OF RECORD" />}>
+                  {ratingLoading ? <LoadingState label="Loading capital" />
+                    : summaryFailed ? <ErrorState what="capital" error={ratingAsync.error} status={ratingAsync.errorStatus} onRetry={ratingAsync.reload} />
+                    : !capital ? (
+                      <EmptyState glyph="◴" title="No capital projection yet"
+                        sub="Rate the deal and compute capital on the Deal Workspace to see RWA here."
+                        action={<NavLink to="workspace" kind="button">Open the Deal Workspace →</NavLink>} />
+                    ) : (
+                      <>
+                        <StatGrid>
+                          <Stat label="Exposure class" value={capital.exposureClass} />
+                          <Stat label="EAD (post-CCF)" value={<span className="num">{fmt.money(capital.ead, ccy)}</span>} />
+                          <Stat label="Applied risk weight" value={fmt.pct(capital.appliedRiskWeight, 0)} />
+                          <Stat label="Secured portion" value={<span className="num">{fmt.money(capital.securedPortion, ccy)}</span>} />
+                          <Stat label="RWA" value={<span className="num">{fmt.money(capital.rwa, ccy)}</span>} />
+                          <Stat label="Capital required" value={<span className="num">{fmt.money(capital.capitalRequired, ccy)}</span>} />
+                        </StatGrid>
+                        {perFacilityCapital.length > 0 ? (
+                          <div className="mt-12">
+                            <div className="small muted">Per-facility RWA (aggregates to the deal RWA above)</div>
+                            <DataTable minimal id="risklab-capital-facilities" columns={facilityCols} rows={perFacilityCapital}
+                              rowKey={(f: any) => String(f.facilityReference)} />
+                          </div>
+                        ) : (
+                          <div className="small muted mt-8">Single-facility deal — RWA is the single-figure computation (no per-facility split).</div>
+                        )}
+                      </>
+                    )}
+                </Card>
+                <Card title="External rating → ECRA"
+                  sub="Which accepted external rating the ECRA_MAPPING pack would consume, beside the RWA of record it leaves untouched."
+                  right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+                  <EcraReadout counterpartyRef={deal?.counterpartyRef ?? rating?.counterpartyRef} capital={capital} currency={ccy} />
+                </Card>
               </div>
+            )}
 
-              <div className="grid cols-2">
-                <Field label="Scenario name">
-                  <input
-                    value={macroForm.scenarioName}
-                    onChange={(e) => setMacroForm((f) => ({ ...f, scenarioName: e.target.value }))}
-                    placeholder="e.g. Stagflation"
-                  />
-                </Field>
-                <Field label="Sector outlook">
-                  <CodeSelect
-                    domain="SECTOR_OUTLOOK"
-                    value={macroForm.sectorOutlook}
-                    onChange={(v) =>
-                      setMacroForm((f) => ({ ...f, sectorOutlook: v as SectorOutlook }))
-                    }
-                  />
-                </Field>
-                <Field label="Interest rate shift (bps)">
-                  <input
-                    type="number"
-                    value={macroForm.interestRateBps}
-                    onChange={(e) => setMacroForm((f) => ({ ...f, interestRateBps: e.target.value }))}
-                  />
-                </Field>
-                <Field label="GDP growth delta (%)">
-                  <input
-                    type="number"
-                    value={macroForm.gdpGrowthDeltaPct}
-                    onChange={(e) => setMacroForm((f) => ({ ...f, gdpGrowthDeltaPct: e.target.value }))}
-                  />
-                </Field>
-                <Field label="FX depreciation (%)">
-                  <input
-                    type="number"
-                    value={macroForm.fxDepreciationPct}
-                    onChange={(e) => setMacroForm((f) => ({ ...f, fxDepreciationPct: e.target.value }))}
-                  />
-                </Field>
-                <Field label="Commodity shock (%)">
-                  <input
-                    type="number"
-                    value={macroForm.commodityShockPct}
-                    onChange={(e) => setMacroForm((f) => ({ ...f, commodityShockPct: e.target.value }))}
-                  />
-                </Field>
-              </div>
-
-              <div className="btnrow" style={{ marginTop: 8 }}>
-                <Button onClick={handleMacroSubmit} disabled={!ref || macroBusy} busy={macroBusy}>
-                  Run macro impact
-                </Button>
-              </div>
-
-              {macroAsync.loading && ref && <div className="loading">Loading macro history…</div>}
-
-              {latestMacro && (
-                <>
-                  <div className="grid cols-3" style={{ marginTop: 14 }}>
-                    <Stat
-                      label="Direction"
-                      value={
-                        <Badge kind={directionKind(latestMacro.direction)}>
-                          {latestMacro.direction}
-                        </Badge>
-                      }
-                    />
-                    <Stat
-                      label="PD delta (bps)"
-                      value={<span className="num">{latestMacro.pdDeltaBps}</span>}
-                      tone={latestMacro.pdDeltaBps > 0 ? "var(--bad)" : undefined}
-                    />
-                    <Stat label="Notch estimate" value={latestMacro.notchEstimate ?? "—"} />
+            {/* ── Macro ── */}
+            {tab === "macro" && (
+              <div role="tabpanel" id="tabpanel-macro" aria-labelledby="tab-macro" className="grid">
+                {/* Every PD, Δbps, notch and direction is deterministic; a configured model only
+                    rewrites the rationale text, whose chip follows the assessment's own llmDrafted. */}
+                <Card title="Macro impact"
+                  sub="Directional overlay estimating PD impact under macro scenario assumptions. Non-binding; never overwrites the rating of record."
+                  right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+                  <div className="btnrow">
+                    <Button kind="ghost" onClick={() => applyPreset({ scenarioName: "Stagflation", interestRateBps: "200", gdpGrowthDeltaPct: "-2", sectorOutlook: "DETERIORATING" })}>
+                      Stagflation preset
+                    </Button>
+                    <Button kind="ghost" onClick={() => applyPreset({ scenarioName: "Soft landing", interestRateBps: "-100", gdpGrowthDeltaPct: "2", sectorOutlook: "IMPROVING" })}>
+                      Soft landing preset
+                    </Button>
                   </div>
-
-                  <div className="grid cols-2" style={{ marginTop: 10 }}>
-                    <Stat label="Baseline PD" value={fmt.pct(latestMacro.baselinePd, 2)} />
-                    <Stat label="Stressed PD" value={fmt.pct(latestMacro.stressedPd, 2)} />
+                  <div className="form-grid mt-8">
+                    <Field label="Scenario name" required error={macroError ?? undefined}>
+                      <input value={macroForm.scenarioName} placeholder="e.g. Stagflation"
+                        onChange={(e) => { setMacroError(null); setMacroForm((f) => ({ ...f, scenarioName: e.target.value })); }} />
+                    </Field>
+                    <Field label="Sector outlook">
+                      <CodeSelect domain="SECTOR_OUTLOOK" value={macroForm.sectorOutlook}
+                        onChange={(v) => setMacroForm((f) => ({ ...f, sectorOutlook: v }))} />
+                    </Field>
+                    <Field label="Interest rate shift (bps)">
+                      <input type="number" value={macroForm.interestRateBps}
+                        onChange={(e) => setMacroForm((f) => ({ ...f, interestRateBps: e.target.value }))} />
+                    </Field>
+                    <Field label="GDP growth delta (%)">
+                      <input type="number" value={macroForm.gdpGrowthDeltaPct}
+                        onChange={(e) => setMacroForm((f) => ({ ...f, gdpGrowthDeltaPct: e.target.value }))} />
+                    </Field>
+                    <Field label="FX depreciation (%)">
+                      <input type="number" value={macroForm.fxDepreciationPct}
+                        onChange={(e) => setMacroForm((f) => ({ ...f, fxDepreciationPct: e.target.value }))} />
+                    </Field>
+                    <Field label="Commodity shock (%)">
+                      <input type="number" value={macroForm.commodityShockPct}
+                        onChange={(e) => setMacroForm((f) => ({ ...f, commodityShockPct: e.target.value }))} />
+                    </Field>
                   </div>
+                  <div className="row mt-8">
+                    <GateButton onClick={runMacro} busy={macro.busy} allowed={macroOn}
+                      reason={macroOn ? null : `AI capability ${CAP_MACRO} is switched off — see AI Governance`}>
+                      Run macro impact
+                    </GateButton>
+                  </div>
+                  {!macroOn && <CapabilityOff capability={CAP_MACRO} />}
+                  {macro.refusal && <RefusalNotice message={macro.refusal} />}
 
-                  {latestMacro.rationale && (
-                    <div className="prov" style={{ marginTop: 10 }}>{latestMacro.rationale}</div>
-                  )}
-
-                  {latestMacro.advisory && (
-                    <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>{latestMacro.advisory}</div>
-                  )}
+                  {macroAsync.loading && !macroAsync.data && <LoadingState label="Loading macro history" rows={2} />}
+                  {macroAsync.error && <ErrorState what="macro assessments" error={macroAsync.error} status={macroAsync.errorStatus} onRetry={macroAsync.reload} />}
 
                   {latestMacro && (
-                    <div style={{ marginTop: 14 }}>
-                      <ExplainCard
-                        title="Why this macro impact"
-                        subtitle="Each driver's directional PD-multiplier contribution, and the net multiplier applied to the baseline PD."
-                        compact
-                        explanation={{
-                          factors: macroFactors,
-                          factorHeaders: { factor: "Driver", contribution: "PD multiplier Δ", note: "Basis" },
-                          whatIf: `Under "${latestMacro.scenarioName}", modelled PD moves ${fmt.pct(latestMacro.baselinePd, 2)} → ${fmt.pct(latestMacro.stressedPd, 2)} (${latestMacro.pdDeltaBps >= 0 ? "+" : ""}${latestMacro.pdDeltaBps} bps). Directional overlay only — the authoritative rating is unchanged.`,
-                          method: `Scenario: ${latestMacro.scenarioName} · assessed ${new Date(latestMacro.createdAt).toLocaleString()}`,
-                        }}
-                      />
-                    </div>
+                    <>
+                      <div className="mt-12">
+                        <StatGrid>
+                          {/* tone from bandTone(): a PD direction, not a workflow status */}
+                          <Stat label="Direction" value={<StatusChip status={latestMacro.direction} tone={bandTone(latestMacro.direction)} />} />
+                          <Stat label="PD delta (bps)" value={<span className="num">{latestMacro.pdDeltaBps}</span>}
+                            tone={latestMacro.pdDeltaBps > 0 ? "bad" : undefined} />
+                          <Stat label="Notch estimate" value={latestMacro.notchEstimate ?? "—"} />
+                          <Stat label="Baseline PD" value={fmt.pct(latestMacro.baselinePd, 2)} />
+                          <Stat label="Stressed PD" value={fmt.pct(latestMacro.stressedPd, 2)} />
+                        </StatGrid>
+                      </div>
+                      {latestMacro.rationale && (
+                        <div className="mt-12">
+                          <Notice kind="info" title={<ProvenanceBadge modelDrafted={latestMacro.llmDrafted}
+                            aiLabel="AI RATIONALE · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />}>
+                            {latestMacro.rationale}
+                          </Notice>
+                        </div>
+                      )}
+                      {latestMacro.advisory && <div className="small muted mt-8">{latestMacro.advisory}</div>}
+                      <div className="mt-12">
+                        <ExplainCard
+                          title="Why this macro impact"
+                          subtitle="Each driver's directional PD-multiplier contribution, and the net multiplier applied to the baseline PD."
+                          compact
+                          modelDrafted={false}
+                          explanation={{
+                            factors: macroFactors,
+                            factorHeaders: { factor: "Driver", contribution: "PD multiplier Δ", note: "Basis" },
+                            whatIf: `Under "${latestMacro.scenarioName}", modelled PD moves ${fmt.pct(latestMacro.baselinePd, 2)} → ${fmt.pct(latestMacro.stressedPd, 2)} (${latestMacro.pdDeltaBps >= 0 ? "+" : ""}${latestMacro.pdDeltaBps} bps). Directional overlay only — the rating of record is unchanged.`,
+                            method: `Scenario: ${latestMacro.scenarioName} · assessed ${fmt.dateTime(latestMacro.createdAt)}`,
+                          }}
+                        />
+                      </div>
+                    </>
                   )}
-                </>
-              )}
-
-              {!macroAsync.loading && !latestMacro && ref && (
-                <div className="muted" style={{ marginTop: 8 }}>No macro assessments yet — configure a scenario and run.</div>
-              )}
-            </Card>
-          </div>
-        )}
-
-        {/* ── Model ── */}
-        {tab === "model" && (
-          <div role="tabpanel" id="tabpanel-model" aria-labelledby="tab-model" className="grid">
-            <ModelCard
-              refValue={ref}
-              grade={ratingAsync.data?.rating?.finalGrade}
-              model={modelAsync}
-            />
-          </div>
-        )}
-
-        {/* ── Peers — cross-cutting peer-cohort benchmark (deterministic, advisory) ── */}
-        {tab === "peers" && (
-          <div role="tabpanel" id="tabpanel-peers" aria-labelledby="tab-peers" className="grid">
-            <Card
-              title="Peer cohort benchmark"
-              sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Deterministic statistics over the real book; advisory context, never a figure of record."
-              right={<DeterministicBadge label="advisory peer view" />}
-            >
-              {peerReady ? (
-                <PeerBenchmark key={peersKey} load={loadPeers} />
-              ) : (
-                <EmptyState
-                  glyph="◴"
-                  title="Segment unavailable"
-                  sub="The peer cohort is keyed on the deal's segment. Once the application carries a segment, the benchmark appears here."
-                />
-              )}
-            </Card>
-          </div>
-        )}
-
-        {/* ── Override ── */}
-        {tab === "override" && (
-          <div role="tabpanel" id="tabpanel-override" aria-labelledby="tab-override" className="grid">
-            {rating ? (
-              <ManualOverrideCard
-                refValue={ref}
-                rating={rating}
-                model={modelAsync.data}
-                onChanged={reloadAll}
-              />
-            ) : (
-              <Card title="Manual rating override" right={<HumanBadge label="HUMAN · MANUAL" />}>
-                <div className="muted">Rate the deal first — a manual override changes the authoritative grade of record.</div>
-              </Card>
+                  {!macroAsync.loading && !macroAsync.error && !latestMacro && (
+                    <EmptyState glyph="◴" title="No macro assessments yet" sub="Configure a scenario above and run it." />
+                  )}
+                </Card>
+              </div>
             )}
-          </div>
+
+            {/* ── Model ── */}
+            {tab === "model" && (
+              <div role="tabpanel" id="tabpanel-model" aria-labelledby="tab-model" className="grid">
+                <ModelCard refValue={r} grade={rating?.finalGrade} model={modelAsync} />
+              </div>
+            )}
+
+            {/* ── Peers — PeerBenchmark carries the one peer chip (DETERMINISTIC · ADVISORY) ── */}
+            {tab === "peers" && (
+              <div role="tabpanel" id="tabpanel-peers" aria-labelledby="tab-peers" className="grid">
+                <Card title="Peer cohort benchmark"
+                  sub="Where this deal sits within comparable booked exposures — PD · LGD · RWA density · EAD · RAROC · priced rate. Advisory context, never a figure of record.">
+                  {peerReady ? (
+                    <PeerBenchmark key={peersKey} load={loadPeers} />
+                  ) : (
+                    <EmptyState glyph="◴" title="Segment unavailable"
+                      sub="The peer cohort is keyed on the deal's segment. Once the deal carries a segment, the benchmark appears here." />
+                  )}
+                </Card>
+              </div>
+            )}
+
+            {/* ── Override ── */}
+            {tab === "override" && (
+              <div role="tabpanel" id="tabpanel-override" aria-labelledby="tab-override" className="grid">
+                {rating ? (
+                  <ManualOverrideCard refValue={r} rating={rating} model={modelAsync.data} onChanged={reloadAll} />
+                ) : (
+                  <Card title="Manual rating override" right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
+                    {ratingGate("an override") }
+                  </Card>
+                )}
+              </div>
+            )}
+          </>
         )}
-      </>
-      )}
+      </RequireDeal>
     </div>
   );
 }
@@ -1038,89 +821,55 @@ function RatingTrailCard({ dealTitle, loading, result, onReload }: {
   onReload: () => void;
 }) {
   const rows: TrailEntry[] = result?.ok && Array.isArray(result.data) ? result.data : [];
+  const cols: Col<TrailEntry & { i: number }>[] = [
+    { key: "at", header: "When", nowrap: true, value: (r) => r.at ?? "", render: (r) => (r.at ? fmt.dateTime(r.at) : <span className="muted">—</span>) },
+    { key: "event", header: "Event", render: (r) => (r.event ? <Badge kind="info">{r.event}</Badge> : <span className="muted">—</span>) },
+    {
+      key: "grade", header: "Grade", sortable: false, value: (r) => r.toGrade ?? "",
+      render: (r) => (r.fromGrade || r.toGrade ? (
+        <span className="row gap-6">
+          {r.fromGrade ? <GradeBadge grade={r.fromGrade} /> : <span className="muted">—</span>}
+          <span className="muted">→</span>
+          {r.toGrade ? <GradeBadge grade={r.toGrade} /> : <span className="muted">—</span>}
+        </span>
+      ) : <span className="muted">—</span>),
+    },
+    { key: "notches", header: "Notches", align: "right", sortable: false, value: (r) => r.notchesDown ?? r.notchMagnitude ?? 0, render: (r) => notchTag(r) },
+    { key: "reason", header: "Reason", render: (r) => r.reason ?? <span className="muted">—</span> },
+    {
+      key: "actor", header: "Actor", value: (r) => r.actor ?? "",
+      render: (r) => <span className="nowrap"><span className="mono">{r.actor ?? "—"}</span>{r.actorType && <span className="muted small"> · {r.actorType}</span>}</span>,
+    },
+  ];
   return (
-    <Card
-      title="Rating trail"
-      sub={dealTitle}
-      right={
-        <div className="gov-chips">
-          <DeterministicBadge label="APPEND-ONLY HISTORY" />
-          {result?.source === "AUDIT_TRAIL" && <Badge>from the audit trail</Badge>}
-          <InfoDot
-            title="Rating trail"
-            text="Time-ordered history of the authoritative rating for this deal — every proposal, override and confirmation, with the from→to grade, notch movement, reason and named actor. Sourced from the rating-trail endpoint where available, otherwise from the deal's append-only audit trail. A read-only view; nothing here changes a figure."
-          />
-        </div>
-      }
-    >
-      {loading && <div className="loading">Loading rating trail…</div>}
+    <Card title="Rating trail"
+      sub={`${dealTitle} · every proposal, override and confirmation of the rating of record, oldest first. Read-only.`}
+      right={<span className="row gap-6">
+        <DeterministicBadge label="APPEND-ONLY HISTORY" />
+        {result?.source === "AUDIT_TRAIL" && <Badge kind="info">from the audit trail</Badge>}
+      </span>}>
+      {loading && <LoadingState label="Loading rating trail" />}
 
       {!loading && result && !result.ok && (
-        <EmptyState
-          glyph="◷"
-          title="Rating trail not available"
-          sub={`Neither the rating-trail endpoint nor the audit trail answered (${result.error}). The authoritative rating above is unaffected — this panel is a read-only view.`}
-          action={<Button kind="subtle" onClick={onReload}>Retry</Button>}
-        />
+        <ErrorState what="the rating trail" error={`Neither the rating-trail endpoint nor the audit trail answered (${result.error}). The rating of record is unaffected.`} onRetry={onReload} />
       )}
 
       {!loading && result?.ok && rows.length === 0 && (
-        <EmptyState
-          glyph="◷"
-          title="No rating history yet"
-          sub="Rate the deal (and record any override / confirmation) — each step appears here in time order."
-        />
+        <EmptyState glyph="◷" title="No rating history yet"
+          sub="Rate the deal (and record any override / confirmation) — each step appears here in time order." />
       )}
 
       {!loading && result?.ok && rows.length > 0 && (
         <>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Event</th>
-                  <th>Grade</th>
-                  <th className="num">Notches</th>
-                  <th>Reason</th>
-                  <th>Actor</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={`${r.at ?? "?"}-${r.event ?? "?"}-${i}`}>
-                    <td className="mono">{r.at ? fmt.dateTime(r.at) : <span className="muted">—</span>}</td>
-                    <td>{r.event ? <Badge kind="info">{r.event}</Badge> : <span className="muted">—</span>}</td>
-                    <td>
-                      {r.fromGrade || r.toGrade ? (
-                        <span className="inline" style={{ gap: 6, alignItems: "center" }}>
-                          {r.fromGrade ? <GradeBadge grade={r.fromGrade} /> : <span className="muted">—</span>}
-                          <span className="muted">→</span>
-                          {r.toGrade ? <GradeBadge grade={r.toGrade} /> : <span className="muted">—</span>}
-                        </span>
-                      ) : <span className="muted">—</span>}
-                    </td>
-                    <td className="num">{notchTag(r)}</td>
-                    <td>{r.reason ?? <span className="muted">—</span>}</td>
-                    <td>
-                      <span className="mono">{r.actor ?? "—"}</span>
-                      {r.actorType && <span className="muted" style={{ marginLeft: 6, fontSize: 11 }}>{r.actorType}</span>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
-            {rows.length} trail entr{rows.length === 1 ? "y" : "ies"}, oldest first
+          <DataTable id="risklab-rating-trail" columns={cols} rows={rows.map((r, i) => ({ ...r, i }))}
+            rowKey={(r) => `${r.at ?? "?"}-${r.event ?? "?"}-${r.i}`} />
+          <div className="small muted mt-8">
+            {rows.length} trail entr{rows.length === 1 ? "y" : "ies"}
             {result.source === "AUDIT_TRAIL"
-              ? " (from the deal's append-only audit trail; each row's from-grade is the grade of record"
-                + " carried by the preceding entry)"
+              ? " (from the deal's append-only audit trail; each row's from-grade is the grade of record carried by the preceding entry)"
               : ""}.
-            A downgrade shows as ↓ and an upgrade as ↑, computed on the AAA..D ladder from the
-            from→to grades; a record that does not establish a direction shows an undirected
-            magnitude. Read-only view — the authoritative grade of record is set only by the
-            rating / override / confirm path.
+            A downgrade shows as ↓ and an upgrade as ↑, computed on the AAA..D ladder from the from→to grades; a record
+            that does not establish a direction shows an undirected magnitude.
           </div>
         </>
       )}
@@ -1129,40 +878,32 @@ function RatingTrailCard({ dealTitle, loading, result, onReload }: {
 }
 
 /**
- * Manual rating override — a named human changes the authoritative grade. This is
- * deliberately 100% manual: nothing here is AI-derived, no notch is suggested, and
- * the qualitative composite is shown only as READ-ONLY CONTEXT the human may weigh.
- * The backend enforces the per-role notch limit, reason code, and segregation of
- * duties; the implied-notch hint below is plain arithmetic on the human's selection.
+ * Manual rating override — a named human changes the grade of record. Deliberately 100% manual:
+ * nothing here is model-derived, no notch is suggested, and the model composite is READ-ONLY
+ * context the human may weigh. The backend enforces the per-role notch limit, reason code and
+ * segregation of duties; the implied-notch hint below is plain arithmetic on the human's selection.
  */
 function ManualOverrideCard({ refValue, rating, model, onChanged }: {
   refValue: string; rating: any; model: any; onChanged: () => void;
 }) {
-  const { actor, notify, roles: actorRoles } = useApp();
+  const { actor, roles: actorRoles } = useApp();
   const grades = useCodes("GRADE_SCALE");
   const roles = useCodes("OVERRIDE_ROLE");
   const gradeCodes = grades.map((g) => g.code);
-  // Per-role notch ceilings, keyed by (upper-cased) role code — the SAME OVERRIDE_ROLE master
-  // the backend now reads (its `score` is the notch limit). Editing the master moves both.
+  // Per-role notch ceilings from the SAME OVERRIDE_ROLE master the backend reads (score = limit).
   const roleLimits: Record<string, number> = Object.fromEntries(
     roles.map((r) => [r.code.toUpperCase(), r.score ?? 1]),
   );
-  // The acting identity's OWN override authority — the max notch ceiling across the roles the
-  // ACTOR_ROLE master grants this actor. This MIRRORS the server's resolveNotchLimit: authority
-  // comes from the authenticated actor's real roles, NEVER a picked/claimed role. When roles are
-  // unknown (directory not yet loaded) we don't pre-block — the server stays the source of truth.
+  // The actor's OWN override authority — the max ceiling across their real roles, mirroring the
+  // server's resolveNotchLimit. Roles loaded but none mapped → 0 (block); roles not loaded → open.
   const rolesLoaded = (actorRoles ?? []).length > 0;
   const knownActorRoles = (actorRoles ?? []).filter((r) => roleLimits[r.toUpperCase()] != null);
-  // Actor's real notch authority. If roles are LOADED but none map to an OVERRIDE_ROLE, the actor
-  // has no override authority (limit 0 -> block, matching the server's max-over-zero result). Only
-  // when roles aren't loaded yet do we fail-open (99) and let the server stay the source of truth.
   const actorLimit = knownActorRoles.length
     ? Math.max(...knownActorRoles.map((r) => roleLimits[r.toUpperCase()]))
     : (rolesLoaded ? 0 : 99);
   const [proposedGrade, setProposedGrade] = useState("");
   const [reasonCode, setReasonCode] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { run, busy, refusal } = useAction();
 
   const modelGrade: string | undefined = rating?.modelGrade;
   const finalGrade: string | undefined = rating?.finalGrade;
@@ -1170,121 +911,114 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
   const notch = proposedGrade && modelGrade
     ? gradeCodes.indexOf(modelGrade) - gradeCodes.indexOf(proposedGrade)
     : 0;
-  // Authority is the actor's own resolved limit (server is the source of truth). No "acting as"
-  // picker and no separate can()-gate: exceedsLimit already reflects the actor's real notch ceiling
-  // (including 0 for an actor with no mapped override role), which is the honest, non-decorative gate.
   const exceedsLimit = Math.abs(notch) > actorLimit;
-
-  async function submit() {
-    if (!proposedGrade) { notify("Pick the grade you are overriding to", true); return; }
-    if (!reasonCode) { notify("Select a reason code", true); return; }
-    setBusy(true);
-    try {
-      // `role` is intentionally NOT sent — the server resolves notch authority from the actor.
-      const r: any = await risk.overrideRating(refValue, { proposedGrade, reasonCode, note }, actor);
-      // Same receipt, same words, as the re-score button and the deal-workspace override dialog —
-      // see withdrawalNotice. An override is where signed-off uplift actually gets overruled, so
-      // this is the one screen that must not stay silent about it.
-      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
-      notify(w ? `Rating overridden to ${proposedGrade} — ${w}` : `Rating overridden to ${proposedGrade}`,
-             Boolean(w));
-      setProposedGrade(""); setReasonCode(""); setNote("");
-      onChanged();
-    } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  }
-
-  const bandKind = (b: string) => (b === "STRONG" ? "ok" : b === "WEAK" ? "bad" : "warn");
   const notchLabel = notch === 0
     ? "no change"
     : `${Math.abs(notch)}-notch ${notch > 0 ? "upgrade" : "downgrade"}`;
 
+  const reason = !actor ? "Sign in to override"
+    : !proposedGrade ? "Pick the grade you are overriding to"
+    : !reasonCode ? "Select a reason code"
+    : exceedsLimit ? `Beyond your override authority (≤ ${actorLimit} notch) — escalate to a higher authority`
+    : null;
+
+  const submit = () => run((input) =>
+    // `role` is intentionally NOT sent — the server resolves notch authority from the actor.
+    risk.overrideRating(refValue, { proposedGrade, reasonCode, note: String(input?.note ?? "") }, actor), {
+    confirm: {
+      title: `Override the grade of record to ${proposedGrade}`,
+      body: <>Applying moves the grade of record from <b>{finalGrade ?? "—"}</b> to <b>{proposedGrade}</b> ({notchLabel} from
+        model grade {modelGrade ?? "—"}). PD and capital are re-derived deterministically from the new grade.</>,
+      confirmLabel: "Apply override",
+      tone: "danger",
+      fields: [{ name: "note", label: "Justification (audited)", kind: "textarea", required: true,
+        placeholder: "Why is the model grade being overridden?" }],
+    },
+    // Same receipt, same words, as the re-score button and the deal-workspace override dialog: an
+    // override is where signed-off uplift actually gets overruled, so this screen must say so.
+    success: (r: any) => {
+      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
+      return w ? `Rating overridden to ${proposedGrade} — ${w}` : `Rating overridden to ${proposedGrade}`;
+    },
+    onDone: () => { setProposedGrade(""); setReasonCode(""); onChanged(); },
+  });
+
   return (
     <Card title="Manual rating override"
-      sub="A named human changes the authoritative grade — notch-limited by the actor's own role authority, reason-coded, and segregation-of-duties checked. 100% manual: no AI recommendation pre-fills or drives this."
-      right={<HumanBadge label="HUMAN · MANUAL" />}>
+      sub="A named human changes the grade of record — notch-limited by the actor's own role authority, reason-coded and segregation-of-duties checked. No model recommendation pre-fills or drives this."
+      right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
 
-      {/* Authoritative figures of record (what an override would change). */}
-      <div className="grid cols-3" style={{ marginBottom: 12 }}>
+      <StatGrid>
         <Stat label="Model grade" value={<GradeBadge grade={modelGrade} />} />
-        <Stat label="Current final grade" value={<GradeBadge grade={finalGrade} />} />
+        <Stat label="Grade of record" value={<GradeBadge grade={finalGrade} />} />
         <Stat label="PD" value={fmt.pct(rating?.pd, 2)} />
-      </div>
+      </StatGrid>
 
       {/* Read-only model composite — informs the human, never pre-fills the grade. */}
-      <div className="prov" style={{ marginBottom: 14, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <AiBadge label="ADVISORY CONTEXT" />
-        {model && model.answeredCount > 0 ? (
-          <>
-            <span>Model composite</span>
-            <b>{model.compositeScore.toFixed(1)}/100</b>
-            <Badge kind={bandKind(model.compositeBand)}>{model.compositeBand}</Badge>
-            {model.status !== "CONFIRMED" && <span className="muted">(not yet confirmed)</span>}
-            <span className="muted">— read-only reference; it suggests no grade and does not drive this override.</span>
-          </>
-        ) : (
-          <span className="muted">No model assessment yet — score the model above for advisory context. It is optional and never pre-fills the override.</span>
-        )}
+      <div className="mt-12">
+        <Notice kind="info" title={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
+          {model && model.answeredCount > 0 ? (
+            <span className="row">
+              <span>Model composite</span>
+              <b>{(model.compositeScore ?? 0).toFixed(1)}/100</b>
+              {/* tone from bandTone(): a composite band, not a workflow status */}
+              {model.compositeBand && <StatusChip status={model.compositeBand} tone={bandTone(model.compositeBand)} />}
+              {model.status !== "CONFIRMED" && <span className="muted">(not yet confirmed)</span>}
+              <span className="muted">— read-only reference; it suggests no grade and does not drive this override.</span>
+            </span>
+          ) : (
+            <span className="muted">No model assessment yet — score the model (Model tab) for advisory context. It is optional and never pre-fills the override.</span>
+          )}
+        </Notice>
       </div>
 
-      <div className="grid cols-3" style={{ alignItems: "end" }}>
+      <div className="form-grid mt-12">
         <Field label="Override to grade">
-          <CodeSelect domain="GRADE_SCALE" value={proposedGrade} onChange={setProposedGrade}
-            placeholder="— select grade —" />
+          <CodeSelect domain="GRADE_SCALE" value={proposedGrade} onChange={setProposedGrade} placeholder="— select grade —" />
         </Field>
         <Field label="Reason code">
-          <CodeSelect domain="OVERRIDE_REASON" value={reasonCode} onChange={setReasonCode}
-            placeholder="— select reason —" />
+          <CodeSelect domain="OVERRIDE_REASON" value={reasonCode} onChange={setReasonCode} placeholder="— select reason —" />
         </Field>
-        <Field label="Your override authority">
-          {/* Read-only — the server enforces this from the actor's ACTOR_ROLE roles, not a picker. */}
-          <div className="prov" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minHeight: 34 }}>
-            <HumanBadge label={actor} />
-            <span className="muted">
+        <Field label="Your override authority" hint="Resolved by the server from your roles — not a picker.">
+          <span className="row gap-6">
+            <span className="mono">{actor}</span>
+            <span className="muted small">
               {knownActorRoles.length ? knownActorRoles.map((r) => r.replace(/_/g, " ")).join(", ") : "no mapped override role"}
               {" · "}
               <b>{actorLimit >= 99 ? "unlimited notches" : `≤ ${actorLimit} notch`}</b>
             </span>
-          </div>
+          </span>
         </Field>
       </div>
 
-      <Field label="Justification note">
-        <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)}
-          placeholder="Why is the model grade being overridden? (audited)" />
-      </Field>
-
       {proposedGrade && (
-        <div className="prov" style={{ marginBottom: 10 }}>
+        <div className="small mt-8">
           Implied move from model grade <b>{modelGrade}</b> → <b>{proposedGrade}</b>: <b>{notchLabel}</b>.
-          {exceedsLimit && (
-            <span style={{ color: "var(--bad, #c0392b)", marginLeft: 6 }}>
-              Exceeds your authority of {actorLimit} notch(es) — will be rejected and must be escalated to a higher authority.
-            </span>
-          )}
         </div>
       )}
+      {exceedsLimit && (
+        <Notice kind="warn">Exceeds your authority of {actorLimit} notch(es) — the server will refuse it; escalate to a higher authority.</Notice>
+      )}
 
-      <div className="btnrow">
-        <span className="authz-gate"
-          title={exceedsLimit ? `Beyond your override authority (≤ ${actorLimit} notch) — escalate to a higher authority` : undefined}>
-          <Button kind="primary" busy={busy} onClick={submit} disabled={!proposedGrade || !reasonCode || exceedsLimit || busy}>
-            Apply manual override
-          </Button>
-        </span>
-        <span className="muted">Acting as {actor}</span>
-        <Unchanged label="DETERMINISTIC PD/CAPITAL RE-DERIVED" />
+      <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
+        Applying moves the grade of record. The justification is asked for in the confirmation step and audited.
+      </Notice>
+      <div className="row mt-8">
+        <GateButton busy={busy} onClick={submit} allowed={!reason} reason={proposedGrade && reasonCode ? reason : null}>
+          Apply manual override
+        </GateButton>
       </div>
+      {refusal && <RefusalNotice message={refusal} />}
     </Card>
   );
 }
 
 /**
- * Scoring-model runtime — renders the MODEL_DEFINITION resolved for this deal
- * (sections of typed questions, visibility rules, master-driven options, iterative
- * groups), captures answers, computes a deterministic weighted composite, and
- * human-confirms. Advisory overlay: the composite never moves the authoritative grade.
+ * Scoring-model runtime — renders the MODEL_DEFINITION resolved for this deal (sections of typed
+ * questions, visibility rules, master-driven options, iterative groups), captures answers, computes a
+ * deterministic weighted composite, and is confirmed by a named human. The composite never moves
+ * the grade of record.
  */
-function bandKindOf(b: string) { return b === "STRONG" ? "ok" : b === "WEAK" ? "bad" : b === "N/A" ? "" : "warn"; }
 
 /**
  * The words for a built-in fallback's reason code (module step 3a). The code is the server's
@@ -1310,33 +1044,58 @@ function fallbackText(reason?: string | null): string {
   }
 }
 
+
+/** A module evidence citation → the shared XAI citation shape (rendered by CitationList). */
+function moduleCitations(ev: any): XaiCitation[] {
+  return (ev?.citations || []).map((c: any) => ({
+    source: `“${c.quote ?? ""}”`,
+    locator: [c.fileName, c.docType, `${c.pageBasis === "chunk" ? "chunk" : "page"} ${c.pageNo ?? "?"}`, c.sourceTier != null ? `tier ${c.sourceTier}` : null]
+      .filter(Boolean).join(" · "),
+    detail: [
+      c.claim && c.claim !== c.quote ? c.claim : null,
+      c.quoteVerified ? "✓ quote verified against the stored page" : "✗ quote not verified",
+      c.polarity ?? null,
+    ].filter(Boolean).join(" · "),
+  }));
+}
+
 function ModelCard({ refValue, grade, model }: {
-  refValue: string; grade?: string; model: { data: any; reload: () => void };
+  refValue: string; grade?: string; model: { data: any; error: string | null; errorStatus?: number; loading: boolean; reload: () => void };
 }) {
-  const { actor, notify } = useApp();
-  const [busy, setBusy] = useState(false);
-  // Hooks before the early return below, so their order never changes between renders.
-  const asStatus = useAsync(() => autoscoringAnswers.status().catch(() => null), []);
+  const { actor } = useApp();
+  const { run, busy, refusal } = useAction();
+  const asStatus = useAsync(() => autoscoringAnswers.status(), []);
+  const autoscoringOn = useAiCapability(CAP_AUTOSCORING);
   const [openEvidence, setOpenEvidence] = useState<string | null>(null);
-  const v = model.data;
+  // A failed status read is "STATUS UNKNOWN", never a guessed ONLINE / OFFLINE.
+  const moduleStatus: ModuleStatusValue = asStatus.error || !asStatus.data ? (asStatus.loading ? undefined : null) : {
+    available: asStatus.data.available, message: asStatus.data.message ?? undefined,
+    clientCallsAModel: asStatus.data.clientCallsAModel ?? undefined,
+  };
+  const v = model.error && model.errorStatus === 404 ? null : model.data;
 
-  async function run(fn: () => Promise<any>, ok: string) {
-    setBusy(true);
-    try { await fn(); notify(ok); model.reload(); }
-    catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  }
   const submit = (answers: any[]) =>
-    run(() => models.answer(refValue, answers, actor), "Answer captured");
+    run(() => models.answer(refValue, answers, actor), { success: "Answer captured", reload: model.reload });
 
-  if (!v) {
-    // Nothing has been drafted yet, by anything: no AI chip.
+  if (model.loading && !model.data) {
+    return <Card title="Scoring model — qualitative path" right={<ModuleStatus module="Auto-scoring" status={moduleStatus} />}><LoadingState label="Loading the scoring model" /></Card>;
+  }
+  if (model.error && model.errorStatus !== 404) {
     return (
-      <Card title="Scoring model — qualitative path" right={<Badge>ADVISORY · CONFIGURABLE</Badge>}>
+      <Card title="Scoring model — qualitative path" right={<ModuleStatus module="Auto-scoring" status={moduleStatus} />}>
+        <ErrorState what="the scoring model" error={model.error} status={model.errorStatus} onRetry={model.reload} />
+      </Card>
+    );
+  }
+  if (!v) {
+    // Nothing has been drafted yet, by anything: the module's status chip alone, no lane claim.
+    return (
+      <Card title="Scoring model — qualitative path" right={<ModuleStatus module="Auto-scoring" status={moduleStatus} />}>
         <EmptyState glyph="◷" title="No scoring model resolved yet"
-          sub="This is the QUALITATIVE path — where qualitative parameters live in the MODEL_DEFINITION model of record (human-input, or a machine recommendation a named human adopts). Rate the deal first; the engine resolves the model for this jurisdiction/segment, then score it here." />
-        <Button kind="subtle" busy={busy} onClick={() => run(() => models.resolve(refValue, actor), "Model resolved")}>
-          Resolve model
-        </Button>
+          sub="The qualitative parameters live in the MODEL_DEFINITION model of record (human input, or a machine recommendation a named human adopts). Rate the deal first; then resolve the model for this jurisdiction / segment and score it here."
+          action={<Button kind="subtle" busy={busy} onClick={() => run(() => models.resolve(refValue, actor), { success: "Model resolved", reload: model.reload })}>
+            Resolve model
+          </Button>} />
       </Card>
     );
   }
@@ -1346,62 +1105,75 @@ function ModelCard({ refValue, grade, model }: {
   // withholds the COMPOSITE: a recommendation on a hidden question holds no figure but still blocks
   // confirmation, so a screen driven by the narrower list would leave the flow with no way forward.
   const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
+  const allQuestions: any[] = (v.sections || []).flatMap((s: any) => s.questions || []);
+  const adopters = new Set(allQuestions.map((q: any) => String(q.adoptedBy ?? "").toLowerCase()).filter(Boolean));
+  const iAdopted = !!actor && adopters.has(actor.toLowerCase());
 
   // The latest Auto-scoring run on this instance (null when no Auto-scoring map was ever in play).
   const as = v.autoscoring || null;
   const asAnswered: number = as ? (as.answeredCount ?? (as.answered || []).length) : 0;
   const asFallbacks: number = as ? Object.keys(as.fallbacks || {}).length : 0;
-  // The card's lane follows what actually produced the recommendations on file: true only when the
+  // The flow's lane follows what actually produced the recommendations on file: true only when the
   // latest Auto-scoring run WROTE at least one recommendation a model produced (the module run's own
   // record). A run that answered nothing, a scripted client, or no run at all means every
-  // recommendation here came from the built-in heuristic (a Java function) or the module's
-  // no-model client — never an AI claim over output no model produced.
+  // recommendation here came from the built-in heuristic or the module's no-model client.
   const suggestModelDrafted: boolean = as ? (as.recommendationsFromModel ?? 0) > 0 : false;
-  const asEngineLabel = asAnswered === 0 ? "BUILT-IN HEURISTIC RECOMMENDS"
-    : asFallbacks > 0 ? "AUTO-SCORING + BUILT-IN FALLBACK · NO MODEL CALLED"
-    : "AUTO-SCORING ANSWERS · NO MODEL CALLED";
   const asNote = as
     ? `Auto-scoring run #${as.runId} ${as.status}${as.status === "CONSULTED" ? "" : ` (${fallbackText(as.fallbackReason)})`} · ${asAnswered} answered · ${asFallbacks} built-in`
     : "no Auto-scoring map for this model · built-in heuristic recommends";
 
-  // Section-level weights → the unified XAI factor model. The composite is a
-  // deterministic weighted roll-up of these sections; shown here as explainability.
   const modelFactors: XaiFactor[] = (v.sections || []).map((s: any) => ({
     label: s.label,
     subScore: s.sectionScore != null ? fmt.num(s.sectionScore, 1) : undefined,
     weight: `${(s.weight * 100).toFixed(0)}%`,
-    // A HELD section scored only the questions that are not awaiting a human, so its mean is a
-    // partial figure — shown, but never as a weighted contribution to a composite that does not exist.
-    contribution: s.sectionHeld || s.sectionScore == null
-      ? undefined : fmt.num(s.sectionScore * s.weight, 1),
+    // A HELD section scored only the questions not awaiting a human — a partial figure, never a
+    // weighted contribution to a composite that does not exist.
+    contribution: s.sectionHeld || s.sectionScore == null ? undefined : fmt.num(s.sectionScore * s.weight, 1),
     tag: s.sectionHeld ? { label: "HELD", kind: "warn" }
-      : s.sectionBand ? { label: s.sectionBand, kind: bandKindOf(s.sectionBand) } : undefined,
+      : s.sectionBand ? { label: s.sectionBand, kind: bandTone(s.sectionBand) } : undefined,
   }));
+
+  const confirmReason = heldKeys.length > 0
+    ? `A named human must adopt or discard ${heldKeys.length} recommendation(s) first`
+    : !v.valid ? "Unmet constraints — see below"
+    : iAdopted ? `You (${actor}) adopted recommendation(s) on this model — a different person must confirm the answers (SoD · ADOPTER ≠ CONFIRMER)`
+    : v.status === "CONFIRMED" ? "The model answers are already confirmed"
+    : null;
+
+  const discardSpec = (what: string) => ({
+    title: `Discard ${what}`,
+    body: "Discarding writes no answer; the question stays open for a human to answer.",
+    confirmLabel: "Discard",
+    tone: "danger" as const,
+    fields: [{ name: "reason", label: "Reason", kind: "textarea" as const, required: true }],
+  });
 
   return (
     <Card title={`Scoring model (qualitative path) · ${v.displayName}`}
-      sub={`Model ${v.modelKey} v${v.modelVersion} · the QUALITATIVE model of record — qualitative parameters are human-input or a machine recommendation (Auto-scoring where mapped, the built-in heuristic elsewhere) that a named human adopts, alongside module-sourced quantitative inputs. Advisory & human-confirmed; the authoritative grade is never changed.`}
-      right={<span className="btnrow" style={{ gap: 6 }}>
-        {asStatus.data && (asStatus.data.available
-          ? <Badge kind="ok">AUTO-SCORING ONLINE</Badge>
-          : <Badge kind="warn">AUTO-SCORING OFFLINE · BUILT-IN FALLBACK</Badge>)}
-        {asStatus.data?.available && asStatus.data.clientCallsAModel === false &&
-          <Badge kind="info">MODULE CLIENT: SCRIPTED · NO MODEL</Badge>}
-        <ProvenanceBadge modelDrafted={suggestModelDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
-      </span>}>
-      <div className="inline" style={{ marginBottom: 10 }}>
-        <GovFlow modelDrafted={suggestModelDrafted} lane="deterministic" ai="AUTO-SCORING ANSWERS"
-          aiLabel="AUTO-SCORING ANSWERS · MODEL-ASSESSED" engineLabel={asEngineLabel}
-          human="ANALYST ADOPTS → CHECKER CONFIRMS" note={asNote} />
+      sub={`Model ${v.modelKey} v${v.modelVersion} — qualitative parameters are human input, or a recommendation (Auto-scoring where mapped, the built-in heuristic elsewhere) that a named human adopts. The grade of record is never changed here.`}
+      right={<ModuleStatus module="Auto-scoring" status={moduleStatus} />}>
+      <div className="row">
+        {as && asAnswered > 0
+          ? <ModuleFlow module="Auto-scoring" verb="ANSWERS" modelCalled={suggestModelDrafted}
+              human="NAMED HUMAN ADOPTS OR DISCARDS" note={asNote} />
+          : <GovFlow lane="det" ai="BUILT-IN HEURISTIC RECOMMENDS" human="NAMED HUMAN ADOPTS OR DISCARDS" note={asNote} />}
+        {(!as || asFallbacks > 0 || asAnswered === 0) && <FallbackBadge />}
+        <NavLink to="ratingquestionnaire" title="Same model, guided view">Rating Questionnaire →</NavLink>
       </div>
-      {asStatus.data && !asStatus.data.available && (
-        <div className="gate" style={{ marginBottom: 10 }}>
-          {asStatus.data.message} Recommendations on this card come from the built-in heuristic and are marked
-          BUILT-IN FALLBACK.
-        </div>
+      {!autoscoringOn && (
+        <Notice kind="warn">
+          AI capability {CAP_AUTOSCORING} is switched off — recommendations come from the built-in fallback; the adopt and
+          confirm gates are unchanged.{" "}
+          <NavLink to="governance" opts={{ focus: `capability:${CAP_AUTOSCORING}` }}>See AI Governance</NavLink>
+        </Notice>
+      )}
+      {moduleStatus && !moduleStatus.available && (
+        <Notice kind="gate">
+          {moduleStatus.message} Recommendations on this card come from the built-in heuristic and are marked BUILT-IN FALLBACK · NO MODEL.
+        </Notice>
       )}
       {as && (
-        <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+        <div className="small muted mt-8">
           Auto-scoring run #{as.runId}
           {as.moduleCaseId ? ` · module case ${as.moduleCaseId}` : ""}
           {as.moduleAssessmentRunId ? ` · run ${as.moduleAssessmentRunId}` : ""}
@@ -1412,210 +1184,210 @@ function ModelCard({ refValue, grade, model }: {
           {as.status !== "CONSULTED" && as.fallbackReason ? ` · not used: ${fallbackText(as.fallbackReason)}` : ""}
         </div>
       )}
-      <div className="btnrow" style={{ marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
-        <Button kind="primary" busy={busy} disabled={busy}
-          onClick={() => run(() => models.suggest(refValue, actor), "Auto-scored — module params pulled; standalone params recommended (Auto-scoring where mapped, built-in fallback elsewhere); adopt or discard each")}>
+
+      <div className="mt-12">
+        <StatGrid>
+          <Stat label="Composite" value={v.compositeHeld ? "HELD" : `${(v.compositeScore ?? 0).toFixed(1)}/100`} />
+          {/* tone from bandTone(): a composite band, not a workflow status */}
+          <Stat label="Band" value={v.compositeBand ? <StatusChip status={v.compositeBand} tone={bandTone(v.compositeBand)} /> : "—"} />
+          <Stat label="Model answers" value={<StatusChip status={v.status} />} />
+          <Stat label="Grade of record" value={<span className="row gap-6"><GradeBadge grade={grade ?? v.authoritativeGrade} /><Unchanged label="OF RECORD · UNCHANGED" /></span>} />
+        </StatGrid>
+      </div>
+
+      <div className="btnrow mt-12">
+        <Button busy={busy}
+          onClick={() => run(() => models.suggest(refValue, actor), {
+            success: "Auto-scored — module parameters pulled; standalone parameters recommended (Auto-scoring where mapped, built-in fallback elsewhere); adopt or discard each",
+            reload: model.reload,
+          })}>
           Auto-score
         </Button>
-        <Stat label="Composite"
-          value={v.compositeHeld ? "HELD" : `${(v.compositeScore ?? 0).toFixed(1)}/100`} />
-        <Badge kind={bandKindOf(v.compositeBand)}>{v.compositeBand}</Badge>
-        <Badge kind={v.status === "CONFIRMED" ? "ok" : "warn"}>{v.status}</Badge>
-        <Badge kind="ok">grade {grade ?? v.authoritativeGrade ?? "—"} · UNCHANGED</Badge>
         {heldKeys.length > 0 && (
-          <Button kind="subtle" busy={busy} disabled={busy}
-            onClick={() => run(() => models.adopt(refValue, heldKeys, actor),
-              `Adopted ${heldKeys.length} recommendation(s) — now human-owned and scored`)}>
+          <Button kind="subtle" busy={busy}
+            onClick={() => run(() => models.adopt(refValue, heldKeys, actor), {
+              success: `Adopted ${heldKeys.length} recommendation(s) — now human-owned and scored`, reload: model.reload,
+            })}>
             Adopt {heldKeys.length} recommendation(s)
           </Button>
         )}
         {heldKeys.length > 0 && (
-          <Button kind="subtle" busy={busy} disabled={busy}
-            onClick={() => {
-              const reason = window.prompt("Discard the recommendation(s) — reason?");
-              if (!reason) return;
-              run(() => models.discard(refValue, heldKeys, reason, actor),
-                `Discarded ${heldKeys.length} recommendation(s) — no answer written`);
-            }}>
+          <Button kind="ghost" busy={busy}
+            onClick={() => run((input) => models.discard(refValue, heldKeys, String(input?.reason ?? ""), actor), {
+              confirm: discardSpec(`${heldKeys.length} recommendation(s)`),
+              success: `Discarded ${heldKeys.length} recommendation(s) — no answer written`, reload: model.reload,
+            })}>
             Discard
           </Button>
         )}
-        {/* Gated on the OUTSTANDING RECOMMENDATIONS as well as on `valid`, because those are two
-            different refusals and only one of them shows up in `valid`. A recommendation on a
-            question that is hidden, unscored or no longer defined leaves `valid` true while the
-            server still answers 403 on the autonomy boundary -- so the button rendered live and
-            was guaranteed to fail, for a reason the card right below it was already explaining. */}
-        <Button kind="subtle" busy={busy}
-          disabled={busy || !v.valid || heldKeys.length > 0}
-          title={heldKeys.length > 0
-            ? `A named human must adopt or discard ${heldKeys.length} recommendation(s) first`
-            : !v.valid ? "Unmet constraints" : "Confirm this model"}
-          onClick={() => run(() => models.confirm(refValue, actor), "Model confirmed")}>
-          Confirm model
-        </Button>
+        {/* Gated on the OUTSTANDING RECOMMENDATIONS as well as on `valid`: a recommendation on a
+            hidden / unscored question leaves `valid` true while the server still refuses. */}
+        <GateButton kind="subtle" busy={busy} allowed={!confirmReason} reason={confirmReason}
+          onClick={() => run(() => models.confirm(refValue, actor), {
+            confirm: {
+              title: "Confirm model answers",
+              body: "Confirms the answered parameters and the deterministic composite. The grade of record does not move; whoever adopted a recommendation may not confirm.",
+              confirmLabel: "Confirm model answers",
+            },
+            success: "Model answers confirmed", reload: model.reload,
+          })}>
+          Confirm model answers
+        </GateButton>
       </div>
+      {refusal && <RefusalNotice message={refusal} rule="ADOPTER ≠ CONFIRMER" />}
 
-      {/* A recommendation is not an answer: it is not scored, and the composite is WITHHELD
-          (not quietly computed from the rest) until a named human adopts or discards each one. */}
+      {/* A recommendation is not an answer: it is not scored, and the composite is WITHHELD (not
+          quietly computed from the rest) until a named human adopts or discards each one. */}
       {heldKeys.length > 0 && (
-        <div className="alert info" style={{ marginBottom: 10 }}>
+        <Notice kind="info" lane="human" laneLabel="HUMAN CONFIRMS">
           {v.compositeHeld
             ? `Composite withheld — ${heldKeys.length} machine recommendation(s) await a named human: `
-            : `${heldKeys.length} machine recommendation(s) await a named human before this model can be confirmed: `}
-          {heldKeys.join(" · ")}. Adopting one makes it a HUMAN answer and scores it; a different
-          human must then confirm the model.
-        </div>
+            : `${heldKeys.length} machine recommendation(s) await a named human before the answers can be confirmed: `}
+          {heldKeys.join(" · ")}. Adopting one makes it a HUMAN answer and scores it; a different human must then confirm the model answers.
+        </Notice>
       )}
 
       {!v.valid && (v.errors || []).length > 0 && (
-        <div className="alert err" style={{ marginBottom: 10 }}>
-          Unmet constraints: {v.errors.join(" · ")}
-        </div>
+        <Notice kind="err">Unmet constraints: {v.errors.join(" · ")}</Notice>
       )}
 
       {modelFactors.length > 0 && (
-        <ExplainCard
-          title="Why this composite score"
-          subtitle="Deterministic weighted roll-up of the model's sections — advisory context for the credit decision, never a driver of the authoritative grade."
-          compact
-          explanation={{
-            factors: modelFactors,
-            factorHeaders: { factor: "Section", subScore: "Score / 100", weight: "Weight", contribution: "Weighted" },
-            method: `Model ${v.modelKey} v${v.modelVersion} · composite ${(v.compositeScore ?? 0).toFixed(1)}/100 (${v.compositeBand})`,
-          }}
-        />
+        <div className="mt-12">
+          <ExplainCard
+            title="Why this composite score"
+            subtitle="Deterministic weighted roll-up of the model's sections — advisory context for the credit decision, never a driver of the grade of record."
+            compact
+            modelDrafted={false}
+            explanation={{
+              factors: modelFactors,
+              factorHeaders: { factor: "Section", subScore: "Score / 100", weight: "Weight", contribution: "Weighted" },
+              method: `Model ${v.modelKey} v${v.modelVersion} · composite ${(v.compositeScore ?? 0).toFixed(1)}/100 (${v.compositeBand ?? "—"})`,
+            }}
+          />
+        </div>
       )}
 
       {(v.sections || []).map((s: any) => (
-        <div key={s.key} style={{ marginBottom: 16 }}>
-          <div className="flexbetween" style={{ marginBottom: 6 }}>
+        <div key={s.key} className="mt-16">
+          <div className="flexbetween">
             <b>{s.label} <span className="muted">· {(s.weight * 100).toFixed(0)}% · {s.kind}</span></b>
-            <span>
-              <Badge kind={bandKindOf(s.sectionBand)}>{s.sectionBand}</Badge>
-              {s.sectionScore != null && <span className="mono" style={{ marginLeft: 6 }}>{s.sectionScore.toFixed(1)}/100</span>}
+            <span className="row gap-6">
+              {s.sectionBand && <StatusChip status={s.sectionBand} tone={bandTone(s.sectionBand)} />}
+              {s.sectionScore != null && <span className="mono">{s.sectionScore.toFixed(1)}/100</span>}
+              <DeterministicBadge label="SECTION SCORE · DETERMINISTIC" />
             </span>
           </div>
-          <table>
-            <thead><tr><th>Question</th><th>Source</th><th>Recommendation</th><th>Answer</th><th className="num">Weight</th><th className="num">Score</th><th>Gate</th></tr></thead>
-            <tbody>
-              {(s.questions || []).filter((q: any) => q.visible).flatMap((q: any) => {
-                const isModule = q.source && q.source !== "STANDALONE";
-                const ev = q.autoscoring;
-                const fromAutoscoring = q.recommendationOrigin === "AUTOSCORING"
-                  || q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN";
-                const rows = [(
-                <tr key={q.key}>
-                  <td>{q.label}{q.required && <span style={{ color: "var(--bad,#c0392b)" }}> *</span>}
-                    {q.visibleWhen && <div className="muted" style={{ fontSize: 11 }}>shown when {q.visibleWhen}</div>}
-                    {q.rationale && <div className="muted" style={{ fontSize: 11 }} title={q.rationale}>ⓘ {q.rationale.length > 90 ? q.rationale.slice(0, 90) + "…" : q.rationale}</div>}</td>
-                  <td title={isModule ? `Sourced from ${q.source}` : "Standalone — not fed by another module"}>
-                    {isModule
-                    ? <Badge kind="info">{q.source}</Badge>
-                    : <Badge>standalone</Badge>}
-                    {q.answerSource && <span className="muted" style={{ fontSize: 11, marginLeft: 4 }}>{q.answerSource}</span>}</td>
-                  <td>
-                    {fromAutoscoring && (
-                      <span>
-                        <Badge kind="info">AUTO-SCORING</Badge>{" "}
-                        <ProvenanceBadge modelDrafted={q.recommendationModelCalled} aiLabel="MODEL-ASSESSED" engineLabel="NO MODEL CALLED" />
-                        {ev && (
-                          <Button kind="ghost" onClick={() => setOpenEvidence(openEvidence === q.key ? null : q.key)}>
-                            {q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" ? "What the module proposed" : "Evidence"} ({(ev.citations || []).length})
-                          </Button>
+          <TableScroll>
+            {/* ui-contract: allow raw-table — answer-editor grid: inline inputs per question and an expandable evidence row */}
+            <table>
+              <thead><tr><th>Question</th><th>Source</th><th>Recommendation</th><th>Answer</th><th className="num">Weight</th><th className="num">Score</th><th>Gate</th></tr></thead>
+              <tbody>
+                {(s.questions || []).filter((q: any) => q.visible).flatMap((q: any) => {
+                  const isModule = q.source && q.source !== "STANDALONE";
+                  const ev = q.autoscoring;
+                  const fromAutoscoring = q.recommendationOrigin === "AUTOSCORING"
+                    || q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN";
+                  const rows = [(
+                    <tr key={q.key}>
+                      <td>{q.label}{q.required && <span className="muted"> *</span>}
+                        {q.visibleWhen && <div className="muted small">shown when {q.visibleWhen}</div>}
+                        {q.rationale && <div className="muted small" title={q.rationale}>{q.rationale.length > 90 ? q.rationale.slice(0, 90) + "…" : q.rationale}</div>}</td>
+                      <td title={isModule ? `Sourced from ${q.source}` : "Standalone — not fed by another module"}>
+                        {isModule ? <Badge kind="info">{q.source}</Badge> : <span className="badge neutral">standalone</span>}
+                        {q.answerSource && <span className="muted small"> {q.answerSource}</span>}</td>
+                      <td>
+                        {fromAutoscoring && (
+                          <span className="row gap-6">
+                            <Badge kind="info">AUTO-SCORING</Badge>
+                            <ProvenanceBadge modelDrafted={q.recommendationModelCalled} aiLabel="MODEL-ASSESSED" engineLabel="NO MODEL CALLED" />
+                            {ev && (
+                              <Button kind="ghost" size="sm" onClick={() => setOpenEvidence(openEvidence === q.key ? null : q.key)}>
+                                {q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" ? "What the module proposed" : "Evidence"} ({(ev.citations || []).length})
+                              </Button>
+                            )}
+                          </span>
                         )}
-                      </span>
-                    )}
-                    {q.recommendationOrigin === "BUILT_IN" && (
-                      <span>
-                        <DeterministicBadge label="BUILT-IN FALLBACK" />
-                        {q.fallbackReason && <div className="muted" style={{ fontSize: 11 }}>{fallbackText(q.fallbackReason)}</div>}
-                      </span>
-                    )}
-                    {q.held && q.recommendedValue != null && <div style={{ fontSize: 12 }}>recommends <b>{q.recommendedValue}</b></div>}
-                    {q.adoptedBy && q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" &&
-                      <div className="muted" style={{ fontSize: 11 }}>overridden by {q.adoptedBy}</div>}
-                    {q.adoptedBy && q.recommendationOrigin !== "AUTOSCORING_OVERRIDDEN" &&
-                      <div className="muted" style={{ fontSize: 11 }}>adopted by {q.adoptedBy}</div>}
-                  </td>
-                  <td><QuestionInput q={q} disabled={busy || isModule} onAnswer={submit} /></td>
-                  <td className="num">{q.weight ? (q.weight * 100).toFixed(0) + "%" : "—"}</td>
-                  {/* A held slot holds a RECOMMENDATION, so it has no score — say HELD, with what
-                      adopting it would score, rather than a bare dash that reads like "unanswered". */}
-                  <td className="num">{q.held
-                    ? <span title="Machine recommendation — not scored until a named human adopts it">
-                        HELD{q.recommendedScore == null ? "" : ` (${q.recommendedScore.toFixed(0)})`}
-                      </span>
-                    : q.score == null ? "—" : q.score.toFixed(0)}</td>
-                  <td>
-                    {q.held && (
-                      <span className="btnrow" style={{ gap: 4 }}>
-                        <HumanBadge label="NAMED HUMAN" />
-                        <Button kind="subtle" busy={busy} disabled={busy}
-                          onClick={() => run(() => models.adopt(refValue, [q.key], actor), `Adopted the recommendation on ${q.label}`)}>
-                          Adopt
-                        </Button>
-                        <Button kind="subtle" busy={busy} disabled={busy}
-                          onClick={() => {
-                            const reason = window.prompt(`Discard the recommendation on ${q.label} — reason?`);
-                            if (!reason) return;
-                            run(() => models.discard(refValue, [q.key], reason, actor), `Discarded the recommendation on ${q.label}`);
-                          }}>
-                          Discard
-                        </Button>
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              )];
-                if (openEvidence === q.key && ev) {
-                  rows.push(
-                    <tr key={`${q.key}-evidence`}>
-                      <td colSpan={7}>
-                        <div style={{ padding: "6px 4px" }}>
-                          <div style={{ marginBottom: 4 }}>
-                            <b>{ev.parameter}</b>: module option <b>{ev.moduleOption}</b>
-                            {ev.moduleOptionDescription ? ` — ${ev.moduleOptionDescription}` : ""} → '{ev.mappedValue}'
-                            {ev.confidence != null ? ` · confidence ${ev.confidence}` : ""}
-                            {ev.overridden && <span className="muted"> · a named human answered a different value; this is what the module proposed</span>}
-                          </div>
-                          {ev.rationale && <div className="muted" style={{ marginBottom: 6 }}>{ev.rationale}</div>}
-                          {(ev.citations || []).map((c: any, i: number) => (
-                            <div key={i} style={{ marginBottom: 8 }}>
-                              <blockquote className="mono" style={{ margin: "2px 0", paddingLeft: 8, borderLeft: "2px solid var(--line,#ccc)" }}>{c.quote}</blockquote>
-                              {c.claim && c.claim !== c.quote && <div style={{ fontSize: 12 }}>{c.claim}</div>}
-                              <div className="muted" style={{ fontSize: 11 }}>
-                                {c.fileName} · {c.docType} · {c.pageBasis === "chunk" ? "chunk" : "page"} {c.pageNo} · tier {c.sourceTier}
-                                {" · "}{c.quoteVerified ? "✓ quote verified against the stored page" : "✗ quote not verified"}
-                                {c.polarity ? ` · ${c.polarity}` : ""}
-                              </div>
-                            </div>
-                          ))}
-                          {(ev.reviewReasons || []).length > 0 && (
-                            <ul className="muted" style={{ fontSize: 11, margin: "4px 0" }}>
-                              {(ev.reviewReasons || []).map((r: string, i: number) => <li key={i}>{r}</li>)}
-                            </ul>
-                          )}
-                          <div className="muted" style={{ fontSize: 11 }}>
-                            module case {ev.moduleCaseId} · run {ev.moduleAssessmentRunId} · frozen snapshot {(ev.snapshotSha256 || "").slice(0, 12)}
-                          </div>
-                        </div>
+                        {q.recommendationOrigin === "BUILT_IN" && (
+                          <span>
+                            <FallbackBadge />
+                            {q.fallbackReason && <div className="muted small">{fallbackText(q.fallbackReason)}</div>}
+                          </span>
+                        )}
+                        {q.held && q.recommendedValue != null && <div className="small">recommends <b>{q.recommendedValue}</b></div>}
+                        {q.adoptedBy && q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" &&
+                          <div className="muted small">overridden by {q.adoptedBy}</div>}
+                        {q.adoptedBy && q.recommendationOrigin !== "AUTOSCORING_OVERRIDDEN" &&
+                          <div className="muted small">adopted by {q.adoptedBy}</div>}
                       </td>
-                    </tr>);
-                }
-                return rows;
-              })}
-            </tbody>
-          </table>
+                      <td><QuestionInput q={q} disabled={busy || isModule} onAnswer={submit} /></td>
+                      <td className="num">{q.weight ? (q.weight * 100).toFixed(0) + "%" : "—"}</td>
+                      {/* A held slot holds a RECOMMENDATION, so it has no score — HELD, with what adopting it would score. */}
+                      <td className="num">{q.held
+                        ? <span title="Machine recommendation — not scored until a named human adopts it">
+                            HELD{q.recommendedScore == null ? "" : ` (${q.recommendedScore.toFixed(0)})`}
+                          </span>
+                        : q.score == null ? "—" : q.score.toFixed(0)}</td>
+                      <td>
+                        {q.held ? (
+                          <span className="row gap-6">
+                            <StatusChip status="PENDING" label="AWAITING NAMED HUMAN" />
+                            <Button kind="subtle" size="sm" busy={busy}
+                              onClick={() => run(() => models.adopt(refValue, [q.key], actor), {
+                                success: `Adopted the recommendation on ${q.label}`, reload: model.reload,
+                              })}>
+                              Adopt
+                            </Button>
+                            <Button kind="ghost" size="sm" busy={busy}
+                              onClick={() => run((input) => models.discard(refValue, [q.key], String(input?.reason ?? ""), actor), {
+                                confirm: discardSpec(`the recommendation on ${q.label}`),
+                                success: `Discarded the recommendation on ${q.label}`, reload: model.reload,
+                              })}>
+                              Discard
+                            </Button>
+                          </span>
+                        ) : q.adoptedBy ? <StatusChip status="ADOPTED" /> : <span className="muted">—</span>}
+                      </td>
+                    </tr>
+                  )];
+                  if (openEvidence === q.key && ev) {
+                    rows.push(
+                      <tr key={`${q.key}-evidence`}>
+                        <td colSpan={7}>
+                          <div className="stack gap-6">
+                            <div>
+                              <b>{ev.parameter}</b>: module option <b>{ev.moduleOption}</b>
+                              {ev.moduleOptionDescription ? ` — ${ev.moduleOptionDescription}` : ""} → &apos;{ev.mappedValue}&apos;
+                              {ev.confidence != null ? ` · confidence ${ev.confidence}` : ""}
+                              {ev.overridden && <span className="muted"> · a named human answered a different value; this is what the module proposed</span>}
+                            </div>
+                            {ev.rationale && <div className="muted">{ev.rationale}</div>}
+                            <CitationList citations={moduleCitations(ev)} empty="The module cited no source." />
+                            {(ev.reviewReasons || []).length > 0 && (
+                              <ul className="muted small mb-0">
+                                {(ev.reviewReasons || []).map((rr: string, i: number) => <li key={i}>{rr}</li>)}
+                              </ul>
+                            )}
+                            <div className="muted small">
+                              module case {ev.moduleCaseId} · run {ev.moduleAssessmentRunId} · frozen snapshot {(ev.snapshotSha256 || "").slice(0, 12)}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>);
+                  }
+                  return rows;
+                })}
+              </tbody>
+            </table>
+          </TableScroll>
         </div>
       ))}
-      <div className="prov">
-        Composite is a deterministic weighted roll-up of the answers; it is advisory context for the
-        credit decision and never pre-fills or moves the authoritative grade.
+      <div className="small muted mt-8">
+        The composite is a deterministic weighted roll-up of the answers; it is advisory context for the
+        credit decision and never pre-fills or moves the grade of record.
       </div>
     </Card>
   );
 }
-
 
 /** Renders the input for one question by type, submitting answers on change. */
 function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; onAnswer: (a: any[]) => void }) {
@@ -1643,33 +1415,35 @@ function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; o
     return (
       <div>
         {items.length > 0 && (
-          <table style={{ marginBottom: 6 }}>
-            <tbody>
-              {items.map((it) => (
-                <tr key={it._index}>
-                  {fields.map((f) => <td key={f.key} className="mono">{it[f.key] ?? "—"}</td>)}
-                  <td><Button kind="ghost" onClick={() => removeItem(it)}>×</Button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <TableScroll>
+            {/* ui-contract: allow raw-table — iterative-group editor: one row per captured item with a remove control */}
+            <table>
+              <tbody>
+                {items.map((it) => (
+                  <tr key={it._index}>
+                    {fields.map((f) => <td key={f.key} className="mono">{it[f.key] ?? "—"}</td>)}
+                    <td><Button kind="ghost" size="sm" ariaLabel="Remove item" onClick={() => removeItem(it)}>×</Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableScroll>
         )}
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        <div className="row gap-6">
           {fields.map((f) => (
             <input key={f.key} placeholder={f.label} disabled={disabled} value={newItem[f.key] ?? ""}
-              style={{ width: 110 }}
               onChange={(e) => setNewItem((m) => ({ ...m, [f.key]: e.target.value }))} />
           ))}
-          <Button kind="subtle" disabled={disabled} onClick={addItem}>Add</Button>
+          <Button kind="subtle" size="sm" disabled={disabled} onClick={addItem}>Add</Button>
         </div>
-        <span className="muted" style={{ fontSize: 11 }}>{items.length} item(s){q.min ? ` · min ${q.min}` : ""}{q.max ? ` · max ${q.max}` : ""}</span>
+        <span className="muted small">{items.length} item(s){q.min ? ` · min ${q.min}` : ""}{q.max ? ` · max ${q.max}` : ""}</span>
       </div>
     );
   }
   // INPUT / NUMBER
   return (
     <input type={q.type === "NUMBER" ? "number" : "text"} disabled={disabled}
-      defaultValue={q.answer ?? ""} style={{ width: 140 }}
+      defaultValue={q.answer ?? ""}
       onBlur={(e) => { if ((e.target.value ?? "") !== (q.answer ?? "")) onAnswer([{ questionKey: q.key, value: e.target.value }]); }} />
   );
 }
