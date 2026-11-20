@@ -18,6 +18,12 @@ import {
 
 const CLASSES = ["CORPORATE", "BANK"] as const;
 
+/** Risk Lab passes the risk summary's capital (code + version); Company Rating its document's `capitalPack`. */
+function capitalPackLabel(capital: any): string {
+  if (capital?.capitalPackCode) return `${capital.capitalPackCode}${capital.capitalPackVersion != null ? ` v${capital.capitalPackVersion}` : ""}`;
+  return capital?.capitalPack ?? "—";
+}
+
 export function EcraReadout({ counterpartyRef, capital, currency }: {
   counterpartyRef?: string | null;
   /** The capital projection of record (risk summary `capital`), or null when none exists yet. */
@@ -86,7 +92,7 @@ export function EcraReadout({ counterpartyRef, capital, currency }: {
       ["RWA of record", <span className="num">{fmt.money(capital.rwa, ccy)}</span>],
       ["Applied risk weight", <span className="num">{fmt.pct(capital.appliedRiskWeight, 0)}</span>],
       ["Exposure class", capital.exposureClass ?? "—"],
-      ["Capital pack", capital.capitalPackCode ? `${capital.capitalPackCode} v${capital.capitalPackVersion ?? "?"}` : "—"],
+      ["Capital pack", capitalPackLabel(capital)],
     ]} />
   ) : (
     <span className="small muted">No capital projection of record yet — <NavLink to="workspace">compute capital on the Deal Workspace</NavLink>.</span>
