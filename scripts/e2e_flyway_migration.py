@@ -111,7 +111,11 @@ def cols(db_path, table):
 
 
 print("== 0. Baseline consistency across every service database ==")
-live = sorted(glob.glob(f"{ROOT}/data/*.db"))
+# The populated source: HELIX_FLYWAY_BASE_DATA_DIR, else HELIX_DATA_DIR (the dir a regression just
+# filled), else ./data — the same precedence e2e_upgrade_migration uses. Only ever READ.
+BASE_DATA = (os.environ.get("HELIX_FLYWAY_BASE_DATA_DIR") or os.environ.get("HELIX_DATA_DIR")
+             or f"{ROOT}/data")
+live = sorted(glob.glob(f"{BASE_DATA}/*.db"))
 if not live:
     fatal("no ./data/*.db — run scripts/run-all.sh first so there is a populated database")
 for db in live:
