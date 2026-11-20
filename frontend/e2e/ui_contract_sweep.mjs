@@ -269,7 +269,7 @@ for (const width of WIDTHS) {
         add("P1 page-header", "page", m.headers === 1 && m.h1[0] === s.label, `headers=${m.headers} h1=${JSON.stringify(m.h1)}`);
 
         // P2 — overflow with the clip disabled and the header InfoDot opened
-        await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }).catch(() => {});
+        const unclip = await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }).catch(() => null);
         const dot = await page.$(".content .page-header .info-dot");
         if (dot) { await dot.click().catch(() => {}); await page.waitForTimeout(150); }
         const ov = await page.evaluate(() => {
@@ -296,6 +296,8 @@ for (const width of WIDTHS) {
         });
         add("P2 overflow", "page", ov.sw <= ov.iw + 1 && ov.bad.length === 0, `scrollWidth ${ov.sw} vs ${ov.iw}${ov.bad.length ? " · " + ov.bad.join(" | ") : ""}`);
         await page.keyboard.press("Escape").catch(() => {});
+        // The later checks measure the page as users get it: the shell's overflow clip restored.
+        if (unclip) await unclip.evaluate((el) => el.remove()).catch(() => {});
 
         // P4 / P5 / P9
         add("P4 marks", "page", m.contentMarks === 0, `${m.contentMarks} .badge.err/.badge.ai in .content`);
@@ -312,7 +314,9 @@ for (const width of WIDTHS) {
             const out = { small: [], covered: [], coveredByShell: [], fixedWide: [] };
             if (!content) return out;
             // Whole page, not only the first viewport: getBoundingClientRect works below the fold.
-            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
+            // A control inside a CLOSED <details> keeps a layout box but is neither painted nor hit-testable
+            // (content-visibility) — it is not on screen, so it is not measured.
+            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true })) && !el.closest("details:not([open]) > :not(summary)"); };
             const label = (el) => (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 30);
             // WCAG 2.5.8 "inline" exception: a link that sits INSIDE A SENTENCE (display:inline with
             // real words beside it in the same parent) is sized by the line it is in. A standalone
@@ -337,6 +341,9 @@ for (const width of WIDTHS) {
             const sx = window.scrollX, sy = window.scrollY;
             for (const el of buttons) {
               el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+              // The PAGE never scrolls sideways (P2 owns that); undo any horizontal window scroll
+              // scrollIntoView made, so later buttons are tested where users see them.
+              if (window.scrollX) window.scrollTo({ left: 0, top: window.scrollY, behavior: "instant" });
               const r = el.getBoundingClientRect();
               const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
               if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
@@ -349,13 +356,19 @@ for (const width of WIDTHS) {
             window.scrollTo({ left: sx, top: sy, behavior: "instant" });
             // F10: the chrome's hit areas (elementFromPoint, so a ::after extension counts) and the
             // sortable header cells (the .dt-sort ::after fills its th).
+            // The contiguous run of pixels through the centre that still hits the control (an
+            // asymmetric ::after extension counts as long as the run is ≥ 40 px).
+            const hits = (el, x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+            const span = (el, cx, cy, dx, dy) => {
+              let n = hits(el, cx, cy) ? 1 : 0;
+              if (!n) return 0;
+              for (const s of [1, -1]) for (let i = 1; i < 40; i++) { if (!hits(el, cx + s * i * dx, cy + s * i * dy)) break; n++; }
+              return n;
+            };
             const hitOk = (el) => {
               const r = el.getBoundingClientRect();
               const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-              const pts = [];
-              if (r.height < 40) pts.push([cx, cy - 19.5], [cx, cy + 19.5]);
-              if (r.width < 40) pts.push([cx - 19.5, cy], [cx + 19.5, cy]);
-              return pts.every(([x, y]) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); });
+              return (r.height >= 40 || span(el, cx, cy, 0, 1) >= 40) && (r.width >= 40 || span(el, cx, cy, 1, 0) >= 40);
             };
             out.chromeSmall = [];
             const topbar = document.querySelector(".topbar");
