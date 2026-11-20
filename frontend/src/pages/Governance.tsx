@@ -17,8 +17,7 @@ import {
 } from "../ui";
 import { CAPABILITY_CONTROLS, isScreen, SCREENS, screenMeta } from "../screens";
 
-// masters.approve / reject do not yet forward the checker's note (the endpoint takes ?comment=);
-// typed with the optional third argument so the note is passed the moment api.ts forwards it.
+// masters.approve / reject forward the checker's note as ?comment= (it reaches the audit trail).
 const approveMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.approve;
 const rejectMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.reject;
 

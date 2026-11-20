@@ -28,10 +28,8 @@ import { Badge, Button, CodeSelect, DataTable, Field, MultiFileInput, Select, St
 
 /* ============================ checker decisions ============================
    The config-service approve / reject endpoints take the checker's note as `?comment=`
-   (MasterController.approve / reject), but api.ts's masters.approve / reject do not pass it yet
-   (foundation follow-up). The call below hands the note on as a third argument: today api.ts
-   ignores it, and once its signature gains `comment?` the note reaches the audit trail with no
-   change here. Every config screen decides through this one helper so the gap closes in one place. */
+   (MasterController.approve / reject), and api.ts's masters.approve / reject forward it, so the note
+   reaches the audit trail. Every config screen decides through this one helper. */
 type MasterDecisionFn = (id: number, actor: string, comment?: string) => Promise<any>;
 export const masterDecision = {
   approve: (id: number, actor: string, note?: string) =>

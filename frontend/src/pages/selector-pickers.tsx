@@ -32,7 +32,6 @@ export function SelectorPick({ domain, value, onChange, ariaLabel }: {
   return <Select value={value} onChange={onChange} options={options} placeholder="(any)" autoSingle={false} ariaLabel={ariaLabel} />;
 }
 
-// masters.approve / reject do not yet forward the checker's note (the endpoint takes ?comment=);
-// typed with the optional third argument so the note is passed the moment api.ts forwards it.
+// masters.approve / reject forward the checker's note as ?comment= (it reaches the audit trail).
 export const approveMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.approve;
 export const rejectMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.reject;

@@ -1509,8 +1509,12 @@ export const masters = {
   list: (type: string) => call<any[]>(`/config/api/masters/${type}`, "GET"),
   submit: (type: string, body: any, actor: string) => call<any>(`/config/api/masters/${type}`, "POST", body, actor),
   pending: () => call<any[]>("/config/api/masters/queue/pending", "GET"),
-  approve: (id: number, actor: string) => call<any>(`/config/api/masters/records/${id}/approve`, "POST", undefined, actor),
-  reject: (id: number, actor: string) => call<any>(`/config/api/masters/records/${id}/reject`, "POST", undefined, actor),
+  // The checker's note travels as ?comment= (MasterController takes it on both decisions and puts
+  // it on the audit trail); before, the note typed into the queue never left the browser.
+  approve: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/masters/records/${id}/approve${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
+  reject: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/masters/records/${id}/reject${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
 };
 
 // ---- copilot ----
@@ -2292,8 +2296,8 @@ export const financialTemplates = {
     body: { recordKey: string; payload: FinancialTemplatePayload; jurisdiction?: string; comment?: string },
     actor: string,
   ) => masters.submit("FINANCIAL_TEMPLATE", body, actor) as Promise<FinancialTemplateRecord>,
-  approve: (id: number, actor: string) => masters.approve(id, actor) as Promise<FinancialTemplateRecord>,
-  reject: (id: number, actor: string) => masters.reject(id, actor) as Promise<FinancialTemplateRecord>,
+  approve: (id: number, actor: string, comment?: string) => masters.approve(id, actor, comment) as Promise<FinancialTemplateRecord>,
+  reject: (id: number, actor: string, comment?: string) => masters.reject(id, actor, comment) as Promise<FinancialTemplateRecord>,
 };
 // ---- [R9-E] end
 // ---- [R9-F] Guided rating questionnaire · ETB auto-fill · rating explainability ----
