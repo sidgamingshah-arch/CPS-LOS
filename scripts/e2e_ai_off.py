@@ -68,6 +68,51 @@ def call(method, path, body=None, actor="test.user"):
         return e.code, (json.loads(txt) if txt else None)
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:
@@ -164,10 +209,18 @@ print("\n-- 9. DoA routing + human decision --")
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 check("routed to an authority tier", st == 200, f"{st}")
 required = dec["requiredAuthority"]
-st, dec = call("POST", f"/decision/api/decisions/{ref}/decide",
-               {"outcome": "APPROVE", "role": required,
-                "rationale": "Within appetite; reviewed manually, AI off."}, actor="cro")
+routed_committee = bool(dec.get("committeeMode"))
+st, dec = decide_routed(ref, {"outcome": "APPROVE", "role": required,
+                              "rationale": "Within appetite; reviewed manually, AI off."}, "cro")
 check("named human decision recorded", st == 200 and dec.get("status") == "DECIDED", f"{st} {dec}")
+if routed_committee:
+    # A committee-class tier is decided by a quorum of named members, each vote a HUMAN act.
+    st, votes = call("GET", f"/decision/api/decisions/{ref}/votes")
+    check("committee tier decided by a quorum of distinct named members (router excluded)",
+          dec.get("decidedBy") == "COMMITTEE" and isinstance(votes, list)
+          and len({v.get("voter") for v in votes if not v.get("dissent")}) >= dec.get("quorumRequired", 2) >= 2
+          and "credit.ops" not in {v.get("voter") for v in votes},
+          f"{dec.get('decidedBy')} {[(v.get('voter'), v.get('dissent')) for v in (votes or [])]}")
 call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops")
 
 print("\n-- 10. Limit tree built from the approved deal --")
