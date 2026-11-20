@@ -34,8 +34,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+
+def _free_port():
+    """An OS-assigned free port. 8091-8093 and 8101-8110 now belong to the built-in modules
+    (FinExtract, AI CAM, Auto-scoring), so a fixed alt port collides with a running module."""
+    import socket as _s
+    with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 ROOT = Path(__file__).resolve().parents[1]
-PORT = int(os.environ.get("HELIX_PORTAL_PORT", "8092"))
+PORT = int(os.environ.get("HELIX_PORTAL_PORT", "0")) or _free_port()
 BASE = f"http://127.0.0.1:{PORT}"
 PASS, FAIL = 0, 0
 NONCE = str(int(time.time()))

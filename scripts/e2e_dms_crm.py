@@ -32,6 +32,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+
+def _free_port():
+    """An OS-assigned free port. 8091-8093 and 8101-8110 now belong to the built-in modules
+    (FinExtract, AI CAM, Auto-scoring), so a fixed alt port collides with a running module."""
+    import socket as _s
+    with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 GW = os.environ.get("HELIX_GW", "http://localhost:8080")
 ROOT = Path(__file__).resolve().parents[1]
 PASS, FAIL = 0, 0
@@ -204,7 +213,7 @@ if not jar.exists():
 else:
     received = []
     mock_port = int(os.environ.get("HELIX_CRM_MOCK_PORT", "8099"))
-    live_port = int(os.environ.get("HELIX_CRM_LIVE_PORT", "8091"))
+    live_port = int(os.environ.get("HELIX_CRM_LIVE_PORT", "0")) or _free_port()
 
     class MockCrm(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"  # JDK HttpClient expects HTTP/1.1 + Content-Length
