@@ -61,6 +61,8 @@ public class CreditProposalService {
     private final GroupInsightsService groupInsights;
     private final AuditService audit;
     private final LlmClient llm;
+    /** 5.8-c: inline model prose on the proposal path is OFF (narrative is human-gated elsewhere). */
+    private static final boolean INLINE_MODEL_PROSE = false;
     // Local grounding sources for the richer bank-CAM sections (all read-only here).
     private final DeviationRepository deviations;
     private final CadCaseRepository cadCases;
@@ -1475,11 +1477,11 @@ public class CreditProposalService {
      * unusable {@link LlmResult}, so the caller falls back to grounded facts or a graceful note.
      */
     private LlmResult advisoryNarrative(String capability, String guidance, String facts, String subjectRef) {
-        String system = "You are drafting an ADVISORY, prose-only section for a wholesale-credit appraisal memo "
-                + "(capability=" + capability + "). " + guidance + " Use ONLY the facts supplied; quote every figure "
-                + "verbatim and never invent, estimate or change a value. Do not approve, reject or recommend a credit "
-                + "decision — a named human at the required authority signs. Reply with 3-5 sentences of plain prose.";
-        return safeComplete(LlmRequest.of(capability, system, facts, subjectRef));
+        // Review item 5.8-c (module step 4): NO inline model call on the proposal path. Model prose used to
+        // reach a persisted proposal version here with no confirm step; narrative now reaches a proposal
+        // only as human-confirmed commentary or human-approved AI CAM narrative. Always unusable, so every
+        // caller keeps the deterministic render it already produced on provider 'none' (byte-identical).
+        return LlmResult.notConfigured();
     }
 
     /** The SECTOR_OUTLOOK master matching the deal segment (by record key or payload segment), or null. */
@@ -1648,6 +1650,11 @@ public class CreditProposalService {
      * the {@link LlmResult} so the caller keeps the deterministic render on {@code none}/failure/empty.
      */
     private LlmResult llmNarrative(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec) {
+        // Review item 5.8-c (module step 4): the executive narrative is no longer model-drafted inline into
+        // a persisted proposal (no confirm step existed). Narrative reaches a proposal only as human-
+        // confirmed commentary or human-approved AI CAM narrative. The prompt below is kept only until the
+        // dead path is deleted; on provider 'none' this was already unusable, so output is byte-identical.
+        if (!INLINE_MODEL_PROSE) return LlmResult.notConfigured();
         String system = "You are drafting an ADVISORY executive narrative for a wholesale-credit proposal "
                 + "(capability=proposal-draft). Write grounded, professional prose using ONLY the facts supplied. "
                 + "Quote every figure (amount, grade, PD, rate, RAROC, hurdle, ratios) exactly as given and never "

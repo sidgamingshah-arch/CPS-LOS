@@ -850,15 +850,27 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
     aud("cpt-draft", dec, "Counterparty", cpt_ref, "CPT_GENERATED", capability="cpt-generator")
 
     # ---- decision: proposal-draft (prose woven into the proposal markdown; sections fixed) ----
+    # Review item 5.8-c (module step 4): proposal generation makes NO inline model call in EITHER
+    # profile. Narrative reaches a proposal only as human-confirmed commentary or human-approved AI CAM
+    # narrative, so the configured arm asserts the absence of a call rather than its presence.
     c0 = mock_calls()
     st, _ = call(dec, "POST", f"/api/decisions/{ref}/credit-proposal/generate", None, actor="analyst.user")
     c1 = mock_calls()
     check(f"{tag}: credit-proposal generate ok", st == 200, f"{st}")
-    called("proposal-draft", c0, c1)
+    check(f"{tag}: proposal generation makes NO model call — narrative reaches it only as human-confirmed "
+          "commentary", c1 == c0, f"calls {c0}->{c1}")
     _, prop = call(dec, "GET", f"/api/decisions/{ref}/credit-proposal")
-    prose("proposal-draft", (prop or {}).get("markdown"))
+    pmd = (prop or {}).get("markdown") or ""
+    check(f"{tag}: no model prose in the proposal body outside the human-confirmed commentary block",
+          MARKER not in pmd.split("Advisory commentary — human-confirmed")[0], pmd[:200])
     inv("proposal sections list", "proposal", (prop or {}).get("sections"))
-    aud("proposal-draft", dec, "Application", ref, "CREDIT_PROPOSAL_GENERATED", capability="proposal-generator")
+    pev = audit_event(dec, "Application", ref, "CREDIT_PROPOSAL_GENERATED")
+    pdet = (pev or {}).get("detail") or {}
+    p_llm = bool((prop or {}).get("llmDrafted"))
+    check(f"{tag}: CREDIT_PROPOSAL_GENERATED modelCall follows the persisted llmDrafted "
+          "(only confirmed model-drafted commentary can make it true)",
+          pev is not None and pdet.get("modelCall") is p_llm
+          and pev.get("actorType") == ("AI" if p_llm else "SYSTEM"), f"{pev}")
 
     # ---- decision: group-insights (prose narrative; member figures + group grade fixed) ----
     gref = make_group_with_members(cpt)
