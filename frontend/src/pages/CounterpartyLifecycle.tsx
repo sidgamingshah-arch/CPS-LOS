@@ -16,7 +16,7 @@ import {
   HumanBadge, KeyValue, Notice, Panel, RefusalNotice, StatusChip, SubjectLink, humanize, useAction, useAsync,
 } from "../ui";
 
-const isPending = (s?: string) => /^PENDING/i.test(String(s ?? ""));
+const isPending = (s?: string) => /^(PENDING|PROPOSED)/i.test(String(s ?? ""));
 
 export default function CounterpartyLifecycle({ id, c, onChange }: { id: number; c: any; onChange: () => void }) {
   const { actor } = useApp();

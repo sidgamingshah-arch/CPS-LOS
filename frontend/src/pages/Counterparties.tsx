@@ -1044,10 +1044,13 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const { run, busy, refusal } = useAction();
   const [tab, setTab] = useState<string>("kyc");
   const [unknownTab, setUnknownTab] = useState<string | null>(null);
+  // `tab:<x>` or, from routeFor, `tab:<x>:<record id>` (e.g. tab:screening:12) — the tab is the first segment.
+  const tabOf = (v?: string) => (v ? TAB_FOCUS[v.split(":")[0]] : undefined);
   const focusTab = useFocus("tab", (v) => {
-    if (TAB_FOCUS[v]) { setTab(TAB_FOCUS[v]); setUnknownTab(null); } else setUnknownTab(v);
+    const t = tabOf(v);
+    if (t) { setTab(t); setUnknownTab(null); } else setUnknownTab(v);
   });
-  useEffect(() => { if (focusTab && TAB_FOCUS[focusTab]) setTab(TAB_FOCUS[focusTab]); }, [focusTab]);
+  useEffect(() => { const t = tabOf(focusTab); if (t) setTab(t); }, [focusTab]);
   const cp = useAsync<any>(() => counterparty.get(id), [id]);
   const hits = useAsync<any[]>(() => counterparty.screening(id), [id]);
   // Combined UBO read model (nodes AND edges) so the deterministic ownership tree renders on load.
@@ -1537,17 +1540,17 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   </Notice>
                 </div>
               )}
-              <div className="row mt-8 small">
-                <NavLink to="deals" withoutDeal opts={{ filter: `counterparty:${c.reference}` }}>Deals ({cpDeals.length})</NavLink>
-                <NavLink to="deals" withoutDeal opts={{ filter: `counterparty:${c.reference}`, focus: "create" }}>+ New deal for this counterparty</NavLink>
-                {cpDeals[0] && <NavLink to="customer360" deal={cpDeals.find((d: any) => d.reference === activeRef)?.reference ?? cpDeals[0].reference}>Customer-360</NavLink>}
-                <NavLink to="cpt" opts={{ cp: c.reference }}>Client Planning</NavLink>
-                {group && <NavLink to="groups" opts={{ focus: `group:${group.reference}` }}>Group {group.name}</NavLink>}
-                <NavLink to="ipnotes" opts={{ cp: c.reference }}>IP Notes</NavLink>
-                <NavLink to="sourcefeeds" opts={{ cp: c.reference }}>Source Feeds</NavLink>
-                <NavLink to="limits" opts={{ cp: c.reference }}>Limits</NavLink>
-                <NavLink to="collateraljourney" opts={{ cp: c.reference }}>Collateral Journey</NavLink>
-                <NavLink to="audit" opts={{ focus: `subject:Counterparty:${c.reference}` }}>Audit trail</NavLink>
+              <div className="row mt-8">
+                <NavLink kind="chip" to="deals" withoutDeal opts={{ filter: `counterparty:${c.reference}` }}>Deals ({cpDeals.length})</NavLink>
+                <NavLink kind="chip" to="deals" withoutDeal opts={{ filter: `counterparty:${c.reference}`, focus: "create" }}>+ New deal for this counterparty</NavLink>
+                {cpDeals[0] && <NavLink kind="chip" to="customer360" deal={cpDeals.find((d: any) => d.reference === activeRef)?.reference ?? cpDeals[0].reference}>Customer-360</NavLink>}
+                <NavLink kind="chip" to="cpt" opts={{ cp: c.reference }}>Client Planning</NavLink>
+                {group && <NavLink kind="chip" to="groups" opts={{ focus: `group:${group.reference}` }}>Group {group.name}</NavLink>}
+                <NavLink kind="chip" to="ipnotes" opts={{ cp: c.reference }}>IP Notes</NavLink>
+                <NavLink kind="chip" to="sourcefeeds" opts={{ cp: c.reference }}>Source Feeds</NavLink>
+                <NavLink kind="chip" to="limits" opts={{ cp: c.reference }}>Limits</NavLink>
+                <NavLink kind="chip" to="collateraljourney" opts={{ cp: c.reference }}>Collateral Journey</NavLink>
+                <NavLink kind="chip" to="audit" opts={{ focus: `subject:Counterparty:${c.reference}` }}>Audit trail</NavLink>
               </div>
               <div className="mt-12">
                 <Tabs active={tab} onChange={setTab} tabs={[

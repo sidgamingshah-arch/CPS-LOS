@@ -162,7 +162,7 @@ export default function CounterpartyExternalRatings({ cpRef }: { cpRef: string }
             <Notice kind="warn" title="Agency values with no internal equivalent">
               {unmapped.join(", ")} — no equivalence is authored for {unmapped.length === 1 ? "this value" : "these values"}, so
               the internal grade stays empty (never approximated). Author the mapping in{" "}
-              <NavLink to="masters" opts={{ focus: "type:EXTERNAL_RATING_EQUIVALENCE" }}>Master Data</NavLink>, then re-apply it here.
+              <NavLink showDisabled to="masters" opts={{ focus: "type:EXTERNAL_RATING_EQUIVALENCE" }}>Master Data</NavLink>, then re-apply it here.
             </Notice>
           </div>
         )}
@@ -199,8 +199,8 @@ export default function CounterpartyExternalRatings({ cpRef }: { cpRef: string }
         <Notice kind="info">
           <Unchanged label="OF RECORD · UNCHANGED" />{" "}Capital of record is unchanged — accepting or rejecting a rating never writes a capital figure.
           {capitalDeal
-            ? <>{" "}See <NavLink to="risklab" deal={capitalDeal} opts={{ focus: "tab:capital" }}>Risk Lab · Capital</NavLink> for {capitalDeal}.</>
-            : <>{" "}See <NavLink to="risklab" withoutDeal opts={{ focus: "tab:capital" }}>Risk Lab · Capital</NavLink> once this counterparty has a deal.</>}
+            ? <>{" "}See <NavLink showDisabled to="risklab" deal={capitalDeal} opts={{ focus: "tab:capital" }}>Risk Lab · Capital</NavLink> for {capitalDeal}.</>
+            : <>{" "}See <NavLink showDisabled to="risklab" withoutDeal opts={{ focus: "tab:capital" }}>Risk Lab · Capital</NavLink> once this counterparty has a deal.</>}
         </Notice>
         <div className="mt-12">
           <AsyncState q={ecra} what="the ECRA projection">
