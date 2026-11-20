@@ -60,7 +60,8 @@ export default function DocVersions() {
   });
   return (
     <div className="grid">
-      <PageHeader lanes={["human", "det"]} context="deal" />
+      <PageHeader lanes={["human", "det"]} context="deal"
+        actions={<NavLink to="doccompare" kind="chip">Document Compare →</NavLink>} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       <RequireDeal>
         {(ref) => (

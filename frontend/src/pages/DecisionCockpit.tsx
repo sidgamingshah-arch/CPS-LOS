@@ -392,7 +392,12 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
                   <ul className="mb-0">{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>
                 </div>
               )}
-              <span className="muted small">Decision of record captured.</span>
+              <span className="muted small">
+                Decision of record captured.{" "}
+                {committee
+                  ? <>The votes and quorum behind it are in the <NavLink to="committee">Committee Room</NavLink>.</>
+                  : <>Committee packs and minutes: <NavLink to="committee">Committee Room</NavLink>.</>}
+              </span>
             </div>
           )}
       </Card>

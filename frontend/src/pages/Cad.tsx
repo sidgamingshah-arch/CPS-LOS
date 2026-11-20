@@ -158,6 +158,8 @@ function CadStatus({ status }: { status?: string }) {
 
 function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void }) {
   const ctx = useApp();
+  // Limits is counterparty-scoped: the link carries THIS deal's counterparty, never an earlier explicit cp.
+  const { deal } = useDeal();
   const view = useAsync(() => cad.view(caseId), [caseId]);
   const { run, busy, refusal, refusalKind } = useAction();
   const aiOn = useAiCapability(CAD_DOC_CAP);
@@ -335,7 +337,7 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
               </div>
               {c.status === "LIMIT_RELEASED" && (
                 <Notice kind="ok" title="Limit released">
-                  The deal&apos;s limit nodes are active. <NavLink to="limits" showDisabled>Open Limits →</NavLink>{" "}
+                  The deal&apos;s limit nodes are active. <NavLink to="limits" opts={deal?.counterpartyRef ? { cp: deal.counterpartyRef } : undefined} showDisabled>Open Limits →</NavLink>{" "}
                   <NavLink to="disbursement" showDisabled>Disbursement · CPs →</NavLink>
                 </Notice>
               )}

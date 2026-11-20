@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { llm, type LlmConfig as LlmConfigT } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Badge, Button, Card, DegradedNotice, DeterministicBadge, Field, NavLink, Notice, PageHeader,
+  AsyncState, Badge, Button, Card, DegradedNotice, Field, NavLink, Notice, PageHeader,
   Select, StatusChip, useAction, useAsync,
 } from "../ui";
 
@@ -40,7 +40,7 @@ const INFO = (
 /** The provider chip of the SAVED configuration (contract §3.1: provider state is not a figure). */
 function ProviderChip({ provider }: { provider?: string | null }) {
   const p = String(provider ?? "none").trim() || "none";
-  if (p === "none") return <DeterministicBadge label="PROVIDER NONE · FULLY DETERMINISTIC" />;
+  if (p === "none") return <Badge kind="info">PROVIDER · NONE · NO MODEL CALLS</Badge>;
   return <Badge kind="warn">MODEL PROVIDER · {p} · ACTIVE</Badge>;
 }
 

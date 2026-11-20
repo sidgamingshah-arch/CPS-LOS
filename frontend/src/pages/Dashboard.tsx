@@ -6,7 +6,7 @@ import { CollectionsChip } from "../governed";
 import {
   type AsyncResult, AsyncState, Button, Card, type Col, DataTable, DeterministicBadge, Field, HumanBadge, NavLink, Notice,
   PageHeader, Panel, Progress, ProvenanceBadge, Select, Stat, StatGrid, StatusChip, SubjectLink, type Tone,
-  useAction, useAsync,
+  useAction, useAsync, useCanOpen,
 } from "../ui";
 import {
   BandChip, BandSummary, BookCurrencyChip, CountTable, DaysOnBookTable, DistTable, JurisdictionSelect,
@@ -37,7 +37,13 @@ export default function Dashboard() {
     summary.reload(); watch.reload(); stress.reload(); dash.reload(); p360.reload(); book.reload();
     conc.reload(); multi.reload();
   };
-  const drill = (filter: string) => nav("exposures", undefined, { filter });
+  // Portfolio Dashboard is open to every role, but Exposures / Book MIS are Portfolio-scoped: a drill
+  // the identity cannot open renders as a plain figure (never a click the scope guard bounces).
+  const canExposures = useCanOpen("exposures");
+  const canMis = useCanOpen("mis");
+  const drill: Drill = canExposures ? (filter: string) => nav("exposures", undefined, { filter }) : undefined;
+  const drillAll = drill ? () => drill("all") : undefined;
+  const drillTitle = drill ? "Open the full exposure list" : undefined;
   const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   const scanAll = () => run(() => portfolio.scanAll(actor), {
@@ -75,14 +81,14 @@ export default function Dashboard() {
 
       {sweep && <SweepResult rows={sweep} onClose={() => setSweep(null)} />}
 
-      <Card title="Book of record" sub="Booked exposures and their figures of record — click a tile to list the exposures."
+      <Card title="Book of record" sub={drill ? "Booked exposures and their figures of record — click a tile to list the exposures." : "Booked exposures and their figures of record."}
         right={<DeterministicBadge label="OF RECORD" />}>
         <AsyncState q={summary} what="the book summary">
           {(s: any) => (
             <StatGrid>
-              <Stat label="Booked exposures" value={s.exposureCount ?? "—"} onClick={() => drill("all")} title="Open the full exposure list" />
-              <Stat label="Total EAD" value={<span title={bookMoneyFull(s.totalEad)}>{bookMoney(s.totalEad)}</span>} onClick={() => drill("all")} title="Open the full exposure list" />
-              <Stat label="Total RWA" value={<span title={bookMoneyFull(s.totalRwa)}>{bookMoney(s.totalRwa)}</span>} onClick={() => drill("all")} title="Open the full exposure list" />
+              <Stat label="Booked exposures" value={s.exposureCount ?? "—"} onClick={drillAll} title={drillTitle} />
+              <Stat label="Total EAD" value={<span title={bookMoneyFull(s.totalEad)}>{bookMoney(s.totalEad)}</span>} onClick={drillAll} title={drillTitle} />
+              <Stat label="Total RWA" value={<span title={bookMoneyFull(s.totalRwa)}>{bookMoney(s.totalRwa)}</span>} onClick={drillAll} title={drillTitle} />
               <Stat label="Reported provision" value={<span title={bookMoneyFull(s.totalReportedProvision)}>{bookMoney(s.totalReportedProvision)}</span>}
                 onClick={() => scrollTo("dash-staging")} title="Jump to ECL staging" />
             </StatGrid>
@@ -96,7 +102,7 @@ export default function Dashboard() {
           <AsyncState q={summary} what="ECL staging"
             isEmpty={(s: any) => Object.keys(s?.byStage || {}).length === 0}
             empty={{ title: "No exposures booked yet", sub: "Staging appears once a sanctioned deal is booked." }}>
-            {(s: any) => <StagingTable summary={s} onPick={(st) => drill(`stage:${st}`)} />}
+            {(s: any) => <StagingTable summary={s} onPick={drill && ((st) => drill(`stage:${st}`))} />}
           </AsyncState>
         </Card>
         <OverrideRateCard />
@@ -115,9 +121,9 @@ export default function Dashboard() {
           {(p: any) => (
             <>
               <StatGrid>
-                <Stat label="Exposures" value={p.exposureCount ?? "—"} onClick={() => drill("all")} title="Open the full exposure list" />
-                <Stat label="Total EAD" value={bookMoney(p.totalEad)} onClick={() => drill("all")} title="Open the full exposure list" />
-                <Stat label="Total RWA" value={bookMoney(p.totalRwa)} onClick={() => drill("all")} title="Open the full exposure list" />
+                <Stat label="Exposures" value={p.exposureCount ?? "—"} onClick={drillAll} title={drillTitle} />
+                <Stat label="Total EAD" value={bookMoney(p.totalEad)} onClick={drillAll} title={drillTitle} />
+                <Stat label="Total RWA" value={bookMoney(p.totalRwa)} onClick={drillAll} title={drillTitle} />
                 <Stat label="Open signals" value={p.openSignals ?? 0} onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
               </StatGrid>
               <div className="grid cols-2 mt-12">
@@ -127,7 +133,7 @@ export default function Dashboard() {
                 </div>
                 <div>
                   <h4 className="mb-8">Exposures by status</h4>
-                  <CountTable id="dash-p360-status" keyHeader="Status" asStatus map={p.byStatus} onPick={(k) => drill(`status:${k}`)} />
+                  <CountTable id="dash-p360-status" keyHeader="Status" asStatus map={p.byStatus} onPick={drill && ((k) => drill(`status:${k}`))} />
                 </div>
               </div>
             </>
@@ -147,7 +153,7 @@ export default function Dashboard() {
           empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
           {(m: any) => (
             <>
-              <MultiDimTable dims={m.dimensions} onPick={() => nav("mis")} />
+              <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
               <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Book MIS</NavLink></div>
             </>
           )}
@@ -171,7 +177,10 @@ export default function Dashboard() {
 
 /* ---------------------------------------------------------------- cards */
 
-function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: (f: string) => void; scrollTo: (id: string) => void }) {
+/** An Exposures drill, or undefined when the identity cannot open Exposures (no click, no bounce). */
+type Drill = ((filter: string) => void) | undefined;
+
+function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: Drill; scrollTo: (id: string) => void }) {
   const comp = d.composition || {};
   const variance = d.rarocVariance || {};
   const wl = d.watchlist || {};
@@ -197,20 +206,20 @@ function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: (f: string) => 
       </Card>
 
       <div className="grid cols-3" id="dash-composition">
-        <Card title="Composition by segment" sub="EAD per segment — click to list." right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-segment" keyHeader="Segment" map={comp.bySegment} total={total} onPick={(k) => drill(`segment:${k}`)} />
+        <Card title="Composition by segment" sub={drill ? "EAD per segment — click to list." : "EAD per segment."} right={<DeterministicBadge />}>
+          <DistTable id="dash-comp-segment" keyHeader="Segment" map={comp.bySegment} total={total} onPick={drill && ((k) => drill(`segment:${k}`))} />
         </Card>
-        <Card title="Composition by grade of record" sub="EAD per internal grade — click to list." right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-grade" keyHeader="Grade" map={comp.byGrade} total={total} onPick={(k) => drill(`grade:${k}`)} />
+        <Card title="Composition by grade of record" sub={drill ? "EAD per internal grade — click to list." : "EAD per internal grade."} right={<DeterministicBadge />}>
+          <DistTable id="dash-comp-grade" keyHeader="Grade" map={comp.byGrade} total={total} onPick={drill && ((k) => drill(`grade:${k}`))} />
         </Card>
-        <Card title="Composition by jurisdiction" sub="EAD per regime — click to list." right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-jurisdiction" keyHeader="Jurisdiction" map={comp.byJurisdiction} total={total} onPick={(k) => drill(`jurisdiction:${k}`)} />
+        <Card title="Composition by jurisdiction" sub={drill ? "EAD per regime — click to list." : "EAD per regime."} right={<DeterministicBadge />}>
+          <DistTable id="dash-comp-jurisdiction" keyHeader="Jurisdiction" map={comp.byJurisdiction} total={total} onPick={drill && ((k) => drill(`jurisdiction:${k}`))} />
         </Card>
       </div>
 
       <div className="grid cols-2">
-        <Card title="Days on book" sub="Average days on book by exposure status — click to list." right={<DeterministicBadge />}>
-          <DaysOnBookTable id="dash-days-on-book" ageing={d.pipelineAgeing} onPick={(k) => drill(`status:${k}`)} />
+        <Card title="Days on book" sub={drill ? "Average days on book by exposure status — click to list." : "Average days on book by exposure status."} right={<DeterministicBadge />}>
+          <DaysOnBookTable id="dash-days-on-book" ageing={d.pipelineAgeing} onPick={drill && ((k) => drill(`status:${k}`))} />
         </Card>
         <RarocVarianceCard variance={variance} threshold={threshold} />
       </div>
@@ -220,6 +229,7 @@ function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: (f: string) => 
 
 function RarocVarianceCard({ variance, threshold }: { variance: any; threshold: number | null }) {
   const { nav } = useApp();
+  const canC360 = useCanOpen("customer360");
   const rows: any[] = (variance.worstByVariance ?? []).map((r: any, i: number) => ({ ...r, _k: `${r.reference}:${r.period}:${i}` }));
   const cols: Col<any>[] = [
     { key: "reference", header: "Deal", nowrap: true, render: (r) => <SubjectLink type="Application" id={r.reference} />, value: (r) => r.reference ?? "" },
@@ -239,24 +249,24 @@ function RarocVarianceCard({ variance, threshold }: { variance: any; threshold: 
   return (
     <Card id="dash-raroc" title="RAROC variance — worst by |Δ|"
       sub={threshold != null
-        ? `RAROC · at origination vs RAROC · actual. Material = |Δ| / at origination > ${fmt.pct(threshold, 0)} (stated by portfolio-service). Click a row for Customer-360.`
+        ? `RAROC · at origination vs RAROC · actual. Material = |Δ| / at origination > ${fmt.pct(threshold, 0)} (stated by portfolio-service).${canC360 ? " Click a row for Customer-360." : ""}`
         : "RAROC · at origination vs RAROC · actual. The API states no material-miss threshold, so no miss flag is shown."}
       right={<DeterministicBadge />}>
       <DataTable minimal id="dashboard-raroc-variance" columns={cols} rows={rows} rowKey={(r) => r._k}
-        onRowClick={(r) => r.reference && nav("customer360", r.reference)}
+        onRowClick={canC360 ? (r) => { if (r.reference) nav("customer360", r.reference); } : undefined}
         empty={<div className="muted">No actual-RAROC observations yet — actual RAROC is computed per deal on its Deal Workspace.</div>} />
     </Card>
   );
 }
 
-function StagingTable({ summary, onPick }: { summary: any; onPick: (stage: string) => void }) {
+function StagingTable({ summary, onPick }: { summary: any; onPick?: (stage: string) => void }) {
   const rows = Object.entries(summary.byStage || {}).map(([stage, n]) => ({ stage, n: n as number, prov: (summary.provisionByStage || {})[stage] as number | undefined }));
   const cols: Col<typeof rows[number]>[] = [
     { key: "stage", header: "Stage", render: (r) => <StatusChip status={r.stage} />, value: (r) => r.stage },
     { key: "n", header: "Exposures", align: "right", value: (r) => r.n },
     { key: "prov", header: "Provision", align: "right", nowrap: true, render: (r) => <span title={bookMoneyFull(r.prov)}>{bookMoney(r.prov)}</span>, value: (r) => r.prov ?? 0 },
   ];
-  return <DataTable minimal id="dash-staging" columns={cols} rows={rows} rowKey={(r) => r.stage} onRowClick={(r) => onPick(r.stage)} />;
+  return <DataTable minimal id="dash-staging" columns={cols} rows={rows} rowKey={(r) => r.stage} onRowClick={onPick ? (r) => onPick(r.stage) : undefined} />;
 }
 
 /** Override rate per segment (a model-fit signal). The segment list is the SEGMENT code domain. */
@@ -299,10 +309,10 @@ function OverrideRateCard() {
   );
 }
 
-function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string; drill: (f: string) => void }) {
+function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string; drill: Drill }) {
   return (
     <Card title="Concentration vs limits"
-      sub={q.data ? `Total book ${bookMoney(q.data.totalExposure)} · single-name and segment caps from the ${jur} limit pack · click a line to list its exposures.` : "Single-name and segment caps from the selected jurisdiction's limit pack."}
+      sub={q.data ? `Total book ${bookMoney(q.data.totalExposure)} · single-name and segment caps from the ${jur} limit pack${drill ? " · click a line to list its exposures" : ""}.` : "Single-name and segment caps from the selected jurisdiction's limit pack."}
       right={<DeterministicBadge />}>
       <AsyncState q={q} what="concentration"
         isEmpty={(c: any) => !c || (!(c.singleName ?? []).length && !(c.segment ?? []).length)}
@@ -316,9 +326,9 @@ function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string
               </Notice>
             )}
             <h4 className="mt-12 mb-8">Single-name</h4>
-            <ConcTable id="dash-conc-single" lines={c.singleName ?? []} paged onPick={(l) => drill(`name:${l.label ?? l.key}`)} />
+            <ConcTable id="dash-conc-single" lines={c.singleName ?? []} paged onPick={drill && ((l) => drill(`name:${l.label ?? l.key}`))} />
             <h4 className="mt-16 mb-8">By segment</h4>
-            <ConcTable id="dash-conc-segment" lines={c.segment ?? []} onPick={(l) => drill(`segment:${l.key}`)} />
+            <ConcTable id="dash-conc-segment" lines={c.segment ?? []} onPick={drill && ((l) => drill(`segment:${l.key}`))} />
           </>
         )}
       </AsyncState>
@@ -344,7 +354,7 @@ function ConcTable({ id, lines, onPick, paged }: { id: string; lines: any[]; onP
   );
 }
 
-function MultiDimTable({ dims, onPick }: { dims: any[]; onPick: () => void }) {
+function MultiDimTable({ dims, onPick }: { dims: any[]; onPick?: () => void }) {
   const cols: Col<any>[] = [
     { key: "dimension", header: "Dimension", render: (d) => <span className="ref">{String(d.dimension).replace(/_x_/g, " × ")}</span>, value: (d) => d.dimension },
     { key: "basis", header: "Basis", render: (d) => <StatusChip status={d.basis} tone="info" />, value: (d) => d.basis ?? "" },

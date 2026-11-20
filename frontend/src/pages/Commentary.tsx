@@ -230,7 +230,10 @@ export default function Commentary() {
   return (
     <div className="grid">
       <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability={CAPABILITY}
-        actions={<NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>} />
+        actions={<>
+          <NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>
+          <NavLink to="committee" kind="chip">Committee Room →</NavLink>
+        </>} />
       <RequireDeal title="Pick a deal to draft proposal commentary">
         {(ref) => (
           <>

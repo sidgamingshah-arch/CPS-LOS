@@ -26,7 +26,9 @@ export default function IpNotes() {
   const [selected, setSelected] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [creating, setCreating] = useState(false);
-  useFocus("note", (v) => setSelected(v));
+  // A focused note may belong to another counterparty: lift the pre-filter so the counterparty
+  // pre-filter, once it loads, does not drop the very row the link opened (as Scf / Escrow / Srm do).
+  useFocus("note", (v) => { setSelected(v); setShowAll(true); });
 
   const rows: any[] = list.data ?? [];
   // Pre-filtered to the active counterparty when there is one (contract §2.4) — "Show all" lifts it.

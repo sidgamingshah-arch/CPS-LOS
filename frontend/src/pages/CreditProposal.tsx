@@ -40,7 +40,10 @@ export default function CreditProposal() {
   return (
     <div className="grid">
       <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
-        actions={<NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>} />
+        actions={<>
+          <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
+          <NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>
+        </>} />
       <RequireDeal title="Pick a deal to author its credit proposal"
         sub="Choose a deal in the Deal picker above. The proposal is grounded in the deal's data; figures are deterministic and identical across CAM formats.">
         {(ref, deal) => <ProposalBody key={ref} reference={ref} deal={deal} />}

@@ -20,7 +20,7 @@ import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue,
   Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, Select, SourceBadge, Stat, StatGrid,
-  StatusChip, humanize, useAction, useAsync, useFocus, type AskField, type AsyncResult, type Col, type Tone,
+  StatusChip, humanize, useAction, useAsync, useDeal, useFocus, type AskField, type AsyncResult, type Col, type Tone,
 } from "../ui";
 
 // Drawdown / PF statuses the shared vocabulary does not list yet (foundation follow-up). Everything
@@ -524,6 +524,9 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
   reference: string; facility: any; history: AsyncResult<any[]>; milestones: any[]; isPf: boolean;
 }) {
   const ctx = useApp();
+  // Limits is counterparty-scoped: the link carries THIS deal's counterparty, never an earlier explicit cp.
+  const { deal } = useDeal();
+  const dealCp: string | undefined = deal?.reference === reference ? deal?.counterpartyRef : undefined;
   const { run, busy, refusal, refusalKind } = useAction();
   const ccy: string = facility.currency;
   const me = (who?: string | null) => sameActor(ctx.actor, who);
@@ -669,7 +672,7 @@ function DrawdownsCard({ reference, facility, history, milestones, isPf }: {
       {refusal && <div className="mt-8"><RefusalNotice message={refusal} kind={refusalKind ?? undefined} /></div>}
       {rows.some((d) => d.status === "RELEASED") && (
         <div className="small muted mt-8">
-          Released drawdowns are booked as utilisation on the limit ledger — <NavLink to="limits" showDisabled>open Limits →</NavLink>
+          Released drawdowns are booked as utilisation on the limit ledger — <NavLink to="limits" opts={dealCp ? { cp: dealCp } : undefined} showDisabled>open Limits →</NavLink>
         </div>
       )}
     </Card>

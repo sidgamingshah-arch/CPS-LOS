@@ -37,7 +37,7 @@ function Customer360Body({ reference, deal }: { reference: string; deal: any }) 
         sub: "Customer-360 aggregates the booked exposure, its triggers, RAROC and provisioning. Book the deal once it is sanctioned.",
         action: <NavLink to="workspace" deal={reference} kind="button">Open the Deal Workspace →</NavLink>,
       }}>
-      {(c) => <CustomerView c={c} reference={reference} ccy={deal?.currency} />}
+      {(c) => <CustomerView c={c} reference={reference} ccy={deal?.currency} spreadConfirmed={!!deal?.spreadConfirmed} />}
     </AsyncState>
   );
 }
@@ -63,7 +63,7 @@ function kvFrom(map: Record<string, number> | undefined, keys: string[], f: (k: 
 
 type Signal = { id: number; signalType: string; severity: string; score: number; proposedAction?: string; rationale?: string; status?: string };
 
-function CustomerView({ c, reference, ccy }: { c: any; reference: string; ccy?: string }) {
+function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; reference: string; ccy?: string; spreadConfirmed: boolean }) {
   const profile = c.borrowerProfile || {};
   const limits = c.limitsAndUtilisation || {};
   const triggers = c.triggersAndBreaches || {};
@@ -77,6 +77,15 @@ function CustomerView({ c, reference, ccy }: { c: any; reference: string; ccy?: 
   const dpd = limits.daysPastDue ?? null;
   const recent: Signal[] = triggers.recent || [];
   const cpRef: string | undefined = profile.counterpartyRef || undefined;
+  // The financials are whatever spread cells are on file; an edit or override clears the deal's
+  // spreadConfirmed, so only a confirmed spread is the spread of record (§3).
+  const draftChip = <StatusChip tone="warn" label="DRAFT SPREAD · NOT CONFIRMED" title="The deal's spread has not been confirmed by a checker" />;
+  const spreadMark = spreadConfirmed
+    ? <DeterministicBadge label="SPREAD · OF RECORD" />
+    : <span className="row gap-6">
+        {draftChip}
+        <NavLink to="spreading" deal={reference} kind="chip">Confirm on Financial Spreading →</NavLink>
+      </span>;
 
   const signalCols: Col<Signal>[] = [
     { key: "signalType", header: "Signal", render: (s) => <span className="ref">{s.signalType}</span>, value: (s) => s.signalType ?? "" },
@@ -112,6 +121,7 @@ function CustomerView({ c, reference, ccy }: { c: any; reference: string; ccy?: 
         </div>
         <div className="row mt-12">
           {cpRef && <NavLink to="counterparties" opts={{ cp: cpRef }} kind="chip">Counterparty profile</NavLink>}
+          {cpRef && <NavLink to="deals" withoutDeal opts={{ filter: `counterparty:${cpRef}` }} kind="chip">Deals</NavLink>}
           {cpRef && <NavLink to="limits" opts={{ cp: cpRef }} kind="chip">Limits</NavLink>}
           {cpRef && <NavLink to="exposures" opts={{ filter: `counterparty:${cpRef}` }} kind="chip">Exposures</NavLink>}
           <NavLink to="monitoring" deal={reference} kind="chip">Monitoring · MER</NavLink>
@@ -162,10 +172,12 @@ function CustomerView({ c, reference, ccy }: { c: any; reference: string; ccy?: 
         </Card>
       </div>
 
-      <Card title="Latest financials" sub="From the canonical spread (origination-service)."
-        right={<span className="row gap-6"><DeterministicBadge label="SPREAD · OF RECORD" /><StatusChip status="UNKNOWN" label="STATEMENT CURRENCY NOT STATED" /></span>}>
+      <Card title="Latest financials"
+        sub={spreadConfirmed ? "From the confirmed spread (origination-service)."
+          : "The spread cells on file (origination-service) — not confirmed, so not the spread of record."}
+        right={<span className="row gap-6">{spreadMark}<StatusChip status="UNKNOWN" label="STATEMENT CURRENCY NOT STATED" /></span>}>
         {Object.keys(c.financials || {}).length === 0 ? (
-          <div className="muted">No confirmed spread yet — see <NavLink to="spreading" deal={reference}>Financial Spreading</NavLink>.</div>
+          <div className="muted">No spread figures on file — see <NavLink to="spreading" deal={reference}>Financial Spreading</NavLink>.</div>
         ) : (
           <div className="grid cols-2">
             <div>
@@ -181,9 +193,9 @@ function CustomerView({ c, reference, ccy }: { c: any; reference: string; ccy?: 
       </Card>
 
       <div className="grid cols-2">
-        <Card title="Ratios" right={<DeterministicBadge />}>
+        <Card title="Ratios" right={spreadConfirmed ? <DeterministicBadge /> : draftChip}>
           {Object.keys(c.ratios || {}).length === 0
-            ? <div className="muted">No ratios — the spread has not been confirmed.</div>
+            ? <div className="muted">No ratios on file — see <NavLink to="spreading" deal={reference}>Financial Spreading</NavLink>.</div>
             : <KeyValue keyPrefix="ratio" items={kvFrom(c.ratios, RATIO_KEYS, ratio)} />}
         </Card>
         <Card title="Covenants" sub="Covenants on this deal and the tests recorded against them." right={<DeterministicBadge />}>

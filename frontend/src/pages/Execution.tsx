@@ -55,7 +55,10 @@ export default function Execution() {
   return (
     <div className="grid">
       <PageHeader lanes={["human", "det"]} context="deal"
-        actions={<GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => setBuilding(true)}>+ Build package</GateButton>} />
+        actions={<>
+          <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => setBuilding(true)}>+ Build package</GateButton>
+          <NavLink to="docversions" kind="chip">Doc Versions →</NavLink>
+        </>} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       <RequireDeal>
         {(dealRef) => (

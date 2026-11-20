@@ -33,6 +33,7 @@ export default function Committee() {
           <>
             <NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>
             <NavLink to="coi" kind="chip">Conflict of Interest →</NavLink>
+            <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
           </>
         } />
       <RequireDeal title="Pick a routed deal" sub="Choose a deal whose decision was routed to a committee tier in the Deal picker above.">
