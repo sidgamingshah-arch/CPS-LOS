@@ -2839,7 +2839,8 @@ button.topsearch {
   a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
   a.navlink-chip { min-height: 40px; padding: 4px 14px; }
   .deal-bar a.navlink, .cp-bar a.navlink, .empty-action a.navlink, .governed-chip a.navlink, .rerate-row a.navlink,
-  .page-header .ph-actions a.navlink, .page-header .ph-status a.navlink, .refusal a.navlink {
+  .page-header .ph-actions a.navlink, .page-header .ph-status a.navlink, .refusal a.navlink,
+  .kv > .v > a.navlink /* a KeyValue value that IS a link (SubjectLink / NavLink) — standalone, not in a sentence */ {
     display: inline-flex; align-items: center; min-height: 40px;
   }
 }
