@@ -1,39 +1,34 @@
 /**
- * DocIntel — GenAI Document Intelligence
+ * Document Intelligence — the active deal's documents, their extraction and the language tools.
  *
- * Provides AI-assisted document processing across four capabilities, all audited
- * and advisory-only; none touch the figure path or auto-apply credit-consequential
- * data:
+ * The deal comes from the shell (ctx.ref, carried by the DealContextBar in the header); a document
+ * is selected from the table or by the `doc:<documentId>` focus (inbound-mail promoted documents
+ * and the Deal Workspace link here). What each output is, and how the screen says it:
  *
- *  1. Extraction — GenAI reads a classified document and suggests field values with
- *     per-field confidence and source-page citations. Every extraction is a
- *     SUGGESTED record that a human analyst must CONFIRM or REJECT; it is never
- *     applied to the financial spread automatically (that requires the separate
- *     human-gated spreading + confirm-spread workflow).
- *
- *  2. Document checks — structural/completeness checks on a selected document
- *     (e.g. missing signatures, stale dates, mismatched entity names). Findings
- *     carry an OK/INFO/WARN/ERROR level; purely advisory.
- *
- *  3. Language normalisation — rewrites freeform contract or financial text to a
- *     target register (LEGAL or PLAIN). Produces a rewritten version plus a notes
- *     list explaining each change. Marked "AI · advisory".
- *
- *  4. Translation — translates a snippet to a target language, reporting source
- *     language and confidence. Marked "AI · advisory".
- *
- * Every mutation carries X-Actor (from app-context) so the audit trail records
- * actorType for human accountability. The copilot / advisory label is displayed
- * prominently so users understand that no figure here feeds the rating or capital
- * engines.
+ *  1. Classification is a deterministic keyword matcher (its confidence a simulated score):
+ *     CLASSIFIED · RULES, never AI.
+ *  2. Extraction is the deterministic parser, model-enhanced only when a provider is configured
+ *     and answers. The lane follows the run's own `aiStatus` (APPLIED → AI, else deterministic);
+ *     a stored extraction read back later carries no flag, so it reads PROVENANCE NOT STATED.
+ *     Every extraction is SUGGESTED until a named human confirms or rejects it — Cancel on the
+ *     dialog sends nothing. Confirming routes an advisory draft (spread / profile prefill /
+ *     facility / collateral) behind its own human gate; the screen links to where it landed.
+ *  3. Document checks: verdict, levels and codes are deterministic; only the wording of a message
+ *     may be model-drafted (the response's `llmDrafted`).
+ *  4. Normalise / translate: advisory text, never saved to a deal; the heading chip follows the
+ *     response's own `llmDrafted`.
+ * Every write runs through useAction and passes the verified actor.
  */
-
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { origination, docIntel, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, CodeSelect, EmptyState, Field, GovFlow, MultiFileInput, ProvenanceBadge, Select, useAsync, type MultiFileStatus } from "../ui";
-
-const FALLBACK_DECLARED_TYPE = "FINANCIAL_STATEMENT";
+import { useCodes } from "../code-values";
+import {
+  Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, GateButton, GovFlow, KeyValue,
+  MultiFileInput, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Select, SimChip,
+  StatusChip, useAction, useAiCapability, useAsync, useFocus,
+  type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
+} from "../ui";
 
 type FieldEntry = { value: unknown; confidence: number; sourcePage: number };
 type DocExtraction = {
@@ -49,8 +44,10 @@ type DocExtraction = {
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
-  // Advisory, per-run signal on the optional AI enhancement (present only on the extract RESPONSE,
-  // not on historical GETs — the deterministic parser is always authoritative and always runs).
+  routedTarget?: string | null;
+  routedRef?: string | null;
+  // Per-run signal on the optional model enhancement — present only on the extract RESPONSE
+  // (@Transient), never on a stored extraction read back later.
   aiStatus?: "APPLIED" | "UNAVAILABLE" | "DISABLED";
   aiNote?: string | null;
 };
@@ -85,672 +82,432 @@ type DocCheckResponse = {
   llmDrafted: boolean;
 };
 
-function extractionStatusBadge(status: DocExtraction["status"]) {
-  if (status === "CONFIRMED") return <Badge kind="ok">CONFIRMED</Badge>;
-  if (status === "REJECTED") return <Badge kind="bad">REJECTED</Badge>;
-  return <Badge kind="ai">SUGGESTED</Badge>;
-}
+// ui-contract: allow raw-vocab — no CODE_VALUE domain for the normalise target register (LEGAL | PLAIN)
+const REGISTERS: SelectOption[] = [{ code: "PLAIN", label: "Plain" }, { code: "LEGAL", label: "Legal" }];
 
-function findingBadge(level: CheckFinding["level"]) {
-  if (level === "OK") return <Badge kind="ok">OK</Badge>;
-  if (level === "INFO") return <Badge kind="info">INFO</Badge>;
-  if (level === "WARN") return <Badge kind="warn">WARN</Badge>;
-  return <Badge kind="bad">ERROR</Badge>;
-}
+/** Finding levels on the shared status scale (ERROR → bad, WARN → warn, INFO → info, OK → ok). */
+const FINDING_STATUS: Record<CheckFinding["level"], string> = { OK: "OK", INFO: "INFO", WARN: "WARN", ERROR: "FAILED" };
 
-// Human-readable badge for how a document's text was captured from the real bytes.
-function methodBadge(method?: string, ocrUsed?: boolean) {
+const str = (v: unknown) => String(v ?? "").trim();
+
+/** How a document's text was captured from the real bytes (a capture method, not a status). */
+function CaptureChip({ method }: { method?: string }) {
   if (!method) return null;
-  if (method === "PDFBOX") return <Badge kind="ok">PDFBox · real text</Badge>;
-  if (method === "TEXT") return <Badge kind="ok">Text · real content</Badge>;
-  if (method.startsWith("OCR_") && method !== "OCR_NONE") return <Badge kind="info">OCR{ocrUsed ? "" : ""}</Badge>;
-  if (method === "OCR_NONE") return <Badge kind="warn">No embedded text</Badge>;
-  return <Badge kind="warn">{method}</Badge>;
+  if (method === "PDFBOX") return <Badge kind="info">PDFBox · real text</Badge>;
+  if (method === "TEXT") return <Badge kind="info">Text · real content</Badge>;
+  if (method === "OCR_NONE") return <StatusChip status="WARNING" label="NO EMBEDDED TEXT" />;
+  if (method.startsWith("OCR_")) return <Badge kind="info">OCR</Badge>;
+  return <Badge kind="info">{method}</Badge>;
 }
+
+/** The run's own AI flag: APPLIED → model-enhanced; UNAVAILABLE / DISABLED → parser only. */
+const ranModel = (status?: string): boolean | undefined =>
+  status === "APPLIED" ? true : status === "UNAVAILABLE" || status === "DISABLED" ? false : undefined;
+
+/** The DocIntelligenceController.checks endpoint audits X-Actor; api.ts does not pass it yet. */
+const runChecks = docIntel.checks as (docId: number, actor?: string) => Promise<any>;
+
+/* ------------------------------------------------------------------ page */
+
+type Selection = { id: number; ref?: string; fromFocus: boolean } | null;
 
 export default function DocIntel() {
-  const { actor, notify, ref: ctxRef } = useApp();
-
-  // Deal + doc selection
-  const deals = useAsync(() => origination.list(), []);
-  const [selectedRef, setSelectedRef] = useState<string>(ctxRef ?? "");
-  const docs = useAsync(
-    () => (selectedRef ? origination.docs(selectedRef) : Promise.resolve([])),
-    [selectedRef],
+  const [sel, setSel] = useState<Selection>(null);
+  useFocus("doc", (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) setSel({ id: n, fromFocus: true });
+  });
+  return (
+    <div className="stack">
+      <PageHeader lanes={["ai", "human", "det"]} aiCapability="doc-intel" context="deal" />
+      <RequireDeal sub="Choose a deal in the Deal picker above to browse, upload and extract its documents.">
+        {(reference, deal) => (
+          <DocIntelBody key={reference} reference={reference} deal={deal}
+            selected={sel && (sel.fromFocus || sel.ref === reference) ? sel : null}
+            onSelect={(id, fromFocus = false) => setSel(id == null ? null : { id, ref: reference, fromFocus })} />
+        )}
+      </RequireDeal>
+      <LanguageToolsCard />
+    </div>
   );
-  const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
-  // Advisory AI-enhancement state from the LAST extract call (the signal is only on the POST
-  // response, not the GET list). Drives a NON-BLOCKING chip when the LLM degrades or is off.
-  const [aiState, setAiState] = useState<{ status?: string; note?: string | null } | null>(null);
+}
 
-  // Upload form
-  const [uploadFileName, setUploadFileName] = useState("");
-  const [uploadDeclaredType, setUploadDeclaredType] = useState(FALLBACK_DECLARED_TYPE);
-  const [uploading, setUploading] = useState(false);
-  // Real file upload (bytes -> DMS + text extraction) - supports MULTIPLE files, one call per file.
-  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
-  const [uploadStatus, setUploadStatus] = useState<Record<string, MultiFileStatus>>({});
-  const [uploadingFile, setUploadingFile] = useState(false);
-
-  // Extractions
-  const extractions = useAsync<DocExtraction[]>(
-    () =>
-      selectedDocId
-        ? (docIntel.extractions(selectedDocId) as Promise<DocExtraction[]>)
-        : Promise.resolve([]),
-    [selectedDocId],
+function DocIntelBody({ reference, deal, selected, onSelect }: {
+  reference: string; deal: any; selected: Selection; onSelect: (id: number | null, fromFocus?: boolean) => void;
+}) {
+  const docs = useAsync<any[]>(() => origination.docs(reference), [reference]);
+  const list = docs.data ?? [];
+  const doc = selected ? list.find((d) => Number(d.id) === selected.id) : undefined;
+  const missing = !!selected && !docs.loading && !docs.error && docs.data != null && !doc;
+  // A focused document that IS on this deal becomes an ordinary selection once the list confirms it.
+  useEffect(() => {
+    if (selected?.fromFocus && doc) onSelect(selected.id, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, selected?.fromFocus, !!doc]);
+  return (
+    <>
+      {missing && <Notice kind="warn">Record {selected!.id} not found on {reference}.</Notice>}
+      <DocumentsCard reference={reference} q={docs} selectedId={doc ? Number(doc.id) : null}
+        onSelect={(id) => onSelect(id)} />
+      {doc && <ExtractionCard key={doc.id} reference={reference} deal={deal} doc={doc} onDocChange={docs.reload} />}
+      {doc && <ChecksCard key={`checks-${doc.id}`} doc={doc} />}
+    </>
   );
-  const [extracting, setExtracting] = useState(false);
+}
 
-  // Checks
+/* ------------------------------------------------------------------ documents */
+
+function DocumentsCard({ reference, q, selectedId, onSelect }: {
+  reference: string; q: AsyncResult<any[]>; selectedId: number | null; onSelect: (id: number) => void;
+}) {
+  const { actor, notify } = useApp();
+  const act = useAction();
+  const kinds = useCodesOptions();
+  const [files, setFiles] = useState<File[]>([]);
+  const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
+  // Empty = classify from content. A declared kind is the human's own declaration (taken as
+  // ground truth by the classifier), so it is never pre-filled — not even by a master default.
+  const [declared, setDeclared] = useState("");
+
+  const upload = () => act.run(async () => {
+    const batch = files;
+    setStatus(Object.fromEntries(batch.map((f): [string, MultiFileStatus] => [f.name, "pending"])));
+    const res = await Promise.allSettled(batch.map(async (f) => {
+      try {
+        const d = await origination.uploadDocumentFile(reference, f, declared || undefined, actor);
+        setStatus((p) => ({ ...p, [f.name]: "done" }));
+        return d;
+      } catch (e) {
+        setStatus((p) => ({ ...p, [f.name]: "error" }));
+        throw e;
+      }
+    }));
+    const failed = res.map((r, i) => (r.status === "rejected" ? batch[i].name : null)).filter(Boolean) as string[];
+    if (failed.length === res.length) throw (res[0] as PromiseRejectedResult).reason;
+    const last = [...res].reverse().find((r) => r.status === "fulfilled") as PromiseFulfilledResult<any> | undefined;
+    return { ok: res.length - failed.length, total: res.length, failed, lastId: last?.value?.id as number | undefined };
+  }, {
+    success: (r) => `Uploaded ${r.ok} of ${r.total}`,
+    onDone: (r) => {
+      if (r.failed.length) notify(`${r.failed.length} failed: ${r.failed.join(", ")}`, "err");
+      setFiles([]);
+      if (r.lastId) onSelect(Number(r.lastId));
+    },
+    reload: q.reload,
+  });
+  const quickAdd = () => act.run((v) => origination.uploadDoc(reference, {
+    fileName: str(v?.fileName), declaredType: str(v?.declaredType) || undefined,
+  }, actor), {
+    confirm: {
+      title: "Quick add (name only)",
+      body: "Creates a document record from a file name alone — no bytes are stored and no text is extracted, so it is classified from the file name.",
+      confirmLabel: "Add",
+      fields: [
+        { name: "fileName", label: "File name", required: true, placeholder: "e.g. FY2024 audited financials.pdf" },
+        { name: "declaredType", label: "Declared type (optional — blank classifies from the name)", kind: "select", options: kinds },
+      ],
+    },
+    success: "Document record added", reload: q.reload,
+  });
+
+  const cols: Col<any>[] = [
+    { key: "fileName", header: "File name", render: (d) => (
+      <span className="row gap-6">{d.fileName}{!d.storedDocId && <SimChip label="NAME-ONLY · CLASSIFIED FROM FILENAME" title="No bytes stored; classified from the file name" />}</span>) },
+    { key: "declaredType", header: "Declared", render: (d) => <span className="mono">{d.declaredType ?? "—"}</span> },
+    { key: "classifiedType", header: "Classified", render: (d) => <span className="mono">{d.classifiedType ?? "—"}</span> },
+    { key: "classificationConfidence", header: "Confidence", align: "right", value: (d) => d.classificationConfidence,
+      render: (d) => fmt.pct(d.classificationConfidence, 0) },
+    { key: "needsReview", header: "Routing", value: (d) => (d.needsReview ? "review" : "auto"), render: (d) => (d.needsReview
+      ? <StatusChip status="IN_REVIEW" label="REVIEW QUEUE" /> : <StatusChip status="CLEARED" label="AUTO-ROUTED" />) },
+    { key: "extractionMethod", header: "Capture", render: (d) => <CaptureChip method={d.extractionMethod} /> },
+  ];
+  return (
+    <Card title="Documents"
+      sub="Upload the real file: the server stores the bytes, extracts the document's text (PDFBox / OCR) and classifies it from content. The classifier is rules-based; low confidence is routed to human review."
+      right={<span className="row gap-6"><DeterministicBadge label="CLASSIFIED · RULES" />
+        <SimChip label="SIMULATED CONFIDENCE" title="The classifier is a deterministic keyword matcher; its confidence is a simulated score" /></span>}>
+      <div className="row">
+        <MultiFileInput files={files} status={status} disabled={act.busy} buttonLabel="Choose files"
+          ariaLabel="Choose one or more documents to upload"
+          hint="Each file is stored, text-extracted and classified. The declared type applies to all files."
+          onChange={(f) => { setFiles(f); setStatus({}); }} />
+        <CodeSelect domain="DOC_KIND" value={declared} onChange={setDeclared} applyMasterDefault={false} autoSingle={false}
+          placeholder="Classify from content" ariaLabel="Declared document type (optional)" />
+        <Button busy={act.busy} disabled={files.length === 0} onClick={upload}>Upload &amp; extract text</Button>
+        <Button kind="subtle" busy={act.busy} onClick={quickAdd}>Quick add (name only)…</Button>
+      </div>
+      <div className="mt-8">
+        <DataTable id="docintel-documents" columns={cols} rows={q.data ?? []} rowKey={(d) => String(d.id)}
+          loading={q.loading} error={q.error} onRowClick={(d) => onSelect(Number(d.id))}
+          rowClassName={(d) => (Number(d.id) === selectedId ? "is-selected" : undefined)}
+          empty={<span className="muted">No documents on this deal yet — upload one with the controls above.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function useCodesOptions(): SelectOption[] {
+  return useCodes("DOC_KIND").map((c) => ({ code: c.code, label: c.label || c.code }));
+}
+
+/* ------------------------------------------------------------------ extraction */
+
+function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: string; deal: any; doc: any; onDocChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const aiOn = useAiCapability("doc-intel");
+  const extractions = useAsync<DocExtraction[]>(() => docIntel.extractions(Number(doc.id)) as Promise<DocExtraction[]>, [doc.id]);
+  // The model flag exists only on the extract RESPONSE of this session's run.
+  const [lastRun, setLastRun] = useState<{ id: number; status?: string; note?: string | null } | null>(null);
+  const text: string | null = doc.extractedText ?? null;
+  const lines = text ? text.split(/\r?\n/).filter((l: string) => l.trim().length > 0) : [];
+  const preview = lines.slice(0, 15);
+  const isStatement = doc.classifiedType === "FINANCIAL_STATEMENT" || doc.declaredType === "FINANCIAL_STATEMENT";
+
+  const extract = () => act.run(() => docIntel.extract(Number(doc.id), actor) as Promise<DocExtraction>, {
+    success: "Extraction complete — review the suggestion below",
+    onDone: (r) => setLastRun({ id: Number(r?.id), status: r?.aiStatus, note: r?.aiNote }),
+    reload: extractions.reload,
+  });
+  const confirm = (ex: DocExtraction) => act.run((v) => docIntel.confirm(ex.id, { note: str(v?.note) || undefined }, actor), {
+    confirm: {
+      title: `Confirm extraction #${ex.id}`,
+      body: ex.classifiedType === "FINANCIAL_STATEMENT"
+        ? "Records your name on the extraction and drafts an UNCONFIRMED spread from it. The figures still need the confirm-spread gate before they can feed rating or capital."
+        : "Records your name on the extraction. Any draft it routes to waits behind its own human gate.",
+      confirmLabel: "Confirm",
+      fields: [{ name: "note", label: "Note", kind: "textarea" }],
+    },
+    success: ex.classifiedType === "FINANCIAL_STATEMENT" ? "Extraction confirmed — an unconfirmed spread was drafted" : "Extraction confirmed",
+    reload: () => { extractions.reload(); onDocChange(); },
+  });
+  const reject = (ex: DocExtraction) => act.run((v) => docIntel.reject(ex.id, { reason: str(v?.reason) }, actor), {
+    confirm: {
+      title: `Reject extraction #${ex.id}`, tone: "danger", confirmLabel: "Reject",
+      fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: "Extraction rejected", reload: extractions.reload,
+  });
+
+  const fieldCols: Col<[string, FieldEntry]>[] = [
+    { key: "field", header: "Field", render: ([k]) => <span className="mono">{k}</span>, value: ([k]) => k },
+    { key: "value", header: "Value", render: ([, f]) => String(f.value), value: ([, f]) => String(f.value) },
+    { key: "confidence", header: "Confidence", align: "right", render: ([, f]) => fmt.pct(f.confidence, 0), value: ([, f]) => f.confidence },
+    { key: "page", header: "Page", align: "right", render: ([, f]) => String(f.sourcePage ?? "—"), value: ([, f]) => f.sourcePage },
+  ];
+  const latestFlag = lastRun ? ranModel(lastRun.status) : undefined;
+
+  return (
+    <Card title={`Document #${doc.id} · ${doc.fileName}`}
+      sub="Parser extraction · model-enhanced when enabled. Every extraction is a suggestion until a named human confirms it; it never auto-applies to a figure."
+      right={<GovFlow modelDrafted={latestFlag} ai="EXTRACTS" aiLabel="MODEL-ENHANCED EXTRACTION" engineLabel="PARSER EXTRACTS"
+        human="HUMAN CONFIRMS" note="figures stay human-spread" />}>
+      <div className="row small">
+        <CaptureChip method={doc.extractionMethod} />
+        {doc.pageCount ? <span className="muted">{doc.pageCount} page(s)</span> : null}
+        {doc.sha256 ? <span className="mono muted" title={doc.sha256}>sha256 {String(doc.sha256).slice(0, 12)}…</span> : null}
+      </div>
+      {isStatement && (
+        <Notice kind="info">FinExtract on <NavLink to="spreading" deal={reference}>Financial Spreading</NavLink> is the primary path for statements; this extraction is the offline fallback.</Notice>
+      )}
+      {text ? (
+        <Panel title={`Extracted text · first ${preview.length} line${preview.length === 1 ? "" : "s"}`}>
+          <pre className="trace">{preview.join("\n")}</pre>
+        </Panel>
+      ) : (
+        <Notice kind="info">
+          No embedded text captured for this document
+          {doc.extractionMethod === "OCR_NONE" ? " (scanned image — an OCR provider is configured at deploy)."
+            : doc.storedDocId ? "." : " — this is a file-name-only record; upload the file to capture its text."}
+        </Notice>
+      )}
+
+      <div className="row mt-12">
+        <GateButton allowed={aiOn} busy={act.busy} onClick={extract}
+          reason={aiOn ? null : "AI capability doc-intel is switched off — see AI Governance"}>Extract fields</GateButton>
+        {!aiOn && <NavLink to="governance" opts={{ focus: "capability:doc-intel" }}>AI Governance</NavLink>}
+        {lastRun?.status === "UNAVAILABLE" && (
+          <span className="small"><StatusChip status="OFFLINE" label="MODEL UNAVAILABLE" /> {lastRun.note ? `${lastRun.note}; ` : ""}showing the parser's extraction.</span>
+        )}
+        {lastRun?.status === "DISABLED" && <span className="small muted">No model provider configured — parser extraction.</span>}
+      </div>
+
+      <div className="stack mt-12">
+        {extractions.error && <Notice kind="err" title="Couldn't load the extractions">{extractions.error}</Notice>}
+        {!extractions.error && !extractions.loading && (extractions.data ?? []).length === 0 && (
+          <span className="muted">No extractions on this document yet — “Extract fields” runs the parser.</span>
+        )}
+        {(extractions.data ?? []).map((ex) => (
+          <Panel key={ex.id} title={`Extraction #${ex.id}`}
+            right={<span className="row gap-6">
+              <StatusChip status={ex.status} />
+              <ProvenanceBadge modelDrafted={lastRun && lastRun.id === ex.id ? latestFlag : undefined}
+                aiLabel="MODEL-ENHANCED" engineLabel="PARSER · DETERMINISTIC" />
+            </span>}>
+            <KeyValue keyPrefix={`ex-${ex.id}`} items={exFacts(ex)} />
+            {Object.keys(ex.fields ?? {}).length > 0 && (
+              <div className="mt-8">
+                <DataTable id={`docintel-fields-${ex.id}`} minimal columns={fieldCols} rows={Object.entries(ex.fields)} rowKey={([k]) => k} />
+              </div>
+            )}
+            {ex.status === "SUGGESTED" && (
+              <div className="row mt-8">
+                <Button size="sm" busy={act.busy} onClick={() => confirm(ex)}>Confirm</Button>
+                <Button size="sm" kind="ghost" busy={act.busy} onClick={() => reject(ex)}>Reject</Button>
+                <span className="small muted">Confirming records your name in the audit trail; the figures still need the confirm-spread gate.</span>
+              </div>
+            )}
+            {ex.status === "CONFIRMED" && <RoutedLink ex={ex} reference={reference} deal={deal} />}
+          </Panel>
+        ))}
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function exFacts(ex: DocExtraction): Array<[ReactNode, ReactNode]> {
+  const items: Array<[ReactNode, ReactNode]> = [
+    ["Classified as", <span className="mono">{ex.classifiedType}</span>],
+    ["Language", <span className="mono">{ex.detectedLanguage}</span>],
+    ["Overall confidence", fmt.pct(ex.overallConfidence, 0)],
+    ["Engine", <span className="mono">{ex.model}</span>],
+  ];
+  if (ex.reviewedBy) {
+    items.push(["Reviewed", <span><span className="ref">{ex.reviewedBy}</span>{ex.reviewedAt ? ` · ${fmt.dateTime(ex.reviewedAt)}` : ""}{ex.reviewNote ? ` · “${ex.reviewNote}”` : ""}</span>]);
+  }
+  return items;
+}
+
+/** Where a confirmed extraction's advisory draft landed — each behind its own human gate. */
+function RoutedLink({ ex, reference, deal }: { ex: DocExtraction; reference: string; deal: any }) {
+  const t = ex.routedTarget;
+  if (t === "SPREAD_DRAFT" || (!t && ex.classifiedType === "FINANCIAL_STATEMENT")) {
+    return <div className="small mt-8">An unconfirmed spread was drafted — <NavLink to="spreading" deal={reference}>review and confirm it on Financial Spreading →</NavLink></div>;
+  }
+  if (t === "PROFILE_PREFILL") {
+    return <div className="small mt-8">A borrower-profile suggestion was drafted — <NavLink to="counterparties" opts={{ focus: "tab:suggestions", cp: deal?.counterpartyRef }}>review it on Counterparties →</NavLink></div>;
+  }
+  if (t === "FACILITY_DRAFT") {
+    return <div className="small mt-8">A draft facility was proposed — <NavLink to="workspace" deal={reference}>review it on the Deal Workspace →</NavLink></div>;
+  }
+  if (t === "COLLATERAL_EXTRACTION") {
+    return <div className="small mt-8">A collateral extraction was drafted — <NavLink to="workspace" deal={reference} opts={{ focus: "section:collateral" }}>confirm it in collateral intelligence →</NavLink></div>;
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ checks */
+
+function ChecksCard({ doc }: { doc: any }) {
+  const { actor } = useApp();
+  const act = useAction();
   const [checks, setChecks] = useState<DocCheckResponse | null>(null);
-  const [checking, setChecking] = useState(false);
+  const run = () => act.run(() => runChecks(Number(doc.id), actor) as Promise<DocCheckResponse>, {
+    success: "Checks complete", onDone: (r) => setChecks(r),
+  });
+  const cols: Col<CheckFinding & { i: number }>[] = [
+    { key: "level", header: "Level", render: (f) => <StatusChip status={FINDING_STATUS[f.level] ?? f.level} label={f.level} /> },
+    { key: "code", header: "Code", render: (f) => <span className="mono">{f.code}</span> },
+    { key: "message", header: "Message" },
+  ];
+  return (
+    <Card title="Document checks"
+      sub="Structural and completeness checks — missing signatures, stale dates, entity-name mismatches. The verdict, levels and codes are deterministic; advisory only."
+      right={<Button size="sm" kind="subtle" busy={act.busy} onClick={run}>Run checks</Button>}>
+      {checks ? (
+        <div className="stack">
+          <div className="row">
+            <StatusChip status={checks.passed ? "PASSED" : "FAILED"} />
+            <span className="mono small">{checks.classifiedType}</span>
+            {checks.advisory && (
+              // Follows THIS response's llmDrafted: detection (which findings exist, their level and
+              // code) and the verdict are deterministic either way; a model may only reword a message.
+              <ProvenanceBadge modelDrafted={checks.llmDrafted}
+                aiLabel="AI-REWORDED · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
+            )}
+          </div>
+          <DataTable id={`docintel-checks-${doc.id}`} minimal columns={cols} rows={checks.findings.map((f, i) => ({ ...f, i }))}
+            rowKey={(f) => String(f.i)} empty={<span className="muted">No findings.</span>} />
+        </div>
+      ) : (
+        <span className="muted">“Run checks” analyses the selected document.</span>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
 
-  // Language tools
+/* ------------------------------------------------------------------ language tools */
+
+function LanguageToolsCard() {
+  const { actor } = useApp();
+  const act = useAction();
   const [normText, setNormText] = useState("");
-  const [normTarget, setNormTarget] = useState<"LEGAL" | "PLAIN">("PLAIN");
+  const [normTarget, setNormTarget] = useState("PLAIN");
   const [normResult, setNormResult] = useState<NormaliseResponse | null>(null);
-  const [norming, setNorming] = useState(false);
-
   const [transText, setTransText] = useState("");
   const [transLang, setTransLang] = useState("en");
   const [transResult, setTransResult] = useState<TranslateResponse | null>(null);
-  const [translating, setTranslating] = useState(false);
 
-  const handleSelectRef = (ref: string) => {
-    setSelectedRef(ref);
-    setSelectedDocId(null);
-    setChecks(null);
-    setAiState(null);
-  };
-
-  const handleUpload = async () => {
-    if (!selectedRef || !uploadFileName.trim()) return;
-    setUploading(true);
-    try {
-      await origination.uploadDoc(
-        selectedRef,
-        { fileName: uploadFileName.trim(), declaredType: uploadDeclaredType },
-        actor,
-      );
-      notify("Document uploaded");
-      setUploadFileName("");
-      docs.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleUploadFile = async () => {
-    if (!selectedRef || uploadFiles.length === 0) return;
-    const batch = uploadFiles;
-    setUploadingFile(true);
-    // Mark every file pending up front so the per-file chips reflect the in-flight batch.
-    setUploadStatus(Object.fromEntries(batch.map((f): [string, MultiFileStatus] => [f.name, "pending"])));
-    // Upload all files concurrently; allSettled isolates failures so one bad file never aborts the batch.
-    // Each file owns its try/catch and stamps its own status as it settles.
-    const results = await Promise.allSettled(
-      batch.map(async (file) => {
-        try {
-          const doc = await origination.uploadDocumentFile(selectedRef, file, uploadDeclaredType || undefined, actor);
-          setUploadStatus((prev) => ({ ...prev, [file.name]: "done" }));
-          return doc;
-        } catch (e) {
-          setUploadStatus((prev) => ({ ...prev, [file.name]: "error" }));
-          throw e;
-        }
-      }),
-    );
-    let okCount = 0;
-    let lastOkId: number | null = null;
-    const failed: string[] = [];
-    results.forEach((r, i) => {
-      if (r.status === "fulfilled") {
-        okCount++;
-        if (r.value?.id) lastOkId = r.value.id;
-      } else {
-        failed.push(batch[i].name);
-      }
-    });
-    if (failed.length === 0) {
-      notify(`Uploaded ${okCount}/${batch.length}`);
-    } else {
-      notify(`Uploaded ${okCount}/${batch.length} - ${failed.length} failed: ${failed.join(", ")}`, true);
-    }
-    docs.reload();
-    // Select the last successfully-uploaded document so its extracted text + extraction flow show at once.
-    if (lastOkId) { setSelectedDocId(lastOkId); setChecks(null); setAiState(null); }
-    setUploadingFile(false);
-  };
-
-  const handleExtract = async () => {
-    if (!selectedDocId) return;
-    setExtracting(true);
-    try {
-      const res = (await docIntel.extract(selectedDocId, actor)) as DocExtraction;
-      // Capture the advisory AI-enhancement signal (deterministic fields are returned regardless).
-      setAiState({ status: res?.aiStatus, note: res?.aiNote });
-      notify("Extraction complete — review the suggestion below");
-      extractions.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setExtracting(false);
-    }
-  };
-
-  const handleConfirm = async (ex: DocExtraction) => {
-    const note = window.prompt("Confirmation note (optional):") ?? "";
-    try {
-      await docIntel.confirm(ex.id, { note }, actor);
-      // Confirming a FINANCIAL_STATEMENT extraction auto-drafts an (unconfirmed) spread — surface that.
-      notify(ex.classifiedType === "FINANCIAL_STATEMENT"
-        ? "Extraction confirmed — a DRAFT spread was auto-drafted; review & confirm it on Spreading"
-        : "Extraction confirmed");
-      extractions.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    }
-  };
-
-  const handleReject = async (ex: DocExtraction) => {
-    const reason = window.prompt("Rejection reason:");
-    if (!reason) return;
-    try {
-      await docIntel.reject(ex.id, { reason }, actor);
-      notify("Extraction rejected");
-      extractions.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    }
-  };
-
-  const handleChecks = async () => {
-    if (!selectedDocId) return;
-    setChecking(true);
-    try {
-      const result = (await docIntel.checks(selectedDocId)) as DocCheckResponse;
-      setChecks(result);
-      notify("Checks complete");
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const handleNormalise = async () => {
-    if (!normText.trim()) return;
-    setNorming(true);
-    try {
-      const result = (await docIntel.normalise({ text: normText, target: normTarget }, actor)) as NormaliseResponse;
-      setNormResult(result);
-      notify("Normalisation complete");
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setNorming(false);
-    }
-  };
-
-  const handleTranslate = async () => {
-    if (!transText.trim()) return;
-    setTranslating(true);
-    try {
-      const result = (await docIntel.translate({ text: transText, targetLanguage: transLang }, actor)) as TranslateResponse;
-      setTransResult(result);
-      notify("Translation complete");
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setTranslating(false);
-    }
-  };
-
+  const normalise = () => act.run(() => docIntel.normalise({ text: normText, target: normTarget }, actor) as Promise<NormaliseResponse>, {
+    success: "Normalisation complete", onDone: (r) => setNormResult(r),
+  });
+  const translate = () => act.run(() => docIntel.translate({ text: transText, targetLanguage: transLang }, actor) as Promise<TranslateResponse>, {
+    success: "Translation complete", onDone: (r) => setTransResult(r),
+  });
   return (
-    <div className="grid">
-
-      {/* ── Deal selector ── */}
-      <Card title="Document Intelligence" sub="Select a deal to browse and analyse its documents. AI extraction is advisory — it never auto-applies to the figure path; a human analyst must confirm."
-        right={<GovFlow ai="AI EXTRACTS" human="HUMAN CONFIRMS" note="figures stay human-spread" />}>
-        <Field label="Deal">
-          <Select value={selectedRef} onChange={handleSelectRef} placeholder="— select deal —"
-            options={(deals.data || []).map((d: any) => ({
-              code: d.reference, label: `${d.reference} · ${d.counterpartyName} · ${d.status}`,
-            }))} />
-        </Field>
-      </Card>
-
-      {!selectedRef && (
-        <Card>
-          <EmptyState
-            glyph="◴"
-            title="Select a deal to load its documents"
-            sub="Pick an application above. You can then upload financials / approvals / KYC docs and let AI classify and extract — every extraction is advisory until an analyst confirms it."
-          />
-        </Card>
-      )}
-
-      {/* ── Documents table + upload ── */}
-      {selectedRef && (
-        <Card
-          title="Documents"
-          sub="Upload the real file — the server stores the bytes, extracts the document's actual text (PDFBox / OCR) and classifies from content. AI classification confidence routes low-confidence items to human review."
-          right={
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
-              {/* Real file upload (bytes -> DMS + text extraction) - MULTIPLE files, one call per file */}
-              <div className="btnrow" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
-                <MultiFileInput
-                  files={uploadFiles}
-                  status={uploadStatus}
-                  disabled={uploadingFile}
-                  buttonLabel="Choose files"
-                  ariaLabel="Choose one or more documents to upload"
-                  hint="Each file is stored, text-extracted and classified. The declared type below applies to all files."
-                  onChange={(files) => { setUploadFiles(files); setUploadStatus({}); }}
-                />
-                <CodeSelect
-                  domain="DOC_KIND"
-                  value={uploadDeclaredType}
-                  onChange={setUploadDeclaredType}
-                  placeholder="(auto-classify)"
-                  ariaLabel="Optional declared type"
-                  autoSingle={false}
-                />
-                <Button onClick={handleUploadFile} busy={uploadingFile} disabled={uploadingFile || uploadFiles.length === 0}>
-                  Upload &amp; extract
-                </Button>
-              </div>
-              {/* Legacy filename-only quick path (kept for demos / seeded records) */}
-              <div className="btnrow">
-                <input
-                  placeholder="or file name only"
-                  value={uploadFileName}
-                  onChange={(e) => setUploadFileName(e.target.value)}
-                  style={{ width: 200 }}
-                />
-                <Button kind="subtle" onClick={handleUpload} busy={uploading} disabled={!uploadFileName.trim()}>
-                  Quick add (name only)
-                </Button>
-              </div>
-            </div>
-          }
-        >
-          {docs.loading && <div className="loading">Loading documents…</div>}
-          {!docs.loading && (docs.data || []).length === 0 && (
-            <EmptyState
-              glyph="⤴"
-              title="No documents on this deal yet"
-              sub="Upload one with the controls above. AI will classify it and extract structured fields — you confirm what's right before any data lands on the figure path."
-            />
-          )}
-          {(docs.data || []).length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th>File name</th>
-                  <th>Declared type</th>
-                  <th>Classified type</th>
-                  <th className="num">Confidence</th>
-                  <th>Review flag</th>
-                </tr>
-              </thead>
-              <tbody>
-                {docs.data!.map((doc: any) => (
-                  <tr
-                    key={doc.id}
-                    className={`rowlink${selectedDocId === doc.id ? " selected" : ""}`}
-                    onClick={() => { setSelectedDocId(doc.id); setChecks(null); setAiState(null); }}
-                  >
-                    <td>{doc.fileName}</td>
-                    <td><span className="mono">{doc.declaredType}</span></td>
-                    <td><span className="mono">{doc.classifiedType}</span></td>
-                    <td className="num">{fmt.pct(doc.classificationConfidence)}</td>
-                    <td>
-                      {doc.needsReview
-                        ? <Badge kind="warn">needs review</Badge>
-                        : <Badge kind="ok">auto-routed</Badge>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {selectedDocId && (() => {
-            const sel = (docs.data || []).find((d: any) => d.id === selectedDocId);
-            const text: string | null = sel?.extractedText ?? null;
-            const lines = text ? text.split(/\r?\n/).filter((l: string) => l.trim().length > 0) : [];
-            const preview = lines.slice(0, 15);
-            return (
-              <div style={{ marginTop: 10 }}>
-                <div className="btnrow" style={{ marginBottom: 6, alignItems: "center" }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    Selected document <span className="mono">#{selectedDocId}</span>
-                  </span>
-                  {sel && methodBadge(sel.extractionMethod, sel.ocrUsed)}
-                  {sel?.pageCount ? <span className="muted" style={{ fontSize: 12 }}>{sel.pageCount}p</span> : null}
-                  {sel?.sha256 ? (
-                    <span className="prov" style={{ fontSize: 11 }} title={sel.sha256}>
-                      sha256 {String(sel.sha256).slice(0, 12)}…
-                    </span>
-                  ) : null}
-                </div>
-                {text ? (
-                  <>
-                    <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
-                      Extracted text (first {preview.length} line{preview.length === 1 ? "" : "s"}):
-                    </div>
-                    <pre
-                      style={{
-                        background: "#0f1021",
-                        color: "#d5d7f0",
-                        borderRadius: 8,
-                        padding: 10,
-                        fontSize: 12,
-                        maxHeight: 220,
-                        overflow: "auto",
-                        whiteSpace: "pre-wrap",
-                        margin: 0,
-                      }}
-                    >
-                      {preview.join("\n")}
-                    </pre>
-                  </>
-                ) : (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    No embedded text captured for this document
-                    {sel?.extractionMethod === "OCR_NONE"
-                      ? " (scanned/image — configure an OCR provider at deploy)."
-                      : sel?.storedDocId
-                        ? "."
-                        : " — this is a filename-only record (use Upload & extract for real capture)."}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-        </Card>
-      )}
-
-      {/* ── Extraction ── */}
-      {selectedDocId && (
-        <Card
-          title="Field extraction"
-          sub="AI reads the document and suggests field values with per-field confidence and source-page citations. Confirming a financial-statement extraction auto-drafts an UNCONFIRMED spread from it — advisory only; the authoritative figure still requires the separate human confirm-spread gate."
-          right={
-            <Button onClick={handleExtract} busy={extracting}>
-              Extract
-            </Button>
-          }
-        >
-          <div className="muted" style={{ marginBottom: 10, fontSize: 12 }}>
-            <Badge kind="ai">AI suggestion</Badge>{" "}
-            Extraction results are advisory. Figures do not enter the credit engines until an
-            analyst manually confirms them in the financial spread and clicks "Confirm spread".
-          </div>
-
-          {/* Non-blocking advisory chip: the deterministic parser always runs and is shown below.
-              This only reports the state of the OPTIONAL AI enhancement layer — never an error. */}
-          {aiState?.status === "UNAVAILABLE" && (
-            <div className="muted" style={{ marginBottom: 10, fontSize: 12 }}>
-              <Badge kind="warn">AI enhancement unavailable</Badge>{" "}
-              {aiState.note ? `${aiState.note}; ` : ""}showing deterministic extraction.
-            </div>
-          )}
-          {aiState?.status === "DISABLED" && (
-            <div className="prov" style={{ marginBottom: 10, fontSize: 11 }}>
-              AI off — deterministic extraction (no external model configured).
-            </div>
-          )}
-
-          {extractions.loading && <div className="loading">Loading extractions…</div>}
-          {!extractions.loading && (extractions.data || []).length === 0 && (
-            <EmptyState
-              glyph="✦"
-              title="No extractions on this document yet"
-              sub="Click Extract to let AI pull structured fields. The results are advisory — they only reach the figure path when an analyst confirms them."
-            />
-          )}
-
-          {(extractions.data || []).map((ex) => (
-            <div key={ex.id} className="card" style={{ marginBottom: 12, background: "#fbfaff" }}>
-              <div className="btnrow" style={{ marginBottom: 8 }}>
-                {extractionStatusBadge(ex.status)}
-                <span className="mono" style={{ fontSize: 12 }}>{ex.detectedLanguage}</span>
-                <span className="num" style={{ fontSize: 12 }}>
-                  {fmt.pct(ex.overallConfidence)} confidence
-                </span>
-                <span className="muted" style={{ fontSize: 12 }}>model: {ex.model}</span>
-                {ex.reviewedBy && (
-                  <small className="prov">
-                    reviewed by {ex.reviewedBy}{ex.reviewedAt ? ` · ${new Date(ex.reviewedAt).toLocaleString()}` : ""}
-                    {ex.reviewNote ? ` · "${ex.reviewNote}"` : ""}
-                  </small>
-                )}
-              </div>
-
-              {Object.keys(ex.fields).length > 0 && (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Field</th>
-                      <th>Value</th>
-                      <th className="num">Confidence</th>
-                      <th className="num">Page</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(ex.fields).map(([key, f]) => (
-                      <tr key={key}>
-                        <td><span className="mono">{key}</span></td>
-                        <td>{String(f.value)}</td>
-                        <td className="num">{fmt.pct(f.confidence)}</td>
-                        <td className="num">{f.sourcePage}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-
-              {ex.status === "SUGGESTED" && (
-                <div className="btnrow" style={{ marginTop: 8 }}>
-                  <Button kind="ghost" onClick={() => handleConfirm(ex)}>Confirm</Button>
-                  <Button kind="subtle" onClick={() => handleReject(ex)}>Reject</Button>
-                  <small className="prov">
-                    Confirming records your name in the audit trail. For a financial statement it also
-                    auto-drafts an unconfirmed spread you review on Spreading; figures still require the
-                    human confirm-spread gate before they can feed rating or capital.
-                  </small>
-                </div>
-              )}
-            </div>
-          ))}
-        </Card>
-      )}
-
-      {/* ── Document checks ── */}
-      {selectedDocId && (
-        <Card
-          title="Document checks"
-          sub="Structural and completeness checks — missing signatures, stale dates, entity name mismatches. Advisory only."
-          right={
-            <Button onClick={handleChecks} busy={checking}>
-              Run checks
-            </Button>
-          }
-        >
-          {checks ? (
-            <>
-              <div className="btnrow" style={{ marginBottom: 8 }}>
-                {checks.passed
-                  ? <Badge kind="ok">Passed</Badge>
-                  : <Badge kind="bad">Failed</Badge>}
-                <span className="mono" style={{ fontSize: 12 }}>{checks.classifiedType}</span>
-              </div>
-              {checks.findings.length === 0 && (
-                <div className="muted">No findings.</div>
-              )}
-              {checks.findings.length > 0 && (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Level</th>
-                      <th>Code</th>
-                      <th>Message</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {checks.findings.map((f, i) => (
-                      <tr key={i}>
-                        <td>{findingBadge(f.level)}</td>
-                        <td><span className="mono">{f.code}</span></td>
-                        <td>{f.message}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              {checks.advisory && (
-                <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-                  {/* Follows THIS response's llmDrafted, so the chip is right on both branches
-                      instead of only on the shipped provider=none default. The detection (which
-                      findings exist, their level + code) and the passed verdict are deterministic
-                      either way; a model may only reword the explanation. */}
-                  <ProvenanceBadge modelDrafted={checks.llmDrafted}
-                    aiLabel="AI-REWORDED · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="muted">Click "Run checks" to analyse the selected document.</div>
-          )}
-        </Card>
-      )}
-
-      {/* ── Language tools ── */}
-      <Card
-        title="Language tools"
-        sub="Normalise contract or financial text to a target register, or translate a snippet. Both are deterministic rewrites on the shipped default, and model-drafted only where an external provider is configured and answers — advisory either way, and not saved to any deal record unless you copy the text manually."
-      >
-        <div className="grid cols-2">
-
-          {/* Normalise */}
-          <div>
-            <h4>
-              Normalise language <Badge kind="det">engine · advisory</Badge>
-            </h4>
-            <Field label="Text to normalise">
-              <textarea
-                rows={5}
-                value={normText}
-                onChange={(e) => setNormText(e.target.value)}
-                placeholder="Paste contract clause or financial text…"
-              />
-            </Field>
-            <Field label="Target register">
-              <select
-                value={normTarget}
-                onChange={(e) => setNormTarget(e.target.value as "LEGAL" | "PLAIN")}
-              >
-                <option value="LEGAL">LEGAL</option>
-                <option value="PLAIN">PLAIN</option>
-              </select>
-            </Field>
-            <div className="btnrow">
-              <Button onClick={handleNormalise} busy={norming} disabled={!normText.trim()}>
-                Normalise
-              </Button>
-            </div>
+    <Card title="Language tools"
+      sub="Normalise contract or financial text to a target register, or translate a snippet. Deterministic rewrites on the shipped default, model-drafted only where a provider is configured and answers — advisory either way, and never saved to a deal record.">
+      <div className="grid cols-2">
+        <div className="stack">
+          <h4 className="row gap-6">Normalise language
             {normResult && (
-              <div style={{ marginTop: 10 }}>
-                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
-                  Rewritten ({normResult.target}):
-                </div>
-                <div
-                  style={{
-                    background: "#fff",
-                    border: "1px solid var(--line)",
-                    borderRadius: 8,
-                    padding: 10,
-                    fontSize: 13,
-                    whiteSpace: "pre-wrap",
-                  }}
-                >
-                  {normResult.rewritten}
-                </div>
-                {normResult.notes.length > 0 && (
-                  <ul style={{ marginTop: 8, paddingLeft: 18, fontSize: 12 }}>
-                    {normResult.notes.map((n, i) => (
-                      <li key={i} className="prov">{n}</li>
-                    ))}
-                  </ul>
-                )}
-                {normResult.advisory && (
-                  <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    <ProvenanceBadge modelDrafted={normResult.llmDrafted}
-                      aiLabel="AI-REWRITTEN · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
-                  </div>
-                )}
-              </div>
+              <ProvenanceBadge modelDrafted={normResult.llmDrafted}
+                aiLabel="AI-REWRITTEN · ADVISORY" engineLabel="ADVISORY · DETERMINISTIC" />
             )}
-          </div>
-
-          {/* Translate */}
-          <div>
-            <h4>
-              Translate <Badge kind="det">engine · advisory</Badge>
-            </h4>
-            <Field label="Text to translate">
-              <textarea
-                rows={5}
-                value={transText}
-                onChange={(e) => setTransText(e.target.value)}
-                placeholder="Paste text to translate…"
-              />
-            </Field>
-            <Field label="Target language">
-              <CodeSelect domain="TRANSLATION_LANGUAGE" value={transLang} onChange={setTransLang} />
-            </Field>
-            <div className="btnrow">
-              <Button onClick={handleTranslate} busy={translating} disabled={!transText.trim()}>
-                Translate
-              </Button>
-            </div>
-            {transResult && (
-              <div style={{ marginTop: 10 }}>
-                <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
-                  {transResult.sourceLanguage} → {transResult.targetLanguage}
-                  <span className="num" style={{ marginLeft: 8 }}>
-                    {fmt.pct(transResult.confidence)} confidence
-                  </span>
-                </div>
-                <div
-                  style={{
-                    background: "#fff",
-                    border: "1px solid var(--line)",
-                    borderRadius: 8,
-                    padding: 10,
-                    fontSize: 13,
-                    whiteSpace: "pre-wrap",
-                  }}
-                >
-                  {transResult.translated}
-                </div>
-                {transResult.advisory && (
-                  <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
-                    {/* False whenever source == target: that path returns the text verbatim and
-                        never attempts a call, so it could not have been a model act. */}
-                    <ProvenanceBadge modelDrafted={transResult.llmDrafted}
-                      aiLabel="AI-TRANSLATED · ADVISORY" engineLabel="ADVISORY · GLOSSARY" />
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          </h4>
+          <Field label="Text to normalise">
+            <textarea rows={5} value={normText} onChange={(e) => setNormText(e.target.value)} placeholder="Paste a contract clause or financial text" />
+          </Field>
+          <Field label="Target register">
+            <Select value={normTarget} onChange={setNormTarget} options={REGISTERS} autoSingle={false} />
+          </Field>
+          <div className="row"><Button busy={act.busy} disabled={!normText.trim()} onClick={normalise}>Normalise</Button></div>
+          {normResult && (
+            <Panel title={`Rewritten (${normResult.target})`}>
+              <pre className="trace">{normResult.rewritten}</pre>
+              {normResult.notes.length > 0 && (
+                <ul className="small mt-8">{normResult.notes.map((n, i) => <li key={i} className="muted">{n}</li>)}</ul>
+              )}
+            </Panel>
+          )}
         </div>
-      </Card>
-    </div>
+        <div className="stack">
+          <h4 className="row gap-6">Translate
+            {transResult && (
+              // False whenever source == target: that path returns the text verbatim and never
+              // attempts a call, so it could not have been a model act.
+              <ProvenanceBadge modelDrafted={transResult.llmDrafted}
+                aiLabel="AI-TRANSLATED · ADVISORY" engineLabel="ADVISORY · GLOSSARY" />
+            )}
+          </h4>
+          <Field label="Text to translate">
+            <textarea rows={5} value={transText} onChange={(e) => setTransText(e.target.value)} placeholder="Paste text to translate" />
+          </Field>
+          <Field label="Target language">
+            <CodeSelect domain="TRANSLATION_LANGUAGE" value={transLang} onChange={setTransLang} />
+          </Field>
+          <div className="row"><Button busy={act.busy} disabled={!transText.trim()} onClick={translate}>Translate</Button></div>
+          {transResult && (
+            <Panel title={`${transResult.sourceLanguage} → ${transResult.targetLanguage} · ${fmt.pct(transResult.confidence, 0)} confidence`}>
+              <pre className="trace">{transResult.translated}</pre>
+            </Panel>
+          )}
+        </div>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
   );
 }
