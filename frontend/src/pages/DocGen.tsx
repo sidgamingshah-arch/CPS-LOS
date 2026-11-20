@@ -58,6 +58,7 @@ function ClauseSource({ source, addedBy }: { source?: string; addedBy?: string }
   return (
     <div className="row gap-6">
       {s.includes("llm-polished")
+        // ui-contract: allow ai-badge-needs-reason — keyed on the clause's own server-set source ("llm-polished" only when a model polished it)
         ? <ProvenanceBadge modelDrafted aiLabel="AI · POLISHED CLAUSE" />
         : s.startsWith("TNC_MASTER")
           ? <DeterministicBadge label="T&C LIBRARY" />
