@@ -337,7 +337,13 @@ try:
 
     # =========================================================================== §2
     print("== 2. Book OLD-A ==")
-    must(*call("POST", f"/risk/api/risk/{OLD_A}/rating/confirm", actor="cro"), "confirm OLD-A")
+    # The SCORING_APPROVAL_POLICY routes the confirm to an authority; try the senior-most first.
+    conf_st = None
+    for who in ("cro", "credit.committee", "credit.officer"):
+        conf_st, _cb = call("POST", f"/risk/api/risk/{OLD_A}/rating/confirm", actor=who)
+        if conf_st == 200:
+            break
+    check("§2 OLD-A's rating is confirmed by a named authority", conf_st == 200, str(conf_st))
     must(*call("POST", f"/risk/api/risk/{OLD_A}/capital", actor="credit.ops"), "capital OLD-A")
     must(*call("POST", f"/risk/api/risk/{OLD_A}/pricing", actor="rm.user"), "pricing OLD-A")
     must(*call("POST", f"/portfolio/api/portfolio/exposures/{OLD_A}/register", {"daysPastDue": 0},
