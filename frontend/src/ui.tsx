@@ -2428,16 +2428,20 @@ export function LoadingState({ label = "Loading", rows = 3 }: { label?: string; 
  *  - capability  "AI capability 'x' is disabled" (AiGovernanceClient)
  *  - authority   role / rank / posture: "does not hold a role permitted to …", "(insufficient)",
  *                "needs one of …", "governance posture is FAIL-CLOSED" (ActorDirectory,
- *                RulePackSignoffAuthority, forbiddenPosture) — checked BEFORE SoD, because a role
- *                message can name a CHECKER role without being a maker-checker refusal
+ *                RulePackSignoffAuthority, forbiddenPosture), and an OWNERSHIP rule ("Only the
+ *                raiser …", "can only be cancelled by its authoriser", "… a checker should use
+ *                /reject", "amend the template through maker-checker") — checked BEFORE SoD,
+ *                because such a message names a checker / maker-checker without being an SoD refusal
  *  - sod         segregation / maker ≠ checker wording ("must differ from", "cannot be the
- *                proposer", "a different named human", "≠", …)
+ *                proposer", "a different named human", "someone other than the …", "the rating's
+ *                own confirmer", "who routed this deal" (router ≠ committee approver), "≠", …)
  *  - authority   everything else (e.g. "Only the receiving RM can accept")
+ * Checked against every forbiddenAutonomy / forbiddenPosture message the services raise.
  */
 export type RefusalKind = "sod" | "authority" | "capability";
 const CAPABILITY_OFF_TEXT = /\bAI capability\b[^.]*?\b(is disabled|disabled|switched off|is off)\b/i;
-const AUTHORITY_TEXT = /does not hold a role|not hold (a|the) (role|authority)|\(insufficient|insufficient (rank|authority)|needs one of|governance posture|FAIL-CLOSED|cannot be authori[sz]ed|ACTOR_ROLE directory/i;
-const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (named )?(person|human|actor|user)|must (differ|be different)|differ(s|ent)? from the|cannot be the (raiser|proposer|author|submitter|owner|creator|confirmer|drafter|recorder|releaser|requester|maker|transferor|approver|ingest)|may not also|cannot also|cannot (approve|confirm|verify|decide|review|accept|apply) (your|their|its) own|≠|!=/i;
+const AUTHORITY_TEXT = /does not hold a role|not hold (a|the) (role|authority)|\(insufficient|insufficient (rank|authority)|needs one of|governance posture|FAIL-CLOSED|cannot be authori[sz]ed|ACTOR_ROLE directory|^\s*only the\b|can only be \w+ by (its|the)\b|through maker-checker|a checker (may|should|can)\b/i;
+const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|user)|different (named )?(person|human|actor|user)|must (differ|be different)|differ(s|ent)? from the|cannot be the (raiser|proposer|author|submitter|owner|creator|confirmer|drafter|recorder|releaser|requester|maker|transferor|approver|ingest)|may not also|cannot also|someone other than the|(by|from) the \w+'s own (confirmer|maker|author|drafter|proposer|submitter)|who routed this deal|(second|third) (named )?human|cannot (approve|confirm|verify|decide|review|accept|apply|reject) (your|their|its) own|≠|!=/i;
 
 export function classifyRefusal(message?: string | null): RefusalKind {
   const m = String(message ?? "");
