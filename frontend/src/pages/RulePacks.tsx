@@ -157,7 +157,7 @@ export default function RulePacks() {
                       const cal = p.payload?.calibration;
                       if (cal) return <span className="small">Auto-scoring {cal.modelCode} r{cal.revision} · imported by <span className="ref">{cal.importedBy}</span></span>;
                       return p.type === "RATING_PD_MAP" && importedBefore(p)
-                        ? <FallbackBadge label="HAND-AUTHORED · OFFLINE FALLBACK" />
+                        ? <span className="row gap-6"><span className="small">hand-authored</span><FallbackBadge /></span>
                         : <span className="small">hand-authored</span>;
                     } },
                   { key: "basedOnVersion", header: "Drafted against", value: (p) => p.basedOnVersion ?? -1,
@@ -408,7 +408,10 @@ function ProposePack({ jurisdiction, initialType, packs, onDone, onCancel }: {
       </div>
 
       {type === "RATING_PD_MAP" && packs.RATING_PD_MAP?.pack?.payload?.calibration && (
-        <div className="mb-8"><FallbackBadge label="HAND-AUTHORED · OFFLINE FALLBACK" /></div>
+        <div className="row mb-8 gap-6">
+          <FallbackBadge />
+          <span className="small muted">A hand-authored PD map — the offline fallback to an Auto-scoring calibration import.</span>
+        </div>
       )}
       {isEdit && (
         <div className="row mb-8 gap-6">

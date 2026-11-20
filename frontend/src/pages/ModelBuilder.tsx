@@ -211,9 +211,11 @@ function OptionsEditor({ value, onChange, tick, bump }: {
         <div className="cfgform-inline-row" key={`${tick}-${i}`}>
           <span className="cfgform-inline-tag">option</span>
           <input className="cfgform-inline-grow" placeholder="Option label" value={o.label ?? ""}
-            onChange={(e) => patch(i, { label: e.target.value })} />
-          <NumberInput className="cfgform-inline-num" value={o.score} placeholder="score"
-            onChange={(n) => patch(i, { score: n })} />
+            aria-label={`Option ${i + 1} label`} onChange={(e) => patch(i, { label: e.target.value })} />
+          <NumName name={`Option ${i + 1} score`}>
+            <NumberInput className="cfgform-inline-num" value={o.score} placeholder="score"
+              onChange={(n) => patch(i, { score: n })} />
+          </NumName>
           <RowCtrls i={i} len={list.length} removeTitle="Remove option"
             onMove={(ii, d) => { onChange(moveIn(list, ii, d)); bump(); }}
             onRemove={(ii) => { onChange(list.filter((_, idx) => idx !== ii)); bump(); }} />
@@ -223,6 +225,14 @@ function OptionsEditor({ value, onChange, tick, bump }: {
         onClick={() => { onChange([...list, { label: "", score: 0 }]); bump(); }}>+ Add option</button>
     </div>
   );
+}
+
+/**
+ * NumberInput (config-forms) forwards no id / aria-label, so neither a Field's htmlFor nor an
+ * aria-label reaches the <input>: an implicit <label> with a screen-reader-only name does.
+ */
+function NumName({ name, children }: { name: string; children: React.ReactNode }) {
+  return <label><span className="sr-only">{name}</span>{children}</label>;
 }
 
 /* --------------------------------------------------------- score-band editor */
@@ -244,14 +254,18 @@ function ScoreBandsEditor({ value, onChange, tick, bump }: {
         return (
           <div className="cfgform-inline-row" key={`${tick}-${i}`}>
             <span className="cfgform-inline-tag">score</span>
-            <NumberInput className="cfgform-inline-num" value={b.score} placeholder="score"
-              onChange={(n) => setBand(i, mkBand(edge, b[edge], n))} />
+            <NumName name={`Band ${i + 1} score`}>
+              <NumberInput className="cfgform-inline-num" value={b.score} placeholder="score"
+                onChange={(n) => setBand(i, mkBand(edge, b[edge], n))} />
+            </NumName>
             <span className="cfgform-inline-when">when value is</span>
-            <Select className="cfgform-inline-sel" value={edge} ariaLabel="Band edge" autoSingle={false}
+            <Select className="cfgform-inline-sel" value={edge} ariaLabel={`Band ${i + 1} edge`} autoSingle={false}
               options={BAND_EDGES}
               onChange={(v) => setBand(i, mkBand(v as "min" | "max", b[edge], b.score))} />
-            <NumberInput className="cfgform-inline-num" value={b[edge]} placeholder="threshold"
-              onChange={(n) => setBand(i, mkBand(edge, n, b.score))} />
+            <NumName name={`Band ${i + 1} ${edge === "max" ? "maximum" : "minimum"} threshold`}>
+              <NumberInput className="cfgform-inline-num" value={b[edge]} placeholder="threshold"
+                onChange={(n) => setBand(i, mkBand(edge, n, b.score))} />
+            </NumName>
             <RowCtrls i={i} len={list.length} removeTitle="Remove band"
               onMove={(ii, d) => { onChange(moveIn(list, ii, d)); bump(); }}
               onRemove={(ii) => { onChange(list.filter((_, idx) => idx !== ii)); bump(); }} />
@@ -276,12 +290,12 @@ function ItemFieldsEditor({ value, onChange, tick, bump }: {
       {list.map((f, i) => (
         <div className="cfgform-inline-row" key={`${tick}-${i}`}>
           <input className="cfgform-inline-grow" placeholder="Field key" value={f.key ?? ""}
-            onChange={(e) => patch(i, { key: e.target.value })} />
-          <Select className="cfgform-inline-sel" value={f.type ?? "INPUT"} ariaLabel="Field type"
+            aria-label={`Field ${i + 1} key`} onChange={(e) => patch(i, { key: e.target.value })} />
+          <Select className="cfgform-inline-sel" value={f.type ?? "INPUT"} ariaLabel={`Field ${i + 1} type`}
             autoSingle={false} options={ITEM_FIELD_TYPES}
             onChange={(v) => patch(i, { type: v })} />
           <input className="cfgform-inline-grow" placeholder="Field label" value={f.label ?? ""}
-            onChange={(e) => patch(i, { label: e.target.value })} />
+            aria-label={`Field ${i + 1} label`} onChange={(e) => patch(i, { label: e.target.value })} />
           <RowCtrls i={i} len={list.length} removeTitle="Remove field"
             onMove={(ii, d) => { onChange(moveIn(list, ii, d)); bump(); }}
             onRemove={(ii) => { onChange(list.filter((_, idx) => idx !== ii)); bump(); }} />
@@ -331,7 +345,7 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
                 <Field label="Label"><input value={q.label ?? ""} onChange={(e) => patch(i, { label: e.target.value })} /></Field>
               </div>
               <Field label="Weight" hint="relative weight within the section">
-                <NumberInput value={q.weight} step="0.05" onChange={(n) => patch(i, { weight: n })} />
+                <><NumberInput value={q.weight} step="0.05" onChange={(n) => patch(i, { weight: n })} /></>
               </Field>
               <Field label="Required">
                 <label className="inline">
@@ -392,8 +406,8 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
               <div className="cfgform-sub">
                 <div className="cfgform-sub-head">Repeating group</div>
                 <div className="cfgform-mb-grid">
-                  <Field label="Min rows"><NumberInput value={q.min} onChange={(n) => patch(i, { min: n })} /></Field>
-                  <Field label="Max rows"><NumberInput value={q.max} onChange={(n) => patch(i, { max: n })} /></Field>
+                  <Field label="Min rows"><><NumberInput value={q.min} onChange={(n) => patch(i, { min: n })} /></></Field>
+                  <Field label="Max rows"><><NumberInput value={q.max} onChange={(n) => patch(i, { max: n })} /></></Field>
                 </div>
                 <ItemFieldsEditor value={q.itemFields || []} tick={tick} bump={bump} onChange={(f) => patch(i, { itemFields: f })} />
               </div>
@@ -448,7 +462,7 @@ function SectionsEditor({ value, onChange, tick, bump }: {
             </Field>
             <Field label="Label"><input value={s.label ?? ""} onChange={(e) => patch(i, { label: e.target.value })} /></Field>
             <Field label="Weight" hint="0–1 section weight in the composite">
-              <NumberInput value={s.weight} step="0.05" onChange={(n) => patch(i, { weight: n })} />
+              <><NumberInput value={s.weight} step="0.05" onChange={(n) => patch(i, { weight: n })} /></>
             </Field>
           </div>
           <QuestionsEditor value={s.questions || []} tick={tick} bump={bump} onChange={(qs) => patch(i, { questions: qs })} />
@@ -541,8 +555,8 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
       {on && (
         <div>
           <Field label="Model-level PD" hint="decimal probability in (0,1] — 1.2% is 0.012">
-            <NumberInput value={scale?.modelPd} step="0.0001"
-              onChange={(n) => onChange({ ...(scale || {}), modelPd: n })} />
+            <><NumberInput value={scale?.modelPd} step="0.0001"
+              onChange={(n) => onChange({ ...(scale || {}), modelPd: n })} /></>
           </Field>
 
           <div className="cfgform-list-head">
@@ -568,8 +582,10 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
                               placeholder="(unmapped)" options={ladder} onChange={(v) => setStd(b, { grade: v })} />
                           </td>
                           <td>
-                            <NumberInput value={row.pd} step="0.0001" placeholder="e.g. 0.003"
-                              onChange={(n) => setStd(b, { pd: n })} />
+                            <NumName name={`PD for ${b}`}>
+                              <NumberInput value={row.pd} step="0.0001" placeholder="e.g. 0.003"
+                                onChange={(n) => setStd(b, { pd: n })} />
+                            </NumName>
                           </td>
                         </tr>
                       );

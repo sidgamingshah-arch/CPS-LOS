@@ -108,7 +108,7 @@ function AnnexureBody({ reference }: { reference: string }) {
       <Card title="Annexures" right={<span className="row small"><Unchanged label="OF RECORD · UNCHANGED" /><span className="muted">deal grade / PD / spread</span></span>}>
         <div className="stack">
           <Tabs active={tab} onChange={(k) => { setTab(k as "deal" | "open"); setSelectedRef(null); }}
-            tabs={[{ key: "deal", label: `This deal · ${reference}` }, { key: "open", label: "All open" }]} />
+            tabs={[{ key: "deal", label: "This deal" }, { key: "open", label: `All open${tab === "open" && rows.data ? ` (${list.length})` : ""}` }]} />
           {rows.error ? <ErrorState what="annexures" error={rows.error} status={rows.errorStatus} onRetry={rows.reload} />
             : (
               <DataTable<Annexure> id="annexures" columns={cols} rows={list} loading={rows.loading && !rows.data}

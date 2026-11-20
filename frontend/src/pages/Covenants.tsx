@@ -9,10 +9,10 @@
  *    extractedBy / assessedBy marker (provenanceFromActor), never the screen.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { decision, fmt, risk } from "../api";
+import { decision, fmt, risk, tracking } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Button, Card, DataTable, DeterministicBadge, Field, GateButton, GovFlow, GradeBadge, NavLink,
+  AsyncState, Button, Card, DataTable, DegradedNotice, DeterministicBadge, Field, GateButton, GovFlow, GradeBadge, NavLink,
   Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, StatusChip, Unchanged, humanize,
   provenanceFromActor, useAction, useAiCapability, useAsync, useFocus, type Col, type Tone,
 } from "../ui";
@@ -20,16 +20,68 @@ import CovenantTracking from "./CovenantTracking";
 
 const COV_CAP = "covenant-intel";
 
+/** Book-wide schedule reads, each carrying applicationReference. `/tracking/breaches` (BREACHED /
+ *  OVERDUE) is used as soon as api.ts exposes it; `upcoming` covers every non-waived schedule due
+ *  from today on. */
+type ScheduleRead = () => Promise<any[]>;
+const BOOK_SCHEDULE_READS: ScheduleRead[] = [
+  ...("breaches" in tracking ? [(tracking as unknown as { breaches: ScheduleRead }).breaches] : []),
+  () => tracking.upcoming(36500),
+];
+
+/**
+ * The deal that owns schedule `id` (contract §2.6: a focused record of another deal moves the deal
+ * FIRST): the active deal when it lists the schedule, else the first book-wide read that places it.
+ */
+async function scheduleOwner(id: string, active?: string): Promise<{ owner?: string; failed: string[] }> {
+  const failed: string[] = [];
+  const reads: { what: string; read: ScheduleRead }[] = [
+    ...(active ? [{ what: `the schedules of ${active}`, read: () => tracking.list(active) }] : []),
+    ...BOOK_SCHEDULE_READS.map((read) => ({ what: "the book-wide covenant schedules", read })),
+  ];
+  for (const { what, read } of reads) {
+    let rows: any[] = [];
+    try { rows = (await read()) ?? []; } catch (e: any) { failed.push(`${what}: ${e?.message ?? e}`); continue; }
+    const hit = rows.find((x: any) => String(x.id) === id);
+    if (hit) return { owner: hit.applicationReference ?? active, failed };
+  }
+  return { failed };
+}
+
 export default function Covenants() {
+  const ctx = useApp();
   const [focusSchedule, setFocusSchedule] = useState<string | null>(null);
   const [focusAssessment, setFocusAssessment] = useState<string | null>(null);
-  useFocus("schedule", (id) => setFocusSchedule(id));
+  // A schedule link carries no deal (dealFromFocus): resolve its deal, switch to it, then select —
+  // never report it missing on whichever deal happened to be active.
+  const [resolving, setResolving] = useState<string | null>(null);
+  const [unplaced, setUnplaced] = useState<{ id: string; failed: string[] } | null>(null);
+  useFocus("schedule", (id) => {
+    setUnplaced(null);
+    setResolving(id);
+    scheduleOwner(id, ctx.ref).then(({ owner, failed }) => {
+      if (!owner) { setUnplaced({ id, failed }); return; }
+      if (owner !== ctx.ref) ctx.setDeal(owner);
+      setFocusSchedule(id);
+    }).finally(() => setResolving(null));
+  });
   useFocus("assessment", (id) => setFocusAssessment(id));
   const scheduleFocused = useCallback(() => setFocusSchedule(null), []);
   const assessmentFocused = useCallback(() => setFocusAssessment(null), []);
   return (
     <div className="grid">
       <PageHeader lanes={["ai", "human", "det"]} aiCapability={COV_CAP} context="deal" />
+      {resolving && <Notice kind="info">Locating covenant schedule {resolving} and its deal…</Notice>}
+      {unplaced && (unplaced.failed.length > 0 ? (
+        <DegradedNotice source="Covenant schedules" error={unplaced.failed.join(" · ")}>
+          schedule {unplaced.id} could not be placed on its deal — pick its deal in the Deal picker above
+        </DegradedNotice>
+      ) : (
+        <Notice kind="warn" title={`Covenant schedule ${unplaced.id} could not be placed`}>
+          It is not on {ctx.ref ?? "the active deal"}, and no book-wide covenant read lists it. Pick its deal in the
+          Deal picker above to open it.
+        </Notice>
+      ))}
       <RequireDeal>
         {(ref, deal) => (
           <CovenantsBody key={ref} reference={ref} deal={deal}
@@ -351,7 +403,14 @@ function CovenantIntel({ reference, latestTests, onConfirmed, focusAssessment, o
             </Notice>
           </div>
         )}
-        {missing && <div className="mt-8"><Notice kind="warn">Record {missing} not found on {reference}.</Notice></div>}
+        {missing && (
+          <div className="mt-8">
+            <Notice kind="warn" title={`Certificate assessment ${missing} is not on ${reference}`}>
+              No read locates an assessment by its id alone, so this screen cannot switch to its deal — pick the deal
+              the assessment belongs to in the Deal picker above.
+            </Notice>
+          </div>
+        )}
 
         <div className="mt-12">
           <div>

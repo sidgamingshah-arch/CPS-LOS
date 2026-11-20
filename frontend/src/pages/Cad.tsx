@@ -29,6 +29,8 @@ export default function Cad() {
   useFocus("case", (id) => { setPendingFocus(id); setFocusMissing(null); });
 
   const cases: any[] = useMemo(() => inbox.data ?? [], [inbox.data]);
+  // The inbox (All open, contract §2.4): every case whose limit is not yet released.
+  const openCases: any[] = useMemo(() => cases.filter(isOpenCad), [cases]);
   // Focus wins over auto-select (critic 12): a focused case of another deal moves the deal first.
   useEffect(() => {
     if (!pendingFocus || !inbox.data) return;
@@ -82,14 +84,14 @@ export default function Cad() {
         dealFilter={isSanctionedDeal} dealFilterLabel={SANCTIONED_LABEL}
         actions={<Button busy={busy} onClick={() => openCase(ref)}>+ Open case</Button>} />
       <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "inbox")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "inbox", label: `CAD inbox${inbox.data ? ` (${cases.length})` : ""}` }]} />
+        tabs={[{ key: "deal", label: "This deal" }, { key: "inbox", label: `All open${inbox.data ? ` (${openCases.length})` : ""}` }]} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "inbox" ? (
-        <Card title="Every CAD case" sub="Click a case to open it on its deal.">
-          <AsyncState q={inbox} what="the CAD inbox" isEmpty={(d) => (d ?? []).length === 0}
-            empty={{ title: "No CAD cases yet", sub: "Open a case on an approved deal with + Open case." }}>
+        <Card title="Open CAD cases" sub="Every case whose limit is not released yet. Click a case to open it on its deal.">
+          <AsyncState q={inbox} what="the CAD inbox" isEmpty={(d) => (d ?? []).filter(isOpenCad).length === 0}
+            empty={{ title: "No open CAD cases", sub: "Open a case on an approved deal with + Open case; released cases stay on their deal's This deal tab." }}>
             {(rows) => (
-              <DataTable<any> id="cad-inbox" rows={rows} rowKey={(c) => String(c.id)} initialSort={{ key: "id", dir: "desc" }}
+              <DataTable<any> id="cad-inbox" rows={rows.filter(isOpenCad)} rowKey={(c) => String(c.id)} initialSort={{ key: "id", dir: "desc" }}
                 rowClassName={(c) => (c.id === selected ? "is-selected" : undefined)}
                 onRowClick={(c) => { if (c.applicationRef) ctx.setDeal(c.applicationRef); setSelected(c.id); setTab("deal"); }}
                 columns={[
@@ -148,6 +150,8 @@ export default function Cad() {
 }
 
 const OPEN_STATUSES = ["CHECKLIST", "IN_PROGRESS", "DEVIATION"];
+/** Open for the inbox: anything short of LIMIT_RELEASED (a COMPLETED case still awaits its release). */
+function isOpenCad(c: any): boolean { return c?.status !== "LIMIT_RELEASED"; }
 // CAD-case and checklist-item statuses the shared statusTone vocabulary does not list yet
 // (foundation follow-up). Everything else falls through to statusTone.
 const CAD_TONE: Record<string, Tone> = { CHECKLIST: "info", DEVIATION: "warn", LIMIT_RELEASED: "ok", NON_COMPLIED: "bad" };

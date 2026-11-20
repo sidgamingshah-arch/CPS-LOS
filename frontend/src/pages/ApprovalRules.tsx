@@ -134,8 +134,11 @@ function CondValue({ def, value, onChange, vocab }: { def: CondDef; value: any; 
   if (def.kind === "amount" || def.kind === "int") {
     return (
       <div>
-        <NumberInput value={value === "" ? undefined : value} placeholder={def.kind === "amount" ? "amount" : "notches"}
-          onChange={(n) => onChange(n == null ? "" : n)} />
+        <label>
+          <span className="sr-only">{def.label}</span>
+          <NumberInput value={value === "" ? undefined : value} placeholder={def.kind === "amount" ? "amount" : "notches"}
+            onChange={(n) => onChange(n == null ? "" : n)} />
+        </label>
         {def.kind === "amount" && typeof value === "number" && !Number.isNaN(value) && (
           <div className="muted small mt-4">{grouped(value)} · deal currency</div>
         )}
@@ -286,7 +289,7 @@ function SimulatePanel({ vocab, jurOptions }: { vocab: Vocab; jurOptions: { code
       right={<DeterministicBadge label="DETERMINISTIC · SIMULATION" />}>
       <div className="form-grid">
         <Field label="Exposure / EAD" required hint={exposure != null ? `${grouped(exposure)} · deal currency (the policy states none)` : "deal currency — the policy states none"}>
-          <NumberInput value={exposure} onChange={setExposure} placeholder="amount" />
+          <><NumberInput value={exposure} onChange={setExposure} placeholder="amount" /></>
         </Field>
         <Field label="Grade of record" required>
           <Select value={grade} onChange={setGrade} options={vocab.grades} placeholder="— grade —" autoSingle={false} ariaLabel="Grade of record" />
@@ -295,7 +298,7 @@ function SimulatePanel({ vocab, jurOptions }: { vocab: Vocab; jurOptions: { code
           <Select value={scoreBand} onChange={setScoreBand} options={SCORE_BANDS} placeholder="(none)" autoSingle={false} ariaLabel="Score band" />
         </Field>
         <Field label="Override notches">
-          <NumberInput value={overrideNotches} onChange={setOverrideNotches} placeholder="0" />
+          <><NumberInput value={overrideNotches} onChange={setOverrideNotches} placeholder="0" /></>
         </Field>
         <Field label="Overridden">
           <span className="ask-check">

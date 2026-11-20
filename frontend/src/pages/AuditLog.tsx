@@ -13,8 +13,15 @@ const ACTOR_TYPES = ["ALL", "HUMAN", "AI", "SYSTEM"];
 
 type AuditRow = {
   id: number; occurredAt?: string; actor?: string; actorType?: string; eventType?: string;
-  subjectType?: string; subjectId?: string; summary?: string; _svc: string;
+  subjectType?: string; subjectId?: string; summary?: string; detail?: Record<string, unknown> | null; _svc: string;
 };
+
+/** The deal an event names in its own detail (never the active deal): its link then opens that deal. */
+function dealOfEvent(e: AuditRow): string | undefined {
+  const d = e.detail ?? {};
+  const r = d.applicationReference ?? d.applicationRef;
+  return typeof r === "string" && r.trim() ? r : undefined;
+}
 type AuditRead = { rows: AuditRow[]; failed: { svc: string; error: string }[] };
 
 export default function AuditLog() {
@@ -97,7 +104,7 @@ export default function AuditLog() {
     {
       key: "subject", header: "Subject",
       render: (e) => (e.subjectId
-        ? <SubjectLink type={e.subjectType ?? ""} id={e.subjectId}
+        ? <SubjectLink type={e.subjectType ?? ""} id={e.subjectId} deal={dealOfEvent(e)}
             label={`${subjectTypeLabel(e.subjectType)} ${e.subjectId}`.trim()} />
         : <span className="muted">—</span>),
       value: (e) => `${e.subjectType ?? ""} ${e.subjectId ?? ""}`,
