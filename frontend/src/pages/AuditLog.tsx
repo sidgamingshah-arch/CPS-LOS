@@ -1,17 +1,38 @@
 import { useState } from "react";
 import { audit, fmt, type AuditQuery } from "../api";
-import { AiBadge, Badge, Button, Card, type Col, DataTable, DatePicker, DeterministicBadge, Field, HumanBadge, useAsync } from "../ui";
+import {
+  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DatePicker, DegradedNotice, EmptyState, Field,
+  Notice, PageHeader, SubjectLink, Tabs, useAsync, useDeal, useFocus,
+} from "../ui";
+import { subjectTypeLabel } from "../screens";
+import { AUDIT_SERVICES, storedSubjectType } from "./platform-services";
 
-// G8 — every service that includes helix-common auto-exposes /api/audit + /api/audit/subject.
-const SERVICES = ["config", "counterparty", "origination", "risk", "decision", "portfolio",
-  "copilot", "limits", "workflow"];
+// Every service that includes helix-common auto-exposes /api/audit + /api/audit/subject.
+const ALL = "all";
 const ACTOR_TYPES = ["ALL", "HUMAN", "AI", "SYSTEM"];
 
+type AuditRow = {
+  id: number; occurredAt?: string; actor?: string; actorType?: string; eventType?: string;
+  subjectType?: string; subjectId?: string; summary?: string; _svc: string;
+};
+type AuditRead = { rows: AuditRow[]; failed: { svc: string; error: string }[] };
+
 export default function AuditLog() {
-  const [svc, setSvc] = useState("risk");
+  const { ref: activeDeal } = useDeal();
+  const [svc, setSvc] = useState<string>("risk");
   const [actorType, setActorType] = useState("ALL");
   const [subjType, setSubjType] = useState("");
   const [subjId, setSubjId] = useState("");
+
+  // A focused subject (`#/audit?focus=subject:Application:HLX-…`, contract §2.6 / critic 11) opens
+  // that subject's trail across every service. The text after the FIRST ':' is the stored type.
+  useFocus("subject", (v) => {
+    const i = v.indexOf(":");
+    if (i <= 0) return;
+    setSubjType(v.slice(0, i));
+    setSubjId(v.slice(i + 1));
+    setSvc(ALL);
+  });
 
   // Server-side filter inputs (draft) + the applied query the fetch actually uses. Applying is
   // explicit (Apply button / Enter) so we don't fire a request on every keystroke.
@@ -36,98 +57,158 @@ export default function AuditLog() {
   const appliedKey = JSON.stringify(applied);
   const hasFilters = !!(applied.actor || applied.q || applied.from || applied.to);
 
-  // A populated (type + id) swaps the source to the subject trail — the examiner
-  // "show me everything touching subject X" view; otherwise the recent per-service window,
-  // now passing the server-side actor / free-text / date filters.
-  const bySubject = subjType.trim() !== "" && subjId.trim() !== "";
-  const { data, loading, error } = useAsync(
-    () => (bySubject ? audit.subject(svc, subjType.trim(), subjId.trim()) : audit.recent(svc, applied)),
-    [svc, bySubject, subjType, subjId, appliedKey]);
+  // A populated (type + id) swaps the source to the subject trail — the examiner "show me
+  // everything touching subject X" view. The stored type is PascalCase; an UPPER_SNAKE alias is
+  // converted so the trail is not silently empty.
+  const typeQ = storedSubjectType(subjType);
+  const idQ = subjId.trim();
+  const bySubject = typeQ !== "" && idQ !== "";
+  const services: string[] = svc === ALL ? [...AUDIT_SERVICES] : [svc];
 
-  // Actor-type is a quick client-side pre-filter; free-text search + per-column
-  // filtering are handled by the DataTable below.
-  const rows = (data || []).filter((e: any) => actorType === "ALL" || e.actorType === actorType);
+  const q = useAsync<AuditRead>(async () => {
+    const results = await Promise.allSettled(services.map((s) =>
+      (bySubject ? audit.subject(s, encodeURIComponent(typeQ), encodeURIComponent(idQ)) : audit.recent(s, applied))));
+    const rows: AuditRow[] = [];
+    const failed: AuditRead["failed"] = [];
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") for (const e of (r.value || [])) rows.push({ ...e, _svc: services[i] });
+      else failed.push({ svc: services[i], error: String((r.reason as any)?.message ?? r.reason) });
+    });
+    // Every service failed: that is a failed read, not an empty trail.
+    if (failed.length === services.length) throw (results[0] as PromiseRejectedResult).reason;
+    return { rows, failed };
+  }, [svc, bySubject, typeQ, idQ, appliedKey]);
 
-  const cols: Col<any>[] = [
+  const cols: Col<AuditRow>[] = [
     {
-      key: "occurredAt", header: "When", width: "160px",
-      render: (e) => <span className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(e.occurredAt)}</span>,
+      key: "occurredAt", header: "When", width: "160px", nowrap: true,
+      render: (e) => <span className="mono nowrap">{fmt.dateTime(e.occurredAt)}</span>,
       value: (e) => e.occurredAt ?? "",
     },
-    { key: "actor", header: "Actor" },
+    ...(svc === ALL ? [{ key: "_svc", header: "Service", nowrap: true,
+      render: (e: AuditRow) => <span className="mono">{e._svc}</span>, value: (e: AuditRow) => e._svc } as Col<AuditRow>] : []),
+    { key: "actor", header: "Actor", render: (e) => <span className="ref">{e.actor ?? "—"}</span>, value: (e) => e.actor ?? "" },
     {
-      key: "actorType", header: "Type",
-      render: (e) => <Badge kind={e.actorType === "HUMAN" ? "ok" : e.actorType === "AI" ? "ai" : "info"}>{e.actorType}</Badge>,
+      key: "actorType", header: "Type", nowrap: true,
+      render: (e) => <ActorTypeChip type={e.actorType} />,
       value: (e) => e.actorType ?? "",
     },
-    { key: "eventType", header: "Event", render: (e) => <span className="mono">{e.eventType}</span> },
-    { key: "summary", header: "Summary" },
+    { key: "eventType", header: "Event", render: (e) => <span className="mono">{e.eventType}</span>, value: (e) => e.eventType ?? "" },
+    {
+      key: "subject", header: "Subject",
+      render: (e) => (e.subjectId
+        ? <SubjectLink type={e.subjectType ?? ""} id={e.subjectId}
+            label={`${subjectTypeLabel(e.subjectType)} ${e.subjectId}`.trim()} />
+        : <span className="muted">—</span>),
+      value: (e) => `${e.subjectType ?? ""} ${e.subjectId ?? ""}`,
+    },
+    { key: "summary", header: "Summary", value: (e) => e.summary ?? "" },
   ];
 
-  return (
-    <Card
-      title="Immutable audit trail"
-      sub="Append-only, per-service, all nine services. Every credit-consequential action is attributed to a named human or a governed AI capability (PRD §9/§13)."
-      right={<div className="gov-chips"><HumanBadge /><AiBadge /><DeterministicBadge label="SYSTEM" /></div>}
-    >
-      <div className="btnrow" style={{ marginBottom: 10, flexWrap: "wrap" }}>
-        {SERVICES.map((s) => (
-          <button key={s} className={`btn ${svc === s ? "" : "subtle"}`} onClick={() => setSvc(s)}>{s}</button>
-        ))}
-      </div>
+  const where = svc === ALL ? `all ${AUDIT_SERVICES.length} services` : svc;
 
-      {/* Server-side filters — actor (user-name contains) + free-text (counterparty name, since names
-          appear in summaries) + a date window. Applied on Enter / Apply so typing stays snappy. */}
-      <div className="btnrow" style={{ marginBottom: 10, alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-        <Field label="User (actor)" hint="Matches the acting user-name (contains)">
-          <input value={actorInput} onChange={(e) => setActorInput(e.target.value)} onKeyDown={onEnter}
-            placeholder="e.g. credit.officer" />
-        </Field>
-        <Field label="Counterparty / text" hint="Free-text over summary · subject · actor">
-          <input value={qInput} onChange={(e) => setQInput(e.target.value)} onKeyDown={onEnter}
-            placeholder="e.g. Meridian Steel / APP-123" />
-        </Field>
-        <Field label="From">
-          <DatePicker value={fromInput} onChange={setFromInput} />
-        </Field>
-        <Field label="To">
-          <DatePicker value={toInput} onChange={setToInput} />
-        </Field>
+  return (
+    <div className="grid">
+      <PageHeader lanes={[]}
+        status={<>
+          <span className="muted small">Actor types:</span>
+          <ActorTypeChip type="HUMAN" /><ActorTypeChip type="AI" /><ActorTypeChip type="SYSTEM" />
+          <Badge kind="info">APPEND-ONLY</Badge>
+        </>} />
+
+      <Card title="Filters"
+        sub={`Per-service, append-only trails from all ${AUDIT_SERVICES.length} services. Every credit-consequential act is attributed to a named human, a governed AI capability or the system.`}>
+        <Tabs active={svc} onChange={setSvc}
+          tabs={[{ key: ALL, label: "All services" }, ...AUDIT_SERVICES.map((s) => ({ key: s, label: s }))]} />
+
+        {/* Server-side filters — actor (user-name contains) + free-text (counterparty name, since names
+            appear in summaries) + a date window. Applied on Enter / Apply so typing stays snappy. */}
+        <div className="form-grid mt-12">
+          <Field label="User (actor)" hint="Matches the acting user-name (contains)">
+            <input value={actorInput} onChange={(e) => setActorInput(e.target.value)} onKeyDown={onEnter}
+              placeholder="e.g. credit.officer" />
+          </Field>
+          <Field label="Counterparty / text" hint="Free-text over summary · subject · actor">
+            <input value={qInput} onChange={(e) => setQInput(e.target.value)} onKeyDown={onEnter}
+              placeholder="e.g. Meridian Steel / HLX-2026-XXXXXX" />
+          </Field>
+          <Field label="From">
+            <DatePicker value={fromInput} onChange={setFromInput} />
+          </Field>
+          <Field label="To">
+            <DatePicker value={toInput} onChange={setToInput} />
+          </Field>
+        </div>
         <div className="btnrow">
           <Button onClick={apply}>Apply filters</Button>
           {hasFilters && <Button kind="subtle" onClick={clear}>Clear</Button>}
         </div>
-      </div>
 
-      <div className="btnrow" style={{ marginBottom: 10, alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-        <div>
-          <div className="lbl" style={{ marginBottom: 4 }}>Actor type</div>
-          <div className="btnrow">
-            {ACTOR_TYPES.map((a) => (
-              <button key={a} className={`btn subtle ${actorType === a ? "" : "ghost"}`} onClick={() => setActorType(a)}>{a}</button>
-            ))}
-          </div>
+        <div className="form-grid mt-12">
+          <Field label="Subject type" hint="The stored type, e.g. Application, Counterparty, CadCase">
+            <input value={subjType} onChange={(e) => setSubjType(e.target.value)} placeholder="e.g. Application" />
+          </Field>
+          <Field label="Subject id">
+            <input value={subjId} onChange={(e) => setSubjId(e.target.value)} placeholder="e.g. HLX-2026-XXXXXX" />
+          </Field>
         </div>
-        <Field label="Subject type">
-          <input value={subjType} onChange={(e) => setSubjType(e.target.value)} placeholder="e.g. Application" />
-        </Field>
-        <Field label="Subject id">
-          <input value={subjId} onChange={(e) => setSubjId(e.target.value)} placeholder="e.g. APP-123 / CP-123" />
-        </Field>
-      </div>
-      {bySubject
-        ? <div className="sub" style={{ marginBottom: 8 }}>Showing the append-only trail for <b>{subjType} {subjId}</b> on <b>{svc}</b>.</div>
-        : hasFilters && <div className="sub" style={{ marginBottom: 8 }}>Server-side filtered on <b>{svc}</b>{applied.actor ? ` · actor “${applied.actor}”` : ""}{applied.q ? ` · text “${applied.q}”` : ""}{applied.from ? ` · from ${applied.from}` : ""}{applied.to ? ` · to ${applied.to}` : ""}.</div>}
-      {error && <div className="alert err">{error}</div>}
-      <DataTable
-        id="audit-log"
-        initialSort={{ key: "occurredAt", dir: "desc" }}
-        columns={cols}
-        rows={rows}
-        rowKey={(e) => String(e.id)}
-        initialPageSize={50}
-        empty={loading ? <div className="loading">Loading…</div> : <div className="muted">No matching events for {svc}.</div>}
-      />
-    </Card>
+        <div className="btnrow">
+          {activeDeal && !(typeQ === "Application" && idQ === activeDeal) && (
+            <Button kind="ghost" onClick={() => { setSubjType("Application"); setSubjId(activeDeal); setSvc(ALL); }}>
+              Trail for {activeDeal}
+            </Button>
+          )}
+          {(subjType || subjId) && (
+            <Button kind="subtle" onClick={() => { setSubjType(""); setSubjId(""); }}>Clear subject</Button>
+          )}
+        </div>
+
+        <div className="mt-8">
+          <div className="small muted">Actor type</div>
+          <Tabs active={actorType} onChange={setActorType} tabs={ACTOR_TYPES.map((a) => ({ key: a, label: a }))} />
+        </div>
+
+        {bySubject ? (
+          <Notice kind="info" title={<>Subject trail · <span className="ref">{typeQ} {idQ}</span> on {where}</>}>
+            A subject trail is read by subject only: the user, text and date filters above are not
+            applied to it.{typeQ !== subjType.trim() ? ` "${subjType.trim()}" was read as the stored type "${typeQ}".` : ""}
+          </Notice>
+        ) : hasFilters ? (
+          <Notice kind="info">
+            Server-side filtered on {where}{applied.actor ? ` · actor “${applied.actor}”` : ""}
+            {applied.q ? ` · text “${applied.q}”` : ""}{applied.from ? ` · from ${applied.from}` : ""}
+            {applied.to ? ` · to ${applied.to}` : ""}.
+          </Notice>
+        ) : null}
+      </Card>
+
+      <Card title={bySubject ? "Subject trail" : "Recent events"}
+        sub={actorType === "ALL" ? undefined : `Showing ${actorType} events only (filtered in the browser over the rows read).`}>
+        <AsyncState q={q} what="audit events">
+          {(d) => {
+            const rows = d.rows.filter((e) => actorType === "ALL" || e.actorType === actorType);
+            return (
+              <>
+                {d.failed.map((f) => (
+                  <DegradedNotice key={f.svc} source={`${f.svc} audit trail`} error={f.error}>
+                    its events are not shown
+                  </DegradedNotice>
+                ))}
+                <DataTable
+                  id="audit-log"
+                  initialSort={{ key: "occurredAt", dir: "desc" }}
+                  columns={cols}
+                  rows={rows}
+                  rowKey={(e) => `${e._svc}-${e.id}`}
+                  initialPageSize={50}
+                  empty={<EmptyState title="No matching events"
+                    sub={`Nothing on ${where} matches${bySubject ? " this subject" : hasFilters ? " these filters" : " yet"}.`} />}
+                />
+              </>
+            );
+          }}
+        </AsyncState>
+      </Card>
+    </div>
   );
 }
