@@ -5,7 +5,7 @@ import { sameActor } from "../authz";
 import { ChargePostureChip } from "../governed";
 import {
   AsyncState, Button, Card, DataTable, DegradedNotice, EmptyState, Field, GateButton, HumanBadge, Modal, NavLink,
-  Notice, PageHeader, RefusalNotice, RequireDeal, Select, StatusChip, SubjectLink, Tabs, useAction, useAsync, useDeal,
+  Notice, PageHeader, RefusalNotice, RequireDeal, Select, StatusChip, SubjectLink, DealInboxTabs, useAction, useAsync, useDeal,
   useFocus, type AskField,
 } from "../ui";
 
@@ -66,8 +66,7 @@ export default function Perfection() {
         actions={
           <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => setOpening(true)}>+ New case</GateButton>
         } />
-      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${cases.filter(isOpenPerf).length})` : ""}` }]} />
+      <DealInboxTabs active={tab} onChange={setTab} count={inbox.data ? cases.filter(isOpenPerf).length : null} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "all" ? (
         <Card title="Open perfection cases" sub="Every case not yet completed or cancelled. Click a case to open it on its deal.">

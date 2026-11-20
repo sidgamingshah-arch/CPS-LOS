@@ -1333,6 +1333,21 @@ export function Tabs({ tabs, active, onChange }: {
   );
 }
 
+/**
+ * The record-scoped pair of contract §2.4 — "This deal" | "All open (n)" — in one place so the labels
+ * cannot drift. `count` is the inbox's open-record count, or null / undefined while it is unknown (no
+ * number is shown). `inboxKey` is the inbox tab's key (default "all").
+ */
+export function DealInboxTabs<K extends string = "all">({ active, onChange, count, inboxKey }: {
+  active: "deal" | K; onChange: (key: "deal" | K) => void; count?: number | null; inboxKey?: K;
+}) {
+  const key = (inboxKey ?? "all") as K;
+  return (
+    <Tabs active={active} onChange={(k) => onChange(k as "deal" | K)}
+      tabs={[{ key: "deal", label: "This deal" }, { key, label: `All open${count != null ? ` (${count})` : ""}` }]} />
+  );
+}
+
 /** Turn an enum/token like RATING_APPROVAL into "Rating approval" for display. */
 export function humanize(s?: string | null): string {
   if (!s) return "";

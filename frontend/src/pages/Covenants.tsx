@@ -20,12 +20,11 @@ import CovenantTracking from "./CovenantTracking";
 
 const COV_CAP = "covenant-intel";
 
-/** Book-wide schedule reads, each carrying applicationReference. `/tracking/breaches` (BREACHED /
- *  OVERDUE) is used as soon as api.ts exposes it; `upcoming` covers every non-waived schedule due
- *  from today on. */
+/** Book-wide schedule reads, each carrying applicationReference: `breaches` places BREACHED /
+ *  OVERDUE schedules, `upcoming` every non-waived schedule due from today on. */
 type ScheduleRead = () => Promise<any[]>;
 const BOOK_SCHEDULE_READS: ScheduleRead[] = [
-  ...("breaches" in tracking ? [(tracking as unknown as { breaches: ScheduleRead }).breaches] : []),
+  () => tracking.breaches(),
   () => tracking.upcoming(36500),
 ];
 

@@ -5,7 +5,7 @@ import { sameActor, sodReason } from "../authz";
 import {
   Button, Card, DataTable, DegradedNotice, EmptyState, ErrorState, Field, GateButton, GovFlow, HumanBadge, KeyValue,
   LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select,
-  StatusChip, SubjectLink, Tabs, Unchanged, useAction, useAiCapability, useAsync, useFocus,
+  StatusChip, SubjectLink, DealInboxTabs, Unchanged, useAction, useAiCapability, useAsync, useFocus,
 } from "../ui";
 import type { Col } from "../ui";
 
@@ -107,8 +107,8 @@ function AnnexureBody({ reference }: { reference: string }) {
 
       <Card title="Annexures" right={<span className="row small"><Unchanged label="OF RECORD · UNCHANGED" /><span className="muted">deal grade / PD / spread</span></span>}>
         <div className="stack">
-          <Tabs active={tab} onChange={(k) => { setTab(k as "deal" | "open"); setSelectedRef(null); }}
-            tabs={[{ key: "deal", label: "This deal" }, { key: "open", label: `All open${tab === "open" && rows.data ? ` (${list.length})` : ""}` }]} />
+          <DealInboxTabs inboxKey="open" active={tab} onChange={(k) => { setTab(k); setSelectedRef(null); }}
+            count={tab === "open" && rows.data ? list.length : null} />
           {rows.error ? <ErrorState what="annexures" error={rows.error} status={rows.errorStatus} onRetry={rows.reload} />
             : (
               <DataTable<Annexure> id="annexures" columns={cols} rows={list} loading={rows.loading && !rows.data}

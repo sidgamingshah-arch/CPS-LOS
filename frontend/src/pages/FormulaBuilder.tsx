@@ -1166,8 +1166,8 @@ export default function FormulaBuilder() {
             {analysis.data && (analysis.data.spreadConfirmed
               ? <StatusChip tone="ok" label="SPREAD CONFIRMED" />
               : <StatusChip tone="warn" label="SPREAD NOT CONFIRMED" />)}
-            <NavLink to="spreading">Financial Spreading for <span className="ref">{dryRef}</span> →</NavLink>
-            <NavLink to="workspace">Deal Workspace</NavLink>
+            <NavLink to="spreading" kind="chip">Financial Spreading for <span className="ref">{dryRef}</span> →</NavLink>
+            <NavLink to="workspace" kind="chip">Deal Workspace</NavLink>
           </div>
         )}
         {!dryRef

@@ -213,8 +213,8 @@ export function CommentaryPanel({ selectedRef }: { selectedRef: string }) {
   );
 }
 
-/** The built-in drafter's card, shared by Credit Proposal and Proposal Commentary (contract §4.4). */
-export function FallbackCommentaryCard({ selectedRef }: { selectedRef: string }) {
+/** The built-in drafter's card (contract §4.4). Proposal Commentary is its one host (§4.1). */
+function FallbackCommentaryCard({ selectedRef }: { selectedRef: string }) {
   return (
     <Card title="Advisory commentary · built-in drafter (offline fallback)"
       sub="Grounded narrative per section, confirmed by a named human who did not draft it. Confirmed commentary is woven into the generated proposal; each entry states whether a model drafted it."

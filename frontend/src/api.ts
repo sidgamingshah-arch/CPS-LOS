@@ -1185,6 +1185,8 @@ export const tracking = {
   list: (ref: string) => call<any[]>(`/decision/api/covenants/tracking/${ref}`, "GET"),
   runDue: (ref: string, actor: string) => call<any[]>(`/decision/api/covenants/tracking/${ref}/run-due`, "POST", undefined, actor),
   upcoming: (days: number) => call<any[]>(`/decision/api/covenants/tracking/upcoming?days=${days}`, "GET"),
+  /** Book-wide BREACHED / OVERDUE schedules (read-only; remediation stays human-gated). */
+  breaches: () => call<any[]>("/decision/api/covenants/tracking/breaches", "GET"),
   sendAlerts: (days: number, actor: string) => call<any>(`/decision/api/covenants/tracking/alerts/send?days=${days}`, "POST", undefined, actor),
   requestExtension: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/covenants/tracking/schedules/${id}/request/extension`, "POST", body, actor),

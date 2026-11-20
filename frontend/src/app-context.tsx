@@ -230,11 +230,13 @@ export type Route = { view: string; ref?: string; opts?: NavOpts; dealFromFocus?
  * the record's deal (extra.deal) unless the focus alone identifies the record; cp: the landing
  * screen is counterparty-scoped and needs the record's counterparty (extra.cp) unless the focus
  * alone identifies the record; focusIsKey: the focus id is a shared KEY (a stage key), not a record
- * id, so it does not identify the record and the deal is required.
+ * id, so it does not identify the record and the deal is required; dealRequired: the focus names the
+ * record, but no read locates its deal from the id alone (the landing screen cannot resolve and
+ * switch to it), so the deal is required too — without extra.deal the link renders plain text.
  */
 type RouteRule = {
   view: string; focus?: string; fixedFocus?: string; idIsDeal?: boolean; idIsCp?: boolean;
-  deal?: boolean; cp?: boolean; focusIsKey?: boolean;
+  deal?: boolean; cp?: boolean; focusIsKey?: boolean; dealRequired?: boolean;
 };
 
 /**
@@ -262,8 +264,9 @@ const ROUTES: Record<string, RouteRule> = {
   COVENANT: { view: "covenants", deal: true },
   COVENANT_ACTION: { view: "covenants", deal: true },
   COVENANT_SCHEDULE: { view: "covenants", focus: "schedule", deal: true },
-  CERT_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true },
-  CERTIFICATE_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true },
+  // Covenants resolves a schedule's deal (scheduleOwner); an assessment has no by-id read.
+  CERT_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true, dealRequired: true },
+  CERTIFICATE_ASSESSMENT: { view: "covenants", focus: "assessment", deal: true, dealRequired: true },
   LIMIT: { view: "limits", cp: true },
   LIMIT_NODE: { view: "limits", cp: true },
   COUNTRY_LIMIT: { view: "limits", focus: "country" },
@@ -283,13 +286,13 @@ const ROUTES: Record<string, RouteRule> = {
   RULE_PACK: { view: "rulepacks" },
   JURISDICTION_PROFILE: { view: "rulepacks" },
   PRICING_EXCEPTION: { view: "pricinglab", focus: "exception", deal: true },
-  AMENDMENT: { view: "structuring", focus: "amendment", deal: true },
-  FACILITY_AMENDMENT: { view: "structuring", focus: "amendment", deal: true },
+  AMENDMENT: { view: "structuring", focus: "amendment", deal: true, dealRequired: true },
+  FACILITY_AMENDMENT: { view: "structuring", focus: "amendment", deal: true, dealRequired: true },
   TASK: { view: "casework", focus: "task" },
   WORK_ITEM: { view: "casework", focus: "task" },
   QUERY: { view: "home", focus: "query" },
   QUERY_THREAD: { view: "home", focus: "query" },
-  DOCUMENT: { view: "docintel", focus: "doc", deal: true },
+  DOCUMENT: { view: "docintel", focus: "doc", deal: true, dealRequired: true },
   // STORED_DOCUMENT is deliberately NOT routed: it is the per-service DMS StoredDocument
   // (helix-common), whose ids are a separate id space per service — `doc:<id>` on Document
   // Intelligence would select an unrelated origination Document with the same number. It renders
@@ -382,7 +385,7 @@ export function routeFor(type: string | null | undefined, id: string | number | 
   let ref: string | undefined;
   let dealFromFocus = false;
   // Does the focus alone name THIS record?
-  const identifying = !!rule.focus && !!sid && !rule.focusIsKey;
+  const identifying = !!rule.focus && !!sid && !rule.focusIsKey && !rule.dealRequired;
   if (rule.idIsDeal) {
     if (!sid) return null;
     ref = sid;

@@ -44,7 +44,7 @@ export function RatingOfRecord({ advisoryLabel, advisory, grade, gradeUnchanged 
       authLabel="Rating of record" authBadgeLabel="OF RECORD" unchangedLabel="UNCHANGED"
       auth={grade
         ? <div className="row gap-6"><GradeBadge grade={grade} /><span className="small muted">not read into or moved by this output</span></div>
-        : <span className="small muted">Not rated yet — <NavLink to="risklab" opts={{ focus: "tab:rating" }}>rate it in Risk Lab</NavLink>.</span>} />
+        : <span className="small muted">Not rated yet — <NavLink to="workspace" opts={{ focus: "section:rating" }}>rate it on the Deal Workspace</NavLink>.</span>} />
   );
 }
 

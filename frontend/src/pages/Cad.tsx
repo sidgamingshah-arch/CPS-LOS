@@ -5,7 +5,7 @@ import { sameActor, sodReason } from "../authz";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Button, Card, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
-  PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, Tabs, useAction, useAiCapability, useAsync,
+  PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, DealInboxTabs, useAction, useAiCapability, useAsync,
   useDeal, useDeals, useFocus, type AskSpec, type Tone,
 } from "../ui";
 import { CAD_DOC_CAP, CadDocAiOff, DocVerificationHistory, VerifyDocModal } from "./CadDocVerification";
@@ -83,8 +83,7 @@ export default function Cad() {
       <PageHeader lanes={["ai", "human", "det"]} aiCapability={CAD_DOC_CAP} context="deal"
         dealFilter={isSanctionedDeal} dealFilterLabel={SANCTIONED_LABEL}
         actions={<Button busy={busy} onClick={() => openCase(ref)}>+ Open case</Button>} />
-      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "inbox")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "inbox", label: `All open${inbox.data ? ` (${openCases.length})` : ""}` }]} />
+      <DealInboxTabs inboxKey="inbox" active={tab} onChange={setTab} count={inbox.data ? openCases.length : null} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "inbox" ? (
         <Card title="Open CAD cases" sub="Every case whose limit is not released yet. Click a case to open it on its deal.">

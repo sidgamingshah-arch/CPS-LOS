@@ -16,7 +16,7 @@ import { docs, execution, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Button, Card, DataTable, EmptyState, Field, GateButton, HumanBadge, Modal, NavLink, Notice, PageHeader,
-  RefusalNotice, RequireDeal, Select, StatusChip, Tabs, Unchanged, useAction, useAsync, useDeal, useFocus,
+  RefusalNotice, RequireDeal, Select, StatusChip, DealInboxTabs, Unchanged, useAction, useAsync, useDeal, useFocus,
 } from "../ui";
 
 type GeneratedDocument = { id: number; title: string; templateKey: string; status: string };
@@ -71,8 +71,7 @@ export default function Execution() {
           <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => { setTab("deal"); setBuilding(true); }}>+ Build package</GateButton>
           <NavLink to="docversions" kind="chip">Doc Versions →</NavLink>
         </>} />
-      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${openPackages.length})` : ""}` }]} />
+      <DealInboxTabs active={tab} onChange={setTab} count={inbox.data ? openPackages.length : null} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "all" ? (
         <Card title="Open execution packages" sub="Every package not yet completed. Click a package to open it on its deal.">

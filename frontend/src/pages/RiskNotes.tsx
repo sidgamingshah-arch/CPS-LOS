@@ -16,7 +16,7 @@ import { sameActor, sodReason } from "../authz";
 import {
   Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, GateButton,
   GovSplit, GradeBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice,
-  RequireDeal, Select, StatusChip, SubjectLink, Tabs, humanize, useAction, useAiCapability, useAsync,
+  RequireDeal, Select, StatusChip, SubjectLink, DealInboxTabs, humanize, useAction, useAiCapability, useAsync,
 } from "../ui";
 import type { AskResult, AskSpec, AsyncResult, Tone } from "../ui";
 
@@ -65,8 +65,7 @@ export default function RiskNotes() {
     <div className="grid">
       <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
         laneLabels={{ human: "AUTHOR ≠ REVIEWER", det: "RATING OF RECORD · UNCHANGED" }} />
-      <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${openCount != null ? ` (${openCount})` : ""}` }]} />
+      <DealInboxTabs active={scope} onChange={setScope} count={openCount} />
       <div role="tabpanel" id={`tabpanel-${scope}`} aria-labelledby={`tab-${scope}`} className="stack">
         {scope === "deal" ? (
           <RequireDeal sub="Choose a deal in the Deal picker above to see and raise its risk notes, or open All open.">
@@ -194,7 +193,7 @@ function RiskNoteDetail({ refId, onChange }: { refId: string; onChange: () => vo
           authLabel="Rating of record" authBadgeLabel="OF RECORD" unchangedLabel="UNCHANGED"
           auth={rating
             ? <div className="row gap-6"><GradeBadge grade={rating.finalGrade} /><span className="small muted">PD {fmt.pct(rating.pd, 2)}</span></div>
-            : <span className="small muted">{ratingQ.loading ? "Loading…" : <>Not rated yet — <NavLink to="risklab" opts={{ focus: "tab:rating" }}>rate it in Risk Lab</NavLink>.</>}</span>} />
+            : <span className="small muted">{ratingQ.loading ? "Loading…" : <>Not rated yet — <NavLink to="workspace" opts={{ focus: "section:rating" }}>rate it on the Deal Workspace</NavLink>.</>}</span>} />
       )}
 
       {st === "DRAFT" ? <SectionsEditor n={n} onDone={done} /> : <SectionsView sections={n.sections} />}

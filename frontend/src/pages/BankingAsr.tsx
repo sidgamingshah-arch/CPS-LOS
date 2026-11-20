@@ -4,7 +4,7 @@ import { useApp } from "../app-context";
 import {
   Button, Card, CodeSelect, type Col, DataTable, DatePicker, DeterministicBadge, EmptyState, ErrorState, Field, GovFlow,
   HumanBadge, KeyValue, LoadingState, Modal, Notice, PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select,
-  Stat, StatGrid, StatusChip, Tabs, useAction, useAsync, useDeals, useFocus, type AsyncResult,
+  Stat, StatGrid, StatusChip, DealInboxTabs, useAction, useAsync, useDeals, useFocus, type AsyncResult,
 } from "../ui";
 
 /**
@@ -83,8 +83,7 @@ export default function BankingAsr() {
       <PageHeader lanes={["ai", "human", "det"]} context="deal"
         actions={<Button onClick={() => setShowCreate(true)}>+ New ASR</Button>} />
 
-      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${openCount != null ? ` (${openCount})` : ""}` }]} />
+      <DealInboxTabs active={tab} onChange={setTab} count={openCount} />
 
       {tab === "deal" ? (
         <RequireDeal sub="Choose a deal in the Deal picker above to list its account statement reviews, or open the All open tab.">

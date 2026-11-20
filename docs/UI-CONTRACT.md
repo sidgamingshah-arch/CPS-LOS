@@ -57,7 +57,7 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
   | screen | focus kinds |
   |---|---|
-  | workspace | `section:documents/collateral/covenants/approval/monitor/collections` |
+  | workspace | `section:facilities/collateral/documents/spreading/rating/capital/pricing/approval/covenants/proposal/booking/monitor/collections`; three carry a record id — `monitor:<EWS signal id>`, `collections:<case id>`, `documents:<inbound mail id>` (§13.2) |
   | counterparties | `tab:profile/kyc/screening/external-ratings/lifecycle/suggestions/documents` |
   | groups | `group:<ref>` |
   | ipnotes, scf, bankingasr, srm, icrcountry, raroccase | `note:` / `programme:` / `asr:` / `review:` / `review:` / `case:` + id |
@@ -152,7 +152,7 @@ Owner instruction: FinExtract, Auto-scoring and AI CAM are inherent parts of CPS
 - 4.1 No screen may present a module as a separate product. A module has no nav entry, banner, logo, external-product copy or visual skin of its own. Each renders as a Card section of its host screen:
   - **FinExtract**: Financial Spreading (`FinExtractPanel`).
   - **Auto-scoring**: the Risk Lab Model tab (ModelCard evidence, source and gate columns, RiskLab.tsx:1299-1575), and RATING_PD_MAP import inside Rule Packs (`PdCalibrationImport`) feeding the Calibration Impact Preview screen.
-  - **AI CAM**: Credit Proposal and Proposal Commentary (`AiCamMemoPanel`).
+  - **AI CAM**: Proposal Commentary is its **one** host (`AiCamMemoPanel` + the built-in drafter's `FallbackCommentaryCard`). Credit Proposal shows only a compact "Proposal narrative" summary (the AI CAM `ModuleStatus`, entry counts by review state) that links to Proposal Commentary, so the panels are never duplicated (finding #8).
 - 4.2 **Status chip.** Use `ModuleStatus module="FinExtract" | "Auto-scoring" | "AI CAM"` in the Card's right slot:
   - online: `Badge ok` "<MODULE> · ONLINE"
   - offline: `Badge warn` "<MODULE> OFFLINE · BUILT-IN FALLBACK"
@@ -164,7 +164,7 @@ Owner instruction: FinExtract, Auto-scoring and AI CAM are inherent parts of CPS
 - 4.4 **Offline fallback is labelled the same everywhere.**
   - Action label: "Use built-in <noun> (offline fallback)". Spreading.tsx:130 "Populate from built-in extraction (fallback)" becomes "Use built-in extraction (offline fallback)". AI CAM keeps "Use built-in drafter (offline fallback)".
   - Every object the fallback produced carries `FallbackBadge` ("BUILT-IN FALLBACK · NO MODEL") wherever it is shown: spread version, commentary entry, Auto-scoring row (the per-question built-in heuristic recommendation), and a hand-authored PD pack after an import.
-  - The Credit Proposal fallback card title stays "Advisory commentary · built-in drafter (offline fallback)".
+  - The fallback card title (on Proposal Commentary) stays "Advisory commentary · built-in drafter (offline fallback)".
   - A module being offline never hides or weakens a human gate.
 - 4.5 Module figures follow §3.4. FinExtract figures carry the statement currency (no INR default, FinExtractPanel.tsx:90). The source-page bbox overlay is a neutral highlight, not `--ai`. The AI CAM figures package renders as `DeterministicBadge "CPS FIGURES · DETERMINISTIC"` + `Unchanged "OF RECORD"`. Calibration imports never show an AI chip.
 
@@ -362,7 +362,7 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
 **Evidence.** Only DealWorkspace's Open-in chips, Deals, DecisionCockpit (Customer-360, Committee), CreditProposal (workspace), Exposures→Customer-360 and Mis→Exposures navigate anywhere. None of the 12 post-sanction pages calls `nav`. Copy names screens without linking them ("see Doc Intelligence", "review & confirm it on Spreading", "in Deal Structuring", "confirm in Doc Generation", "see Monitoring · MER"). Converted, linked or referenced records are dead text (IpNotes:228, Scf:251, Groups:349, BankingAsr:228, CollateralJourney:309, RarocCase:652).
 
 **Rules.**
-- 13.1 Any copy that names another screen is a `NavLink`. Any reference to another record is a `SubjectLink` via `routeFor(type, id, {deal?})` → `{view, ref?, opts?} | null`, keyed on the **stored PascalCase types** audit / notifications / tasks use (Application, Counterparty, CadCase, IpNote, CollectionsCase, …) with UPPER_SNAKE aliases (critic 11). **A link never inherits the active deal or counterparty** (a record of another deal would open the active deal's section): pass the row's own `deal` / `cp` (`SubjectLink deal=… cp=…`). When a deal- or counterparty-scoped type has none, `routeFor` returns the route **only when its focus alone names the record** (`case:<id>`, `doc:<id>` …) — marked `dealFromFocus`, its href carries no deal and the landing page resolves the record's deal (§2.6) — and otherwise returns **null**, so SubjectLink renders the plain `.ref`. A fixed section / tab focus carries the id (`section:collections:7`, `tab:external-ratings:12`); the landing page splits it with `focusTarget()`. Master records use `routeForMaster(type, id, recordKey?)`: MODEL_DEFINITION→Model Builder, FINANCIAL_TEMPLATE→Formula Builder, SCORING_APPROVAL_POLICY→Approval Rules, BORROWER_PROFILE_POLICY→Borrower Profile Policy, AI_GOVERNANCE→AI Governance (`capability:<recordKey>`), REPORT_DEFINITION→Ad-hoc Reports (`definition:<id>`); otherwise Master Data `type:<TYPE>`.
+- 13.1 Any copy that names another screen is a `NavLink`. Any reference to another record is a `SubjectLink` via `routeFor(type, id, {deal?})` → `{view, ref?, opts?} | null`, keyed on the **stored PascalCase types** audit / notifications / tasks use (Application, Counterparty, CadCase, IpNote, CollectionsCase, …) with UPPER_SNAKE aliases (critic 11). **A link never inherits the active deal or counterparty** (a record of another deal would open the active deal's section): pass the row's own `deal` / `cp` (`SubjectLink deal=… cp=…`). When a deal- or counterparty-scoped type has none, `routeFor` returns the route **only when its focus alone names the record** (`case:<id>`, `doc:<id>` …) — marked `dealFromFocus`, its href carries no deal and the landing page resolves the record's deal (§2.6) — and otherwise returns **null**, so SubjectLink renders the plain `.ref`. A type whose landing page has no by-id read to resolve the deal (`dealRequired`: DOCUMENT `doc:`, AMENDMENT / FACILITY_AMENDMENT `amendment:`, CERT_ASSESSMENT / CERTIFICATE_ASSESSMENT `assessment:`) always needs `deal` and is plain text without it; STORED_DOCUMENT (a per-service DMS id space) is not routed at all. A fixed section / tab focus carries the id (`section:collections:7`, `tab:external-ratings:12`); the landing page splits it with `focusTarget()`. Master records use `routeForMaster(type, id, recordKey?)`: MODEL_DEFINITION→Model Builder, FINANCIAL_TEMPLATE→Formula Builder, SCORING_APPROVAL_POLICY→Approval Rules, BORROWER_PROFILE_POLICY→Borrower Profile Policy, AI_GOVERNANCE→AI Governance (`capability:<recordKey>`), REPORT_DEFINITION→Ad-hoc Reports (`definition:<id>`); otherwise Master Data `type:<TYPE>`.
 - 13.2 **Finding → resolver** (required):
 
   | Finding | Resolver |
@@ -375,7 +375,8 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
   | Below hurdle (Cockpit) | Pricing Lab exceptions |
   | Not routed (Cockpit) | Workspace `section:approval` |
   | No / unconfirmed spread (Projections, Covenants testing, Formula dry run) | Financial Spreading |
-  | Not rated (Rating Modifiers, Capital, covenant library) | Risk Lab |
+  | Not rated (Rating Modifiers, Capital, covenant library) | Risk Lab (read / govern); rating itself runs on Workspace `section:rating` — Risk Lab's Rate-first state and Spreading link there |
+  | No capital projection (ECRA readout) | Workspace `section:capital` |
   | Confirmed doc extraction | Financial Spreading (drafted spread) or Counterparty `tab:suggestions` |
   | Inbound-mail promoted document | Document Intelligence `doc:` |
   | Prior-charge finding, pending revaluation | Collateral Journey `holding:` |
@@ -391,6 +392,8 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
   | AI capability off | AI Governance `capability:` |
   | Calibration draft | Calibration Impact Preview |
   | Query / RFI | read-only thread on My Workspace (`query:`) |
+
+  Workspace section focus names (`section:<name>`, honoured by DealWorkspace's FOCUS_SECTION): `facilities`, `collateral`, `documents`, `spreading`, `rating`, `capital`, `pricing`, `approval`, `covenants`, `proposal`, `booking`, `monitor` (the EWS disposition inside Book & monitor), `collections`. The `:<id>` forms select a record inside the section: `monitor:<EWS signal id>`, `collections:<case id>`, `documents:<inbound mail id>`.
 
 - 13.3 **Chains that must link both ways:**
   - Counterparty ↔ Deals (`counterparty:` filter, "+ New deal for this counterparty") ↔ Customer-360 ↔ Limits
@@ -574,6 +577,7 @@ isNavEnabled, AI_BY_NAV (kept for existing callers), ACTORS (Login only)
 
 **Layout and data**
 - `StatGrid`, `Stat({label, value, delta?, tone?: "ok" | "warn" | "bad" | string, onClick?, title?})` (token tones colour the value + left rule), `KeyValue({items: [ReactNode, ReactNode][], keyPrefix?})`, `Notice({kind?: "gate" | "info" | "warn" | "err" | "ok", lane?: LaneProp, laneLabel?, title?, role?, children})`, `Panel({title?, right?, className?, children})`, `Progress({value, max = 1, tone?, label?})`, `TableScroll`, `DocumentFrame` (`forwardRef<HTMLIFrameElement>`; `{html, title, maxHeight = 560, className?}`) + `printDocumentFrame(el)`.
+- `DealInboxTabs<K = "all">({active, onChange, count?, inboxKey?: K})` — the §2.4 pair "This deal" | "All open (n)" (`count` null / undefined → no number); every record-scoped screen uses it instead of hand-rolling the labels.
 - `DataTable` adds `minimal?`, `loading?`, `error?` and `Col.nowrap?`.
 - `PendingApprovals<T>({items, rowKey, title?, rule?, maker, describe, renderDiff, onApprove: (t, note?) => Promise, onReject: (t, reason) => Promise, loading?, error?, empty?, reload?})`.
 - `CodeSelect` adds `applyMasterDefault?: boolean` (default true). `RichText`'s link button now asks through the confirm dialog (https only) — no `window.prompt`. `InfoDot` clamps to the viewport. `Tabs`, `Modal`, `QuickCreate`, `Field`, `Select`, `DatePicker`, `EntityPicker`, `Workspace`, `MultiFileInput`, `MarkdownView` keep their APIs.
@@ -594,6 +598,7 @@ isNavEnabled, AI_BY_NAV (kept for existing callers), ACTORS (Login only)
 ### 16.6 `api.ts` additions (paths verified against the controllers)
 - `inboundMail {mode, list(status?), forDeal(ref), attachments(id), accept(id, {reference?, promoteAttachments?, documentKind?, note?}, actor), reject(id, note, actor), poll(ref, actor)}`
 - `collateralRegistry {mode, bindAssetId(collateralId, registryAssetId, actor), search(collateralId, actor), searches(collateralId), review(searchId, {acknowledge, ourRanking?, note?, supersedesSearchId?}, actor), chargePosture(ref)}` + `type ChargePosture`
+- `tracking.breaches()` → `GET /decision/api/covenants/tracking/breaches` (book-wide BREACHED / OVERDUE schedules; Covenants uses it to place a focused schedule of another deal)
 - `marketData {mode, pull(instrument, actor)}`; `origination.colBindInstrument(collateralId, {instrumentRef, quantity?}, actor)`
 - `externalRatings {list(cpRef), live, summary, equivalence, ecra(cpRef, exposureClass = "CORPORATE"), pull(cpRef, agency?, actor), accept(id, note, actor), reject(id, note, actor), refreshEquivalence(cpRef, actor)}`
 - `collections {list(ref?), get, open(ref, {facilityRef, daysPastDue, overdueAmount}, actor), monitoringOpen(ref, {daysPastDue, overdueAmount, trigger?}), updateDpd(id, {daysPastDue, overdueAmount, note?}, actor), assign(id, assignee, actor), cure(id, note, actor), proposeRestructure(id, {newAmount?, newTenorMonths?, reason}, actor), restructureApplied(id, actor), legal(id, {legalRef, note?}, actor), proposeWriteOff(id, {amount, reason}, actor), approveWriteOff(id, comment, actor), rejectWriteOff(id, comment, actor)}`
@@ -612,6 +617,6 @@ isNavEnabled, AI_BY_NAV (kept for existing callers), ACTORS (Login only)
 **Shared exports units must keep stable** (cross-unit imports):
 - `CalibrationChip({rating, compact})`, `calibrationLabel` and `openCalibrationPreview` from CalibrationPreview.tsx (used by DealWorkspace and RiskLab)
 - `PROFILE_POLICY_FIELDS` and `PROFILE_TAB_DEFS` from Counterparties.tsx (used by BorrowerProfilePolicy)
-- `JsonDiff`, `NumberInput`, `PayloadView`, `PayloadEditor` and `RationaleBox` from config-forms.tsx (used by Model Builder and Formula Builder)
-- `CommentaryPanel` from Commentary.tsx (used by CreditProposal, same unit)
+- `JsonDiff`, `NumberInput`, `PayloadView`, `PayloadEditor` and `RationaleBox` from config-forms.tsx (used by Model Builder and Formula Builder). `NumberInput` forwards `id` / `aria-label` / `aria-describedby` / `aria-invalid`, so a wrapping `Field` labels it.
+- `CommentaryPanel` from Commentary.tsx (Proposal Commentary is its one host since §4.1 names one AI CAM host; Credit Proposal no longer imports it)
 - `RatingExplainPanel` (used by RiskLab, same unit)

@@ -9,8 +9,8 @@ import {
 } from "../ui";
 
 /**
- * Draft memo with AI CAM — a CPS module, part of Credit Proposal and Proposal Commentary (never a
- * separate product).
+ * Draft memo with AI CAM — a CPS module, part of Proposal Commentary, its one host (contract §4.1;
+ * Credit Proposal shows a compact summary that links there). Never a separate product.
  *
  * CPS sends its figures of record to AI CAM as a structured input. Figure sections are CPS's own
  * deterministic render (never re-typed by a model); AI CAM writes only the narrative around them.

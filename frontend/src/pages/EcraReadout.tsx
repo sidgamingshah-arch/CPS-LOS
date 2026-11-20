@@ -78,7 +78,7 @@ export function EcraReadout({ counterpartyRef, capital, currency }: {
             </Notice>
           )}
           <div>
-            <NavLink to="counterparties" opts={{ cp: counterpartyRef, focus: "tab:external-ratings" }}>
+            <NavLink to="counterparties" opts={{ cp: counterpartyRef, focus: "tab:external-ratings" }} kind="chip">
               External ratings for {counterpartyRef} →
             </NavLink>
           </div>
@@ -95,7 +95,7 @@ export function EcraReadout({ counterpartyRef, capital, currency }: {
       ["Capital pack", capitalPackLabel(capital)],
     ]} />
   ) : (
-    <span className="small muted">No capital projection of record yet — <NavLink to="workspace">compute capital on the Deal Workspace</NavLink>.</span>
+    <span className="small muted">No capital projection of record yet — <NavLink to="workspace" opts={{ focus: "section:capital" }}>compute capital on the Deal Workspace</NavLink>.</span>
   );
 
   // The server states authoritativeCapitalUnchanged on every response. Only while it says so does the

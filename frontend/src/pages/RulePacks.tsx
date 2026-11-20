@@ -274,10 +274,10 @@ export default function RulePacks() {
                       <PayloadView payload={pack.payload} />
                     </div>
                     <div className="row small">
-                      <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }}>Pack history in the Audit Trail →</NavLink>
-                      {sel === "WORKFLOW_DEFINITION" && <NavLink to="workflowtracker">Workflow Tracker →</NavLink>}
-                      {sel === "DOA_MATRIX" && <><NavLink to="approvalrules">Approval Rules →</NavLink><NavLink to="cockpit">Decision Cockpit →</NavLink></>}
-                      {sel === "RATING_PD_MAP" && <NavLink to="calibrationpreview">Calibration Impact Preview →</NavLink>}
+                      <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }} kind="chip">Pack history in the Audit Trail →</NavLink>
+                      {sel === "WORKFLOW_DEFINITION" && <NavLink to="workflowtracker" kind="chip">Workflow Tracker →</NavLink>}
+                      {sel === "DOA_MATRIX" && <><NavLink to="approvalrules" kind="chip">Approval Rules →</NavLink><NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink></>}
+                      {sel === "RATING_PD_MAP" && <NavLink to="calibrationpreview" kind="chip">Calibration Impact Preview →</NavLink>}
                     </div>
                   </div>
                 ) : <div className="muted">No {sel} pack is active for {active}.</div>}

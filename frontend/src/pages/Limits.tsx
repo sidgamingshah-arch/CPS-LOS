@@ -318,9 +318,7 @@ function TreeView({ tree, reload }: { tree: any; reload: () => void }) {
         <Stat label={`Outstanding (${base})`} value={money(tree.totalOutstandingBase, base)} />
         <Stat label={`Available (${base})`} value={money(tree.totalAvailableBase, base)} />
       </StatGrid>
-      <div className="row small">
-        <span className="muted">Counterparty</span> <SubjectLink type="Counterparty" id={tree.cif} />
-      </div>
+      <KeyValue items={[["Counterparty", <SubjectLink type="Counterparty" id={tree.cif} />]]} />
       {(tree.interchangeabilityGroups ?? []).length > 0 && (
         <Panel title="Fungibility pools">
           <KeyValue keyPrefix="pool" items={tree.interchangeabilityGroups.map((g: any) => [

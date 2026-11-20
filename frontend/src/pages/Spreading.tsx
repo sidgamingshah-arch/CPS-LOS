@@ -187,7 +187,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
   }
 
   const fallbackFlow = (
-    <GovFlow lane="det" ai="BUILT-IN EXTRACTION · OFFLINE FALLBACK" human="ANALYST CONFIRMS"
+    <GovFlow lane="det" ai="BUILT-IN FALLBACK · NO MODEL" human="ANALYST CONFIRMS"
       note="maps a confirmed extraction into a DRAFT spread; never auto-confirmed" />
   );
 

@@ -18,7 +18,7 @@ import { sodReason } from "../authz";
 import {
   Badge, Button, Card, type Col, DataTable, DegradedNotice, EmptyState, ErrorState, GateButton, GovFlow, HumanBadge,
   LoadingState, MarkdownView, NavLink, Notice, PageHeader, QuickCreate, RefusalNotice, RequireDeal, RichText,
-  StatusChip, Tabs, humanize, useAction, useAsync, useSyndicatedDeals,
+  StatusChip, DealInboxTabs, humanize, useAction, useAsync, useSyndicatedDeals,
 } from "../ui";
 
 // The standard IM sections, keyed exactly as the server stores them (InformationMemorandumService
@@ -73,8 +73,7 @@ export default function SyndicationIm() {
           the picker cannot tell which deals are syndicated — the memoranda below are read for the active deal as-is
         </DegradedNotice>
       )}
-      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${inbox.data.rows.length})` : ""}` }]} />
+      <DealInboxTabs active={tab} onChange={setTab} count={inbox.data ? inbox.data.rows.length : null} />
       {synd.loading ? <LoadingState label="Loading syndicated deals" /> : tab === "all" ? (
         <Card title="Open information memoranda" sub="Every syndicated deal's memoranda still in DRAFT or CIRCULATED. Click one to open it on its deal.">
           {inbox.data && inbox.data.failed > 0 && (

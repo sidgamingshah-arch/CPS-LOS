@@ -1,9 +1,9 @@
 /**
  * Credit Proposal — the CAM authoring & compare workspace (complements the inline card on the
- * Deal Workspace). For the active deal: draft the AI CAM narrative (or use the built-in drafter,
- * the labelled offline fallback), choose a CAM format and generate the formal proposal
- * (persisting, versioned), download it, view any earlier version, and compare two formats
- * SIDE-BY-SIDE via a NON-persisting preview so comparing never spams versions.
+ * Deal Workspace). For the active deal: see where its narrative stands (drafted and reviewed on
+ * Proposal Commentary, the one AI CAM host — contract §4.1), choose a CAM format and generate the
+ * formal proposal (persisting, versioned), download it, view any earlier version, and compare two
+ * formats SIDE-BY-SIDE via a NON-persisting preview so comparing never spams versions.
  *
  * Governance: every narrative is advisory until a named human confirms it; each proposal and
  * preview states whether a model drafted any of it from its own `llmDrafted`. The FIGURES (grade /
@@ -11,18 +11,17 @@
  * RENDERING, not a figure source.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { decision, printing, peers, fmt } from "../api";
+import { aicam, decision, printing, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { ChargePostureChip } from "../governed";
 import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, Field,
-  GovFlow, LoadingState, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Select, StatusChip,
+  GovFlow, KeyValue, LoadingState, ModuleStatus, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal,
+  Select, StatusChip,
   Unchanged, printDocumentFrame, useAction, useAsync, type Col,
 } from "../ui";
 import { CitationList, normalizeCitations } from "../xai";
 import { PeerBenchmark } from "../PeerBenchmark";
-import { FallbackCommentaryCard } from "./Commentary";
-import AiCamMemoPanel from "./AiCamMemoPanel";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
 const SEGMENT_SECTION_KEYS = new Set(["dscr_waterfall", "rent_roll", "scf_program"]);
@@ -35,6 +34,41 @@ type Preview = {
   markdown: string; html: string; citations: Record<string, any>; llmDrafted: boolean;
 };
 type CompareRow = { key: string; title: string; inA: boolean; inB: boolean; seg: boolean };
+
+/**
+ * Where the deal's proposal narrative stands. Proposal Commentary is the one host of AI CAM and the
+ * built-in drafter (contract §4.1); this card only counts the entries by their review state and links
+ * there. Only confirmed narrative is woven into a generated proposal.
+ */
+function NarrativeSummaryCard({ reference }: { reference: string }) {
+  const status = useAsync(() => aicam.status(), []);
+  const rows = useAsync<any[]>(() => aicam.narratives(reference), [reference]);
+  const list = rows.data ?? [];
+  const count = (st: string) => list.filter((r) => r.status === st).length;
+  const aiCam = list.filter((r) => r.source === "AICAM").length;
+  return (
+    <Card title="Proposal narrative"
+      sub="AI CAM narrative and the built-in drafter (offline fallback) are drafted and reviewed on Proposal Commentary. Only confirmed narrative is woven into a generated proposal."
+      right={<ModuleStatus module="AI CAM" status={status.data ? { available: status.data.available, message: status.data.message } : null} />}>
+      <div className="stack">
+        {rows.loading && !rows.data ? <LoadingState label="Loading the proposal narrative" />
+          : rows.error ? <DegradedNotice source="Proposal commentary" error={rows.error}>the narrative counts are not shown</DegradedNotice>
+          : list.length === 0 ? <EmptyState glyph="§" title="No narrative drafted yet" sub="Draft it with AI CAM, or the built-in drafter (offline fallback), on Proposal Commentary." />
+          : (
+            <KeyValue items={[
+              ["Confirmed", <span className="num">{count("CONFIRMED")}</span>],
+              ["Awaiting review", <span className="num">{count("DRAFT")}</span>],
+              ["Rejected", <span className="num">{count("REJECTED")}</span>],
+              ["Drafted by AI CAM", <span className="num">{aiCam} of {list.length}</span>],
+            ]} />
+          )}
+        <div className="row">
+          <NavLink to="commentary" kind="button">Draft and review on Proposal Commentary →</NavLink>
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 export default function CreditProposal() {
   return (
@@ -136,9 +170,8 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
 
   return (
     <>
-      {/* ── the narrative paths: AI CAM first, then the built-in drafter (offline fallback) ── */}
-      <AiCamMemoPanel refId={reference} onChanged={() => { latest.reload(); versions.reload(); }} />
-      <FallbackCommentaryCard selectedRef={reference} />
+      {/* ── the narrative: a compact summary; AI CAM and the built-in drafter live on Proposal Commentary ── */}
+      <NarrativeSummaryCard reference={reference} />
 
       {/* ── generate (persisting) ── */}
       <Card title="Generate proposal · persisting"

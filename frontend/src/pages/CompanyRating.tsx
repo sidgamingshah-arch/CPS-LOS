@@ -555,8 +555,8 @@ function DocumentBody({ reference, deal, q, r }: {
           ]} />
         </div>
         <div className="row mt-12">
-          <NavLink to="risklab" opts={{ focus: "tab:rating" }}>Rating on Risk Lab →</NavLink>
-          <NavLink to="ratingtransitions">Rating Transitions →</NavLink>
+          <NavLink to="risklab" opts={{ focus: "tab:rating" }} kind="chip">Rating on Risk Lab →</NavLink>
+          <NavLink to="ratingtransitions" kind="chip">Rating Transitions →</NavLink>
         </div>
       </Card>
 
@@ -625,7 +625,7 @@ function DocumentBody({ reference, deal, q, r }: {
           ]} />
         </div>
         <div className="row mt-12">
-          <NavLink to="risklab" opts={{ focus: "tab:override" }}>Override on Risk Lab →</NavLink>
+          <NavLink to="risklab" opts={{ focus: "tab:override" }} kind="chip">Override on Risk Lab →</NavLink>
         </div>
       </Card>
 
@@ -688,7 +688,7 @@ function DocumentBody({ reference, deal, q, r }: {
           </>
         )}
         <div className="row mt-12">
-          <NavLink to="pricinglab">Pricing Lab →</NavLink>
+          <NavLink to="pricinglab" kind="chip">Pricing Lab →</NavLink>
         </div>
       </Card>
 

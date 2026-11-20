@@ -775,13 +775,16 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
    (or undefined when cleared) to the parent. It initialises from the prop ONCE
    and never re-syncs — callers that reorder rows must remount it via a key that
    changes on the structural op (see ModelBuilder / RulePacks workflow editor). */
-export function NumberInput({ value, onChange, placeholder, step, className }: {
+/** id / aria-* are forwarded so a wrapping <Field> (which clones them onto its child) labels it. */
+export function NumberInput({ value, onChange, placeholder, step, className, id, ...aria }: {
   value: any; onChange: (n: number | undefined) => void;
-  placeholder?: string; step?: string; className?: string;
+  placeholder?: string; step?: string; className?: string; id?: string;
+  "aria-label"?: string; "aria-describedby"?: string; "aria-invalid"?: boolean | "true" | "false";
 }) {
   const [txt, setTxt] = useState<string>(value == null ? "" : String(value));
   return (
-    <input type="number" className={className} value={txt} placeholder={placeholder} step={step}
+    <input type="number" className={className} value={txt} placeholder={placeholder} step={step} id={id}
+      aria-label={aria["aria-label"]} aria-describedby={aria["aria-describedby"]} aria-invalid={aria["aria-invalid"]}
       onChange={(e) => {
         const s = e.target.value;
         setTxt(s);

@@ -124,7 +124,7 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
                   <StatusChip status={lead.status} />
                 </div>
                 <div>{String(lead.narrative || "").slice(0, 320)}{String(lead.narrative || "").length > 320 ? "…" : ""}</div>
-                <NavLink to="commentary">Proposal Commentary →</NavLink>
+                <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
               </div>
             ) : drafts.length > 0 ? (
               <div className="stack">
