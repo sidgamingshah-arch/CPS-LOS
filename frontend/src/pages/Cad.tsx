@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { cad, fmt, mer, printing } from "../api";
 import { useApp } from "../app-context";
-import { sodReason } from "../authz";
+import { sameActor, sodReason } from "../authz";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Button, Card, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
@@ -305,9 +305,11 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                   {
                     key: "decide", header: "Decision", sortable: false, filterable: false, csv: false, render: (dv) => {
                       if (!String(dv.status ?? "").startsWith("PENDING")) return dv.decisionComment ? <span className="small muted">{dv.decisionComment}</span> : null;
+                      // Name the rule the actor actually trips: the raiser at either level, else L1 at L2.
                       const sod = sodReason(ctx.actor, {
                         maker: dv.raisedBy, makerRole: "raiser",
-                        checker: dv.status === "PENDING_L2" ? dv.approverL1 : null, rule: dv.status === "PENDING_L2" ? "L2 ≠ L1" : "RAISER ≠ APPROVER",
+                        checker: dv.status === "PENDING_L2" ? dv.approverL1 : null,
+                        rule: dv.status === "PENDING_L2" && !sameActor(ctx.actor, dv.raisedBy) ? "L2 ≠ L1" : "RAISER ≠ APPROVER",
                       });
                       const rejSod = sodReason(ctx.actor, { maker: dv.raisedBy, makerRole: "raiser", rule: "RAISER ≠ APPROVER" });
                       return (
