@@ -1,0 +1,94 @@
+/**
+ * The four DoA outcomes as named-human actions — shared by the Decision Cockpit's decision bar and
+ * the Committee Room's vote card, so both screens label and post the same codes (contract §11:
+ * Approve · Approve with conditions · Decline · Refer back; DECLINE is "Decline", never "Reject").
+ *
+ * Each outcome opens an outcome-summary confirm FIRST (contract §7.2): the rationale is typed in
+ * that dialog (mandatory), conditions are mandatory for a conditional approval, and Cancel sends
+ * no request (useAction). The caller posts the outcome with ctx.actor; the server resolves the
+ * qualifying role from the verified identity and stays authoritative on authority and SoD.
+ */
+import React from "react";
+import { GateButton, HumanBadge, NavLink, RefusalNotice, useAction, type AskResult } from "../ui";
+
+export type OutcomeCode = "APPROVE" | "CONDITIONAL_APPROVE" | "DECLINE" | "REFER";
+
+export const OUTCOMES: { code: OutcomeCode; label: string; kind: string }[] = [
+  { code: "APPROVE", label: "Approve", kind: "" },
+  { code: "CONDITIONAL_APPROVE", label: "Approve with conditions", kind: "ghost" },
+  { code: "DECLINE", label: "Decline", kind: "danger" },
+  { code: "REFER", label: "Refer back", kind: "subtle" },
+];
+
+/** The glossary label for an outcome code (raw codes never reach the screen). */
+export function outcomeLabel(code?: string | null): string {
+  return OUTCOMES.find((o) => o.code === code)?.label ?? (code ? String(code).replace(/_/g, " ") : "—");
+}
+
+export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions: string[] };
+
+/**
+ * Outcome buttons. `onDecide` performs the write (with ctx.actor); `allowed` / `reason` carry the
+ * client-side SoD pre-check as visible text. `summary` is shown in every confirm dialog — the deal,
+ * the authority it is decided at, and the figures it is decided on.
+ */
+export function DecisionOutcome({
+  onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload,
+}: {
+  onDecide: (input: OutcomeInput) => Promise<unknown>;
+  allowed?: boolean;
+  reason?: string | null;
+  summary: React.ReactNode;
+  /** "decision" (Cockpit) or "vote" (Committee) — the dialog and toast wording. */
+  verb?: "decision" | "vote";
+  /** The SoD rule chip shown on an inline refusal, e.g. "ROUTER ≠ VOTER". */
+  rule?: string;
+  success?: (o: OutcomeCode) => string;
+  reload?: () => void;
+}) {
+  const { run, busy, refusal, refusalKind } = useAction();
+  const decide = (o: (typeof OUTCOMES)[number]) => run(
+    (input?: AskResult) => {
+      const rationale = String(input?.rationale ?? "").trim();
+      const conditions = String(input?.conditions ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+      return onDecide({ outcome: o.code, rationale, conditions });
+    },
+    {
+      confirm: {
+        title: `${o.label} — record your ${verb}`,
+        body: summary,
+        confirmLabel: verb === "vote" ? `Cast vote: ${o.label}` : `Record: ${o.label}`,
+        tone: o.code === "DECLINE" ? "danger" : "default",
+        wide: true,
+        fields: [
+          { name: "rationale", label: "Rationale (audited)", kind: "textarea", required: true,
+            placeholder: "The basis for this outcome" },
+          ...(o.code === "CONDITIONAL_APPROVE"
+            ? [{ name: "conditions", label: "Conditions (one per line)", kind: "textarea" as const, required: true,
+                 validate: (v: string | boolean) =>
+                   String(v ?? "").split("\n").some((s) => s.trim()) ? null : "At least one condition" }]
+            : []),
+        ],
+      },
+      success: () => (success ? success(o.code) : `${verb === "vote" ? "Vote" : "Decision"} recorded: ${o.label}`),
+      reload,
+    },
+  );
+  return (
+    <div className="stack">
+      <div className="row">
+        <HumanBadge label="NAMED HUMAN DECIDES" />
+        {OUTCOMES.map((o) => (
+          <GateButton key={o.code} kind={o.kind} allowed={allowed} reason={null} busy={busy}
+            onClick={() => decide(o)}>{o.label}</GateButton>
+        ))}
+      </div>
+      {!allowed && reason && <span className="gate-reason">{reason}</span>}
+      {refusal && <RefusalNotice message={refusal} rule={refusalKind === "sod" ? rule : undefined} kind={refusalKind ?? undefined} />}
+      {refusal && /conflict[- ]of[- ]interest|\bCOI\b|attestation/i.test(refusal) && (
+        <span className="small">The DoA pack requires a conflict-of-interest declaration first —{" "}
+          <NavLink to="coi">Conflict of Interest →</NavLink></span>
+      )}
+    </div>
+  );
+}

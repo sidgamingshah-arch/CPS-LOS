@@ -1,528 +1,431 @@
 /**
  * Decision Cockpit — a read-first, single-screen decision surface for an approver.
  *
- * Everything a named human needs to decide a routed deal, on one page: the deal
- * summary + DoA authority, the authoritative rating (grade / PD / LGD / EAD + the
- * top rating factors), the RAROC pricing (rate vs hurdle), the covenant posture,
- * the relationship exposure (Customer-360), and the AI-drafted credit summary —
- * with a prominent, sticky decision action bar.
+ * Everything a named human needs to decide a routed deal, on one page: the DoA authority, the
+ * rating of record (grade / PD / LGD / EAD and the top factors), the RAROC pricing of record
+ * (rate vs hurdle), the covenant posture, the relationship exposure (Customer-360), the
+ * precedents, and the advisory credit summary — with the decision action bar.
  *
- * Governance: this screen NEVER computes or mutates a figure. Every figure is
- * quoted verbatim from the deterministic engines (DeterministicBadge); the AI
- * summary is clearly tagged advisory; the decision itself is a named
- * human action bound to `decision.decide` at the required authority (HumanBadge).
- * The signature GovSplit frame shows the AI advisory view beside the authoritative
- * rating of record, marked UNCHANGED — so advisory-vs-authoritative is unambiguous.
+ * Governance: this screen NEVER computes or mutates a figure. Every figure is quoted verbatim from
+ * the deterministic engines (DeterministicBadge OF RECORD). The advisory credit view follows each
+ * object's OWN flag (`llmDrafted`): only CONFIRMED commentary is shown as the advisory view, never a
+ * draft or a rejected narrative. The decision is a named-human action bound to `decision.decide`
+ * (the server resolves the qualifying role from the verified identity). The GovSplit frame shows
+ * the advisory view beside the rating and pricing of record, marked UNCHANGED.
  */
-import { useMemo, useState } from "react";
-import { origination, risk, decision, commentary, mis, fmt } from "../api";
+import { useMemo, type ReactNode } from "react";
+import { risk, decision, commentary, mis, ratingReview, fmt } from "../api";
 import { useApp } from "../app-context";
+import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } from "../authz";
+import { ChargePostureChip, CollectionsChip, CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field,
-  GovSplit, GradeBadge, HumanBadge, Select, Stat, Unchanged, statusTone, useAsync,
+  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge,
+  KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat, StatGrid, StatusChip,
+  humanize, useAsync, useDeal, type AsyncResult,
 } from "../ui";
+import PrecedentsCard from "./PrecedentsCard";
+import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 
-/** The four approver actions, mapped to the backend DecisionOutcome codes. */
-const ACTIONS = [
-  { code: "APPROVE", label: "Approve", kind: "ok" },
-  { code: "CONDITIONAL_APPROVE", label: "Approve with conditions", kind: "warn" },
-  { code: "REFER", label: "Refer back", kind: "info" },
-  { code: "DECLINE", label: "Reject", kind: "bad" },
-] as const;
+const ROUTER_RULE = "ROUTER ≠ VOTER";
 
-type ActionCode = (typeof ACTIONS)[number]["code"];
+/** A read that answers 404 for "none yet" (not rated, not routed, nothing booked). */
+const none = (q: AsyncResult<any>) => q.errorStatus === 404;
 
 export default function DecisionCockpit() {
-  const { actor, ref: ctxRef, nav, notify } = useApp();
-  const apps = useAsync(() => origination.list().catch(() => [] as any[]), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
-
-  // Every read is fail-soft: an unreachable service degrades its card to empty,
-  // never blanks the page. Nothing here is a write — this is a decision surface.
-  const dealA = useAsync(() => (ref ? origination.get(ref).catch(() => null) : Promise.resolve(null)), [ref]);
-  const sumA = useAsync(() => (ref ? risk.summary(ref).catch(() => null) : Promise.resolve(null)), [ref]);
-  const decA = useAsync(() => (ref ? decision.latest(ref).catch(() => null) : Promise.resolve(null)), [ref]);
-  const covsA = useAsync(() => (ref ? decision.covenants(ref).catch(() => [] as any[]) : Promise.resolve([] as any[])), [ref]);
-  const testsA = useAsync(() => (ref ? decision.covenantTests(ref).catch(() => [] as any[]) : Promise.resolve([] as any[])), [ref]);
-  const propA = useAsync(() => (ref ? decision.latestProposal(ref).catch(() => null) : Promise.resolve(null)), [ref]);
-  const commA = useAsync(() => (ref ? commentary.list(ref).catch(() => [] as any[]) : Promise.resolve([] as any[])), [ref]);
-  const c360A = useAsync(() => (ref ? mis.customer360(ref).catch(() => null) : Promise.resolve(null)), [ref]);
-
-  const a = dealA.data;
-  const sum = sumA.data;
-  const rating = sum?.rating ?? null;
-  const pricing = sum?.pricing ?? null;
+  const { ref } = useDeal();
+  const at = <T,>(fn: (r: string) => Promise<T>) => () => (ref ? fn(ref) : Promise.resolve(null as T));
+  const sumA = useAsync<any>(at(risk.summary), [ref]);
+  const decA = useAsync<any>(at(decision.latest), [ref]);
+  const covsA = useAsync<any[]>(at(decision.covenants), [ref]);
+  const testsA = useAsync<any[]>(at(decision.covenantTests), [ref]);
+  const propA = useAsync<any>(at(decision.latestProposal), [ref]);
+  const commA = useAsync<any[]>(at((r) => commentary.list(r)), [ref]);
+  const c360A = useAsync<any>(at(mis.customer360), [ref]);
+  const reloadAll = () => [sumA, decA, covsA, testsA, propA, commA, c360A].forEach((q) => q.reload());
   const d = decA.data;
-  const covs = covsA.data ?? [];
-  const tests = testsA.data ?? [];
-  const proposal = propA.data;
-  const comments = commA.data ?? [];
-  const c360 = c360A.data;
-
-  const reloadDecision = () => { decA.reload(); dealA.reload(); };
-
-  // Top rating factors — biggest absolute contributions to the deterministic score.
-  const topFactors = useMemo(() => {
-    const f = rating?.scoreBreakdown?.factors;
-    if (!f || typeof f !== "object") return [] as { key: string; value: number; score: number; contribution: number }[];
-    return Object.entries(f)
-      .map(([key, v]: [string, any]) => ({
-        key,
-        value: v?.value ?? 0,
-        score: v?.score ?? 0,
-        contribution: v?.contribution ?? 0,
-      }))
-      .sort((x, y) => Math.abs(y.contribution) - Math.abs(x.contribution))
-      .slice(0, 5);
-  }, [rating]);
-
-  const breaches = tests.filter((t: any) => t && t.passed === false);
-  // First confirmed commentary (else first draft) — the AI advisory credit view.
-  const leadComment = useMemo(() => {
-    const confirmed = comments.find((c: any) => c.status === "CONFIRMED");
-    return confirmed ?? comments[0] ?? null;
-  }, [comments]);
-
-  const limits = c360?.limitsAndUtilisation || {};
-  const c360raroc = c360?.raroc || {};
-  const c360prov = c360?.provisioning || {};
-
-  const loadingAny = ref && (dealA.loading || sumA.loading || decA.loading);
 
   return (
     <div className="grid dc-page">
-      {/* ── deal selector ─────────────────────────────────────────────── */}
-      <Card
-        title="Decision Cockpit"
-        sub="One read-first surface for an approver: deal, rating, pricing, covenants, exposure and the AI credit summary — with a prominent decision action bar. No maker actions here."
-        right={<HumanBadge label="NAMED-HUMAN DECISION" />}
-      >
-        <div className="grid cols-3" style={{ alignItems: "end" }}>
-          <Field label="Deal">
-            <Select value={ref} onChange={setRef} placeholder="— select a deal —"
-              options={(apps.data ?? []).map((x: any) => ({ code: String(x.reference), label: `${x.reference} · ${x.counterpartyName} · ${x.status}` }))} />
-          </Field>
-          {ref && (
-            <Button kind="subtle" onClick={() => { dealA.reload(); sumA.reload(); decA.reload(); covsA.reload(); testsA.reload(); propA.reload(); commA.reload(); c360A.reload(); }}>
-              Refresh
-            </Button>
-          )}
-        </div>
-      </Card>
+      <PageHeader variant="banner" context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
+        status={ref ? (
+          <>
+            {decA.loading && !d ? null
+              : d ? <Badge kind="info">DoA · {authorityLabel(d.requiredAuthority)}</Badge>
+              // NOT ROUTED is the absence of a decision record, not a workflow status: warn by design.
+              : none(decA) ? <StatusChip status="NOT_ROUTED" label="NOT ROUTED" tone="warn" />
+              : null}
+            {d?.committeeMode && <Badge kind="info">COMMITTEE TIER</Badge>}
+          </>
+        ) : undefined}
+        actions={ref ? <Button kind="ghost" onClick={reloadAll}>Refresh</Button> : undefined} />
 
-      {!ref && (
-        <Card>
-          <EmptyState
-            glyph="⚖"
-            title="Select a deal to open the cockpit"
-            sub="Pick a routed deal above — or arrive here from “Awaiting my decision” on your workspace. The cockpit lays out everything you need to decide on one screen; it never mutates a figure."
-          />
-        </Card>
-      )}
-
-      {loadingAny && <Card><div className="loading">Loading decision surface…</div></Card>}
-
-      {ref && a && (
-        <>
-          {/* ── deal summary hero ───────────────────────────────────────── */}
-          <div className="dc-hero">
-            <div className="dc-hero-main">
-              <div className="dc-hero-eyebrow">DEAL UNDER REVIEW</div>
-              <h2 className="dc-hero-title">{a.counterpartyName}</h2>
-              <div className="dc-hero-meta">
-                <span className="mono">{a.reference}</span>
-                <span className="dc-dot" />
-                <span>{a.facilityType || "—"}</span>
-                <span className="dc-dot" />
-                <span>{a.segment || "—"}</span>
-                <span className="dc-dot" />
-                <span>{a.jurisdiction || "—"}</span>
-              </div>
-            </div>
-            <div className="dc-hero-figures">
-              <div className="dc-hero-amount">
-                <div className="dc-hero-amount-lbl">Requested amount <DeterministicBadge label="DETERMINISTIC" /></div>
-                <div className="dc-hero-amount-val">{fmt.money(a.requestedAmount, a.currency)}</div>
-              </div>
-              <div className="dc-hero-badges">
-                <Badge kind={statusTone(a.status)}>{a.status}</Badge>
-                {d ? (
-                  <Badge kind="warn">DoA · {d.requiredAuthority}</Badge>
-                ) : (
-                  <Badge kind="info">not routed</Badge>
-                )}
-                {d?.committeeMode && <Badge kind="info">committee tier</Badge>}
-              </div>
-            </div>
-          </div>
-
-          {/* ── signature governance frame: AI advisory ↔ authoritative rating ─ */}
-          <Card
-            title="Governance view"
-            sub="One glance: the AI credit view on the left, the authoritative rating & pricing of record on the right — untouched by anything AI produces."
-          >
-            <GovSplit
-              advisoryLabel="Credit summary (advisory)"
-              advisory={
-                leadComment ? (
-                  <div>
-                    <Badge kind="ai">{leadComment.section ? String(leadComment.section).replace(/_/g, " ") : "commentary"}</Badge>
-                    <div style={{ marginTop: 8, lineHeight: 1.5 }}>
-                      {String(leadComment.narrative || leadComment.advisory || "").slice(0, 320)}
-                      {String(leadComment.narrative || "").length > 320 ? "…" : ""}
-                    </div>
-                  </div>
-                ) : proposal ? (
-                  <span className="muted">Credit proposal v{proposal.version} available below — advisory, grounded in this deal's figures.</span>
-                ) : (
-                  <span className="muted">No commentary or proposal drafted yet. Decide on the deterministic figures on the right.</span>
-                )
-              }
-              authLabel="Authoritative rating & pricing"
-              auth={
-                <div className="inline" style={{ gap: 14, flexWrap: "wrap" }}>
-                  <GradeBadge grade={rating?.finalGrade} />
-                  <span className="muted" style={{ fontSize: 13 }}>PD {rating ? fmt.pct(rating.pd, 2) : "—"}</span>
-                  <span className="muted" style={{ fontSize: 13 }}>Rate {pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"}</span>
-                </div>
-              }
-            />
-          </Card>
-
-          {/* ── rating · pricing · exposure ─────────────────────────────── */}
-          <div className="grid cols-3">
-            {/* Rating */}
-            <Card title="Risk rating" right={<DeterministicBadge label="DETERMINISTIC" />}>
-              {!rating ? (
-                <div className="muted">Not rated yet.</div>
-              ) : (
-                <>
-                  <div className="inline" style={{ gap: 18, marginBottom: 10 }}>
-                    <div><div className="muted">Final</div><GradeBadge grade={rating.finalGrade} /></div>
-                    <div><div className="muted">Model</div><GradeBadge grade={rating.modelGrade} /></div>
-                    <div><div className="muted">Status</div>{rating.confirmed ? <Badge kind="ok">confirmed</Badge> : <Badge kind="warn">unconfirmed</Badge>}</div>
-                  </div>
-                  <div className="kv">
-                    <div className="k">PD</div><div className="v">{fmt.pct(rating.pd, 2)}</div>
-                    <div className="k">LGD</div><div className="v">{fmt.pct(rating.lgd, 0)}</div>
-                    <div className="k">EAD</div><div className="v">{fmt.money(rating.ead, "")}</div>
-                    {rating.overridden && (
-                      <>
-                        <div className="k">Override</div>
-                        <div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div>
-                      </>
-                    )}
-                  </div>
-                  {topFactors.length > 0 && (
-                    <div style={{ marginTop: 12 }}>
-                      <div className="dc-subhead">Top rating factors</div>
-                      <table className="dc-mini-table">
-                        <thead><tr><th>Factor</th><th className="num">Score</th><th className="num">Contrib.</th></tr></thead>
-                        <tbody>
-                          {topFactors.map((f) => (
-                            <tr key={f.key}>
-                              <td>{f.key}</td>
-                              <td className="num">{fmt.num(f.score, 0)}</td>
-                              <td className="num">{fmt.num(f.contribution, 1)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </>
-              )}
-            </Card>
-
-            {/* Pricing / RAROC */}
-            <Card title="RAROC pricing" right={<DeterministicBadge label="DETERMINISTIC" />}>
-              {!pricing ? (
-                <div className="muted">Not priced yet.</div>
-              ) : (
-                <>
-                  <div className="grid cols-2">
-                    <Stat label="Recommended rate" value={<span className="num">{fmt.pct(pricing.recommendedRate, 2)}</span>} />
-                    <Stat label="RAROC" value={<span className="num">{fmt.pct(pricing.raroc, 1)}</span>} />
-                  </div>
-                  <div className="kv" style={{ marginTop: 8 }}>
-                    <div className="k">Hurdle RAROC</div><div className="v">{fmt.pct(pricing.hurdleRaroc, 1)}</div>
-                    {pricing.expectedLoss != null && (<><div className="k">Expected loss</div><div className="v">{fmt.money(pricing.expectedLoss, "")}</div></>)}
-                    {pricing.capitalCharge != null && (<><div className="k">Capital charge</div><div className="v">{fmt.money(pricing.capitalCharge, "")}</div></>)}
-                  </div>
-                  <div style={{ marginTop: 12 }}>
-                    {pricing.belowHurdle
-                      ? <Badge kind="bad">BELOW HURDLE — escalate</Badge>
-                      : <Badge kind="ok">clears hurdle</Badge>}
-                  </div>
-                </>
-              )}
-            </Card>
-
-            {/* Exposure (relationship) */}
-            <Card title="Relationship exposure" sub="Customer-360 — obligor exposure & conduct." right={<DeterministicBadge label="DETERMINISTIC" />}>
-              {!c360 ? (
-                <div className="muted">No exposure booked yet.</div>
-              ) : (
-                <>
-                  <div className="grid cols-2">
-                    <Stat label="EAD" value={fmt.money(limits.ead || 0)} />
-                    <Stat label="RWA" value={fmt.money(limits.rwa || 0)} />
-                  </div>
-                  <div className="kv" style={{ marginTop: 8 }}>
-                    <div className="k">Days past due</div>
-                    <div className="v" style={{ color: (limits.daysPastDue ?? 0) > 0 ? "var(--bad)" : undefined }}>{limits.daysPastDue ?? 0}</div>
-                    {c360prov.stage && (
-                      <>
-                        <div className="k">Provisioning</div>
-                        <div className="v"><Badge kind={c360prov.stage === "STAGE_3" ? "bad" : c360prov.stage === "STAGE_2" ? "warn" : "ok"}>{c360prov.stage}</Badge></div>
-                      </>
-                    )}
-                    {c360raroc.tracked && (
-                      <>
-                        <div className="k">RAROC (actual)</div>
-                        <div className="v" style={{ color: (c360raroc.latestVariance || 0) < 0 ? "var(--bad)" : "var(--ok)" }}>{fmt.pct(c360raroc.latestActual || 0, 2)}</div>
-                      </>
-                    )}
-                  </div>
-                  <div className="dc-note" style={{ marginTop: 10 }}>
-                    <Button kind="ghost" onClick={() => nav("customer360", ref)}>Open Customer-360 →</Button>
-                  </div>
-                </>
-              )}
-            </Card>
-          </div>
-
-          {/* ── covenants ───────────────────────────────────────────────── */}
-          <Card
-            title="Covenants"
-            sub="Structured covenants attached to the deal, and the latest deterministic test observations."
-            right={<DeterministicBadge label="DETERMINISTIC TESTS" />}
-          >
-            <div className="inline" style={{ gap: 18, marginBottom: 10, flexWrap: "wrap" }}>
-              <div><span className="muted">Covenants</span> <b>{covs.length}</b></div>
-              <div><span className="muted">Tests run</span> <b>{tests.length}</b></div>
-              <div>
-                <span className="muted">Breaches</span>{" "}
-                {breaches.length > 0 ? <Badge kind="bad">{breaches.length} breach{breaches.length === 1 ? "" : "es"}</Badge> : <Badge kind="ok">none</Badge>}
-              </div>
-            </div>
-            {covs.length === 0 ? (
-              <div className="muted">No covenants set on this deal.</div>
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead><tr><th>Metric</th><th>Test</th><th>Freq</th><th>Severity</th></tr></thead>
-                  <tbody>
-                    {covs.map((c: any) => (
-                      <tr key={c.id}>
-                        <td>{c.metric}</td>
-                        <td className="mono">{c.operator} {c.threshold}</td>
-                        <td>{c.testFrequency}</td>
-                        <td><Badge kind={c.breachSeverity === "CRITICAL" ? "bad" : c.breachSeverity === "MAJOR" ? "warn" : "info"}>{c.breachSeverity}</Badge></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {breaches.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <div className="dc-subhead" style={{ color: "var(--bad)" }}>Open breaches</div>
-                <div className="table-scroll">
-                  <table>
-                    <thead><tr><th>When</th><th>Metric</th><th>Test</th><th className="num">Observed</th><th>Severity</th></tr></thead>
-                    <tbody>
-                      {breaches.slice(0, 8).map((t: any) => (
-                        <tr key={t.id}>
-                          <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(t.testedAt)}</td>
-                          <td>{t.metric}</td>
-                          <td className="mono">{t.operator} {t.threshold}</td>
-                          <td className="num">{fmt.num(t.observed, 2)}</td>
-                          <td><Badge kind={t.breachSeverity === "CRITICAL" ? "bad" : t.breachSeverity === "MAJOR" ? "warn" : "info"}>{t.breachSeverity}</Badge></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </Card>
-
-          {/* ── AI credit summary (advisory) ────────────────────────────── */}
-          <Card
-            title="Credit summary"
-            sub="Assembled from this deal's figures — deterministic on the shipped default; a configured model adds an executive narrative section, which the rendered proposal labels where it appears. Advisory & non-binding — every figure it quotes is deterministic and unchanged; the decision remains a named human action."
-            right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}
-          >
-            {proposal ? (
-              <>
-                <div className="inline" style={{ gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
-                  <Badge kind="info">Credit proposal v{proposal.version}</Badge>
-                  {proposal.format && <Badge kind="info">CAM · {proposal.format}</Badge>}
-                  <Unchanged label="FIGURES QUOTED VERBATIM" />
-                  <small className="prov">Generated {fmt.dateTime(proposal.generatedAt)} by {proposal.generatedBy}</small>
-                </div>
-                <div className="dc-proposal" dangerouslySetInnerHTML={{ __html: proposal.html }} />
-              </>
-            ) : comments.length > 0 ? (
-              <div className="dc-comments">
-                {comments.slice(0, 6).map((c: any) => (
-                  <div key={c.id} className="dc-comment">
-                    <div className="inline" style={{ gap: 8, marginBottom: 4, flexWrap: "wrap" }}>
-                      <Badge kind="ai">{String(c.section || "").replace(/_/g, " ") || "commentary"}</Badge>
-                      <Badge kind={c.status === "CONFIRMED" ? "ok" : c.status === "REJECTED" ? "bad" : "warn"}>{c.status}</Badge>
-                    </div>
-                    <div style={{ lineHeight: 1.55 }}>{c.narrative}</div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="muted">No AI credit summary drafted yet. It is optional — the decision stands on the deterministic figures above.</div>
-            )}
-          </Card>
-
-          {/* ── decision action bar (sticky) ────────────────────────────── */}
-          <DecisionBar
-            reference={ref}
-            decision={d}
-            actor={actor}
-            committee={!!d?.committeeMode}
-            onDecided={reloadDecision}
-            onOpenCommittee={() => nav("committee", ref)}
-            notify={notify}
-          />
-        </>
-      )}
-
-      {ref && !dealA.loading && !a && (
-        <Card>
-          <EmptyState glyph="⚠" title="Deal not found" sub="This reference did not resolve to an application. Pick another deal above." />
-        </Card>
-      )}
+      <RequireDeal title="Pick a deal to open the cockpit"
+        sub="Choose a routed deal in the Deal picker above, or arrive here from “Awaiting my decision” on My Workspace. The cockpit never mutates a figure.">
+        {(reference, deal) => (
+          <CockpitBody reference={reference} deal={deal} sumA={sumA} decA={decA} covsA={covsA} testsA={testsA}
+            propA={propA} commA={commA} c360A={c360A} />
+        )}
+      </RequireDeal>
     </div>
   );
 }
 
-/**
- * The sticky decision action bar. Read-first everywhere else on the page; this is
- * the one place a named human acts. It binds to `decision.decide` at the deal's
- * required DoA authority. A 403 (insufficient authority / segregation of duties)
- * surfaces as a clear error toast. On a committee-tier deal it also links to the
- * Committee Room, where the vote is cast and quorum tallied.
- */
-function DecisionBar({
-  reference, decision: d, actor, committee, onDecided, onOpenCommittee, notify,
-}: {
-  reference: string;
-  decision: any;
-  actor: string;
-  committee: boolean;
-  onDecided: () => void;
-  onOpenCommittee: () => void;
-  notify: (text: string, err?: boolean) => void;
+function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA, c360A }: {
+  reference: string; deal: any;
+  sumA: AsyncResult<any>; decA: AsyncResult<any>; covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]>;
+  propA: AsyncResult<any>; commA: AsyncResult<any[]>; c360A: AsyncResult<any>;
 }) {
-  const [action, setAction] = useState<ActionCode>("APPROVE");
-  const [rationale, setRationale] = useState("");
-  const [conditions, setConditions] = useState("");
-  const [busy, setBusy] = useState(false);
+  const ccy: string = deal.currency;
+  const rating = sumA.data?.rating ?? null;
+  const pricing = sumA.data?.pricing ?? null;
+  const proposal = propA.data ?? null;
+  const comments: any[] = commA.data ?? [];
+  const validity = useAsync<any>(() => ratingReview.validity({ reference }), [reference]);
 
-  const authority: string = d?.requiredAuthority || "—";
-  const decided = d?.status === "DECIDED";
-  const routed = !!d;
-  const needsConditions = action === "CONDITIONAL_APPROVE";
+  // Only a CONFIRMED commentary entry is the advisory credit view; drafts wait for a reviewer and a
+  // rejected narrative is never presented as advice.
+  const lead = useMemo(() => comments.find((c) => c.status === "CONFIRMED") ?? null, [comments]);
+  const drafts = comments.filter((c) => c.status === "DRAFT");
 
-  async function submit() {
-    if (!rationale.trim()) { notify("Enter a decision rationale first", true); return; }
-    const conds = conditions.split("\n").map((s) => s.trim()).filter(Boolean);
-    if (needsConditions && conds.length === 0) { notify("A conditional approval needs at least one condition", true); return; }
-    setBusy(true);
-    try {
-      await decision.decide(reference, { outcome: action, role: authority, rationale, conditions: conds }, actor);
-      notify(committee ? `Vote recorded by ${actor}` : `Decision recorded: ${action}`);
-      onDecided();
-    } catch (e: any) {
-      // 403 (forbiddenAutonomy — insufficient authority / SoD) and every other
-      // server rejection surface here as a clear error toast.
-      notify(e?.message || "Decision failed", true);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const topFactors = useMemo(() => {
+    const f = rating?.scoreBreakdown?.factors;
+    if (!f || typeof f !== "object") return [] as { key: string; score: number; contribution: number }[];
+    return Object.entries(f)
+      .map(([key, v]: [string, any]) => ({ key, score: v?.score ?? 0, contribution: v?.contribution ?? 0 }))
+      .sort((x, y) => Math.abs(y.contribution) - Math.abs(x.contribution))
+      .slice(0, 5);
+  }, [rating]);
+
+  const ratingRead = sumA.loading && !sumA.data ? <LoadingState label="Loading the rating of record" />
+    : sumA.error && !none(sumA) ? <ErrorState what="the rating and pricing" error={sumA.error} status={sumA.errorStatus} onRetry={sumA.reload} />
+    : null;
 
   return (
-    <div className="dc-actionbar" role="region" aria-label="Decision action bar">
-      <div className="dc-actionbar-inner">
-        <div className="dc-actionbar-head">
-          <HumanBadge label="NAMED-HUMAN DECISION" />
-          <span className="dc-actionbar-authority">
-            {routed ? <>Required authority <b>{authority}</b>{committee && " · committee tier"}</> : "This deal is not routed for approval yet"}
-          </span>
-          {decided && (
-            <span className="dc-actionbar-decided">
-              <Badge kind={statusTone(d.outcome)}>{d.outcome}</Badge>
-              <span className="muted"> decided by {d.decidedBy || "—"}</span>
-            </span>
-          )}
-        </div>
+    <>
+      <ReRateBanner reference={reference} />
+      {validity.data?.expired && (
+        <Notice kind="warn" title="The rating of record has expired">
+          It expired{validity.data.dueDate ? ` on ${fmt.date(validity.data.dueDate)}` : ""}. Re-rate before deciding —{" "}
+          <NavLink to="risklab" deal={reference} opts={{ focus: "tab:rating" }}>Risk Lab →</NavLink>
+        </Notice>
+      )}
 
-        {!routed && (
-          <div className="dc-note">Route the deal for approval from the Deal Workspace first; the cockpit will then show the decision controls here.</div>
-        )}
-
-        {routed && decided && (
-          <div className="dc-decided-panel">
-            <span className="muted">Decision of record captured.</span>
-            {(d.conditions || []).length > 0 && (
-              <div style={{ marginTop: 6 }}>
-                <b>Conditions:</b>
-                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                  {d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}
-                </ul>
+      {/* ── signature governance frame: advisory credit view ↔ figures of record ── */}
+      <Card title="Governance view"
+        sub="The advisory credit view on the left; the grade and pricing of record on the right, untouched by it.">
+        <GovSplit
+          modelDrafted={lead ? lead.llmDrafted : proposal ? proposal.llmDrafted : undefined}
+          advisoryLabel="Credit view (advisory)"
+          advisory={
+            lead ? (
+              <div className="stack">
+                <div className="row">
+                  <Badge kind="info">{humanize(lead.section) || "Commentary"}</Badge>
+                  <StatusChip status={lead.status} />
+                </div>
+                <div>{String(lead.narrative || "").slice(0, 320)}{String(lead.narrative || "").length > 320 ? "…" : ""}</div>
+                <NavLink to="commentary">Proposal Commentary →</NavLink>
               </div>
+            ) : drafts.length > 0 ? (
+              <div className="stack">
+                <div className="row"><StatusChip status="DRAFT" label={`${drafts.length} DRAFT${drafts.length === 1 ? "" : "S"} · AWAITING REVIEW`} /></div>
+                <span className="muted">Commentary is shown here only once a reviewer confirms it.</span>
+                <NavLink to="commentary">Review in Proposal Commentary →</NavLink>
+              </div>
+            ) : proposal ? (
+              <span className="muted">Credit proposal v{proposal.version} is below. <NavLink to="creditproposal">Credit Proposal →</NavLink></span>
+            ) : (
+              <span className="muted">No confirmed commentary or proposal yet. Decide on the figures of record on the right.</span>
+            )
+          }
+          authLabel="Grade of record · pricing of record"
+          unchangedLabel="OF RECORD · UNCHANGED"
+          auth={
+            <div className="row">
+              <GradeBadge grade={rating?.finalGrade} />
+              <span className="muted">PD {rating ? fmt.pct(rating.pd, 2) : "—"}</span>
+              <span className="muted">Rate {pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"}</span>
+            </div>
+          }
+        />
+        {commA.error && <DegradedNotice source="Proposal commentary" error={commA.error}>the advisory view may be incomplete</DegradedNotice>}
+      </Card>
+
+      {/* ── rating · pricing · exposure ── */}
+      <div className="grid cols-3">
+        <Card title="Risk rating" right={<DeterministicBadge label="OF RECORD" />}>
+          {ratingRead ?? (!rating ? (
+            <EmptyState glyph="◴" title="Not rated yet" sub="The rating of record is produced in Risk Lab."
+              action={<NavLink to="risklab" kind="chip">Open Risk Lab →</NavLink>} />
+          ) : (
+            <div className="stack">
+              <KeyValue items={[
+                ["Grade of record", <GradeBadge grade={rating.finalGrade} />],
+                ["Model grade", <GradeBadge grade={rating.modelGrade} />],
+                ["Status", <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} />],
+                ["PD", fmt.pct(rating.pd, 2)],
+                ["LGD", fmt.pct(rating.lgd, 2)],
+                ["EAD", fmt.money(rating.ead, ccy)],
+                ...(rating.overridden ? [["Override", `${fmt.notchMovement(rating)} · ${humanize(rating.reasonCode)}`] as [string, string]] : []),
+              ]} />
+              {topFactors.length > 0 && (
+                <DataTable minimal id="cockpit-factors" rows={topFactors} rowKey={(f) => f.key}
+                  columns={[
+                    { key: "key", header: "Top factor", render: (f) => humanize(f.key) },
+                    { key: "score", header: "Score", align: "right", render: (f) => fmt.num(f.score, 0) },
+                    { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1) },
+                  ]} />
+              )}
+              <RatingValidityChip reference={reference} />
+              <NavLink to="risklab" kind="chip" opts={{ focus: "tab:rating" }}>Risk Lab →</NavLink>
+            </div>
+          ))}
+        </Card>
+
+        <Card title="RAROC pricing" right={<DeterministicBadge label="PRICING OF RECORD" />}>
+          {ratingRead ?? (!pricing ? (
+            <EmptyState glyph="◴" title="Not priced yet" sub="The pricing of record is produced in Pricing Lab."
+              action={<NavLink to="pricinglab" kind="chip">Open Pricing Lab →</NavLink>} />
+          ) : (
+            <div className="stack">
+              <StatGrid>
+                <Stat label="Recommended rate" value={fmt.pct(pricing.recommendedRate, 2)} />
+                <Stat label="RAROC" value={fmt.pct(pricing.raroc, 2)} tone={pricing.belowHurdle ? "bad" : "ok"} />
+              </StatGrid>
+              <KeyValue items={[
+                ["Hurdle RAROC", fmt.pct(pricing.hurdleRaroc, 2)],
+                ...(pricing.expectedLoss != null ? [["Expected loss", fmt.money(pricing.expectedLoss, ccy)] as [string, string]] : []),
+                ...(pricing.capitalCharge != null ? [["Capital charge", fmt.money(pricing.capitalCharge, ccy)] as [string, string]] : []),
+              ]} />
+              <div className="row">
+                <StatusChip status={pricing.belowHurdle ? "BELOW_HURDLE" : "MEETS_HURDLE"} />
+                {pricing.belowHurdle && <NavLink to="pricinglab" kind="chip">Pricing Lab exceptions →</NavLink>}
+              </div>
+            </div>
+          ))}
+        </Card>
+
+        <Card title="Relationship exposure" right={<DeterministicBadge label="OF RECORD" />}>
+          <ExposureCard q={c360A} reference={reference} ccy={ccy} />
+        </Card>
+      </div>
+
+      <CovenantsCard covsA={covsA} testsA={testsA} />
+
+      {/* ── credit summary (advisory) ── */}
+      <Card title="Credit summary"
+        sub="Assembled from this deal's figures. Advisory and non-binding: every figure it quotes is deterministic; the decision stays a named-human action."
+        right={proposal ? <ProvenanceBadge modelDrafted={proposal.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" /> : undefined}>
+        {propA.loading && !proposal ? <LoadingState label="Loading the credit proposal" />
+          : propA.error && !none(propA) ? <ErrorState what="the credit proposal" error={propA.error} status={propA.errorStatus} onRetry={propA.reload} />
+          : proposal ? (
+            <div className="stack">
+              <div className="row">
+                <Badge kind="info">Credit proposal v{proposal.version}</Badge>
+                {proposal.format && <Badge kind="info">CAM · {proposal.format}</Badge>}
+                <DeterministicBadge label="FIGURES · QUOTED · NOT RECOMPUTED" />
+                <span className="muted small">Generated {fmt.dateTime(proposal.generatedAt)} by {proposal.generatedBy}</span>
+              </div>
+              <DocumentFrame html={proposal.html} title={`Credit proposal v${proposal.version}`} maxHeight={520} />
+              <NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>
+            </div>
+          ) : comments.filter((c) => c.status !== "REJECTED").length > 0 ? (
+            <div className="stack">
+              {comments.filter((c) => c.status !== "REJECTED").slice(0, 6).map((c) => (
+                <div key={c.id} className="stack">
+                  <div className="row">
+                    <Badge kind="info">{humanize(c.section) || "Commentary"}</Badge>
+                    <StatusChip status={c.status} />
+                    <ProvenanceBadge modelDrafted={c.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
+                  </div>
+                  <div>{c.narrative}</div>
+                </div>
+              ))}
+              <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
+            </div>
+          ) : (
+            <EmptyState glyph="§" title="No credit summary drafted yet"
+              sub="It is optional; the decision stands on the figures of record above."
+              action={<NavLink to="creditproposal" kind="chip">Open Credit Proposal →</NavLink>} />
+          )}
+      </Card>
+
+      <PrecedentsCard reference={reference} />
+
+      <DecisionBar reference={reference} deal={deal} decA={decA} rating={rating} pricing={pricing} />
+    </>
+  );
+}
+
+function ExposureCard({ q, reference, ccy }: { q: AsyncResult<any>; reference: string; ccy: string }) {
+  if (q.loading && !q.data) return <LoadingState label="Loading Customer-360" />;
+  if (q.error && !none(q)) return <ErrorState what="Customer-360" error={q.error} status={q.errorStatus} onRetry={q.reload} />;
+  const c360 = q.data;
+  if (!c360) {
+    return <EmptyState glyph="◴" title="No exposure booked yet" sub="Exposure appears once the deal is booked."
+      action={<NavLink to="customer360" kind="chip">Customer-360 →</NavLink>} />;
+  }
+  const lim = c360.limitsAndUtilisation || {};
+  const rar = c360.raroc || {};
+  const prov = c360.provisioning || {};
+  const dpd = Number(lim.daysPastDue ?? 0);
+  return (
+    <div className="stack">
+      <StatGrid>
+        <Stat label="EAD" value={fmt.money(lim.ead ?? 0, ccy)} />
+        <Stat label="RWA" value={fmt.money(lim.rwa ?? 0, ccy)} />
+        <Stat label="Days past due" value={dpd} tone={dpd > 0 ? "bad" : "ok"} />
+      </StatGrid>
+      <KeyValue items={[
+        ...(prov.stage ? [["Provisioning", <StatusChip status={prov.stage} />] as [string, ReactNode]] : []),
+        ...(rar.tracked ? [["RAROC · actual", (
+          <span className="row">
+            {fmt.pct(rar.latestActual ?? 0, 2)}
+            {/* materialMiss is the server's flag against its own threshold — never a UI constant. */}
+            {rar.materialMiss === true && <StatusChip status="BELOW_HURDLE" label="MATERIAL MISS" tone="bad" />}
+          </span>
+        )] as [string, ReactNode]] : []),
+      ]} />
+      <ChargePostureChip reference={reference} />
+      <CollectionsChip reference={reference} />
+      <NavLink to="customer360" kind="chip">Customer-360 →</NavLink>
+    </div>
+  );
+}
+
+function CovenantsCard({ covsA, testsA }: { covsA: AsyncResult<any[]>; testsA: AsyncResult<any[]> }) {
+  const covs = covsA.data ?? [];
+  const tests = testsA.data ?? [];
+  const breaches = tests.filter((t: any) => t && t.passed === false);
+  const loading = (covsA.loading && !covsA.data) || (testsA.loading && !testsA.data);
+  const failed = (covsA.error && !none(covsA)) ? covsA : (testsA.error && !none(testsA)) ? testsA : null;
+  return (
+    <Card title="Covenants" sub="Structured covenants on the deal and the latest deterministic test observations."
+      right={<DeterministicBadge label="COVENANT TESTS · DETERMINISTIC" />}>
+      {loading ? <LoadingState label="Loading covenants" />
+        : failed ? <ErrorState what="covenants" error={failed.error} status={failed.errorStatus} onRetry={() => { covsA.reload(); testsA.reload(); }} />
+        : (
+          <div className="stack">
+            <StatGrid>
+              <Stat label="Covenants" value={covs.length} />
+              <Stat label="Tests run" value={tests.length} />
+              <Stat label="Breaches" value={breaches.length} tone={breaches.length > 0 ? "bad" : "ok"} />
+            </StatGrid>
+            {covs.length === 0 ? (
+              <EmptyState glyph="◴" title="No covenants set on this deal" action={<NavLink to="covenants" kind="chip">Covenants →</NavLink>} />
+            ) : (
+              <DataTable minimal={covs.length <= 12} id="cockpit-covenants" rows={covs} rowKey={(c: any) => String(c.id)}
+                columns={[
+                  { key: "metric", header: "Metric" },
+                  { key: "test", header: "Test", nowrap: true, value: (c: any) => `${c.operator} ${c.threshold}`, render: (c: any) => <span className="mono">{c.operator} {c.threshold}</span> },
+                  { key: "testFrequency", header: "Frequency", render: (c: any) => humanize(c.testFrequency) },
+                  { key: "breachSeverity", header: "Severity", render: (c: any) => <StatusChip status={c.breachSeverity} /> },
+                ]} />
+            )}
+            {breaches.length > 0 && (
+              <>
+                <Notice kind="warn" title={`${breaches.length} open breach${breaches.length === 1 ? "" : "es"}`}>
+                  Breaches are dispositioned in <NavLink to="covenants">Covenants</NavLink>.
+                </Notice>
+                <DataTable minimal id="cockpit-breaches" rows={breaches.slice(0, 8)} rowKey={(t: any) => String(t.id)}
+                  columns={[
+                    { key: "testedAt", header: "When", nowrap: true, render: (t: any) => fmt.dateTime(t.testedAt) },
+                    { key: "metric", header: "Metric" },
+                    { key: "test", header: "Test", nowrap: true, render: (t: any) => <span className="mono">{t.operator} {t.threshold}</span> },
+                    { key: "observed", header: "Observed", align: "right", render: (t: any) => fmt.num(t.observed, 2) },
+                    { key: "breachSeverity", header: "Severity", render: (t: any) => <StatusChip status={t.breachSeverity} /> },
+                  ]} />
+              </>
             )}
           </div>
         )}
+    </Card>
+  );
+}
 
-        {routed && !decided && (
-          <>
-            {committee && (
-              <div className="dc-committee-note">
-                <Badge kind="info">committee tier</Badge>
-                <span>Quorum voting is tallied in the Committee Room. Casting a vote below records your named vote.</span>
-                <Button kind="ghost" onClick={onOpenCommittee}>Open Committee Room →</Button>
+/**
+ * The decision action bar. Read-first everywhere else on the page; this is the one place a named
+ * human acts. It posts `decision.decide` as the signed-in identity; the server resolves the
+ * qualifying role and enforces authority and SoD (a 403 renders as a governance refusal). On a
+ * committee-tier deal the outcome records a named vote, and the Committee Room shows the quorum.
+ */
+function DecisionBar({ reference, deal, decA, rating, pricing }: {
+  reference: string; deal: any; decA: AsyncResult<any>; rating: any; pricing: any;
+}) {
+  const { actor, roles } = useApp();
+  const d = decA.data;
+  const committee = !!d?.committeeMode;
+  const decided = d?.status === "DECIDED";
+  const ranked = !!d?.requiredAuthority && AUTHORITY_RANK[String(d.requiredAuthority).toUpperCase()] != null;
+  const belowAuthority = ranked && roles.length > 0 && !meetsAuthority(roles, d.requiredAuthority);
+  const routerSod = committee ? sodReason(actor, { maker: d?.routedBy, rule: ROUTER_RULE, makerRole: "router" }) : null;
+  const reloadDecision = () => decA.reload();
+
+  return (
+    <div className="dc-actionbar" role="region" aria-label="Decision action bar">
+      <div className="dc-actionbar-inner stack">
+        {decA.loading && !d ? <LoadingState label="Loading the decision" rows={2} />
+          : decA.error && !none(decA) ? <ErrorState what="the decision" error={decA.error} status={decA.errorStatus} onRetry={decA.reload} />
+          : !d ? (
+            <Notice kind="info" title="Not routed for approval yet">
+              Route the deal from the <NavLink to="workspace" opts={{ focus: "section:approval" }}>Deal Workspace</NavLink>; the decision controls then appear here.
+            </Notice>
+          ) : (
+            <>
+              <div className="row">
+                <span className="muted">Required authority <b>{authorityLabel(d.requiredAuthority)}</b>{committee ? " · committee tier" : ""}</span>
+                {committee && <CommitteeGateChip reference={reference} stageKey={d.approvalGateStageKey || "APPROVAL"} />}
+                {decided && (
+                  <span className="row">
+                    <StatusChip status={d.outcome} label={outcomeLabel(d.outcome).toUpperCase()} />
+                    <span className="muted small">decided by {d.decidedBy || "—"}{d.decidedAt ? ` · ${fmt.dateTime(d.decidedAt)}` : ""}</span>
+                  </span>
+                )}
               </div>
-            )}
-            <div className="dc-actions">
-              {ACTIONS.map((x) => (
-                <button
-                  key={x.code}
-                  type="button"
-                  className={`dc-action ${x.kind}${action === x.code ? " active" : ""}`}
-                  aria-pressed={action === x.code}
-                  onClick={() => setAction(x.code)}
-                >
-                  {x.label}
-                </button>
-              ))}
-            </div>
-            <div className="dc-decide-fields">
-              <Field label="Rationale (audited)">
-                <input value={rationale} onChange={(e) => setRationale(e.target.value)} placeholder="Basis for this decision" />
-              </Field>
-              {needsConditions && (
-                <Field label="Conditions (one per line)">
-                  <textarea rows={2} value={conditions} onChange={(e) => setConditions(e.target.value)} placeholder="e.g. Maintain DSCR ≥ 1.25x" />
-                </Field>
+              {decided ? (
+                <div className="stack">
+                  <span className="muted">Decision of record captured.</span>
+                  {(d.conditions || []).length > 0 && (
+                    <KeyValue items={[["Conditions", <ul className="mb-0">{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>]]} />
+                  )}
+                </div>
+              ) : (
+                <>
+                  {committee && (
+                    <Notice kind="info">
+                      Quorum is tallied in the <NavLink to="committee">Committee Room</NavLink>. An outcome recorded here is your named vote.
+                    </Notice>
+                  )}
+                  {belowAuthority && (
+                    <Notice kind="warn">
+                      Your roles ({roles.join(", ")}) are below {authorityLabel(d.requiredAuthority)} — the server will refuse this decision.
+                    </Notice>
+                  )}
+                  <DecisionOutcome
+                    verb={committee ? "vote" : "decision"}
+                    allowed={!routerSod} reason={routerSod} rule={ROUTER_RULE}
+                    reload={reloadDecision}
+                    summary={
+                      <KeyValue items={[
+                        ["Deal", <span className="ref">{reference}</span>],
+                        ["Counterparty", deal.counterpartyName ?? "—"],
+                        ["Required authority", authorityLabel(d.requiredAuthority)],
+                        ["Grade of record", <GradeBadge grade={rating?.finalGrade} />],
+                        ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
+                        ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
+                        ["Recorded as", <span className="ref">{actor}</span>],
+                      ]} />
+                    }
+                    onDecide={(o) => decision.decide(reference,
+                      { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
+                  />
+                  {committee && sameActor(actor, d.routedBy) && (
+                    <span className="muted small">Committee members other than the router vote in the <NavLink to="committee">Committee Room</NavLink>.</span>
+                  )}
+                </>
               )}
-            </div>
-            <div className="dc-decide-submit">
-              <Button kind="primary" busy={busy} disabled={busy} onClick={submit}>
-                {committee ? `Cast vote as ${authority}` : `Record decision as ${authority}`}
-              </Button>
-              <span className="muted">Acting as <b className="mono">{actor}</b> · a 403 means your identity lacks this authority (or SoD blocks it).</span>
-            </div>
-          </>
-        )}
+            </>
+          )}
       </div>
     </div>
   );
