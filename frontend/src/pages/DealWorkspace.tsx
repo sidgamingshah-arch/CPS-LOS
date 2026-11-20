@@ -1,63 +1,87 @@
-import { Fragment, useState } from "react";
-import { decision, origination, portfolio, risk, tracking as covTracking, workflow, WorkflowView, fmt, withdrawalNotice } from "../api";
-import { useApp, isNavEnabled } from "../app-context";
-import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, Field, GovFlow, GradeBadge, Select, statusTone, useAsync } from "../ui";
+/**
+ * Deal Workspace — the case file for the active deal.
+ *
+ * The deal comes from the shell (ctx.ref, carried by the DealContextBar in the header); this
+ * screen never keeps a deal of its own. Figures of record (grade / PD / LGD / EAD, capital, RAROC
+ * pricing, ECL) carry a DeterministicBadge; every human gate is a GateButton with its SoD reason
+ * stated in advance; every write goes through useAction (typed dialogs, no canned payloads, the
+ * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
+ */
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { collateralRegistry, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowView } from "../api";
+import { useApp } from "../app-context";
+import { authorityLabel, sameActor, sodReason } from "../authz";
+import { dealScreens } from "../screens";
+import { CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
+import {
+  AiBadge, AsyncState, Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame,
+  Field, GateButton, GovFlow, GradeBadge, HumanBadge, KeyValue, Modal, MultiFileInput, NavLink, Notice, Panel,
+  ProvenanceBadge, RefusalNotice, Select, SimChip, Stat, StatGrid, StatusChip, TableScroll, Unchanged,
+  PageHeader, provenanceFromActor, useAction, useAiCapability, useAsync, useFocus,
+  type AsyncResult, type Col, type MultiFileStatus,
+} from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
+import InboundMailCard from "./InboundMailCard";
+import CollectionsCard from "./CollectionsCard";
+import {
+  ChargePostureStrip, HoldingRegistry, MarketDataControls, PriorChargeCell, RegistryIdCell, RegistrySearchCell,
+  RevaluationTable, postureIndex, useConnectorMode, type Revaluation,
+} from "./ChargeRegistry";
 
-// CODE_VALUE-backed dropdowns now drive every selector below — admin-editable
-// under maker-checker. FALLBACK_REASON kept ONLY for the initial useState seed.
-const FALLBACK_REASON = "OTHER";
+/* ------------------------------------------------------------------ constants & helpers */
 
-function line(v: number) {
-  return { value: v, sourceDocument: "audited_financials_FY24.pdf", sourcePage: "P12", coordinates: "tbl1", confidence: 0.97 };
-}
+/** Demo sample financials render ONLY in a demo build, and every line says SIMULATED (§8.5). */
+const DEMO_BUILD = (import.meta as any).env?.VITE_HELIX_DEMO === "true";
+const simLine = (v: number) => ({ value: v, sourceDocument: "SIMULATED" });
+const demoPeriods = (currency: string) => ({
+  periods: [
+    { label: "FY2024", gaap: "IND_AS", currency, lines: {
+      REVENUE: simLine(5e9), COGS: simLine(3.2e9), OPERATING_EXPENSES: simLine(0.9e9), DEPRECIATION: simLine(0.2e9),
+      INTEREST_EXPENSE: simLine(0.15e9), TAX: simLine(0.12e9), TOTAL_ASSETS: simLine(6e9), CURRENT_ASSETS: simLine(2.5e9),
+      CASH: simLine(0.6e9), CURRENT_LIABILITIES: simLine(1.5e9), SHORT_TERM_DEBT: simLine(0.5e9), LONG_TERM_DEBT: simLine(1.2e9),
+      CURRENT_PORTION_LTD: simLine(0.2e9), NET_WORTH: simLine(2.8e9), CFO: simLine(0.7e9) } },
+    { label: "FY2023", gaap: "IND_AS", currency, lines: {
+      REVENUE: simLine(4.5e9), COGS: simLine(2.95e9), OPERATING_EXPENSES: simLine(0.85e9), DEPRECIATION: simLine(0.18e9),
+      INTEREST_EXPENSE: simLine(0.16e9), TAX: simLine(0.1e9), TOTAL_ASSETS: simLine(5.6e9), CURRENT_ASSETS: simLine(2.3e9),
+      CASH: simLine(0.5e9), CURRENT_LIABILITIES: simLine(1.45e9), SHORT_TERM_DEBT: simLine(0.55e9), LONG_TERM_DEBT: simLine(1.25e9),
+      CURRENT_PORTION_LTD: simLine(0.2e9), NET_WORTH: simLine(2.5e9), CFO: simLine(0.6e9) } },
+  ],
+});
 
-/** Human label for a trace key. The capital-trace keys are camelCase (nominalExposure,
- *  appliedRiskWeight, …), so — unlike the enum-token `humanize` — split on case boundaries too
- *  and title-case, without lower-casing the rest (keeps acronyms like RWA/EAD/CRM intact). */
+/**
+ * RiskService.explainCapital is a String.formatted template over the engine trace (no LlmClient),
+ * so its prose is deterministic on every deployment — a single-branch path, not a guess. The
+ * rating factor table beside it is the scorecard's own breakdown.
+ */
+const CAPITAL_EXPLANATION_IS_MODEL_DRAFTED = false;
+
+/** Human label for a camelCase trace key (keeps acronyms like RWA/EAD/CRM intact). */
 function labelizeKey(k: string): string {
-  return k
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")   // camelCase -> "camel Case"
-    .replace(/[_-]+/g, " ")                     // snake / kebab -> space
-    .replace(/\s+/g, " ")
-    .trim()
+  return k.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()
     .replace(/^./, (c) => c.toUpperCase());
 }
-
-/** Compact one-line rendering of a capital-trace value (number/bool/string/array/object) for the
- *  readable trace table that replaced the raw JSON dump. */
 function formatTraceValue(v: any): string {
   if (v === null || v === undefined || v === "") return "—";
   if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : String(v);
   if (typeof v === "boolean") return v ? "yes" : "no";
   if (Array.isArray(v)) return v.length ? v.map(formatTraceValue).join(", ") : "—";
-  if (typeof v === "object") {
-    return Object.entries(v).map(([k, vv]) => `${k}: ${formatTraceValue(vv)}`).join("  ·  ");
-  }
+  if (typeof v === "object") return Object.entries(v).map(([k, vv]) => `${k}: ${formatTraceValue(vv)}`).join("  ·  ");
   return String(v);
 }
-const SAMPLE_PERIODS = {
-  periods: [
-    { label: "FY2024", gaap: "IND_AS", currency: "INR", lines: {
-      REVENUE: line(5e9), COGS: line(3.2e9), OPERATING_EXPENSES: line(0.9e9), DEPRECIATION: line(0.2e9),
-      INTEREST_EXPENSE: line(0.15e9), TAX: line(0.12e9), TOTAL_ASSETS: line(6e9), CURRENT_ASSETS: line(2.5e9),
-      CASH: line(0.6e9), CURRENT_LIABILITIES: line(1.5e9), SHORT_TERM_DEBT: line(0.5e9), LONG_TERM_DEBT: line(1.2e9),
-      CURRENT_PORTION_LTD: line(0.2e9), NET_WORTH: line(2.8e9), CFO: line(0.7e9) } },
-    { label: "FY2023", gaap: "IND_AS", currency: "INR", lines: {
-      REVENUE: line(4.5e9), COGS: line(2.95e9), OPERATING_EXPENSES: line(0.85e9), DEPRECIATION: line(0.18e9),
-      INTEREST_EXPENSE: line(0.16e9), TAX: line(0.1e9), TOTAL_ASSETS: line(5.6e9), CURRENT_ASSETS: line(2.3e9),
-      CASH: line(0.5e9), CURRENT_LIABILITIES: line(1.45e9), SHORT_TERM_DEBT: line(0.55e9), LONG_TERM_DEBT: line(1.25e9),
-      CURRENT_PORTION_LTD: line(0.2e9), NET_WORTH: line(2.5e9), CFO: line(0.6e9) } },
-  ],
-};
+const str = (v: unknown) => String(v ?? "").trim();
 
-/* ── Navigable case-file chrome ─────────────────────────────────────────────
-   Stable section anchors for the jump-list + next-action CTA, the action that
-   clears each pill-step, and the deal-scoped screens this workspace deep-links
-   into (nav carries the reference so each screen opens on this deal). */
+/** A read where 404 means "none yet" — resolved as null; every other failure still surfaces. */
+function useMaybe<T>(fn: () => Promise<T>, deps: any[]): AsyncResult<T | null> {
+  return useAsync<T | null>(() => fn().catch((e: any) => {
+    if (e?.status === 404) return null;
+    throw e;
+  }), deps);
+}
+
+/* Section anchors: the jump-list, the next-action CTA and useFocus("section"). */
 const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-facilities", label: "Facilities" },
   { id: "ws-collateral", label: "Collateral" },
@@ -69,9 +93,13 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-approval", label: "Approval" },
   { id: "ws-covenants", label: "Covenants" },
   { id: "ws-proposal", label: "Proposal" },
-  { id: "ws-booking", label: "Booking" },
+  { id: "ws-booking", label: "Book & monitor" },
+  { id: "ws-collections", label: "Collections" },
 ];
-
+const FOCUS_SECTION: Record<string, string> = {
+  documents: "ws-documents", collateral: "ws-collateral", covenants: "ws-covenants", approval: "ws-approval",
+  monitor: "ws-booking", collections: "ws-collections",
+};
 const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Intake: { label: "Add facilities", anchor: "ws-facilities" },
   Documents: { label: "Attach documents", anchor: "ws-documents" },
@@ -82,100 +110,67 @@ const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Priced: { label: "Run pricing", anchor: "ws-pricing" },
   Decided: { label: "Route for decision", anchor: "ws-approval" },
 };
+const scrollToSection = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
-const OPEN_IN: { view: string; label: string }[] = [
-  { view: "risklab", label: "Risk Lab" },
-  { view: "pricinglab", label: "Pricing Lab" },
-  { view: "spreading", label: "Financial Spreading" },
-  { view: "docintel", label: "Doc Intelligence" },
-  { view: "commentary", label: "AI Commentary" },
-  { view: "docgen", label: "Doc Generation" },
-  { view: "committee", label: "Committee Room" },
-  { view: "disbursement", label: "Disbursement" },
-  { view: "cad", label: "CAD" },
-  { view: "drawingpower", label: "Drawing Power" },
-  { view: "customer360", label: "Customer-360" },
-  { view: "structuring", label: "Deal Structuring" },
-];
+// The deal STRUCTURE may only be edited pre-sanction — mirrors OriginationService.STRUCTURE_EDITABLE_STATUSES.
+const STRUCTURE_EDITABLE_STATUSES = new Set(["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
+const isStructureEditable = (status?: string) => STRUCTURE_EDITABLE_STATUSES.has((status || "").toUpperCase());
 
-const scrollToSection = (id: string) =>
-  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+// ui-contract: allow raw-vocab — no CODE_VALUE domain PERFECTION_STATUS (backend follow-up: seed it)
+const PERFECTION_STATUSES = ["NOT_PERFECTED", "IN_PROGRESS", "PERFECTED"].map((c) => ({ code: c, label: c.replace(/_/g, " ") }));
+// ui-contract: allow raw-vocab — no CODE_VALUE domain SUBLIMIT_CODE; the code → product map is the product catalogue's
+const SUBLIMIT_PRODUCTS: Record<string, string> = {
+  CC: "CASH_CREDIT", OD: "OVERDRAFT", BD: "BILL_DISCOUNTING", PCFC: "PACKING_CREDIT",
+  LC_INLAND: "LETTER_OF_CREDIT", LC_FOREIGN: "LETTER_OF_CREDIT", BG_PERF: "BANK_GUARANTEE", BG_FIN: "BANK_GUARANTEE",
+};
+// ui-contract: allow raw-vocab — no CODE_VALUE domain COLLATERAL_DOC_KIND (the extractor's own kinds)
+const COLLATERAL_DOC_KINDS = ["VALUATION_REPORT", "TITLE_DEED", "INSURANCE_POLICY", "VEHICLE_RC", "BOND_CERT", "PG_DEED"]
+  .map((k) => ({ code: k, label: k.replace(/_/g, " ") }));
 
-// The deal STRUCTURE (facilities / collaterals / sublimits) may only be edited pre-sanction —
-// mirrors OriginationService.STRUCTURE_EDITABLE_STATUSES. Past this, edits are rejected server-side
-// (409) and must go through the amendment path, so we hide the edit/delete affordances too.
-const STRUCTURE_EDITABLE_STATUSES = new Set([
-  "DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING",
-]);
-const isStructureEditable = (status?: string) =>
-  STRUCTURE_EDITABLE_STATUSES.has((status || "").toUpperCase());
+/* ------------------------------------------------------------------ screen */
 
 export default function DealWorkspace({ reference }: { reference: string }) {
-  const { actor, notify, nav, aiEnabled } = useApp();
-  // CODE_VALUE dropdowns shared across the nested forms below.
-  const facilityTypes = useCodes("FACILITY_TYPE");
-  const collateralTypes = useCodes("COLLATERAL_TYPE");
   const app = useAsync(() => origination.get(reference), [reference]);
-  const analysis = useAsync(() => origination.analysis(reference), [reference]);
-  const docs = useAsync(() => origination.docs(reference), [reference]);
-  const summary = useAsync(() => risk.summary(reference), [reference]);
-  const dec = useAsync(() => decision.latest(reference).catch(() => null), [reference]);
-  const covs = useAsync(() => decision.covenants(reference), [reference]);
-  const signals = useAsync(() => portfolio.scan(reference, actor).catch(() => [] as any[]), [reference]);
-  const facs = useAsync(() => origination.facilityViews(reference), [reference]);
-  const cols = useAsync(() => origination.collaterals(reference), [reference]);
-  const covTests = useAsync(() => decision.covenantTests(reference).catch(() => [] as any[]), [reference]);
-  const rarocHist = useAsync(() => portfolio.rarocHistory(reference).catch(() => [] as any[]), [reference]);
-  const proposalLatest = useAsync(() => decision.latestProposal(reference).catch(() => null as any), [reference]);
-  // Available CAM proposal formats for the picker (read-only). Degrades to an empty list.
-  const proposalFormats = useAsync(() => decision.proposalFormats().catch(() => [] as any[]), [reference]);
-  const [proposalFormat, setProposalFormat] = useState<string>("");
-  // Workflow instance (current lifecycle stage + SLA). Chrome only — degrades
-  // silently (renders nothing) when the engine errors or has no instance.
-  const wfView = useAsync(() => workflow.view(reference).catch(() => null as WorkflowView | null), [reference]);
+  const section = useFocus("section");
+  return (
+    <div className="grid">
+      <PageHeader lanes={["ai", "human", "det", "source"]} context="deal"
+        actions={<NavLink to="deals" kind="button" withoutDeal>Pipeline</NavLink>} />
+      <AsyncState q={app} what={`deal ${reference}`} notFoundIsEmpty
+        empty={{ title: `Deal ${reference} not found`, sub: "Pick another deal in the Deal picker above.", action: <NavLink to="deals" kind="button" withoutDeal>Open the pipeline</NavLink> }}>
+        {(a) => <WorkspaceBody reference={reference} a={a} reloadApp={app.reload} section={section} />}
+      </AsyncState>
+    </div>
+  );
+}
 
-  const reload = () => { app.reload(); analysis.reload(); docs.reload(); summary.reload(); dec.reload(); covs.reload();
-    facs.reload(); cols.reload(); covTests.reload(); rarocHist.reload(); proposalLatest.reload(); };
-  const run = async (fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); }
+function WorkspaceBody({ reference, a, reloadApp, section }: {
+  reference: string; a: any; reloadApp: () => void; section?: string;
+}) {
+  const analysis = useMaybe(() => origination.analysis(reference), [reference]);
+  const docs = useAsync<any[]>(() => origination.docs(reference), [reference]);
+  const summary = useAsync<any>(() => risk.summary(reference), [reference]);
+  const dec = useMaybe(() => decision.latest(reference), [reference]);
+  const covs = useAsync<any[]>(() => decision.covenants(reference), [reference]);
+  const facs = useAsync<any[]>(() => origination.facilityViews(reference), [reference]);
+  const cols = useAsync<any[]>(() => origination.collaterals(reference), [reference]);
+  const revals = useAsync<Revaluation[]>(() => origination.colRevaluations(reference), [reference]);
+  const wfView = useMaybe<WorkflowView>(() => workflow.view(reference), [reference]);
+
+  const reload = () => {
+    reloadApp(); analysis.reload(); docs.reload(); summary.reload(); dec.reload(); covs.reload();
+    facs.reload(); cols.reload(); revals.reload();
   };
 
-  /**
-   * Score / RE-score. Same notify+reload shape as `run`, except the message is built from the
-   * ANSWER: a re-score sets the grade of record from the model again, so it WITHDRAWS every
-   * CONFIRMED (maker-checker'd) rating modifier on the deal — parent / government / guarantee
-   * support uplift two named humans had signed off. The server reports what it withdrew on the
-   * rating's own provenance (`scoreBreakdown.supersededModifiers`, mirrored by a
-   * RATING_MODIFIER_SUPERSEDED audit event); this is the one place the human who pressed the button
-   * is standing, so the loss is said out loud here instead of only being discoverable afterwards.
-   * Nothing is blocked — the re-score has already happened; this is the receipt.
-   */
-  const rateDeal = async () => {
-    try {
-      const r: any = await risk.rate(reference, actor);
-      const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
-      if (w) notify(`Rating produced — ${w}`, true);
-      else notify("Rating produced");
-      reload();
-    } catch (e: any) { notify(e.message, true); }
-  };
-
-  const a = app.data, an = analysis.data, sum = summary.data, d = dec.data;
+  const an: any = analysis.data, sum = summary.data, d: any = dec.data;
   const rating = sum?.rating, capital = sum?.capital, pricing = sum?.pricing;
-
-  // CAM proposal format picker: default to the deal segment's format (else STANDARD); the user may
-  // pick another. The chosen code is passed to generate — STANDARD stays byte-identical to today.
-  const fmtList = (proposalFormats.data || []) as any[];
-  const segFmtDefault =
-    fmtList.find((f) => f.segment && a?.segment && String(f.segment).toUpperCase() === String(a.segment).toUpperCase())?.code
-    || "STANDARD";
-  const chosenFormat = proposalFormat || segFmtDefault;
+  const editable = isStructureEditable(a.status);
 
   const steps = [
-    { k: "Intake", done: !!a },
+    { k: "Intake", done: true },
     { k: "Documents", done: (docs.data || []).length > 0 },
     { k: "Spread", done: (an?.periods || []).length > 0 },
-    { k: "Confirmed", done: !!a?.spreadConfirmed },
+    { k: "Confirmed", done: !!a.spreadConfirmed },
     { k: "Rated", done: !!rating },
     { k: "Capital", done: !!capital },
     { k: "Priced", done: !!pricing },
@@ -184,1245 +179,1334 @@ export default function DealWorkspace({ reference }: { reference: string }) {
   const nextStep = steps.find((s) => !s.done);
   const nextAction = nextStep ? NEXT_ACTION[nextStep.k] : undefined;
 
-  const wfInst = wfView.data?.instance;
-  const wfStage = wfInst ? (wfView.data?.stages || []).find((s) => s.stageKey === wfInst.currentStageKey) : undefined;
-
-  if (app.loading) return <div className="loading">Loading deal…</div>;
-  if (!a) return <Card title="Not found"><div className="muted">No application {reference}.</div></Card>;
-  const latest = an?.periods?.[0];
+  // useFocus("section") — scroll once the case file has rendered.
+  const scrolled = useRef<string | null>(null);
+  useEffect(() => {
+    const id = section ? FOCUS_SECTION[section] : undefined;
+    if (!id || scrolled.current === section) return;
+    scrolled.current = section ?? null;
+    const t = window.setTimeout(() => scrollToSection(id), 120);
+    return () => window.clearTimeout(t);
+  }, [section]);
 
   return (
-    <div className="grid">
-      <Card title={`${a.counterpartyName}`} sub={`${a.reference} · ${a.facilityType} · ${fmt.money(a.requestedAmount, a.currency)} · ${a.segment} · ${a.jurisdiction}`}
-        right={<span className="inline" style={{ gap: 8 }}>{rating && <CalibrationChip rating={rating} compact />}<Badge kind={statusTone(a.status)}>{a.status}</Badge></span>}>
-        {wfInst && (
-          <div className="ws-workflow-strip">
-            <span className="wsw-label">Workflow</span>
-            <b className="mono">{wfInst.currentStageKey || wfInst.status}</b>
-            {wfStage && <span className="wsw-stage">{wfStage.label}</span>}
-            {wfStage && (
-              <Badge kind={wfStage.status === "COMPLETE" ? "ok" : wfStage.status === "BLOCKED" ? "warn" : "info"}>
-                {wfStage.status}
-              </Badge>
-            )}
-            {wfStage?.slaBreached
-              ? <Badge kind="bad">SLA BREACHED</Badge>
-              : wfStage?.slaDueAt
-                ? <span className="wsw-sla">SLA due {fmt.dateTime(wfStage.slaDueAt)}</span>
-                : null}
-          </div>
-        )}
-        <div className="pill-steps">
-          {steps.map((s) => (
-            <span key={s.k} className={`step ${s.done ? "done" : ""}${nextStep?.k === s.k ? " active" : ""}`}>
-              {s.done ? "✓ " : ""}{s.k}
-            </span>
-          ))}
-          {nextAction && (
-            <button className="ws-next-cta" onClick={() => scrollToSection(nextAction.anchor)}
-              title="Jump to the section that clears this step">
-              Next: {nextAction.label} ↓
-            </button>
-          )}
-        </div>
-        <div className="ws-links">
-          <span className="ws-links-label">Open in</span>
-          {OPEN_IN.filter((l) => isNavEnabled(l.view, aiEnabled)).map((l) => (
-            <button key={l.view} className="ws-link-chip" onClick={() => nav(l.view, reference)}>{l.label}</button>
-          ))}
-        </div>
-        <Button kind="subtle" onClick={() => nav("deals")}>← Back to pipeline</Button>
-      </Card>
+    <>
+      <LifecycleCard reference={reference} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
 
-      {/* Section jump-list — sticky, plain anchors into the case file */}
       <nav className="ws-jumpbar" aria-label="Deal sections">
         {WS_SECTIONS.map((s) => (
-          <button key={s.id} className="ws-jump-chip" onClick={() => scrollToSection(s.id)}>{s.label}</button>
+          <Button key={s.id} size="sm" kind="subtle" onClick={() => scrollToSection(s.id)}>{s.label}</Button>
         ))}
       </nav>
+      {section && !FOCUS_SECTION[section] && <Notice kind="warn">Section “{section}” not found on the Deal Workspace.</Notice>}
 
-      {/* Facilities proposed */}
       <section id="ws-facilities" className="ws-anchor">
-      <Card title="Facilities proposed · sublimits · interchangeability"
-        sub="An application can propose multiple facilities; each facility may carry sublimits (CC · LC · BG · PCFC …) with optional interchangeability groups. Sublimits in the same group share a combined cap — utilisation may move freely within. Cap overflow is enforced server-side."
-        right={<AddFacilityButton reference={reference} onAdded={facs.reload} />}>
-        <FacilitiesTable facs={facs.data || []} onChange={() => { facs.reload(); reload(); }} />
-      </Card>
+        <FacilitiesCard reference={reference} deal={a} q={facs} editable={editable} onChange={() => { facs.reload(); reloadApp(); }} />
       </section>
 
-      {/* Collateral */}
       <section id="ws-collateral" className="ws-anchor">
-      <Card title="Collateral and security"
-        sub="First-class collateral items: type, market value, supervisory haircut, perfection status. Effective cover after haircut feeds the capital projection."
-        right={<AddCollateralButton reference={reference} facilities={facs.data || []} onAdded={cols.reload} />}>
-        <CollateralsTable cols={cols.data || []} onChange={() => { cols.reload(); reload(); }} />
-      </Card>
+        <CollateralCard reference={reference} deal={a} q={cols} facilities={facs.data ?? []} revals={revals.data ?? []}
+          editable={editable} onChange={() => { cols.reload(); revals.reload(); }} />
       </section>
 
-      {/* Collateral intelligence: type-aware extraction + LTV revaluation + charge-Excel */}
-      <CollateralIntelBlock reference={reference} cols={cols.data || []} onChange={cols.reload} />
+      <CollateralIntelBlock reference={reference} deal={a} cols={cols.data ?? []} revals={revals}
+        onChange={() => { cols.reload(); revals.reload(); }} />
 
-      {/* Documents */}
       <section id="ws-documents" className="ws-anchor">
-      <Card title="Documents" sub="AI classification with confidence; low-confidence routed to human review (PRD §3).">
-        <div className="btnrow" style={{ marginBottom: 10 }}>
-          <Button kind="ghost" onClick={() => run(() => origination.uploadDoc(reference, { fileName: "audited_financials_FY24.pdf" }, actor), "Uploaded financials")}>+ Upload financials</Button>
-          <Button kind="ghost" onClick={() => run(() => origination.uploadDoc(reference, { fileName: "MOA_AOA.pdf" }, actor), "Uploaded MOA/AOA")}>+ Upload MOA/AOA</Button>
-          <Button kind="ghost" onClick={() => run(() => origination.uploadDoc(reference, { fileName: "misc_scan.pdf" }, actor), "Uploaded misc")}>+ Upload low-confidence doc</Button>
+        <div className="stack">
+          <DocumentsCard reference={reference} q={docs} />
+          <InboundMailCard reference={reference} onAccepted={docs.reload} />
         </div>
-        {(docs.data || []).length > 0 && (
-          <table><thead><tr><th>File</th><th>Classified</th><th className="num">Confidence</th><th>Routing</th></tr></thead>
-            <tbody>{docs.data!.map((doc: any) => (
-              <tr key={doc.id}><td>{doc.fileName}</td><td><span className="mono">{doc.classifiedType}</span></td>
-                <td className="num">{fmt.pct(doc.classificationConfidence, 0)}</td>
-                <td>{doc.needsReview ? <Badge kind="warn">review queue</Badge> : <Badge kind="ok">auto-routed</Badge>}</td></tr>
-            ))}</tbody></table>
-        )}
-      </Card>
       </section>
 
-      {/* Spreading */}
       <section id="ws-spreading" className="ws-anchor">
-      <Card title="Financial spreading" sub="Canonical chart with figure-level provenance; derived lines computed; analyst overrides retained (PRD §4)."
-        right={<div className="btnrow">
-          <Button kind="ghost" onClick={() => run(() => origination.spread(reference, SAMPLE_PERIODS, actor), "Spread generated")}>Auto-spread sample financials</Button>
-          <Button disabled={!an?.periods?.length || a.spreadConfirmed}
-            onClick={() => run(() => origination.confirmSpread(reference, actor), "Spread confirmed")}>Confirm spread</Button>
-        </div>}>
-        {!latest ? <div className="muted">No spread yet — auto-spread the sample financials.</div> : (
-          <>
-            {a.spreadConfirmed ? <Badge kind="ok">Confirmed — may feed rating/capital/pricing</Badge>
-              : <div className="gate">HITL gate: a SECOND human must confirm the spread before it feeds rating — the
-                analyst who entered it (or overrode a cell on it) is refused, maker ≠ checker. Switch the actor
-                selector to the checker. A material override re-opens this gate.</div>}
-            {an.benchmarkFlags?.length > 0 && <div className="alert err" style={{ marginTop: 10 }}>{an.benchmarkFlags.join(" · ")}</div>}
-            <div className="grid cols-2" style={{ marginTop: 12 }}>
-              <div>
-                <h4>{latest.label} canonical spread</h4>
-                <table><thead><tr><th>Line</th><th className="num">Value</th><th>Source</th></tr></thead>
-                  <tbody>{latest.lines.map((c: any) => (
-                    <tr key={c.id}>
-                      <td>{c.label}{c.derived && <small className="prov"> · derived</small>}</td>
-                      <td className="num">
-                        {c.derived ? fmt.money(c.value, "") : (
-                          <input style={{ width: 130, textAlign: "right", padding: "3px 6px" }} defaultValue={c.value}
-                            onBlur={(e) => {
-                              const v = +e.target.value;
-                              if (v === c.value) return;
-                              const apply = (reason?: string) => origination.override(c.id, { value: v, reason }, actor);
-                              apply().then(() => { notify("Override applied"); reload(); })
-                                .catch((err) => {
-                                  if (String(err.message).includes("requires a reason")) {
-                                    const r = window.prompt("Material override — reason required:");
-                                    if (r) apply(r).then(() => { notify("Material override applied — re-confirmation required"); reload(); }).catch((e2) => notify(e2.message, true));
-                                  } else notify(err.message, true);
-                                });
-                            }} />
-                        )}
-                      </td>
-                      <td>{c.overridden ? <Badge kind={c.materialOverride ? "bad" : "info"}>{c.materialOverride ? "material override" : "override"}</Badge>
-                        : c.derived ? <span className="muted">—</span> : <small className="prov">{c.sourceDocument} {c.sourcePage}</small>}</td>
-                    </tr>
-                  ))}</tbody></table>
-              </div>
-              <div>
-                <h4>Ratios &amp; trends</h4>
-                <div className="kv">
-                  {Object.entries(latest.ratios).map(([k, v]: any) => (
-                    <>
-                      <div className="k" key={k + "k"}>{k}</div>
-                      <div className="v" key={k + "v"}>{k.includes("MARGIN") || k.includes("ROE") || k.includes("RETURN") ? fmt.pct(v as number, 1) : fmt.num(v as number, 2)}</div>
-                    </>
-                  ))}
-                </div>
-                {an.trends && Object.keys(an.trends).length > 0 && (
-                  <><h4 style={{ marginTop: 12 }}>YoY</h4><div className="kv">
-                    {Object.entries(an.trends).map(([k, v]: any) => (<Fragment key={k}><div className="k">{k}</div><div className="v">{fmt.pct(v as number, 1)}</div></Fragment>))}
-                  </div></>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </Card>
+        <SpreadingCard reference={reference} deal={a} q={analysis} onChange={reload} />
       </section>
 
-      {/* Rating */}
       <section id="ws-rating" className="ws-anchor">
-      <Card title="Risk rating" sub="Scorecard PD/LGD/EAD with per-factor contributions; overrides are notch-limited and logged (PRD §5)."
-        right={<Button disabled={!a.spreadConfirmed} onClick={rateDeal}>{rating ? "Re-rate" : "Rate"}</Button>}>
-        {!rating ? <div className="muted">{a.spreadConfirmed ? "Rate the deal." : "Confirm the spread first."}</div> : (
-          <div className="grid cols-2">
-            <div>
-              <div className="inline" style={{ gap: 16 }}>
-                <div><div className="muted">Model</div><GradeBadge grade={rating.modelGrade} /></div>
-                <div><div className="muted">Final</div><GradeBadge grade={rating.finalGrade} /></div>
-                <div><div className="muted">Score</div><b>{fmt.num(rating.modelScore, 1)}</b></div>
-                <div><div className="muted">Status</div>{rating.confirmed ? <Badge kind="ok">confirmed</Badge> : <Badge kind="warn">unconfirmed</Badge>}</div>
-              </div>
-              <div className="kv" style={{ marginTop: 12 }}>
-                <div className="k">PD</div><div className="v">{fmt.pct(rating.pd, 2)}</div>
-                <div className="k">LGD</div><div className="v">{fmt.pct(rating.lgd, 0)}</div>
-                <div className="k">EAD</div><div className="v">{fmt.money(rating.ead, "")}</div>
-                <div className="k">Calibration</div><div className="v"><CalibrationChip rating={rating} /></div>
-                {rating.overridden && <><div className="k">Override</div><div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div></>}
-              </div>
-              <div className="gate" style={{ marginTop: 10 }}>HITL gate: analyst proposes, approver confirms. Every override feeds the model-monitoring override-rate signal.</div>
-              <div className="btnrow">
-                <Button kind="ghost" disabled={rating.confirmed} onClick={() => run(() => risk.confirmRating(reference, actor), "Rating confirmed")}>Confirm rating</Button>
-              </div>
-              <OverrideForm reference={reference} onDone={reload} />
-            </div>
-            <div>
-              <h4>Factor contributions</h4>
-              {rating.scoreBreakdown?.factors && (
-                <table><thead><tr><th>Factor</th><th className="num">Value</th><th className="num">Score</th><th className="num">Contrib.</th></tr></thead>
-                  <tbody>{Object.entries(rating.scoreBreakdown.factors).map(([k, f]: any) => (
-                    <tr key={k}><td>{k}</td><td className="num">{fmt.num(f.value, 2)}</td><td className="num">{fmt.num(f.score, 0)}</td><td className="num">{fmt.num(f.contribution, 1)}</td></tr>
-                  ))}</tbody></table>
-              )}
-            </div>
-          </div>
-        )}
-      </Card>
+        <RatingCard reference={reference} deal={a} summary={summary} onChange={reload} />
       </section>
 
-      {/* Capital */}
       <section id="ws-capital" className="ws-anchor">
-      <Card title="Capital projection (for RAROC)" sub="Internal projection used to drive RAROC pricing — the bank's capital engine remains the system of record. Deterministic, every figure traces to inputs + rule-pack version."
-        right={<Button disabled={!rating} onClick={() => run(() => risk.capital(reference, actor), "Capital computed")}>{capital ? "Recompute" : "Compute capital"}</Button>}>
-        {!capital ? <div className="muted">Rate the deal, then compute capital.</div> : <CapitalView reference={reference} capital={capital} />}
-      </Card>
+        <CapitalCard reference={reference} deal={a} rating={rating} capital={capital} onChange={reload} />
       </section>
 
-      {/* Why this rating — unified Explainable-AI view over the existing rating
-          factor contributions + the grounded capital/explain narrative. Advisory. */}
       {rating && <WhyThisRatingCard reference={reference} rating={rating} capital={capital} />}
 
-      {/* Pricing */}
       <section id="ws-pricing" className="ws-anchor">
-      <Card title="RAROC pricing" sub="Risk-adjusted price — advisory only; below-hurdle flagged for escalation (PRD §7)."
-        right={<Button disabled={!capital} onClick={() => run(() => risk.pricing(reference, actor), "Pricing computed")}>{pricing ? "Reprice" : "Compute price"}</Button>}>
-        {!pricing ? <div className="muted">Compute capital first.</div> : (
-          <div className="inline" style={{ gap: 24 }}>
-            <div><div className="muted">Recommended rate</div><div className="stat"><b style={{ fontSize: 22 }}>{fmt.pct(pricing.recommendedRate, 2)}</b></div></div>
-            <div><div className="muted">RAROC</div><div className="stat"><b style={{ fontSize: 22 }}>{fmt.pct(pricing.raroc, 1)}</b></div></div>
-            <div><div className="muted">Hurdle</div><div>{fmt.pct(pricing.hurdleRaroc, 1)}</div></div>
-            <div>{pricing.belowHurdle ? <Badge kind="bad">BELOW HURDLE — escalate</Badge> : <Badge kind="ok">clears hurdle</Badge>}</div>
-            <div className="muted">EL {fmt.money(pricing.expectedLoss, "")} · capital {fmt.money(pricing.capitalCharge, "")}</div>
-          </div>
-        )}
-      </Card>
+        <PricingCard reference={reference} deal={a} capital={capital} pricing={pricing} onChange={reload} />
       </section>
 
-      {/* Approval */}
       <section id="ws-approval" className="ws-anchor">
-      <Card title="Approval workflow" sub="DoA routing on amount × rating × deviations; the decision is a named human action — AI never approves (PRD §8)."
-        right={<Button disabled={!pricing || !rating?.confirmed} onClick={() => run(() => decision.route(reference, actor), "Routed for approval")}>{d ? "Re-route" : "Route for approval"}</Button>}>
-        <CovenantsBlock reference={reference} grade={rating?.finalGrade} covs={covs.data || []} onChange={() => covs.reload()} />
-        {d && (
-          <>
-            <div className="flexbetween" style={{ marginTop: 14 }}>
-              <div>Requires <Badge kind="warn">{d.requiredAuthority}</Badge>{d.status === "DECIDED" && <> · <Badge kind={statusTone(d.outcome)}>{d.outcome}</Badge> by {d.decidedBy}</>}</div>
-            </div>
-            {d.deviations?.length > 0 && <div className="alert err" style={{ marginTop: 8 }}>Deviations: {d.deviations.join(" · ")}</div>}
-            <CommitteeNote reference={reference} />
-            {d.status !== "DECIDED" && <DecideForm reference={reference} required={d.requiredAuthority} onDone={reload} />}
-            {d.status === "DECIDED" && d.conditions?.length > 0 && (
-              <div style={{ marginTop: 10 }}><b>Conditions:</b><ul>{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul></div>
-            )}
-          </>
-        )}
-      </Card>
+        <ApprovalCard reference={reference} rating={rating} pricing={pricing} dec={dec} covs={covs} onChange={reload} />
       </section>
 
-      {/* Covenant testing history */}
       <section id="ws-covenants" className="ws-anchor">
-      <Card title="Covenant testing"
-        sub="Tests every active covenant against the latest spread ratios; observations persisted to history (PRD §7 sample covenant rule, §11 monitoring)."
-        right={<Button kind="subtle" disabled={!(covs.data || []).length}
-          onClick={() => run(() => decision.testCovenants(reference, actor), "Covenants tested")}>Run covenant tests</Button>}>
-        {(covTests.data || []).length === 0 ? <div className="muted">No tests yet — set up covenants and run a test.</div> : (
-          <div className="table-scroll">
-          <table><thead><tr><th>When</th><th>Metric</th><th>Test</th><th className="num">Observed</th><th>Pass</th><th>Severity</th></tr></thead>
-            <tbody>{covTests.data!.slice(0, 12).map((t: any) => (
-              <tr key={t.id}>
-                <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(t.testedAt)}</td>
-                <td>{t.metric}</td><td className="mono">{t.operator} {t.threshold}</td>
-                <td className="num">{fmt.num(t.observed, 2)}</td>
-                <td>{t.passed ? <Badge kind="ok">pass</Badge> : <Badge kind="bad">breach</Badge>}</td>
-                <td><Badge kind={t.breachSeverity === "CRITICAL" ? "bad" : t.breachSeverity === "MAJOR" ? "warn" : "info"}>{t.breachSeverity}</Badge></td>
-              </tr>))}</tbody></table>
-          </div>
-        )}
-      </Card>
-
-      {/* Covenant intelligence: extract from CP free text + assess compliance certificate */}
-      <CovenantIntelBlock reference={reference} onConfirmed={() => covs.reload()} />
-
-      {/* Covenant tracking workflow */}
-      <CovenantTrackingBlock reference={reference} />
+        <div className="stack">
+          <CovenantTestingCard reference={reference} hasCovenants={(covs.data || []).length > 0} />
+          <CovenantIntelBlock reference={reference} onConfirmed={covs.reload} />
+          <CovenantScheduleSummary reference={reference} />
+        </div>
       </section>
 
-      {/* Credit proposal */}
       <section id="ws-proposal" className="ws-anchor">
-      <Card title="Credit proposal"
-        sub="A formal committee memo grounded in this deal's data — every figure quoted from the engines, section-to-source citations stored (PRD §8 US-8.3, §13). Pick a CAM format to reshape the section layout; the figures are unchanged (a format is a rendering, not a figure source)."
-        right={
-          <div className="btnrow">
-            <select value={chosenFormat} onChange={(e) => setProposalFormat(e.target.value)} title="CAM format" style={{ maxWidth: 220 }}>
-              {fmtList.length === 0 && <option value="STANDARD">Standard universal CAM</option>}
-              {fmtList.map((f) => (
-                <option key={f.code} value={f.code}>{(f.label || f.code)}{f.code === segFmtDefault ? " · default" : ""}</option>
-              ))}
-            </select>
-            <Button onClick={() => run(() => decision.generateProposal(reference, actor, chosenFormat), "Proposal generated")}>{proposalLatest.data ? "Re-generate" : "Generate proposal"}</Button>
-          </div>
-        }>
-        {!proposalLatest.data ? <div className="muted">No proposal yet.</div> : (
-          <>
-            <div className="btnrow" style={{ marginBottom: 10 }}>
-              <Badge kind="info">v{proposalLatest.data.version}</Badge>
-              {proposalLatest.data.format && <Badge kind="info">CAM · {proposalLatest.data.format}</Badge>}
-              <small className="prov">Generated {fmt.dateTime(proposalLatest.data.generatedAt)} by {proposalLatest.data.generatedBy}</small>
-            </div>
-            <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 10, padding: 16, maxHeight: 460, overflow: "auto", fontSize: 13 }}
-              dangerouslySetInnerHTML={{ __html: proposalLatest.data.html }} />
-            <div style={{ marginTop: 10 }}>
-              <small className="prov">Citations:</small>
-              <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                {Object.entries(proposalLatest.data.citations || {}).map(([k, v]: any) => (
-                  <li key={k}><small className="prov"><span className="mono">{k}</span> — {String(v)}</small></li>
-                ))}
-              </ul>
-            </div>
-          </>
-        )}
-      </Card>
+        <ProposalCard reference={reference} deal={a} />
       </section>
 
-      {/* RAROC tracking */}
-      <Card title="Projected vs actual RAROC"
-        sub="The bank's capital engine remains the system of record; here we close the loop on pricing — projected at booking, actual recomputed from realised conduct, variance feeds model-fit governance (PRD §7, §11).">
-        <RarocBlock reference={reference} history={rarocHist.data || []} onChange={rarocHist.reload} />
-      </Card>
+      <RarocCard reference={reference} deal={a} />
 
-      {/* Book & monitor */}
       <section id="ws-booking" className="ws-anchor">
-      <Card title="Book, provision & monitor" sub="ECL/IRAC provisioning, EWS — all human-gated for staging/remediation (PRD §11–12).">
-        <BookBlock reference={reference} decided={d?.status === "DECIDED"} onChange={reload} signals={signals} />
-      </Card>
+        <BookCard reference={reference} deal={a} decided={d?.status === "DECIDED"} />
       </section>
 
-      {/* Copilot, scoped to this deal */}
-      <Card title="Ask Credit Intel about this deal" sub="Scoped to your role, grounded in this deal's data, non-binding (PRD §6.6).">
+      <section id="ws-collections" className="ws-anchor">
+        <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} />
+      </section>
+
+      <Card title="Ask Credit Intel about this deal" sub="Scoped to your role, grounded in this deal's data, non-binding.">
         <CopilotPanel reference={reference} compact />
       </Card>
-    </div>
+    </>
   );
-
-  function OverrideForm({ reference, onDone }: { reference: string; onDone: () => void }) {
-    const [open, setOpen] = useState(false);
-    const [g, setG] = useState("BBB"); const [rc, setRc] = useState(FALLBACK_REASON); const [note, setNote] = useState("");
-    if (!open) return <Button kind="subtle" onClick={() => setOpen(true)}>Override rating…</Button>;
-    // No "acting as role" picker — the server resolves the notch authority from the acting
-    // identity's OWN ACTOR_ROLE roles (a request-body role is never a grant), and the OVERRIDE_ROLE
-    // master (not a hardcoded list) defines each role's ceiling. Deep-link to Risk Lab for the
-    // full override surface (read-only authority display + notch-limit preview).
-    return (
-      <div className="card" style={{ marginTop: 10, background: "#fbfaff" }}>
-        <div className="grid cols-2">
-          <Field label="Proposed grade"><CodeSelect domain="GRADE_SCALE" value={g} onChange={setG} /></Field>
-          <Field label="Reason code"><CodeSelect domain="OVERRIDE_REASON" value={rc} onChange={setRc} /></Field>
-          <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-        </div>
-        <div className="btnrow">
-          <Button onClick={async () => {
-            try {
-              const r: any = await risk.overrideRating(reference, { proposedGrade: g, reasonCode: rc, note }, actor);
-              const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers);
-              if (w) notify(`Override applied — ${w}`, true);
-              else notify("Override applied");
-              setOpen(false); onDone();
-            } catch (e: any) { notify(e.message, true); }
-          }}>Apply override</Button>
-          <Button kind="subtle" onClick={() => setOpen(false)}>Cancel</Button>
-        </div>
-        <small className="prov">Notch authority is resolved from your role (OVERRIDE_ROLE master) and enforced server-side; an over-limit override is rejected and must be escalated.</small>
-      </div>
-    );
-  }
-
-  function CapitalView({ reference, capital }: { reference: string; capital: any }) {
-    const expl = useAsync(() => risk.explainCapital(reference), [reference, capital.id]);
-    return (
-      <div className="grid cols-2">
-        <div>
-          <div className="grid cols-2">
-            <div className="stat card"><div className="label">RWA</div><div className="value">{fmt.money(capital.rwa, "")}</div></div>
-            <div className="stat card"><div className="label">Capital required</div><div className="value">{fmt.money(capital.capitalRequired, "")}</div></div>
-          </div>
-          <div className="kv" style={{ marginTop: 12 }}>
-            <div className="k">Exposure class</div><div className="v">{capital.exposureClass}</div>
-            <div className="k">Applied risk weight</div><div className="v">{fmt.pct(capital.appliedRiskWeight, 0)}</div>
-            <div className="k">CRM secured portion</div><div className="v">{fmt.money(capital.securedPortion, "")}</div>
-            <div className="k">DD uplift applied</div><div className="v">{String(capital.dueDiligenceUpliftApplied)}</div>
-            <div className="k">Rule pack</div><div className="v mono">{capital.capitalPackCode} v{capital.capitalPackVersion}</div>
-          </div>
-          {expl.data && <div className="gate" style={{ marginTop: 10 }}>AI explanation (grounded, quotes engine values): {expl.data.explanation}</div>}
-        </div>
-        <div><h4>Computation trace</h4><TraceView trace={capital.trace} /></div>
-      </div>
-    );
-  }
-
-  /** Renders the deterministic capital computation trace as a readable key/value table (was a raw
-   *  JSON dump). Nested objects/arrays are flattened to a compact one-line summary per row. */
-  function TraceView({ trace }: { trace: any }) {
-    const entries = Object.entries(trace || {});
-    if (entries.length === 0) return <div className="muted">No trace available.</div>;
-    return (
-      <div className="kv">
-        {entries.map(([k, v]) => (
-          <Fragment key={k}>
-            <div className="k">{labelizeKey(k)}</div>
-            <div className="v mono">{formatTraceValue(v)}</div>
-          </Fragment>
-        ))}
-      </div>
-    );
-  }
-
-  /**
-   * Compact "Why this rating" — the same Explainable-AI panel used on Risk Lab, here
-   * surfaced next to the rating/capital cards. It reads the EXISTING advisory endpoints
-   * (rating scoreBreakdown factors + the grounded capital/explain narrative) and never
-   * moves an authoritative figure — presentation only.
-   */
-  function WhyThisRatingCard({ reference, rating, capital }: { reference: string; rating: any; capital: any }) {
-    const expl = useAsync(() => risk.explainCapital(reference).catch(() => null), [reference, capital?.id]);
-    const factors: Record<string, any> = rating?.scoreBreakdown?.factors ?? {};
-    const ratingFactors: XaiFactor[] = Object.entries(factors).map(([k, f]: [string, any]) => ({
-      label: k,
-      value: fmt.num(f.value, 2),
-      subScore: fmt.num(f.score, 0),
-      contribution: fmt.num(f.contribution, 1),
-    }));
-    const methodBits = ["Deterministic scorecard PD/LGD/EAD"];
-    if (capital?.capitalPackCode) methodBits.push(`capital pack ${capital.capitalPackCode} v${capital.capitalPackVersion}`);
-    return (
-      <ExplainCard
-        title="Why this rating"
-        subtitle={`Model ${rating.modelGrade ?? "—"} → final ${rating.finalGrade ?? "—"} · PD ${fmt.pct(rating.pd, 2)}`}
-        compact
-        right={<GradeBadge grade={rating.finalGrade} />}
-        explanation={{
-          summary: expl.data?.explanation
-            ? <><b>Capital:</b> {expl.data.explanation}</>
-            : undefined,
-          factors: ratingFactors,
-          factorHeaders: { factor: "Factor", value: "Value", subScore: "Score", contribution: "Contribution" },
-          method: methodBits.join(" · "),
-        }}
-      />
-    );
-  }
-
-  function CommitteeNote({ reference }: { reference: string }) {
-    const [note, setNote] = useState<string | null>(null);
-    return (
-      <div style={{ marginTop: 10 }}>
-        {/* NOT "(AI)". DecisionService injects no LlmClient at all, so the whole note is a
-           String.formatted template: the claim is false on every deployment, not merely on the
-           provider=none default. The note's own first line already says no model was called, so
-           the button contradicted the output it produces. */}
-        <Button kind="subtle" onClick={() => decision.committeeNote(reference).then((r) => setNote(r.draft)).catch((e) => notify(e.message, true))}>Draft committee note</Button>
-        {note && <pre className="trace" style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>{note}</pre>}
-      </div>
-    );
-  }
-
-  function CovenantsBlock({ reference, grade, covs, onChange }: { reference: string; grade?: string; covs: any[]; onChange: () => void }) {
-    const addSuggested = async () => {
-      try {
-        const sugg = await decision.suggest(grade || "BBB");
-        for (const s of sugg) await decision.addCovenant(reference, s, actor);
-        notify(`Added ${sugg.length} covenants`); onChange();
-      } catch (e: any) { notify(e.message, true); }
-    };
-    return (
-      <div>
-        <div className="flexbetween"><h4>Covenants</h4><Button kind="subtle" onClick={addSuggested}>+ Add library-suggested covenants</Button></div>
-        {covs.length > 0 ? (
-          <table><thead><tr><th>Metric</th><th>Test</th><th>Freq</th><th>Severity</th></tr></thead>
-            <tbody>{covs.map((c) => (
-              <tr key={c.id}><td>{c.metric}</td><td className="mono">{c.operator} {c.threshold}</td><td>{c.testFrequency}</td>
-                <td><Badge kind={c.breachSeverity === "CRITICAL" ? "bad" : c.breachSeverity === "MAJOR" ? "warn" : "info"}>{c.breachSeverity}</Badge></td></tr>
-            ))}</tbody></table>
-        ) : <div className="muted">No covenants yet.</div>}
-      </div>
-    );
-  }
-
-  function DecideForm({ reference, required, onDone }: { reference: string; required: string; onDone: () => void }) {
-    const [outcome, setOutcome] = useState("CONDITIONAL_APPROVE");
-    const [conds, setConds] = useState("Maintain DSCR >= 1.25x\nCharge over plant & machinery");
-    const [rationale, setRationale] = useState("Strong coverage and collateral; standard conditions.");
-    return (
-      <div className="card" style={{ marginTop: 12, background: "#fbfaff" }}>
-        <div className="gate">Named human decision required at {required} authority. AI cannot approve.</div>
-        <div className="grid cols-2">
-          <Field label="Outcome"><CodeSelect domain="DECISION_OUTCOME" value={outcome} onChange={setOutcome} /></Field>
-          <Field label="Your authority (acting as decider)"><input value={required} disabled /></Field>
-        </div>
-        <Field label="Conditions (one per line)"><textarea rows={2} value={conds} onChange={(e) => setConds(e.target.value)} /></Field>
-        <Field label="Rationale"><input value={rationale} onChange={(e) => setRationale(e.target.value)} /></Field>
-        <Button onClick={() => run(() => decision.decide(reference, {
-          outcome, role: required, rationale, conditions: conds.split("\n").map((s) => s.trim()).filter(Boolean),
-        }, actor), "Decision recorded").then(onDone)}>Record decision</Button>
-      </div>
-    );
-  }
-
-  function BookBlock({ reference, decided, onChange, signals }: { reference: string; decided: boolean; onChange: () => void; signals: any }) {
-    const [dpd, setDpd] = useState(0);
-    const [ecl, setEcl] = useState<any>(null);
-    const [exp, setExp] = useState<any>(null);
-    const book = async () => {
-      try { const e = await portfolio.register(reference, dpd, actor); setExp(e); notify("Exposure booked"); onChange(); } catch (e: any) { notify(e.message, true); }
-    };
-    const computeEcl = async () => {
-      try { const r = await portfolio.ecl(reference, actor); setEcl(r); notify(`ECL ${fmt.money(r.reportedProvision, "")}`); } catch (e: any) { notify(e.message, true); }
-    };
-    return (
-      <div className="grid cols-2">
-        <div>
-          <div className="inline">
-            <Field label="Days past due (conduct)"><input type="number" value={dpd} onChange={(e) => setDpd(+e.target.value)} style={{ width: 120 }} /></Field>
-            <Button disabled={!decided} onClick={book}>Book exposure</Button>
-            <Button kind="ghost" disabled={!exp} onClick={computeEcl}>Compute ECL</Button>
-            <Button kind="subtle" onClick={() => signals.reload()}>Run EWS scan</Button>
-          </div>
-          {!decided && <div className="muted">Record a decision before booking.</div>}
-          {ecl && (
-            <div className="kv" style={{ marginTop: 10 }}>
-              <div className="k">Stage</div><div className="v"><Badge kind={ecl.stage === "STAGE_3" ? "bad" : ecl.stage === "STAGE_2" ? "warn" : "ok"}>{ecl.stage}</Badge></div>
-              <div className="k">ECL (IFRS 9)</div><div className="v">{fmt.money(ecl.ecl, "")}</div>
-              <div className="k">IRAC ({ecl.iracClass})</div><div className="v">{fmt.money(ecl.iracProvision, "")}</div>
-              <div className="k">Reported ({ecl.reportedProvisionPolicy})</div><div className="v"><b>{fmt.money(ecl.reportedProvision, "")}</b></div>
-            </div>
-          )}
-        </div>
-        <div>
-          <h4>Early-warning signals</h4>
-          {(signals.data || []).length === 0 ? <div className="muted">No signals (clean name) — or scan after booking.</div> : (
-            <table><thead><tr><th>Type</th><th>Severity</th><th className="num">Score</th></tr></thead>
-              <tbody>{signals.data!.map((s: any) => (
-                <tr key={s.id}><td><span className="mono">{s.signalType}</span><br /><small className="prov">{s.proposedAction}</small></td>
-                  <td><Badge kind={s.severity === "SEVERE" ? "bad" : s.severity === "HIGH" ? "warn" : "info"}>{s.severity}</Badge></td>
-                  <td className="num">{fmt.num(s.score, 2)}</td></tr>
-              ))}</tbody></table>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  function AddFacilityButton({ reference, onAdded }: { reference: string; onAdded: () => void }) {
-    const [open, setOpen] = useState(false);
-    const [f, setF] = useState<any>({ facilityType: "WORKING_CAPITAL", amount: 100_000_000, currency: "INR", tenorMonths: 12, purpose: "" });
-    if (!open) return <Button kind="ghost" onClick={() => setOpen(true)}>+ Add facility</Button>;
-    return (
-      <span>
-        <select value={f.facilityType} onChange={(e) => setF({ ...f, facilityType: e.target.value })} style={{ width: 170, marginRight: 6 }}>
-          {facilityTypes.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-        </select>
-        <input type="number" value={f.amount} onChange={(e) => setF({ ...f, amount: +e.target.value })} style={{ width: 130, marginRight: 6 }} />
-        <input type="number" value={f.tenorMonths} onChange={(e) => setF({ ...f, tenorMonths: +e.target.value })} style={{ width: 70, marginRight: 6 }} />
-        <Button onClick={() => { run(() => origination.addFacility(reference, f, actor), "Facility added").then(() => { setOpen(false); onAdded(); }); }}>Add</Button>
-        <Button kind="subtle" onClick={() => setOpen(false)}>Cancel</Button>
-      </span>
-    );
-  }
-
-  function FacilitiesTable({ facs, onChange }: { facs: any[]; onChange: () => void }) {
-    if (facs.length === 0) return <div className="muted">No facilities recorded.</div>;
-    return (
-      <div>
-        {facs.map((f: any) => (
-          <FacilityCard key={f.id} f={f} onChange={onChange} />
-        ))}
-      </div>
-    );
-  }
-
-  function FacilityCard({ f, onChange }: { f: any; onChange: () => void }) {
-    const [addingSublimit, setAddingSublimit] = useState(false);
-    const [editingFacility, setEditingFacility] = useState(false);
-    const [editingSublimit, setEditingSublimit] = useState<any>(null);
-    const hasSublimits = (f.sublimits || []).length > 0;
-    const editable = isStructureEditable(a?.status);
-    return (
-      <div style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 12, marginBottom: 10, background: "#fcfcff" }}>
-        <div className="flexbetween">
-          <div>
-            <b>#{f.ordinal}{f.primary && <span title="primary"> ★</span>} · {f.facilityType}</b>
-            <span className="mono" style={{ marginLeft: 8, color: "var(--muted)", fontSize: 11 }}>{f.reference}</span>
-          </div>
-          <div className="btnrow">
-            <Badge>{fmt.money(f.amount, f.currency)}</Badge>
-            <Badge kind="info">{f.tenorMonths}m</Badge>
-            {f.indicativeRate != null && <Badge>{fmt.pct(f.indicativeRate, 2)}</Badge>}
-            {editable && (
-              <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                onClick={() => setAddingSublimit((s) => !s)}>{addingSublimit ? "Close" : "+ Sublimit"}</button>
-            )}
-            {editable && !f.primary && (
-              <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                onClick={() => setEditingFacility((e) => !e)}>{editingFacility ? "Close" : "Edit"}</button>
-            )}
-            {editable && !f.primary && (
-              <button className="btn danger" style={{ fontSize: 11, padding: "3px 8px" }}
-                onClick={() => {
-                  if (!window.confirm(`Remove facility #${f.ordinal} ${f.facilityType} (${f.reference})?`)) return;
-                  run(() => origination.removeFacility(f.id, actor), "Facility removed").then(onChange);
-                }}>Remove</button>
-            )}
-          </div>
-        </div>
-        {f.purpose && <small className="prov">{f.purpose}</small>}
-
-        {editingFacility && !f.primary && (
-          <EditFacilityForm f={f} onDone={() => { setEditingFacility(false); onChange(); }} />
-        )}
-
-        {(hasSublimits || addingSublimit) && (
-          <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px dashed var(--line)" }}>
-            <div className="flexbetween" style={{ marginBottom: 6 }}>
-              <small className="prov">
-                Sublimits {hasSublimits ? `· allocated ${fmt.money(f.sublimitTotal, f.currency)} · headroom ${fmt.money(f.sublimitHeadroom, f.currency)}` : ""}
-              </small>
-            </div>
-            {hasSublimits && (
-              <div className="table-scroll" style={{ marginBottom: 8 }}>
-              <table>
-                <thead><tr><th>Code</th><th>Product</th><th className="num">Amount</th><th>Tenor</th><th>Interchangeable group</th><th>Purpose</th><th></th></tr></thead>
-                <tbody>{f.sublimits.map((s: any) => (
-                  <tr key={s.id}>
-                    <td><b>{s.code}</b></td>
-                    <td><span className="mono">{s.productType}</span></td>
-                    <td className="num">{fmt.money(s.amount, s.currency)}</td>
-                    <td>{s.tenorMonths ? s.tenorMonths + "m" : "—"}</td>
-                    <td>{s.fungible
-                      ? <Badge kind="ai">{s.interchangeableGroup}</Badge>
-                      : <Badge>fixed (hard cap)</Badge>}</td>
-                    <td>{s.purpose || "—"}</td>
-                    <td className="btnrow">
-                      {editable && (
-                        <button className="btn subtle" style={{ fontSize: 11, padding: "2px 6px" }} title={`Edit sublimit ${s.code}`}
-                          onClick={() => { setEditingSublimit(s); setAddingSublimit(false); }}>Edit</button>
-                      )}
-                      {editable && (
-                        <button className="btn danger" style={{ fontSize: 11, padding: "2px 6px" }} title={`Remove sublimit ${s.code}`}
-                          onClick={() => {
-                            if (!window.confirm(`Remove sublimit ${s.code} (${s.productType})?`)) return;
-                            run(() => origination.removeSublimit(s.id, actor), "Sublimit removed").then(onChange);
-                          }}>×</button>
-                      )}
-                    </td>
-                  </tr>))}</tbody>
-              </table>
-              </div>
-            )}
-            {editingSublimit && (
-              <AddSublimitForm facility={f} existing={editingSublimit}
-                onDone={() => { setEditingSublimit(null); onChange(); }} />
-            )}
-            {(f.interchangeabilityGroups || []).length > 0 && (
-              <div style={{ marginBottom: 8 }}>
-                <small className="prov">Fungibility pools — utilisation may move freely within each:</small>
-                <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12 }}>
-                  {f.interchangeabilityGroups.map((g: any) => (
-                    <li key={g.groupKey}>
-                      <Badge kind="ai">{g.groupKey}</Badge> · combined cap <b>{fmt.money(g.combinedCap, g.currency)}</b> · members: {g.memberCodes.join(", ")}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {addingSublimit && (
-              <AddSublimitForm facility={f} onDone={() => { setAddingSublimit(false); onChange(); }} />
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Add OR edit a sublimit — pass `existing` to edit in place (reuses the same form). The parent
-  // facility cap is enforced server-side, counting each interchangeable group once at its shared cap.
-  function AddSublimitForm({ facility, existing, onDone }: { facility: any; existing?: any; onDone: () => void }) {
-    const PRODUCTS: Record<string, string> = {
-      "CC": "CASH_CREDIT", "OD": "OVERDRAFT", "BD": "BILL_DISCOUNTING",
-      "PCFC": "PACKING_CREDIT", "LC_INLAND": "LETTER_OF_CREDIT",
-      "LC_FOREIGN": "LETTER_OF_CREDIT", "BG_PERF": "BANK_GUARANTEE",
-      "BG_FIN": "BANK_GUARANTEE",
-    };
-    const editMode = !!existing;
-    const [s, setS] = useState<any>(existing ? {
-      code: existing.code, productType: existing.productType, amount: existing.amount,
-      tenorMonths: existing.tenorMonths, purpose: existing.purpose || "",
-      interchangeableGroup: existing.interchangeableGroup || "",
-    } : {
-      code: "CC", productType: "CASH_CREDIT", amount: 50_000_000,
-      tenorMonths: facility.tenorMonths, purpose: "", interchangeableGroup: "WC_FUNDED",
-    });
-    return (
-      <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: 10 }}>
-        <div className="grid cols-4" style={{ gap: 8 }}>
-          <Field label="Code">
-            <select value={s.code} onChange={(e) => setS({ ...s, code: e.target.value, productType: PRODUCTS[e.target.value] || s.productType })}>
-              {Object.keys(PRODUCTS).map((c) => <option key={c}>{c}</option>)}
-            </select>
-          </Field>
-          <Field label="Product"><CodeSelect domain="PRODUCT" value={s.productType} onChange={(v) => setS({ ...s, productType: v })} /></Field>
-          <Field label="Amount"><input type="number" value={s.amount} onChange={(e) => setS({ ...s, amount: +e.target.value })} /></Field>
-          <Field label="Interchangeable group (blank = hard cap)">
-            <input value={s.interchangeableGroup || ""} onChange={(e) => setS({ ...s, interchangeableGroup: e.target.value })} placeholder="e.g. WC_FUNDED" />
-          </Field>
-        </div>
-        <div className="btnrow">
-          {editMode ? (
-            <Button onClick={() => run(() => origination.updateSublimit(existing.id,
-              { ...s, currency: facility.currency }, actor), "Sublimit updated").then(onDone)}>Save sublimit</Button>
-          ) : (
-            <Button onClick={() => run(() => origination.addSublimit(facility.id,
-              { ...s, currency: facility.currency }, actor), "Sublimit added").then(onDone)}>Add sublimit</Button>
-          )}
-          <Button kind="subtle" onClick={onDone}>Cancel</Button>
-          <small className="prov">Facility cap is enforced — overflow is rejected. Interchangeable groups count once (shared cap).</small>
-        </div>
-      </div>
-    );
-  }
-
-  // Edit a proposed facility in place (non-primary, pre-sanction). Amount cannot fall below what the
-  // sublimits already allocate (server-enforced). Descriptive + headline fields only.
-  function EditFacilityForm({ f, onDone }: { f: any; onDone: () => void }) {
-    const [v, setV] = useState<any>({
-      facilityType: f.facilityType, amount: f.amount, tenorMonths: f.tenorMonths,
-      purpose: f.purpose || "", indicativeRate: f.indicativeRate ?? null,
-    });
-    return (
-      <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 8, padding: 10, marginTop: 8 }}>
-        <div className="grid cols-4" style={{ gap: 8 }}>
-          <Field label="Facility type">
-            <CodeSelect domain="FACILITY_TYPE" value={v.facilityType}
-              onChange={(val) => setV({ ...v, facilityType: val })} />
-          </Field>
-          <Field label="Amount"><input type="number" value={v.amount} onChange={(e) => setV({ ...v, amount: +e.target.value })} /></Field>
-          <Field label="Tenor (months)"><input type="number" value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: +e.target.value })} /></Field>
-          <Field label="Purpose"><CodeSelect domain="PURPOSE" value={v.purpose} onChange={(val) => setV({ ...v, purpose: val })} /></Field>
-        </div>
-        <div className="btnrow">
-          <Button onClick={() => run(() => origination.updateFacility(f.id, v, actor), "Facility updated").then(onDone)}>Save facility</Button>
-          <Button kind="subtle" onClick={onDone}>Cancel</Button>
-        </div>
-      </div>
-    );
-  }
-
-  function AddCollateralButton({ reference, facilities, onAdded }: { reference: string; facilities: any[]; onAdded: () => void }) {
-    const [open, setOpen] = useState(false);
-    const [c, setC] = useState<any>({
-      collateralType: "PROPERTY", description: "", marketValue: 100_000_000, haircut: 0.4,
-      perfectionStatus: "IN_PROGRESS", facilityId: null, owner: "",
-    });
-    if (!open) return <Button kind="ghost" onClick={() => setOpen(true)}>+ Add collateral</Button>;
-    return (
-      <span>
-        <select value={c.collateralType} onChange={(e) => setC({ ...c, collateralType: e.target.value })} style={{ width: 150, marginRight: 6 }}>
-          {collateralTypes.map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}
-        </select>
-        <input placeholder="description" value={c.description} onChange={(e) => setC({ ...c, description: e.target.value })} style={{ width: 160, marginRight: 6 }} />
-        <input type="number" value={c.marketValue} onChange={(e) => setC({ ...c, marketValue: +e.target.value })} style={{ width: 120, marginRight: 6 }} />
-        <select value={c.facilityId || ""} onChange={(e) => setC({ ...c, facilityId: e.target.value ? +e.target.value : null })} style={{ width: 140, marginRight: 6 }}>
-          <option value="">(pooled to deal)</option>
-          {facilities.map((f) => <option key={f.id} value={f.id}>#{f.ordinal} {f.facilityType}</option>)}
-        </select>
-        <Button onClick={() => { run(() => origination.addCollateral(reference, c, actor), "Collateral added").then(() => { setOpen(false); onAdded(); }); }}>Add</Button>
-        <Button kind="subtle" onClick={() => setOpen(false)}>Cancel</Button>
-      </span>
-    );
-  }
-
-  function CollateralsTable({ cols, onChange }: { cols: any[]; onChange: () => void }) {
-    const [editingId, setEditingId] = useState<number | null>(null);
-    if (cols.length === 0) return <div className="muted">No collateral recorded.</div>;
-    const totalCover = cols.reduce((s, c) => s + (c.marketValue * (1 - c.haircut)), 0);
-    const editable = isStructureEditable(a?.status);
-    return (
-      <>
-        <div className="table-scroll">
-        <table><thead><tr><th>Type</th><th>Description</th><th className="num">Market value</th><th>Haircut</th><th className="num">Effective</th><th>Perfection</th><th>Facility</th><th></th></tr></thead>
-          <tbody>{cols.map((c: any) => (
-            <Fragment key={c.id}>
-            <tr>
-              <td><span className="mono">{c.collateralType}</span></td>
-              <td>{c.description || "—"}</td>
-              <td className="num">{fmt.money(c.marketValue, "")}</td>
-              <td>{fmt.pct(c.haircut, 0)}</td>
-              <td className="num">{fmt.money(c.marketValue * (1 - c.haircut), "")}</td>
-              <td><Badge kind={c.perfectionStatus === "PERFECTED" ? "ok" : c.perfectionStatus === "IN_PROGRESS" ? "warn" : "info"}>{c.perfectionStatus}</Badge></td>
-              <td>{c.facilityId ? <span className="mono">F#{c.facilityId}</span> : <span className="muted">pooled</span>}</td>
-              <td className="btnrow">
-                {c.perfectionStatus !== "PERFECTED" &&
-                  <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                    onClick={() => run(() => origination.perfectCollateral(c.id, actor), "Charge perfected").then(onChange)}>Perfect</button>}
-                {editable &&
-                  <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                    onClick={() => setEditingId(editingId === c.id ? null : c.id)}>{editingId === c.id ? "Close" : "Edit"}</button>}
-                {editable &&
-                  <button className="btn danger" style={{ fontSize: 11, padding: "3px 8px" }} title={`Delete ${c.collateralType} collateral`}
-                    onClick={() => {
-                      if (!window.confirm(`Delete ${c.collateralType} collateral (${c.description || "—"})?`)) return;
-                      run(() => origination.removeCollateral(c.id, actor), "Collateral deleted").then(() => { setEditingId(null); onChange(); });
-                    }}>Delete</button>}
-              </td>
-            </tr>
-            {editingId === c.id && (
-              <tr><td colSpan={8} style={{ background: "#fcfcff" }}>
-                <EditCollateralForm c={c} onDone={() => { setEditingId(null); onChange(); }} />
-              </td></tr>
-            )}
-            </Fragment>))}</tbody></table>
-        </div>
-        <div style={{ marginTop: 8 }}><b>Total effective coverage:</b> {fmt.money(totalCover, "")}</div>
-      </>
-    );
-  }
-
-  // Edit a collateral's DESCRIPTIVE fields (pre-sanction). Market value is intentionally NOT editable
-  // here — a revaluation routes through the collateral-intel revalue → human-review apply gate.
-  function EditCollateralForm({ c, onDone }: { c: any; onDone: () => void }) {
-    const [v, setV] = useState<any>({
-      collateralType: c.collateralType, description: c.description || "", haircut: c.haircut,
-      owner: c.owner || "", location: c.location || "", perfectionStatus: c.perfectionStatus,
-      facilityId: c.facilityId ?? null,
-    });
-    const facList = (facs.data || []) as any[];
-    return (
-      <div style={{ padding: 8 }}>
-        <div className="grid cols-4" style={{ gap: 8 }}>
-          <Field label="Type">
-            <CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType}
-              onChange={(val) => setV({ ...v, collateralType: val })} />
-          </Field>
-          <Field label="Description"><input value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} /></Field>
-          <Field label="Haircut (0–1)"><input type="number" step="0.01" value={v.haircut} onChange={(e) => setV({ ...v, haircut: +e.target.value })} /></Field>
-          <Field label="Perfection">
-            <select value={v.perfectionStatus} onChange={(e) => setV({ ...v, perfectionStatus: e.target.value })}>
-              {["NOT_PERFECTED", "IN_PROGRESS", "PERFECTED"].map((x) => <option key={x}>{x}</option>)}
-            </select>
-          </Field>
-          <Field label="Owner"><input value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} /></Field>
-          <Field label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></Field>
-          <Field label="Facility">
-            <Select value={v.facilityId ? String(v.facilityId) : ""}
-              onChange={(val) => setV({ ...v, facilityId: val ? +val : null })} placeholder="(pooled to deal)" autoSingle={false}
-              options={facList.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} />
-          </Field>
-        </div>
-        <div className="btnrow" style={{ marginTop: 6 }}>
-          <Button onClick={() => run(() => origination.updateCollateral(c.id, v, actor), "Collateral updated").then(onDone)}>Save collateral</Button>
-          <Button kind="subtle" onClick={onDone}>Cancel</Button>
-          <small className="prov">Market value {fmt.money(c.marketValue, "")} is unchanged here — route a revaluation through Collateral Intelligence.</small>
-        </div>
-      </div>
-    );
-  }
-
-  function RarocBlock({ reference, history, onChange }: { reference: string; history: any[]; onChange: () => void }) {
-    const [period, setPeriod] = useState("2026Q2");
-    const [delta, setDelta] = useState(0);
-    const origin = history.find((h) => h.origination);
-    const actuals = history.filter((h) => !h.origination);
-    return (
-      <div className="grid cols-2">
-        <div>
-          <div className="btnrow" style={{ marginBottom: 8 }}>
-            <Button kind="subtle" onClick={() => run(() => portfolio.rarocSnapshot(reference, actor), "Projected RAROC snapshotted").then(onChange)}>Snapshot projected</Button>
-          </div>
-          <div className="inline" style={{ gap: 8, marginBottom: 8 }}>
-            <Field label="Period"><input value={period} onChange={(e) => setPeriod(e.target.value)} style={{ width: 110 }} /></Field>
-            <Field label="Realised provision Δ"><input type="number" value={delta} onChange={(e) => setDelta(+e.target.value)} style={{ width: 140 }} /></Field>
-            <Button onClick={() => run(() => portfolio.rarocCompute(reference, period, delta, actor), "Actual RAROC computed").then(onChange)}>Compute actual</Button>
-          </div>
-          {origin && (
-            <div className="kv">
-              <div className="k">Projected RAROC (origination)</div><div className="v"><b>{fmt.pct(origin.projectedRaroc, 2)}</b></div>
-              <div className="k">Recommended rate</div><div className="v">{fmt.pct(origin.projectedRecommendedRate, 2)}</div>
-              <div className="k">Projected capital</div><div className="v">{fmt.money(origin.projectedCapitalCharge, "")}</div>
-            </div>
-          )}
-        </div>
-        <div>
-          <h4>Variance history</h4>
-          {actuals.length === 0 ? <div className="muted">No actual observations yet.</div> : (
-            <table><thead><tr><th>Period</th><th className="num">Projected</th><th className="num">Actual</th><th className="num">Δ</th><th>|Δ| / projected</th></tr></thead>
-              <tbody>{actuals.map((h: any) => {
-                const material = h.absVariancePct > 0.25;
-                return (
-                  <tr key={h.id}>
-                    <td>{h.periodLabel}</td>
-                    <td className="num">{fmt.pct(h.projectedRaroc, 2)}</td>
-                    <td className="num">{fmt.pct(h.actualRaroc, 2)}</td>
-                    <td className="num" style={{ color: h.variance < 0 ? "var(--bad)" : "var(--ok)" }}>{fmt.pct(h.variance, 2)}</td>
-                    <td>{material ? <Badge kind="bad">material miss</Badge> : <Badge kind="ok">within</Badge>}</td>
-                  </tr>);
-              })}</tbody></table>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  function CovenantTrackingBlock({ reference }: { reference: string }) {
-    const list = useAsync(() => covTracking.list(reference).catch(() => [] as any[]), [reference]);
-    const init = async () => run(() => covTracking.init({ applicationRef: reference,
-      startDate: new Date().toISOString().slice(0, 10),
-      endDate: new Date(Date.now() + 3 * 365 * 86400_000).toISOString().slice(0, 10) }, actor), "Schedules initialised").then(() => list.reload());
-    const runDue = async () => run(() => covTracking.runDue(reference, actor), "Tested due schedules").then(() => list.reload());
-    return (
-      <Card title="Covenant tracking · workflow"
-        sub="Schedule (frequency · period · grace) drives the state machine; waiver/extension goes through maker-checker with SoD (PRD covenant tracking module)."
-        right={<div className="btnrow">
-          <Button kind="subtle" onClick={init}>Initialise schedules</Button>
-          <Button kind="ghost" disabled={(list.data || []).length === 0} onClick={runDue}>Test due</Button>
-        </div>}>
-        {(list.data || []).length === 0 ? <div className="muted">No schedules yet.</div> : (
-          <div className="table-scroll">
-          <table>
-            <thead><tr><th>Metric</th><th>Frequency</th><th>Next due</th><th>Status</th><th>Last tested</th><th>Actions</th></tr></thead>
-            <tbody>
-              {list.data!.map((s: any) => (
-                <tr key={s.id}>
-                  <td><b>{s.metric}</b></td>
-                  <td>{s.testFrequency}</td>
-                  <td className="mono">{fmt.date(s.currentDueDate)}</td>
-                  <td><Badge kind={s.status === "COMPLIANT" ? "ok"
-                    : s.status === "BREACHED" || s.status === "OVERDUE" ? "bad"
-                    : s.status === "WAIVED" || s.status === "EXTENDED" ? "info" : ""}>{s.status}</Badge></td>
-                  <td className="mono">{fmt.dateTime(s.lastTestedAt)}</td>
-                  <td>
-                    {["BREACHED", "OVERDUE"].includes(s.status) && (
-                      <div className="btnrow">
-                        <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                          onClick={() => {
-                            const r = window.prompt("Waiver reason:");
-                            if (r) run(() => covTracking.requestWaiver(s.id, { reason: r }, actor), "Waiver requested").then(() => list.reload());
-                          }}>Request waiver</button>
-                        <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                          onClick={() => {
-                            const d = window.prompt("New due date (YYYY-MM-DD):");
-                            if (d) run(() => covTracking.requestExtension(s.id, { newDueDate: d, reason: "extension" }, actor), "Extension requested").then(() => list.reload());
-                          }}>Request extension</button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
-        <small className="prov">Tip: pending waivers/extensions are decided by credit team via <span className="mono">POST /actions/&#123;id&#125;/decision</span>. SoD enforced (requester ≠ approver).</small>
-      </Card>
-    );
-  }
 }
 
-// ── Covenant intelligence: AI extraction from CP free text + certificate assessment ──
-function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onConfirmed: () => void }) {
-  const { actor, notify } = useApp();
-  const extractions = useAsync(() => decision.covExtractions(reference).catch(() => [] as any[]), [reference]);
-  const assessments = useAsync(() => decision.certAssessments(reference).catch(() => [] as any[]), [reference]);
+/* ------------------------------------------------------------------ lifecycle */
 
-  const [clauseText, setClauseText] = useState(
-    "The Borrower shall maintain a DSCR of at least 1.40x tested quarterly.\n" +
-    "Net leverage (Net Debt to EBITDA) shall not exceed 2.5x at all times.\n" +
-    "Interest coverage to be no less than 3.0 times, tested annually.",
-  );
-  const [certText, setCertText] = useState(
-    "Covenant compliance certificate for the quarter:\n" +
-    "1. DSCR for the period stood at 2.00x — Complied.\n" +
-    "2. Debt/EBITDA reported at 2.10x — Complied.",
-  );
-  const [busy, setBusy] = useState(false);
-
-  const go = async (fn: () => Promise<any>, ok: string) => {
-    setBusy(true);
-    try { await fn(); notify(ok); }
-    catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
-
+function LifecycleCard({ reference, wf, steps, nextStep, nextAction }: {
+  reference: string; wf: AsyncResult<WorkflowView | null>; steps: { k: string; done: boolean }[];
+  nextStep?: string; nextAction?: { label: string; anchor: string };
+}) {
+  const inst = wf.data?.instance;
+  const stage = inst ? (wf.data?.stages || []).find((s) => s.stageKey === inst.currentStageKey) : undefined;
+  const groups = useMemo(() => dealScreens(), []);
   return (
-    <Card title="Covenant intelligence"
-      sub="AI extracts covenant definitions + thresholds from CP free text, and reads compliance certificates — flagging taxonomy mismatches and disagreements vs the deterministic spread recompute. Advisory; a human confirms each."
-      right={<GovFlow lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
-
-      {/* Extraction from CP free text */}
-      <div className="grid cols-2" style={{ alignItems: "start" }}>
-        <div>
-          <Field label="Covenant clauses (free text from the CP)">
-            <textarea rows={5} value={clauseText} onChange={(e) => setClauseText(e.target.value)} />
-          </Field>
-          <Button busy={busy} disabled={!clauseText.trim()}
-            onClick={() => go(async () => { await decision.covExtract(reference, clauseText, actor); extractions.reload(); }, "Covenants extracted — review below")}>
-            Extract covenants
+    <Card title="Lifecycle">
+      {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the lifecycle stage is not shown</DegradedNotice>}
+      {inst && (
+        <div className="ws-workflow-strip">
+          <span className="wsw-label">Workflow</span>
+          <b className="mono">{inst.currentStageKey || inst.status}</b>
+          {stage && <span className="wsw-stage">{stage.label}</span>}
+          {stage && <StatusChip status={stage.status} />}
+          {stage?.slaBreached ? <StatusChip status="BREACHED" label="SLA BREACHED" />
+            : stage?.slaDueAt ? <span className="wsw-sla">SLA due {fmt.dateTime(stage.slaDueAt)}</span> : null}
+          <NavLink to="workflowtracker" deal={reference} opts={inst.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker →</NavLink>
+        </div>
+      )}
+      <div className="pill-steps">
+        {steps.map((s) => (
+          <span key={s.k} className={`step ${s.done ? "done" : ""}${nextStep === s.k ? " active" : ""}`}>{s.done ? "✓ " : ""}{s.k}</span>
+        ))}
+        {nextAction && (
+          <Button size="sm" kind="ghost" onClick={() => scrollToSection(nextAction.anchor)} title="Jump to the section that clears this step">
+            Next: {nextAction.label} ↓
           </Button>
-        </div>
-        <div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Extracted candidates</div>
-          {(extractions.data || []).length === 0 ? <div className="muted">None yet.</div> : (
-            <table><thead><tr><th>Metric</th><th>Test</th><th className="num">Conf.</th><th>Status</th><th></th></tr></thead>
-              <tbody>{extractions.data!.map((e: any) => (
-                <tr key={e.id}>
-                  <td>{e.metric}<div className="prov" style={{ fontSize: 11 }}>“{e.reportedLabel}”</div></td>
-                  <td className="mono">{e.operator} {e.threshold ?? "—"}</td>
-                  <td className="num">{Math.round((e.confidence || 0) * 100)}%</td>
-                  <td><Badge kind={e.status === "CONFIRMED" ? "ok" : e.status === "REJECTED" ? "bad" : "ai"}>{e.status}</Badge></td>
-                  <td>{e.status === "DRAFT" && (
-                    <div className="btnrow">
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => go(async () => { await decision.covConfirmExtraction(e.id, {}, actor); extractions.reload(); onConfirmed(); }, "Covenant created")}>Confirm</button>
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => go(async () => { await decision.covRejectExtraction(e.id, { note: "rejected" }, actor); extractions.reload(); }, "Rejected")}>Reject</button>
-                    </div>
-                  )}</td>
-                </tr>))}</tbody></table>
-          )}
-        </div>
+        )}
       </div>
-
-      <div className="hr" style={{ margin: "16px 0", borderTop: "1px solid var(--line)" }} />
-
-      {/* Certificate assessment */}
-      <div className="grid cols-2" style={{ alignItems: "start" }}>
-        <div>
-          <Field label="Compliance certificate (borrower-submitted)">
-            <textarea rows={4} value={certText} onChange={(e) => setCertText(e.target.value)} />
-          </Field>
-          <Button busy={busy} disabled={!certText.trim()}
-            onClick={() => go(async () => { await decision.certAssess(reference, certText, actor); assessments.reload(); }, "Certificate assessed — review below")}>
-            Assess certificate
-          </Button>
+      <div className="small muted">Modules for this deal</div>
+      {groups.map((g) => (
+        <div key={g.group} className="ws-links">
+          <span className="ws-links-label">{g.group}</span>
+          {g.items.map((m) => <NavLink key={m.key} to={m.key} deal={reference} kind="chip">{m.label}</NavLink>)}
         </div>
-        <div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Assessment vs deterministic recompute</div>
-          {(assessments.data || []).length === 0 ? <div className="muted">None yet.</div> : (
-            <table><thead><tr><th>Metric</th><th>Reported</th><th>Recompute</th><th>Verdict</th></tr></thead>
-              <tbody>{assessments.data!.map((a: any) => (
-                <tr key={a.id}>
-                  <td>
-                    {a.systemMetric}
-                    {a.taxonomyMismatch && <div><Badge kind="warn">taxonomy mismatch</Badge></div>}
-                    <div className="prov" style={{ fontSize: 11 }}>“{a.reportedLabel}”</div>
-                  </td>
-                  <td><Badge kind={a.reportedStatus === "COMPLIED" ? "ok" : a.reportedStatus === "NOT_COMPLIED" ? "bad" : "info"}>{a.reportedStatus}</Badge></td>
-                  <td className="mono">{a.recomputedObserved == null ? "—" : `${fmt.num(a.recomputedObserved, 2)} ${a.operator} ${a.threshold}`}<br/>
-                    {a.recomputedPassed == null ? "" : a.recomputedPassed ? <Badge kind="ok">pass</Badge> : <Badge kind="bad">breach</Badge>}</td>
-                  <td>{a.agreement == null ? <span className="muted">—</span>
-                    : a.agreement ? <Badge kind="ok">agrees</Badge> : <Badge kind="bad">DISAGREES</Badge>}</td>
-                </tr>))}</tbody></table>
-          )}
-          {(assessments.data || []).some((a: any) => a.agreement === false) && (
-            <div className="alert err" style={{ marginTop: 8 }}>
-              <DeterministicBadge label="DETERMINISTIC · advisory" /> One or more borrower-reported statuses disagree with the deterministic recompute — analyst review required.
-            </div>
-          )}
-        </div>
-      </div>
+      ))}
     </Card>
   );
 }
 
-// ── Collateral intelligence: type-aware extraction + LTV revaluation + charge-Excel ──
-function CollateralIntelBlock({ reference, cols, onChange }: { reference: string; cols: any[]; onChange: () => void }) {
-  const { actor, notify } = useApp();
-  const extractions = useAsync(() => origination.colExtractions(reference).catch(() => [] as any[]), [reference]);
-  const revaluations = useAsync(() => origination.colRevaluations(reference).catch(() => [] as any[]), [reference]);
+/* ------------------------------------------------------------------ facilities */
 
-  const KINDS = ["VALUATION_REPORT", "TITLE_DEED", "INSURANCE_POLICY", "VEHICLE_RC", "BOND_CERT", "PG_DEED"];
-  const [docKind, setDocKind] = useState("VALUATION_REPORT");
-  const [docText, setDocText] = useState(
-    "VALUATION REPORT\nProperty type: Industrial warehouse\nAddress: Plot 14, Phase 2, Pune\nMarket value: INR 4,80,00,000\nValuation date: 2026-03-15\nValuer: Knight & Co Surveyors\n",
+function FacilitiesCard({ reference, deal, q, editable, onChange }: {
+  reference: string; deal: any; q: AsyncResult<any[]>; editable: boolean; onChange: () => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <Card title="Facilities proposed · sublimits · interchangeability"
+      sub="Each facility may carry sublimits with optional interchangeability groups; sublimits in one group share a combined cap. The cap is enforced server-side."
+      right={editable ? <Button kind="ghost" onClick={() => setAdding(true)}>+ New facility</Button> : <StatusChip status="LOCKED" tone="neutral" label="STRUCTURE LOCKED · AMEND VIA DEAL STRUCTURING" />}>
+      <AsyncState q={q} what="facilities" isEmpty={(r) => r.length === 0}
+        empty={{ title: "No facilities recorded", sub: editable ? "Add the facilities this deal proposes." : undefined }}>
+        {(rows) => <div className="stack">{rows.map((f) => <FacilityPanel key={f.id} f={f} editable={editable} onChange={onChange} />)}</div>}
+      </AsyncState>
+      {!editable && <div className="small muted mt-8">Past sanction the structure changes only through a DoA-routed amendment on <NavLink to="structuring" deal={reference}>Deal Structuring</NavLink>.</div>}
+      {adding && <FacilityModal reference={reference} currency={deal.currency} onClose={() => setAdding(false)} onDone={() => { setAdding(false); onChange(); }} />}
+    </Card>
   );
-  const [file, setFile] = useState<File | null>(null);
-  // Bump to reset the native file <input> after a successful upload (uncontrolled element).
-  const [fileKey, setFileKey] = useState(0);
+}
 
-  const [revalCollateralId, setRevalCollateralId] = useState<number | "">("");
-  const [revalNewMV, setRevalNewMV] = useState<string>("");
-  const [revalDrawn, setRevalDrawn] = useState<string>("");
-  const [busy, setBusy] = useState(false);
+function FacilityPanel({ f, editable, onChange }: { f: any; editable: boolean; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [editing, setEditing] = useState(false);
+  const [sublimit, setSublimit] = useState<any | "new" | null>(null);
+  const sublimits: any[] = f.sublimits || [];
+  const subCols: Col<any>[] = [
+    { key: "code", header: "Code", render: (s) => <b>{s.code}</b> },
+    { key: "productType", header: "Product", render: (s) => <span className="mono">{s.productType}</span> },
+    { key: "amount", header: "Amount", align: "right", nowrap: true, render: (s) => fmt.money(s.amount, s.currency ?? f.currency), value: (s) => s.amount },
+    { key: "tenorMonths", header: "Tenor", render: (s) => (s.tenorMonths ? `${s.tenorMonths}m` : "—") },
+    { key: "group", header: "Interchangeable group", render: (s) => (s.fungible ? <Badge kind="info">{s.interchangeableGroup}</Badge> : <Badge kind="neutral">fixed (hard cap)</Badge>) },
+    { key: "purpose", header: "Purpose", render: (s) => s.purpose || "—" },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (s) => editable ? (
+      <span className="row gap-6">
+        <Button size="sm" kind="subtle" onClick={() => setSublimit(s)}>Edit</Button>
+        <Button size="sm" kind="danger" busy={act.busy} onClick={() => act.run(() => origination.removeSublimit(s.id, actor), {
+          confirm: { title: `Remove sublimit ${s.code}?`, body: `${s.productType} · ${fmt.money(s.amount, s.currency ?? f.currency)}`, tone: "danger", confirmLabel: "Remove" },
+          success: "Sublimit removed", reload: onChange,
+        })}>Remove</Button>
+      </span>) : null },
+  ];
+  return (
+    <Panel title={<span>#{f.ordinal}{f.primary ? " ★" : ""} · {f.facilityType} <span className="ref small muted">{f.reference}</span></span>}
+      right={
+        <span className="row gap-6">
+          <span className="num nowrap">{fmt.money(f.amount, f.currency)}</span>
+          <Badge kind="neutral">{f.tenorMonths}m</Badge>
+          {f.indicativeRate != null && <Badge kind="neutral">{fmt.pct(f.indicativeRate, 2)}</Badge>}
+          {editable && <Button size="sm" kind="subtle" onClick={() => setSublimit("new")}>+ Sublimit</Button>}
+          {editable && !f.primary && <Button size="sm" kind="subtle" onClick={() => setEditing(true)}>Edit</Button>}
+          {editable && !f.primary && (
+            <Button size="sm" kind="danger" busy={act.busy} onClick={() => act.run(() => origination.removeFacility(f.id, actor), {
+              confirm: { title: `Remove facility #${f.ordinal}?`, body: `${f.facilityType} (${f.reference}) and its sublimits leave the proposal.`, tone: "danger", confirmLabel: "Remove" },
+              success: "Facility removed", reload: onChange,
+            })}>Remove</Button>
+          )}
+        </span>}>
+      {f.purpose && <div className="small muted">{f.purpose}</div>}
+      {sublimits.length > 0 && (
+        <>
+          <div className="small muted mt-8">Sublimits · allocated {fmt.money(f.sublimitTotal, f.currency)} · headroom {fmt.money(f.sublimitHeadroom, f.currency)}</div>
+          <DataTable id={`ws-sublimits-${f.id}`} minimal columns={subCols} rows={sublimits} rowKey={(s) => String(s.id)} />
+        </>
+      )}
+      {(f.interchangeabilityGroups || []).length > 0 && (
+        <div className="mt-8">
+          <div className="small muted">Fungibility pools — utilisation may move freely within each:</div>
+          {f.interchangeabilityGroups.map((g: any) => (
+            <div key={g.groupKey} className="row mt-4 small">
+              <Badge kind="info">{g.groupKey}</Badge>
+              <span>combined cap <b>{fmt.money(g.combinedCap, g.currency ?? f.currency)}</b> · members: {(g.memberCodes || []).join(", ")}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {editing && <FacilityModal existing={f} currency={f.currency} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChange(); }} />}
+      {sublimit && <SublimitModal facility={f} existing={sublimit === "new" ? undefined : sublimit} onClose={() => setSublimit(null)}
+        onDone={() => { setSublimit(null); onChange(); }} />}
+    </Panel>
+  );
+}
 
-  const go = async (fn: () => Promise<any>, ok: string) => {
-    setBusy(true);
-    try { await fn(); notify(ok); }
-    catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
+function FacilityModal({ reference, existing, currency, onClose, onDone }: {
+  reference?: string; existing?: any; currency?: string; onClose: () => void; onDone: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [v, setV] = useState<any>(() => existing ? {
+    facilityType: existing.facilityType, amount: String(existing.amount ?? ""), tenorMonths: String(existing.tenorMonths ?? ""),
+    purpose: existing.purpose || "", currency: existing.currency ?? currency ?? "",
+  } : { facilityType: "", amount: "", tenorMonths: "", purpose: "", currency: currency ?? "" });
+  const valid = !!v.facilityType && Number(v.amount) > 0 && Number(v.tenorMonths) > 0 && !!v.currency;
+  const save = () => act.run(() => {
+    const body = { facilityType: v.facilityType, amount: Number(v.amount), tenorMonths: Number(v.tenorMonths), purpose: v.purpose || undefined, currency: v.currency };
+    return existing ? origination.updateFacility(existing.id, body, actor) : origination.addFacility(reference!, body, actor);
+  }, { success: existing ? "Facility updated" : "Facility added", onDone });
+  return (
+    <Modal title={existing ? `Edit facility #${existing.ordinal}` : "New facility"} onClose={onClose}
+      sub={existing ? "The amount cannot fall below what its sublimits allocate (server-enforced)." : undefined}
+      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : "Type, amount, currency and tenor are required"} busy={act.busy} onClick={save}>{existing ? "Save facility" : "Add facility"}</GateButton></>}>
+      <div className="form-grid">
+        <Field label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} /></Field>
+        <Field label="Amount" required><input type="number" min={0} value={v.amount} onChange={(e) => setV({ ...v, amount: e.target.value })} /></Field>
+        <Field label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} disabled={!!existing} /></Field>
+        <Field label="Tenor (months)" required><input type="number" min={1} value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: e.target.value })} /></Field>
+        <Field label="Purpose"><CodeSelect domain="PURPOSE" value={v.purpose} onChange={(x) => setV({ ...v, purpose: x })} placeholder="—" autoSingle={false} applyMasterDefault={false} /></Field>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Modal>
+  );
+}
 
-  const sevTone = (s: string) => s === "BREACH" ? "bad" : s === "WARN" ? "warn" : "info";
+function SublimitModal({ facility, existing, onClose, onDone }: { facility: any; existing?: any; onClose: () => void; onDone: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [s, setS] = useState<any>(() => existing ? {
+    code: existing.code, productType: existing.productType, amount: String(existing.amount ?? ""), tenorMonths: String(existing.tenorMonths ?? ""),
+    purpose: existing.purpose || "", interchangeableGroup: existing.interchangeableGroup || "",
+  } : { code: "", productType: "", amount: "", tenorMonths: String(facility.tenorMonths ?? ""), purpose: "", interchangeableGroup: "" });
+  const valid = !!s.code && !!s.productType && Number(s.amount) > 0;
+  const save = () => act.run(() => {
+    const body = {
+      code: s.code, productType: s.productType, amount: Number(s.amount), currency: facility.currency,
+      tenorMonths: str(s.tenorMonths) ? Number(s.tenorMonths) : undefined, purpose: s.purpose || undefined,
+      interchangeableGroup: str(s.interchangeableGroup) || undefined,
+    };
+    return existing ? origination.updateSublimit(existing.id, body, actor) : origination.addSublimit(facility.id, body, actor);
+  }, { success: existing ? "Sublimit updated" : "Sublimit added", onDone });
+  return (
+    <Modal title={existing ? `Edit sublimit ${existing.code}` : `New sublimit on facility #${facility.ordinal}`} onClose={onClose}
+      sub={`Currency ${facility.currency}. The facility cap is enforced server-side; an interchangeable group counts once at its shared cap.`}
+      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : "Code, product and amount are required"} busy={act.busy} onClick={save}>{existing ? "Save sublimit" : "Add sublimit"}</GateButton></>}>
+      <div className="form-grid">
+        <Field label="Code" required>
+          <Select value={s.code} placeholder="Select" autoSingle={false}
+            onChange={(c) => setS({ ...s, code: c, productType: SUBLIMIT_PRODUCTS[c] || s.productType })}
+            options={Object.keys(SUBLIMIT_PRODUCTS).map((c) => ({ code: c, label: c }))} />
+        </Field>
+        <Field label="Product" required><CodeSelect domain="PRODUCT" value={s.productType} onChange={(x) => setS({ ...s, productType: x })} placeholder="Select" autoSingle={false} /></Field>
+        <Field label={`Amount (${facility.currency})`} required><input type="number" min={0} value={s.amount} onChange={(e) => setS({ ...s, amount: e.target.value })} /></Field>
+        <Field label="Tenor (months)"><input type="number" min={1} value={s.tenorMonths} onChange={(e) => setS({ ...s, tenorMonths: e.target.value })} /></Field>
+        <Field label="Interchangeable group" hint="Blank = hard cap"><input value={s.interchangeableGroup} onChange={(e) => setS({ ...s, interchangeableGroup: e.target.value })} /></Field>
+        <Field label="Purpose"><input value={s.purpose} onChange={(e) => setS({ ...s, purpose: e.target.value })} /></Field>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ collateral */
+
+function CollateralCard({ reference, deal, q, facilities, revals, editable, onChange }: {
+  reference: string; deal: any; q: AsyncResult<any[]>; facilities: any[]; revals: Revaluation[]; editable: boolean; onChange: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const posture = useAsync(() => collateralRegistry.chargePosture(reference), [reference]);
+  const mode = useConnectorMode(collateralRegistry.mode);
+  const [modal, setModal] = useState<any | "new" | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const idx = postureIndex(posture.data);
+  const pendingFor = new Set(revals.filter((r) => r.confirmStatus === "PENDING").map((r) => r.collateralId));
+  const refresh = () => { onChange(); posture.reload(); };
+  const ccyOf = (c: any) => c.currency ?? deal.currency;
+  const selected = (q.data ?? []).find((c) => c.id === selectedId);
+
+  const columns: Col<any>[] = [
+    { key: "id", header: "#", render: (c) => <span className="ref">#{c.id}</span>, value: (c) => c.id },
+    { key: "collateralType", header: "Type", render: (c) => <span className="mono">{c.collateralType}</span> },
+    { key: "description", header: "Description", render: (c) => c.description || "—" },
+    { key: "marketValue", header: "Market value", align: "right", nowrap: true, value: (c) => c.marketValue, render: (c) => (
+      <span className="row gap-6">
+        <span className="num">{fmt.money(c.marketValue, ccyOf(c))}</span>
+        {pendingFor.has(c.id) && <Unchanged label="UNCHANGED" />}
+      </span>) },
+    { key: "haircut", header: "Haircut", align: "right", render: (c) => fmt.pct(c.haircut, 0), value: (c) => c.haircut },
+    { key: "perfectionStatus", header: "Perfection", render: (c) => <StatusChip status={c.perfectionStatus} /> },
+    { key: "facilityId", header: "Facility", render: (c) => (c.facilityId ? <span className="ref">F#{c.facilityId}</span> : <span className="muted">pooled</span>) },
+    { key: "registry", header: "Registry ID", sortable: false, render: (c) => <RegistryIdCell hp={idx.get(c.id)} registryAssetId={c.registryAssetId} collateralId={c.id} onChange={refresh} /> },
+    { key: "search", header: "Registry search", sortable: false, render: (c) => <RegistrySearchCell hp={idx.get(c.id)} /> },
+    { key: "prior", header: "Prior charge", sortable: false, render: (c) => <PriorChargeCell hp={idx.get(c.id)} /> },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (c) => (
+      <span className="row gap-6">
+        <Button size="sm" kind={selectedId === c.id ? "" : "subtle"} onClick={() => setSelectedId(selectedId === c.id ? null : c.id)}>Registry</Button>
+        {c.perfectionStatus !== "PERFECTED" && (
+          <Button size="sm" kind="subtle" busy={act.busy} onClick={() => act.run(() => origination.perfectCollateral(c.id, actor), {
+            confirm: { title: `Mark the charge on #${c.id} perfected?`, body: "Records the charge as perfected on the collateral of record.", confirmLabel: "Mark perfected" },
+            success: "Charge perfected", reload: refresh,
+          })}>Perfect</Button>
+        )}
+        {editable && <Button size="sm" kind="subtle" onClick={() => setModal(c)}>Edit</Button>}
+        {editable && (
+          <Button size="sm" kind="danger" busy={act.busy} onClick={() => act.run(() => origination.removeCollateral(c.id, actor), {
+            confirm: { title: `Delete collateral #${c.id}?`, body: `${c.collateralType} · ${c.description || "—"}`, tone: "danger", confirmLabel: "Delete" },
+            success: "Collateral deleted", reload: () => { setSelectedId(null); refresh(); },
+          })}>Delete</Button>
+        )}
+      </span>) },
+  ];
+
+  return (
+    <Card title="Collateral and security"
+      sub="Collateral items with market value, supervisory haircut and perfection. The market value moves only through the revaluation apply-gate."
+      right={editable ? <Button kind="ghost" onClick={() => setModal("new")}>+ New collateral</Button> : undefined}>
+      <ChargePostureStrip q={posture} mode={mode} onSearched={refresh} />
+      <div className="mt-12">
+        <DataTable id="ws-collaterals" columns={columns} rows={q.data ?? []} rowKey={(c) => String(c.id)}
+          loading={q.loading} error={q.error} rowClassName={(c) => (c.id === selectedId ? "is-selected" : undefined)}
+          empty={<span className="muted">No collateral recorded.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {selected && (
+        <Panel title={`Charge registry · holding #${selected.id}`}
+          right={<NavLink to="collateraljourney" opts={{ focus: `holding:${selected.id}`, cp: deal.counterpartyRef }} kind="chip">Collateral Journey</NavLink>}>
+          <HoldingRegistry collateralId={selected.id} registryAssetId={selected.registryAssetId} currency={ccyOf(selected)}
+            marketValue={selected.marketValue} haircut={selected.haircut} onChange={refresh} />
+        </Panel>
+      )}
+      {modal && <CollateralModal reference={reference} deal={deal} facilities={facilities} existing={modal === "new" ? undefined : modal}
+        onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+    </Card>
+  );
+}
+
+function CollateralModal({ reference, deal, facilities, existing, onClose, onDone }: {
+  reference: string; deal: any; facilities: any[]; existing?: any; onClose: () => void; onDone: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [v, setV] = useState<any>(() => existing ? {
+    collateralType: existing.collateralType, description: existing.description || "", haircut: String(existing.haircut ?? ""),
+    owner: existing.owner || "", location: existing.location || "", perfectionStatus: existing.perfectionStatus || "",
+    facilityId: existing.facilityId ? String(existing.facilityId) : "",
+  } : { collateralType: "", description: "", marketValue: "", currency: deal.currency ?? "", haircut: "", perfectionStatus: "", facilityId: "", owner: "", location: "" });
+  const h = Number(v.haircut);
+  const valid = !!v.collateralType && str(v.haircut) !== "" && h >= 0 && h <= 1 && (existing || (Number(v.marketValue) > 0 && !!v.currency));
+  const save = () => act.run(() => {
+    const common = {
+      collateralType: v.collateralType, description: v.description, haircut: h, owner: v.owner || undefined,
+      location: v.location || undefined, perfectionStatus: v.perfectionStatus || undefined,
+      facilityId: v.facilityId ? Number(v.facilityId) : null,
+    };
+    return existing ? origination.updateCollateral(existing.id, common, actor)
+      : origination.addCollateral(reference, { ...common, marketValue: Number(v.marketValue), currency: v.currency }, actor);
+  }, { success: existing ? "Collateral updated" : "Collateral added", onDone });
+  return (
+    <Modal title={existing ? `Edit collateral #${existing.id}` : "New collateral"} onClose={onClose}
+      sub={existing ? "Descriptive fields only — the market value moves through the revaluation apply-gate." : "The opening market value is the captured valuation; later movements route through the revaluation apply-gate."}
+      footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={!!valid} reason={valid ? null : "Type, haircut (0–1)" + (existing ? "" : ", market value and currency") + " are required"} busy={act.busy} onClick={save}>{existing ? "Save collateral" : "Add collateral"}</GateButton></>}>
+      <div className="form-grid">
+        <Field label="Type" required><CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType} onChange={(x) => setV({ ...v, collateralType: x })} placeholder="Select" autoSingle={false} /></Field>
+        <Field label="Description"><input value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} /></Field>
+        {!existing && <Field label="Market value" required><input type="number" min={0} value={v.marketValue} onChange={(e) => setV({ ...v, marketValue: e.target.value })} /></Field>}
+        {!existing && <Field label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} /></Field>}
+        <Field label="Haircut (0–1)" required><input type="number" min={0} max={1} step="0.01" value={v.haircut} onChange={(e) => setV({ ...v, haircut: e.target.value })} /></Field>
+        <Field label="Perfection"><Select value={v.perfectionStatus} onChange={(x) => setV({ ...v, perfectionStatus: x })} placeholder="—" autoSingle={false} options={PERFECTION_STATUSES} /></Field>
+        <Field label="Facility"><Select value={v.facilityId} onChange={(x) => setV({ ...v, facilityId: x })} placeholder="(pooled to deal)" autoSingle={false}
+          options={facilities.map((f) => ({ code: String(f.id), label: `#${f.ordinal} ${f.facilityType}` }))} /></Field>
+        <Field label="Owner"><input value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} /></Field>
+        <Field label="Location"><input value={v.location} onChange={(e) => setV({ ...v, location: e.target.value })} /></Field>
+      </div>
+      {existing && <div className="row small"><span>Market value {fmt.money(existing.marketValue, existing.currency ?? deal.currency)}</span><Unchanged label="UNCHANGED" /></div>}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ collateral intelligence */
+
+function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
+  reference: string; deal: any; cols: any[]; revals: AsyncResult<Revaluation[]>; onChange: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const aiOn = useAiCapability("collateral-intel");
+  const extractions = useAsync<any[]>(() => origination.colExtractions(reference), [reference]);
+  const [docKind, setDocKind] = useState("");
+  const [docText, setDocText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileStatus, setFileStatus] = useState<Record<string, MultiFileStatus>>({});
+  const [revalId, setRevalId] = useState("");
+  const [mdId, setMdId] = useState("");
+  const colById = new Map<number, any>(cols.map((c) => [Number(c.id), c]));
+  const ccy = (id: number) => colById.get(id)?.currency ?? deal.currency;
+  const mdHolding = mdId ? colById.get(Number(mdId)) : undefined;
+  const capOff = !aiOn ? "AI capability collateral-intel is switched off — see AI Governance" : null;
+
+  const extractCols: Col<any>[] = [
+    { key: "collateralType", header: "Type · kind", render: (e) => (
+      <span className="stack gap-6">
+        <span>{e.collateralType} <span className="small muted">{e.documentKind}</span></span>
+        {/* extractedBy is written per row by CollateralIntelligenceService from its own llmDrafted
+            observation, so this chip cannot disagree with the audit stamp. */}
+        {e.extractedBy === "ai:collateral-extraction"
+          // ui-contract: allow ai-badge — the row's persisted extractedBy says a model extracted it
+          ? <AiBadge label="AI-EXTRACTED" />
+          : <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} engineLabel="PARSED · DETERMINISTIC" />}
+      </span>) },
+    { key: "fields", header: "Fields", align: "right", value: (e) => Object.keys(e.fields || {}).length,
+      render: (e) => <span>{Object.keys(e.fields || {}).length} <span className="small muted">conf {fmt.pct(e.overallConfidence || 0, 0)}</span></span> },
+    { key: "missing", header: "Missing", render: (e) => ((e.missingMandatory || []).length === 0
+      ? <StatusChip status="COMPLETED" label="COMPLETE" />
+      : <StatusChip status="WARN" label={`${(e.missingMandatory || []).length} MISSING`} />) },
+    { key: "status", header: "Status", render: (e) => <StatusChip status={e.status} /> },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (e) => e.status === "SUGGESTED" ? (
+      <span className="row gap-6">
+        <Button size="sm" busy={act.busy} onClick={() => act.run((v) => origination.colConfirm(e.id, { note: str(v?.note) || undefined }, actor), {
+          confirm: { title: `Confirm extraction #${e.id}`, body: "Creates a collateral item of record from the extracted fields.", confirmLabel: "Confirm",
+            fields: [{ name: "note", label: "Note", kind: "textarea" }] },
+          success: "Collateral created from the extraction", reload: () => { extractions.reload(); onChange(); },
+        })}>Confirm</Button>
+        <Button size="sm" kind="ghost" busy={act.busy} onClick={() => act.run((v) => origination.colReject(e.id, { note: str(v?.reason) }, actor), {
+          confirm: { title: `Reject extraction #${e.id}`, tone: "danger", confirmLabel: "Reject", fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
+          success: "Extraction rejected", reload: extractions.reload,
+        })}>Reject</Button>
+      </span>) : null },
+  ];
+
+  const upload = () => act.run(async () => {
+    const file = files[0];
+    setFileStatus({ [file.name]: "pending" });
+    try {
+      const r = await origination.colUploadAndExtract(reference, file, docKind, actor);
+      setFileStatus({ [file.name]: "done" });
+      return r;
+    } catch (e) { setFileStatus({ [file.name]: "error" }); throw e; }
+  }, { success: "Document stored and extracted — review the candidate below", reload: () => { extractions.reload(); setFiles([]); } });
 
   return (
     <Card title="Collateral intelligence"
-      sub="Type-aware extraction over a collateral document — upload a file (real DMS store + OCR/PDF text) or paste text — plus LTV-driven revaluation alerts and the charge-Excel export. Advisory; live collateral values move only on human confirm."
-      right={<GovFlow lane="deterministic" ai="EXTRACTOR READS / FLAGS" human="HUMAN CONFIRMS"
-        note="capital projection untouched · each row below shows whether a model produced it" />}>
-
-      {/* Type-aware extraction */}
-      <div className="grid cols-2" style={{ alignItems: "start" }}>
+      sub="Type-aware extraction from a collateral document, LTV-driven revaluation alerts and the charge-Excel export. Live collateral values move only on a human apply."
+      right={<GovFlow modelDrafted={provenanceFromActor([...(extractions.data ?? [])].sort((x, y) => y.id - x.id)[0]?.extractedBy)}
+        ai="EXTRACTOR READS / FLAGS" aiLabel="MODEL EXTRACTS / FLAGS" engineLabel="PARSER READS / FLAGS" human="HUMAN CONFIRMS"
+        note="capital projection untouched" />}>
+      {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:collateral-intel" }}>AI Governance</NavLink></Notice>}
+      <div className="grid cols-2">
         <div>
-          <Field label="Document kind">
-            <select value={docKind} onChange={(e) => setDocKind(e.target.value)}>
-              {KINDS.map((k) => <option key={k} value={k}>{k.replace(/_/g, " ")}</option>)}
-            </select>
+          <Field label="Document kind" required>
+            <Select value={docKind} onChange={setDocKind} placeholder="Select" autoSingle={false} options={COLLATERAL_DOC_KINDS} />
           </Field>
-          <Field label="Upload collateral document" hint="PDF / image / text — stored in the DMS; the document's real text is extracted (PDFBox / UTF-8 / OCR) and fed to the same extractor. The file also appears in the deal's document list.">
-            <input key={fileKey} type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <Field label="Upload a collateral document" hint="Stored in the DMS; its real text (PDF / OCR / UTF-8) is fed to the extractor. It also appears in the deal's documents.">
+            <MultiFileInput multiple={false} files={files} status={fileStatus} onChange={(f) => { setFiles(f); setFileStatus({}); }}
+              ariaLabel="Choose a collateral document" disabled={act.busy} />
           </Field>
-          <Button busy={busy} disabled={!file}
-            onClick={() => go(async () => {
-              // Advisory-only: this creates a SUGGESTED extraction, not a Collateral, so — like the
-              // "Extract from text" button below — it does NOT call onChange() (the collateral list
-              // only changes on confirm).
-              await origination.colUploadAndExtract(reference, file!, docKind, actor);
-              setFile(null); setFileKey((k) => k + 1);
-              extractions.reload();
-            }, "Document uploaded — collateral extracted, review below")}>
-            Upload &amp; extract
-          </Button>
-          <div className="muted" style={{ fontSize: 12, margin: "8px 0" }}>— or paste the document text —</div>
+          <GateButton allowed={!capOff && !!docKind && files.length > 0} reason={capOff ?? (!docKind ? "Pick the document kind" : null)}
+            busy={act.busy} onClick={upload}>Upload &amp; extract</GateButton>
+          <div className="small muted mt-8">— or paste the document text —</div>
           <Field label="Document text">
-            <textarea rows={6} value={docText} onChange={(e) => setDocText(e.target.value)} />
+            <textarea rows={5} value={docText} onChange={(e) => setDocText(e.target.value)} placeholder="Paste the valuation report, title deed, policy… text" />
           </Field>
-          <Button busy={busy} disabled={!docText.trim()}
-            onClick={() => go(async () => { await origination.colExtract(reference, { documentKind: docKind, text: docText }, actor); extractions.reload(); }, "Collateral extracted — review below")}>
-            Extract from text
-          </Button>
+          <GateButton allowed={!capOff && !!docKind && !!docText.trim()} reason={capOff ?? (!docKind ? "Pick the document kind" : null)} busy={act.busy}
+            onClick={() => act.run(() => origination.colExtract(reference, { documentKind: docKind, text: docText }, actor), {
+              success: "Collateral extracted — review the candidate below", reload: extractions.reload,
+            })}>Extract from text</GateButton>
         </div>
         <div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Extracted candidates</div>
-          {(extractions.data || []).length === 0 ? <div className="muted">None yet.</div> : (
-            <table>
-              <thead><tr><th>Type · kind</th><th>Fields</th><th>Missing</th><th>Status</th><th></th></tr></thead>
-              <tbody>{extractions.data!.map((e: any) => (
-                <tr key={e.id}>
-                  <td>{e.collateralType}<div className="prov" style={{ fontSize: 11 }}>{e.documentKind}</div>
-                    {/* extractedBy is written per row by CollateralIntelligenceService from its own
-                        llmDrafted observation, so this chip cannot disagree with the audit stamp. */}
-                    {e.extractedBy === "ai:collateral-extraction"
-                      ? <AiBadge label="AI-EXTRACTED" />
-                      : <DeterministicBadge label="PARSED" />}</td>
-                  <td className="num">{Object.keys(e.fields || {}).length}<div className="prov" style={{ fontSize: 11 }}>conf {Math.round((e.overallConfidence || 0) * 100)}%</div></td>
-                  <td>{(e.missingMandatory || []).length === 0
-                    ? <Badge kind="ok">complete</Badge>
-                    : <Badge kind="warn">{(e.missingMandatory || []).length} missing</Badge>}</td>
-                  <td><Badge kind={e.status === "CONFIRMED" ? "ok" : e.status === "REJECTED" ? "bad" : "ai"}>{e.status}</Badge></td>
-                  <td>{e.status === "SUGGESTED" && (
-                    <div className="btnrow">
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => go(async () => { await origination.colConfirm(e.id, {}, actor); extractions.reload(); onChange(); }, "Collateral created")}>Confirm</button>
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => go(async () => { await origination.colReject(e.id, { note: "rejected" }, actor); extractions.reload(); }, "Rejected")}>Reject</button>
-                    </div>
-                  )}</td>
-                </tr>))}</tbody>
-            </table>
-          )}
+          <div className="small muted">Extracted candidates</div>
+          <DataTable id="ws-col-extractions" minimal columns={extractCols} rows={extractions.data ?? []} rowKey={(e) => String(e.id)}
+            loading={extractions.loading} error={extractions.error} initialSort={{ key: "id", dir: "desc" }}
+            empty={<span className="muted">No extraction yet.</span>} />
         </div>
       </div>
 
-      <div style={{ margin: "16px 0", borderTop: "1px solid var(--line)" }} />
-
-      {/* LTV revaluation */}
-      <div className="grid cols-2" style={{ alignItems: "start" }}>
-        <div>
+      <Panel title="Revaluation" right={<HumanBadge label="SoD · APPLIER ≠ CAPTURER" />}>
+        <div className="form-grid">
           <Field label="Collateral">
-            <Select value={String(revalCollateralId)}
-              onChange={(v) => setRevalCollateralId(v ? Number(v) : "")} placeholder="— select collateral —"
-              options={(cols || []).map((c: any) => ({
-                code: String(c.id), label: `#${c.id} · ${c.collateralType} · ${fmt.money(c.marketValue, "")}`,
-              }))} />
+            <Select value={revalId} onChange={setRevalId} placeholder="Select" autoSingle={false}
+              options={cols.map((c) => ({ code: String(c.id), label: `#${c.id} · ${c.collateralType} · ${fmt.money(c.marketValue, c.currency ?? deal.currency)}` }))} />
           </Field>
-          <div className="grid cols-2">
-            <Field label="New market value"><input type="number" value={revalNewMV} onChange={(e) => setRevalNewMV(e.target.value)} /></Field>
-            <Field label="Drawn exposure"><input type="number" value={revalDrawn} onChange={(e) => setRevalDrawn(e.target.value)} /></Field>
+        </div>
+        <Button kind="ghost" busy={act.busy} disabled={!revalId} onClick={() => act.run((v) => origination.colRevalue(Number(revalId), {
+          newMarketValue: Number(v?.newMarketValue), drawnExposure: Number(v?.drawnExposure), trigger: "VALUATION_UPDATE",
+          note: str(v?.note) || undefined,
+        }, actor), {
+          confirm: {
+            title: `Capture a revaluation of #${revalId}`,
+            body: "Lands PENDING: the market value of record stays unchanged until a different named human applies it. The LTV threshold comes from the COLLATERAL_MASTER.",
+            confirmLabel: "Capture",
+            fields: [
+              { name: "newMarketValue", label: `New market value (${ccy(Number(revalId)) ?? "holding currency"})`, kind: "number", required: true, min: 0 },
+              { name: "drawnExposure", label: `Drawn exposure (${ccy(Number(revalId)) ?? "holding currency"})`, kind: "number", required: true, min: 0 },
+              { name: "note", label: "Note", kind: "textarea" },
+            ],
+          },
+          success: "Revaluation captured — it awaits a second human", reload: revals.reload,
+        })}>Capture revaluation</Button>
+        <div className="mt-8">
+          <RevaluationTable id="ws-revaluations" rows={revals.data ?? []} currencyOf={(r) => ccy(r.collateralId)}
+            loading={revals.loading} error={revals.error} onChange={onChange} />
+        </div>
+      </Panel>
+
+      <Panel title="Market data">
+        <div className="form-grid">
+          <Field label="Holding">
+            <Select value={mdId} onChange={setMdId} placeholder="Select" autoSingle={false}
+              options={cols.map((c) => ({ code: String(c.id), label: `#${c.id} · ${c.collateralType}${c.instrumentRef ? ` · ${c.instrumentRef}` : ""}` }))} />
+          </Field>
+        </div>
+        {mdHolding
+          ? <MarketDataControls collateralId={mdHolding.id} instrumentRef={mdHolding.instrumentRef} quantity={mdHolding.instrumentQuantity} onChange={onChange} />
+          : <div className="small muted">Pick a holding to bind it to an instrument or pull its latest quote. A pulled quote lands as a PENDING MARKET_DATA revaluation above.</div>}
+      </Panel>
+
+      <Panel title="Charge-Excel" right={<a className="btn ghost" href={origination.chargeExcelUrl(reference)} target="_blank" rel="noreferrer">Download CSV</a>}>
+        <div className="small muted">Every collateral with registration, valuation and perfection — the pre-release file for the limit-release checklist.</div>
+      </Panel>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ documents */
+
+function DocumentsCard({ reference, q }: { reference: string; q: AsyncResult<any[]> }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [files, setFiles] = useState<File[]>([]);
+  const [status, setStatus] = useState<Record<string, MultiFileStatus>>({});
+  const [declared, setDeclared] = useState("");
+  const upload = () => act.run(async () => {
+    const batch = files;
+    setStatus(Object.fromEntries(batch.map((f): [string, MultiFileStatus] => [f.name, "pending"])));
+    const res = await Promise.allSettled(batch.map(async (f) => {
+      try { const d = await origination.uploadDocumentFile(reference, f, declared || undefined, actor); setStatus((p) => ({ ...p, [f.name]: "done" })); return d; }
+      catch (e) { setStatus((p) => ({ ...p, [f.name]: "error" })); throw e; }
+    }));
+    const failed = res.filter((r) => r.status === "rejected");
+    if (failed.length === res.length) throw (failed[0] as PromiseRejectedResult).reason;
+    return { ok: res.length - failed.length, total: res.length };
+  }, { success: (r) => `Uploaded ${r.ok} of ${r.total}`, reload: () => { q.reload(); setFiles([]); } });
+  const cols: Col<any>[] = [
+    { key: "fileName", header: "File" },
+    { key: "classifiedType", header: "Classified", render: (d) => <span className="mono">{d.classifiedType}</span> },
+    { key: "classificationConfidence", header: "Confidence", align: "right", render: (d) => fmt.pct(d.classificationConfidence, 0), value: (d) => d.classificationConfidence },
+    { key: "needsReview", header: "Routing", render: (d) => (d.needsReview ? <StatusChip status="IN_REVIEW" label="REVIEW QUEUE" /> : <StatusChip status="CLEARED" label="AUTO-ROUTED" />) },
+    { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (d) => <NavLink to="docintel" deal={reference} opts={{ focus: `doc:${d.id}` }}>Open</NavLink> },
+  ];
+  return (
+    <Card title="Documents" sub="Classified from the file name and content; low confidence is routed to human review."
+      right={<span className="row gap-6"><DeterministicBadge label="CLASSIFIED · RULES" /><SimChip label="SIMULATED CONFIDENCE" title="The classifier is a deterministic keyword matcher; its confidence is a simulated score" /></span>}>
+      <div className="row">
+        <MultiFileInput files={files} status={status} onChange={(f) => { setFiles(f); setStatus({}); }} disabled={act.busy}
+          ariaLabel="Choose documents to upload" />
+        <CodeSelect domain="DOC_KIND" value={declared} onChange={setDeclared} applyMasterDefault={false} autoSingle={false}
+          placeholder="Classify from content" ariaLabel="Declared document type (optional)" />
+        <Button busy={act.busy} disabled={files.length === 0} onClick={upload}>Upload</Button>
+        <NavLink to="docintel" deal={reference} kind="chip">Document Intelligence</NavLink>
+      </div>
+      <div className="mt-8">
+        <DataTable id="ws-documents" columns={cols} rows={q.data ?? []} rowKey={(d) => String(d.id)} loading={q.loading} error={q.error}
+          initialPageSize={10} empty={<span className="muted">No documents on this deal yet.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ spreading */
+
+function SpreadCell({ cell, onCommit }: { cell: any; onCommit: (cell: any, value: number) => Promise<void> }) {
+  const [draft, setDraft] = useState(String(cell.value ?? ""));
+  useEffect(() => { setDraft(String(cell.value ?? "")); }, [cell.value]);
+  return (
+    <input type="number" className="num" aria-label={`${cell.label} value`} value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={async () => {
+        const v = Number(draft);
+        if (draft.trim() === "" || !Number.isFinite(v) || v === cell.value) { setDraft(String(cell.value ?? "")); return; }
+        await onCommit(cell, v);
+        setDraft(String(cell.value ?? ""));
+      }} />
+  );
+}
+
+function SpreadingCard({ reference, deal, q, onChange }: { reference: string; deal: any; q: AsyncResult<any>; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const an = q.data;
+  const latest = an?.periods?.[0];
+  const ccy = latest?.currency ?? deal.currency;
+  const lines: any[] = latest?.lines ?? [];
+  const simulated = (an?.periods ?? []).some((p: any) => (p.lines ?? []).some((c: any) => c.sourceDocument === "SIMULATED"));
+  const overrode = lines.some((c) => sameActor(actor, c.overriddenBy));
+  const confirmReason = !an?.periods?.length ? "No spread yet"
+    : deal.spreadConfirmed ? "Already confirmed"
+    : simulated ? "Demo data cannot become a spread of record"
+    : overrode ? `You (${actor}) overrode a cell on this spread — a different person must confirm it (SoD · CONFIRMER ≠ MAKER)`
+    : null;
+
+  const overrideCell = async (c: any, v: number) => {
+    let reasonNeeded: string | null = null;
+    const first = await act.run((inp) => origination.override(c.id, { value: v, reason: str(inp?.reason) || undefined }, actor), {
+      confirm: {
+        title: `Override ${c.label}`, confirmLabel: "Apply override",
+        body: `${fmt.num(c.value, 0)} → ${fmt.num(v, 0)}. The source value is kept beside the override.`,
+        fields: [{ name: "reason", label: "Reason", kind: "textarea", hint: "Optional here — the server decides whether the override is material and needs one" }],
+      },
+      success: "Override applied", reload: onChange,
+      onError: (e) => { if (e?.status === 400 && /requires a reason/i.test(String(e?.message))) reasonNeeded = String(e.message); },
+    });
+    if (first === undefined && reasonNeeded) {
+      await act.run((inp) => origination.override(c.id, { value: v, reason: str(inp?.reason) }, actor), {
+        confirm: {
+          title: `Material override · ${c.label}`, confirmLabel: "Apply override", body: reasonNeeded,
+          fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+        },
+        success: "Material override applied — the spread must be re-confirmed", reload: onChange,
+      });
+    }
+  };
+
+  return (
+    <Card title="Financial spreading" sub="Canonical chart with figure-level provenance; derived lines computed; analyst overrides retained."
+      right={<span className="row gap-6">
+        {DEMO_BUILD && (
+          <>
+            <Button kind="ghost" busy={act.busy} onClick={() => act.run(() => origination.spread(reference, demoPeriods(deal.currency), actor), {
+              confirm: { title: "Load demo financials?", body: "Writes SIMULATED sample periods onto this deal. A spread holding demo data can never be confirmed.", confirmLabel: "Load demo data" },
+              success: "Demo spread loaded", reload: onChange,
+            })}>Load demo financials</Button>
+            <SimChip label="DEMO DATA" />
+          </>
+        )}
+        <GateButton allowed={!confirmReason} reason={an?.periods?.length && !deal.spreadConfirmed ? confirmReason : null} busy={act.busy}
+          onClick={() => act.run(() => origination.confirmSpread(reference, actor), {
+            confirm: { title: "Confirm the spread?", body: "The confirmed spread feeds rating, capital and pricing. The analyst who entered it, or overrode a cell on it, is refused (maker ≠ checker).", confirmLabel: "Confirm spread" },
+            success: "Spread confirmed", reload: onChange,
+          })}>Confirm spread</GateButton>
+      </span>}>
+      <AsyncState q={q} what="the spread" isEmpty={(x) => !x?.periods?.length}
+        empty={{ title: "No spread yet", sub: "Spread the financials on Financial Spreading (FinExtract extraction, or the built-in parser as the offline fallback).",
+          action: <NavLink to="spreading" deal={reference} kind="button">Financial Spreading</NavLink> }}>
+        {() => (
+          <>
+            <div className="row">
+              {deal.spreadConfirmed ? <StatusChip status="CONFIRMED" label="CONFIRMED · FEEDS RATING / CAPITAL / PRICING" />
+                : <HumanBadge label="SoD · CONFIRMER ≠ MAKER" />}
+              <DeterministicBadge label="RATIOS · DETERMINISTIC" />
+              {simulated && <SimChip label="DEMO DATA" title="This spread holds SIMULATED sample lines" />}
+              <NavLink to="spreading" deal={reference} kind="chip">Financial Spreading</NavLink>
+            </div>
+            {!deal.spreadConfirmed && (
+              <Notice kind="gate">A second human must confirm the spread before it feeds rating — the analyst who entered it, or overrode a cell on it, is refused. A material override re-opens this gate.</Notice>
+            )}
+            {(an.benchmarkFlags ?? []).length > 0 && <Notice kind="warn" title="Benchmark flags">{an.benchmarkFlags.join(" · ")}</Notice>}
+            <div className="grid cols-2 mt-12">
+              <div>
+                <h4>{latest.label} canonical spread · {ccy}</h4>
+                <TableScroll>
+                  {/* ui-contract: allow raw-table — the spread override grid is a cell editor */}
+                  <table>
+                    <thead><tr><th>Line</th><th className="num">Value</th><th>Source</th></tr></thead>
+                    <tbody>{lines.map((c: any) => (
+                      <tr key={c.id}>
+                        <td>{c.label}{c.derived && <small className="prov"> · derived</small>}</td>
+                        <td className="num">{c.derived ? fmt.money(c.value, ccy) : <SpreadCell cell={c} onCommit={overrideCell} />}</td>
+                        <td>{c.overridden ? <StatusChip status={c.materialOverride ? "MAJOR" : "CHANGED"} label={c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"} />
+                          : c.derived ? <span className="muted">—</span>
+                          : c.sourceDocument === "SIMULATED" ? <SimChip label="SIMULATED" />
+                          : <small className="prov">{c.sourceDocument} {c.sourcePage}</small>}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </TableScroll>
+              </div>
+              <div>
+                <h4>Ratios &amp; trends</h4>
+                <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [k,
+                  k.includes("MARGIN") || k.includes("ROE") || k.includes("RETURN") ? fmt.pct(v as number, 1) : fmt.num(v as number, 2)])} />
+                {an.trends && Object.keys(an.trends).length > 0 && (
+                  <>
+                    <h4 className="mt-12">YoY</h4>
+                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [k, fmt.pct(v as number, 1)])} />
+                  </>
+                )}
+              </div>
+            </div>
+            {act.refusal && <RefusalNotice message={act.refusal} />}
+          </>
+        )}
+      </AsyncState>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ rating */
+
+function RatingCard({ reference, deal, summary, onChange }: { reference: string; deal: any; summary: AsyncResult<any>; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const grades = useCodes("GRADE_SCALE");
+  const reasons = useCodes("OVERRIDE_REASON");
+  const rating = summary.data?.rating;
+  const ccy = deal.currency;
+  const confirmSod = rating ? (sodReason(actor, { maker: rating.overriddenBy, rule: "CONFIRMER ≠ OVERRIDER", makerRole: "overrider" })
+    ?? sodReason(actor, { maker: rating.gradeMovedBy, rule: "CONFIRMER ≠ GRADE MOVER", makerRole: "last mover of this grade" })) : null;
+  const rate = () => act.run(() => risk.rate(reference, actor), {
+    confirm: rating ? {
+      title: "Re-rate the deal?", tone: "danger", confirmLabel: "Re-rate",
+      body: "A re-score sets the grade of record from the model again and withdraws every CONFIRMED rating modifier on the deal.",
+    } : undefined,
+    success: (r: any) => { const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers); return w ? `Rating produced — ${w}` : "Rating produced"; },
+    reload: onChange,
+  });
+  const factorCols: Col<any>[] = [
+    { key: "k", header: "Factor" },
+    { key: "value", header: "Value", align: "right", render: (f) => fmt.num(f.value, 2), value: (f) => f.value },
+    { key: "score", header: "Score", align: "right", render: (f) => fmt.num(f.score, 0), value: (f) => f.score },
+    { key: "contribution", header: "Contribution", align: "right", render: (f) => fmt.num(f.contribution, 1), value: (f) => f.contribution },
+  ];
+  const factors = Object.entries(rating?.scoreBreakdown?.factors ?? {}).map(([k, f]: any) => ({ k, ...f }));
+  return (
+    <Card title="Risk rating" sub="Scorecard PD / LGD / EAD with per-factor contributions; overrides are notch-limited and logged."
+      right={<span className="row gap-6">
+        <DeterministicBadge label="GRADE OF RECORD" />
+        <GateButton allowed={!!deal.spreadConfirmed} reason={deal.spreadConfirmed ? null : "Confirm the spread first"} busy={act.busy} onClick={rate}>{rating ? "Re-rate" : "Rate"}</GateButton>
+      </span>}>
+      <AsyncState q={summary} what="the rating" isEmpty={(s) => !s?.rating}
+        empty={{ title: "Not rated yet", sub: deal.spreadConfirmed ? "Rate the deal." : "Confirm the spread, then rate the deal." }}>
+        {() => (
+          <div className="stack">
+            <ReRateBanner reference={reference} />
+            <div className="row"><RatingValidityChip reference={reference} /></div>
+            <div className="grid cols-2">
+              <div>
+                <StatGrid>
+                  <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
+                  <Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />
+                  <Stat label="Score" value={fmt.num(rating.modelScore, 1)} />
+                </StatGrid>
+                <KeyValue keyPrefix="rating" items={[
+                  ["PD", fmt.pct(rating.pd, 2)],
+                  ["LGD", fmt.pct(rating.lgd, 0)],
+                  ["EAD", fmt.money(rating.ead, ccy)],
+                  ["Calibration", <CalibrationChip rating={rating} />],
+                  ["Status", rating.confirmed ? <span className="row gap-6"><StatusChip status="CONFIRMED" />{rating.confirmedBy && <span className="ref small">{rating.confirmedBy}</span>}</span> : <StatusChip status="PENDING_CONFIRMATION" />],
+                  ...(rating.overridden ? [["Override", `${fmt.notchMovement(rating)} · ${rating.reasonCode ?? ""}`] as [string, string]] : []),
+                ]} />
+                <div className="row mt-8">
+                  <HumanBadge label="MAKER-CHECKER" />
+                  {!rating.confirmed && (
+                    <GateButton allowed={!confirmSod} reason={confirmSod} busy={act.busy}
+                      onClick={() => act.run(() => risk.confirmRating(reference, actor), {
+                        confirm: { title: "Confirm the rating?", body: `Grade of record ${rating.finalGrade} · PD ${fmt.pct(rating.pd, 2)}. Confirming unlocks DoA routing.`, confirmLabel: "Confirm rating" },
+                        success: "Rating confirmed", reload: onChange,
+                      })}>Confirm rating</GateButton>
+                  )}
+                  <Button kind="ghost" busy={act.busy} onClick={() => act.run((v) => risk.overrideRating(reference, {
+                    proposedGrade: str(v?.proposedGrade), reasonCode: str(v?.reasonCode), note: str(v?.note),
+                  }, actor), {
+                    confirm: {
+                      title: "Override the grade", confirmLabel: "Apply override", tone: "danger",
+                      body: "Your notch authority is resolved server-side from your role (OVERRIDE_ROLE master); an over-limit override is refused and must be escalated.",
+                      fields: [
+                        { name: "proposedGrade", label: "Proposed grade", kind: "select", required: true, options: grades.map((g) => ({ code: g.code, label: g.label })) },
+                        { name: "reasonCode", label: "Reason code", kind: "select", required: true, options: reasons.map((r) => ({ code: r.code, label: r.label })) },
+                        { name: "note", label: "Justification", kind: "textarea", required: true },
+                      ],
+                    },
+                    success: (r: any) => { const w = withdrawalNotice(r?.scoreBreakdown?.supersededModifiers); return w ? `Override applied — ${w}` : "Override applied"; },
+                    reload: onChange,
+                  })}>Override…</Button>
+                  <NavLink to="risklab" deal={reference} opts={{ focus: "tab:rating" }} kind="chip">Risk Lab</NavLink>
+                </div>
+                {act.refusal && <RefusalNotice message={act.refusal} />}
+              </div>
+              <div>
+                <h4>Factor contributions</h4>
+                <DataTable id="ws-rating-factors" minimal columns={factorCols} rows={factors} rowKey={(f) => f.k}
+                  empty={<span className="muted">The rating carries no factor breakdown.</span>} />
+              </div>
+            </div>
           </div>
-          <Button busy={busy} disabled={!revalCollateralId || !revalNewMV || !revalDrawn}
-            onClick={() => go(async () => {
-              await origination.colRevalue(Number(revalCollateralId),
-                { newMarketValue: Number(revalNewMV), drawnExposure: Number(revalDrawn),
-                  trigger: "VALUATION_UPDATE", ltvThreshold: 0.80 }, actor);
-              revaluations.reload();
-            }, "Revaluation captured — review below")}>
-            Capture revaluation
-          </Button>
-          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-            <DeterministicBadge label="ADVISORY · UNAPPLIED" /> Captured values are advisory until a human applies them to the live collateral row.
+        )}
+      </AsyncState>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ capital */
+
+function CapitalCard({ reference, deal, rating, capital, onChange }: { reference: string; deal: any; rating: any; capital: any; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const expl = useAsync<any>(() => (capital ? risk.explainCapital(reference) : Promise.resolve(null)), [reference, capital?.id]);
+  const ccy = deal.currency;
+  return (
+    <Card title="Capital projection (for RAROC)" sub="Internal projection that drives RAROC pricing; the bank's capital engine remains the system of record. Every figure traces to inputs and the rule-pack version."
+      right={<span className="row gap-6">
+        <DeterministicBadge label="CAPITAL · DETERMINISTIC" />
+        <GateButton allowed={!!rating} reason={rating ? null : "Rate the deal first"} busy={act.busy} onClick={() => act.run(() => risk.capital(reference, actor), {
+          confirm: capital ? { title: "Recompute capital?", body: "Replaces the capital projection the pricing reads.", confirmLabel: "Recompute" } : undefined,
+          success: "Capital computed", reload: onChange,
+        })}>{capital ? "Recompute" : "Compute capital"}</GateButton>
+      </span>}>
+      {!capital ? <div className="muted">{rating ? "Compute capital." : "Rate the deal, then compute capital."}</div> : (
+        <div className="grid cols-2">
+          <div>
+            <StatGrid>
+              <Stat label="RWA" value={fmt.money(capital.rwa, ccy)} />
+              <Stat label="Capital required" value={fmt.money(capital.capitalRequired, ccy)} />
+            </StatGrid>
+            <KeyValue keyPrefix="capital" items={[
+              ["Exposure class", capital.exposureClass],
+              ["Applied risk weight", fmt.pct(capital.appliedRiskWeight, 0)],
+              ["CRM secured portion", fmt.money(capital.securedPortion, ccy)],
+              ["DD uplift applied", String(capital.dueDiligenceUpliftApplied)],
+              ["Rule pack", <span className="mono">{capital.capitalPackCode} v{capital.capitalPackVersion}</span>],
+            ]} />
+            {expl.error && <DegradedNotice source="Capital explanation" error={expl.error}>the explanation is not shown</DegradedNotice>}
+            {expl.data?.explanation && (
+              <Notice kind="info" lane="det" laneLabel="TEMPLATE · DETERMINISTIC">{expl.data.explanation}</Notice>
+            )}
+            {act.refusal && <RefusalNotice message={act.refusal} />}
+          </div>
+          <div>
+            <h4>Computation trace</h4>
+            {Object.keys(capital.trace || {}).length === 0 ? <div className="muted">No trace available.</div>
+              : <KeyValue keyPrefix="trace" items={Object.entries(capital.trace || {}).map(([k, v]) => [labelizeKey(k), <span className="mono">{formatTraceValue(v)}</span>])} />}
           </div>
         </div>
+      )}
+    </Card>
+  );
+}
+
+/** "Why this rating" — the scorecard's own factor breakdown and the capital template prose. */
+function WhyThisRatingCard({ reference, rating, capital }: { reference: string; rating: any; capital: any }) {
+  const expl = useAsync<any>(() => (capital ? risk.explainCapital(reference) : Promise.resolve(null)), [reference, capital?.id]);
+  const factors: Record<string, any> = rating?.scoreBreakdown?.factors ?? {};
+  const ratingFactors: XaiFactor[] = Object.entries(factors).map(([k, f]: [string, any]) => ({
+    label: k, value: fmt.num(f.value, 2), subScore: fmt.num(f.score, 0), contribution: fmt.num(f.contribution, 1),
+  }));
+  const methodBits = ["Deterministic scorecard PD/LGD/EAD"];
+  if (capital?.capitalPackCode) methodBits.push(`capital pack ${capital.capitalPackCode} v${capital.capitalPackVersion}`);
+  return (
+    <ExplainCard title="Why this rating" compact modelDrafted={CAPITAL_EXPLANATION_IS_MODEL_DRAFTED}
+      subtitle={`Model ${rating.modelGrade ?? "—"} → grade of record ${rating.finalGrade ?? "—"} · PD ${fmt.pct(rating.pd, 2)}`}
+      right={<GradeBadge grade={rating.finalGrade} />}
+      explanation={{
+        summary: expl.data?.explanation ? <><b>Capital:</b> {expl.data.explanation}</> : undefined,
+        factors: ratingFactors,
+        factorHeaders: { factor: "Factor", value: "Value", subScore: "Score", contribution: "Contribution" },
+        method: methodBits.join(" · "),
+      }} />
+  );
+}
+
+/* ------------------------------------------------------------------ pricing */
+
+function PricingCard({ reference, deal, capital, pricing, onChange }: { reference: string; deal: any; capital: any; pricing: any; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const ccy = deal.currency;
+  return (
+    <Card title="RAROC pricing of record" sub="Risk-adjusted price from the RAROC pack; a below-hurdle price routes to a concession on Pricing Lab."
+      right={<span className="row gap-6">
+        <DeterministicBadge label="PRICING OF RECORD" />
+        <GateButton allowed={!!capital} reason={capital ? null : "Compute capital first"} busy={act.busy} onClick={() => act.run(() => risk.pricing(reference, actor), {
+          confirm: pricing ? { title: "Reprice?", body: "Recomputes the RAROC price of record from the current capital and pack.", confirmLabel: "Reprice" } : undefined,
+          success: "Pricing computed", reload: onChange,
+        })}>{pricing ? "Reprice" : "Compute price"}</GateButton>
+      </span>}>
+      {!pricing ? <div className="muted">{capital ? "Compute the price." : "Compute capital first."}</div> : (
+        <>
+          <StatGrid>
+            <Stat label="Recommended rate" value={fmt.pct(pricing.recommendedRate, 2)} />
+            <Stat label="RAROC" value={fmt.pct(pricing.raroc, 1)} tone={pricing.belowHurdle ? "bad" : "ok"} />
+            <Stat label="Hurdle" value={fmt.pct(pricing.hurdleRaroc, 1)} />
+          </StatGrid>
+          <div className="row mt-8">
+            {pricing.belowHurdle ? <StatusChip status="BELOW_HURDLE" /> : <StatusChip status="MEETS_HURDLE" />}
+            <span className="small muted">EL {fmt.money(pricing.expectedLoss, ccy)} · capital charge {fmt.money(pricing.capitalCharge, ccy)}</span>
+            {pricing.belowHurdle && <NavLink to="pricinglab" deal={reference} kind="chip">Pricing Lab exceptions</NavLink>}
+          </div>
+        </>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ approval */
+
+function ApprovalCard({ reference, rating, pricing, dec, covs, onChange }: {
+  reference: string; rating: any; pricing: any; dec: AsyncResult<any>; covs: AsyncResult<any[]>; onChange: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const d = dec.data;
+  const routeReason = !pricing ? "Price the deal first" : !rating?.confirmed ? "Confirm the rating first" : null;
+  return (
+    <Card title="Approval workflow" sub="DoA routing on amount × rating × deviations; the decision is a named human act — AI never approves."
+      right={<span className="row gap-6">
+        <GateButton allowed={!routeReason} reason={routeReason} busy={act.busy} onClick={() => act.run(() => decision.route(reference, actor), {
+          confirm: d ? { title: "Re-route for approval?", body: "Re-resolves the DoA authority from the current figures.", confirmLabel: "Re-route" } : undefined,
+          success: "Routed for approval", reload: onChange,
+        })}>{d ? "Re-route" : "Route for approval"}</GateButton>
+      </span>}>
+      <div className="row"><CommitteeGateChip reference={reference} /></div>
+      <CovenantsBlock reference={reference} grade={rating?.finalGrade} q={covs} />
+      {dec.error && <Notice kind="err" title="Couldn't load the decision">{dec.error}</Notice>}
+      {d && (
+        <div className="stack mt-12">
+          <KeyValue keyPrefix="decision" items={[
+            ["Required authority", <span className="row gap-6"><span>{authorityLabel(d.requiredAuthority)}</span><DeterministicBadge label="DoA · DETERMINISTIC" /></span>],
+            ["Status", <StatusChip status={d.status} />],
+            ["Routed by", <span className="ref">{d.routedBy ?? "—"}</span>],
+            ...(d.status === "DECIDED" ? [
+              ["Outcome", <StatusChip status={d.outcome} />] as [string, ReactNode],
+              ["Decided by", <span className="ref">{d.decidedBy}</span>] as [string, ReactNode],
+            ] : []),
+          ]} />
+          {(d.deviations ?? []).length > 0 && <Notice kind="warn" title="Deviations">{d.deviations.join(" · ")}</Notice>}
+          <CommitteeNote reference={reference} />
+          {d.status !== "DECIDED" && <DecideForm reference={reference} d={d} onDone={onChange} />}
+          {d.status === "DECIDED" && (d.conditions ?? []).length > 0 && (
+            <div><b>Conditions:</b><ul>{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul></div>
+          )}
+        </div>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function CovenantsBlock({ reference, grade, q }: { reference: string; grade?: string; q: AsyncResult<any[]> }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const cols: Col<any>[] = [
+    { key: "metric", header: "Metric" },
+    { key: "test", header: "Test", render: (c) => <span className="mono">{c.operator} {c.threshold}</span> },
+    { key: "testFrequency", header: "Frequency" },
+    { key: "breachSeverity", header: "Severity", render: (c) => <StatusChip status={c.breachSeverity} /> },
+  ];
+  return (
+    <Panel title="Covenants" right={
+      <GateButton size="sm" kind="subtle" allowed={!!grade} reason={grade ? null : "Rate the deal first — the library suggests by grade"} busy={act.busy}
+        onClick={() => act.run(async () => {
+          const sugg = await decision.suggest(grade!);
+          for (const s of sugg) await decision.addCovenant(reference, s, actor);
+          return sugg.length;
+        }, { success: (n) => `Added ${n} library-suggested covenants`, reload: q.reload })}>+ Add library-suggested covenants</GateButton>}>
+      <DataTable id="ws-covenants" minimal columns={cols} rows={q.data ?? []} rowKey={(c) => String(c.id)} loading={q.loading} error={q.error}
+        empty={<span className="muted">No covenants yet.</span>} />
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Panel>
+  );
+}
+
+function CommitteeNote({ reference }: { reference: string }) {
+  const [state, setState] = useState<{ loading: boolean; error?: string; draft?: string }>({ loading: false });
+  const draft = () => {
+    setState({ loading: true });
+    decision.committeeNote(reference).then((r) => setState({ loading: false, draft: r.draft }))
+      .catch((e) => setState({ loading: false, error: e?.message ?? String(e) }));
+  };
+  return (
+    <div>
+      {/* DecisionService injects no LlmClient: the note is a String.formatted template. */}
+      <div className="row">
+        <Button size="sm" kind="subtle" busy={state.loading} onClick={draft}>Draft committee note</Button>
+        {state.draft && <DeterministicBadge label="TEMPLATE · DETERMINISTIC" />}
+      </div>
+      {state.error && <Notice kind="err" title="Couldn't draft the committee note">{state.error}</Notice>}
+      {state.draft && <pre className="trace mt-8">{state.draft}</pre>}
+    </div>
+  );
+}
+
+function DecideForm({ reference, d, onDone }: { reference: string; d: any; onDone: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [outcome, setOutcome] = useState("");
+  const [conds, setConds] = useState("");
+  const [rationale, setRationale] = useState("");
+  const routerSod = sodReason(actor, { maker: d.routedBy, rule: "DECIDER ≠ ROUTER", makerRole: "router" });
+  const needsRationale = outcome === "DECLINE" || outcome === "REFER";
+  const reason = routerSod ?? (!outcome ? "Pick an outcome" : needsRationale && !rationale.trim() ? "A decline or referral needs a rationale" : null);
+  return (
+    <Panel title="Record the decision" right={<span className="row gap-6"><HumanBadge label="NAMED HUMAN DECIDES" /><HumanBadge label="DoA-ROUTED" /></span>}>
+      <div className="small">Required authority: <b>{authorityLabel(d.requiredAuthority)}</b> <span className="muted">— resolved from your verified roles server-side; AI cannot approve.</span></div>
+      <div className="form-grid mt-8">
+        <Field label="Outcome" required><CodeSelect domain="DECISION_OUTCOME" value={outcome} onChange={setOutcome} placeholder="Select" autoSingle={false} applyMasterDefault={false} /></Field>
+      </div>
+      <Field label="Conditions (one per line)"><textarea rows={2} value={conds} onChange={(e) => setConds(e.target.value)} /></Field>
+      <Field label="Rationale" required={needsRationale}><textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} /></Field>
+      <GateButton allowed={!reason} reason={reason} busy={act.busy} onClick={() => act.run(() => decision.decide(reference, {
+        outcome, role: d.requiredAuthority, rationale: rationale.trim() || undefined,
+        conditions: conds.split("\n").map((s) => s.trim()).filter(Boolean),
+      }, actor), {
+        confirm: { title: `Record ${outcome.replace(/_/g, " ")} on ${reference}?`, body: "A named-human credit decision at the routed authority. It is recorded under your verified identity.", confirmLabel: "Record decision", tone: outcome === "DECLINE" ? "danger" : "default" },
+        success: "Decision recorded", reload: onDone,
+      })}>Record decision</GateButton>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Panel>
+  );
+}
+
+/* ------------------------------------------------------------------ covenants */
+
+function CovenantTestingCard({ reference, hasCovenants }: { reference: string; hasCovenants: boolean }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const tests = useAsync<any[]>(() => decision.covenantTests(reference), [reference]);
+  const cols: Col<any>[] = [
+    { key: "testedAt", header: "When", render: (t) => fmt.dateTime(t.testedAt), nowrap: true },
+    { key: "metric", header: "Metric" },
+    { key: "test", header: "Test", render: (t) => <span className="mono">{t.operator} {t.threshold}</span> },
+    { key: "observed", header: "Observed", align: "right", render: (t) => fmt.num(t.observed, 2), value: (t) => t.observed },
+    { key: "passed", header: "Result", render: (t) => <StatusChip status={t.passed ? "PASS" : "BREACH"} /> },
+    { key: "breachSeverity", header: "Severity", render: (t) => <StatusChip status={t.breachSeverity} /> },
+  ];
+  return (
+    <Card title="Covenant testing" sub="Tests every active covenant against the latest spread ratios; observations persist to the history."
+      right={<span className="row gap-6">
+        <DeterministicBadge label="COVENANT TESTS · DETERMINISTIC" />
+        <GateButton kind="subtle" allowed={hasCovenants} reason={hasCovenants ? null : "Add covenants first"} busy={act.busy}
+          onClick={() => act.run(() => decision.testCovenants(reference, actor), { success: "Covenants tested", reload: tests.reload })}>Run covenant tests</GateButton>
+      </span>}>
+      <DataTable id="ws-cov-tests" minimal columns={cols} rows={(tests.data ?? []).slice(0, 12)} rowKey={(t) => String(t.id)}
+        loading={tests.loading} error={tests.error} empty={<span className="muted">No tests yet.</span>} />
+      {(tests.data ?? []).some((t) => !t.passed) && (
+        <Notice kind="warn">A covenant breached. Waivers and extensions are decided on <NavLink to="covenants" deal={reference}>Covenants</NavLink>.</Notice>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/** Covenant intelligence: extraction from CP free text + certificate assessment, per-row provenance. */
+function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onConfirmed: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const aiOn = useAiCapability("covenant-intel");
+  const extractions = useAsync<any[]>(() => decision.covExtractions(reference), [reference]);
+  const assessments = useAsync<any[]>(() => decision.certAssessments(reference), [reference]);
+  const [clauseText, setClauseText] = useState("");
+  const [certText, setCertText] = useState("");
+  const latest = [...(extractions.data ?? [])].sort((x, y) => y.id - x.id)[0];
+  const capOff = !aiOn ? "AI capability covenant-intel is switched off — see AI Governance" : null;
+
+  const extCols: Col<any>[] = [
+    { key: "metric", header: "Metric", render: (e) => <span>{e.metric}<div className="small muted">“{e.reportedLabel}”</div></span> },
+    { key: "test", header: "Test", render: (e) => <span className="mono">{e.operator} {e.threshold ?? "—"}</span> },
+    { key: "confidence", header: "Conf.", align: "right", render: (e) => fmt.pct(e.confidence || 0, 0), value: (e) => e.confidence || 0 },
+    { key: "by", header: "Produced by", render: (e) => <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} aiLabel="AI-EXTRACTED" engineLabel="PARSED" /> },
+    { key: "status", header: "Status", render: (e) => <StatusChip status={e.status} /> },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (e) => e.status === "DRAFT" ? (
+      <span className="row gap-6">
+        <Button size="sm" busy={act.busy} onClick={() => act.run((v) => decision.covConfirmExtraction(e.id, { note: str(v?.note) || undefined }, actor), {
+          confirm: { title: `Confirm covenant ${e.metric}?`, body: "Creates a real covenant on the deal from this extraction.", confirmLabel: "Confirm", fields: [{ name: "note", label: "Note", kind: "textarea" }] },
+          success: "Covenant created", reload: () => { extractions.reload(); onConfirmed(); },
+        })}>Confirm</Button>
+        <Button size="sm" kind="ghost" busy={act.busy} onClick={() => act.run((v) => decision.covRejectExtraction(e.id, { note: str(v?.reason) }, actor), {
+          confirm: { title: `Reject extraction ${e.metric}?`, tone: "danger", confirmLabel: "Reject", fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
+          success: "Extraction rejected", reload: extractions.reload,
+        })}>Reject</Button>
+      </span>) : null },
+  ];
+  const assessCols: Col<any>[] = [
+    { key: "systemMetric", header: "Metric", render: (a) => (
+      <span>{a.systemMetric}{a.taxonomyMismatch && <div><StatusChip status="WARN" label="TAXONOMY MISMATCH" /></div>}<div className="small muted">“{a.reportedLabel}”</div></span>) },
+    { key: "reportedStatus", header: "Reported", render: (a) => <StatusChip status={a.reportedStatus} /> },
+    { key: "recompute", header: "Recompute", render: (a) => (a.recomputedObserved == null ? "—" : (
+      <span className="row gap-6"><span className="mono">{fmt.num(a.recomputedObserved, 2)} {a.operator} {a.threshold}</span>
+        {a.recomputedPassed != null && <StatusChip status={a.recomputedPassed ? "PASS" : "BREACH"} />}</span>)) },
+    { key: "agreement", header: "Verdict", render: (a) => (a.agreement == null ? <span className="muted">—</span> : <StatusChip status={a.agreement ? "AGREES" : "DISAGREES"} />) },
+    { key: "by", header: "Read by", render: (a) => <ProvenanceBadge modelDrafted={provenanceFromActor(a.assessedBy)} aiLabel="AI-READ" engineLabel="PARSED" /> },
+    { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (a) => <NavLink to="covenants" deal={reference} opts={{ focus: `assessment:${a.id}` }}>Covenants</NavLink> },
+  ];
+  return (
+    <Card title="Covenant intelligence"
+      sub="Reads covenant definitions and thresholds from CP free text, and reads compliance certificates against the deterministic recompute. Each row states what produced it; a human confirms each."
+      right={<GovFlow modelDrafted={provenanceFromActor(latest?.extractedBy)} ai="EXTRACTS / READS" aiLabel="MODEL EXTRACTS / READS"
+        engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
+      {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:covenant-intel" }}>AI Governance</NavLink></Notice>}
+      <div className="grid cols-2">
         <div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Recent revaluations</div>
-          {(revaluations.data || []).length === 0 ? <div className="muted">None yet.</div> : (
-            <div className="table-scroll">
-            <table>
-              <thead><tr><th>When</th><th>Col</th><th>MV</th><th>LTV</th><th>Severity</th><th>Status</th><th></th></tr></thead>
-              <tbody>{revaluations.data!.slice(0, 8).map((r: any) => (
-                <tr key={r.id}>
-                  <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(r.createdAt)}</td>
-                  <td>#{r.collateralId}</td>
-                  <td className="mono">{fmt.money(r.previousMarketValue, "")} → {fmt.money(r.newMarketValue, "")}</td>
-                  <td className="mono">{r.ltvBefore.toFixed(2)} → {r.ltvAfter.toFixed(2)}</td>
-                  <td><Badge kind={sevTone(r.alertSeverity)}>{r.alertSeverity}</Badge></td>
-                  <td><Badge kind={r.confirmStatus === "APPLIED" ? "ok" : r.confirmStatus === "REJECTED" ? "bad" : "warn"}>{r.confirmStatus}</Badge></td>
-                  <td>{r.confirmStatus === "PENDING" && (
-                    <div className="btnrow">
-                      {/* Applying a revaluation writes the AUTHORITATIVE collateral value, so it is
-                          SoD-gated server-side: the named human who captured it cannot apply it.
-                          Disable rather than let the click 403, and say who must act instead. */}
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        disabled={r.triggeredBy === actor}
-                        title={r.triggeredBy === actor
-                          ? `Separation of duties: ${r.triggeredBy} captured this revaluation, so a different named human must apply it. Switch actor to review.`
-                          : "Apply to the live collateral value"}
-                        onClick={() => go(async () => { await origination.colReviewRevaluation(r.id, { apply: true, note: "confirmed" }, actor); revaluations.reload(); onChange(); }, "Applied to live collateral")}>Apply</button>
-                      <button className="btn subtle" style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => go(async () => { await origination.colReviewRevaluation(r.id, { apply: false, note: "rejected" }, actor); revaluations.reload(); }, "Rejected")}>Reject</button>
-                    </div>
-                  )}</td>
-                </tr>))}</tbody>
-            </table>
-            </div>
+          <Field label="Covenant clauses (free text from the CP)">
+            <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} placeholder="Paste the covenant clauses as they appear in the CP" />
+          </Field>
+          <GateButton allowed={!capOff && !!clauseText.trim()} reason={capOff} busy={act.busy}
+            onClick={() => act.run(() => decision.covExtract(reference, clauseText, actor), { success: "Covenants extracted — review below", reload: extractions.reload })}>
+            Extract covenants
+          </GateButton>
+        </div>
+        <div>
+          <div className="small muted">Extracted candidates</div>
+          <DataTable id="ws-cov-extractions" minimal columns={extCols} rows={extractions.data ?? []} rowKey={(e) => String(e.id)}
+            loading={extractions.loading} error={extractions.error} empty={<span className="muted">None yet.</span>} />
+        </div>
+      </div>
+      <div className="grid cols-2 mt-16">
+        <div>
+          <Field label="Compliance certificate (borrower-submitted)">
+            <textarea rows={4} value={certText} onChange={(e) => setCertText(e.target.value)} placeholder="Paste the borrower's compliance certificate" />
+          </Field>
+          <GateButton allowed={!capOff && !!certText.trim()} reason={capOff} busy={act.busy}
+            onClick={() => act.run(() => decision.certAssess(reference, certText, actor), { success: "Certificate assessed — review below", reload: assessments.reload })}>
+            Assess certificate
+          </GateButton>
+        </div>
+        <div>
+          <div className="small muted">Assessment vs deterministic recompute</div>
+          <DataTable id="ws-cert-assessments" minimal columns={assessCols} rows={assessments.data ?? []} rowKey={(a) => String(a.id)}
+            loading={assessments.loading} error={assessments.error} empty={<span className="muted">None yet.</span>} />
+          {(assessments.data ?? []).some((a) => a.agreement === false) && (
+            <Notice kind="warn" lane="det" laneLabel="DETERMINISTIC · ADVISORY">
+              A borrower-reported status disagrees with the deterministic recompute — review it on <NavLink to="covenants" deal={reference}>Covenants</NavLink>.
+            </Notice>
           )}
         </div>
       </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
 
-      <div style={{ margin: "16px 0", borderTop: "1px solid var(--line)" }} />
+/** A read-only summary of the deal's covenant schedules — the Covenants page owns the decisions. */
+function CovenantScheduleSummary({ reference }: { reference: string }) {
+  const list = useAsync<any[]>(() => covTracking.list(reference), [reference]);
+  const cols: Col<any>[] = [
+    { key: "metric", header: "Metric", render: (s) => <b>{s.metric}</b> },
+    { key: "testFrequency", header: "Frequency" },
+    { key: "currentDueDate", header: "Next due", render: (s) => fmt.date(s.currentDueDate), nowrap: true },
+    { key: "status", header: "Status", render: (s) => <StatusChip status={s.status} /> },
+    { key: "lastTestedAt", header: "Last tested", render: (s) => (s.lastTestedAt ? fmt.dateTime(s.lastTestedAt) : "—"), nowrap: true },
+    { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (s) => <NavLink to="covenants" deal={reference} opts={{ focus: `schedule:${s.id}` }}>Open</NavLink> },
+  ];
+  return (
+    <Card title="Covenant schedules" sub="Testing schedules and their state. Waivers, extensions and their maker-checker decisions live on Covenants."
+      right={<NavLink to="covenants" deal={reference} kind="chip">Covenants</NavLink>}>
+      <DataTable id="ws-cov-schedules" minimal columns={cols} rows={list.data ?? []} rowKey={(s) => String(s.id)}
+        loading={list.loading} error={list.error} empty={<span className="muted">No schedules yet — initialise them on Covenants.</span>} />
+    </Card>
+  );
+}
 
-      {/* Charge-Excel */}
-      <div className="flexbetween">
-        <div>
-          <b>Charge-Excel</b>
-          <div className="muted" style={{ fontSize: 12 }}>
-            CSV of every collateral with registration / valuation / perfection — the pre-release file for the limit-release checklist.
+/* ------------------------------------------------------------------ proposal */
+
+function ProposalCard({ reference, deal }: { reference: string; deal: any }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const latest = useMaybe<any>(() => decision.latestProposal(reference), [reference]);
+  const formats = useAsync<any[]>(() => decision.proposalFormats(), []);
+  const [picked, setPicked] = useState("");
+  const list = formats.data ?? [];
+  const segDefault = list.find((f) => f.segment && deal.segment && String(f.segment).toUpperCase() === String(deal.segment).toUpperCase())?.code || "STANDARD";
+  const chosen = picked || segDefault;
+  const options = list.length > 0 ? list.map((f) => ({ code: f.code, label: `${f.label || f.code}${f.code === segDefault ? " · default" : ""}` }))
+    : [{ code: "STANDARD", label: "Standard universal CAM" }];
+  const p = latest.data;
+  return (
+    <Card title="Credit proposal" sub="A committee memo grounded in this deal's data — every figure quoted from the engines, with section-to-source citations. A CAM format reshapes the layout, never the figures."
+      right={<span className="row gap-6">
+        <Select value={chosen} onChange={setPicked} options={options} ariaLabel="CAM format" />
+        <Button busy={act.busy} onClick={() => act.run(() => decision.generateProposal(reference, actor, chosen), { success: "Proposal generated", reload: latest.reload })}>
+          {p ? "Re-generate" : "Generate proposal"}
+        </Button>
+      </span>}>
+      {formats.error && <DegradedNotice source="CAM formats" error={formats.error}>only the standard format is offered</DegradedNotice>}
+      <AsyncState q={latest} what="the credit proposal" isEmpty={(x) => !x} empty={{ title: "No proposal yet", sub: "Generate one from this deal's figures of record." }}>
+        {(x: any) => (
+          <div className="stack">
+            <div className="row">
+              <Badge kind="neutral">v{x.version}</Badge>
+              {x.format && <Badge kind="neutral">CAM · {x.format}</Badge>}
+              <DeterministicBadge label="FIGURES QUOTED · DETERMINISTIC" />
+              <span className="small muted">Generated {fmt.dateTime(x.generatedAt)} by <span className="ref">{x.generatedBy}</span></span>
+              <NavLink to="creditproposal" deal={reference} kind="chip">Credit Proposal</NavLink>
+            </div>
+            <DocumentFrame html={x.html ?? ""} title={`Credit proposal ${reference} v${x.version}`} maxHeight={460} />
+            {Object.keys(x.citations || {}).length > 0 && (
+              <div>
+                <div className="small muted">Citations</div>
+                <KeyValue keyPrefix="cite" items={Object.entries(x.citations || {}).map(([k, v]) => [<span className="mono">{k}</span>, String(v)])} />
+              </div>
+            )}
+          </div>
+        )}
+      </AsyncState>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ RAROC tracking */
+
+function RarocCard({ reference, deal }: { reference: string; deal: any }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const hist = useAsync<any[]>(() => portfolio.rarocHistory(reference), [reference]);
+  const origin = (hist.data ?? []).find((h) => h.origination);
+  const actuals = (hist.data ?? []).filter((h) => !h.origination);
+  const cols: Col<any>[] = [
+    { key: "periodLabel", header: "Period" },
+    { key: "projectedRaroc", header: "RAROC · at origination", align: "right", render: (h) => fmt.pct(h.projectedRaroc, 2), value: (h) => h.projectedRaroc },
+    { key: "actualRaroc", header: "RAROC · actual", align: "right", render: (h) => fmt.pct(h.actualRaroc, 2), value: (h) => h.actualRaroc },
+    { key: "variance", header: "Δ", align: "right", render: (h) => fmt.pct(h.variance, 2), value: (h) => h.variance },
+    { key: "absVariancePct", header: "|Δ| / at origination", align: "right", render: (h) => fmt.pct(h.absVariancePct, 1), value: (h) => h.absVariancePct },
+  ];
+  return (
+    <Card title="RAROC · at origination vs actual" sub="Projected at booking, actual recomputed from realised conduct; the variance feeds model-fit governance."
+      right={<span className="row gap-6">
+        <DeterministicBadge label="RAROC · DETERMINISTIC" />
+        <Button kind="subtle" busy={act.busy} onClick={() => act.run(() => portfolio.rarocSnapshot(reference, actor), { success: "RAROC at origination snapshotted", reload: hist.reload })}>Snapshot at origination</Button>
+        <Button kind="ghost" busy={act.busy} onClick={() => act.run((v) => portfolio.rarocCompute(reference, str(v?.period), Number(v?.delta), actor), {
+          confirm: {
+            title: "Compute actual RAROC", confirmLabel: "Compute",
+            fields: [
+              { name: "period", label: "Period label", required: true, placeholder: "e.g. 2026Q3" },
+              { name: "delta", label: `Realised provision Δ (${deal.currency})`, kind: "number", required: true },
+            ],
+          },
+          success: "Actual RAROC computed", reload: hist.reload,
+        })}>Compute actual…</Button>
+      </span>}>
+      {hist.error ? <Notice kind="err" title="Couldn't load the RAROC history">{hist.error}</Notice> : (
+        <div className="grid cols-2">
+          <div>
+            {origin ? (
+              <KeyValue keyPrefix="raroc-origin" items={[
+                ["RAROC · at origination", <b>{fmt.pct(origin.projectedRaroc, 2)}</b>],
+                ["Recommended rate", fmt.pct(origin.projectedRecommendedRate, 2)],
+                ["Capital charge", fmt.money(origin.projectedCapitalCharge, deal.currency)],
+              ]} />
+            ) : <div className="muted">{hist.loading ? "Loading…" : "No snapshot at origination yet."}</div>}
+          </div>
+          <div>
+            <DataTable id="ws-raroc-variance" minimal columns={cols} rows={actuals} rowKey={(h) => String(h.id)} loading={hist.loading}
+              empty={<span className="muted">No actual observations yet.</span>} />
+            <div className="small muted mt-4">The API publishes no materiality threshold, so no miss flag is shown.</div>
           </div>
         </div>
-        <a className="btn" href={origination.chargeExcelUrl(reference)} target="_blank" rel="noreferrer">Download CSV</a>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ book & monitor */
+
+function BookCard({ reference, deal, decided }: { reference: string; deal: any; decided: boolean }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const [ecl, setEcl] = useState<any>(null);
+  const signals = useAsync<any[]>(() => portfolio.signals(reference), [reference]);
+  const ccy = deal.currency;
+  const sigCols: Col<any>[] = [
+    { key: "signalType", header: "Signal", render: (s) => <span className="mono">{s.signalType}</span> },
+    { key: "severity", header: "Severity", render: (s) => <StatusChip status={s.severity} /> },
+    { key: "score", header: "Score", align: "right", render: (s) => fmt.num(s.score, 2), value: (s) => s.score },
+    { key: "status", header: "State", render: (s) => <StatusChip status={s.status} /> },
+    { key: "prose", header: "Rationale · proposed action", sortable: false, render: (s) => (
+      <span className="stack gap-6"><ProvenanceBadge modelDrafted={undefined} /><span className="small">{s.rationale}</span>{s.proposedAction && <span className="small muted">{s.proposedAction}</span>}</span>) },
+  ];
+  return (
+    <Card title="Book, provision & monitor" sub="ECL / IRAC provisioning and early-warning signals; staging and remediation are human-gated."
+      right={<DeterministicBadge label="ECL · OF RECORD" />}>
+      <div className="row">
+        <GateButton allowed={decided} reason={decided ? null : "Record a decision before booking"} busy={act.busy}
+          onClick={() => act.run((v) => portfolio.register(reference, Number(v?.dpd), actor), {
+            confirm: {
+              title: `Book the exposure for ${reference}?`, confirmLabel: "Book exposure",
+              fields: [{ name: "dpd", label: "Days past due (conduct)", kind: "number", required: true, min: 0 }],
+            },
+            success: "Exposure booked",
+          })}>Book exposure</GateButton>
+        <Button kind="ghost" busy={act.busy} disabled={!decided} onClick={() => act.run(() => portfolio.ecl(reference, actor), {
+          success: (r: any) => `ECL ${fmt.money(r?.reportedProvision, ccy)}`, onDone: setEcl,
+        })}>Compute ECL</Button>
       </div>
+      {ecl && (
+        <KeyValue keyPrefix="ecl" items={[
+          ["Stage", <StatusChip status={ecl.stage} />],
+          ["ECL (IFRS 9)", fmt.money(ecl.ecl, ccy)],
+          [`IRAC (${ecl.iracClass})`, fmt.money(ecl.iracProvision, ccy)],
+          [`Reported (${ecl.reportedProvisionPolicy})`, <b>{fmt.money(ecl.reportedProvision, ccy)}</b>],
+        ]} />
+      )}
+      <Panel title="Early-warning signals" right={<span className="row gap-6">
+        <DeterministicBadge label="SEVERITY · SCORE · DETERMINISTIC" />
+        <Button size="sm" kind="subtle" busy={act.busy} onClick={() => act.run(() => portfolio.scan(reference, actor), { success: (r: any) => `EWS scan ran — ${Array.isArray(r) ? r.length : 0} signal(s)`, reload: signals.reload })}>Run EWS scan</Button>
+        <NavLink to="exceptions" deal={reference} kind="chip">Exceptions · Ticklers</NavLink>
+      </span>}>
+        <DataTable id="ws-ews" minimal columns={sigCols} rows={signals.data ?? []} rowKey={(s) => String(s.id)} loading={signals.loading} error={signals.error}
+          empty={<span className="muted">No early-warning signal is recorded for this deal. A scan runs only when you ask for one.</span>} />
+      </Panel>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
     </Card>
   );
 }
