@@ -40,12 +40,15 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
-  masters, models, modelRepo,
+  config, masters, models, modelRepo,
   type ModelRepositoryRow, type ModelScales, type ModelSelectorPreview, type ModelValidationReport,
 } from "../api";
 import { useApp } from "../app-context";
+import { useCodes } from "../code-values";
 import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge, InfoDot, Unchanged, useAsync,
+  AiBadge, AsyncState, Badge, Button, Card, CodeSelect, type Col, DataTable, DegradedNotice, DeterministicBadge,
+  EmptyState, Field, HumanBadge, InfoDot, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals,
+  Select, type SelectOption, StatusChip, TableScroll, Tabs, useAction, useAsync,
 } from "../ui";
 import { JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
 
@@ -91,6 +94,17 @@ const STARTER = {
 };
 
 /* ------------------------------------------------------------------ helpers */
+
+// The closed vocabularies of the MODEL_DEFINITION payload (ModelDefinitionValidator) — no CODE_VALUE
+// domain carries them, so they stay typed option lists.
+const BAND_EDGES: SelectOption[] = [{ code: "max", label: "≤ (at most)" }, { code: "min", label: "≥ (at least)" }];
+const ITEM_FIELD_TYPES = ["INPUT", "NUMBER"];
+const PARAMETER_TYPES = ["DROPDOWN", "NUMBER", "ITERATIVE", "INPUT"];
+const SOURCE_KINDS: SelectOption[] = [
+  { code: "STANDALONE", label: "STANDALONE · answered by a human (recommender advisory)" },
+  { code: "MODULE", label: "MODULE · auto-sourced from a deterministic figure" },
+];
+const SECTION_KINDS = ["QUALITATIVE", "QUANTITATIVE"];
 
 const clone = (o: any) => JSON.parse(JSON.stringify(o ?? {}));
 
@@ -233,11 +247,9 @@ function ScoreBandsEditor({ value, onChange, tick, bump }: {
             <NumberInput className="cfgform-inline-num" value={b.score} placeholder="score"
               onChange={(n) => setBand(i, mkBand(edge, b[edge], n))} />
             <span className="cfgform-inline-when">when value is</span>
-            <select className="cfgform-inline-sel" value={edge}
-              onChange={(e) => { const ne = e.target.value as "min" | "max"; setBand(i, mkBand(ne, b[edge], b.score)); }}>
-              <option value="max">≤ (at most)</option>
-              <option value="min">≥ (at least)</option>
-            </select>
+            <Select className="cfgform-inline-sel" value={edge} ariaLabel="Band edge" autoSingle={false}
+              options={BAND_EDGES}
+              onChange={(v) => setBand(i, mkBand(v as "min" | "max", b[edge], b.score))} />
             <NumberInput className="cfgform-inline-num" value={b[edge]} placeholder="threshold"
               onChange={(n) => setBand(i, mkBand(edge, n, b.score))} />
             <RowCtrls i={i} len={list.length} removeTitle="Remove band"
@@ -265,11 +277,9 @@ function ItemFieldsEditor({ value, onChange, tick, bump }: {
         <div className="cfgform-inline-row" key={`${tick}-${i}`}>
           <input className="cfgform-inline-grow" placeholder="Field key" value={f.key ?? ""}
             onChange={(e) => patch(i, { key: e.target.value })} />
-          <select className="cfgform-inline-sel" value={f.type ?? "INPUT"}
-            onChange={(e) => patch(i, { type: e.target.value })}>
-            <option value="INPUT">INPUT</option>
-            <option value="NUMBER">NUMBER</option>
-          </select>
+          <Select className="cfgform-inline-sel" value={f.type ?? "INPUT"} ariaLabel="Field type"
+            autoSingle={false} options={ITEM_FIELD_TYPES}
+            onChange={(v) => patch(i, { type: v })} />
           <input className="cfgform-inline-grow" placeholder="Field label" value={f.label ?? ""}
             onChange={(e) => patch(i, { label: e.target.value })} />
           <RowCtrls i={i} len={list.length} removeTitle="Remove field"
@@ -314,12 +324,8 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
             <div className="cfgform-mb-grid">
               <Field label="Key" required><input value={q.key ?? ""} onChange={(e) => patch(i, { key: e.target.value })} /></Field>
               <Field label="Type">
-                <select value={q.type ?? "DROPDOWN"} onChange={(e) => { patch(i, { type: e.target.value }); bump(); }}>
-                  <option value="DROPDOWN">DROPDOWN</option>
-                  <option value="NUMBER">NUMBER</option>
-                  <option value="ITERATIVE">ITERATIVE</option>
-                  <option value="INPUT">INPUT</option>
-                </select>
+                <Select value={q.type ?? "DROPDOWN"} autoSingle={false} options={PARAMETER_TYPES}
+                  onChange={(v) => { patch(i, { type: v }); bump(); }} />
               </Field>
               <div style={{ gridColumn: "1 / -1" }}>
                 <Field label="Label"><input value={q.label ?? ""} onChange={(e) => patch(i, { label: e.target.value })} /></Field>
@@ -328,10 +334,10 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
                 <NumberInput value={q.weight} step="0.05" onChange={(n) => patch(i, { weight: n })} />
               </Field>
               <Field label="Required">
-                <label className="inline" style={{ padding: "6px 0" }}>
+                <label className="inline">
                   <input type="checkbox" checked={!!q.required} style={{ width: "auto" }}
                     onChange={(e) => patch(i, { required: e.target.checked })} />
-                  <span className="muted" style={{ fontSize: 12 }}>{q.required ? "true" : "false"}</span>
+                  <span className="muted small">{q.required ? "required" : "optional"}</span>
                 </label>
               </Field>
               <div style={{ gridColumn: "1 / -1" }}>
@@ -345,10 +351,8 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
               <div className="cfgform-sub-head">Parameter source</div>
               <div className="cfgform-mb-grid">
                 <Field label="Kind" hint="MODULE = auto-sourced · STANDALONE = advisory / human-answered">
-                  <select value={kind} onChange={(e) => setSource(i, { kind: e.target.value })}>
-                    <option value="STANDALONE">STANDALONE</option>
-                    <option value="MODULE">MODULE</option>
-                  </select>
+                  <Select value={kind} autoSingle={false} options={SOURCE_KINDS}
+                    onChange={(v) => setSource(i, { kind: v })} />
                 </Field>
                 {kind === "MODULE" ? (
                   <Field label="Module source (ref)" hint="e.g. RATIO:NET_LEVERAGE, RATING:GRADE">
@@ -356,7 +360,8 @@ function QuestionsEditor({ value, onChange, tick, bump }: {
                   </Field>
                 ) : (
                   <div style={{ gridColumn: "1 / -1" }}>
-                    <Field label="Advisory prompt (optional)" hint="grounds the model's standalone recommender">
+                    <Field label="Advisory prompt (optional)"
+                      hint="configures the recommender prompt for this parameter — its answer is advisory and a named human confirms it">
                       <textarea rows={2} value={q.source?.prompt ?? ""} onChange={(e) => setSource(i, { prompt: e.target.value })} />
                     </Field>
                   </div>
@@ -416,6 +421,16 @@ function SectionsEditor({ value, onChange, tick, bump }: {
           + Add section
         </button>
       </div>
+      <div className="row gap-6 small mb-8">
+        {/* ui-contract: allow ai-badge — configures the recommender prompt (the STANDALONE parameters' advisory prompt fields) */}
+        <AiBadge label="RECOMMENDER PROMPT" />
+        <span className="muted">
+          A STANDALONE parameter's <b>Advisory prompt</b> configures the recommender prompt. The
+          recommender only suggests an answer; a named human confirms the model answers on{" "}
+          <NavLink to="risklab" opts={{ focus: "tab:model" }}>Risk Lab · Model tab</NavLink>, and the
+          score is computed deterministically from the confirmed answers.
+        </span>
+      </div>
       {list.length === 0 && <div className="cfgform-list-empty">No sections yet — use “+ Add section”.</div>}
       {list.map((s, i) => (
         <div className="cfgform-block" key={`${tick}-${i}`}>
@@ -428,10 +443,8 @@ function SectionsEditor({ value, onChange, tick, bump }: {
           <div className="cfgform-mb-grid">
             <Field label="Key"><input value={s.key ?? ""} onChange={(e) => patch(i, { key: e.target.value })} /></Field>
             <Field label="Kind">
-              <select value={s.kind ?? "QUALITATIVE"} onChange={(e) => patch(i, { kind: e.target.value })}>
-                <option value="QUALITATIVE">QUALITATIVE</option>
-                <option value="QUANTITATIVE">QUANTITATIVE</option>
-              </select>
+              <Select value={s.kind ?? "QUALITATIVE"} autoSingle={false} options={SECTION_KINDS}
+                onChange={(v) => patch(i, { kind: v })} />
             </Field>
             <Field label="Label"><input value={s.label ?? ""} onChange={(e) => patch(i, { label: e.target.value })} /></Field>
             <Field label="Weight" hint="0–1 section weight in the composite">
@@ -502,7 +515,7 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
   return (
     <div className="cfgform-sub">
       <div className="cfgform-sub-head">
-        Rating scale <Badge kind="warn">DECLARED · NOT READ BY THE RATING PATH</Badge>
+        Rating scale <StatusChip tone="warn" label="DECLARED · NOT READ BY THE RATING PATH" />
         <InfoDot text={<>
           A model-level PD plus the two scale mappings. Every declared band must map to a grade on
           the master scale, the PD ladder must not invert as the grade worsens, and an agency named
@@ -516,10 +529,10 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
           block. Author it as the bank's declared mapping; do not read it as the figure of record.
         </>} />
       </div>
-      <label className="inline" style={{ padding: "6px 0" }}>
+      <label className="inline">
         <input type="checkbox" checked={on} style={{ width: "auto" }}
           onChange={(e) => onChange(e.target.checked ? {} : null)} />
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="muted small">
           {on
             ? "this model declares its own rating scale (a declaration — the rating path does not read it)"
             : "no model-level scale declared"}
@@ -540,29 +553,30 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
           {bands.length === 0
             ? <div className="cfgform-list-empty">Declare composite bands first (scoring.bands).</div>
             : (
-              <table className="table">
-                <thead><tr><th>Composite band</th><th>Master grade</th><th>PD (optional)</th></tr></thead>
-                <tbody>
-                  {bands.map((b) => {
-                    const row = rowFor(b);
-                    return (
-                      <tr key={b}>
-                        <td><b>{b}</b></td>
-                        <td>
-                          <select value={row.grade ?? ""} onChange={(e) => setStd(b, { grade: e.target.value })}>
-                            <option value="">(unmapped)</option>
-                            {ladder.map((g) => <option key={g} value={g}>{g}</option>)}
-                          </select>
-                        </td>
-                        <td>
-                          <NumberInput value={row.pd} step="0.0001" placeholder="e.g. 0.003"
-                            onChange={(n) => setStd(b, { pd: n })} />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <TableScroll>
+                {/* ui-contract: allow raw-table — matrix editor: one editable row per composite band */}
+                <table>
+                  <thead><tr><th>Composite band</th><th>Master grade</th><th>PD (optional, decimal)</th></tr></thead>
+                  <tbody>
+                    {bands.map((b) => {
+                      const row = rowFor(b);
+                      return (
+                        <tr key={b}>
+                          <td><b>{b}</b></td>
+                          <td>
+                            <Select value={row.grade ?? ""} ariaLabel={`Master grade for ${b}`} autoSingle={false}
+                              placeholder="(unmapped)" options={ladder} onChange={(v) => setStd(b, { grade: v })} />
+                          </td>
+                          <td>
+                            <NumberInput value={row.pd} step="0.0001" placeholder="e.g. 0.003"
+                              onChange={(n) => setStd(b, { pd: n })} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </TableScroll>
             )}
 
           <div className="cfgform-list-head">
@@ -570,33 +584,32 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
           </div>
           <Field label="Agency"
             hint="from the EXTERNAL_RATING_AGENCY master — its published scale drives the picker below">
-            <select value={agency} onChange={(e) => setAgency(e.target.value)}>
-              <option value="">(none)</option>
-              {agencies.map((a) => <option key={a.key} value={a.key}>{a.name} ({a.key})</option>)}
-            </select>
+            <Select value={agency} autoSingle={false} placeholder="(none)" onChange={setAgency}
+              options={agencies.map((a) => ({ code: a.key, label: `${a.name} (${a.key})` }))} />
           </Field>
           {agency && (usedGrades.length === 0
             ? <div className="cfgform-list-empty">
                 Map the standardised scale first — the agency mapping covers the grades it produces.
               </div>
             : (
-              <table className="table">
-                <thead><tr><th>Master grade</th><th>{agency} grade</th></tr></thead>
-                <tbody>
-                  {usedGrades.map((g) => (
-                    <tr key={g}>
-                      <td><b>{g}</b></td>
-                      <td>
-                        <select value={mapping.find((r) => r.grade === g)?.agencyGrade ?? ""}
-                          onChange={(e) => setMapping(g, e.target.value)}>
-                          <option value="">(unmapped)</option>
-                          {agencyScale.map((a) => <option key={a} value={a}>{a}</option>)}
-                        </select>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <TableScroll>
+                {/* ui-contract: allow raw-table — matrix editor: one editable row per produced master grade */}
+                <table>
+                  <thead><tr><th>Master grade</th><th>{agency} grade</th></tr></thead>
+                  <tbody>
+                    {usedGrades.map((g) => (
+                      <tr key={g}>
+                        <td><b>{g}</b></td>
+                        <td>
+                          <Select value={mapping.find((r) => r.grade === g)?.agencyGrade ?? ""}
+                            ariaLabel={`${agency} grade for ${g}`} autoSingle={false} placeholder="(unmapped)"
+                            options={agencyScale} onChange={(v) => setMapping(g, v)} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableScroll>
             ))}
         </div>
       )}
@@ -679,37 +692,29 @@ function modelChanges(before: any, after: any): ChangeRow[] {
 }
 
 /** The component-level change table a checker reads before approving a scorecard. */
-function ModelChangeTable({ before, after }: { before: any; after: any }) {
+function ModelChangeTable({ before, after, id }: { before: any; after: any; id: string }) {
   const rows = useMemo(() => modelChanges(before, after), [before, after]);
   const [raw, setRaw] = useState(false);
-  const tone: Record<ChangeRow["kind"], "ok" | "bad" | "warn"> = {
-    added: "ok", removed: "bad", changed: "warn",
-  };
+  const cols: Col<ChangeRow>[] = [
+    { key: "at", header: "Component", render: (r) => <span className="mono small">{r.at}</span> },
+    { key: "before", header: "Active version", render: (r) => <span className="mono small">{r.before ?? "—"}</span> },
+    { key: "after", header: "Proposed", render: (r) => <span className="mono small">{r.after ?? "—"}</span> },
+    { key: "kind", header: "Change", nowrap: true, value: (r) => r.kind, render: (r) => <StatusChip status={r.kind} /> },
+  ];
   return (
     <div>
-      <div className="flexbetween" style={{ marginBottom: 6 }}>
-        <span className="muted" style={{ fontSize: 12 }}>
+      <div className="flexbetween mb-8">
+        <span className="muted small">
           {rows.length === 0
             ? "No component changes — the model is identical to the active version."
             : `${rows.length} model component(s) change on approval`}
         </span>
-        <button className="btn subtle" style={{ fontSize: 11, padding: "2px 8px" }}
-          onClick={() => setRaw((r) => !r)}>{raw ? "Component diff" : "Raw JSON diff"}</button>
+        <Button kind="ghost" size="sm" onClick={() => setRaw((r) => !r)}>
+          {raw ? "Component diff" : "Raw JSON diff"}
+        </Button>
       </div>
       {raw ? <JsonDiff before={before} after={after} /> : rows.length > 0 && (
-        <table className="table">
-          <thead><tr><th>Component</th><th>Active version</th><th>Proposed</th><th /></tr></thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.at}>
-                <td className="mono" style={{ fontSize: 11 }}>{r.at}</td>
-                <td className="mono" style={{ fontSize: 11 }}>{r.before ?? "—"}</td>
-                <td className="mono" style={{ fontSize: 11 }}>{r.after ?? "—"}</td>
-                <td><Badge kind={tone[r.kind]}>{r.kind.toUpperCase()}</Badge></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <DataTable id={id} minimal={rows.length <= 12} columns={cols} rows={rows} rowKey={(r) => r.at} />
       )}
     </div>
   );
@@ -719,32 +724,34 @@ function ModelChangeTable({ before, after }: { before: any; after: any }) {
 
 /** The authoring gate's findings, inline, BEFORE the submit. Errors refuse; warnings inform. */
 function Findings({ report, loading }: { report: ModelValidationReport | null; loading: boolean }) {
-  if (loading && !report) return <span className="muted" style={{ fontSize: 12 }}>Checking the model…</span>;
-  if (!report) return null;
+  if (loading && !report) return <LoadingState label="Checking the model" rows={1} />;
+  if (!report) {
+    return (
+      <p className="muted small">
+        The authoring gate could not be reached, so there is no verdict here — the server re-runs the
+        same gate at submit.
+      </p>
+    );
+  }
   const errs = report.errors ?? [];
   const warns = report.warnings ?? [];
   return (
-    <div>
+    <div className="stack gap-6">
       {errs.length === 0
         ? (
-          <div className="prov">
-            <Unchanged label="GATE · WOULD ACCEPT" />{" "}
-            <span className="muted" style={{ fontSize: 12 }}>
-              No blocking problem found — every parameter the model declares would actually score.
-            </span>
-          </div>
+          <p className="small mb-0">
+            No blocking problem found — every parameter the model declares would actually score.
+          </p>
         )
         : (
-          <div>
-            <b>{errs.length} problem(s) would REFUSE this submit <Badge kind="bad">400</Badge></b>
-            <ul className="tight">{errs.map((e, i) => <li key={i} style={{ fontSize: 12 }}>{e}</li>)}</ul>
-          </div>
+          <Notice kind="err" title={`${errs.length} problem(s) would refuse this submit (HTTP 400)`}>
+            <ul className="mb-0">{errs.map((e, i) => <li key={i} className="small">{e}</li>)}</ul>
+          </Notice>
         )}
       {warns.length > 0 && (
-        <div style={{ marginTop: 6 }}>
-          <b>{warns.length} advisory finding(s) <Badge kind="warn">WARNING</Badge></b>
-          <ul className="tight">{warns.map((w, i) => <li key={i} style={{ fontSize: 12 }}>{w}</li>)}</ul>
-        </div>
+        <Notice kind="warn" title={`${warns.length} advisory finding(s) — these do not block`}>
+          <ul className="mb-0">{warns.map((w, i) => <li key={i} className="small">{w}</li>)}</ul>
+        </Notice>
       )}
     </div>
   );
@@ -752,14 +759,52 @@ function Findings({ report, loading }: { report: ModelValidationReport | null; l
 
 /* ================================================================ page */
 
+const INFO = (
+  <>
+    Configure scoring models as data — sections (qualitative + quantitative), typed parameters
+    (dropdown / input / number / iterative), visibility rules, min/max-answered constraints,
+    master-driven options and a weighted composite → band, plus the model's own DECLARED rating
+    scale (model-level PD · standardised grade · external-agency grade — recorded and gated, but not
+    read by the rating path). A named maker composes the model, the payload gate refuses a malformed
+    one before it is versioned, a different named checker approves a component diff, and the scoring
+    the model then drives is deterministic arithmetic. Nothing here is gated on an AI capability.
+  </>
+);
+
+// masters.approve / reject do not yet forward the checker's note (the endpoint takes ?comment=);
+// typed with the optional third argument so the note is passed the moment api.ts forwards it.
+const approveMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.approve;
+const rejectMaster: (id: number, actor: string, comment?: string) => Promise<any> = masters.reject;
+
+/** Options plus the current value when it is not among them, so a stored value is never shown as blank. */
+function withCurrent(options: SelectOption[], value: string | null | undefined, note: string): SelectOption[] {
+  if (!value || options.some((o) => o.code === value)) return options;
+  return [{ code: value, label: `${value} · ${note}` }, ...options];
+}
+
+/** A selector picker over a seeded CODE_VALUE domain; blank means "any". */
+function SelectorPick({ domain, value, onChange, ariaLabel }: {
+  domain: "SECTOR" | "SEGMENT"; value: string; onChange: (v: string) => void; ariaLabel: string;
+}) {
+  const codes = useCodes(domain);
+  const options = withCurrent(codes.map((c) => ({ code: c.code, label: c.label })), value, `not in ${domain}`);
+  return <Select value={value} onChange={onChange} options={options} placeholder="(any)" autoSingle={false} ariaLabel={ariaLabel} />;
+}
+
+type ResolveQuery = { jurisdiction: string; sector: string; segment: string };
+
 export default function ModelBuilder() {
-  const { actor, notify } = useApp();
+  const { actor } = useApp();
+  const { run, busy } = useAction();
   const active = useAsync(() => masters.list("MODEL_DEFINITION"), []);
   const pending = useAsync(() => masters.pending(), []);
   // The derived repository view (selector · version · status · WHERE each model resolves) and the
   // governed scale ladders the scale editor's pickers are fed from.
   const repo = useAsync(() => modelRepo.list(), []);
   const scales = useAsync(() => modelRepo.scales(), []);
+  const jurisdictions = useAsync(() => config.jurisdictions(), []);
+  const jurisdictionOptions: SelectOption[] = (jurisdictions.data ?? [])
+    .map((j: any) => ({ code: String(j.code), label: `${j.code} · ${j.name}` }));
   const [recordKey, setRecordKey] = useState("my-model-v1");
   const [jurisdiction, setJurisdiction] = useState("");
   const [model, setModel] = useState<any>(() => clone(STARTER));
@@ -769,15 +814,22 @@ export default function ModelBuilder() {
   const [formTick, setFormTick] = useState(0);
   const [rationale, setRationale] = useState("");
   const [attempted, setAttempted] = useState(false);
-  const [tester, setTester] = useState({ jurisdiction: "IN-RBI", sector: "", segment: "MID_CORPORATE" });
-  const [resolved, setResolved] = useState<any>(null);
+  // The resolve tester starts on "any" for every dimension — no regime is assumed.
+  const [tester, setTester] = useState<ResolveQuery>({ jurisdiction: "", sector: "", segment: "" });
+  const [testQ, setTestQ] = useState<ResolveQuery>(tester);
+  const resolved = useAsync(
+    () => models.resolveDefinition(testQ.jurisdiction || undefined, testQ.sector || undefined, testQ.segment || undefined),
+    [testQ],
+  );
   // Pre-submit gates: the payload validator's findings, and what the resolver would do with the
   // selector the author is composing.
   // The verdict AND the exact payload it was computed for: blocking a submit on a verdict that
   // belongs to an older payload would refuse a model the author has already fixed.
   const [report, setReport] = useState<{ forPayload: string; value: ModelValidationReport } | null>(null);
+  const [gateError, setGateError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [preview, setPreview] = useState<ModelSelectorPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const bump = () => setFormTick((t) => t + 1);
 
@@ -824,15 +876,15 @@ export default function ModelBuilder() {
   // findings track the payload as it is composed instead of arriving as a 400 after the fact.
   const payloadJson = current.ok ? JSON.stringify(current.value) : "";
   useEffect(() => {
-    if (!current.ok) { setReport(null); return; }
+    if (!current.ok) { setReport(null); setGateError(null); return; }
     let alive = true;
     setChecking(true);
     const t = setTimeout(() => {
       modelRepo.validate(recordKey.trim(), JSON.parse(payloadJson))
-        .then((r) => { if (alive) setReport({ forPayload: payloadJson, value: r }); })
+        .then((r) => { if (alive) { setReport({ forPayload: payloadJson, value: r }); setGateError(null); } })
         // A gate we cannot reach is not a pass: drop the verdict so the submit is never blocked
         // (or waved through) on a stale one — the server re-runs the same gate anyway.
-        .catch(() => { if (alive) setReport(null); })
+        .catch((e) => { if (alive) { setReport(null); setGateError(e?.message ?? "unreachable"); } })
         .finally(() => { if (alive) setChecking(false); });
     }, 400);
     return () => { alive = false; clearTimeout(t); };
@@ -856,7 +908,8 @@ export default function ModelBuilder() {
       segment: authoredSelector.segment || undefined,
       recordKey: recordKey.trim() || undefined,
       recordJurisdiction: jurisdiction.trim() || undefined,
-    }).then((r) => { if (alive) setPreview(r); }).catch(() => { if (alive) setPreview(null); });
+    }).then((r) => { if (alive) { setPreview(r); setPreviewError(null); } })
+      .catch((e) => { if (alive) { setPreview(null); setPreviewError(e?.message ?? "unreachable"); } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey]);
@@ -871,9 +924,12 @@ export default function ModelBuilder() {
     setRationale("");
     setAttempted(false);
     bump();
+    document.getElementById("mb-author")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function resetStarter() {
+    setRecordKey("my-model-v1");
+    setJurisdiction("");
     setModel(clone(STARTER));
     setRawText(JSON.stringify(STARTER, null, 2));
     setRawError("");
@@ -890,7 +946,7 @@ export default function ModelBuilder() {
       setRawError("");
       setMode("form");
       bump();
-    } catch (e: any) { setRawError("Invalid JSON: " + e.message); notify("Fix the JSON before switching to the form", true); }
+    } catch (e: any) { setRawError("Invalid JSON — fix it before switching to the form: " + e.message); }
   }
   function toRaw() {
     setRawText(JSON.stringify(normalizeModel(model), null, 2));
@@ -898,232 +954,239 @@ export default function ModelBuilder() {
     setMode("raw");
   }
 
-  async function submit() {
+  // Field-level validation (contract §6.4): shown in the Field error slots once a submit was tried.
+  const keyError = attempted && !recordKey.trim() ? "A record key is required." : undefined;
+  const modelKeyError = attempted && mode === "form" && !String(model.modelKey ?? "").trim()
+    ? "A model key is required." : undefined;
+  const gateRefuses = !!liveReport && !liveReport.ok;
+
+  function submit() {
     setAttempted(true);
-    if (!recordKey.trim()) { notify("A record key is required", true); return; }
-    if (!current.ok) { notify("Invalid JSON — fix the raw editor before submitting", true); return; }
-    if (isEdit && !rationale.trim()) { notify("A change rationale is required for an edit", true); return; }
+    if (!recordKey.trim() || !current.ok || (isEdit && !rationale.trim())) return;
+    if (mode === "form" && !String(model.modelKey ?? "").trim()) return;
     // The server is the authority (it re-runs the same gate); this only stops a submit whose
     // refusal is ALREADY known for THIS payload, so the author reads the finding instead of a
-    // toast. A stale or missing verdict never blocks — the server decides.
-    if (liveReport && !liveReport.ok) {
-      notify(`${liveReport.errors.length} problem(s) must be fixed before this model can be submitted`,
-             true);
-      return;
-    }
-    try {
-      const body: any = { recordKey: recordKey.trim(), payload: current.value };
-      if (jurisdiction.trim()) body.jurisdiction = jurisdiction.trim();
-      if (rationale.trim()) body.comment = rationale.trim();
-      const m = await masters.submit("MODEL_DEFINITION", body, actor);
-      notify(`Submitted ${recordKey} (PENDING_APPROVAL · id ${m.id}) — needs a checker`);
-      reload();
-    } catch (e: any) { notify(e.message, true); }
+    // 400. A stale or missing verdict never blocks — the server decides.
+    if (gateRefuses) return;
+    const key = recordKey.trim();
+    const body: any = { recordKey: key, payload: current.value };
+    if (jurisdiction.trim()) body.jurisdiction = jurisdiction.trim();
+    if (rationale.trim()) body.comment = rationale.trim();
+    run(() => masters.submit("MODEL_DEFINITION", body, actor), {
+      success: (m: any) => `Submitted ${key} for approval (id ${m?.id}) — a different person must approve it`,
+      reload,
+    });
   }
 
-  async function runTester() {
-    try {
-      const r = await models.resolveDefinition(tester.jurisdiction || undefined,
-        tester.sector || undefined, tester.segment || undefined);
-      setResolved(r);
-    } catch (e: any) { setResolved(null); notify(e.message, true); }
-  }
-
-  useEffect(() => { runTester(); /* eslint-disable-next-line */ }, []);
-
-  /** The ACTIVE payload a pending record would supersede — what a checker must diff against. */
-  const activeFor = (rec: any) => (active.data || []).find((r: any) =>
-    r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || ""))?.payload || {};
+  /** The ACTIVE record a pending record would supersede — what a checker must diff against. */
+  const activeRecordFor = (rec: any) => (active.data || []).find((r: any) =>
+    r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || "")) || null;
 
   // NARROWS_OWN_COVERAGE is a warn, not an error: it is a legitimate edit whose consequence
   // (deals the live version matched lose this model when the new version supersedes it) has to be
   // read before approving. REPUBLISHES_SELF is the ordinary, benign edit of a live model.
-  const previewTone = (o?: string) =>
+  const previewTone = (o?: string): "ok" | "warn" | "bad" =>
     o === "TIE" ? "bad"
       : o === "SHADOWED" || o === "SUPERSEDES_BY_VERSION" || o === "NARROWS_OWN_COVERAGE" ? "warn"
         : "ok";
 
-  return (
-    <div className="grid">
-      <div className="gov-banner">
-        <strong>MODEL BUILDER <InfoDot text={<>
-          Configure scoring models as data — sections (qualitative + quantitative), typed questions
-          (dropdown / input / number / iterative), visibility rules, min/max-answered constraints,
-          master-driven options, weighted composite, and the model's own DECLARED rating scale
-          (model-level PD · standardised grade · external-agency grade — recorded and gated, but
-          not read by the rating path). Definitions are maker-checker governed and the payload is
-          gated before it is versioned.
-        </>} /></strong>
-        <span style={{ marginLeft: 16 }}>
-          <HumanBadge label="MAKER AUTHORS" /> <span className="gov-flow-arrow" aria-hidden="true">→</span>{" "}
-          <HumanBadge label="CHECKER APPROVES" /> <DeterministicBadge label="SCORING DETERMINISTIC" />
-        </span>
-      </div>
+  const repoCols: Col<ModelRepositoryRow>[] = [
+    {
+      key: "model", header: "Model", value: (r) => r.modelKey || r.recordKey,
+      render: (r) => (
+        <div>
+          <b className="ref">{r.modelKey || r.recordKey}</b>
+          {r.ratingModelOfRecord && <> <Badge kind="info">RATING MODEL OF RECORD</Badge></>}
+          <div className="muted small">{r.displayName}</div>
+        </div>
+      ),
+    },
+    { key: "targets", header: "Selector (targets)", render: (r) => <span className="mono small">{r.targets}</span> },
+    { key: "version", header: "Version", nowrap: true, value: (r) => r.version, render: (r) => <span className="ref">v{r.version}</span> },
+    { key: "status", header: "Status", nowrap: true, render: (r) => <StatusChip status={r.status} /> },
+    {
+      key: "resolvesFor", header: "Resolves for", value: (r) => r.resolvesFor ?? "",
+      render: (r) => (
+        <div className="small">
+          {r.live && <><StatusChip status="LIVE" />{" "}</>}{r.resolvesFor}
+          {(r.notes || []).map((n, i) => <div key={i} className="mt-4">⚠ {n}</div>)}
+        </div>
+      ),
+    },
+    {
+      key: "parameters", header: "Parameters", value: (r) => r.parameterCount,
+      render: (r) => <span className="small nowrap">{r.scoredParameterCount}/{r.parameterCount} scored · {r.sectionCount} section(s)</span>,
+    },
+    {
+      key: "scale", header: "Scale (declared)",
+      value: (r) => `${r.standardisedScale ? "standardised" : ""}${r.externalAgency ? ` · ${r.externalAgency}` : ""}`,
+      render: (r) => <span className="small">{r.standardisedScale ? "standardised" : "—"}{r.externalAgency ? ` · ${r.externalAgency}` : ""}</span>,
+    },
+    {
+      key: "makerChecker", header: "Maker → checker", value: (r) => `${r.maker ?? ""} ${r.checker ?? ""}`,
+      render: (r) => (
+        <div className="small">
+          <span className="ref">{r.maker || "—"}</span> → <span className="ref">{r.checker || "—"}</span>
+          {(r.findings || []).length > 0 && <div className="mt-4">{r.findings.length} finding(s)</div>}
+        </div>
+      ),
+    },
+  ];
 
-      <Card title="Model repository"
-        sub="Every authored definition — selector, version, maker-checker state and, derived, WHERE it actually resolves. An ACTIVE model that a more specific model shadows is authored but inert."
-        right={<DeterministicBadge label="DERIVED · READ-ONLY" />}>
-        {repo.error && <div className="prov">Repository unavailable: {repo.error}</div>}
-        {(repo.data || []).length === 0
-          ? <EmptyState title="No models yet" sub="Author one below." />
-          : (
-            <table className="table">
-              <thead><tr>
-                <th>Model</th><th>Selector (targets)</th><th>v</th><th>Status</th>
-                <th>Resolves for</th><th>Parameters</th>
-                <th>
-                  Scale (declared)
-                  <InfoDot text={<>
-                    The scale mapping the model DECLARES. It is recorded and shown; no engine
-                    reads it. A deal's grade comes from this model's composite band ladder and its
-                    PD from the jurisdiction's <b>RATING_PD_MAP</b> rule pack.
-                  </>} />
-                </th>
-                <th>Maker → checker</th>
-              </tr></thead>
-              <tbody>
-                {(repo.data as ModelRepositoryRow[]).map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <b>{r.modelKey || r.recordKey}</b>
-                      {r.ratingModelOfRecord && <> <Badge kind="warn">MODEL OF RECORD</Badge></>}
-                      <div className="muted" style={{ fontSize: 11 }}>{r.displayName}</div>
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>{r.targets}</td>
-                    <td className="mono">v{r.version}</td>
-                    <td>
-                      <Badge kind={r.status === "ACTIVE" ? "ok" : r.status === "PENDING_APPROVAL" ? "warn" : ""}>
-                        {r.status}
-                      </Badge>
-                    </td>
-                    <td style={{ fontSize: 11 }}>
-                      {r.live ? <Unchanged label="LIVE" /> : null} {r.resolvesFor}
-                      {(r.notes || []).map((n, i) => (
-                        <div key={i} className="prov" style={{ marginTop: 4 }}>⚠ {n}</div>
-                      ))}
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {r.scoredParameterCount}/{r.parameterCount} scored · {r.sectionCount} section(s)
-                    </td>
-                    <td style={{ fontSize: 11 }}>
-                      {r.standardisedScale ? "standardised" : "—"}
-                      {r.externalAgency ? ` · ${r.externalAgency}` : ""}
-                    </td>
-                    <td style={{ fontSize: 11 }}>
-                      {r.maker || "—"} → {r.checker || "—"}
-                      {(r.findings || []).length > 0 && (
-                        <div className="prov" style={{ marginTop: 4 }}>
-                          {r.findings.length} finding(s)
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+  const activeCols: Col<any>[] = [
+    {
+      key: "model", header: "Model", value: (r) => r.payload?.modelKey || r.recordKey,
+      render: (r) => (
+        <div><b className="ref">{r.payload?.modelKey || r.recordKey}</b><div className="muted small">{r.payload?.displayName}</div></div>
+      ),
+    },
+    {
+      key: "selector", header: "Selector",
+      value: (r) => Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", "),
+      render: (r) => (
+        <span className="mono small">
+          {Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "(any)"}
+        </span>
+      ),
+    },
+    { key: "version", header: "Version", nowrap: true, value: (r) => r.version, render: (r) => <span className="ref">v{r.version}</span> },
+    { key: "payload", header: "Payload", sortable: false, filterable: false, csv: false, render: (r) => <PayloadView payload={r.payload} /> },
+    {
+      key: "edit", header: "", sortable: false, filterable: false, csv: false,
+      render: (r) => <Button kind="ghost" size="sm" onClick={() => loadInto(r)}>Clone / edit</Button>,
+    },
+  ];
+
+  // The root is a .stack, not a .grid: a grid's implicit track grows to its widest item's
+  // min-content, so the 8-column repository table would widen the whole page (it scrolls inside
+  // its own wrapper instead).
+  return (
+    <div className="stack">
+      <PageHeader lanes={["human", "det"]} laneLabels={{ human: "MAKER-CHECKER", det: "SCORING DETERMINISTIC" }}
+        info={INFO}
+        actions={<>
+          <NavLink to="ratingquestionnaire" kind="chip">Rating Questionnaire</NavLink>
+          <NavLink to="risklab" opts={{ focus: "tab:model" }} kind="chip">Risk Lab · Model tab</NavLink>
+          <NavLink to="masters" opts={{ focus: "type:MODEL_DEFINITION" }} kind="chip">Master Data</NavLink>
+        </>} />
+
+      <Card title="Pending approval"
+        sub="What each pending definition changes about the scorecard, component by component — open the changes before approving.">
+        <PendingApprovals
+          title="Model definitions"
+          items={pendingDefs}
+          loading={pending.loading}
+          error={pending.error}
+          rowKey={(r: any) => String(r.id)}
+          maker={(r: any) => r.maker}
+          describe={(r: any) => {
+            const was = activeRecordFor(r);
+            return {
+              title: <><span className="ref">{r.recordKey}</span> v{r.version}</>,
+              subtitle: `${was ? `supersedes v${was.version}` : "new definition"}${r.jurisdiction ? ` · override ${r.jurisdiction}` : ""}`,
+              submittedAt: r.makerAt ?? r.createdAt,
+              rationale: r.comment ?? undefined,
+            };
+          }}
+          renderDiff={(r: any) => (
+            <ModelChangeTable id="modelbuilder-pending-diff" before={activeRecordFor(r)?.payload ?? {}} after={r.payload} />
           )}
+          onApprove={(r: any, note) => approveMaster(r.id, actor, note)}
+          onReject={(r: any, reason) => rejectMaster(r.id, actor, reason)}
+          reload={reload}
+          empty="No model definition is waiting for a checker."
+        />
       </Card>
 
-      <div className="grid cols-2">
-        <Card title="Model definitions" sub={`${(active.data || []).length} active`}>
-          {(active.data || []).length === 0
-            ? <EmptyState title="No models yet" sub="Author one on the right." />
-            : (
-              <table className="table">
-                <thead><tr><th>Model</th><th>Selector</th><th>v</th><th>Payload</th><th /></tr></thead>
-                <tbody>
-                  {(active.data || []).map((r: any) => (
-                    <tr key={r.id}>
-                      <td><b>{r.payload?.modelKey || r.recordKey}</b><div className="muted" style={{ fontSize: 11 }}>{r.payload?.displayName}</div></td>
-                      <td className="mono" style={{ fontSize: 11 }}>
-                        {Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "—"}
-                      </td>
-                      <td className="mono">v{r.version}</td>
-                      <td><PayloadView payload={r.payload} /></td>
-                      <td><Button kind="ghost" onClick={() => loadInto(r)}>Clone / edit</Button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <Card title="Model repository"
+        sub="Every authored definition — selector, version, maker-checker state and, derived, WHERE it actually resolves. An ACTIVE model a more specific model shadows is authored but inert. The declared scale is recorded and shown; no engine reads it."
+        right={<DeterministicBadge label="DERIVED · READ-ONLY" />}>
+        <DataTable id="modelbuilder-repository" columns={repoCols} rows={(repo.data ?? []) as ModelRepositoryRow[]}
+          rowKey={(r) => String(r.id)} loading={repo.loading} error={repo.error}
+          empty={<EmptyState title="No models yet" sub="Author one below." />} />
+      </Card>
+
+      <Card title="Model definitions" sub={active.data ? `${active.data.length} active` : undefined}>
+        <DataTable id="modelbuilder-active" columns={activeCols} rows={active.data ?? []}
+          rowKey={(r: any) => String(r.id)} loading={active.loading} error={active.error} initialPageSize={10}
+          empty={<EmptyState title="No models yet" sub="Author one below." />} />
+      </Card>
+
+      <Card title="Resolve tester" sub="Which model would a deal with this profile get? The most-specific selector wins.">
+        <div className="form-grid">
+          <Field label="Jurisdiction">
+            <Select value={tester.jurisdiction} onChange={(v) => setTester({ ...tester, jurisdiction: v })}
+              options={jurisdictionOptions} placeholder="(any)" autoSingle={false} />
+          </Field>
+          <Field label="Sector">
+            <CodeSelect domain="SECTOR" value={tester.sector} onChange={(v) => setTester({ ...tester, sector: v })}
+              placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
+          </Field>
+          <Field label="Segment">
+            <CodeSelect domain="SEGMENT" value={tester.segment} onChange={(v) => setTester({ ...tester, segment: v })}
+              placeholder="(any)" applyMasterDefault={false} autoSingle={false} />
+          </Field>
+        </div>
+        <Button kind="subtle" onClick={() => (testQ === tester ? resolved.reload() : setTestQ(tester))}>Resolve</Button>
+        <div className="mt-8">
+          <AsyncState q={resolved} what="the resolved model" notFoundIsEmpty
+            empty={{ title: "No model resolves for this profile", sub: "Author one below, or widen the profile." }}>
+            {(r: any) => (
+              <p className="small mb-0">
+                Resolves to <b className="ref">{r.payload?.modelKey ?? r.recordKey}</b> (v{r.version}) — {r.payload?.displayName}{" "}
+                <DeterministicBadge label="MOST-SPECIFIC MATCH" />
+              </p>
             )}
-        </Card>
+          </AsyncState>
+        </div>
+      </Card>
 
-        <Card title="Resolve tester" sub="Which model would a deal with this profile get? (most-specific selector wins)">
-          <div className="grid cols-3" style={{ alignItems: "end" }}>
-            <Field label="Jurisdiction"><input value={tester.jurisdiction} onChange={(e) => setTester({ ...tester, jurisdiction: e.target.value })} /></Field>
-            <Field label="Sector"><input value={tester.sector} onChange={(e) => setTester({ ...tester, sector: e.target.value })} placeholder="(any)" /></Field>
-            <Field label="Segment"><input value={tester.segment} onChange={(e) => setTester({ ...tester, segment: e.target.value })} /></Field>
-          </div>
-          <Button kind="subtle" onClick={runTester}>Resolve</Button>
-          {resolved && (
-            <div className="prov" style={{ marginTop: 8 }}>
-              Resolves to <b>{resolved.payload?.modelKey}</b> (v{resolved.version}) — {resolved.payload?.displayName}
-              <DeterministicBadge label="MOST-SPECIFIC MATCH" />
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {pendingDefs.length > 0 && (
-        <Card title="Pending approval — checker review"
-          sub="What each pending definition CHANGES about the scorecard, component by component. SoD: the approver must differ from the maker."
-          right={<Badge kind="warn">{pendingDefs.length} awaiting a checker</Badge>}>
-          {pendingDefs.map((r: any) => (
-            <div key={r.id} className="cfgform-block">
-              <div className="cfgform-block-head">
-                <span className="cfgform-block-title">
-                  {r.recordKey} <span className="muted">v{r.version} · maker {r.maker}
-                    {r.jurisdiction ? ` · ${r.jurisdiction}` : ""}</span>
-                </span>
-                <span>
-                  <Button kind="subtle" onClick={() => masters.approve(r.id, actor)
-                    .then(() => { notify("Approved"); reload(); })
-                    .catch((e) => notify(e.message, true))}>Approve</Button>{" "}
-                  <Button kind="danger" onClick={() => {
-                    if (!window.confirm(`Reject pending definition ${r.recordKey}?`)) return;
-                    masters.reject(r.id, actor).then(() => { notify("Rejected"); reload(); })
-                      .catch((e) => notify(e.message, true));
-                  }}>Reject</Button>
-                </span>
-              </div>
-              {r.comment && <div className="prov">Maker rationale: {r.comment}</div>}
-              <ModelChangeTable before={activeFor(r)} after={r.payload} />
-            </div>
-          ))}
-        </Card>
-      )}
-
-      <Card title="Author / edit a model definition"
-        sub="A structured editor over the definition payload; the Raw JSON toggle stays available as an escape hatch. Submit goes through maker-checker."
-        right={isEdit ? <Badge kind="warn">EDIT · supersedes v{activeMatch.version}</Badge> : <HumanBadge label="MAKER-CHECKER" />}>
-        <div className="grid cols-2" style={{ alignItems: "end" }}>
-          <Field label="Record key" required><input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} /></Field>
-          <Field label="Jurisdiction (optional override)"><input value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)} placeholder="(default)" /></Field>
+      <Card id="mb-author" title="Author / edit a model definition"
+        sub="A structured editor over the definition payload; the Raw JSON tab stays available as an escape hatch. Submit goes through maker-checker."
+        right={isEdit
+          ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
+          : <HumanBadge label="MAKER-CHECKER" />}>
+        <div className="form-grid">
+          <Field label="Record key" required error={keyError}>
+            <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} />
+          </Field>
+          <Field label="Jurisdiction (optional override)" hint="blank = the default record for every jurisdiction">
+            <Select value={jurisdiction} onChange={setJurisdiction} placeholder="(default)" autoSingle={false}
+              options={withCurrent(jurisdictionOptions, jurisdiction, "not a configured jurisdiction")} />
+          </Field>
         </div>
 
-        <div className="cfgform-mb-toolbar">
-          <button type="button" className={`btn ${mode === "form" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-            onClick={() => (mode === "form" ? undefined : toForm())}>Form</button>
-          <button type="button" className={`btn ${mode === "raw" ? "" : "subtle"}`} style={{ fontSize: 11 }}
-            onClick={() => (mode === "raw" ? undefined : toRaw())}>Raw JSON</button>
-          <span className="muted" style={{ fontSize: 11 }}>
-            {mode === "form" ? "structured — sections & parameters" : "escape hatch — hand-edit the full payload"}
-          </span>
-        </div>
+        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} active={mode}
+          onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
+        <p className="muted small mt-4">
+          {mode === "form" ? "Structured — sections and parameters." : "Escape hatch — hand-edit the full payload."}
+        </p>
 
         {mode === "form" ? (
           <div>
             <div className="cfgform-mb-grid">
-              <Field label="Model key" required><input value={model.modelKey ?? ""} onChange={(e) => setField("modelKey", e.target.value)} /></Field>
+              <Field label="Model key" required error={modelKeyError}>
+                <input value={model.modelKey ?? ""} onChange={(e) => setField("modelKey", e.target.value)} />
+              </Field>
               <Field label="Display name"><input value={model.displayName ?? ""} onChange={(e) => setField("displayName", e.target.value)} /></Field>
-              <Field label="Selector · jurisdiction" hint="blank = any"><input value={model.selector?.jurisdiction ?? ""} onChange={(e) => setSelector("jurisdiction", e.target.value)} /></Field>
-              <Field label="Selector · sector" hint="blank = any"><input value={model.selector?.sector ?? ""} onChange={(e) => setSelector("sector", e.target.value)} /></Field>
-              <Field label="Selector · segment" hint="blank = any"><input value={model.selector?.segment ?? ""} onChange={(e) => setSelector("segment", e.target.value)} /></Field>
-              <Field label="Rating model of record" hint="on = authoritative rating (not advisory)">
-                <label className="inline" style={{ padding: "6px 0" }}>
+              <Field label="Selector · jurisdiction" hint="blank = any">
+                <Select value={model.selector?.jurisdiction ?? ""} onChange={(v) => setSelector("jurisdiction", v)}
+                  placeholder="(any)" autoSingle={false}
+                  options={withCurrent(jurisdictionOptions, model.selector?.jurisdiction, "not a configured jurisdiction")} />
+              </Field>
+              <Field label="Selector · sector" hint="blank = any">
+                <SelectorPick domain="SECTOR" value={model.selector?.sector ?? ""} ariaLabel="Selector sector"
+                  onChange={(v) => setSelector("sector", v)} />
+              </Field>
+              <Field label="Selector · segment" hint="blank = any">
+                <SelectorPick domain="SEGMENT" value={model.selector?.segment ?? ""} ariaLabel="Selector segment"
+                  onChange={(v) => setSelector("segment", v)} />
+              </Field>
+              <Field label="Rating model of record" hint="on = its composite drives the grade of record (not advisory)">
+                <label className="inline">
                   <input type="checkbox" checked={!!model.ratingModelOfRecord} style={{ width: "auto" }}
                     onChange={(e) => setMor(e.target.checked)} />
-                  <span className="muted" style={{ fontSize: 12 }}>{model.ratingModelOfRecord ? "true" : "false"}</span>
+                  <span className="muted small">{model.ratingModelOfRecord ? "model of record" : "not the model of record"}</span>
                 </label>
               </Field>
             </div>
@@ -1132,66 +1195,87 @@ export default function ModelBuilder() {
 
             <ScaleEditor bands={declaredBands} scale={model.scale ?? null}
               scales={scales.data} onChange={setScale} />
+            {scales.error && (
+              <DegradedNotice source="Grade scales" error={scales.error}>
+                the scale pickers have no grades to offer
+              </DegradedNotice>
+            )}
 
             <div className="cfgform-mb-note">
-              Constraints (min/max answered · mandatory questions) and the composite score-to-band
-              ladder are preserved as-is and can be fine-tuned via the <b>Raw JSON</b> toggle.
+              Constraints (min/max answered · mandatory parameters) and the composite score-to-band
+              ladder are preserved as-is and can be fine-tuned on the <b>Raw JSON</b> tab.
             </div>
           </div>
         ) : (
           <Field label="Definition (JSON)" error={rawError || undefined}>
-            <textarea rows={22} value={rawText} onChange={(e) => {
+            <textarea rows={22} value={rawText} className="mono small" spellCheck={false} onChange={(e) => {
               setRawText(e.target.value);
               try { JSON.parse(e.target.value); setRawError(""); } catch (err: any) { setRawError("Invalid JSON: " + err.message); }
-            }} style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }} />
+            }} />
           </Field>
         )}
 
-        <Card title="Authoring gate"
-          sub="The SAME payload validator the submit path enforces, run as a dry-run on what you have composed. A blocking finding is a 400 at submit — never a silently repaired payload."
-          right={liveReport
-            ? (liveReport.ok ? <Badge kind="ok">WOULD ACCEPT</Badge> : <Badge kind="bad">WOULD REFUSE</Badge>)
+        <Panel title="Authoring gate"
+          right={!current.ok ? undefined : liveReport
+            ? (liveReport.ok ? <StatusChip tone="ok" label="WOULD ACCEPT" /> : <StatusChip tone="bad" label="WOULD REFUSE" />)
             : undefined}>
-          <Findings report={liveReport} loading={checking} />
-        </Card>
+          <p className="muted small">
+            The same payload validator the submit path enforces, run as a dry run on what you have
+            composed. A blocking finding is a 400 at submit — never a silently repaired payload.
+          </p>
+          {!current.ok
+            ? <p className="muted small mb-0">The raw JSON does not parse — there is nothing to check yet.</p>
+            : gateError && !checking
+              ? <DegradedNotice source="Authoring gate" error={gateError}>no verdict is shown; the server re-runs the same gate at submit</DegradedNotice>
+              : <Findings report={liveReport} loading={checking} />}
+        </Panel>
 
-        <Card title="Selector resolution"
-          sub="Where this model's selector would put it in the resolution order — and whether it would be AMBIGUOUS with a model that is already live."
-          right={preview ? <Badge kind={previewTone(preview.outcome)}>{preview.outcome.replace(/_/g, " ")}</Badge> : undefined}>
-          {!preview ? <span className="muted" style={{ fontSize: 12 }}>Checking the selector…</span> : (
-            <div>
-              <div className="prov">
-                Targets <b>{preview.profile.jurisdiction || "any jurisdiction"}</b> ·{" "}
-                <b>{preview.profile.sector || "any sector"}</b> ·{" "}
-                <b>{preview.profile.segment || "any segment"}</b> — resolves today to{" "}
-                <b>{preview.resolvesTodayModelKey || preview.resolvesToday || "nothing"}</b>
-                {preview.resolvesTodayVersion ? ` (v${preview.resolvesTodayVersion})` : ""}; this
-                submission would be v{preview.prospectiveVersion}.
+        <Panel title="Selector resolution"
+          right={preview ? <StatusChip tone={previewTone(preview.outcome)} label={preview.outcome.replace(/_/g, " ")} /> : undefined}>
+          <p className="muted small">
+            Where this model's selector would put it in the resolution order — and whether it would be
+            AMBIGUOUS with a model that is already live.
+          </p>
+          {previewError
+            ? <DegradedNotice source="Selector preview" error={previewError}>the resolution order is not shown; the server still resolves at submit</DegradedNotice>
+            : !preview ? <LoadingState label="Checking the selector" rows={1} /> : (
+              <div className="small">
+                <p className="mb-0">
+                  Targets <b>{preview.profile.jurisdiction || "any jurisdiction"}</b> ·{" "}
+                  <b>{preview.profile.sector || "any sector"}</b> ·{" "}
+                  <b>{preview.profile.segment || "any segment"}</b> — resolves today to{" "}
+                  <b className="ref">{preview.resolvesTodayModelKey || preview.resolvesToday || "nothing"}</b>
+                  {preview.resolvesTodayVersion ? ` (v${preview.resolvesTodayVersion})` : ""}; this
+                  submission would be v{preview.prospectiveVersion}.
+                </p>
+                <p className="mt-4 mb-0">
+                  {preview.ambiguous && <><StatusChip tone="bad" label="AMBIGUOUS SELECTOR" />{" "}</>}{preview.message}
+                </p>
+                {preview.tiedWith.length > 0 && (
+                  <p className="muted mt-4 mb-0">Identical selector: {preview.tiedWith.join(", ")}</p>
+                )}
               </div>
-              <div style={{ marginTop: 6, fontSize: 12 }}>
-                {preview.ambiguous && <Badge kind="bad">AMBIGUOUS SELECTOR</Badge>} {preview.message}
-              </div>
-              {preview.tiedWith.length > 0 && (
-                <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                  Identical selector: {preview.tiedWith.join(", ")}
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
+            )}
+        </Panel>
 
         {isEdit && current.ok && (
-          <Card title="What changes on approval"
-            sub="The component-level diff a checker will read, over the active version of this record.">
-            <ModelChangeTable before={activeMatch.payload} after={current.value} />
-          </Card>
+          <Panel title="What changes on approval">
+            <p className="muted small">The component-level diff a checker will read, over the active version of this record.</p>
+            <ModelChangeTable id="modelbuilder-edit-diff" before={activeMatch.payload} after={current.value} />
+          </Panel>
         )}
 
         <RationaleBox value={rationale} onChange={setRationale} show={attempted} required={isEdit}
-          label={isEdit ? "Change rationale (required)" : "Rationale (optional for a new definition)"} />
+          label={isEdit ? "Change rationale (required to supersede)" : "Rationale (optional for a new definition)"} />
 
-        <div className="btnrow">
-          <Button kind="primary" onClick={submit}>Submit for approval</Button>
+        {attempted && gateRefuses && (
+          <Notice kind="err">
+            The authoring gate found {liveReport!.errors.length} blocking problem(s) — fix them (see
+            Authoring gate above) before this model can be submitted.
+          </Notice>
+        )}
+        <div className="btnrow mt-8">
+          <Button busy={busy} onClick={submit}>Submit for approval</Button>
           <Button kind="subtle" onClick={resetStarter}>Reset to starter</Button>
         </div>
       </Card>
