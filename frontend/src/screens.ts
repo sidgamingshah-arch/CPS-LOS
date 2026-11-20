@@ -43,6 +43,13 @@ export type ScreenMeta = {
   aiCapability?: string;
   /** True only for a screen that is WHOLLY AI (nothing on it works with the capability off). */
   wholeAi?: boolean;
+  /**
+   * A module that works ON a deal although its own context is not "deal" (Limits and Collateral
+   * Journey are counterparty-scoped; RAROC Roll-ups is a book screen). dealScreens() lists it in
+   * the Deal Workspace "Modules for this deal" row (contract §13.3); dealModuleRoute() says how to
+   * open it for a given deal.
+   */
+  dealModule?: boolean;
   /** Shown in the sidebar / command palette. */
   nav: boolean;
 };
@@ -64,7 +71,7 @@ export const DISPLAY_GROUPS = [
 
 const S = (
   key: string, label: string, group: string, scopeGroup: string, context: ScreenContext,
-  purpose: string, info: string, extra: Partial<Pick<ScreenMeta, "aiCapability" | "wholeAi" | "nav">> = {},
+  purpose: string, info: string, extra: Partial<Pick<ScreenMeta, "aiCapability" | "wholeAi" | "nav" | "dealModule">> = {},
 ): ScreenMeta => ({ key, label, group, scopeGroup, context, purpose, info, nav: true, ...extra });
 
 export const SCREENS: ScreenMeta[] = [
@@ -123,7 +130,7 @@ export const SCREENS: ScreenMeta[] = [
   S("collateraljourney", "Collateral Journey", "Originate", GROUP_ORIGINATE, "counterparty",
     "Counterparty-level collateral, multi-borrower allocation, revaluation and charge posture.",
     "Collateral held at counterparty level: multi-borrower allocation capped server-side at effective value, climate bands confirmed by a second human, cash margin with its own lien, and advisory triggers from COLLATERAL_MASTER thresholds. Market value moves only through the revaluation apply-gate.",
-    { aiCapability: "collateral-intel" }),
+    { aiCapability: "collateral-intel", dealModule: true }),
   S("scf", "Supply-Chain Finance", "Originate", GROUP_ORIGINATE, "record",
     "Anchor programmes, deterministic spoke eligibility and the programme limit.",
     "Supply-chain finance: anchor programme, deterministic spoke eligibility, PRODUCT_PAPER noting and the programme limit via limit-service."),
@@ -216,7 +223,8 @@ export const SCREENS: ScreenMeta[] = [
   // ---- 7. Limits ----
   S("limits", "Limits", "Limits", GROUP_LIMITS, "counterparty",
     "Multi-level limit tree, fungibility, utilisation and the EOD batch.",
-    "Multi-level limit tree built from the deal, fungibility roll-up, View / Validation / Utilisation APIs, country and department limits and FI transactions."),
+    "Multi-level limit tree built from the deal, fungibility roll-up, View / Validation / Utilisation APIs, country and department limits and FI transactions.",
+    { dealModule: true }),
   S("icrcountry", "Country ICR Review", "Limits", GROUP_LIMITS, "record",
     "Country review of tagged FIs with simultaneous renewal and a per-FI outcome.",
     "Country ICR review: FIs tagged by the FI_ICR structure tag and counterparty country, deterministic quoted line / utilisation / rating / expiry, simultaneous renewal with a per-FI outcome, maker-checker and combined-band escalation."),
@@ -266,7 +274,8 @@ export const SCREENS: ScreenMeta[] = [
     "Company Rating document: grade with PD / LGD / EAD, scorecard factors, override and approval provenance, capital, pricing, peers and grade history. Assembled from the record, never recomputed; print / PDF."),
   S("rarocrollup", "RAROC Roll-ups", "Report", GROUP_PORTFOLIO, "book",
     "RAROC roll-up from facility to group, quoted from the source of record.",
-    "RAROC roll-up: facility to transaction to CIF to group, detailed or summary; of-record aggregate vs granular per-facility vs booked. Quoted, never recomputed; deterministic and read-only."),
+    "RAROC roll-up: facility to transaction to CIF to group, detailed or summary; of-record aggregate vs granular per-facility vs booked. Quoted, never recomputed; deterministic and read-only.",
+    { dealModule: true }),
   S("exports", "Downstream Exports", "Report", GROUP_PORTFOLIO, "book",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC as idempotent batches.",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC. Each as-of day is one idempotent batch; re-running returns the existing batch."),
@@ -365,18 +374,38 @@ export function writesDealToUrl(key: string | undefined | null): boolean {
   return c === "deal" || c === "record-deal" || c === "record";
 }
 
+/** True for a screen the Deal Workspace "Modules for this deal" row lists (contract §13.3). */
+export function isDealModule(s: ScreenMeta): boolean {
+  return s.nav && s.key !== "workspace" && (s.context === "deal" || s.context === "record-deal" || !!s.dealModule);
+}
+
 /**
- * Deal-scoped screens grouped by display group, in nav order, for the Deal Workspace
- * "Modules for this deal" row (contract §13.3). The workspace itself is excluded.
+ * The modules that work on a deal, grouped by display group in nav order, for the Deal Workspace
+ * "Modules for this deal" row (contract §13.3): every deal- and record-deal-scoped nav screen,
+ * plus the screens flagged `dealModule` whose own context is not the deal — Limits and Collateral
+ * Journey (counterparty) and RAROC Roll-ups (book). The workspace itself is excluded. Open each
+ * one with dealModuleRoute(screen, deal) so a counterparty-scoped module gets the deal's
+ * counterparty, never the active counterparty of some other deal.
  */
 export function dealScreens(): { group: string; items: ScreenMeta[] }[] {
   return DISPLAY_GROUPS
-    .map((group) => ({
-      group,
-      items: SCREENS.filter((s) => s.nav && s.group === group && s.key !== "workspace"
-        && (s.context === "deal" || s.context === "record-deal")),
-    }))
+    .map((group) => ({ group, items: SCREENS.filter((s) => s.group === group && isDealModule(s)) }))
     .filter((g) => g.items.length > 0);
+}
+
+/**
+ * How a "Modules for this deal" entry opens for ONE deal → NavLink props {to, deal, opts?}:
+ *  - deal / record-deal screens carry the deal (it is written to the URL);
+ *  - a counterparty-scoped module also carries the deal's counterparty as `cp` (Limits shows
+ *    that counterparty's tree, Collateral Journey its holdings) — omitted when the deal row has
+ *    no counterpartyRef, in which case the page falls back to the deal's own counterparty;
+ *  - a book module (RAROC Roll-ups) carries the deal in memory only (book screens leave it out of
+ *    the URL, contract §2.7); the page scopes itself to the active deal where it offers a deal scope.
+ */
+export function dealModuleRoute(s: ScreenMeta, deal: { reference: string; counterpartyRef?: string | null }):
+  { to: string; deal: string; opts?: { cp?: string } } {
+  if (s.context === "counterparty" && deal.counterpartyRef) return { to: s.key, deal: deal.reference, opts: { cp: deal.counterpartyRef } };
+  return { to: s.key, deal: deal.reference };
 }
 
 /** Display groups whose items include the view (for the sidebar's default expansion). */
