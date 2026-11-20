@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
-import { annexures, masters, origination, fmt } from "../api";
+import { useEffect, useState, type ReactNode } from "react";
+import { annexures, masters, fmt } from "../api";
 import { useApp } from "../app-context";
+import { sameActor, sodReason } from "../authz";
 import {
-  AiBadge, Badge, Button, Card, DataTable, EmptyState, Field, GovFlow, HumanBadge, Select, Toast,
-  statusTone, useAsync,
+  Button, Card, DataTable, DegradedNotice, EmptyState, ErrorState, Field, GateButton, GovFlow, HumanBadge, KeyValue,
+  LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select,
+  StatusChip, SubjectLink, Tabs, Unchanged, useAction, useAiCapability, useAsync, useFocus,
 } from "../ui";
 import type { Col } from "../ui";
 
@@ -13,9 +15,13 @@ import type { Col } from "../ui";
  * group-analysis), driven by the ANNEXURE_TYPE master (config-as-data — a new type is a
  * new master row, no code change). Sections are materialised from the master template and
  * the master version is pinned. An author drafts the sections (optionally with a governed
- * AI draft at the LLM boundary), then the workflow routes DRAFT → SUBMITTED → REVIEWED →
- * APPROVED (or → REJECTED) with maker-checker SoD (reviewer / approver ≠ author). It NEVER
- * moves the subject deal's authoritative grade / PD / spread.
+ * draft at the model boundary, which fills empty sections only when a model returned text),
+ * then the workflow routes DRAFT → SUBMITTED → REVIEWED → APPROVED (or → REJECTED) with
+ * maker-checker SoD (reviewer / approver ≠ author). It NEVER moves the deal's grade / PD / spread.
+ *
+ * Provenance: the server does not persist which sections a model drafted, so a section shows
+ * AI-DRAFTED only for a draft this session observed; every other filled section is PROVENANCE NOT
+ * STATED (backend follow-up: persist per-section provenance).
  */
 
 type Annexure = {
@@ -26,252 +32,258 @@ type Annexure = {
   updatedAt?: string; createdAt?: string;
 };
 
+const CAPABILITY = "commentary"; // CAPABILITY_CONTROLS "annexures.draft"
+const RULE = "REVIEWER ≠ AUTHOR";
+const OPEN = new Set(["DRAFT", "SUBMITTED", "REVIEWED"]);
+const cellText = (cell: any) => String((cell && typeof cell === "object" ? cell.content : cell) || "");
+
 export default function Annexures() {
-  const { actor, notify } = useApp();
-  const rows = useAsync(() => annexures.list(), []);
-  const types = useAsync(() => masters.list("ANNEXURE_TYPE").catch(() => [] as any[]), []);
-  const deals = useAsync(() => origination.list().catch(() => [] as any[]), []);
+  return (
+    <div className="grid">
+      <PageHeader context="deal" lanes={["ai", "human"]} aiCapability={CAPABILITY}
+        actions={<NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>} />
+      <RequireDeal title="Pick a deal to author its annexures">
+        {(ref) => <AnnexureBody reference={ref} />}
+      </RequireDeal>
+    </div>
+  );
+}
 
-  // create form
-  const [annexureType, setAnnexureType] = useState("");
-  const [subjectRef, setSubjectRef] = useState("");
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  // detail / workflow
+function AnnexureBody({ reference }: { reference: string }) {
+  const { actor, setDeal } = useApp();
+  const [tab, setTab] = useState<"deal" | "open">("deal");
+  const rows = useAsync<Annexure[]>(
+    () => (tab === "deal" ? annexures.list({ subjectRef: reference }) : annexures.list()),
+    [tab, reference],
+  );
+  const types = useAsync<any[]>(() => masters.list("ANNEXURE_TYPE"), []);
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Annexure | null>(null);
-  const [sectionEdits, setSectionEdits] = useState<Record<string, string>>({});
-  const [aiDrafted, setAiDrafted] = useState<Set<string>>(new Set());
-  const [hint, setHint] = useState("");
-  const [note, setNote] = useState("");
-  const [reason, setReason] = useState("");
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const [annexureType, setAnnexureType] = useState("");
+  const [title, setTitle] = useState("");
+  const create = useAction();
 
-  async function loadDetail(ref: string) {
-    try {
-      const a = await annexures.get(ref);
-      setDetail(a);
-      const edits: Record<string, string> = {};
-      Object.entries(a.sections || {}).forEach(([k, cell]: [string, any]) => {
-        edits[k] = (cell && typeof cell === "object" ? cell.content : cell) || "";
-      });
-      setSectionEdits(edits);
-      setNote(""); setReason("");
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    }
-  }
-
+  const list = (rows.data ?? []).filter((r) => tab === "deal" || OPEN.has(r.status));
+  // The deal's single annexure auto-selects; a focused record wins (useFocus below).
   useEffect(() => {
-    if (selectedRef) loadDetail(selectedRef);
-    else { setDetail(null); setAiDrafted(new Set()); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRef]);
-
-  function ok(text: string) {
-    setToast({ text });
-    notify(text);
-    rows.reload();
-    if (selectedRef) loadDetail(selectedRef);
-  }
-  function fail(e: any) { setToast({ text: e.message, err: true }); }
-
-  async function create() {
-    if (!annexureType) return;
-    setBusy(true);
-    try {
-      const a = await annexures.create(
-        { annexureType, subjectType: "APPLICATION", subjectRef: subjectRef.trim(), title: title.trim() }, actor);
-      setToast({ text: `Created ${a.annexureRef}` });
-      setTitle("");
-      rows.reload();
-      setSelectedRef(a.annexureRef);
-    } catch (e: any) { fail(e); } finally { setBusy(false); }
-  }
-
-  const a = detail;
-  const isDraft = a?.status === "DRAFT";
-
-  function cellsFromEdits(): Record<string, any> {
-    const sections: Record<string, any> = {};
-    Object.entries(a?.sections || {}).forEach(([k, cell]: [string, any]) => {
-      const t = cell && typeof cell === "object" ? cell.title : k;
-      sections[k] = { title: t, content: sectionEdits[k] ?? "" };
-    });
-    return sections;
-  }
-
-  async function saveSections() {
-    if (!a) return;
-    try { await annexures.updateSections(a.annexureRef, { sections: cellsFromEdits() }, actor); ok("Sections saved"); }
-    catch (e: any) { fail(e); }
-  }
-  async function aiDraft() {
-    if (!a) return;
-    // remember which sections are empty NOW — those are the ones the AI will fill.
-    const emptyBefore = Object.keys(sectionEdits).filter((k) => !(sectionEdits[k] ?? "").trim());
-    try {
-      // persist any manual edits alongside the AI-draft request; the server drafts only empties.
-      await annexures.updateSections(a.annexureRef, { sections: cellsFromEdits(), aiDraft: true, hint }, actor);
-      const refreshed = await annexures.get(a.annexureRef);
-      const filled = new Set(aiDrafted);
-      let newly = 0;
-      emptyBefore.forEach((k) => {
-        const cell: any = (refreshed.sections || {})[k];
-        const content = cell && typeof cell === "object" ? cell.content : cell;
-        if (content && String(content).trim()) { filled.add(k); newly += 1; }
-      });
-      setAiDrafted(filled);
-      // The per-section chip already follows the run (a section comes back filled only when a
-      // model returned text — draftEmptySections has no deterministic fallback), but this toast
-      // announced "AI drafted" unconditionally, including on the shipped provider=none default
-      // where nothing was drafted at all. The message now follows the same observation the chips do.
-      ok(newly > 0
-        ? `AI drafted ${newly} empty section(s) (advisory — review before submit)`
-        : "No model is configured, or it returned nothing — the empty sections are yours to write");
-    } catch (e: any) { fail(e); }
-  }
-  async function submit() {
-    if (!a || !confirm(`Submit ${a.annexureRef}? Sections lock after submission.`)) return;
-    try { await annexures.submit(a.annexureRef, actor); ok(`${a.annexureRef} submitted`); }
-    catch (e: any) { fail(e); }
-  }
-  async function review() {
-    if (!a) return;
-    try { await annexures.review(a.annexureRef, note, actor); ok(`${a.annexureRef} reviewed`); }
-    catch (e: any) { fail(e); }
-  }
-  async function approve() {
-    if (!a) return;
-    try { await annexures.approve(a.annexureRef, note, actor); ok(`${a.annexureRef} approved`); }
-    catch (e: any) { fail(e); }
-  }
-  async function reject() {
-    if (!a) return;
-    if (!reason.trim()) { setToast({ text: "A rejection reason is mandatory", err: true }); return; }
-    try { await annexures.reject(a.annexureRef, reason, actor); ok(`${a.annexureRef} rejected`); }
-    catch (e: any) { fail(e); }
-  }
+    if (tab === "deal" && !selectedRef && rows.data && rows.data.length === 1) setSelectedRef(rows.data[0].annexureRef);
+  }, [tab, rows.data, selectedRef]);
+  useFocus("annexure", (v) => { setTab("open"); setSelectedRef(v); });
 
   const cols: Col<Annexure>[] = [
-    { key: "annexureRef", header: "Ref" },
-    { key: "annexureType", header: "Type" },
-    { key: "subjectRef", header: "Deal", render: (r) => r.subjectRef || "—" },
+    { key: "annexureRef", header: "Ref", nowrap: true, render: (r) => <span className="ref">{r.annexureRef}</span> },
+    { key: "annexureType", header: "Type", render: (r) => typeLabel(types.data, r.annexureType) },
+    { key: "subjectRef", header: "Deal", nowrap: true, render: (r) => (r.subjectRef ? <SubjectLink type="Application" id={r.subjectRef} /> : "—") },
     { key: "title", header: "Title", render: (r) => r.title || "—" },
-    { key: "status", header: "Status", render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge> },
-    { key: "author", header: "Author" },
+    { key: "status", header: "Status", render: (r) => <StatusChip status={r.status} /> },
+    { key: "author", header: "Author", render: (r) => <span className="ref">{r.author}</span> },
     { key: "reviewer", header: "Reviewer", render: (r) => r.reviewer || "—" },
-    { key: "updatedAt", header: "Updated", render: (r) => fmt.dateTime(r.updatedAt), value: (r) => r.updatedAt || "" },
+    { key: "updatedAt", header: "Updated", nowrap: true, render: (r) => fmt.dateTime(r.updatedAt), value: (r) => r.updatedAt || "" },
   ];
 
   return (
-    <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
-
-      <Card title="Create CAM annexure"
-        sub="One master-driven authoring lifecycle for every annexure type. Sections are materialised from the ANNEXURE_TYPE master; the master version is pinned."
-        right={<GovFlow ai="AI DRAFTS" human="HUMANS AUTHOR · APPROVE" note="figures quoted verbatim" />}>
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+    <>
+      <Card title="New annexure" sub="Sections are materialised from the ANNEXURE_TYPE master and its version is pinned."
+        right={<GovFlow lane="human" ai="AUTHOR WRITES" human={`SoD · ${RULE}`} note="figures quoted verbatim" />}>
+        {types.error && <DegradedNotice source="ANNEXURE_TYPE master" error={types.error}>annexure types cannot be listed</DegradedNotice>}
+        <div className="form-grid">
           <Field label="Annexure type" required hint="Driven by the ANNEXURE_TYPE master">
-            <Select value={annexureType} onChange={setAnnexureType} placeholder="— select type —"
-              options={(types.data ?? []).map((t: any) => ({ code: t.recordKey, label: t.payload?.label ? `${t.recordKey} · ${t.payload.label}` : t.recordKey }))} />
+            <Select value={annexureType} onChange={setAnnexureType} placeholder="Select a type" autoSingle={false}
+              options={(types.data ?? []).map((t: any) => ({ code: t.recordKey, label: t.payload?.label ? `${t.payload.label} · ${t.recordKey}` : t.recordKey }))} />
           </Field>
-          <Field label="Deal" required hint="The application / proposal this annexure attaches to">
-            <Select value={subjectRef} onChange={setSubjectRef} placeholder="— select deal —"
-              options={(deals.data ?? []).map((d: any) => ({ code: d.reference, label: d.counterpartyName ? `${d.reference} · ${d.counterpartyName}` : d.reference }))} />
+          <Field label="Deal">
+            <span className="ref">{reference}</span>
           </Field>
-          <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="optional" /></Field>
-          <Button onClick={create} busy={busy} disabled={!annexureType}>Create draft</Button>
+          <Field label="Title (optional)"><input value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        </div>
+        <div className="row">
+          <Button busy={create.busy} disabled={!annexureType}
+            onClick={() => create.run(() => annexures.create({ annexureType, subjectType: "APPLICATION", subjectRef: reference, title: title.trim() }, actor), {
+              success: (a: any) => `Created ${a.annexureRef} as DRAFT`,
+              onDone: (a: any) => { setTitle(""); setTab("deal"); rows.reload(); setSelectedRef(a.annexureRef); },
+            })}>Create draft</Button>
+        </div>
+        {create.refusal && <RefusalNotice message={create.refusal} kind={create.refusalKind ?? undefined} />}
+      </Card>
+
+      <Card title="Annexures" right={<span className="row small"><Unchanged label="OF RECORD · UNCHANGED" /><span className="muted">deal grade / PD / spread</span></span>}>
+        <div className="stack">
+          <Tabs active={tab} onChange={(k) => { setTab(k as "deal" | "open"); setSelectedRef(null); }}
+            tabs={[{ key: "deal", label: `This deal · ${reference}` }, { key: "open", label: "All open" }]} />
+          {rows.error ? <ErrorState what="annexures" error={rows.error} status={rows.errorStatus} onRetry={rows.reload} />
+            : (
+              <DataTable<Annexure> id="annexures" columns={cols} rows={list} loading={rows.loading && !rows.data}
+                rowKey={(r) => r.annexureRef}
+                onRowClick={(r) => { if (r.subjectRef && r.subjectRef !== reference) setDeal(r.subjectRef); setSelectedRef(r.annexureRef); }}
+                rowClassName={(r) => (r.annexureRef === selectedRef ? "is-selected" : undefined)}
+                empty={<EmptyState glyph="◴" title={tab === "deal" ? `No annexures on ${reference} yet` : "No open annexures"}
+                  sub={tab === "deal" ? "Create a draft above." : undefined} />} />
+            )}
         </div>
       </Card>
 
-      <Card title="Annexures" sub={`${(rows.data ?? []).length} annexure(s) · advisory authoring artefacts — the deal's grade / PD / spread never touched`}>
-        {rows.error ? <EmptyState glyph="!" title="Could not load annexures" sub={rows.error} />
-          : (
-            <DataTable<Annexure>
-              id="annexures"
-              columns={cols}
-              rows={(rows.data ?? []) as Annexure[]}
-              rowKey={(r) => r.annexureRef}
-              onRowClick={(r) => setSelectedRef(r.annexureRef)}
-              empty={<EmptyState glyph="◴" title="No annexures yet" sub="Create a draft above." />}
-            />
-          )}
-      </Card>
+      {selectedRef && <AnnexureDetail key={selectedRef} annexureRef={selectedRef} typeName={(t) => typeLabel(types.data, t)}
+        onClose={() => setSelectedRef(null)} onChanged={rows.reload} />}
+    </>
+  );
+}
 
-      {a && (
-        <Card title={`${a.annexureRef} · ${a.annexureType}`}
-          sub={`${a.title || ""} · master v${a.typeVersion ?? 0}${a.subjectRef ? ` · deal ${a.subjectRef}` : ""}`}
-          right={
-            <div className="gov-chips" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <Badge kind={statusTone(a.status)}>{a.status}</Badge>
-              <HumanBadge label="HUMAN-GATED" />
-              <Button kind="ghost" onClick={() => setSelectedRef(null)}>Close</Button>
+function typeLabel(types: any[] | null, key: string): string {
+  const t = (types ?? []).find((x: any) => x.recordKey === key);
+  return t?.payload?.label || key;
+}
+
+function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
+  annexureRef: string; typeName: (t: string) => string; onClose: () => void; onChanged: () => void;
+}) {
+  const { actor } = useApp();
+  const aiOn = useAiCapability(CAPABILITY);
+  const detail = useAsync<Annexure>(() => annexures.get(annexureRef), [annexureRef]);
+  const { run, busy, refusal, refusalKind } = useAction();
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [aiDrafted, setAiDrafted] = useState<Set<string>>(new Set());
+  const [hint, setHint] = useState("");
+
+  useEffect(() => {
+    const e: Record<string, string> = {};
+    Object.entries(detail.data?.sections || {}).forEach(([k, cell]) => { e[k] = cellText(cell); });
+    setEdits(e);
+  }, [detail.data]);
+
+  if (detail.loading && !detail.data) return <Card title={annexureRef}><LoadingState label={`Loading ${annexureRef}`} /></Card>;
+  if (detail.error) {
+    return detail.errorStatus === 404
+      ? <Notice kind="warn" title={`Record ${annexureRef} not found`}><Button kind="ghost" size="sm" onClick={onClose}>Close</Button></Notice>
+      : <ErrorState what={`annexure ${annexureRef}`} error={detail.error} status={detail.errorStatus} onRetry={detail.reload} />;
+  }
+  const a = detail.data;
+  if (!a) return null;
+  const isDraft = a.status === "DRAFT";
+  const isAuthor = sameActor(actor, a.author);
+  const sod = sodReason(actor, { maker: a.author, rule: RULE, makerRole: "author" });
+  const done = () => { detail.reload(); onChanged(); };
+
+  const cells = () => {
+    const sections: Record<string, any> = {};
+    Object.entries(a.sections || {}).forEach(([k, cell]: [string, any]) => {
+      sections[k] = { title: cell && typeof cell === "object" ? cell.title : k, content: edits[k] ?? "" };
+    });
+    return sections;
+  };
+
+  const aiDraft = () => {
+    // Remember which sections are empty NOW — those are the only ones the server drafts.
+    const emptyBefore = Object.keys(edits).filter((k) => !(edits[k] ?? "").trim());
+    return run(async () => {
+      await annexures.updateSections(a.annexureRef, { sections: cells(), aiDraft: true, hint: hint.trim() || undefined }, actor);
+      const refreshed = await annexures.get(a.annexureRef);
+      const filled = new Set(aiDrafted);
+      let newly = 0;
+      emptyBefore.forEach((k) => { if (cellText((refreshed.sections || {})[k]).trim()) { filled.add(k); newly += 1; } });
+      setAiDrafted(filled);
+      return newly;
+    }, {
+      // A section comes back filled only when a model returned text (no deterministic fallback on
+      // this path), so the message follows the same observation the per-section chips do.
+      success: (newly: number) => (newly > 0
+        ? `A model drafted ${newly} empty section(s) — advisory, review before submit`
+        : "No model is configured, or it returned nothing — the empty sections are yours to write"),
+      reload: done,
+    });
+  };
+
+  return (
+    <Card title={`${a.annexureRef} · ${typeName(a.annexureType)}`}
+      right={<div className="row"><StatusChip status={a.status} /><Button kind="ghost" size="sm" onClick={onClose}>Close</Button></div>}>
+      <div className="stack">
+        <KeyValue items={[
+          ["Deal", a.subjectRef ? <SubjectLink type="Application" id={a.subjectRef} /> : "—"],
+          ["Title", a.title || "—"],
+          ["Master version", `v${a.typeVersion ?? 0}`],
+          ["Author", <span className="ref">{a.author}</span>],
+          ...(a.reviewer ? [["Reviewer", <span className="ref">{a.reviewer}</span>] as [string, ReactNode]] : []),
+          ...(a.approvedBy ? [["Approved by", <span className="ref">{a.approvedBy}</span>] as [string, ReactNode]] : []),
+          ...(a.rejectedBy ? [["Rejected by", <span className="ref">{a.rejectedBy}</span>] as [string, ReactNode]] : []),
+          ...(a.status === "REJECTED" && a.rejectReason ? [["Rejection reason", a.rejectReason] as [string, string]] : []),
+        ]} />
+
+        {Object.entries(a.sections || {}).map(([k, cell]: [string, any]) => {
+          const label = cell && typeof cell === "object" ? cell.title : k;
+          const hasText = !!(edits[k] ?? "").trim();
+          return (
+            <div key={k} className="anx-section">
+              <div className="anx-sec-label">
+                <span className="lbl">{label}</span>
+                {aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" /> : hasText ? <ProvenanceBadge modelDrafted={undefined} /> : null}
+              </div>
+              <RichText rows={4} disabled={!isDraft} value={edits[k] ?? ""} ariaLabel={label}
+                onChange={(v) => setEdits((e) => ({ ...e, [k]: v }))}
+                placeholder={isDraft ? "Enter annexure content" : "(locked)"} />
             </div>
-          }>
-          <div className="sub" style={{ marginBottom: 10 }}>
-            Author <b>{a.author}</b>
-            {a.reviewer && <> · Reviewer <b>{a.reviewer}</b></>}
-            {a.approvedBy && <> · Approved by <b>{a.approvedBy}</b></>}
-            {a.rejectedBy && <> · Rejected by <b>{a.rejectedBy}</b></>}
-          </div>
+          );
+        })}
 
-          {/* section editor */}
-          <div className="stack" style={{ gap: 10 }}>
-            {Object.entries(a.sections || {}).map(([k, cell]: [string, any]) => {
-              const label = cell && typeof cell === "object" ? cell.title : k;
-              return (
-                <div key={k} className="anx-section">
-                  <div className="anx-sec-label">
-                    <span className="lbl">{label}</span>
-                    {aiDrafted.has(k) && <AiBadge label="AI-DRAFTED" />}
-                  </div>
-                  <textarea
-                    rows={3}
-                    disabled={!isDraft}
-                    value={sectionEdits[k] ?? ""}
-                    onChange={(e) => setSectionEdits({ ...sectionEdits, [k]: e.target.value })}
-                    placeholder={isDraft ? "Enter annexure content…" : "(locked)"}
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          {isDraft && (
-            <div className="anx-ai-row">
-              <Field label="AI draft hint (optional)">
-                <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="steer the advisory AI draft" />
+        {isDraft && (
+          aiOn ? (
+            <div className="form-grid">
+              {/* client-side only — server does not enforce (backend follow-up: an ANNEXURE capability). */}
+              <Field label="Draft hint (optional)">
+                <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="What a model draft should focus on" />
               </Field>
-              <Button kind="subtle" onClick={aiDraft}>AI-draft empty sections</Button>
-              <span className="sub">Advisory · grounded · figures quoted verbatim · you review before submit</span>
+              <div className="stack mt-16">
+                <Button kind="subtle" busy={busy} onClick={aiDraft}>Draft empty sections</Button>
+                <span className="muted small">Fills empty sections only when a model is configured · you review before submit</span>
+              </div>
             </div>
-          )}
+          ) : (
+            <Notice kind="info">
+              AI capability {CAPABILITY} is switched off — <NavLink to="governance" opts={{ focus: `capability:${CAPABILITY}` }}>see AI Governance</NavLink>.
+              Write the sections yourself; every review gate is unchanged.
+            </Notice>
+          )
+        )}
 
-          <div className="btnrow" style={{ marginTop: 12, gap: 8, flexWrap: "wrap" }}>
-            {isDraft && <Button kind="subtle" onClick={saveSections}>Save sections</Button>}
-            {isDraft && <Button onClick={submit}>Submit</Button>}
-            {(a.status === "SUBMITTED" || a.status === "REVIEWED") && (
-              <input style={{ minWidth: 220 }} value={note} onChange={(e) => setNote(e.target.value)}
-                placeholder="review notes (optional)" />
-            )}
-            {a.status === "SUBMITTED" && <Button onClick={review}>Review</Button>}
-            {a.status === "REVIEWED" && <Button onClick={approve}>Approve</Button>}
-            {(a.status === "SUBMITTED" || a.status === "REVIEWED") && (
-              <>
-                <input style={{ minWidth: 220 }} value={reason} onChange={(e) => setReason(e.target.value)}
-                  placeholder="rejection reason (required to reject)" />
-                <Button kind="ghost" onClick={reject}>Reject</Button>
-              </>
-            )}
-          </div>
-
-          {a.status === "REJECTED" && a.rejectReason && (
-            <div className="sub" style={{ marginTop: 10 }}>Rejection reason: <b>{a.rejectReason}</b></div>
+        <div className="row">
+          {isDraft && (
+            <Button kind="subtle" busy={busy} onClick={() => run(() => annexures.updateSections(a.annexureRef, { sections: cells() }, actor), {
+              success: "Sections saved", reload: done,
+            })}>Save sections</Button>
           )}
-        </Card>
-      )}
-    </div>
+          {isDraft && (
+            <GateButton allowed={isAuthor} reason={`Only the author (${a.author}) submits this annexure`} busy={busy}
+              onClick={() => run(() => annexures.submit(a.annexureRef, actor), {
+                confirm: { title: `Submit ${a.annexureRef}`, confirmLabel: "Submit for approval",
+                  body: "Sections lock after submission. Save any edits first." },
+                success: `${a.annexureRef} submitted`, reload: done,
+              })}>Submit for approval</GateButton>
+          )}
+          {a.status === "SUBMITTED" && (
+            <GateButton allowed={!sod} reason={sod} busy={busy}
+              onClick={() => run((i) => annexures.review(a.annexureRef, String(i?.note ?? "").trim(), actor), {
+                confirm: { title: `Review ${a.annexureRef}`, confirmLabel: "Mark reviewed",
+                  fields: [{ name: "note", label: "Review notes (optional)", kind: "textarea" }] },
+                success: `${a.annexureRef} reviewed`, reload: done,
+              })}>Review</GateButton>
+          )}
+          {a.status === "REVIEWED" && (
+            <GateButton allowed={!sod} reason={sod} busy={busy}
+              onClick={() => run((i) => annexures.approve(a.annexureRef, String(i?.note ?? "").trim(), actor), {
+                confirm: { title: `Approve ${a.annexureRef}`, confirmLabel: "Approve",
+                  fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }] },
+                success: `${a.annexureRef} approved`, reload: done,
+              })}>Approve</GateButton>
+          )}
+          {(a.status === "SUBMITTED" || a.status === "REVIEWED") && (
+            <GateButton kind="danger" allowed={!sod} reason={sod} busy={busy}
+              onClick={() => run((i) => annexures.reject(a.annexureRef, String(i?.reason ?? "").trim(), actor), {
+                confirm: { title: `Reject ${a.annexureRef}`, confirmLabel: "Reject", tone: "danger",
+                  fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
+                success: `${a.annexureRef} rejected`, reload: done,
+              })}>Reject</GateButton>
+          )}
+          {!isDraft && <HumanBadge label={`SoD · ${RULE}`} />}
+        </div>
+        {refusal && <RefusalNotice message={refusal} rule={refusalKind === "sod" ? RULE : undefined} kind={refusalKind ?? undefined} />}
+      </div>
+    </Card>
   );
 }

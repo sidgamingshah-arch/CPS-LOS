@@ -394,7 +394,9 @@ GENUINE = [
      "RatingExplain shows the deterministic branch when no model answered"),
     # AnnexureService keeps audit.ai: aiSections is non-empty only if a model returned text, and
     # the screen badges only the sections that actually came back filled.
-    ("pages/Annexures.tsx", 'aiDrafted.has(k) && <AiBadge label="AI-DRAFTED" />',
+    # contract §3.2: the chip is ProvenanceBadge(true) for a section this session saw a model fill;
+    # every other filled section is PROVENANCE NOT STATED (the server persists no per-section flag).
+    ("pages/Annexures.tsx", 'aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" />',
      "Annexures keeps its per-section AI badge"),
     # BankingAsrService writes summaryModel = r.model() on the AI branch and the literal
     # "banking-asr-summary-v1" otherwise — the same r.usable() observation as its audit stamp.
