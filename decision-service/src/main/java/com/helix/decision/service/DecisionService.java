@@ -7,6 +7,7 @@ import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.ApprovalGateClient;
 import com.helix.decision.client.ApprovalGateClient.ApprovalDto;
+import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CreditInputsDto;
 import com.helix.decision.client.UpstreamClient.RiskSummaryDto;
@@ -47,12 +48,15 @@ public class DecisionService {
     private final CoiService coi;
     /** The committee / DoA gate's state machine — workflow-service's WorkflowEngine. */
     private final ApprovalGateClient gates;
+    /** limit-service's FX table — the rate a cross-currency facility is converted at for DoA routing. */
+    private final LimitClient limits;
 
     public DecisionService(CreditDecisionRepository decisions, UpstreamClient upstream,
                            DoaRouter router, ActorDirectory roles, AuditService audit,
                            ConditionPrecedentService conditionsPrecedent, CommitteeVoteRepository votes,
                            NotificationService notifications, CoiService coi,
-                           ApprovalGateClient gates) {
+                           ApprovalGateClient gates, LimitClient limits) {
+        this.limits = limits;
         this.decisions = decisions;
         this.upstream = upstream;
         this.router = router;
@@ -90,14 +94,32 @@ public class DecisionService {
             deviations.add("Rating override required escalation");
         }
 
+        // DoA ON THE DEAL TOTAL (5.5-3(a)). Resolved — envelope read and every FX quote — BEFORE any row
+        // is written, so an unreadable envelope (502) or an unconvertible facility (409) leaves nothing.
+        RoutedExposure exposure = routedExposure(reference, inputs);
+
         RulePackDto doaPack = upstream.doaMatrix(inputs.jurisdiction());
-        DoaRouter.Routing routing = router.route(inputs.requestedAmount(), risk.rating().finalGrade(),
+        DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack);
+        // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
+        // the pack's level flags declare. Credit-decision routing only — route() is unchanged for its
+        // other callers.
+        DoaRouter.Routing routing = router.enforceCommitteeClass(routed, doaPack.payload());
+        boolean committeeClassEnforced = routing.committee() != routed.committee()
+                || routing.quorum() != routed.quorum();
 
         CreditDecision decision = new CreditDecision();
         decision.setApplicationReference(reference);
         decision.setCounterpartyName(inputs.counterpartyName());
+        // `amount` keeps its meaning — the application's requested amount. The exposure the matrix was
+        // evaluated on is `routedExposure`, with its basis beside it.
         decision.setAmount(inputs.requestedAmount());
+        decision.setRoutedExposure(exposure.amount());
+        decision.setRoutingBasis(exposure.basis());
+        decision.setDoaPackCode(doaPack.code());
+        decision.setDoaPackVersion(doaPack.version());
+        decision.setRuleApplied(routing.ruleApplied());
+        decision.setDecisionMode(routing.committee() ? MODE_COMMITTEE : MODE_SINGLE_SIGNATORY);
         decision.setCurrency(inputs.currency());
         decision.setSegment(inputs.segment());
         decision.setFinalGrade(risk.rating().finalGrade());
@@ -136,15 +158,173 @@ public class DecisionService {
             saved = decisions.save(saved);
         }
 
+        Map<String, Object> routedDetail = new LinkedHashMap<>();
+        routedDetail.put("requiredAuthority", routing.requiredAuthority());
+        routedDetail.put("ruleApplied", routing.ruleApplied());
+        routedDetail.put("deviations", deviations);
+        routedDetail.put("committeeMode", routing.committee());
+        routedDetail.put("quorumRequired", saved.getQuorumRequired());
+        routedDetail.put("decisionMode", saved.getDecisionMode());
+        routedDetail.put("committeeClassEnforced", committeeClassEnforced);
+        routedDetail.put("routedExposure", exposure.amount());
+        routedDetail.put("requestedAmount", inputs.requestedAmount());
+        routedDetail.put("currency", inputs.currency());
+        routedDetail.put("basis", exposure.basis().get("basis"));
+        routedDetail.put("doaPackCode", doaPack.code());
+        routedDetail.put("doaPackVersion", doaPack.version());
         audit.engine("APPROVAL_ROUTED", "Application", reference,
-                "Routed to %s%s (%s)%s".formatted(routing.requiredAuthority(),
+                "Routed to %s%s (%s) on %s %.2f %s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
-                        routing.ruleApplied(),
-                        routing.committee() ? " — COMMITTEE, quorum " + saved.getQuorumRequired() : ""),
-                Map.of("requiredAuthority", routing.requiredAuthority(), "ruleApplied", routing.ruleApplied(),
-                        "deviations", deviations, "committeeMode", routing.committee(),
-                        "quorumRequired", saved.getQuorumRequired()));
+                        routing.ruleApplied(), exposure.basis().get("basis"), exposure.amount(),
+                        inputs.currency() == null ? "" : inputs.currency(),
+                        routing.committee() ? " — COMMITTEE, quorum " + saved.getQuorumRequired()
+                                + (committeeClassEnforced ? " (committee-class authority)" : "") : ""),
+                routedDetail);
         return saved;
+    }
+
+    /** {@link CreditDecision#getDecisionMode()} values. */
+    static final String MODE_COMMITTEE = "COMMITTEE";
+    static final String MODE_SINGLE_SIGNATORY = "SINGLE_SIGNATORY";
+
+    static final String BASIS_SUM = "SUM_OF_MAIN_LINE_FACILITIES";
+    static final String BASIS_SINGLE = "REQUESTED_AMOUNT_SINGLE_FACILITY";
+    static final String FX_SOURCE = "limit-service /api/limits/eod/fx";
+
+    /** The exposure the DoA matrix is evaluated on, and the evidence of how it was formed. */
+    record RoutedExposure(double amount, Map<String, Object> basis) {
+    }
+
+    /**
+     * DoA ON THE DEAL TOTAL (5.5-3(a), REVIEW-ASSESSMENT (i)#4). Routing on {@code requestedAmount} — the
+     * application's primary amount — let a multi-facility deal route below its tier.
+     *
+     * <ul>
+     *   <li><b>At most one proposed facility</b>: {@link #BASIS_SINGLE}, the requested amount, so every
+     *       single-facility route is byte-identical to before.</li>
+     *   <li><b>Two or more</b>: {@link #BASIS_SUM}, the sum of {@code ProposedFacility.amount}. Sublimits and
+     *       interchangeable groups are carved INSIDE their parent facility, so each counts once — at its
+     *       parent's cap — and is never added.</li>
+     *   <li>A facility in another currency is converted into the deal currency at limit-service's rate
+     *       table, the platform's FX source of truth, and the rate is cited per facility. A currency the
+     *       table cannot convert is a 409 naming the facility and the currency — never an assumed 1.0.</li>
+     * </ul>
+     *
+     * <p>The envelope is read STRICTLY ({@link UpstreamClient#envelope}, 502 on any failure). The lenient
+     * {@code envelopeOrNull} would let an origination blip route a multi-facility deal on its primary
+     * amount and persist {@link #BASIS_SINGLE} as if it were the basis of record — a fallback presented
+     * as evidence. "The envelope was read and lists at most one facility" and "the envelope could not be
+     * read" are therefore different outcomes: the first routes, the second refuses.</p>
+     *
+     * <p>The rate table is read once per distinct foreign currency on the deal (one read for the usual
+     * single foreign line). Each facility's converted amount uses the same arithmetic as
+     * {@link LimitClient#fxQuote} — {@code round(amount × rate(from) / rate(to), 2)}.</p>
+     */
+    private RoutedExposure routedExposure(String reference, CreditInputsDto inputs) {
+        String dealCcy = inputs.currency() == null ? null : inputs.currency().trim().toUpperCase(java.util.Locale.ROOT);
+        UpstreamClient.DealEnvelopeDto env = upstream.envelope(reference);
+        if (env == null) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service returned no deal envelope for " + reference
+                            + " — the routed exposure cannot be established, so the deal is not routed");
+        }
+        List<UpstreamClient.FacilityViewDto> facilities = env.facilities() == null ? List.of() : env.facilities();
+
+        Map<String, Object> basis = new LinkedHashMap<>();
+        List<Map<String, Object>> lines = new ArrayList<>();
+        basis.put("currency", dealCcy);
+        basis.put("requestedAmount", inputs.requestedAmount());
+        basis.put("facilityCount", facilities.size());
+
+        if (facilities.size() <= 1) {
+            for (UpstreamClient.FacilityViewDto f : facilities) {
+                Map<String, Object> e = facilityEntry(f);
+                e.put("fxRate", null);
+                e.put("convertedAmount", null);
+                e.put("counted", false);
+                lines.add(e);
+            }
+            basis.put("basis", BASIS_SINGLE);
+            basis.put("fxSource", null);
+            basis.put("note", "At most one proposed facility: the DoA matrix is evaluated on the requested amount.");
+            basis.put("facilities", lines);
+            basis.put("routedExposure", inputs.requestedAmount());
+            return new RoutedExposure(inputs.requestedAmount(), basis);
+        }
+
+        if (dealCcy == null || dealCcy.isBlank()) {
+            throw ApiException.conflict("Cannot route " + reference + ": the application carries no currency, so its "
+                    + facilities.size() + " facilities cannot be summed into one routed exposure");
+        }
+        Map<String, Double> rateByCcy = new LinkedHashMap<>();
+        double total = 0.0;
+        boolean converted = false;
+        for (UpstreamClient.FacilityViewDto f : facilities) {
+            String ccy = f.currency() == null ? null : f.currency().trim().toUpperCase(java.util.Locale.ROOT);
+            if (ccy == null || ccy.isBlank()) {
+                throw ApiException.conflict("Cannot route " + reference + ": facility " + f.reference()
+                        + " carries no currency, so it cannot be converted into " + dealCcy
+                        + " — routing refused rather than assuming a rate");
+            }
+            double rate;
+            double amountInDealCcy;
+            if (ccy.equals(dealCcy)) {
+                rate = 1.0;
+                amountInDealCcy = f.amount();
+            } else {
+                Double r = rateByCcy.get(ccy);
+                if (r == null) {
+                    r = quoteRate(reference, f, ccy, dealCcy);
+                    rateByCcy.put(ccy, r);
+                }
+                rate = r;
+                amountInDealCcy = Math.round(f.amount() * rate * 100.0) / 100.0;
+                converted = true;
+            }
+            Map<String, Object> e = facilityEntry(f);
+            e.put("fxRate", rate);
+            e.put("convertedAmount", amountInDealCcy);
+            e.put("counted", true);
+            lines.add(e);
+            total += amountInDealCcy;
+        }
+        basis.put("basis", BASIS_SUM);
+        basis.put("fxSource", converted ? FX_SOURCE : null);
+        basis.put("note", "Sum of the main-line proposed facilities in " + dealCcy + ". Sublimits and interchangeable"
+                + " groups are carved inside their parent facility and are not added.");
+        basis.put("facilities", lines);
+        basis.put("routedExposure", total);
+        return new RoutedExposure(total, basis);
+    }
+
+    private static Map<String, Object> facilityEntry(UpstreamClient.FacilityViewDto f) {
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("reference", f.reference());
+        e.put("ordinal", f.ordinal());
+        e.put("primary", f.primary());
+        e.put("facilityType", f.facilityType());
+        e.put("amount", f.amount());
+        e.put("currency", f.currency());
+        return e;
+    }
+
+    /**
+     * The rate converting one unit of {@code ccy} into {@code dealCcy}, from limit-service's table.
+     * {@link LimitClient#fxQuote} answers 409 when the table is unreachable or empty and 400 when a leg
+     * is missing from it; for routing BOTH are a refusal to route this deal on these facts, so both
+     * surface as a 409 naming the facility and the currency. Nothing has been saved at this point.
+     */
+    private double quoteRate(String reference, UpstreamClient.FacilityViewDto f, String ccy, String dealCcy) {
+        try {
+            return limits.fxQuote(ccy, dealCcy, 1.0).rate();
+        } catch (ApiException e) {
+            String why = e.getStatus() == org.springframework.http.HttpStatus.BAD_REQUEST
+                    ? "has no rate for " + ccy + " (or " + dealCcy + ")"
+                    : "could not be read (" + e.getMessage() + ")";
+            throw ApiException.conflict("Cannot route " + reference + ": facility " + f.reference() + " is in "
+                    + ccy + " and limit-service's FX table (" + FX_SOURCE + ") " + why + " — the deal total cannot"
+                    + " be converted into " + dealCcy + ", so routing is refused rather than assuming a rate");
+        }
     }
 
     /**
@@ -559,12 +739,36 @@ public class DecisionService {
                             finalOutcome, gate.approvals(), gate.quorum()),
                     detail);
         }
-        // The same DECISION_RECORDED event the single-approver path emits, so downstream
-        // audit consumers see a uniform finalisation marker.
-        audit.human("COMMITTEE", "DECISION_RECORDED", "Application", reference,
-                "%s by committee (%s)".formatted(finalOutcome, decision.getRequiredAuthority()),
-                Map.of("outcome", finalOutcome.name(), "authority", decision.getRequiredAuthority(),
-                        "conditions", saved.getConditions(), "amount", decision.getAmount()));
+        // The same DECISION_RECORDED event the single-approver path emits, so downstream audit consumers
+        // see a uniform finalisation marker — but stamped as what it is (P0-3d). "COMMITTEE" is not a
+        // human: the committee's humans acted in the engine, each vote on its own HUMAN trail entry, and
+        // this event is the finalisation the quorum produced. It is therefore SYSTEM ('engine') and names
+        // every approving member of the deciding round, with the engine approval id of their vote, so the
+        // finalisation can be traced to the named humans behind it. decidedBy stays 'COMMITTEE'.
+        List<Map<String, Object>> members = new ArrayList<>();
+        for (ApprovalDto a : round) {
+            if (!a.approving()) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("approver", a.approver());
+            m.put("role", a.approverRole());
+            m.put("engineApprovalId", a.id());
+            members.add(m);
+        }
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("outcome", finalOutcome.name());
+        recorded.put("authority", decision.getRequiredAuthority());
+        recorded.put("decidedBy", "COMMITTEE");
+        recorded.put("conditions", saved.getConditions());
+        recorded.put("amount", decision.getAmount());
+        recorded.put("routedExposure", decision.getRoutedExposure());
+        recorded.put("approvingMembers", members);
+        recorded.put("quorum", gate.quorum());
+        recorded.put("roundEntryStamp", gate.entryStamp());
+        audit.engine("DECISION_RECORDED", "Application", reference,
+                "%s by committee (%s) — %d approving member(s) of quorum %d: %s".formatted(finalOutcome,
+                        decision.getRequiredAuthority(), members.size(), gate.quorum(),
+                        String.join(", ", members.stream().map(m -> String.valueOf(m.get("approver"))).toList())),
+                recorded);
         return saved;
     }
 

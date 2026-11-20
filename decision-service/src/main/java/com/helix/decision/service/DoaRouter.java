@@ -40,7 +40,7 @@ public class DoaRouter {
             if (amountOk && gradeOk) {
                 base = authority;
                 matchedLevel = level;
-                matchedRule = "amount <= %.0f and grade >= %s -> %s".formatted(maxAmount, minGrade, authority);
+                matchedRule = "%s and grade >= %s -> %s".formatted(amountClause(maxAmount), minGrade, authority);
                 break;
             }
         }
@@ -70,6 +70,66 @@ public class DoaRouter {
         String committeeLabel = resolved == null ? null : str(resolved.get("committee_label"));
         String composition = resolved == null ? null : str(resolved.get("composition"));
         return new Routing(finalAuthority, rule, committee, quorum, committeeLabel, composition);
+    }
+
+    /**
+     * The amount half of a tier's rule text. A bounded tier keeps the {@code amount <= N} form every
+     * reader already parses. The open-ended top tier is seeded as {@code Double.MAX_VALUE}; formatting
+     * that with {@code %.0f} printed a 309-digit number into the decision, the audit trail and the
+     * sanction record, so an unbounded tier now says so in words. The routing comparison itself is
+     * untouched — this changes the TEXT only, and it does so for every caller of {@link #route}
+     * (credit decisions, ICR country review, notings, collections write-offs, facility amendments)
+     * whenever the unbounded tier is the one that matched.
+     */
+    static String amountClause(double maxAmount) {
+        if (Double.isInfinite(maxAmount) || Double.isNaN(maxAmount) || maxAmount >= UNBOUNDED_TIER_FLOOR) {
+            return "amount with no upper limit";
+        }
+        return "amount <= %.0f".formatted(maxAmount);
+    }
+
+    /** At or above this a tier's {@code max_amount} is a sentinel for "no ceiling", not a delegated limit. */
+    static final double UNBOUNDED_TIER_FLOOR = 1e300;
+
+    /** A committee is at least two distinct members: one member's approval is a single signature. */
+    public static final int MIN_COMMITTEE_QUORUM = 2;
+
+    /**
+     * THE COMMITTEE-CLASS INVARIANT (P0-3a). {@link #route} takes committee mode and quorum only from
+     * a level's {@code committee} key, and no seeded DOA_MATRIX level declares one — so the BOARD_COMMITTEE
+     * tier, the fall-through and the outage pack all routed a committee authority to ONE signatory.
+     * This lifts every committee-class authority ({@link Authorities#COMMITTEE_CLASS}) to committee mode
+     * with {@code quorum = max(2, the resolved level's declared quorum, committee_default_quorum)}.
+     *
+     * <p>Applied by credit-decision routing only ({@code DecisionService.initiate}), which convenes the
+     * engine's multi-actor gate for it. {@link #route} itself is unchanged for its other callers (ICR
+     * country review, notings, collections write-offs, facility amendments): those flows have no committee
+     * gate yet, and moving them onto one is its own deferred item (P0-3b). Individual tiers
+     * ({@code RM_HEAD}, {@code CREDIT_OFFICER}) are returned untouched, and so are the named-tier label and
+     * composition — the invariant relabels nothing in the pack.</p>
+     */
+    @SuppressWarnings("unchecked")
+    public Routing enforceCommitteeClass(Routing routing, Map<String, Object> payload) {
+        if (routing == null || !Authorities.isCommitteeClass(routing.requiredAuthority())) {
+            return routing;
+        }
+        Map<String, Object> p = payload == null ? Map.of() : payload;
+        Object rawLevels = p.get("levels");
+        List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        int declared = 0;
+        for (Map<String, Object> level : levels) {
+            if (level != null && routing.requiredAuthority().equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+                declared = intVal(level.get("quorum"), 0);
+                break;
+            }
+        }
+        int packDefault = intVal(p.get("committee_default_quorum"), MIN_COMMITTEE_QUORUM);
+        int quorum = Math.max(MIN_COMMITTEE_QUORUM, Math.max(declared, packDefault));
+        if (routing.committee() && routing.quorum() == quorum) {
+            return routing;   // the pack already declared it exactly this strongly
+        }
+        return new Routing(routing.requiredAuthority(), routing.ruleApplied(), true, quorum,
+                routing.committeeLabel(), routing.composition());
     }
 
     private static String str(Object o) {

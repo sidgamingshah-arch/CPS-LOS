@@ -16,6 +16,7 @@ import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A credit decision routed via the delegated-authority matrix (PRD §8). The
@@ -110,6 +111,40 @@ public class CreditDecision {
      * for this application before a decision/vote is accepted (see {@code DecisionService}).
      */
     private boolean requireCoiAttestation = false;
+
+    // ---- routing evidence (V99.1, P0-3d / 5.5-3(a)) — NULL on every row routed before it ----
+    /**
+     * The exposure the DoA matrix was actually evaluated on, in {@link #currency}. For a deal with two
+     * or more proposed facilities it is the sum of the main-line facilities converted at the cited FX
+     * rate; for a deal with at most one it is the requested amount. {@link #amount} keeps its meaning
+     * (the application's requested amount), so the two differ exactly on a multi-facility deal.
+     */
+    @Column(name = "routed_exposure")
+    private Double routedExposure;
+
+    /**
+     * How {@link #routedExposure} was formed: {@code basis} (SUM_OF_MAIN_LINE_FACILITIES |
+     * REQUESTED_AMOUNT_SINGLE_FACILITY), the deal {@code currency}, the {@code fxSource}, and one entry
+     * per facility (reference, ordinal, primary, facilityType, amount, currency, fxRate, convertedAmount).
+     */
+    @Lob
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(name = "routing_basis", length = 8000)
+    private Map<String, Object> routingBasis;
+
+    /** The DOA_MATRIX pack (code + version) the routing was resolved under. */
+    @Column(name = "doa_pack_code", length = 80)
+    private String doaPackCode;
+    @Column(name = "doa_pack_version")
+    private Integer doaPackVersion;
+
+    /** The matched tier's rule text, as the router produced it (also on the APPROVAL_ROUTED audit). */
+    @Column(name = "rule_applied", length = 500)
+    private String ruleApplied;
+
+    /** {@code COMMITTEE} | {@code SINGLE_SIGNATORY} — how this decision is taken. NULL = routed before V99.1. */
+    @Column(name = "decision_mode", length = 40)
+    private String decisionMode;
 
     // ---- the decision itself ----
     private String outcome;                 // Enums.DecisionOutcome name
