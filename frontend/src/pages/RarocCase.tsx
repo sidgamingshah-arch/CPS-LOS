@@ -15,6 +15,7 @@
  * picker, pre-filtered to the active deal when there is one.
  */
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { config, fmt, rarocCases, risk } from "../api";
 import type { RarocCaseInputs, RarocCaseRow } from "../api";
 import { useApp } from "../app-context";
@@ -23,7 +24,7 @@ import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, EmptyState, EntityPicker,
   ErrorState, Field, GateButton, GovSplit, GradeBadge, HumanBadge, InfoDot, KeyValue, LoadingState,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, Select, Stat, StatGrid, StatusChip, SubjectLink,
-  Tabs, useAction, useAsync, useDeals, useFocus,
+  Tabs, useAction, useAsync, useCanOpen, useDeals, useFocus,
 } from "../ui";
 import type { Col, EntityPickerItem, SelectOption } from "../ui";
 
@@ -144,6 +145,15 @@ function formFromRow(r: RarocCaseRow): Form {
 /** A case relates to a deal when it is attached to it or was seeded from it. */
 const relatesTo = (r: RarocCaseRow, ref?: string) =>
   !!ref && (r.applicationReference === ref || r.seededFromReference === ref);
+
+/**
+ * Copy that names another screen: a NavLink where this identity can open it, else the same words
+ * as plain text — NavLink renders nothing for an out-of-scope screen, which would leave a sentence
+ * (or a rule-pack name) with a hole in it.
+ */
+function ScreenRef({ to, opts, children }: { to: string; opts?: { focus?: string }; children: ReactNode }) {
+  return useCanOpen(to) ? <NavLink to={to} opts={opts}>{children}</NavLink> : <>{children}</>;
+}
 
 /* ------------------------------------------------------------------ deal picker (seed / attach) */
 
@@ -753,7 +763,7 @@ export default function RarocCase() {
           {hurdle && (
             <div className="small muted mt-8">
               Hurdle {fmt.pct(Number(hurdle.resolvedHurdle ?? 0), 1)} from the pricing pack{" "}
-              <NavLink to="rulepacks">{String(hurdle.pricingPack ?? "")}</NavLink>
+              <ScreenRef to="rulepacks">{String(hurdle.pricingPack ?? "")}</ScreenRef>
               {hurdle.perSegmentOverride ? ` (per-segment override for ${selected.segment})` : " (flat pack hurdle)"}.
             </div>
           )}
@@ -769,7 +779,7 @@ export default function RarocCase() {
             ["Seeded from", prov.seededFromReference
               ? <SubjectLink type="Application" id={String(prov.seededFromReference)} deal={String(prov.seededFromReference)} />
               : <span className="muted">—</span>],
-            ["Deal attached", prov.applicationReference
+            ["Deal attached (at pricing)", prov.applicationReference
               ? <SubjectLink type="Application" id={String(prov.applicationReference)} deal={String(prov.applicationReference)} />
               : <span className="muted">none (standalone)</span>],
             ["Rating", <><GradeBadge grade={String(prov.assumedGrade)} /> {String(prov.ratingSource)}</>],
@@ -786,8 +796,8 @@ export default function RarocCase() {
           </ul>
           {prov.note && <Notice kind="info">{String(prov.note)}</Notice>}
           <div className="small muted mt-8">
-            Packs are governed in <NavLink to="rulepacks">Jurisdictions &amp; Rule Packs</NavLink>; every
-            transition on this case is in the <NavLink to="audit" opts={{ focus: `subject:RarocCase:${selected.caseRef}` }}>audit trail</NavLink>.
+            Packs are governed in <ScreenRef to="rulepacks">Jurisdictions &amp; Rule Packs</ScreenRef>; every
+            transition on this case is in the <ScreenRef to="audit" opts={{ focus: `subject:RarocCase:${selected.caseRef}` }}>Audit Trail</ScreenRef>.
           </div>
 
           {captured && (
