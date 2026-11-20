@@ -5,7 +5,7 @@ import { sodReason } from "../authz";
 import {
   type AsyncResult, AsyncState, Badge, Button, Card, type Col, DataTable, EmptyState, ErrorState, GateButton, HumanBadge, NavLink,
   Notice, PageHeader, RefusalNotice, RequireDeal, Stat, StatGrid, StatusChip, SubjectLink, Tabs, useAction, useAsync,
-  useCanOpen, useFocus,
+  useCanOpen, useDeals, useFocus,
 } from "../ui";
 
 /**
@@ -45,13 +45,18 @@ export default function Monitoring() {
   });
 
   // Focus on item:<id>: a record of another deal moves the active deal first, then is selected.
+  // An item whose reference is not a deal on the pipeline is selected in the whole-book register
+  // instead, so the active deal is never re-pointed at something that is not a deal.
+  const { deals, loading: dealsLoading } = useDeals();
   const focusRow = focusItem ? (book.data ?? []).find((m: any) => String(m.id) === focusItem) : undefined;
   useEffect(() => {
-    if (!focusRow) return;
+    if (!focusRow || dealsLoading) return;
+    const owner = focusRow.applicationReference as string | undefined;
+    if (!owner || !deals.some((d) => d.reference === owner)) { setTab("book"); return; }
     setTab("deal");
-    if (focusRow.applicationReference && focusRow.applicationReference !== ctx.ref) ctx.setDeal(focusRow.applicationReference);
+    if (owner !== ctx.ref) ctx.setDeal(owner);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusRow?.id]);
+  }, [focusRow?.id, dealsLoading]);
 
   return (
     <div className="stack">

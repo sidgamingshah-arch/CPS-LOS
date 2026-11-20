@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { fmt, ratingReview } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Button, Card, type Col, DataTable, DeterministicBadge, Field, GradeBadge, HumanBadge, Notice,
+  AsyncState, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, Field, GradeBadge, HumanBadge, Notice,
   RefusalNotice, Select, Stat, StatGrid, StatusChip, SubjectLink, Unchanged, useAction, useAsync,
 } from "../ui";
 
@@ -68,6 +68,34 @@ export function SweepResult({ r }: { r: Record<string, any> }) {
         {counts.map(([label, k]) => <Stat key={k} label={label} value={n(k)} />)}
       </StatGrid>
     </Notice>
+  );
+}
+
+/**
+ * What RATING_VALIDITY_POLICY resolves to right now. `configured === false` is the SKIP case: the
+ * sweep raises nothing and no validity period is invented in code, so it reads NOT CONFIGURED.
+ */
+function PolicyPosture({ reloadKey }: { reloadKey?: unknown }) {
+  const p = useAsync(() => ratingReview.policy(), [reloadKey]);
+  if (p.error) return <DegradedNotice source="The rating-validity policy" error={p.error}>its posture is not shown</DegradedNotice>;
+  const v = p.data;
+  if (!v) return null;
+  if (v.configured === false) {
+    return (
+      <Notice kind="warn" title={<StatusChip status="NOT_CONFIGURED" label="NOT CONFIGURED · SKIPPED" />}>
+        {String(v.note ?? "No active rating-validity policy resolves — a sweep raises nothing and defaults nothing.")}
+      </Notice>
+    );
+  }
+  return (
+    <div className="row small">
+      <StatusChip status="ACTIVE" label="POLICY CONFIGURED" />
+      <span>
+        {String(v.masterType ?? "RATING_VALIDITY_POLICY")} · {String(v.policyKey ?? "—")} v{String(v.version ?? "—")}
+        {v.jurisdiction ? ` · ${v.jurisdiction}` : ""} · {(v.rules ?? []).length} rule(s)
+        {v.maxExceptionDays != null ? ` · a deferral is capped at ${v.maxExceptionDays} days, ${v.maxExceptions ?? "—"} per review` : ""}
+      </span>
+    </div>
   );
 }
 
@@ -159,6 +187,7 @@ export function RatingReviewQueue({ reloadKey, sweep }: { reloadKey?: unknown; s
         {sweep?.refusal && <RefusalNotice message={sweep.refusal} />}
         {act.refusal && <RefusalNotice message={act.refusal} rule="GRANTER ≠ RATING CONFIRMER" />}
         {sweep?.result && <SweepResult r={sweep.result} />}
+        <PolicyPosture reloadKey={reloadKey} />
         <div className="row small">
           <Unchanged label="OF RECORD · UNCHANGED" />
           <span className="muted">Raising, escalating or deferring a review never moves the grade of record.</span>

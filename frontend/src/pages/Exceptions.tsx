@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { exceptions, fmt, ratingReview } from "../api";
+import { cad, exceptions, fmt, mer, ratingReview } from "../api";
 import { useApp } from "../app-context";
 import { sodReason } from "../authz";
 import { screenMeta } from "../screens";
@@ -66,20 +66,46 @@ export default function Exceptions() {
 
 /* ------------------------------------------------------------------ the roll-up */
 
+/**
+ * Row identity (contract §13.4). The roll-up item carries no source record id, so an MER item or a
+ * CAD case is matched back to its own record on every field the roll-up quotes. Only a UNIQUE match
+ * focuses the record (`item:<id>` / `case:<id>`); anything else opens the resolving screen on the
+ * deal without preselecting a row.
+ */
+function sourceFocus(r: any, merItems: any[], cadCases: any[]): string | undefined {
+  const one = (xs: any[]) => (xs.length === 1 ? xs[0] : undefined);
+  if (r.source === "MER") {
+    const m = one(merItems.filter((m) => m.applicationReference === r.subjectRef && m.itemType === r.type
+      && m.status === r.status && (m.dueDate ?? null) === (r.dueAt ?? null) && (m.description || "—") === r.description));
+    return m ? `item:${m.id}` : undefined;
+  }
+  if (r.source === "CAD") {
+    const c = one(cadCases.filter((c) => c.applicationRef === r.subjectRef && `CAD_${c.status}` === r.type
+      && (c.createdBy ?? null) === (r.owner ?? null)));
+    return c ? `case:${c.id}` : undefined;
+  }
+  return undefined;
+}
+
 function Rollup({ subjectRef, reloadKey }: { subjectRef?: string; reloadKey: number }) {
   const roll = useAsync(() => exceptions.rollup(subjectRef), [subjectRef, reloadKey]);
   const reviews = useAsync(() => ratingReview.list({ reference: subjectRef }), [subjectRef, reloadKey]);
+  // Optional enrichment: the source registers, read only to focus each row's own record.
+  const merItems = useAsync(() => (subjectRef ? mer.forApp(subjectRef) : mer.inbox()), [subjectRef, reloadKey]);
+  const cadCases = useAsync(() => cad.inbox(), [reloadKey]);
   const data = roll.data as any;
   const openReviews = useMemo(() => (reviews.data ?? []).filter((r: any) => OPEN_REVIEW_STATUSES.includes(r.status)), [reviews.data]);
   const rows = useMemo(() => {
-    const items = ((data?.items ?? []) as any[]).map((r, i) => ({ ...r, _k: `x${i}` }));
+    const items = ((data?.items ?? []) as any[]).map((r, i) => ({
+      ...r, _k: `x${i}`, _focus: sourceFocus(r, merItems.data ?? [], cadCases.data ?? []),
+    }));
     const rv = openReviews.map((r: any) => ({
       source: "RATING_REVIEW", type: "RATING_VALIDITY", subjectRef: r.applicationReference,
       description: `Rating #${r.ratingId} validity review (grade ${r.gradeSnapshot ?? "—"})`,
       owner: null, dueAt: r.dueDate, severity: null, status: r.status, _reviewId: r.id, _k: `r${r.id}`,
     }));
     return [...items, ...rv];
-  }, [data, openReviews]);
+  }, [data, openReviews, merItems.data, cadCases.data]);
   const bySource = (data?.bySource ?? {}) as Record<string, number>;
   const warnings = (data?.warnings ?? []) as string[];
 
@@ -122,6 +148,8 @@ function Rollup({ subjectRef, reloadKey }: { subjectRef?: string; reloadKey: num
             </StatGrid>
             {warnings.map((w, i) => <DegradedNotice key={i} source="A roll-up source">{w}</DegradedNotice>)}
             {reviews.error && <DegradedNotice source="Rating reviews" error={reviews.error}>open rating reviews are not shown</DegradedNotice>}
+            {merItems.error && <DegradedNotice source="The MER register" error={merItems.error}>MER rows open Monitoring · MER without selecting the item</DegradedNotice>}
+            {cadCases.error && <DegradedNotice source="The CAD case list" error={cadCases.error}>CAD rows open CAD without selecting the case</DegradedNotice>}
             {!subjectRef && <div className="small muted">Expiring limits are listed per deal; open a deal&apos;s tab to include them.</div>}
             <DataTable id={subjectRef ? "exceptions-rollup-deal" : "exceptions-rollup-book"} columns={cols} rows={rows}
               rowKey={(r: any) => String(r._k)}
@@ -142,7 +170,7 @@ function ResolveLink({ row }: { row: any }) {
   // reference (a test CAD case, say) opens the resolving screen without re-pointing the active deal.
   const isDeal = deals.some((d) => d.reference === ref);
   if (!rule || !can) return isDeal ? <SubjectLink type="Application" id={ref} /> : <span className="ref">{ref}</span>;
-  const focus = rule.focus?.(row);
+  const focus = row._focus ?? rule.focus?.(row);
   return (
     <NavLink to={rule.view} deal={isDeal ? ref : undefined} opts={focus ? { focus } : undefined}
       title={`Resolve in ${screenMeta(rule.view)?.label ?? rule.view}`}>
