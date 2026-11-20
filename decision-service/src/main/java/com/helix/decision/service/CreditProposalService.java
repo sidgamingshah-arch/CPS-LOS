@@ -119,6 +119,16 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generate(String reference, String format, String actor) {
+        return generate(reference, format, actor, com.helix.decision.service.AiCamMemoService.AiCamWeave.empty());
+    }
+
+    /**
+     * Generate with the AI CAM weave computed by the caller OUTSIDE this transaction (module step 4):
+     * only human-approved, still-fresh AI CAM narrative is woven; the weave's freshness reads are HTTP
+     * and must never run while this method holds the single SQLite connection.
+     */
+    @Transactional
+    public CreditProposal generate(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -162,7 +172,7 @@ public class CreditProposalService {
         // rendered inline right after the facilities table — exactly as the universal layout did.
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
-        markCommentaryModelUse(reference, modelUse);
+        markCommentaryModelUse(reference, modelUse, weave);
         Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
@@ -171,7 +181,8 @@ public class CreditProposalService {
             renderSection(s.key(), md, ctx, inlineSublimits);
         }
         // Fold human-CONFIRMED AI commentary INTO the proposal (no separate module).
-        renderConfirmedCommentary(md, reference);
+        renderConfirmedCommentary(md, reference, weave);
+        if (weave.active()) renderAiCamNarrative(md, weave);
 
         Map<String, Object> citations = new LinkedHashMap<>();
         citations.put("envelope", "origination-service GET /api/applications/" + reference + "/envelope");
@@ -180,6 +191,7 @@ public class CreditProposalService {
         citations.put("pricing",  "risk-service GET /api/risk/" + reference);
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
+        if (!weave.woven().isEmpty()) citations.put("aicamNarrative", aiCamCitation(weave));
 
         int version = proposals.findFirstByApplicationReferenceOrderByVersionDesc(reference)
                 .map(p -> p.getVersion() + 1).orElse(1);
@@ -236,6 +248,11 @@ public class CreditProposalService {
      */
     @Transactional
     public ProposalPreview preview(String reference, String format, String actor) {
+        return preview(reference, format, actor, com.helix.decision.service.AiCamMemoService.AiCamWeave.empty());
+    }
+
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -267,7 +284,7 @@ public class CreditProposalService {
 
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
-        markCommentaryModelUse(reference, modelUse);
+        markCommentaryModelUse(reference, modelUse, weave);
         Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
@@ -276,7 +293,8 @@ public class CreditProposalService {
             renderSection(s.key(), md, ctx, inlineSublimits);
         }
         // Fold human-CONFIRMED AI commentary INTO the proposal (no separate module).
-        renderConfirmedCommentary(md, reference);
+        renderConfirmedCommentary(md, reference, weave);
+        if (weave.active()) renderAiCamNarrative(md, weave);
 
         Map<String, Object> citations = new LinkedHashMap<>();
         citations.put("envelope", "origination-service GET /api/applications/" + reference + "/envelope");
@@ -285,6 +303,7 @@ public class CreditProposalService {
         citations.put("pricing",  "risk-service GET /api/risk/" + reference);
         citations.put("covenants","decision-service GET /api/decisions/" + reference + "/covenants");
         citations.put("decision", "decision-service GET /api/decisions/" + reference);
+        if (!weave.woven().isEmpty()) citations.put("aicamNarrative", aiCamCitation(weave));
 
         // NO proposals.save(...) and NO CREDIT_PROPOSAL_GENERATED stamp — this persists no
         // proposal version, which is the whole point of a preview.
@@ -612,25 +631,40 @@ public class CreditProposalService {
      * which, and inventing a model id to fill the field would be the kind of detail this round
      * exists to remove.</p>
      */
-    private void markCommentaryModelUse(String reference, ModelUse modelUse) {
+    /** Legacy (built-in, source null) and BUILT_IN_FALLBACK rows: what the "human-confirmed" block weaves. */
+    private static boolean builtInRow(com.helix.decision.entity.ProposalCommentary c) {
+        return c.getSource() == null || "BUILT_IN_FALLBACK".equals(c.getSource());
+    }
+
+    private void markCommentaryModelUse(String reference, ModelUse modelUse, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         List<com.helix.decision.entity.ProposalCommentary> all =
                 commentary.findByApplicationReferenceOrderByIdDesc(reference);
         if (all == null) return;
         boolean drafted = all.stream()
                 .filter(c -> "CONFIRMED".equals(c.getStatus()))
+                .filter(CreditProposalService::builtInRow)
+                .filter(c -> !weave.coveredSlots().contains(c.getSection()))
                 .anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
-        if (drafted) modelUse.mark(null);
+        boolean aicam = weave.woven().stream().anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
+        if (drafted || aicam) modelUse.mark(null);
     }
 
-    private void renderConfirmedCommentary(Md md, String reference) {
+    private void renderConfirmedCommentary(Md md, String reference, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
         List<com.helix.decision.entity.ProposalCommentary> all =
                 commentary.findByApplicationReferenceOrderByIdDesc(reference);
         if (all == null || all.isEmpty()) return;
         Map<String, com.helix.decision.entity.ProposalCommentary> bySection = new LinkedHashMap<>();
+        List<String> superseded = new java.util.ArrayList<>();
         for (com.helix.decision.entity.ProposalCommentary c : all) {
-            if ("CONFIRMED".equals(c.getStatus())) bySection.putIfAbsent(c.getSection(), c);
+            if (!"CONFIRMED".equals(c.getStatus()) || !builtInRow(c)) continue;
+            if (weave.coveredSlots().contains(c.getSection())) {
+                String t = COMMENTARY_TITLES.getOrDefault(c.getSection(), c.getSection());
+                if (!superseded.contains(t)) superseded.add(t);
+                continue;
+            }
+            bySection.putIfAbsent(c.getSection(), c);
         }
-        if (bySection.isEmpty()) return;
+        if (bySection.isEmpty() && superseded.isEmpty()) return;
         boolean anyModelDrafted = bySection.values().stream()
                 .anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
         md.spacer();
@@ -640,22 +674,89 @@ public class CreditProposalService {
                         : "Advisory narrative, composed deterministically — no model was called — confirmed by a named human ")
                 + "(maker ≠ checker). "
                 + "Figures are quoted from the deterministic record; this commentary introduces none.");
+        if (!superseded.isEmpty()) {
+            md.muted("Superseded by human-approved AI CAM narrative: " + String.join(", ", superseded) + ".");
+        }
         for (String key : COMMENTARY_TITLES.keySet()) {
             var c = bySection.remove(key);
-            if (c != null) appendCommentary(md, key, c);
+            if (c != null) appendCommentary(md, key, c, weave.anyMemo());
         }
-        for (var e : bySection.entrySet()) appendCommentary(md, e.getKey(), e.getValue());
+        for (var e : bySection.entrySet()) appendCommentary(md, e.getKey(), e.getValue(), weave.anyMemo());
     }
 
-    private void appendCommentary(Md md, String key, com.helix.decision.entity.ProposalCommentary c) {
-        md.line("**" + COMMENTARY_TITLES.getOrDefault(key, key) + "** — "
-                + (c.isLlmDrafted() ? "AI-drafted" : "deterministically composed") + ", confirmed by "
+    private void appendCommentary(Md md, String key, com.helix.decision.entity.ProposalCommentary c,
+                                  boolean aiCamMemoExists) {
+        String how;
+        if ("BUILT_IN_FALLBACK".equals(c.getSource())) {
+            Object reason = c.getSources() == null ? null : c.getSources().get("fallbackReason");
+            how = "deterministically composed (built-in fallback: "
+                    + ("MODULE_UNREACHABLE".equals(reason) ? "AI CAM was unreachable"
+                    : "MODULE_FAILED".equals(reason) ? "the AI CAM run failed"
+                    : "no AI CAM section covers it") + ")";
+        } else {
+            how = (c.isLlmDrafted() ? "AI-drafted" : "deterministically composed")
+                    + (aiCamMemoExists ? " (built-in drafter, not AI CAM)" : "");
+        }
+        md.line("**" + COMMENTARY_TITLES.getOrDefault(key, key) + "** — " + how + ", confirmed by "
                 + (c.getReviewedBy() == null ? "reviewer" : c.getReviewedBy()));
         if (c.getNarrative() != null && !c.getNarrative().isBlank()) md.line(c.getNarrative().strip());
         List<String> bp = c.getBulletPoints();
         if (bp != null) {
             for (String b : bp) md.line("• " + b);
         }
+    }
+
+    /** Human-approved AI CAM narrative (module step 4): fresh rows woven, stale rows withheld with a note. */
+    private void renderAiCamNarrative(Md md, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        md.spacer();
+        md.h2("AI CAM narrative — human-approved");
+        boolean anyLlm = weave.woven().stream().anyMatch(com.helix.decision.entity.ProposalCommentary::isLlmDrafted);
+        java.util.Set<String> memoIds = new java.util.LinkedHashSet<>();
+        java.util.Set<String> pkgs = new java.util.LinkedHashSet<>();
+        for (var c : weave.woven()) {
+            memoIds.add("#" + c.getMemoId());
+            pkgs.add(c.getPackageSha256() == null ? "?" : c.getPackageSha256().substring(0, 12));
+        }
+        if (!weave.woven().isEmpty()) {
+            md.muted("Narrative drafted by AI CAM around CPS's figures of record (package " + String.join(", ", pkgs)
+                    + ", memo " + String.join(", ", memoIds) + ")"
+                    + (anyLlm ? ", model-drafted where marked below"
+                    : ", composed by AI CAM's offline composer — no model was called")
+                    + ". Each section was approved by a named person who did not request it. Every figure in the "
+                    + "sections above is CPS's own deterministic render; a figure in this narrative that is not in "
+                    + "the package is listed beneath its section.");
+        }
+        for (var c : weave.woven()) {
+            md.line("**" + c.getModuleSectionName() + "** — AI CAM narrative ("
+                    + (c.isLlmDrafted() ? "model-drafted" : "offline composer, no model called") + "), requested by "
+                    + c.getDraftedBy() + ", approved by " + c.getReviewedBy()
+                    + (c.getEditedBy() != null ? ", edited by " + c.getEditedBy() : ""));
+            if (c.getNarrative() != null) md.line(c.getNarrative().strip());
+            if (c.getFlaggedCount() != null && c.getFlaggedCount() > 0) {
+                List<String> tokens = new java.util.ArrayList<>();
+                Object fl = c.getFigureCheck() == null ? null : c.getFigureCheck().get("flagged");
+                if (fl instanceof List<?> l) {
+                    for (Object o : l) if (o instanceof Map<?, ?> m) tokens.add(String.valueOf(m.get("token")));
+                }
+                md.muted("Figures not in the CPS figures package (CPS figure check): " + String.join(", ", tokens));
+            }
+        }
+        for (var w : weave.withheld()) {
+            String old12 = w.draftedFiguresSha() == null ? "?" : w.draftedFiguresSha().substring(0, 12);
+            String new12 = w.currentFiguresSha() == null ? "?" : w.currentFiguresSha().substring(0, 12);
+            md.muted("AI CAM narrative for " + w.row().getModuleSectionName() + " withheld from this version: drafted "
+                    + "against figures " + old12 + "; the figures of record are now " + new12
+                    + (w.error() != null ? " (freshness could not be verified: " + w.error() + ")" : "")
+                    + ". Request a new memo and approve it again.");
+        }
+    }
+
+    private static Map<String, Object> aiCamCitation(com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("narrativeIds", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getId).toList());
+        m.put("memoIds", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getMemoId).distinct().toList());
+        m.put("packageSha256s", weave.woven().stream().map(com.helix.decision.entity.ProposalCommentary::getPackageSha256).distinct().toList());
+        return m;
     }
 
     private void renderSection(String key, Md md, Ctx ctx, boolean inlineSublimits) {

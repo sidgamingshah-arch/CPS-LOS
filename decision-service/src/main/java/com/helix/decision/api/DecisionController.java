@@ -33,13 +33,15 @@ public class DecisionController {
     private final CovenantService covenants;
     private final CreditProposalService proposals;
     private final DocGenService docGen;
+    private final com.helix.decision.service.AiCamMemoService aiCam;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
-                             DocGenService docGen) {
+                             DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam) {
         this.decisions = decisions;
         this.covenants = covenants;
         this.proposals = proposals;
         this.docGen = docGen;
+        this.aiCam = aiCam;
     }
 
     @PostMapping("/{reference}/route")
@@ -156,7 +158,9 @@ public class DecisionController {
                                            @RequestBody(required = false) ProposalGenerateRequest req,
                                            @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
         String format = req == null ? null : req.format();
-        return proposals.generate(reference, format, actor);
+        // Module step 4: the AI CAM weave (approved, still-fresh narrative) is computed HERE, before the
+        // proposal's transaction opens — its freshness check reads upstream over HTTP.
+        return proposals.generate(reference, format, actor, aiCam.weave(reference));
     }
 
     /** Optional generate body — carries the chosen CAM format code (nullable). */
@@ -187,6 +191,6 @@ public class DecisionController {
             // named deal and is now audited for that, but the frontend sends no X-Actor when there
             // is no identity, and fabricating a principal to fill the column would be its own lie.
             @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return proposals.preview(reference, format, actor);
+        return proposals.preview(reference, format, actor, aiCam.weave(reference));
     }
 }
