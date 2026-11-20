@@ -146,7 +146,12 @@ function DocIntelBody({ reference, deal, selected, onSelect }: {
   }, [selected?.id, selected?.fromFocus, !!doc]);
   return (
     <>
-      {missing && <Notice kind="warn">Record {selected!.id} not found on {reference}.</Notice>}
+      {missing && (
+        <Notice kind="warn" title={`Document ${selected!.id} is not on ${reference}`}>
+          No read locates a document by its id alone, so this screen cannot switch to its deal — pick the deal the
+          document belongs to in the Deal picker above.
+        </Notice>
+      )}
       <DocumentsCard reference={reference} q={docs} selectedId={doc ? Number(doc.id) : null}
         onSelect={(id) => onSelect(id)} />
       {doc && <ExtractionCard key={doc.id} reference={reference} deal={deal} doc={doc} onDocChange={docs.reload} />}

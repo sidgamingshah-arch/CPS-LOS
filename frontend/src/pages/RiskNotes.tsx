@@ -18,7 +18,7 @@ import {
   GovSplit, GradeBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice,
   RequireDeal, Select, StatusChip, SubjectLink, Tabs, humanize, useAction, useAiCapability, useAsync,
 } from "../ui";
-import type { AskResult, AskSpec, Tone } from "../ui";
+import type { AskResult, AskSpec, AsyncResult, Tone } from "../ui";
 
 const SECTIONS: { key: string; label: string; hint: string }[] = [
   { key: "RISK_OPINION", label: "Risk opinion", hint: "Independent risk view on the credit overall" },
@@ -46,6 +46,9 @@ function NoteStatus({ status }: { status?: string | null }) {
 
 type Selected = { ref: string; subject: string } | null;
 
+/** The inbox ("All open", contract §2.4): notes still being authored or reviewed. */
+const OPEN_NOTE = new Set(["DRAFT", "SUBMITTED", "REVIEWED"]);
+
 export default function RiskNotes() {
   const ctx = useApp();
   // Opens on This deal; with no active deal its body is the deal picker prompt and All notes is one tap away.
@@ -53,6 +56,8 @@ export default function RiskNotes() {
   const [selected, setSelected] = useState<Selected>(null);
   const [tick, setTick] = useState(0);
   const changed = () => setTick((t) => t + 1);
+  const inbox = useAsync<any[]>(() => riskNotes.list(), [tick]);
+  const openCount = inbox.data ? inbox.data.filter((r) => OPEN_NOTE.has(r.status)).length : null;
   // A note belongs to its deal: a different active deal closes the open note.
   const shown = selected && (scope === "all" || selected.subject === ctx.ref) ? selected : null;
 
@@ -61,15 +66,15 @@ export default function RiskNotes() {
       <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
         laneLabels={{ human: "AUTHOR ≠ REVIEWER", det: "RATING OF RECORD · UNCHANGED" }} />
       <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: "All notes" }]} />
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${openCount != null ? ` (${openCount})` : ""}` }]} />
       <div role="tabpanel" id={`tabpanel-${scope}`} aria-labelledby={`tab-${scope}`} className="stack">
         {scope === "deal" ? (
-          <RequireDeal sub="Choose a deal in the Deal picker above to see and raise its risk notes, or open All notes.">
+          <RequireDeal sub="Choose a deal in the Deal picker above to see and raise its risk notes, or open All open.">
             {(ref) => <DealNotes key={`${ref}:${tick}`} dealRef={ref} selected={shown?.ref ?? null}
               onSelect={(r) => setSelected({ ref: r, subject: ref })} onCreated={(r) => { setSelected({ ref: r, subject: ref }); changed(); }} />}
           </RequireDeal>
         ) : (
-          <AllNotes key={tick} selected={shown?.ref ?? null}
+          <AllNotes q={inbox} selected={shown?.ref ?? null}
             onSelect={(r) => { ctx.setDeal(r.subjectRef); setSelected({ ref: r.riskNoteRef, subject: r.subjectRef }); setScope("deal"); }} />
         )}
         {shown && <RiskNoteDetail key={shown.ref} refId={shown.ref} onChange={changed} />}
@@ -110,14 +115,14 @@ function DealNotes({ dealRef, selected, onSelect, onCreated }: {
   );
 }
 
-function AllNotes({ selected, onSelect }: { selected: string | null; onSelect: (row: any) => void }) {
-  const q = useAsync<any[]>(() => riskNotes.list(), []);
+function AllNotes({ q, selected, onSelect }: { q: AsyncResult<any[]>; selected: string | null; onSelect: (row: any) => void }) {
+  const rows = (q.data ?? []).filter((r: any) => OPEN_NOTE.has(r.status));
   return (
-    <Card title="All risk notes" sub="Every deal's notes. Opening one makes its deal the active deal.">
-      <DataTable id="risk-notes-all" columns={noteColumns(true)} rows={q.data ?? []} rowKey={(r) => r.riskNoteRef}
+    <Card title="All open risk notes" sub="Every deal's notes still being authored or reviewed. Opening one makes its deal the active deal.">
+      <DataTable id="risk-notes-all" columns={noteColumns(true)} rows={rows} rowKey={(r) => r.riskNoteRef}
         loading={q.loading} error={q.error} onRowClick={onSelect} initialPageSize={10}
         rowClassName={(r) => (r.riskNoteRef === selected ? "is-selected" : undefined)}
-        empty={<EmptyState glyph="◲" title="No risk notes yet" sub="Pick a deal and raise one on the This deal tab." />} />
+        empty={<EmptyState glyph="◲" title="No open risk notes" sub="Pick a deal to see its decided notes, or raise one on the This deal tab." />} />
     </Card>
   );
 }

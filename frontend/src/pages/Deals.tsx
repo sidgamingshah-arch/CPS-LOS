@@ -3,7 +3,7 @@ import { origination, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   Button, Card, CodeSelect, type Col, DataTable, EmptyState, ErrorState, Field, Modal, NavLink, Notice,
-  PageHeader, QuickCreate, Select, StatusChip, reloadDeals, useAction, useCounterparties, useDeals,
+  PageHeader, QuickCreate, Select, StatusChip, SubjectLink, reloadDeals, useAction, useCounterparties, useDeals,
   useFilter, useFocus,
 } from "../ui";
 import { useCodes } from "../code-values";
@@ -57,6 +57,14 @@ export default function Deals() {
       render: (a) => fmt.money(a.requestedAmount, a.currency ?? ""), value: (a) => a.requestedAmount ?? 0,
     },
     { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
+    {
+      // §13.3 Deals → Customer-360: the row's own deal, never the active one.
+      key: "c360", header: "", sortable: false, filterable: false, csv: false,
+      // The row itself opens the workspace: keep this link's click from reaching the row.
+      render: (a) => a.reference
+        ? <span onClick={(e) => e.stopPropagation()}><NavLink to="customer360" deal={a.reference}>Customer-360</NavLink></span>
+        : null,
+    },
   ];
 
   const blank = { value: "", label: "Select…" };
@@ -106,10 +114,13 @@ export default function Deals() {
         </>} />
 
       {cpFilter && (
-        <Notice kind="info" title={<>Showing deals for {filterCp?.legalName ?? "counterparty"} <span className="ref">{cpFilter}</span></>}>
+        <Notice kind="info" title={<>Showing deals for {filterCp?.legalName ?? "counterparty"}{" "}
+          <SubjectLink type="Counterparty" id={filterCp?.reference ?? cpFilter} cp={filterCp?.reference ?? cpFilter}
+            title="Open the counterparty profile" /></>}>
           <div className="row gap-6">
             <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
             <Button kind="ghost" size="sm" onClick={() => openNew(cpFilter)}>+ New deal for this counterparty</Button>
+            <NavLink to="limits" withoutDeal opts={{ cp: filterCp?.reference ?? cpFilter }} kind="chip">Limits</NavLink>
           </div>
         </Notice>
       )}

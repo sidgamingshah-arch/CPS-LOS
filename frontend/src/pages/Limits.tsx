@@ -6,7 +6,7 @@ import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, EntityPicker, KeyValue,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty, Stat, StatGrid, StatusChip, SubjectLink,
-  TableScroll, Tabs, useAction, useAsync, useCanOpen, useCounterparty, useDeals, useFocus,
+  TableScroll, Tabs, useAction, useAsync, useCanOpen, useCounterparty, useDeal, useDeals, useFocus,
 } from "../ui";
 import { CountryLimitsTab, DepartmentLimitsTab, FiTransactionsTab } from "./LimitsCountryFi";
 
@@ -260,9 +260,18 @@ function TreeSection({ cif, cp }: { cif: string; cp: any }) {
   const tree = useAsync(() => L.view(cif), [cif]);
   const ledger = useAsync(() => L.ledger(cif), [cif]);
   const reload = () => { tree.reload(); ledger.reload(); };
+  // Limit nodes carry no deal reference, so the way back to a deal is the counterparty's Deals
+  // (§13.3) — plus the active deal's workspace when that deal belongs to this CIF.
+  const { deal: active } = useDeal();
+  const activeHere: string | undefined = active?.reference
+    && (active.counterpartyRef === cif || String(active.counterpartyId ?? "") === cif) ? active.reference : undefined;
   return (
     <>
       <Card title="Limit tree" sub={`${cp?.legalName ?? cif} · CIF ${cif}`} right={<DeterministicBadge label="OF RECORD" />}>
+        <div className="row small mb-8">
+          <NavLink to="deals" withoutDeal opts={{ filter: `counterparty:${cif}` }} kind="chip">Deals for this counterparty</NavLink>
+          {activeHere && <NavLink to="workspace" deal={activeHere} kind="chip">Deal Workspace · {activeHere}</NavLink>}
+        </div>
         <AsyncState q={tree} what={`the limit tree for ${cif}`} isEmpty={(t: any) => (t.nodes ?? []).length === 0}
           empty={{ title: `No limit tree for ${cif} yet`, sub: "Build it from an approved deal below." }}>
           {(t: any) => <TreeView tree={t} reload={reload} />}

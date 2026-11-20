@@ -6,7 +6,7 @@ import { subjectTypeLabel } from "../screens";
 import {
   Button, Card, CodeSelect, DataTable, DeterministicBadge, EmptyState, EntityPicker, ErrorState, Field, GateButton,
   HumanBadge, KeyValue, LoadingState, MarkdownView, Modal, NavLink, Notice, PageHeader, RefusalNotice, RichText,
-  Select, StatusChip, SubjectLink, Tabs, humanize, useAction, useAsync, useDeal, useDeals, useFocus,
+  Select, StatusChip, SubjectLink, humanize, useAction, useAsync, useDeal, useDeals, useFocus,
   type EntityPickerItem, type Tone,
 } from "../ui";
 
@@ -70,11 +70,15 @@ export default function Notings() {
               <EntityPicker label="Noting" items={items} value={selected} onChange={setSelected} placeholder="Select a noting"
                 ariaLabel="Select a noting" loading={list.loading && rows.length === 0} />
             </div>
+            {/* Notings are not deal-owned (contract §2.4): a pre-filter to the active deal, lifted by Show all. */}
             {ref && (
-              <div className="row">
-                <Tabs active={dealScoped ? "deal" : "all"} onChange={(k) => setScope(k as "deal" | "all")}
-                  tabs={[{ key: "deal", label: `This deal · ${ref}` }, { key: "all", label: "All notings" }]} />
-                {dealScoped && <span className="muted small">Showing records for <span className="ref">{ref}</span></span>}
+              <div className="row gap-6">
+                {dealScoped
+                  ? <span className="muted small">Showing records for <span className="ref">{ref}</span></span>
+                  : <span className="muted small">Showing every deal&apos;s notings</span>}
+                <Button kind="ghost" size="sm" onClick={() => setScope(dealScoped ? "all" : "deal")}>
+                  {dealScoped ? "Show all" : `Only ${ref}`}
+                </Button>
               </div>
             )}
           </div>

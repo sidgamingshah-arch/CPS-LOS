@@ -283,6 +283,11 @@ function GroupInsightsCard({ groupRef }: { groupRef: string }) {
         <span>
           <SubjectLink type="Application" id={m.latestApplicationReference} deal={m.latestApplicationReference} />
           {m.applicationStatus && <div><StatusChip status={m.applicationStatus} /></div>}
+          {/* Each member is decided on its own deal: these carry the member's deal, never the active one. */}
+          <div className="row gap-6 small">
+            <NavLink to="creditproposal" deal={m.latestApplicationReference}>Credit Proposal</NavLink>
+            <NavLink to="committee" deal={m.latestApplicationReference}>Committee Room</NavLink>
+          </div>
         </span>
       ) : <span className="muted">—</span>,
     },
@@ -441,8 +446,8 @@ function CombinedProposalCard({ groupRef }: { groupRef: string }) {
         )}
       </div>
       <Notice kind="info">
-        This rollup has no group sign-off. Each member deal is decided on its own — see{" "}
-        <NavLink to="creditproposal">Credit Proposal</NavLink> and the <NavLink to="committee">Committee Room</NavLink>.
+        This rollup has no group sign-off. Each member deal is decided on its own — open its Credit Proposal or
+        Committee Room from the member&apos;s row in the group insights above.
       </Notice>
       <div className="mt-12">
         <AsyncState q={latestProposal} what="the combined proposal" notFoundIsEmpty

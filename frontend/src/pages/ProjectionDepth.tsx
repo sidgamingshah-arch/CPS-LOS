@@ -316,7 +316,7 @@ export function ConsolidatedTab({ dealRef, grade, gradeUnchanged }: { dealRef: s
             <div className="row mt-8">
               {d.groupName && <span className="small">Group <b>{d.groupName}</b></span>}
               {d.groupReference && <NavLink to="groups" kind="chip" opts={{ focus: `group:${d.groupReference}` }}>Borrower Groups →</NavLink>}
-              <NavLink to="globalcashflow" kind="chip">Global Cash-flow →</NavLink>
+              <NavLink to="globalcashflow" kind="chip" opts={d.groupReference ? { focus: `group:${d.groupReference}` } : undefined}>Global Cash-flow →</NavLink>
             </div>
           </div>
         )}

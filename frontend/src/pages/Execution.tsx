@@ -16,7 +16,7 @@ import { docs, execution, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Button, Card, DataTable, EmptyState, Field, GateButton, HumanBadge, Modal, NavLink, Notice, PageHeader,
-  RefusalNotice, RequireDeal, Select, StatusChip, Unchanged, useAction, useAsync, useDeal, useFocus,
+  RefusalNotice, RequireDeal, Select, StatusChip, Tabs, Unchanged, useAction, useAsync, useDeal, useFocus,
 } from "../ui";
 
 type GeneratedDocument = { id: number; title: string; templateKey: string; status: string };
@@ -36,6 +36,8 @@ type PackageView = {
 
 const STATUS_STEPS: DocumentExecution["status"][] = ["PENDING", "SENT", "SIGNED", "RECEIVED"];
 const ENROLLABLE = ["CONFIRMED", "ISSUED"];
+/** The inbox (All open, contract §2.4): ExecutionPackage is OPEN | IN_PROGRESS | COMPLETED. */
+const isOpenPackage = (p: any) => p?.status !== "COMPLETED";
 
 export default function Execution() {
   const ctx = useApp();
@@ -43,6 +45,10 @@ export default function Execution() {
   const [selected, setSelected] = useState<string | null>(null);
   const [building, setBuilding] = useState(false);
   const [focusMissing, setFocusMissing] = useState<string | null>(null);
+  const [tab, setTab] = useState<"deal" | "all">("deal");
+  const [inboxTick, setInboxTick] = useState(0);
+  const inbox = useAsync<any[]>(() => execution.list(), [inboxTick]);
+  const openPackages = (inbox.data ?? []).filter(isOpenPackage);
   // Focus package:<execRef>: a package of another deal moves the deal first (critic 12).
   useFocus("package", (id) => {
     setFocusMissing(null);
@@ -50,26 +56,56 @@ export default function Execution() {
       const deal = v?.executionPackage?.subjectRef;
       if (deal && deal !== ctx.ref) ctx.setDeal(deal);
       setSelected(v.executionPackage.execRef);
+      setTab("deal");
     }).catch(() => setFocusMissing(id));
   });
+  const openFromInbox = (p: any) => {
+    if (p.subjectRef && p.subjectRef !== ctx.ref) ctx.setDeal(p.subjectRef);
+    setSelected(p.execRef);
+    setTab("deal");
+  };
   return (
     <div className="grid">
       <PageHeader lanes={["human", "det"]} context="deal"
-        actions={<GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => setBuilding(true)}>+ Build package</GateButton>} />
+        actions={<>
+          <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => { setTab("deal"); setBuilding(true); }}>+ Build package</GateButton>
+          <NavLink to="docversions" kind="chip">Doc Versions →</NavLink>
+        </>} />
+      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${openPackages.length})` : ""}` }]} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
-      <RequireDeal>
-        {(dealRef) => (
-          <Packages key={dealRef} dealRef={dealRef} selected={selected} setSelected={setSelected}
-            building={building} setBuilding={setBuilding} />
-        )}
-      </RequireDeal>
+      {tab === "all" ? (
+        <Card title="Open execution packages" sub="Every package not yet completed. Click a package to open it on its deal.">
+          <AsyncState q={inbox} what="execution packages" isEmpty={(d) => (d ?? []).filter(isOpenPackage).length === 0}
+            empty={{ title: "No open execution packages", sub: "Completed packages stay on their deal's This deal tab." }}>
+            {(rows) => (
+              <DataTable<any> id="execution-inbox" rows={rows.filter(isOpenPackage)} rowKey={(p) => p.execRef}
+                rowClassName={(p) => (p.execRef === selected ? "is-selected" : undefined)} onRowClick={openFromInbox}
+                columns={[
+                  { key: "subjectRef", header: "Deal", nowrap: true, render: (p) => <span className="ref">{p.subjectRef ?? "—"}</span> },
+                  { key: "execRef", header: "Package", nowrap: true, render: (p) => <span className="ref">{p.execRef}</span> },
+                  { key: "status", header: "Status", render: (p) => <StatusChip status={p.status} /> },
+                  { key: "createdBy", header: "Opened by", render: (p) => p.createdBy ?? "—" },
+                  { key: "createdAt", header: "Opened", nowrap: true, render: (p) => fmt.dateTime(p.createdAt) },
+                ]} />
+            )}
+          </AsyncState>
+        </Card>
+      ) : (
+        <RequireDeal>
+          {(dealRef) => (
+            <Packages key={dealRef} dealRef={dealRef} selected={selected} setSelected={setSelected}
+              building={building} setBuilding={setBuilding} onChanged={() => setInboxTick((t) => t + 1)} />
+          )}
+        </RequireDeal>
+      )}
     </div>
   );
 }
 
-function Packages({ dealRef, selected, setSelected, building, setBuilding }: {
+function Packages({ dealRef, selected, setSelected, building, setBuilding, onChanged }: {
   dealRef: string; selected: string | null; setSelected: (s: string | null) => void;
-  building: boolean; setBuilding: (b: boolean) => void;
+  building: boolean; setBuilding: (b: boolean) => void; onChanged?: () => void;
 }) {
   const packages = useAsync<any[]>(() => execution.list(dealRef), [dealRef]);
   const list = packages.data ?? [];
@@ -102,11 +138,11 @@ function Packages({ dealRef, selected, setSelected, building, setBuilding }: {
         </div>
       </Card>
       {sel
-        ? <PackageDetail key={sel.execRef} execRef={sel.execRef} onChange={packages.reload} />
+        ? <PackageDetail key={sel.execRef} execRef={sel.execRef} onChange={() => { packages.reload(); onChanged?.(); }} />
         : list.length > 1 && <Card><EmptyState glyph="◰" title="Select a package" sub="Pick a package above to track its documents." /></Card>}
       {building && (
         <BuildPackage dealRef={dealRef} onClose={() => setBuilding(false)}
-          onDone={(execRef) => { setBuilding(false); packages.reload(); setSelected(execRef); }} />
+          onDone={(execRef) => { setBuilding(false); packages.reload(); onChanged?.(); setSelected(execRef); }} />
       )}
     </>
   );

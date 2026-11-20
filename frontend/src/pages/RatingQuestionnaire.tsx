@@ -226,27 +226,27 @@ function QuestionnaireBody({ reference: ref }: { reference: string }) {
   });
 
   const confirmOne = (s: Suggestion) => fill.run(() => questionnaire.confirmSuggestion(ref, s.id, actor), {
-    success: "Suggestion confirmed — written as your answer", reload: view.reload,
+    success: "Suggestion adopted — written as your answer", reload: view.reload,
   });
 
   const rejectOne = (s: Suggestion) => fill.run((input) => questionnaire.rejectSuggestion(ref, s.id, String(input?.reason ?? ""), actor), {
     confirm: {
-      title: `Reject the suggestion on ${s.questionKey}`,
-      body: <>Rejecting writes no answer. Suggested value: <b>{s.suggestedValue}</b>.</>,
-      confirmLabel: "Reject suggestion",
+      title: `Discard the suggestion on ${s.questionKey}`,
+      body: <>Discarding writes no answer. Suggested value: <b>{s.suggestedValue}</b>.</>,
+      confirmLabel: "Discard suggestion",
       tone: "danger",
       fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
     },
-    success: "Suggestion rejected — no answer written", reload: view.reload,
+    success: "Suggestion discarded — no answer written", reload: view.reload,
   });
 
   const confirmAll = () => fill.run(() => questionnaire.confirmAllSuggestions(ref, undefined, actor), {
     confirm: {
-      title: `Confirm all ${pending.length} suggestion(s)`,
-      body: "Each confirmed suggestion is written as your answer and scored. The grade of record does not move.",
-      confirmLabel: `Confirm ${pending.length}`,
+      title: `Adopt all ${pending.length} suggestion(s)`,
+      body: "Each adopted suggestion is written as your answer and scored. The grade of record does not move.",
+      confirmLabel: `Adopt ${pending.length}`,
     },
-    success: "All outstanding suggestions confirmed as your answers", reload: view.reload,
+    success: "All outstanding suggestions adopted as your answers", reload: view.reload,
   });
 
   const confirmModel = () => gate.run(() => models.confirm(ref, actor), {
@@ -296,8 +296,8 @@ function QuestionnaireBody({ reference: ref }: { reference: string }) {
       key: "decision", header: "Decision", sortable: false, filterable: false, csv: false,
       render: (s) => (
         <span className="row gap-6">
-          <Button size="sm" busy={fill.busy} onClick={() => confirmOne(s)}>Confirm</Button>
-          <Button kind="ghost" size="sm" busy={fill.busy} onClick={() => rejectOne(s)}>Reject</Button>
+          <Button size="sm" busy={fill.busy} onClick={() => confirmOne(s)}>Adopt</Button>
+          <Button kind="ghost" size="sm" busy={fill.busy} onClick={() => rejectOne(s)}>Discard</Button>
         </span>
       ),
     },
@@ -356,26 +356,26 @@ function QuestionnaireBody({ reference: ref }: { reference: string }) {
 
       {/* Evidence-ladder auto-fill. NOT a model surface: QuestionnaireAutofillService calls no model
           (audit.engine, "engine": "questionnaire-autofill"); it proposes only answers it can
-          evidence from data the platform already holds, and a human confirms each. */}
+          evidence from data the platform already holds, and a human adopts or discards each. */}
       {autofillEnabled ? (
         <Card
           title="Auto-fill from what we already know (Existing-To-Bank)"
           sub="Proposes answers it can evidence from prior confirmed questionnaires, prior ratings, booked exposure and the confirmed spread."
           right={<GovFlow lane="det" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"
-                          note="advisory until confirmed · never scored unconfirmed" />}
+                          note="advisory until adopted · never scored until a human adopts it" />}
         >
           <div className="row">
             <Button busy={fill.busy} onClick={runAutofill}>Run auto-fill</Button>
             <StatusChip status={data.pendingSuggestions > 0 ? "PENDING" : "NONE"} label={`${data.pendingSuggestions} AWAITING A HUMAN`} />
             {pending.length > 0 && (
-              <Button kind="subtle" busy={fill.busy} onClick={confirmAll}>Confirm all {pending.length}</Button>
+              <Button kind="subtle" busy={fill.busy} onClick={confirmAll}>Adopt all {pending.length}</Button>
             )}
           </div>
           {fill.refusal && <RefusalNotice message={fill.refusal} />}
           {pending.length === 0 && (
             <div className="small muted mt-8">
               No outstanding suggestions. Run auto-fill to see what the platform can evidence for this
-              counterparty — anything it proposes stays advisory until you confirm it.
+              counterparty — anything it proposes stays advisory until you adopt it.
             </div>
           )}
           {pending.length > 0 && (

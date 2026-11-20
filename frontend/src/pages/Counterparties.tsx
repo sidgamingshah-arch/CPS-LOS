@@ -340,9 +340,10 @@ function ProfileMeter({ completeness }: { completeness: any }) {
    the backend computed (uboGraph: nodes + edges). Nodes are laid out in layers by
    ownership depth from the ROOT (BFS along child→parent/owner links; DAG-safe), with
    the ROOT at the bottom and its owners stacked above. Edges carry the layer ownership
-   fraction (shown as a %); PERSON nodes show their computed effective ownership; UBO
-   (≥10%), CONTROL (≥25%) and REVIEW nodes are highlighted. No AI, no mutation — this
-   renders exactly what the deterministic roll-up returned.
+   fraction (shown as a %); PERSON nodes show their computed effective ownership; the
+   server's own UBO and REVIEW flags are highlighted (the UBO threshold lives in the CDD
+   rule pack, so the browser never derives a classification of its own). No AI, no
+   mutation — this renders exactly what the deterministic roll-up returned.
    ============================================================================ */
 function UboGraphView({ nodes, edges }: { nodes: any[]; edges: any[] }) {
   if (!nodes || nodes.length === 0) return null;
@@ -422,21 +423,19 @@ function UboGraphView({ nodes, edges }: { nodes: any[]; edges: any[] }) {
           const p = pos.get(n.nodeKey);
           if (!p) return null;
           const eff = typeof n.effectiveOwnership === "number" ? n.effectiveOwnership : 0;
-          const control = eff >= 0.25;
           const cls = [
             "ubo-gnode",
             `t-${String(n.nodeType || "ENTITY").toLowerCase()}`,
-            n.needsReview ? "review" : control ? "control" : n.ubo ? "ubo" : "",
+            n.needsReview ? "review" : n.ubo ? "ubo" : "",
           ].filter(Boolean).join(" ");
           return (
             <div key={n.nodeKey} className={cls} style={{ position: "absolute", left: p.x, top: p.y, width: boxW }}>
               <div className="ubo-gnode-type">{n.nodeType}</div>
               <div className="ubo-gnode-name" title={n.name}>{n.name || n.nodeKey}</div>
               {n.nodeType === "PERSON" && <div className="ubo-gnode-eff">{(eff * 100).toFixed(1)}% effective</div>}
-              {(n.ubo || control || n.needsReview) && (
+              {(n.ubo || n.needsReview) && (
                 <div className="ubo-gnode-badges">
                   {n.ubo && <span className="ubo-tag ubo">UBO</span>}
-                  {control && <span className="ubo-tag control">CONTROL ≥25%</span>}
                   {n.needsReview && <span className="ubo-tag review">REVIEW</span>}
                 </div>
               )}
@@ -1484,7 +1483,6 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
       render: (n) => (
         <span className="btnrow">
           {n.ubo && <StatusChip tone="warn" label="UBO" />}
-          {(n.effectiveOwnership || 0) >= 0.25 && <StatusChip tone="info" label="CONTROL ≥25%" />}
           {n.needsReview && <StatusChip tone="bad" label="REVIEW" />}
         </span>
       ),
@@ -1650,7 +1648,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
               {tab === "ubo" && (
                 <Card title="UBO graph"
-                  sub="Effective ownership via path multiplication; ≥10% flagged UBO; ≥25% is a controlling stake; low-confidence routed to review."
+                  sub="Effective ownership via path multiplication; UBO flagged by the server at the active CDD rule pack's threshold; low-confidence routed to review."
                   right={<DeterministicBadge label="DETERMINISTIC ROLL-UP" />}>
                   <div className="prov-chips">
                     <span className="small muted">The graph is the ownership structure you declare below — not pulled from any registry. The backend runs a deterministic roll-up on it.</span>
@@ -1670,8 +1668,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                             <span className="ubo-tag t-root">ROOT</span>
                             <span className="ubo-tag t-entity">ENTITY</span>
                             <span className="ubo-tag t-person">PERSON</span>
-                            <span className="ubo-tag ubo">UBO ≥10%</span>
-                            <span className="ubo-tag control">CONTROL ≥25%</span>
+                            <span className="ubo-tag ubo">UBO</span>
                             <span className="ubo-tag review">REVIEW</span>
                           </div>
                           <div className="mt-12">
@@ -1748,7 +1745,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
                     <div className="sub mt-16">
                       Ownership links
-                      <InfoDot text="A directed “parent owns child” link with the ownership fraction (0–1, e.g. 0.6 = 60%). Effective ownership is the deterministic product of fractions along every path to a party; ≥10% flags a UBO." />
+                      <InfoDot text="A directed “parent owns child” link with the ownership fraction (0–1, e.g. 0.6 = 60%). Effective ownership is the deterministic product of fractions along every path to a party; the server flags a UBO at the active CDD rule pack's threshold." />
                     </div>
                     <TableScroll>
                       {/* ui-contract: allow raw-table — the UBO ownership-links editor (contract §8.1 a) */}

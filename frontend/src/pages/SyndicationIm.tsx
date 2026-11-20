@@ -11,14 +11,14 @@
  * Every version bumps as the IM moves through its states, so the desk always has an audit-clean
  * record of what was circulated versus what was finalised.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { syndicationIm, fmt, type SyndicationIm as Im } from "../api";
 import { useApp } from "../app-context";
 import { sodReason } from "../authz";
 import {
   Badge, Button, Card, type Col, DataTable, DegradedNotice, EmptyState, ErrorState, GateButton, GovFlow, HumanBadge,
   LoadingState, MarkdownView, NavLink, Notice, PageHeader, QuickCreate, RefusalNotice, RequireDeal, RichText,
-  StatusChip, humanize, useAction, useAsync, useSyndicatedDeals,
+  StatusChip, Tabs, humanize, useAction, useAsync, useSyndicatedDeals,
 } from "../ui";
 
 // The standard IM sections, keyed exactly as the server stores them (InformationMemorandumService
@@ -38,8 +38,33 @@ const sectionKey = (k: string) => k.trim().toUpperCase().replace(/ /g, "_");
 /** Sections can be edited while the IM is DRAFT or CIRCULATED (the server refuses FINAL / WITHDRAWN). */
 const EDITABLE = new Set(["DRAFT", "CIRCULATED"]);
 
+/** The inbox (All open, contract §2.4): memoranda still being drafted or circulated. */
+const isOpenIm = (m: Im) => m.status === "DRAFT" || m.status === "CIRCULATED";
+
 export default function SyndicationIm() {
+  const ctx = useApp();
   const synd = useSyndicatedDeals();
+  const [tab, setTab] = useState<"deal" | "all">("deal");
+  const [picked, setPicked] = useState<{ ref: string; id: number } | null>(null);
+  // No book-wide IM read exists: the inbox reads each syndicated deal's memoranda.
+  const refs = useMemo(() => [...synd.refs].sort(), [synd.refs]);
+  const inbox = useAsync<{ rows: Im[]; failed: number }>(async () => {
+    if (synd.loading) return { rows: [], failed: 0 };
+    const per = await Promise.all(refs.map((r) => syndicationIm.list(r).then((l) => ({ ok: true, l })).catch(() => ({ ok: false, l: [] as Im[] }))));
+    return { rows: per.flatMap((p) => p.l).filter(isOpenIm), failed: per.filter((p) => !p.ok).length };
+  }, [refs.join(","), synd.loading]);
+  const openFromInbox = (m: Im) => {
+    if (m.applicationRef && m.applicationRef !== ctx.ref) ctx.setDeal(m.applicationRef);
+    setPicked({ ref: m.applicationRef, id: m.id });
+    setTab("deal");
+  };
+  const inboxCols: Col<Im>[] = [
+    { key: "applicationRef", header: "Deal", nowrap: true, render: (m) => <span className="ref">{m.applicationRef}</span> },
+    { key: "imRef", header: "IM reference", nowrap: true, render: (m) => <span className="ref">{m.imRef}</span> },
+    { key: "version", header: "Ver.", align: "right", render: (m) => `v${m.version}`, value: (m) => m.version },
+    { key: "status", header: "Status", render: (m) => <StatusChip status={m.status} />, value: (m) => m.status },
+    { key: "createdBy", header: "Created by", render: (m) => <span className="ref">{m.createdBy}</span> },
+  ];
   return (
     <div className="grid">
       <PageHeader lanes={["human"]} context="deal" dealFilter={synd.loading ? undefined : synd.filter} dealFilterLabel={synd.label} />
@@ -48,21 +73,35 @@ export default function SyndicationIm() {
           the picker cannot tell which deals are syndicated — the memoranda below are read for the active deal as-is
         </DegradedNotice>
       )}
-      {synd.loading ? <LoadingState label="Loading syndicated deals" /> : (
+      <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${inbox.data.rows.length})` : ""}` }]} />
+      {synd.loading ? <LoadingState label="Loading syndicated deals" /> : tab === "all" ? (
+        <Card title="Open information memoranda" sub="Every syndicated deal's memoranda still in DRAFT or CIRCULATED. Click one to open it on its deal.">
+          {inbox.data && inbox.data.failed > 0 && (
+            <DegradedNotice source="Information memoranda" error={`${inbox.data.failed} deal(s) could not be read`}>
+              the list may be incomplete
+            </DegradedNotice>
+          )}
+          <DataTable<Im> id="synd-im-inbox" columns={inboxCols} rows={inbox.data?.rows ?? []} rowKey={(m) => String(m.id)}
+            loading={inbox.loading && !inbox.data} error={inbox.error} onRowClick={openFromInbox}
+            empty={<EmptyState glyph="◫" title="No open information memoranda" sub="Final and withdrawn memoranda stay on their deal's This deal tab." />} />
+        </Card>
+      ) : (
         <RequireDeal filter={synd.error ? undefined : synd.filter} filterLabel={synd.label}
           sub="Choose a syndicated deal in the Deal picker above. Set a deal's structure to SYNDICATION on Deal Structuring to make it one.">
-          {(ref) => <ImBody key={ref} refId={ref} />}
+          {(ref) => <ImBody key={ref} refId={ref} preselect={picked?.ref === ref ? picked.id : undefined} />}
         </RequireDeal>
       )}
     </div>
   );
 }
 
-function ImBody({ refId }: { refId: string }) {
+function ImBody({ refId, preselect }: { refId: string; preselect?: number }) {
   const ctx = useApp();
   const { run } = useAction();
   const ims = useAsync<Im[]>(() => syndicationIm.list(refId), [refId]);
-  const [selId, setSelId] = useState<number | null>(null);
+  const [selId, setSelId] = useState<number | null>(preselect ?? null);
+  useEffect(() => { if (preselect != null) setSelId(preselect); }, [preselect]);
   const list = ims.data ?? [];
   // The deal's single IM auto-selects (contract §2.4).
   useEffect(() => { if (selId == null && list.length === 1) setSelId(list[0].id); }, [list, selId]);

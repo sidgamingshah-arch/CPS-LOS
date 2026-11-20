@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { bankingAsr, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   Button, Card, CodeSelect, type Col, DataTable, DatePicker, DeterministicBadge, EmptyState, ErrorState, Field, GovFlow,
   HumanBadge, KeyValue, LoadingState, Modal, Notice, PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select,
-  Stat, StatGrid, StatusChip, Tabs, useAction, useAsync, useDeals, useFocus,
+  Stat, StatGrid, StatusChip, Tabs, useAction, useAsync, useDeals, useFocus, type AsyncResult,
 } from "../ui";
 
 /**
@@ -45,6 +45,9 @@ function summaryDraftedFlag(a: any): boolean | undefined {
 
 type Sel = { asrRef: string; applicationRef?: string };
 
+/** The inbox ("All open", contract §2.4) lists the reviews a human still has to confirm. */
+const isOpenAsr = (r: any) => r?.status !== "CONFIRMED";
+
 /** A period bound as stored: an ISO date renders as a date; a legacy "YYYY-MM" month stays as typed. */
 const periodText = (v?: string | null) => (!v ? "" : /^\d{4}-\d{2}-\d{2}/.test(v) ? fmt.date(v) : v);
 
@@ -72,6 +75,8 @@ export default function BankingAsr() {
     setSel((s) => (s && s.asrRef === asrRef ? { asrRef, applicationRef } : s));
   };
   const reloadLists = () => setListTick((t) => t + 1);
+  const inbox = useAsync(() => bankingAsr.list(), [listTick]);
+  const openCount = inbox.data ? inbox.data.filter(isOpenAsr).length : null;
 
   return (
     <div className="grid">
@@ -79,15 +84,15 @@ export default function BankingAsr() {
         actions={<Button onClick={() => setShowCreate(true)}>+ New ASR</Button>} />
 
       <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: "All" }]} />
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${openCount != null ? ` (${openCount})` : ""}` }]} />
 
       {tab === "deal" ? (
-        <RequireDeal sub="Choose a deal in the Deal picker above to list its account statement reviews, or open the All tab.">
+        <RequireDeal sub="Choose a deal in the Deal picker above to list its account statement reviews, or open the All open tab.">
           {(ref) => <AsrList key={`${ref}:${listTick}`} applicationRef={ref} selected={sel?.asrRef} onPick={pick} autoSelect={!sel}
             onNew={() => setShowCreate(true)} />}
         </RequireDeal>
       ) : (
-        <AsrList key={`all:${listTick}`} selected={sel?.asrRef} onPick={pick} onNew={() => setShowCreate(true)} />
+        <AsrList key={`all:${listTick}`} inbox={inbox} selected={sel?.asrRef} onPick={pick} onNew={() => setShowCreate(true)} />
       )}
 
       {sel && <AsrDetail key={sel.asrRef} asrRef={sel.asrRef} onResolved={resolved} onChange={reloadLists} />}
@@ -101,11 +106,14 @@ export default function BankingAsr() {
   );
 }
 
-function AsrList({ applicationRef, selected, onPick, autoSelect, onNew }: {
+function AsrList({ applicationRef, inbox, selected, onPick, autoSelect, onNew }: {
   applicationRef?: string; selected?: string; onPick: (r: any) => void; autoSelect?: boolean; onNew: () => void;
+  /** The book-wide read (All open): its open reviews are listed; no read of its own. */
+  inbox?: AsyncResult<any[]>;
 }) {
-  const list = useAsync(() => bankingAsr.list(applicationRef), [applicationRef]);
-  const rows: any[] = list.data ?? [];
+  const own = useAsync(() => (inbox ? Promise.resolve([] as any[]) : bankingAsr.list(applicationRef)), [applicationRef, !!inbox]);
+  const list = inbox ?? own;
+  const rows: any[] = useMemo(() => (inbox ? (list.data ?? []).filter(isOpenAsr) : list.data ?? []), [inbox, list.data]);
   // The deal's single record auto-selects (contract §2.4).
   useEffect(() => {
     if (applicationRef && autoSelect && rows.length === 1) onPick(rows[0]);
@@ -127,7 +135,7 @@ function AsrList({ applicationRef, selected, onPick, autoSelect, onNew }: {
       <DataTable id={applicationRef ? "banking-asr-deal" : "banking-asr-all"} columns={cols} rows={rows} rowKey={(r) => r.asrRef}
         loading={list.loading && !list.data} onRowClick={onPick}
         rowClassName={(r) => (r.asrRef === selected ? "is-selected" : undefined)}
-        empty={<EmptyState glyph="◳" title={applicationRef ? `No banking ASR on ${applicationRef} yet` : "No banking ASR yet"}
+        empty={<EmptyState glyph="◳" title={applicationRef ? `No banking ASR on ${applicationRef} yet` : inbox ? "No open banking ASR" : "No banking ASR yet"}
           sub="Capture the monthly statement lines with + New ASR; the conduct metrics are computed on save and a named human confirms the review."
           action={<Button size="sm" onClick={onNew}>+ New ASR</Button>} />} />
     </Card>

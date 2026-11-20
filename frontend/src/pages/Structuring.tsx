@@ -440,7 +440,12 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
     <div ref={cardRef}>
       <Card title="Post-sanction amendments" right={<HumanBadge label="DoA-ROUTED" />}
         sub="Increase, decrease or tenor extension — routed through the same DoA matrix that sanctioned the deal. The approver needs the routed authority rank; proposer ≠ approver.">
-        {focusMissing && <Notice kind="warn">Record {selected} not found on {refId}.</Notice>}
+        {focusMissing && (
+          <Notice kind="warn" title={`Amendment ${selected} is not on ${refId}`}>
+            No read locates an amendment by its id alone, so this screen cannot switch to its deal — pick the deal the
+            amendment belongs to in the Deal picker above.
+          </Notice>
+        )}
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="PROPOSER ≠ APPROVER" />}
         <div className="form-grid">
           <Field label="Facility" required error={err.facility ?? null}>

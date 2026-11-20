@@ -26,6 +26,8 @@ const SUBJECT_TYPES = [
 ];
 const subjectLabel = (t?: string) => SUBJECT_TYPES.find((s) => s.code === t)?.label ?? t ?? "—";
 const TERMINAL = ["DONE", "WAIVED"];
+/** Open for the inbox (All open, contract §2.4): PerfectionCase is OPEN | IN_PROGRESS | COMPLETED | CANCELLED. */
+const isOpenPerf = (c: any) => c?.status !== "COMPLETED" && c?.status !== "CANCELLED";
 
 export default function Perfection() {
   const ctx = useApp();
@@ -65,14 +67,14 @@ export default function Perfection() {
           <GateButton allowed={!!ref} reason={ref ? null : "Pick a deal first"} onClick={() => setOpening(true)}>+ New case</GateButton>
         } />
       <Tabs active={tab} onChange={(k) => setTab(k as "deal" | "all")}
-        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All cases${inbox.data ? ` (${cases.length})` : ""}` }]} />
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: `All open${inbox.data ? ` (${cases.filter(isOpenPerf).length})` : ""}` }]} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "all" ? (
-        <Card title="Every perfection case" sub="Click a case to open it on its deal.">
-          <AsyncState q={inbox} what="perfection cases" isEmpty={(d) => (d ?? []).length === 0}
-            empty={{ title: "No perfection cases yet", sub: "Open one on a deal with + New case." }}>
+        <Card title="Open perfection cases" sub="Every case not yet completed or cancelled. Click a case to open it on its deal.">
+          <AsyncState q={inbox} what="perfection cases" isEmpty={(d) => (d ?? []).filter(isOpenPerf).length === 0}
+            empty={{ title: "No open perfection cases", sub: "Open one on a deal with + New case; closed cases stay on their deal's This deal tab." }}>
             {(rows) => (
-              <DataTable<any> id="perfection-all" rows={rows} rowKey={(c) => c.perfRef}
+              <DataTable<any> id="perfection-all" rows={rows.filter(isOpenPerf)} rowKey={(c) => c.perfRef}
                 rowClassName={(c) => (c.perfRef === selected ? "is-selected" : undefined)}
                 onRowClick={(c) => { if (c.applicationRef) ctx.setDeal(c.applicationRef); setSelected(c.perfRef); setTab("deal"); }}
                 columns={[
