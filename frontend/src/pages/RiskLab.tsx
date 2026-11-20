@@ -4,7 +4,7 @@
  * rating produced by the risk engine.
  */
 import { useState } from "react";
-import { origination, risk, models, peers, audit, fmt, withdrawalNotice } from "../api";
+import { origination, risk, models, peers, audit, fmt, withdrawalNotice, autoscoringAnswers } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, ProvenanceBadge, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
@@ -1280,11 +1280,38 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
  */
 function bandKindOf(b: string) { return b === "STRONG" ? "ok" : b === "WEAK" ? "bad" : b === "N/A" ? "" : "warn"; }
 
+/**
+ * The words for a built-in fallback's reason code (module step 3a). The code is the server's
+ * ("CODE" or "CODE: detail"); anything unknown is shown literally rather than guessed at.
+ */
+function fallbackText(reason?: string | null): string {
+  if (!reason) return "";
+  const i = reason.indexOf(":");
+  const code = i < 0 ? reason : reason.slice(0, i);
+  const detail = i < 0 ? "" : reason.slice(i + 1).trim();
+  switch (code) {
+    case "UNMAPPED": return "no Auto-scoring mapping for this question";
+    case "MODULE_NO_ANSWER": return `Auto-scoring gave no answer${detail ? ` — ${detail}` : ""}`;
+    case "MODULE_UNREACHABLE": return "Auto-scoring not reachable";
+    case "MODULE_TIMEOUT": return "Auto-scoring did not answer in time (a later Auto-score replays its result)";
+    case "MODULE_REFUSED": return "Auto-scoring refused the request";
+    case "MODULE_KIND_REFUSED": return "Auto-scoring's parameter is not a qualitative one";
+    case "OPTION_UNMAPPED": return "Auto-scoring's option has no mapped label";
+    case "NO_DOCUMENTS": return "no mappable document with text on this deal";
+    case "MAPPING_DISABLED": return "Auto-scoring switched off for this model";
+    case "MAPPING_INVALID_TARGET": return `the mapping points at a question Auto-scoring may not answer${detail ? ` (${detail})` : ""}`;
+    default: return reason;
+  }
+}
+
 function ModelCard({ refValue, grade, model }: {
   refValue: string; grade?: string; model: { data: any; reload: () => void };
 }) {
   const { actor, notify } = useApp();
   const [busy, setBusy] = useState(false);
+  // Hooks before the early return below, so their order never changes between renders.
+  const asStatus = useAsync(() => autoscoringAnswers.status().catch(() => null), []);
+  const [openEvidence, setOpenEvidence] = useState<string | null>(null);
   const v = model.data;
 
   async function run(fn: () => Promise<any>, ok: string) {
@@ -1296,10 +1323,11 @@ function ModelCard({ refValue, grade, model }: {
     run(() => models.answer(refValue, answers, actor), "Answer captured");
 
   if (!v) {
+    // Nothing has been drafted yet, by anything: no AI chip.
     return (
-      <Card title="Scoring model — qualitative path" right={<AiBadge label="ADVISORY · CONFIGURABLE" />}>
+      <Card title="Scoring model — qualitative path" right={<Badge>ADVISORY · CONFIGURABLE</Badge>}>
         <EmptyState glyph="◷" title="No scoring model resolved yet"
-          sub="This is the QUALITATIVE path — where qualitative parameters live in the MODEL_DEFINITION model of record (human-input, or governed AI-suggest→human-confirm). Rate the deal first; the engine resolves the model for this jurisdiction/segment, then score it here." />
+          sub="This is the QUALITATIVE path — where qualitative parameters live in the MODEL_DEFINITION model of record (human-input, or a machine recommendation a named human adopts). Rate the deal first; the engine resolves the model for this jurisdiction/segment, then score it here." />
         <Button kind="subtle" busy={busy} onClick={() => run(() => models.resolve(refValue, actor), "Model resolved")}>
           Resolve model
         </Button>
@@ -1307,11 +1335,28 @@ function ModelCard({ refValue, grade, model }: {
     );
   }
 
-  // Every question whose slot holds an unadopted AI RECOMMENDATION — the set a named human has to
+  // Every question whose slot holds an unadopted machine RECOMMENDATION — the set a named human has to
   // act on before the model can be confirmed. Deliberately NOT `heldQuestions`, which is only what
   // withholds the COMPOSITE: a recommendation on a hidden question holds no figure but still blocks
   // confirmation, so a screen driven by the narrower list would leave the flow with no way forward.
   const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
+
+  // The latest Auto-scoring run on this instance (null when no Auto-scoring map was ever in play).
+  const as = v.autoscoring || null;
+  const asAnswered: number = as ? (as.answeredCount ?? (as.answered || []).length) : 0;
+  const asFallbacks: number = as ? Object.keys(as.fallbacks || {}).length : 0;
+  // The card's lane follows what actually produced the recommendations on file: true only when the
+  // latest Auto-scoring run WROTE at least one recommendation a model produced (the module run's own
+  // record). A run that answered nothing, a scripted client, or no run at all means every
+  // recommendation here came from the built-in heuristic (a Java function) or the module's
+  // no-model client — never an AI claim over output no model produced.
+  const suggestModelDrafted: boolean = as ? (as.recommendationsFromModel ?? 0) > 0 : false;
+  const asEngineLabel = asAnswered === 0 ? "BUILT-IN HEURISTIC RECOMMENDS"
+    : asFallbacks > 0 ? "AUTO-SCORING + BUILT-IN FALLBACK · NO MODEL CALLED"
+    : "AUTO-SCORING ANSWERS · NO MODEL CALLED";
+  const asNote = as
+    ? `Auto-scoring run #${as.runId} ${as.status}${as.status === "CONSULTED" ? "" : ` (${fallbackText(as.fallbackReason)})`} · ${asAnswered} answered · ${asFallbacks} built-in`
+    : "no Auto-scoring map for this model · built-in heuristic recommends";
 
   // Section-level weights → the unified XAI factor model. The composite is a
   // deterministic weighted roll-up of these sections; shown here as explainability.
@@ -1329,14 +1374,41 @@ function ModelCard({ refValue, grade, model }: {
 
   return (
     <Card title={`Scoring model (qualitative path) · ${v.displayName}`}
-      sub={`Model ${v.modelKey} v${v.modelVersion} · the QUALITATIVE model of record — qualitative parameters are human-input or governed AI-suggest→human-confirm, alongside module-sourced quantitative inputs. Advisory & human-confirmed; the authoritative grade is never changed.`}
-      right={<AiBadge label="ADVISORY · CONFIGURABLE" />}>
+      sub={`Model ${v.modelKey} v${v.modelVersion} · the QUALITATIVE model of record — qualitative parameters are human-input or a machine recommendation (Auto-scoring where mapped, the built-in heuristic elsewhere) that a named human adopts, alongside module-sourced quantitative inputs. Advisory & human-confirmed; the authoritative grade is never changed.`}
+      right={<span className="btnrow" style={{ gap: 6 }}>
+        {asStatus.data && (asStatus.data.available
+          ? <Badge kind="ok">AUTO-SCORING ONLINE</Badge>
+          : <Badge kind="warn">AUTO-SCORING OFFLINE · BUILT-IN FALLBACK</Badge>)}
+        {asStatus.data?.available && asStatus.data.clientCallsAModel === false &&
+          <Badge kind="info">MODULE CLIENT: SCRIPTED · NO MODEL</Badge>}
+        <ProvenanceBadge modelDrafted={suggestModelDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />
+      </span>}>
       <div className="inline" style={{ marginBottom: 10 }}>
-        <GovFlow ai="AI SUGGESTS" human="HUMAN CONFIRMS" note="qualitative parameters · advisory" />
+        <GovFlow modelDrafted={suggestModelDrafted} lane="deterministic" ai="AUTO-SCORING ANSWERS"
+          aiLabel="AUTO-SCORING ANSWERS · MODEL-ASSESSED" engineLabel={asEngineLabel}
+          human="ANALYST ADOPTS → CHECKER CONFIRMS" note={asNote} />
       </div>
+      {asStatus.data && !asStatus.data.available && (
+        <div className="gate" style={{ marginBottom: 10 }}>
+          {asStatus.data.message} Recommendations on this card come from the built-in heuristic and are marked
+          BUILT-IN FALLBACK.
+        </div>
+      )}
+      {as && (
+        <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+          Auto-scoring run #{as.runId}
+          {as.moduleCaseId ? ` · module case ${as.moduleCaseId}` : ""}
+          {as.moduleAssessmentRunId ? ` · run ${as.moduleAssessmentRunId}` : ""}
+          {as.assessmentClient ? ` · client ${as.assessmentClient}` : ""}
+          {as.replayed ? " · replayed" : ""} · {asAnswered} answered · {asFallbacks} built-in ·
+          documents sent {as.documentsSent ?? 0} / withheld {as.documentsWithheld ?? 0}
+          {as.textTruncated ? " · a document's text was cut at origination's 40,000-character limit" : ""}
+          {as.status !== "CONSULTED" && as.fallbackReason ? ` · not used: ${fallbackText(as.fallbackReason)}` : ""}
+        </div>
+      )}
       <div className="btnrow" style={{ marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
         <Button kind="primary" busy={busy} disabled={busy}
-          onClick={() => run(() => models.suggest(refValue, actor), "Auto-scored — module params pulled, standalone params model-scored; review & confirm")}>
+          onClick={() => run(() => models.suggest(refValue, actor), "Auto-scored — module params pulled; standalone params recommended (Auto-scoring where mapped, built-in fallback elsewhere); adopt or discard each")}>
           Auto-score
         </Button>
         <Stat label="Composite"
@@ -1347,17 +1419,17 @@ function ModelCard({ refValue, grade, model }: {
         {heldKeys.length > 0 && (
           <Button kind="subtle" busy={busy} disabled={busy}
             onClick={() => run(() => models.adopt(refValue, heldKeys, actor),
-              `Adopted ${heldKeys.length} AI recommendation(s) — now human-owned and scored`)}>
+              `Adopted ${heldKeys.length} recommendation(s) — now human-owned and scored`)}>
             Adopt {heldKeys.length} recommendation(s)
           </Button>
         )}
         {heldKeys.length > 0 && (
           <Button kind="subtle" busy={busy} disabled={busy}
             onClick={() => {
-              const reason = window.prompt("Discard the AI recommendation(s) — reason?");
+              const reason = window.prompt("Discard the recommendation(s) — reason?");
               if (!reason) return;
               run(() => models.discard(refValue, heldKeys, reason, actor),
-                `Discarded ${heldKeys.length} AI recommendation(s) — no answer written`);
+                `Discarded ${heldKeys.length} recommendation(s) — no answer written`);
             }}>
             Discard
           </Button>
@@ -1377,13 +1449,13 @@ function ModelCard({ refValue, grade, model }: {
         </Button>
       </div>
 
-      {/* An AI recommendation is not an answer: it is not scored, and the composite is WITHHELD
+      {/* A recommendation is not an answer: it is not scored, and the composite is WITHHELD
           (not quietly computed from the rest) until a named human adopts or discards each one. */}
       {heldKeys.length > 0 && (
         <div className="alert info" style={{ marginBottom: 10 }}>
           {v.compositeHeld
-            ? `Composite withheld — ${heldKeys.length} AI recommendation(s) await a named human: `
-            : `${heldKeys.length} AI recommendation(s) await a named human before this model can be confirmed: `}
+            ? `Composite withheld — ${heldKeys.length} machine recommendation(s) await a named human: `
+            : `${heldKeys.length} machine recommendation(s) await a named human before this model can be confirmed: `}
           {heldKeys.join(" · ")}. Adopting one makes it a HUMAN answer and scores it; a different
           human must then confirm the model.
         </div>
@@ -1418,31 +1490,114 @@ function ModelCard({ refValue, grade, model }: {
             </span>
           </div>
           <table>
-            <thead><tr><th>Question</th><th>Source</th><th>Answer</th><th className="num">Weight</th><th className="num">Score</th></tr></thead>
+            <thead><tr><th>Question</th><th>Source</th><th>Recommendation</th><th>Answer</th><th className="num">Weight</th><th className="num">Score</th><th>Gate</th></tr></thead>
             <tbody>
-              {(s.questions || []).filter((q: any) => q.visible).map((q: any) => {
+              {(s.questions || []).filter((q: any) => q.visible).flatMap((q: any) => {
                 const isModule = q.source && q.source !== "STANDALONE";
-                return (
+                const ev = q.autoscoring;
+                const fromAutoscoring = q.recommendationOrigin === "AUTOSCORING"
+                  || q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN";
+                const rows = [(
                 <tr key={q.key}>
                   <td>{q.label}{q.required && <span style={{ color: "var(--bad,#c0392b)" }}> *</span>}
                     {q.visibleWhen && <div className="muted" style={{ fontSize: 11 }}>shown when {q.visibleWhen}</div>}
                     {q.rationale && <div className="muted" style={{ fontSize: 11 }} title={q.rationale}>ⓘ {q.rationale.length > 90 ? q.rationale.slice(0, 90) + "…" : q.rationale}</div>}</td>
-                  <td title={isModule ? `Sourced from ${q.source}` : "Scored by the model — not fed by another module"}>
+                  <td title={isModule ? `Sourced from ${q.source}` : "Standalone — not fed by another module"}>
                     {isModule
                     ? <Badge kind="info">{q.source}</Badge>
-                    : <Badge>model-scored</Badge>}
+                    : <Badge>standalone</Badge>}
                     {q.answerSource && <span className="muted" style={{ fontSize: 11, marginLeft: 4 }}>{q.answerSource}</span>}</td>
+                  <td>
+                    {fromAutoscoring && (
+                      <span>
+                        <Badge kind="info">AUTO-SCORING</Badge>{" "}
+                        <ProvenanceBadge modelDrafted={q.recommendationModelCalled} aiLabel="MODEL-ASSESSED" engineLabel="NO MODEL CALLED" />
+                        {ev && (
+                          <Button kind="ghost" onClick={() => setOpenEvidence(openEvidence === q.key ? null : q.key)}>
+                            {q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" ? "What the module proposed" : "Evidence"} ({(ev.citations || []).length})
+                          </Button>
+                        )}
+                      </span>
+                    )}
+                    {q.recommendationOrigin === "BUILT_IN" && (
+                      <span>
+                        <DeterministicBadge label="BUILT-IN FALLBACK" />
+                        {q.fallbackReason && <div className="muted" style={{ fontSize: 11 }}>{fallbackText(q.fallbackReason)}</div>}
+                      </span>
+                    )}
+                    {q.held && q.recommendedValue != null && <div style={{ fontSize: 12 }}>recommends <b>{q.recommendedValue}</b></div>}
+                    {q.adoptedBy && q.recommendationOrigin === "AUTOSCORING_OVERRIDDEN" &&
+                      <div className="muted" style={{ fontSize: 11 }}>overridden by {q.adoptedBy}</div>}
+                    {q.adoptedBy && q.recommendationOrigin !== "AUTOSCORING_OVERRIDDEN" &&
+                      <div className="muted" style={{ fontSize: 11 }}>adopted by {q.adoptedBy}</div>}
+                  </td>
                   <td><QuestionInput q={q} disabled={busy || isModule} onAnswer={submit} /></td>
                   <td className="num">{q.weight ? (q.weight * 100).toFixed(0) + "%" : "—"}</td>
                   {/* A held slot holds a RECOMMENDATION, so it has no score — say HELD, with what
                       adopting it would score, rather than a bare dash that reads like "unanswered". */}
                   <td className="num">{q.held
-                    ? <span title="AI recommendation — not scored until a named human adopts it">
+                    ? <span title="Machine recommendation — not scored until a named human adopts it">
                         HELD{q.recommendedScore == null ? "" : ` (${q.recommendedScore.toFixed(0)})`}
                       </span>
                     : q.score == null ? "—" : q.score.toFixed(0)}</td>
+                  <td>
+                    {q.held && (
+                      <span className="btnrow" style={{ gap: 4 }}>
+                        <HumanBadge label="NAMED HUMAN" />
+                        <Button kind="subtle" busy={busy} disabled={busy}
+                          onClick={() => run(() => models.adopt(refValue, [q.key], actor), `Adopted the recommendation on ${q.label}`)}>
+                          Adopt
+                        </Button>
+                        <Button kind="subtle" busy={busy} disabled={busy}
+                          onClick={() => {
+                            const reason = window.prompt(`Discard the recommendation on ${q.label} — reason?`);
+                            if (!reason) return;
+                            run(() => models.discard(refValue, [q.key], reason, actor), `Discarded the recommendation on ${q.label}`);
+                          }}>
+                          Discard
+                        </Button>
+                      </span>
+                    )}
+                  </td>
                 </tr>
-              ); })}
+              )];
+                if (openEvidence === q.key && ev) {
+                  rows.push(
+                    <tr key={`${q.key}-evidence`}>
+                      <td colSpan={7}>
+                        <div style={{ padding: "6px 4px" }}>
+                          <div style={{ marginBottom: 4 }}>
+                            <b>{ev.parameter}</b>: module option <b>{ev.moduleOption}</b>
+                            {ev.moduleOptionDescription ? ` — ${ev.moduleOptionDescription}` : ""} → '{ev.mappedValue}'
+                            {ev.confidence != null ? ` · confidence ${ev.confidence}` : ""}
+                            {ev.overridden && <span className="muted"> · a named human answered a different value; this is what the module proposed</span>}
+                          </div>
+                          {ev.rationale && <div className="muted" style={{ marginBottom: 6 }}>{ev.rationale}</div>}
+                          {(ev.citations || []).map((c: any, i: number) => (
+                            <div key={i} style={{ marginBottom: 8 }}>
+                              <blockquote className="mono" style={{ margin: "2px 0", paddingLeft: 8, borderLeft: "2px solid var(--line,#ccc)" }}>{c.quote}</blockquote>
+                              {c.claim && c.claim !== c.quote && <div style={{ fontSize: 12 }}>{c.claim}</div>}
+                              <div className="muted" style={{ fontSize: 11 }}>
+                                {c.fileName} · {c.docType} · {c.pageBasis === "chunk" ? "chunk" : "page"} {c.pageNo} · tier {c.sourceTier}
+                                {" · "}{c.quoteVerified ? "✓ quote verified against the stored page" : "✗ quote not verified"}
+                                {c.polarity ? ` · ${c.polarity}` : ""}
+                              </div>
+                            </div>
+                          ))}
+                          {(ev.reviewReasons || []).length > 0 && (
+                            <ul className="muted" style={{ fontSize: 11, margin: "4px 0" }}>
+                              {(ev.reviewReasons || []).map((r: string, i: number) => <li key={i}>{r}</li>)}
+                            </ul>
+                          )}
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            module case {ev.moduleCaseId} · run {ev.moduleAssessmentRunId} · frozen snapshot {(ev.snapshotSha256 || "").slice(0, 12)}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>);
+                }
+                return rows;
+              })}
             </tbody>
           </table>
         </div>
@@ -1454,6 +1609,7 @@ function ModelCard({ refValue, grade, model }: {
     </Card>
   );
 }
+
 
 /** Renders the input for one question by type, submitting answers on change. */
 function QuestionInput({ q, disabled, onAnswer }: { q: any; disabled: boolean; onAnswer: (a: any[]) => void }) {

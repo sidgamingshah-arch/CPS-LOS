@@ -243,15 +243,24 @@ def main():
         sys.path.insert(0, os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures"))
         import acme_case as case_fx
-        from assessment import ScriptedClient
+        from assessment import GroundedScriptedClient, ScriptedClient
         server.set_adjudication_client(ScriptedClient(
             {"": case_fx.ADJUDICATION_RESPONSE}, model_id="scripted-fixture"))
         # Call B, so the re-assess endpoints work offline against the fixture.
-        server.set_assessment_client(ScriptedClient(
+        # Grounded: Call A reads every sentence of a page as evidence, and a
+        # scripted citation is resolved to the offered item whose quote holds
+        # the scripted words -- so a NEW case answers where its documents carry
+        # the fixture's text (fixtures/cps_probe.py), and the seeded case runs
+        # exactly as before. No model is called.
+        server.set_assessment_client(GroundedScriptedClient(
             case_fx.MODEL_RESPONSES, model_id="scripted-fixture"))
         print("  assessment:      SCRIPTED FIXTURE (%d corporate codes: %s)"
               % (len(case_fx.MODEL_RESPONSES),
                  ", ".join(sorted(case_fx.MODEL_RESPONSES))))
+        print("                   Call A extracts sentence-level evidence; "
+              "scripted citations are resolved by quote,")
+        print("                   so a new case is answered only where its "
+              "documents carry the Acme probe text.")
         print("  coherence:       SCRIPTED FIXTURE")
         print("  NOTE: these answer the CORPORATE fixture only. Assessing a "
               "case on any other model is")

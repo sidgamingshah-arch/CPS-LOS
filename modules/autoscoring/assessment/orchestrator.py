@@ -142,12 +142,19 @@ def assess_case(
     rule_variables: Optional[Mapping[str, Any]] = None,
     max_workers: int = DEFAULT_CONCURRENCY,
     page_index=None,
+    only: Optional[Sequence[str]] = None,
 ) -> Dict[str, ParameterAssessment]:
     """Assess every AI-eligible parameter. Numeric and analyst parameters pass through.
 
     `page_index` is the case's index of which pages bear on which question
     (assessment/page_index.py). It changes which evidence and pages a
     parameter is shown when there is more than fits, and nothing else.
+
+    `only`, when given, is the set of parameter codes to assess; every other
+    parameter is left out of the result entirely and costs no call. Used by
+    the CPS answers endpoint, which asks for the questions CPS maps and no
+    others -- assessing (and paying for) the rest would answer questions
+    nobody asked.
     """
     raw_params = _raw_parameters(raw_config)
     numeric_answers = dict(numeric_answers or {})
@@ -164,8 +171,11 @@ def assess_case(
     # Deduplicated to the LAST occurrence, which is exactly what the
     # sequential version produced. Determinism is preserved rather than
     # traded for speed.
+    wanted = None if only is None else set(only)
     work = {}
     for silo, param in config.all_parameters:
+        if wanted is not None and param.parameter_code not in wanted:
+            continue
         work[param.parameter_code] = (silo, param)
 
     jobs = []

@@ -102,6 +102,15 @@ spring:
               filters:
                 - StripPrefix=1
                 - RemoveRequestHeader=X-CPS-Roles
+            # Auto-scoring's CPS answers endpoint is server-to-server only: risk-service calls the
+            # module directly with the deal's documents. Through the gateway a browser could post a
+            # package of its own choosing and have it answered as the deal's, so it is refused here.
+            - id: autoscoring-module-cps-blocked
+              uri: no://op
+              predicates:
+                - Path=/autoscoring/api/cps/**
+              filters:
+                - SetStatus=403
             - id: autoscoring-module
               uri: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
               predicates:

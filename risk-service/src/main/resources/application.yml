@@ -72,3 +72,11 @@ helix:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # The Auto-scoring module (modules/autoscoring), called server-to-server by /model/suggest for the
+  # questions the governed AUTOSCORING_MAP maps (module step 3a). When it is unreachable, times out or
+  # refuses, each mapped question falls back to the built-in heuristic, labelled BUILT_IN (SYSTEM,
+  # modelCall=false); suggest still answers. The read timeout is long because a live model makes one
+  # call per question.
+  autoscoring:
+    base-url: ${AUTOSCORING_SERVICE_URL:http://localhost:8093}
+    read-timeout-seconds: ${AUTOSCORING_READ_TIMEOUT_SECONDS:180}

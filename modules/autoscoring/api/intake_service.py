@@ -236,7 +236,12 @@ def _file_config(model_code: str) -> dict:
 
 
 # ── creating a case ─────────────────────────────────────────────────────────
-def create_case(conn, payload: Mapping[str, Any], actor: str, now: str) -> dict:
+def create_case(conn, payload: Mapping[str, Any], actor: str, now: str,
+                commit: bool = True) -> dict:
+    """`commit=False` leaves the transaction to the caller: the CPS answers
+    endpoint opens a case, adds its documents and records what it received as
+    ONE transaction, so a failure part-way cannot leave a case behind that
+    holds some of a package and claims none of it."""
     problems: List[str] = []
 
     borrower = _text(payload.get("borrower_name"))
@@ -335,7 +340,8 @@ def create_case(conn, payload: Mapping[str, Any], actor: str, now: str) -> dict:
                              "config_hash": config.config_hash,
                              "assessment_date": assessment_date,
                              "borrower_name": borrower}, at=now)
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"case": repo.get_case(conn, case_id),
             "config_hash": config.config_hash,
             "parameter_count": len(list(config.all_parameters))}
@@ -343,7 +349,8 @@ def create_case(conn, payload: Mapping[str, Any], actor: str, now: str) -> dict:
 
 # ── putting a document in the ledger ────────────────────────────────────────
 def add_document(conn, case_id: str, payload: Mapping[str, Any], actor: str,
-                 now: str) -> dict:
+                 now: str, commit: bool = True) -> dict:
+    """`commit=False`: see create_case."""
     case = repo.get_case(conn, case_id)
     if case is None:
         raise NotFound("case %s" % case_id)
@@ -431,7 +438,8 @@ def add_document(conn, case_id: str, payload: Mapping[str, Any], actor: str,
                              "pages": len(pages),
                              "content_hash":
                                  "sha256:%s" % digest.hexdigest()}, at=now)
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"document": _document_row(conn, case_id, document_id),
             "source_refs": refs}
 

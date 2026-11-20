@@ -47,6 +47,11 @@ public class ModelDtos {
      *                        screen offering those actions must drive them from THIS list
      * @param ratingModelOfRecord whether this definition's composite, once CONFIRMED, becomes the
      *                        authoritative grade — i.e. whether this screen is advisory or of record
+     * @param autoscoring     the latest Auto-scoring run on this instance (module step 3a): its status,
+     *                        module case/run, whether the MODULE's run called a model, how many mapped
+     *                        questions it answered and how many of those a model produced
+     *                        ({@code recommendationsFromModel}), the built-in fallbacks and their
+     *                        reasons — or null when no Auto-scoring map was ever in play here
      */
     public record ModelView(String applicationReference, String modelKey, int modelVersion,
                             String displayName, String status,
@@ -57,6 +62,36 @@ public class ModelDtos {
                             String confirmedBy,
                             boolean compositeHeld, List<String> heldQuestions,
                             List<String> outstandingRecommendations,
-                            boolean ratingModelOfRecord) {
+                            boolean ratingModelOfRecord,
+                            Map<String, Object> autoscoring) {
+    }
+
+    /**
+     * Whether the Auto-scoring module can answer right now, for the screen's status chip.
+     *
+     * @param available         reachable, in CPS embedded mode, and advertising the answers endpoint
+     * @param answerable        available and with an assessment client wired
+     * @param primaryPath       AUTOSCORING when available, else BUILT_IN_FALLBACK
+     * @param assessmentClient  the client the module has wired (e.g. its scripted fixture)
+     * @param clientCallsAModel whether that client reaches a model at all (null when not reported) —
+     *                          what any one run did is that run's own record
+     */
+    public record AutoscoringStatus(String module, boolean available, boolean answerable, String primaryPath,
+                                    String assessmentClient, Boolean clientCallsAModel, String message) {
+    }
+
+    /**
+     * One {@code autoscoring_runs} row: the frozen snapshot as stored ({@code snapshot}, the exact
+     * string {@code snapshotSha256} hashes) and parsed ({@code snapshotView}).
+     */
+    public record AutoscoringRunView(Long id, String applicationReference, Long instanceId, String modelKey,
+                                     int modelVersion, String mapRecordKey, Integer mapVersion,
+                                     String mapJurisdiction, String moduleModelCode, String moduleCaseId,
+                                     String moduleAssessmentRunId, String moduleExtractionRunId,
+                                     String assessmentClient, boolean modelCalled, boolean replayed,
+                                     String status, String fallbackReason, String packageSha256,
+                                     String snapshot, String snapshotSha256, Map<String, Object> snapshotView,
+                                     int answeredCount, int fallbackCount, int recommendationsFromModel,
+                                     String requestedBy, boolean advisory, java.time.Instant createdAt) {
     }
 }

@@ -3025,3 +3025,23 @@ export const pdCalibration = {
     call<any>(`/config/api/rulepacks/lookup?code=${encodeURIComponent(code)}&version=${version}`, "GET"),
 };
 // ---- end [unit 3b-config]
+
+// ---- [unit 3a] Auto-scoring answers behind /model/suggest ---------------------------------------
+// risk-service calls the Auto-scoring module server-to-server with the deal's own documents; the
+// browser never posts a package to the module (the gateway refuses /autoscoring/api/cps/**). These
+// two reads drive the Risk Lab ModelCard's status chip and its run history; the recommendations
+// themselves arrive on models.render/suggest, each with its own origin, evidence and fallback reason.
+export interface AutoscoringStatus {
+  module: string;
+  available: boolean;
+  answerable: boolean;
+  primaryPath: "AUTOSCORING" | "BUILT_IN_FALLBACK";
+  assessmentClient: string | null;
+  clientCallsAModel: boolean | null;
+  message: string;
+}
+export const autoscoringAnswers = {
+  status: () => call<AutoscoringStatus>("/risk/api/risk/autoscoring/status", "GET"),
+  runs: (ref: string) => call<any[]>(`/risk/api/risk/${ref}/model/autoscoring`, "GET"),
+};
+// ---- end [unit 3a] ------------------------------------------------------------------------------

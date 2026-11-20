@@ -141,6 +141,37 @@ public class OriginationClient {
     }
 
     /**
+     * One of the deal's documents as origination holds it — enough for risk-service to decide whether
+     * to send its text to the Auto-scoring module (module step 3a). {@code extractedText} is
+     * origination's own extraction (at most 40,000 characters; no page breaks today).
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record DealDocumentDto(Long id, String fileName, String classifiedType, String extractedText,
+                                  Boolean ocrUsed, Integer pageCount, String sha256, Long storedDocId,
+                                  Boolean verified, Boolean needsReview) {
+    }
+
+    /**
+     * The deal's documents (GET /api/applications/{ref}/documents), on the bounded client. An outage is
+     * a 502 the caller records as the built-in fallback's reason; it is never read as "no documents".
+     */
+    public java.util.List<DealDocumentDto> documents(String applicationReference) {
+        try {
+            DealDocumentDto[] arr = boundedClient.get()
+                    .uri("/api/applications/{ref}/documents", applicationReference)
+                    .retrieve()
+                    .body(DealDocumentDto[].class);
+            return arr == null ? java.util.List.of() : java.util.List.of(arr);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("No application " + applicationReference + " in origination-service");
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the documents of " + applicationReference + ": "
+                            + e.getMessage());
+        }
+    }
+
+    /**
      * {@link #creditInputs(String)} that returns {@code null} for a deal that does not exist,
      * while still THROWING on an outage. The consolidation path needs that distinction per member:
      * "this sibling's deal is gone" is an exclusion bucket, "origination is down" is a 502 for the

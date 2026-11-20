@@ -410,6 +410,9 @@ class NothingIsUnreachable(unittest.TestCase):
         "/api/users/{user_id}/password",
         # Liveness, for a load balancer.
         "/api/health",
+        # Called server-to-server by CPS's risk-service (embedded mode only);
+        # this front end never sends it.
+        "/api/cps/answers",
         # The eval harness's authoring calls. The Evals screen READS runs and
         # reports; freezing a set and setting a gate are done by script,
         # because a labelled set is assembled from past decisions rather than

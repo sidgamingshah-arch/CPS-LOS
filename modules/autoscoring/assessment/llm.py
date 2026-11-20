@@ -10,8 +10,10 @@ prompt hash, and the raw response. Assessments are not replayable -- LLM calls a
 not deterministic -- but they are fully attributable, and the plan is explicit
 about which half is which.
 """
+import copy
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -41,6 +43,14 @@ class LLMResponse:
 
 
 class LLMClient:
+    #: Whether a call on this client reaches a MODEL. Read by the CPS answers
+    #: endpoint (api/cps_service.py) to report truthfully whether a run was
+    #: model-assessed. A class attribute rather than something inferred from
+    #: `model_id` or from the `llm_call` rows, because both of those are written
+    #: for the scripted fixture too: `llm_call.provider` is recorded as
+    #: "anthropic" for every non-"none" client, so neither is a true signal.
+    calls_a_model = False
+
     def complete_json(self, system: str, user: str, schema: Mapping[str, Any],
                       prompt_hash: str, template_version: str) -> LLMResponse:
         raise NotImplementedError
@@ -53,6 +63,9 @@ class ScriptedClient(LLMClient):
     a string (returned as raw text, to exercise the schema-violation path), or an
     Exception (to exercise the error path).
     """
+
+    #: Replays text from a file. No model is reached, under any configuration.
+    calls_a_model = False
 
     def __init__(self, responses: Mapping[str, Any], model_id: str = "scripted"):
         self._responses = dict(responses)
@@ -92,11 +105,152 @@ class ScriptedClient(LLMClient):
         return LLMResponse(scripted, raw, self.model_id, template_version, prompt_hash)
 
 
+#: A Call A prompt lays its pages out as "--- PAGE n ---" followed by the text.
+_PAGE_HEADER = re.compile(r"^--- PAGE (\d+) ---$", re.M)
+#: A sentence ends at . ! or ? followed by whitespace and a capital, a digit,
+#: a quote or a bracket. Deliberately simple: the fixture needs a split that is
+#: reproducible, not one that is clever.
+_SENTENCE_END = re.compile(r'(?<=[.!?])\s+(?=[A-Z0-9"(])')
+#: How the Call B prompt offers an evidence item (assessment/prompts.py).
+_OFFERED = re.compile(r'<evidence id="([^"]+)"[^>]*>\n(.*?)\n</evidence>', re.S)
+#: Shorter fragments are headings ("Board of Directors."), not facts.
+MIN_SENTENCE_WORDS = 6
+_POLARITY_LISTS = ("positive_evidence", "negative_evidence", "contradictions")
+
+
+class GroundedScriptedClient(ScriptedClient):
+    """The offline fixture, able to answer a case it was not seeded with.
+
+    ScriptedClient cannot answer a NEW case. Its Call B answers cite the
+    evidence ids the seed inserted (EV-01..EV-07), and a new case's evidence
+    gets fresh random ids, so every citation is refused as "not in the
+    evidence supplied"; and it has no answer at all for Call A, whose prompt
+    carries no "Parameter:" line. A case opened through the CPS answers
+    endpoint therefore came back with nothing answered, every time.
+
+    This client changes two things and nothing else:
+
+    * CALL A is answered at SENTENCE level: one FACT item per sentence of
+      each page, with the sentence itself as both the claim and the quote. A
+      quote that is a verbatim span of the page passes the extraction gate for
+      the right reason; nothing is paraphrased, so nothing is invented.
+    * CALL B returns the same scripted answer, with each cited id that was NOT
+      offered in the prompt renamed to the first offered item whose quote
+      contains the scripted quote (the validation chain's own matcher). An id
+      with no such item is left as it is, and the validation chain refuses it
+      exactly as it refuses a model citing evidence it was never shown.
+
+    So it answers a new case only where the case's documents carry the words
+    the script quotes -- the Acme probe text in fixtures/cps_probe.py. A real
+    deal's documents get answers only from a live model. On the seeded case
+    every scripted id is already offered and nothing is renamed, so its run is
+    identical to ScriptedClient's (tests/test_grounded_fixture.py).
+
+    No model is called by this client, so `calls_a_model` stays False.
+    """
+
+    calls_a_model = False
+
+    def __init__(self, responses: Mapping[str, Any],
+                 model_id: str = "scripted-fixture"):
+        super().__init__(responses, model_id=model_id)
+
+    def complete_json(self, system, user, schema, prompt_hash, template_version):
+        if _is_extraction_schema(schema):
+            self.calls.append({"parameter_code": "", "call": "extraction",
+                               "prompt_hash": prompt_hash})
+            payload = {"items": sentence_items(user)}
+            return LLMResponse(payload, json.dumps(payload), self.model_id,
+                               template_version, prompt_hash)
+        code = _parameter_code_from(user)
+        scripted = self._responses.get(code)
+        if isinstance(scripted, Mapping):
+            self.calls.append({"parameter_code": code, "prompt_hash": prompt_hash})
+            payload = ground_citations(copy.deepcopy(dict(scripted)), user)
+            return LLMResponse(payload, json.dumps(payload), self.model_id,
+                               template_version, prompt_hash)
+        return super().complete_json(system, user, schema, prompt_hash,
+                                     template_version)
+
+
+def _is_extraction_schema(schema: Mapping[str, Any]) -> bool:
+    """Call A's schema (api/extraction_service.SCHEMA) requires exactly `items`."""
+    try:
+        return (list(schema.get("required") or ()) == ["items"]
+                and "items" in (schema.get("properties") or {}))
+    except AttributeError:
+        return False
+
+
+def sentence_items(user_prompt: str) -> List[Dict[str, Any]]:
+    """One FACT item per sentence of every page block in a Call A prompt."""
+    headers = list(_PAGE_HEADER.finditer(user_prompt))
+    items: List[Dict[str, Any]] = []
+    for index, header in enumerate(headers):
+        end = (headers[index + 1].start() if index + 1 < len(headers)
+               else len(user_prompt))
+        text = user_prompt[header.end():end].strip()
+        page_no = int(header.group(1))
+        for sentence in _SENTENCE_END.split(text):
+            sentence = sentence.strip()
+            if len(sentence.split()) < MIN_SENTENCE_WORDS:
+                continue
+            items.append({"page_no": page_no, "kind": "fact",
+                          "claim": sentence, "quote": sentence})
+    return items
+
+
+def ground_citations(payload: Dict[str, Any], user_prompt: str) -> Dict[str, Any]:
+    """Rename cited ids the prompt did not offer to the offered item whose quote
+    holds the scripted quote. Unmatched ids are left for validation to refuse."""
+    from .validation import _quote_matches   # deferred: validation is a sibling
+
+    offered = _OFFERED.findall(user_prompt)
+    offered_ids = {item_id for item_id, _ in offered}
+    used = set(offered_ids) & set((payload.get("quotes") or {}).keys())
+    renames: Dict[str, str] = {}
+    for item_id, claimed in (payload.get("quotes") or {}).items():
+        if item_id in offered_ids:
+            continue
+        for candidate, quote in offered:
+            if candidate in used:
+                continue
+            if _quote_matches(str(claimed or ""), quote):
+                renames[item_id] = candidate
+                used.add(candidate)
+                break
+    if not renames:
+        return payload
+    for key in _POLARITY_LISTS:
+        entries = payload.get(key)
+        if not isinstance(entries, list):
+            continue
+        renamed = []
+        for entry in entries:
+            if isinstance(entry, str):
+                renamed.append(renames.get(entry, entry))
+            elif isinstance(entry, dict) and entry.get("evidence_item_id"):
+                entry = dict(entry)
+                entry["evidence_item_id"] = renames.get(
+                    entry["evidence_item_id"], entry["evidence_item_id"])
+                renamed.append(entry)
+            else:
+                renamed.append(entry)
+        payload[key] = renamed
+    payload["quotes"] = {renames.get(k, k): v
+                         for k, v in (payload.get("quotes") or {}).items()}
+    return payload
+
+
 class AnthropicClient(LLMClient):
     """Minimal Messages API client using a forced tool call for structured output."""
 
     ENDPOINT = "https://api.anthropic.com/v1/messages"
     API_VERSION = "2023-06-01"
+    #: A live provider. Whether a given CALL produced output is still read off
+    #: the response (`LLMResponse.ok`), never assumed from this flag alone: a
+    #: run whose every call failed called no model in any sense that matters.
+    calls_a_model = True
     # 429 and 5xx are transient. A case makes ONE CALL PER PARAMETER -- 63 of
     # them on the SME model -- so without a retry a single rate-limit reply
     # loses one parameter, that parameter comes back insufficient_evidence, and

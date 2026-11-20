@@ -1,6 +1,7 @@
 package com.helix.config.api;
 
 import com.helix.config.entity.MasterRecord;
+import com.helix.config.service.AutoscoringMapValidator;
 import com.helix.config.service.CpConfigValidator;
 import com.helix.config.service.MasterDataService;
 import com.helix.config.service.ModelDefinitionValidator;
@@ -32,13 +33,16 @@ public class MasterController {
     private final TemplateFormulaValidator formulas;
     private final ModelDefinitionValidator models;
     private final CpConfigValidator cpConfig;
+    private final AutoscoringMapValidator autoscoringMaps;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
-                            ModelDefinitionValidator models, CpConfigValidator cpConfig) {
+                            ModelDefinitionValidator models, CpConfigValidator cpConfig,
+                            AutoscoringMapValidator autoscoringMaps) {
         this.masters = masters;
         this.formulas = formulas;
         this.models = models;
         this.cpConfig = cpConfig;
+        this.autoscoringMaps = autoscoringMaps;
     }
 
     /**
@@ -53,6 +57,10 @@ public class MasterController {
         formulas.validate(masterType, recordKey, payload);
         models.validate(masterType, recordKey, payload);
         cpConfig.validate(masterType, recordKey, payload);
+        // AUTOSCORING_MAP decides which Auto-scoring answer a human is shown on a scoring-model
+        // question (module step 3a): a map onto a module-sourced figure, a label the question does
+        // not have, or an inverted option order is refused here.
+        autoscoringMaps.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

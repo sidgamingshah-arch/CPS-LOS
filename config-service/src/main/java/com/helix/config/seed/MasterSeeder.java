@@ -682,6 +682,8 @@ public class MasterSeeder implements CommandLineRunner {
         // constraints, master-driven options, and a weighted composite -> band. The model
         // is built / re-weighted in the Model Builder UI under maker-checker.
         seedModels();
+        // ---- AUTOSCORING_MAP — which Auto-scoring parameter answers which standalone question ----
+        seedAutoscoringMaps();
 
 
         // recordKey = actor name, payload.roles = the roles the actor holds. The
@@ -1174,6 +1176,54 @@ public class MasterSeeder implements CommandLineRunner {
         // Segment-specific override: SME uses a lighter model (fewer mandatory questions).
         seedShipped("MODEL_DEFINITION", "sme-rating-v1", null,
                 smeRatingModel());
+    }
+
+    /**
+     * AUTOSCORING_MAP (module step 3a): for the two shipped corporate scoring models, the standalone
+     * judgemental questions Auto-scoring's CORP_V1 model answers, and how its option codes (A best to
+     * D worst) map onto each question's own option labels. Absent-only like every shipped record, and
+     * maker-checker editable; the semantic choices (business profile answered by competitive
+     * position, C and D both mapped to the bottom option) are methodology decisions for the owner.
+     *
+     * <p>What is deliberately NOT mapped: every module-sourced question (a CPS figure of record),
+     * {@code succession} (conditional; no module parameter speaks to it), {@code related_parties}
+     * (iterative) and {@code capacity_utilisation} (a number). No SME map: the module's SME model has
+     * different codes, and its offline fixture cannot answer it. Identity documents (KYC_ID, UBO) are
+     * never sent, and the validator refuses them. The MODEL_DEFINITION payloads are not touched.</p>
+     */
+    private void seedAutoscoringMaps() {
+        Map<String, Object> docTypes = map(
+                "FINANCIAL_STATEMENT", "annual_report",
+                "MOA_AOA", "company_profile",
+                "CONSTITUTION", "company_profile",
+                "TAX_GST", "regulatory_filing");
+        seedShipped("AUTOSCORING_MAP", "corporate-rating-v1", null, map(
+                "modelKey", "corporate-rating-v1",
+                "autoscoringModel", "CORP_V1",
+                "enabled", true,
+                "docTypeMap", docTypes,
+                "questions", map(
+                        "mgmt_quality", map("parameter", "MANAGEMENT_EXPERIENCE", "options",
+                                map("A", "Strong", "B", "Adequate", "C", "Weak", "D", "Weak")),
+                        "business_profile", map("parameter", "COMPETITIVE_POSITION", "options",
+                                map("A", "Diversified / resilient", "B", "In line with peers",
+                                        "C", "Concentrated / fragile", "D", "Concentrated / fragile")),
+                        "esg_band", map("parameter", "GOVERNANCE", "options",
+                                map("A", "Leading", "B", "Adequate", "C", "Weak", "D", "Weak")))));
+        // Manufacturing: esg_band's options come from the ESG_BAND master (Leading / Adequate / Lagging).
+        seedShipped("AUTOSCORING_MAP", "corporate-rating-mfg-v1", null, map(
+                "modelKey", "corporate-rating-mfg-v1",
+                "autoscoringModel", "CORP_V1",
+                "enabled", true,
+                "docTypeMap", docTypes,
+                "questions", map(
+                        "mgmt_quality", map("parameter", "MANAGEMENT_EXPERIENCE", "options",
+                                map("A", "Strong", "B", "Adequate", "C", "Weak", "D", "Weak")),
+                        "business_profile", map("parameter", "COMPETITIVE_POSITION", "options",
+                                map("A", "Diversified / resilient", "B", "In line with peers",
+                                        "C", "Concentrated / fragile", "D", "Concentrated / fragile")),
+                        "esg_band", map("parameter", "GOVERNANCE", "options",
+                                map("A", "Leading", "B", "Adequate", "C", "Lagging", "D", "Lagging")))));
     }
 
     private void seedCodeValues() {
