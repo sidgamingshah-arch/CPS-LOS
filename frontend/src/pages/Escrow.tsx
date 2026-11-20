@@ -1,277 +1,369 @@
-import { useState } from "react";
-import { escrow, fmt } from "../api";
+import { useMemo, useState } from "react";
+import { escrow, fmt, origination } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Col, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, Select, Stat, Toast, useAsync } from "../ui";
+import {
+  AsyncState, Button, Card, CodeSelect, type Col, DataTable, DatePicker, DegradedNotice, DeterministicBadge, EmptyState,
+  EntityPicker, ErrorState, Field, KeyValue, LoadingState, Modal, NavLink, Notice, PageHeader, RefusalNotice, Select, Stat,
+  StatGrid, StatusChip, type Tone, useAction, useAsync, useCounterparty, useFocus,
+} from "../ui";
+import { SubjectPicker, SubjectRef, type SubjectType, useContextSubject } from "./monitor-subject";
 
 /**
  * Escrow monitoring — a record / monitoring surface (post-disbursement). Accounts host
- * append-only versioned budget lines and category-tagged transactions; the budget-vs-actual
- * read is DETERMINISTIC (sum of tagged transactions vs the active budget line) with a RAG
- * band from the VALIDATION_PARAMETER thresholds. It never moves an authoritative ECL /
- * exposure / limit figure.
+ * append-only versioned budget lines and category-tagged transactions; the budget-vs-actual read
+ * is DETERMINISTIC (sum of tagged transactions vs the active budget line), banded by the
+ * server from the VALIDATION_PARAMETER thresholds it reports. It never moves an authoritative
+ * ECL / exposure / limit figure.
  */
-function ragKind(rag?: string): string {
-  if (rag === "RED") return "bad";
-  if (rag === "AMBER") return "warn";
-  if (rag === "GREEN") return "ok";
-  return "";
-}
+
+// ui-contract: allow raw-vocab — no CODE_VALUE domain ESCROW_SUBJECT (the escrow API stores OBLIGOR | FACILITY)
+const ESCROW_SUBJECTS: SubjectType[] = [
+  { code: "OBLIGOR", kind: "counterparty" },
+  { code: "FACILITY", kind: "facility" },
+];
+
+// ui-contract: allow raw-vocab — no CODE_VALUE domain ESCROW_BUDGET_CATEGORY (backend follow-up: seed it); the account's own active categories are always offered too
+const BUDGET_CATEGORIES = ["LAND", "CONSTRUCTION", "MATERIALS", "LABOUR", "APPROVALS", "MARKETING", "CONTINGENCY", "OTHER"];
+
+// ui-contract: allow raw-vocab — no CODE_VALUE domain for the transaction direction (the escrow API takes DEBIT | CREDIT)
+const DIRECTIONS = [{ code: "DEBIT", label: "Debit (spend)" }, { code: "CREDIT", label: "Credit (receipt)" }];
+
+/**
+ * The budget variance band is the server's GREEN / AMBER / RED, which the shared vocabulary does
+ * not carry — tone override per contract §5 (a context-specific band, not a workflow status).
+ */
+const BAND_TONE: Record<string, Tone> = { GREEN: "ok", AMBER: "warn", RED: "bad" };
+const Band = ({ band }: { band?: string | null }) => (band
+  ? <StatusChip status={band} tone={BAND_TONE[band] ?? "neutral"} />
+  : <span className="muted">—</span>);
+
+const positive = (v: string) => {
+  const n = Number(v);
+  return v.trim() === "" ? "Enter an amount" : !Number.isFinite(n) || n <= 0 ? "Enter a positive amount" : null;
+};
 
 export default function Escrow() {
-  const { actor } = useApp();
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
-  const [ref, setRef] = useState("");
+  const ctx = useApp();
+  const { cpRef } = useCounterparty();
   const accounts = useAsync(() => escrow.list(), []);
-  const view = useAsync(() => (ref ? escrow.get(ref) : Promise.resolve(null)), [ref]);
-  const summary = useAsync(() => (ref ? escrow.budgetVsActual(ref) : Promise.resolve(null)), [ref]);
-  const budgetHist = useAsync(() => (ref ? escrow.budgetHistory(ref) : Promise.resolve([] as any[])), [ref]);
+  const facilities = useAsync(() => (ctx.ref ? origination.facilities(ctx.ref) : Promise.resolve([] as any[])), [ctx.ref]);
+  const [pick, setPick] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  useFocus("account", (id) => { setPick(id); setShowAll(true); });
 
-  // create-account form
+  const all = (accounts.data ?? []) as any[];
+  const scope = useMemo(() => [
+    ctx.ref, cpRef, ...((facilities.data ?? []) as any[]).map((f) => f.reference),
+  ].filter(Boolean) as string[], [ctx.ref, cpRef, facilities.data]);
+  const rows = scope.length > 0 && !showAll ? all.filter((a) => scope.includes(a.subjectRef)) : all;
+  const selected = pick ?? (rows.length === 1 ? rows[0].escrowRef : null);
+  const items = rows.map((a) => ({
+    id: String(a.escrowRef), label: String(a.purpose || a.escrowRef), sublabel: `${a.escrowRef} · ${a.subjectRef ?? "—"}`,
+    meta: [a.currency, a.status].filter(Boolean).join(" · "),
+  }));
+  const scopeLabel = [ctx.ref, cpRef].filter(Boolean).join(" · ");
+
+  return (
+    <div className="grid">
+      <PageHeader lanes={["det"]}
+        context={
+          <div className="stack">
+            <EntityPicker label="Escrow account" items={items} value={selected} onChange={(id) => setPick(id)}
+              loading={accounts.loading && all.length === 0} placeholder="Select an escrow account" />
+            {scope.length > 0 && (
+              <div className="row small muted">
+                <span>{showAll ? `Showing all ${all.length} account(s)` : `Showing accounts for ${scopeLabel}`}</span>
+                <Button kind="subtle" size="sm" onClick={() => setShowAll((v) => !v)}>{showAll ? "Show this context only" : "Show all"}</Button>
+              </div>
+            )}
+          </div>
+        }
+        actions={<Button onClick={() => setShowCreate(true)}>+ New account</Button>} />
+
+      {accounts.error ? (
+        <ErrorState what="escrow accounts" error={accounts.error} status={accounts.errorStatus} onRetry={accounts.reload} />
+      ) : selected ? (
+        <AccountView key={selected} escrowRef={selected} />
+      ) : accounts.loading ? (
+        <LoadingState label="Loading escrow accounts" />
+      ) : (
+        <Card title="Escrow account">
+          <EmptyState glyph="◴" title={rows.length ? "Select an escrow account" : scope.length && !showAll ? "No escrow account in this context" : "No escrow accounts yet"}
+            sub={rows.length ? "Pick one in the Escrow account picker above." : "Open one with + New account."}
+            action={<Button kind="ghost" onClick={() => setShowCreate(true)}>+ New account</Button>} />
+        </Card>
+      )}
+
+      {showCreate && (
+        <Modal title="Open an escrow account" sub="Escrow of record for a counterparty or facility; the opening balance is captured for context only."
+          onClose={() => setShowCreate(false)}>
+          <CreateAccount onDone={(ref) => { accounts.reload(); setPick(ref); setShowCreate(false); }} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function CreateAccount({ onDone }: { onDone: (ref: string) => void }) {
+  const ctx = useApp();
+  const act = useAction();
   const [subjectType, setSubjectType] = useState("OBLIGOR");
-  const [subjectRef, setSubjectRef] = useState("");
+  const kind = ESCROW_SUBJECTS.find((t) => t.code === subjectType)?.kind;
+  const [subjectPick, setSubjectPick] = useState<string | null>(null);
+  const contextSubject = useContextSubject(kind);
+  const subjectRef = subjectPick ?? contextSubject;
   const [purpose, setPurpose] = useState("");
-  const [currency, setCurrency] = useState("INR");
-  const [opening, setOpening] = useState("0");
+  const [currency, setCurrency] = useState("");
+  const [opening, setOpening] = useState("");
+  const [tried, setTried] = useState(false);
+  const openingN = Number(opening);
+  const errors = {
+    subject: subjectRef ? null : "Choose the subject this escrow belongs to",
+    currency: currency ? null : "Choose the account currency",
+    opening: opening.trim() === "" ? null : !Number.isFinite(openingN) || openingN < 0 ? "Enter zero or a positive amount" : null,
+  };
 
-  // budget-line form
-  const [bCategory, setBCategory] = useState("");
-  const [bAmount, setBAmount] = useState("");
-  const [bEffective, setBEffective] = useState("");
-  const [bNote, setBNote] = useState("");
-
-  // transaction form
-  const [tAmount, setTAmount] = useState("");
-  const [tDirection, setTDirection] = useState("DEBIT");
-  const [tCategory, setTCategory] = useState("");
-  const [tValueDate, setTValueDate] = useState("");
-  const [tMemo, setTMemo] = useState("");
-
-  const [busy, setBusy] = useState(false);
-  const acct = (view.data as any)?.account;
-  const ccy = acct?.currency ?? "INR";
-  const sum = summary.data as any;
-
-  function reloadAll() {
-    view.reload();
-    summary.reload();
-    budgetHist.reload();
-  }
-
-  async function createAccount() {
-    setBusy(true);
-    try {
-      const a = await escrow.create({
-        subjectType, subjectRef: subjectRef.trim(), purpose: purpose.trim(),
-        currency: currency.trim(), openingBalance: +opening || 0,
-      }, actor);
-      setToast({ text: `Escrow ${a.escrowRef} opened` });
-      setSubjectRef(""); setPurpose("");
-      accounts.reload();
-      setRef(a.escrowRef);
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addBudget() {
-    // Re-versioning an existing active category supersedes its baseline — confirm the intent.
-    const existing = (view.data as any)?.activeBudgetLines?.some(
-      (l: any) => l.category === bCategory.trim());
-    if (existing && !window.confirm(
-      `A budget line for "${bCategory.trim()}" already exists. Add a new version and supersede the current baseline? (history is preserved)`)) {
-      return;
-    }
-    setBusy(true);
-    try {
-      const l = await escrow.addBudgetLine(ref, {
-        category: bCategory.trim(), budgetedAmount: +bAmount,
-        effectiveFrom: bEffective || undefined, note: bNote.trim() || undefined,
-      }, actor);
-      setToast({ text: `Budget line "${l.category}" saved (v${l.versionNo})` });
-      setBAmount(""); setBNote("");
-      reloadAll();
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function postTxn() {
-    setBusy(true);
-    try {
-      const t = await escrow.postTransaction(ref, {
-        amount: +tAmount, direction: tDirection, category: tCategory.trim() || undefined,
-        valueDate: tValueDate || undefined, memo: tMemo.trim() || undefined,
-      }, actor);
-      setToast({ text: `${t.direction} ${fmt.money(t.amount, ccy)} posted` });
-      setTAmount(""); setTMemo("");
-      reloadAll();
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const txnCols: Col<any>[] = [
-    { key: "createdAt", header: "Posted", render: (r) => <span className="mono">{fmt.dateTime(r.createdAt)}</span>,
-      value: (r) => r.createdAt ?? "" },
-    { key: "valueDate", header: "Value date", render: (r) => fmt.date(r.valueDate), value: (r) => r.valueDate ?? "" },
-    { key: "direction", header: "Direction",
-      render: (r) => <Badge kind={r.direction === "CREDIT" ? "ok" : ""}>{r.direction}</Badge> },
-    { key: "taggedCategory", header: "Category", render: (r) => r.taggedCategory ?? "—" },
-    { key: "amount", header: "Amount", align: "right", render: (r) => fmt.money(r.amount, ccy), value: (r) => r.amount },
-    { key: "memo", header: "Memo", render: (r) => r.memo ?? "—" },
-    { key: "postedBy", header: "By", render: (r) => <span className="mono">{r.postedBy}</span> },
-  ];
+  const create = () => {
+    setTried(true);
+    if (errors.subject || errors.currency || errors.opening) return;
+    act.run(() => escrow.create({
+      subjectType, subjectRef, purpose: purpose.trim() || undefined, currency,
+      openingBalance: opening.trim() === "" ? undefined : openingN,
+    }, ctx.actor), {
+      success: (a: any) => `Escrow ${a.escrowRef} opened`,
+      onDone: (a: any) => { if (a?.escrowRef) onDone(a.escrowRef); },
+    });
+  };
 
   return (
     <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      <div className="form-grid">
+        <SubjectPicker types={ESCROW_SUBJECTS} type={subjectType} onType={setSubjectType} value={subjectRef}
+          onValue={setSubjectPick} error={tried ? errors.subject : null} />
+        <Field label="Purpose" hint="e.g. RERA project escrow">
+          <input value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+        </Field>
+        <Field label="Currency" required error={tried ? errors.currency : null}>
+          <CodeSelect domain="CURRENCY" value={currency} onChange={setCurrency} placeholder="Select a currency" applyMasterDefault={false} autoSingle={false} />
+        </Field>
+        <Field label="Opening balance" hint={currency ? `Optional, in ${currency} — context only` : "Optional — context only"} error={tried ? errors.opening : null}>
+          <input inputMode="decimal" value={opening} onChange={(e) => setOpening(e.target.value)} />
+        </Field>
+      </div>
+      <div className="row">
+        <Button onClick={create} busy={act.busy}>Open account</Button>
+      </div>
+    </div>
+  );
+}
 
-      <Card title="Escrow monitoring"
-        sub="A record / monitoring surface. Budget-vs-actual is deterministic — the sum of tagged transactions vs the active budget line — with a RAG band from VALIDATION_PARAMETER thresholds. No authoritative ECL / exposure / limit figure is ever moved."
-        right={<div className="gov-chips"><DeterministicBadge label="DETERMINISTIC · MONITORING" /></div>}>
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Escrow account">
-            <Select value={ref} onChange={setRef} placeholder="— select account —"
-              options={(accounts.data ?? []).map((a: any) => ({ code: String(a.escrowRef), label: `${a.escrowRef} · ${a.subjectRef || a.purpose || a.subjectType} · ${a.currency}` }))} />
-          </Field>
-          {ref && <Button kind="subtle" onClick={reloadAll}>Refresh</Button>}
-        </div>
+function AccountView({ escrowRef }: { escrowRef: string }) {
+  const ctx = useApp();
+  const view = useAsync(() => escrow.get(escrowRef), [escrowRef]);
+  const summary = useAsync(() => escrow.budgetVsActual(escrowRef), [escrowRef]);
+  const budgetHist = useAsync(() => escrow.budgetHistory(escrowRef), [escrowRef]);
+  const reloadAll = () => { view.reload(); summary.reload(); budgetHist.reload(); };
+
+  if (view.errorStatus === 404) return <Notice kind="warn">Record {escrowRef} not found.</Notice>;
+  if (view.error) return <ErrorState what={`escrow account ${escrowRef}`} error={view.error} status={view.errorStatus} onRetry={view.reload} />;
+  const v = view.data as any;
+  if (!v) return <LoadingState label={`Loading ${escrowRef}`} />;
+  const acct = v.account ?? {};
+  const ccy = acct.currency ?? "";
+  const activeLines = (v.activeBudgetLines ?? []) as any[];
+  const isFacility = String(acct.subjectType ?? "").toUpperCase() === "FACILITY";
+
+  const txnCols: Col<any>[] = [
+    { key: "createdAt", header: "Posted", nowrap: true, render: (r) => fmt.dateTime(r.createdAt), value: (r) => r.createdAt ?? "" },
+    { key: "valueDate", header: "Value date", nowrap: true, render: (r) => fmt.date(r.valueDate), value: (r) => r.valueDate ?? "" },
+    { key: "direction", header: "Direction", nowrap: true, render: (r) => String(r.direction ?? "—") },
+    { key: "taggedCategory", header: "Category", render: (r) => r.taggedCategory ?? <span className="muted">untagged</span> },
+    { key: "amount", header: "Amount", align: "right", nowrap: true, render: (r) => fmt.money(r.amount, ccy), value: (r) => r.amount ?? 0 },
+    { key: "memo", header: "Memo", render: (r) => r.memo ?? "—" },
+    { key: "postedBy", header: "By", nowrap: true },
+  ];
+  const histCols: Col<any>[] = [
+    { key: "category", header: "Category" },
+    { key: "versionNo", header: "Version", align: "right", render: (l) => `v${l.versionNo}`, value: (l) => l.versionNo ?? 0 },
+    { key: "budgetedAmount", header: "Budgeted", align: "right", nowrap: true, render: (l) => fmt.money(l.budgetedAmount, ccy), value: (l) => l.budgetedAmount ?? 0 },
+    { key: "effectiveFrom", header: "Effective", nowrap: true, render: (l) => fmt.date(l.effectiveFrom), value: (l) => l.effectiveFrom ?? "" },
+    { key: "active", header: "Active", render: (l) => <StatusChip status={l.active ? "ACTIVE" : "SUPERSEDED"} />, value: (l) => (l.active ? 1 : 0) },
+    { key: "createdBy", header: "By", nowrap: true },
+    { key: "createdAt", header: "When", nowrap: true, render: (l) => fmt.dateTime(l.createdAt), value: (l) => l.createdAt ?? "" },
+  ];
+
+  return (
+    <>
+      <Card title={`${acct.escrowRef} · ${acct.purpose || "escrow account"}`} right={<StatusChip status={acct.status} />}>
+        <KeyValue items={[
+          ["Subject", <SubjectRef key="s" type={acct.subjectType} id={acct.subjectRef} />],
+          ["Currency", ccy || "—"],
+          ["Opening balance", acct.openingBalance == null ? "—" : fmt.money(acct.openingBalance, ccy)],
+          ["Opened by", `${acct.createdBy ?? "—"} · ${fmt.dateTime(acct.createdAt)}`],
+          ["Open in", (
+            <span key="o" className="row gap-6">
+              {isFacility && <NavLink to="disbursement" kind="chip" opts={{ focus: `facility:${acct.subjectRef}` }}>Disbursement · CPs</NavLink>}
+              {ctx.ref && <NavLink to="customer360" kind="chip" deal={ctx.ref}>Customer-360</NavLink>}
+              {ctx.ref && <NavLink to="workspace" kind="chip" deal={ctx.ref}>Deal Workspace</NavLink>}
+              {!isFacility && !ctx.ref && "—"}
+            </span>
+          )],
+        ]} />
       </Card>
 
-      <Card title="Open an escrow account" sub="Escrow-of-record; opening balance is captured for context only.">
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Subject type">
-            <select value={subjectType} onChange={(e) => setSubjectType(e.target.value)}>
-              <option value="OBLIGOR">OBLIGOR</option>
-              <option value="FACILITY">FACILITY</option>
-            </select>
-          </Field>
-          <Field label="Subject ref"><input value={subjectRef} onChange={(e) => setSubjectRef(e.target.value)} placeholder="obligor / facility ref" /></Field>
-          <Field label="Purpose"><input value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="e.g. RERA project escrow" /></Field>
-          <Field label="Currency"><input value={currency} onChange={(e) => setCurrency(e.target.value)} style={{ width: 80 }} /></Field>
-          <Field label="Opening balance"><input value={opening} onChange={(e) => setOpening(e.target.value)} /></Field>
-          <Button onClick={createAccount} busy={busy} disabled={!currency.trim()}>Open account</Button>
-        </div>
-      </Card>
-
-      {ref && sum && (
-        <Card title="Budget vs actual"
-          sub={`Thresholds ${sum.thresholdSource} · amber ${sum.amberPct}% · red ${sum.redPct}%`}
-          right={<div className="btnrow" style={{ gap: 8 }}>
-            <DeterministicBadge />
-            <Badge kind={ragKind(sum.overallRag)}>{sum.overallRag}</Badge>
-          </div>}>
-          <div className="statgrid" style={{ marginBottom: 10 }}>
-            <Stat label="Total budgeted" value={fmt.money(sum.totalBudgeted, sum.currency)} />
-            <Stat label="Total actual (spend)" value={fmt.money(sum.totalActual, sum.currency)} />
-            <Stat label="Overall RAG" value={<Badge kind={ragKind(sum.overallRag)}>{sum.overallRag}</Badge>} />
-          </div>
-          {(sum.categories ?? []).length === 0 ? (
-            <EmptyState glyph="◴" title="No active budget lines yet" sub="Add a budget line below to baseline a category." />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Category</th><th>Ver</th><th>Budgeted</th><th>Credited</th><th>Debited (actual)</th>
-                    <th>Variance</th><th>Utilisation</th><th>RAG</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sum.categories.map((c: any) => (
-                    <tr key={c.category}>
-                      <td>{c.category}</td>
-                      <td className="mono">v{c.budgetVersion}</td>
-                      <td>{fmt.money(c.budgetedAmount, sum.currency)}</td>
-                      <td>{fmt.money(c.credited, sum.currency)}</td>
-                      <td>{fmt.money(c.actual, sum.currency)}</td>
-                      <td style={{ color: c.variance < 0 ? "var(--bad)" : undefined }}>{fmt.money(c.variance, sum.currency)}</td>
-                      <td>{c.utilisationPct == null ? "—" : `${c.utilisationPct.toFixed(1)}%`}</td>
-                      <td><Badge kind={ragKind(c.rag)}>{c.rag}</Badge></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <Card title="Budget vs actual"
+        sub={summary.data ? `Bands from ${summary.data.thresholdSource} thresholds · amber ${summary.data.amberPct}% · red ${summary.data.redPct}% utilisation` : undefined}
+        right={<DeterministicBadge label="DETERMINISTIC · MONITORING" />}>
+        <AsyncState q={summary} what="the budget-vs-actual read" isEmpty={(s: any) => !s}>
+          {(s: any) => (
+            <div className="stack">
+              <StatGrid>
+                <Stat label="Total budgeted" value={fmt.money(s.totalBudgeted, s.currency ?? ccy)} />
+                <Stat label="Total actual (spend)" value={fmt.money(s.totalActual, s.currency ?? ccy)} />
+                <Stat label="Budget variance band" value={<Band band={s.overallRag} />} />
+              </StatGrid>
+              {(s.categories ?? []).length === 0 ? (
+                <EmptyState glyph="◴" title="No active budget lines yet" sub="Add a budget line below to baseline a category." />
+              ) : (
+                <DataTable minimal id="escrow-bva" rows={s.categories} rowKey={(c: any) => String(c.category)} columns={[
+                  { key: "category", header: "Category" },
+                  { key: "budgetVersion", header: "Ver", align: "right", render: (c: any) => `v${c.budgetVersion}`, value: (c: any) => c.budgetVersion ?? 0 },
+                  { key: "budgetedAmount", header: "Budgeted", align: "right", nowrap: true, render: (c: any) => fmt.money(c.budgetedAmount, s.currency ?? ccy), value: (c: any) => c.budgetedAmount ?? 0 },
+                  { key: "credited", header: "Credited", align: "right", nowrap: true, render: (c: any) => fmt.money(c.credited, s.currency ?? ccy), value: (c: any) => c.credited ?? 0 },
+                  { key: "actual", header: "Debited (actual)", align: "right", nowrap: true, render: (c: any) => fmt.money(c.actual, s.currency ?? ccy), value: (c: any) => c.actual ?? 0 },
+                  { key: "variance", header: "Variance", align: "right", nowrap: true, render: (c: any) => fmt.money(c.variance, s.currency ?? ccy), value: (c: any) => c.variance ?? 0 },
+                  { key: "utilisationPct", header: "Utilisation", align: "right", nowrap: true, render: (c: any) => (c.utilisationPct == null ? "—" : `${fmt.num(c.utilisationPct, 1)}%`), value: (c: any) => c.utilisationPct ?? 0 },
+                  { key: "rag", header: "Band", nowrap: true, render: (c: any) => <Band band={c.rag} />, value: (c: any) => c.rag ?? "" },
+                ] as Col<any>[]} />
+              )}
+              <div className="small muted">Figures are deterministic sums of the tagged transactions; the band comes from the configured thresholds only.</div>
             </div>
           )}
-          <div className="escrow-note">Figures are deterministic aggregations; the RAG band is derived from config thresholds only.</div>
-        </Card>
-      )}
+        </AsyncState>
+      </Card>
 
-      {ref && (
-        <Card title="Add / version a budget line"
-          sub="Append-only: a new version for a category supersedes the active baseline and preserves history.">
-          <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-            <Field label="Category"><input value={bCategory} onChange={(e) => setBCategory(e.target.value)} placeholder="e.g. MATERIALS" /></Field>
-            <Field label="Budgeted amount"><input value={bAmount} onChange={(e) => setBAmount(e.target.value)} /></Field>
-            <Field label="Effective from"><DatePicker value={bEffective} onChange={setBEffective} /></Field>
-            <Field label="Note"><input value={bNote} onChange={(e) => setBNote(e.target.value)} /></Field>
-            <Button onClick={addBudget} busy={busy} disabled={!bCategory.trim() || !bAmount}>Save budget line</Button>
-          </div>
-        </Card>
-      )}
+      <BudgetLineForm escrowRef={escrowRef} ccy={ccy} activeLines={activeLines} onDone={reloadAll} />
+      <TransactionForm escrowRef={escrowRef} ccy={ccy} activeLines={activeLines} onDone={reloadAll} />
 
-      {ref && (
-        <Card title="Post a transaction" sub="Tag to a category so it counts toward that category's actuals.">
-          <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-            <Field label="Direction">
-              <select value={tDirection} onChange={(e) => setTDirection(e.target.value)}>
-                <option value="DEBIT">DEBIT (spend)</option>
-                <option value="CREDIT">CREDIT (receipt)</option>
-              </select>
-            </Field>
-            <Field label="Amount"><input value={tAmount} onChange={(e) => setTAmount(e.target.value)} /></Field>
-            <Field label="Category">
-              <Select value={tCategory} onChange={setTCategory} placeholder="— untagged —" autoSingle={false}
-                options={((view.data as any)?.activeBudgetLines ?? []).map((l: any) => ({ code: String(l.category), label: String(l.category) }))} />
-            </Field>
-            <Field label="Value date"><DatePicker value={tValueDate} onChange={setTValueDate} /></Field>
-            <Field label="Memo"><input value={tMemo} onChange={(e) => setTMemo(e.target.value)} /></Field>
-            <Button onClick={postTxn} busy={busy} disabled={!tAmount}>Post</Button>
-          </div>
-        </Card>
-      )}
+      <Card title="Transactions" sub={`${(v.transactions ?? []).length} posted`}>
+        <DataTable id="escrow-txns" columns={txnCols} rows={v.transactions ?? []} rowKey={(r: any) => String(r.id)}
+          initialSort={{ key: "createdAt", dir: "desc" }}
+          empty={<EmptyState glyph="◴" title="No transactions yet" sub="Post one above." />} />
+      </Card>
 
-      {ref && (
-        <Card title="Transactions" sub={`${((view.data as any)?.transactions ?? []).length} posted`}>
-          <DataTable
-            id="escrow-txns"
-            columns={txnCols}
-            rows={(view.data as any)?.transactions ?? []}
-            rowKey={(r: any) => String(r.id)}
-            empty={<EmptyState glyph="◴" title="No transactions yet" />}
-          />
-        </Card>
-      )}
+      <Card title="Budget line history" sub="Append-only versions across all categories.">
+        {budgetHist.error
+          ? <DegradedNotice source="Budget line history" error={budgetHist.error}>the version history is not shown</DegradedNotice>
+          : (
+            <DataTable id="escrow-budget-history" columns={histCols} rows={(budgetHist.data ?? []) as any[]} rowKey={(l: any) => String(l.id)}
+              loading={budgetHist.loading && !budgetHist.data}
+              empty={<EmptyState glyph="◴" title="No budget lines yet" />} />
+          )}
+      </Card>
+    </>
+  );
+}
 
-      {ref && (budgetHist.data ?? []).length > 0 && (
-        <Card title="Budget line history" sub="Append-only versions across all categories (active pointer highlighted).">
-          <div className="table-scroll">
-            <table>
-              <thead><tr><th>Category</th><th>Version</th><th>Budgeted</th><th>Effective</th><th>Active</th><th>By</th><th>When</th></tr></thead>
-              <tbody>
-                {(budgetHist.data ?? []).map((l: any) => (
-                  <tr key={l.id}>
-                    <td>{l.category}</td>
-                    <td className="mono">v{l.versionNo}</td>
-                    <td>{fmt.money(l.budgetedAmount, ccy)}</td>
-                    <td>{fmt.date(l.effectiveFrom)}</td>
-                    <td>{l.active ? <Badge kind="ok">active</Badge> : <span className="muted">superseded</span>}</td>
-                    <td className="mono">{l.createdBy}</td>
-                    <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(l.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-    </div>
+function BudgetLineForm({ escrowRef, ccy, activeLines, onDone }: { escrowRef: string; ccy: string; activeLines: any[]; onDone: () => void }) {
+  const ctx = useApp();
+  const act = useAction();
+  const [category, setCategory] = useState("");
+  const [amount, setAmount] = useState("");
+  const [effective, setEffective] = useState("");
+  const [note, setNote] = useState("");
+  const [tried, setTried] = useState(false);
+  const categories = useMemo(() => {
+    const set = new Set(BUDGET_CATEGORIES);
+    activeLines.forEach((l) => l.category && set.add(String(l.category)));
+    return [...set].map((c) => ({ code: c, label: c.replace(/_/g, " ") }));
+  }, [activeLines]);
+  const existing = activeLines.find((l) => l.category === category);
+  const errors = { category: category ? null : "Choose a category", amount: positive(amount) };
+
+  const save = () => {
+    setTried(true);
+    if (errors.category || errors.amount) return;
+    act.run(() => escrow.addBudgetLine(escrowRef, {
+      category, budgetedAmount: Number(amount), effectiveFrom: effective || undefined, note: note.trim() || undefined,
+    }, ctx.actor), {
+      confirm: existing ? {
+        title: `Re-version the ${category} budget line`,
+        body: `${category} already has an active budget line (v${existing.versionNo}, ${fmt.money(existing.budgetedAmount, ccy)}). Saving adds v${(existing.versionNo ?? 0) + 1} at ${fmt.money(Number(amount), ccy)} and supersedes the current baseline; the history is kept.`,
+        confirmLabel: "Supersede baseline",
+      } : undefined,
+      success: (l: any) => `Budget line ${l.category} saved (v${l.versionNo})`,
+      onDone: () => { setAmount(""); setNote(""); setTried(false); onDone(); },
+    });
+  };
+
+  return (
+    <Card title="Add or re-version a budget line" sub="Append-only: a new version for a category supersedes its active baseline and keeps the history.">
+      <div className="stack">
+        {act.refusal && <RefusalNotice message={act.refusal} />}
+        <div className="form-grid">
+          <Field label="Category" required error={tried ? errors.category : null}>
+            <Select value={category} onChange={setCategory} options={categories} placeholder="Select a category" autoSingle={false} />
+          </Field>
+          <Field label={`Budgeted amount${ccy ? ` (${ccy})` : ""}`} required error={tried ? errors.amount : null}>
+            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </Field>
+          <Field label="Effective from"><DatePicker value={effective} onChange={setEffective} /></Field>
+          <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        </div>
+        <div className="row">
+          <Button kind="ghost" onClick={save} busy={act.busy}>{existing ? "Save new version…" : "Save budget line"}</Button>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function TransactionForm({ escrowRef, ccy, activeLines, onDone }: { escrowRef: string; ccy: string; activeLines: any[]; onDone: () => void }) {
+  const ctx = useApp();
+  const act = useAction();
+  const [direction, setDirection] = useState("DEBIT");
+  const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState("");
+  const [valueDate, setValueDate] = useState("");
+  const [memo, setMemo] = useState("");
+  const [tried, setTried] = useState(false);
+  const amountError = positive(amount);
+
+  const post = () => {
+    setTried(true);
+    if (amountError) return;
+    act.run(() => escrow.postTransaction(escrowRef, {
+      amount: Number(amount), direction, category: category || undefined, valueDate: valueDate || undefined, memo: memo.trim() || undefined,
+    }, ctx.actor), {
+      success: (t: any) => `${t.direction} ${fmt.money(t.amount, ccy)} posted`,
+      onDone: () => { setAmount(""); setMemo(""); setTried(false); onDone(); },
+    });
+  };
+
+  return (
+    <Card title="Post a transaction" sub="Tag it to a category so it counts toward that category's actuals.">
+      <div className="stack">
+        {act.refusal && <RefusalNotice message={act.refusal} />}
+        <div className="form-grid">
+          <Field label="Direction">
+            <Select value={direction} onChange={setDirection} options={DIRECTIONS} autoSingle={false} />
+          </Field>
+          <Field label={`Amount${ccy ? ` (${ccy})` : ""}`} required error={tried ? amountError : null}>
+            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </Field>
+          <Field label="Category">
+            <Select value={category} onChange={setCategory} placeholder="Untagged" autoSingle={false}
+              options={activeLines.map((l) => ({ code: String(l.category), label: String(l.category) }))} />
+          </Field>
+          <Field label="Value date"><DatePicker value={valueDate} onChange={setValueDate} /></Field>
+          <Field label="Memo"><input value={memo} onChange={(e) => setMemo(e.target.value)} /></Field>
+        </div>
+        <div className="row">
+          <Button kind="ghost" onClick={post} busy={act.busy}>Post transaction</Button>
+        </div>
+      </div>
+    </Card>
   );
 }

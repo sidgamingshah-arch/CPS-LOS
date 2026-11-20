@@ -285,7 +285,7 @@ REQUIRED = [
     # contract §3.6: "deterministic" is the deprecated alias of the lane "det" (lint govflow-lane).
     ("pages/Committee.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
-    ("pages/IcrCountryReview.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
+    ("pages/IcrCountryReview.tsx", 'lane="det" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
     # UI contract §3.6: the canonical lane name is "det" ("deterministic" is the deprecated alias).
     ("pages/RatingQuestionnaire.tsx", 'lane="det" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"',
