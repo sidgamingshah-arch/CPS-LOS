@@ -1,234 +1,198 @@
 /**
- * Syndication IM Workspace (gap #80) — author, circulate and finalise the
- * Information Memorandum for a syndicated deal.
+ * Syndication IM (gap #80) — author, circulate and finalise the Information Memorandum for a
+ * syndicated deal.
  *
- * Lifecycle: DRAFT → CIRCULATED → FINAL (or WITHDRAWN). Sections are free-text
- * (markdown) authored by a named human via the shared RichText editor; edits are
- * only allowed while the IM is a DRAFT. Circulating shares it with invitees;
- * finalising locks it and is human-gated with segregation of duties — the server
- * returns 403 if the finaliser is the same person who created the IM.
+ * Lifecycle: DRAFT → CIRCULATED → FINAL (or WITHDRAWN). Sections are free-text (markdown) authored
+ * by a named human via the shared RichText editor; edits are only allowed while the IM is a DRAFT.
+ * Circulating shares it with invitees; finalising locks it and is human-gated with segregation of
+ * duties — the server returns 403 if the finaliser is the same person who created the IM.
  *
- * Every version bumps as the IM moves through its states, so the desk always has
- * an audit-clean record of what was circulated versus what was finalised.
+ * Every version bumps as the IM moves through its states, so the desk always has an audit-clean
+ * record of what was circulated versus what was finalised.
  */
-import { useState } from "react";
-import { syndication, syndicationIm, fmt, type SyndicationIm as Im } from "../api";
+import { useEffect, useState } from "react";
+import { syndicationIm, fmt, type SyndicationIm as Im } from "../api";
 import { useApp } from "../app-context";
+import { sodReason } from "../authz";
 import {
-  Badge, Button, Card, type Col, DataTable, EmptyState, Field, GovFlow, HumanBadge,
-  MarkdownView, QuickCreate, RichText, Select, statusTone, useAsync,
+  Badge, Button, Card, type Col, DataTable, DegradedNotice, EmptyState, ErrorState, GateButton, GovFlow, HumanBadge,
+  LoadingState, MarkdownView, NavLink, Notice, PageHeader, QuickCreate, RefusalNotice, RequireDeal, RichText,
+  StatusChip, humanize, useAction, useAsync, useSyndicatedDeals,
 } from "../ui";
 
-// Standard IM sections. Any non-standard section already present on the IM is
-// merged in below so nothing authored elsewhere is ever hidden.
+// Standard IM sections. Any non-standard section already present on the IM is merged in below so
+// nothing authored elsewhere is ever hidden.
 const IM_SECTIONS: { key: string; label: string }[] = [
   { key: "executive_summary", label: "Executive Summary" },
-  { key: "borrower_overview", label: "Borrower Overview" },
+  { key: "borrower_overview", label: "Counterparty Overview" },
   { key: "facility_terms", label: "Facility & Terms" },
   { key: "financial_highlights", label: "Financial Highlights" },
   { key: "risk_factors", label: "Risk Factors" },
   { key: "syndication_strategy", label: "Syndication Strategy" },
 ];
 
-function humanise(key: string): string {
-  return key.split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
-}
-
 export default function SyndicationIm() {
-  const { actor, notify, ref: ctxRef } = useApp();
-  // Only SYNDICATION-structured deals — an IM only makes sense for a syndicated deal.
-  const deals = useAsync(() => syndication.deals().catch(() => []), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
-  const [selId, setSelId] = useState<number | null>(null);
-
-  const ims = useAsync<Im[]>(
-    () => (ref ? syndicationIm.list(ref) : Promise.resolve([])),
-    [ref],
-  );
-
-  const selected = (ims.data ?? []).find((m) => m.id === selId) ?? null;
-
-  const statusBadge = (s: Im["status"]) => {
-    if (s === "FINAL") return <Badge kind="ok">FINAL</Badge>;
-    if (s === "WITHDRAWN") return <Badge kind="bad">WITHDRAWN</Badge>;
-    if (s === "CIRCULATED") return <Badge kind="info">CIRCULATED</Badge>;
-    return <Badge kind="ai">DRAFT</Badge>;
-  };
-
-  const cols: Col<Im>[] = [
-    { key: "imRef", header: "IM reference", render: (m) => <span className="mono">{m.imRef}</span> },
-    { key: "version", header: "Ver.", align: "right", render: (m) => `v${m.version}` },
-    { key: "status", header: "Status", render: (m) => statusBadge(m.status), value: (m) => m.status },
-    { key: "createdBy", header: "Created by" },
-    { key: "finalisedBy", header: "Finalised by", render: (m) => m.finalisedBy ?? "—" },
-    { key: "createdAt", header: "Created", render: (m) => fmt.dateTime(m.createdAt), value: (m) => m.createdAt ?? "" },
-  ];
-
+  const synd = useSyndicatedDeals();
   return (
     <div className="grid">
-      <Card
-        title="Syndication IM workspace"
-        sub="Author, circulate and finalise the Information Memorandum for a syndicated deal — versioned, human-gated, audit-clean."
-        right={<GovFlow ai="DESK DRAFTS" human="NAMED HUMAN FINALISES" note="finaliser ≠ creator (SoD)" />}
-      >
-        <Field label="Syndicated deal">
-          <Select value={ref} onChange={(v) => { setRef(v); setSelId(null); }} placeholder="— select deal —"
-            options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.borrower} · ${d.reference}` }))} />
-        </Field>
-        <div className="scf-note">
-          Only <b>SYNDICATION</b>-structured deals are listed — set a deal's structure to SYNDICATION
-          in Deal Structuring for it to appear here.
-        </div>
-      </Card>
-
-      {!ref && (
-        <Card>
-          <EmptyState
-            glyph="◫"
-            title="Select a deal to manage its Information Memoranda"
-            sub="Pick a syndicated application above. Create a DRAFT IM, author its sections, circulate to invitees, then finalise (a different named human must finalise)."
-          />
-        </Card>
+      <PageHeader lanes={["human"]} context="deal" dealFilter={synd.loading ? undefined : synd.filter} dealFilterLabel={synd.label} />
+      {synd.error && (
+        <DegradedNotice source="Syndicated-deal list" error={synd.error}>
+          the picker cannot tell which deals are syndicated — the memoranda below are read for the active deal as-is
+        </DegradedNotice>
       )}
-
-      {ref && (
-        <Card
-          title="Information Memoranda"
-          sub={`${(ims.data ?? []).length} IM(s) for ${ref}`}
-          right={
-            <QuickCreate
-              buttonLabel="＋ New IM (DRAFT)"
-              title="New Information Memorandum"
-              sub="Starts as a DRAFT. Add sections, then circulate and finalise."
-              fields={[{ name: "title", label: "Title", hint: "Optional — a default title is used if left blank.", placeholder: "e.g. Project Meridian — Syndicated TL" }]}
-              submitLabel="Create draft"
-              onSubmit={async (v) => {
-                const created = await syndicationIm.create(ref, { title: v.title?.trim() || undefined }, actor);
-                notify(`IM ${created.imRef} created (DRAFT)`);
-                ims.reload();
-                setSelId(created.id);
-              }}
-            />
-          }
-        >
-          <DataTable
-            id="syndication-im"
-            columns={cols}
-            rows={ims.data ?? []}
-            rowKey={(m) => String(m.id)}
-            onRowClick={(m) => setSelId(m.id === selId ? null : m.id)}
-            rowClassName={(m) => (m.id === selId ? "dt-row-selected" : undefined)}
-            empty={ims.loading ? <div className="loading">Loading…</div> : (
-              <EmptyState glyph="◫" title="No IMs on this deal yet" sub="Use ＋ New IM (DRAFT) to start one." />
-            )}
-          />
-        </Card>
-      )}
-
-      {selected && (
-        <ImDetail key={selected.id} im={selected} onChange={() => ims.reload()} />
+      {synd.loading ? <LoadingState label="Loading syndicated deals" /> : (
+        <RequireDeal filter={synd.error ? undefined : synd.filter} filterLabel={synd.label}
+          sub="Choose a syndicated deal in the Deal picker above. Set a deal's structure to SYNDICATION on Deal Structuring to make it one.">
+          {(ref) => <ImBody key={ref} refId={ref} />}
+        </RequireDeal>
       )}
     </div>
   );
+}
 
-  function ImDetail({ im, onChange }: { im: Im; onChange: () => void }) {
-    const [busy, setBusy] = useState<string | null>(null);
-    const isDraft = im.status === "DRAFT";
+function ImBody({ refId }: { refId: string }) {
+  const ctx = useApp();
+  const { run } = useAction();
+  const ims = useAsync<Im[]>(() => syndicationIm.list(refId), [refId]);
+  const [selId, setSelId] = useState<number | null>(null);
+  const list = ims.data ?? [];
+  // The deal's single IM auto-selects (contract §2.4).
+  useEffect(() => { if (selId == null && list.length === 1) setSelId(list[0].id); }, [list, selId]);
+  const selected = list.find((m) => m.id === selId) ?? null;
 
-    const act = async (label: string, fn: () => Promise<Im>, ok: string) => {
-      setBusy(label);
-      try { await fn(); notify(ok); onChange(); }
-      catch (e: any) { notify(e.message, true); }
-      finally { setBusy(null); }
-    };
+  const cols: Col<Im>[] = [
+    { key: "imRef", header: "IM reference", nowrap: true, render: (m) => <span className="ref">{m.imRef}</span> },
+    { key: "version", header: "Ver.", align: "right", render: (m) => `v${m.version}`, value: (m) => m.version },
+    { key: "status", header: "Status", render: (m) => <StatusChip status={m.status} />, value: (m) => m.status },
+    { key: "createdBy", header: "Created by", render: (m) => <span className="ref">{m.createdBy}</span> },
+    { key: "finalisedBy", header: "Finalised by", render: (m) => (m.finalisedBy ? <span className="ref">{m.finalisedBy}</span> : "—") },
+    { key: "createdAt", header: "Created", nowrap: true, render: (m) => fmt.dateTime(m.createdAt), value: (m) => m.createdAt ?? "" },
+  ];
 
-    // Merge standard sections with any extra keys already stored on the IM.
-    const extraKeys = Object.keys(im.sections ?? {}).filter((k) => !IM_SECTIONS.some((s) => s.key === k));
-    const allSections = [...IM_SECTIONS, ...extraKeys.map((k) => ({ key: k, label: humanise(k) }))];
+  return (
+    <>
+      <Card title="Information memoranda" sub={`${list.length} IM(s) for ${refId}`}
+        right={
+          <QuickCreate
+            buttonLabel="+ New IM (DRAFT)"
+            title="New information memorandum"
+            sub="Starts as a DRAFT. Add sections, then circulate and finalise."
+            fields={[{ name: "title", label: "Title", hint: "Optional — a default title is used if left blank." }]}
+            submitLabel="Create draft"
+            onSubmit={async (v) => {
+              let failure: any = null;
+              const created = await run(() => syndicationIm.create(refId, { title: v.title?.trim() || undefined }, ctx.actor), {
+                success: (x: any) => `IM ${x.imRef} created (DRAFT)`, reload: ims.reload, onError: (e) => { failure = e; },
+              });
+              if (!created) throw failure ?? new Error("The IM was not created");
+              setSelId(created.id);
+            }}
+          />
+        }>
+        <GovFlow lane="human" ai="DESK AUTHORS" human="NAMED HUMAN FINALISES" note="finaliser ≠ creator (SoD)" />
+        <p className="muted small mt-8">
+          Participants and commitments come from <NavLink to="structuring">Deal Structuring</NavLink>; the syndicate book and fee
+          waterfall are on <NavLink to="syndication">Syndication</NavLink>.
+        </p>
+        {ims.error && !ims.data ? (
+          <ErrorState what="information memoranda" error={ims.error} status={ims.errorStatus} onRetry={ims.reload} />
+        ) : (
+          <DataTable id={`syndication-im-${refId}`} columns={cols} rows={list} rowKey={(m) => String(m.id)}
+            loading={ims.loading && !ims.data}
+            onRowClick={(m) => setSelId(m.id === selId ? null : m.id)}
+            rowClassName={(m) => (m.id === selId ? "is-selected" : undefined)}
+            empty={<EmptyState glyph="◫" title="No IM on this deal yet" sub="Start one with + New IM (DRAFT)." />} />
+        )}
+      </Card>
 
-    return (
-      <div className="grid">
-        <Card
-          title={im.imRef}
-          sub={`Created by ${im.createdBy} · ${fmt.dateTime(im.createdAt)}${im.finalisedBy ? ` · Finalised by ${im.finalisedBy}` : ""}`}
-          right={
-            <div className="btnrow">
-              <Badge kind="info">v{im.version}</Badge>
-              {statusBadge(im.status)}
-              <HumanBadge />
-            </div>
-          }
-        >
-          <div className="gate">
-            HITL gate: finalising the IM requires a named human — and the finaliser must differ from the creator
-            (segregation of duties, enforced server-side with a 403). Editing is locked once the IM leaves DRAFT.
-          </div>
-          <div className="btnrow" style={{ marginTop: 10 }}>
-            {isDraft && (
-              <Button busy={busy === "circulate"}
-                onClick={() => act("circulate", () => syndicationIm.circulate(im.id, actor), "IM circulated to invitees")}>
-                Circulate
-              </Button>
-            )}
-            {im.status === "CIRCULATED" && (
-              <Button busy={busy === "finalise"}
-                onClick={() => act("finalise", () => syndicationIm.finalise(im.id, actor), "IM finalised")}>
-                Finalise
-              </Button>
-            )}
-            {(isDraft || im.status === "CIRCULATED") && (
-              <Button kind="danger" busy={busy === "withdraw"}
-                onClick={() => {
-                  if (window.confirm("Withdraw this IM? It can no longer be circulated or finalised."))
-                    act("withdraw", () => syndicationIm.withdraw(im.id, actor), "IM withdrawn");
-                }}>
-                Withdraw
-              </Button>
-            )}
-          </div>
-        </Card>
+      {selected && <ImDetail key={selected.id} im={selected} onChange={ims.reload} />}
+    </>
+  );
+}
 
-        <div className="grid cols-2">
-          {allSections.map((s) => (
-            <SectionEditor key={`${im.id}:${s.key}`} im={im} sectionKey={s.key} label={s.label} editable={isDraft} onSaved={onChange} />
-          ))}
-        </div>
-      </div>
-    );
+/** Hoisted (contract §9.4): it no longer remounts on a save or a toast, so unsaved section text survives. */
+function ImDetail({ im, onChange }: { im: Im; onChange: () => void }) {
+  const ctx = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const isDraft = im.status === "DRAFT";
+  const finaliseBlock = sodReason(ctx.actor, { maker: im.createdBy, rule: "FINALISER ≠ CREATOR", makerRole: "creator" });
 
-    function SectionEditor({ im, sectionKey, label, editable, onSaved }: {
-      im: Im; sectionKey: string; label: string; editable: boolean; onSaved: () => void;
-    }) {
-      const [content, setContent] = useState<string>(im.sections?.[sectionKey] ?? "");
-      const [saving, setSaving] = useState(false);
-      const dirty = content !== (im.sections?.[sectionKey] ?? "");
+  // Merge standard sections with any extra keys already stored on the IM.
+  const extraKeys = Object.keys(im.sections ?? {}).filter((k) => !IM_SECTIONS.some((s) => s.key === k));
+  const allSections = [...IM_SECTIONS, ...extraKeys.map((k) => ({ key: k, label: humanize(k) }))];
 
-      const save = async () => {
-        setSaving(true);
-        try {
-          await syndicationIm.section(im.id, { key: sectionKey, content }, actor);
-          notify(`Section “${label}” saved`);
-          onSaved();
-        } catch (e: any) { notify(e.message, true); }
-        finally { setSaving(false); }
-      };
+  const circulate = () => run(() => syndicationIm.circulate(im.id, ctx.actor), { success: "IM circulated to invitees", reload: onChange });
+  const finalise = () => run(() => syndicationIm.finalise(im.id, ctx.actor), {
+    confirm: {
+      title: `Finalise ${im.imRef}?`, confirmLabel: "Finalise IM",
+      body: "Finalising locks this version of the memorandum as the one of record. You must differ from its creator.",
+    },
+    success: "IM finalised", reload: onChange,
+  });
+  const withdraw = () => run(() => syndicationIm.withdraw(im.id, ctx.actor), {
+    confirm: {
+      title: `Withdraw ${im.imRef}?`, tone: "danger", confirmLabel: "Withdraw IM",
+      body: "A withdrawn IM can no longer be circulated or finalised.",
+    },
+    success: "IM withdrawn", reload: onChange,
+  });
 
-      return (
-        <Card title={label}>
-          {editable ? (
-            <>
-              <RichText value={content} onChange={setContent} rows={6} ariaLabel={`${label} content`}
-                placeholder={`Draft the ${label.toLowerCase()} section…`} />
-              <div className="btnrow" style={{ marginTop: 8 }}>
-                <Button onClick={save} busy={saving} disabled={!dirty}>Save section</Button>
-                {dirty && <small className="prov">Unsaved changes</small>}
-              </div>
-            </>
-          ) : (
-            <MarkdownView md={im.sections?.[sectionKey]} empty={<span className="muted">Not authored.</span>} />
+  return (
+    <>
+      <Card title={im.imRef}
+        sub={`Created by ${im.createdBy} · ${fmt.dateTime(im.createdAt)}${im.finalisedBy ? ` · Finalised by ${im.finalisedBy}` : ""}`}
+        right={<span className="row gap-6"><Badge kind="info">v{im.version}</Badge><StatusChip status={im.status} /><HumanBadge label="SoD · FINALISER ≠ CREATOR" /></span>}>
+        <Notice kind="gate">
+          Finalising the IM requires a named human who differs from its creator (enforced by the server). Editing is locked once the
+          IM leaves DRAFT.
+        </Notice>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="FINALISER ≠ CREATOR" />}
+        <div className="row mt-8">
+          {isDraft && <Button busy={busy} onClick={circulate}>Circulate</Button>}
+          {im.status === "CIRCULATED" && (
+            <GateButton allowed={!finaliseBlock} reason={finaliseBlock} busy={busy} onClick={finalise}>Finalise</GateButton>
           )}
-        </Card>
-      );
-    }
-  }
+          {(isDraft || im.status === "CIRCULATED") && <Button kind="danger" busy={busy} onClick={withdraw}>Withdraw</Button>}
+        </div>
+      </Card>
+
+      <div className="grid cols-2">
+        {allSections.map((s) => (
+          <SectionEditor key={`${im.id}:${s.key}`} im={im} sectionKey={s.key} label={s.label} editable={isDraft} onSaved={onChange} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function SectionEditor({ im, sectionKey, label, editable, onSaved }: {
+  im: Im; sectionKey: string; label: string; editable: boolean; onSaved: () => void;
+}) {
+  const ctx = useApp();
+  const { run, busy } = useAction();
+  const stored = im.sections?.[sectionKey] ?? "";
+  const [content, setContent] = useState<string>(stored);
+  const dirty = content !== stored;
+
+  const save = () => run(() => syndicationIm.section(im.id, { key: sectionKey, content }, ctx.actor), {
+    success: `Section “${label}” saved`, reload: onSaved,
+  });
+
+  return (
+    <Card title={label}>
+      {editable ? (
+        <>
+          <RichText value={content} onChange={setContent} rows={6} ariaLabel={`${label} content`}
+            placeholder={`Draft the ${label.toLowerCase()} section…`} />
+          <div className="row mt-8">
+            <Button onClick={save} busy={busy} disabled={!dirty}>Save section</Button>
+            {dirty && <span className="small muted">Unsaved changes</span>}
+          </div>
+        </>
+      ) : (
+        <MarkdownView md={stored} empty={<span className="muted">Not authored.</span>} />
+      )}
+    </Card>
+  );
 }
