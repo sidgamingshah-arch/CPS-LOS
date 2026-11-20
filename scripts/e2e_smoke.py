@@ -24,6 +24,51 @@ def call(method, path, body=None, actor="test.user", expect=None):
         return e.code, (json.loads(txt) if txt else None)
 
 
+# ---- committee-aware decide (P0-3a) -------------------------------------------------------------
+# A CREDIT_COMMITTEE / BOARD_COMMITTEE route is a COMMITTEE: it is decided by a quorum of distinct
+# members, the router excluded (the engine's gate refuses the router's vote). A single-signatory tier
+# (RM_HEAD / CREDIT_OFFICER) keeps its one named decider. Members are cro first (then credit.committee
+# on a CREDIT_COMMITTEE tier); any further member is whichever seeded identity ACTOR_ROLE says holds
+# the rank at run time, with demo.user only as the last resort (owner decision (h)7 is open).
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    """`quorum` distinct seeded members holding `authority`'s rank, never the router."""
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    """Decide a routed deal the way its routing requires: one named decider on a single-signatory
+    tier, else one vote from each of `quorumRequired` distinct eligible members until DECIDED.
+    Returns (status, last decision body) like call()."""
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:
@@ -247,6 +292,25 @@ st, cov = call("POST", f"/decision/api/decisions/{ref}/covenants", {
     "testFrequency": "QUARTERLY", "source": "borrower_management_accounts", "curePeriodDays": 30,
     "breachSeverity": "MAJOR", "onBreach": ["notify_RM", "raise_EWS", "trigger_review"]}, actor="analyst.user")
 check("covenant added", st == 200, f"{st}")
+
+
+def _figures_of_record(r):
+    """The authoritative figures a decision must never move (GET /risk/api/risk/{ref})."""
+    st, v = call("GET", f"/risk/api/risk/{r}")
+    rt, pr = (v or {}).get("rating") or {}, (v or {}).get("pricing") or {}
+    return st, (bool(rt) and bool(pr)), (rt.get("finalGrade"), rt.get("pd"), rt.get("lgd"),
+                                          pr.get("recommendedRate"), pr.get("raroc"))
+
+
+def _longest_number(text):
+    import re as _r
+    return max((len(m) for m in _r.findall(r"\d+", text or "")), default=0)
+
+
+_fst, _fok, figures_before_route = _figures_of_record(ref)
+check("non-vacuity: the figures of record are readable (200, rating + pricing present) before routing",
+      _fst == 200 and _fok, f"{_fst} {figures_before_route}")
+
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 check("routed for approval", st == 200, f"{st} {dec}")
 required = dec["requiredAuthority"]
@@ -254,6 +318,27 @@ check("required authority resolved", required in ("RM_HEAD", "CREDIT_OFFICER", "
 # Stage-4 committee ladder: the routed decision now names its committee tier + composition (additive).
 check("routed decision names its Stage-4 committee tier", bool(dec.get("committeeLabel")), dec.get("committeeLabel"))
 check("routed decision carries committee composition", bool(dec.get("committeeComposition")), dec.get("committeeComposition"))
+# Routing evidence (V99.1): the basis, the pack and the rule the matrix was evaluated under.
+check("a single-facility deal routes on its requested amount (REQUESTED_AMOUNT_SINGLE_FACILITY)",
+      dec.get("routedExposure") == dec.get("amount") == 800_000_000
+      and (dec.get("routingBasis") or {}).get("basis") == "REQUESTED_AMOUNT_SINGLE_FACILITY",
+      str((dec.get("routedExposure"), dec.get("amount"), (dec.get("routingBasis") or {}).get("basis"))))
+check("the routing evidence names the DOA_MATRIX pack + version and the rule applied",
+      bool(dec.get("doaPackCode")) and isinstance(dec.get("doaPackVersion"), int) and bool(dec.get("ruleApplied")),
+      str((dec.get("doaPackCode"), dec.get("doaPackVersion"), dec.get("ruleApplied"))))
+check("the rule text quotes no sentinel ceiling (no number longer than 20 digits)",
+      _longest_number(dec.get("ruleApplied")) <= 20, str(dec.get("ruleApplied")))
+
+# ---- DIRECTION 1: a committee-class authority is decided by a COMMITTEE (P0-3a) ----
+# 800M is above the CREDIT_OFFICER band, so this routes CREDIT_COMMITTEE or (escalated) BOARD_COMMITTEE.
+# Neither seeded level declares `committee`, yet both are committee authorities: the invariant forces
+# committee mode with a quorum of at least two distinct members, the router excluded.
+check("an 800M deal routes to a committee-class authority", required in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"),
+      required)
+check("committee-class authority => committee mode, quorum >= 2, decisionMode COMMITTEE",
+      dec.get("committeeMode") is True and dec.get("quorumRequired", 0) >= 2
+      and dec.get("decisionMode") == "COMMITTEE" and dec.get("approvalGateStageKey") == "APPROVAL",
+      str({k: dec.get(k) for k in ("committeeMode", "quorumRequired", "decisionMode", "approvalGateStageKey")}))
 
 # negative (G1): authority is resolved from ACTOR_ROLE, never the request body. An
 # analyst self-attesting BOARD_COMMITTEE in the body is STILL blocked.
@@ -263,19 +348,68 @@ st, _ = call("POST", f"/decision/api/decisions/{ref}/decide",
 check("self-attested BOARD_COMMITTEE ignored — analyst still 403", st == 403, f"{st}")
 
 # a genuine CREDIT_OFFICER (rank 2) is blocked when the deal routes above their rank
-if required in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"):
-    st, _ = call("POST", f"/decision/api/decisions/{ref}/decide",
-                 {"outcome": "APPROVE", "role": required, "rationale": "x"}, actor="credit.officer")
-    check("genuine CREDIT_OFFICER blocked when routing exceeds rank (403)", st == 403, f"{st}")
+st, _ = call("POST", f"/decision/api/decisions/{ref}/decide",
+             {"outcome": "APPROVE", "role": required, "rationale": "x"}, actor="credit.officer")
+check("genuine CREDIT_OFFICER blocked when routing exceeds rank (403)", st == 403, f"{st}")
 
-# an actor who TRULY holds the routed authority succeeds (cro holds CREDIT_COMMITTEE + BOARD_COMMITTEE)
-st, dec = call("POST", f"/decision/api/decisions/{ref}/decide",
-               {"outcome": "CONDITIONAL_APPROVE", "role": required,
-                "rationale": "Strong coverage; standard conditions.",
-                "conditions": ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"]}, actor="cro")
-check("decision recorded by an actor who truly holds the authority", st == 200 and dec["status"] == "DECIDED", f"{st} {dec}")
+# One member who TRULY holds the routed authority is NOT enough: their vote leaves the decision pending.
+cmte_vote = {"outcome": "CONDITIONAL_APPROVE", "role": required,
+             "rationale": "Strong coverage; standard conditions.",
+             "conditions": ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"]}
+members = committee_members(required, "credit.ops", dec.get("quorumRequired"))
+check("two distinct eligible members resolved (router excluded)",
+      len(members) >= 2 and "credit.ops" not in members, str(members))
+st, v1 = call("POST", f"/decision/api/decisions/{ref}/decide", cmte_vote, actor=members[0])
+check(f"one member's vote ({members[0]}) leaves the committee decision PENDING_APPROVAL",
+      st == 200 and v1.get("status") == "PENDING_APPROVAL" and v1.get("outcome") is None, f"{st} {v1}")
+st, dec = call("POST", f"/decision/api/decisions/{ref}/decide", cmte_vote, actor=members[1])
+check(f"a second distinct member ({members[1]}) meets quorum -> DECIDED by COMMITTEE",
+      st == 200 and dec.get("status") == "DECIDED" and dec.get("decidedBy") == "COMMITTEE"
+      and dec.get("outcome") == "CONDITIONAL_APPROVE", f"{st} {dec}")
 check("deciderRole is a resolved role, not the body claim",
       dec.get("deciderRole") in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE", "CRO"), dec.get("deciderRole"))
+st, _trail = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+_recd = [e for e in (_trail or []) if e.get("eventType") == "DECISION_RECORDED"]
+_named = [m.get("approver") for m in ((_recd[-1].get("detail") or {}).get("approvingMembers") or [])] if _recd else []
+check("the committee's DECISION_RECORDED is SYSTEM ('COMMITTEE' is not a human) and names both members",
+      bool(_recd) and _recd[-1].get("actorType") == "SYSTEM" and sorted(_named) == sorted(members[:2]),
+      str([(e.get("actor"), e.get("actorType")) for e in _recd]) + f" named={_named}")
+_fst, _fok, figures_after_decision = _figures_of_record(ref)
+check("INVARIANT: grade / PD / LGD / recommended rate / RAROC byte-identical across routing + committee",
+      _fst == 200 and _fok and figures_after_decision == figures_before_route,
+      f"{figures_before_route} -> {figures_after_decision}")
+
+# ---- DIRECTION 2: an individual tier is still ONE signatory (quorum 1, no gate) ----
+st, _cp2 = call("POST", "/counterparty/api/counterparties", {
+    "legalName": "Smoke Single Signatory Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": "SMK-SINGLE-SIG",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+    "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
+    "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+st, _app2 = call("POST", "/origination/api/applications", {
+    "counterpartyId": _cp2["id"], "counterpartyRef": _cp2["reference"], "counterpartyName": _cp2["legalName"],
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+    "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 36, "purpose": "Single-signatory control",
+    "collateralType": "PROPERTY", "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+sref = _app2["reference"]
+call("POST", f"/origination/api/applications/{sref}/spread", {"periods": [
+    period("FY2024", "IND_AS", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
+    period("FY2023", "IND_AS", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9, 2.5e9, 0.6e9)]},
+    actor="analyst.user")
+call("POST", f"/origination/api/applications/{sref}/spread/confirm", actor="credit.officer")
+call("POST", f"/risk/api/risk/{sref}/rate", actor="analyst.user")
+call("POST", f"/risk/api/risk/{sref}/rating/confirm", actor="credit.officer")
+st, sdec = call("POST", f"/decision/api/decisions/{sref}/route", actor="credit.ops")
+check("a 40M deal routes to an INDIVIDUAL tier (RM_HEAD / CREDIT_OFFICER)",
+      st == 200 and sdec.get("requiredAuthority") in ("RM_HEAD", "CREDIT_OFFICER"), f"{st} {sdec}")
+check("an individual tier stays single-signatory: committeeMode false, quorum 1, no gate",
+      sdec.get("committeeMode") is False and sdec.get("quorumRequired") == 1
+      and sdec.get("decisionMode") == "SINGLE_SIGNATORY" and sdec.get("approvalGateStageKey") is None,
+      str({k: sdec.get(k) for k in ("committeeMode", "quorumRequired", "decisionMode", "approvalGateStageKey")}))
+st, sfin = call("POST", f"/decision/api/decisions/{sref}/decide",
+                {"outcome": "APPROVE", "role": sdec.get("requiredAuthority"), "rationale": "Within delegation."},
+                actor="credit.officer")
+check("ONE named signatory decides the individual tier (DECIDED, decidedBy the human)",
+      st == 200 and sfin.get("status") == "DECIDED" and sfin.get("decidedBy") == "credit.officer", f"{st} {sfin}")
 
 print("== 9-12. Portfolio: book, ECL, EWS, concentration, stress ==")
 call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "APPROVED"}, actor="credit.ops")
@@ -1140,7 +1274,24 @@ st, fdoc = call("POST", f"/origination/api/applications/{ref}/documents",
 doc_id = fdoc["id"]
 st, ext = call("POST", f"/origination/api/doc-intel/documents/{doc_id}/extract", actor="doc.intel")
 check("AI extraction produced suggested fields", st == 200 and ext["status"] == "SUGGESTED" and len(ext["fields"]) >= 3, f"{st}")
-check("extraction carries confidence (advisory, not auto-applied to figures)", ext["overallConfidence"] > 0, str(ext.get("overallConfidence")))
+# CROSS-UNIT CONTRACT (origination truth): this upload is a FILENAME with no text behind it, so whatever
+# fields come back are a SYNTHETIC placeholder — not an extraction. It used to be certified here with
+# `overallConfidence > 0`, i.e. this assertion was the proof of an invented confidence on invented
+# template provenance. A text-less document now publishes itself as synthetic: its model tag says so,
+# its source status says there was no source text, and neither the extraction nor any field claims a
+# confidence or a source page. (Compared with `is None`, never `not x`: absent and null must both read
+# as "no confidence stated", and a `> 0` on None would crash the run instead of failing one check.)
+_fields = ext.get("fields") or {}
+_field_cells = list(_fields.values()) if isinstance(_fields, dict) else list(_fields)
+check("a text-less upload is labelled SYNTHETIC (model doc-intel-synthetic, sourceStatus NO_SOURCE_TEXT)",
+      ext.get("model") == "doc-intel-synthetic" and ext.get("sourceStatus") == "NO_SOURCE_TEXT",
+      str((ext.get("model"), ext.get("sourceStatus"))))
+check("a synthetic extraction states NO overall confidence (null, not an invented score)",
+      ext.get("overallConfidence") is None, repr(ext.get("overallConfidence")))
+check("no synthetic field carries a confidence or a source page",
+      len(_field_cells) >= 3 and all(isinstance(c, dict) and c.get("confidence") is None
+                                     and c.get("sourcePage") is None for c in _field_cells),
+      str(_field_cells[:2]))
 st, conf = call("POST", f"/origination/api/doc-intel/extractions/{ext['id']}/confirm",
                 {"note": "tie-out vs source ok"}, actor="analyst.user")
 check("human confirms AI extraction", st == 200 and conf["status"] == "CONFIRMED" and conf["reviewedBy"] == "analyst.user", f"{st}")
