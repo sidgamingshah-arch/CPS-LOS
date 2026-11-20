@@ -136,7 +136,7 @@ export default function Governance() {
   const focusedCap = focused ? caps.find((c) => c.key === focused) : undefined;
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={["human"]} laneLabels={{ human: "MAKER-CHECKER" }} info={INFO}
         context={
           <Field label="Jurisdiction scope" hint="Default edits the record that applies everywhere; a jurisdiction layers an override.">

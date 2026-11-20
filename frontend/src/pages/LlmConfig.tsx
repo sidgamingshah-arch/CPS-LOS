@@ -224,7 +224,7 @@ export default function LlmConfig() {
     : <Badge kind="info">{caBundle.trim() || trustStore.trim() ? "CUSTOM CA (+SYSTEM)" : "DEFAULT JVM TRUST"}</Badge>;
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={[]} info={INFO}
         status={loaded.data ? <ProviderChip provider={loaded.data.provider} /> : undefined}
         actions={<>

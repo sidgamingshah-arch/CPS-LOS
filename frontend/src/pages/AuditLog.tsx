@@ -108,7 +108,7 @@ export default function AuditLog() {
   const where = svc === ALL ? `all ${AUDIT_SERVICES.length} services` : svc;
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={[]}
         status={<>
           <span className="muted small">Actor types:</span>

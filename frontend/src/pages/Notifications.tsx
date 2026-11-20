@@ -137,7 +137,7 @@ export default function Notifications() {
   const canAct = !!open && (!!tokenOf(open, "approve") || !!tokenOf(open, "reject"));
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={["det", "human"]} laneLabels={{ det: "TEMPLATE-RENDERED", human: "NAMED HUMAN DECIDES" }} />
 
       <Card title="Outbox"

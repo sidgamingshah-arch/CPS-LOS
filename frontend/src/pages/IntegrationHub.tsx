@@ -292,7 +292,7 @@ export default function IntegrationHub() {
   ];
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={["source", "det"]} laneLabels={{ det: "EXPORT BATCHES · DETERMINISTIC" }}
         status={<Badge kind="info">READ-ONLY CONSOLE</Badge>} />
 
@@ -341,11 +341,12 @@ export default function IntegrationHub() {
                           : <StatusChip status="NO_RECENT_ACTIVITY" label="NO RECENT ACTIVITY" tone="warn" />}
                       </div>
                       <div className="ih-conn-blurb">{conn.blurb}</div>
+                      {/* Mode sits on its own full-width row: its chip does not fit a half-width cell on a phone. */}
+                      <div className="ih-conn-fig">
+                        <span className="k">Mode</span>
+                        <span className="v"><ModeChip published={published} trail={trail} /></span>
+                      </div>
                       <div className="ih-conn-grid">
-                        <div className="ih-conn-fig">
-                          <span className="k">Mode</span>
-                          <span className="v"><ModeChip published={published} trail={trail} /></span>
-                        </div>
                         <div className="ih-conn-fig">
                           <span className="k">Ingest events</span>
                           <span className="v">{count}{subjects > 0 ? ` · ${subjects} subject(s)` : ""}</span>

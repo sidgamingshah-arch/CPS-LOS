@@ -37,7 +37,10 @@ function CapabilityCell({ capability }: { capability: string }) {
   );
 }
 
-type RecentRead = { rows: LlmUsageRow[]; failed: string[] };
+/** A recent call plus its position in the merged read: the chokepoint rows carry no id, and two
+ *  calls can share service, instant, capability and subject, so the position keeps the key unique. */
+type RecentRow = LlmUsageRow & { seq: number };
+type RecentRead = { rows: RecentRow[]; failed: string[] };
 
 export default function LlmUsage() {
   const summary = useAsync<LlmUsageSummary>(() => llm.usageSummary(), []);
@@ -51,7 +54,7 @@ export default function LlmUsage() {
     });
     if (failed.length === RECENT_SERVICES.length) throw (results[0] as PromiseRejectedResult).reason;
     rows.sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt)));
-    return { rows, failed };
+    return { rows: rows.map((r, seq) => ({ ...r, seq })), failed };
   }, []);
 
   const capCols: Col<LlmUsageSummary["byCapability"][number]>[] = [
@@ -63,7 +66,7 @@ export default function LlmUsage() {
     { key: "totalTokens", header: "Total tokens", align: "right", render: (c) => n(c.totalTokens), value: (c) => c.totalTokens ?? 0 },
   ];
 
-  const recentCols: Col<LlmUsageRow>[] = [
+  const recentCols: Col<RecentRow>[] = [
     { key: "occurredAt", header: "Time", nowrap: true, render: (r) => fmt.dateTime(r.occurredAt), value: (r) => r.occurredAt ?? "" },
     { key: "capability", header: "Capability", render: (r) => <CapabilityCell capability={r.capability} />, value: (r) => r.capability ?? "" },
     {
@@ -85,7 +88,7 @@ export default function LlmUsage() {
   ];
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={[]} status={<Badge kind="info">TELEMETRY · READ-ONLY</Badge>} />
 
       <Card title="Totals" sub="Captured at the single governed chokepoint every capability call passes through.">
@@ -132,7 +135,7 @@ export default function LlmUsage() {
               )}
               <DataTable id="llm-usage-recent" columns={recentCols}
                 rows={d.rows.slice(0, RECENT_CAP)}
-                rowKey={(r) => `${r.service}-${r.occurredAt}-${r.capability}-${r.subjectRef}`}
+                rowKey={(r) => `${r.service}-${r.occurredAt}-${r.seq}`}
                 initialPageSize={25}
                 empty={<div className="muted">No call has been sent through the chokepoint yet.</div>} />
             </>
