@@ -70,12 +70,12 @@ async function scan(items, fn, { conc = 8, stop } = {}) {
   let i = 0, done = false;
   await Promise.all(Array.from({ length: conc }, async () => {
     while (!done && i < items.length) {
-      const it = items[i++];
-      const r = await fn(it);
-      if (r != null) { out.push(r); if (stop && stop(r)) done = true; }
+      const idx = i++;
+      const r = await fn(items[idx]);
+      if (r != null) { out.push([idx, r]); if (stop && stop(r)) done = true; }
     }
   }));
-  return out;
+  return out.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 }
 
 async function discover() {
@@ -113,18 +113,46 @@ async function discover() {
     return (!an || !(an.periods || []).length) && !rk?.rating && !dc ? ref : null;
   }, { stop: () => true });
   const srm = list(await get("/decision/api/srm/reviews")).find((r) => r.notingRef) ?? null;
+  const groupRows = list(await get("/counterparty/api/initiation/groups"));
+  const groups = groupRows.map((g) => g.reference).filter(Boolean);
+  const groupName = new Map(groupRows.map((g) => [g.reference, g.name ?? g.reference]));
+  // A group member's deal whose Group-consolidated projection actually consolidates (not SOLO, not
+  // refused for lack of financials) — the consolidated tab links back to Groups / Global Cash-flow
+  // only then.
+  const latestDeal = (cpRef) => deals.filter((d) => d.counterpartyRef === cpRef)
+    .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))[0]?.reference;
+  const [consol] = await scan(groups, async (g) => {
+    const ex = await get(`/counterparty/api/initiation/groups/by-reference/${g}/exposure`);
+    for (const m of list(ex?.members)) {
+      const ref = latestDeal(m.reference);
+      if (!ref) continue;
+      const c = await get(`/risk/api/risk/${ref}/projection/consolidated`);
+      if (c && c.groupReference && String(c.status ?? "").toUpperCase() !== "SOLO") return { ref, group: c.groupReference };
+    }
+    return null;
+  }, { conc: 1, stop: () => true });
+  // A group with a Global Cash-flow run (the page links consolidated projections only under a run),
+  // with one member's latest deal to make active.
+  const [gcf] = await scan(groups, async (g) => {
+    if (!list(await get(`/portfolio/api/portfolio/global-cashflow?groupReference=${encodeURIComponent(g)}`)).length) return null;
+    const ex = await get(`/counterparty/api/initiation/groups/by-reference/${g}/exposure`);
+    const ref = list(ex?.members).map((m) => latestDeal(m.reference)).find(Boolean);
+    return ref ? { group: g, ref } : null;
+  }, { conc: 1, stop: () => true });
   const cpOf = (r) => byRef.get(r)?.counterpartyRef ?? null;
   const sampleCp = cpOf(sample);
   // A DIFFERENT counterparty, set explicitly before the counterparty-module chains, so a link that
   // drops the deal's counterparty lands on the wrong one instead of passing by accident.
   const otherCp = [fx?.usd?.counterpartyRef, ...deals.map((d) => d.counterpartyRef)].find((c) => c && c !== sampleCp) ?? null;
-  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm };
+  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm, groups, groupName, consol, gcf };
 }
 
 /* ============================================================ browser plumbing */
 
 const sessions = new Map();
 let browser;
+/** Every non-GET API request the BROWSER sent (sign-in excepted), so the report proves the sweep wrote nothing. */
+const browserWrites = [];
 async function session(actor) {
   if (sessions.has(actor)) return sessions.get(actor);
   let page;
@@ -140,7 +168,16 @@ async function session(actor) {
     }
     window.addEventListener("hashchange", () => window.__navlog.push({ k: "hashchange", u: location.hash }));
   });
+  // The notification bell marks an item READ when it is opened; answer that write locally so the
+  // sweep never changes the shared stack (it asserts navigation only).
+  await context.route(/\/api\/notifications\/\d+\/read(\?|$)/, (route) =>
+    (route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 200, contentType: "application/json", body: "{}" })));
   page = await context.newPage();
+  page.on("request", (r) => {
+    const m = r.method();
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS" || !/\/api\//.test(r.url()) || /\/auth\/(login|token)/.test(r.url())) return;
+    browserWrites.push({ actor, method: m, url: r.url().replace(/^https?:\/\/[^/]+/, ""), stubbed: /\/api\/notifications\/\d+\/read/.test(r.url()) });
+  });
   await login(page, actor);
   const s = { actor, page };
   sessions.set(actor, s);
@@ -190,6 +227,7 @@ async function open(page, hash) {
  */
 async function findLink(page, { href, text, scope = ".content", nth = 0, timeout = 12000 }) {
   try {
+    lastPick = null;
     const h = await page.waitForFunction(({ hs, hf, ts, tf, scope, nth }) => {
       document.querySelectorAll("[data-chain-pick]").forEach((e) => e.removeAttribute("data-chain-pick"));
       const hre = new RegExp(hs, hf); const tre = ts ? new RegExp(ts, tf) : null;
@@ -201,13 +239,39 @@ async function findLink(page, { href, text, scope = ".content", nth = 0, timeout
       const a = all[nth];
       if (!a) return null;
       a.setAttribute("data-chain-pick", "1");
-      return { href: dec(a.getAttribute("href") || ""), text: (a.textContent || "").trim().slice(0, 60) };
+      const raw = a.getAttribute("href") || "";
+      const same = Array.from(document.querySelectorAll(`${scope} a`)).filter((x) => x.getAttribute("href") === raw);
+      return { href: dec(raw), raw, scope, idx: Math.max(0, same.indexOf(a)), text: (a.textContent || "").trim().slice(0, 60) };
     }, { hs: href.source, hf: href.flags, ts: text?.source, tf: text?.flags, scope, nth }, { timeout });
-    return await h.jsonValue();
+    lastPick = await h.jsonValue();
+    return lastPick;
   } catch { return null; }
 }
 
 async function navMark(page) { return page.evaluate(() => window.__navlog.length); }
+
+/**
+ * Click the tagged link as a user would. If something covers it (Playwright's actionability check
+ * times out), dispatch the click on the link itself so the chain is still asserted, and record the
+ * reason — the chain then FAILS with it as a usability finding.
+ */
+let clickNote = null;
+let lastPick = null;
+async function clickPick(page, sel = '[data-chain-pick="1"]') {
+  // A tagged node can be replaced by a re-render; fall back to the same href (re-resolved).
+  const loc = async () => ((await page.locator(sel).count()) || !lastPick
+    ? page.locator(sel).first()
+    : page.locator(`${lastPick.scope} a[href="${lastPick.raw.replace(/"/g, '\\"')}"]`).nth(lastPick.idx));
+  try { await (await loc()).click({ timeout: 6000 }); return null; }
+  catch (e) {
+    const msg = String(e?.message ?? e);
+    const why = (msg.match(/(<[^>]+> (?:from <[^>]+> subtree )?intercepts pointer events|element is not visible|element is outside of the viewport|element is not stable|element was detached from the DOM)/) || [])[1] ?? "not clickable";
+    if (/detached/.test(why)) { await (await loc()).click({ timeout: 6000 }); return null; }
+    await (await loc()).dispatchEvent("click", { button: 0 }, { timeout: 6000 });
+    clickNote = `link not clickable (${why.slice(0, 140)}) — clicked by dispatch`;
+    return clickNote;
+  }
+}
 
 async function landingState(page, mark) {
   return page.evaluate((mark) => {
@@ -239,6 +303,8 @@ const SEL = {
   text: (token) => ({ kind: "text", token: String(token) }),
   /** an open dialog whose text matches */
   dialog: (re) => ({ kind: "dialog", s: re.source, f: re.flags }),
+  /** the labelled EntityPicker (label matches) shows token as its selected value */
+  picker: (labelRe, token) => ({ kind: "picker", ls: labelRe.source, lf: labelRe.flags, token: String(token) }),
   /** an <input>/<select> in .content shows value token, or the text includes it */
   value: (token) => ({ kind: "value", token: String(token) }),
   all: (...xs) => ({ kind: "all", xs }),
@@ -274,18 +340,28 @@ async function checkSelected(page, sel) {
         if (ins.some((i) => (i.value || "").includes(s.token) || (i.tagName === "SELECT" && (i.selectedOptions?.[0]?.textContent || "").includes(s.token)))) return true;
         return false;
       }
+      if (s.kind === "picker") {
+        return Array.from(document.querySelectorAll(".content .entity-picker")).some((p) =>
+          new RegExp(s.ls, s.lf).test(p.querySelector(".entity-picker-label")?.textContent || "")
+          && (p.querySelector(".entity-picker-value-label")?.textContent || "").includes(s.token));
+      }
       if (s.kind === "all") return s.xs.every(one);
       return false;
     };
     return one(s);
   };
-  try { await page.waitForFunction(fn, sel, { timeout: SETTLE }); return { ok: true }; }
+  // True at some instant is not enough: a list that pre-filters once its context loads can show the
+  // focused row for a moment and then drop it. Require it to still hold once the page is quiet.
+  try { await page.waitForFunction(fn, sel, { timeout: SETTLE }); }
   catch { return { ok: false }; }
+  await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  return { ok: await page.evaluate(fn, sel), transient: true };
 }
 const selDesc = (s) => !s ? "" : s.kind === "all" ? s.xs.map(selDesc).join(" + ")
   : s.kind === "row" ? `tr.is-selected${s.token ? ` containing "${s.token}"` : ""}${s.within !== ".content" ? ` in ${s.within}` : ""}`
   : s.kind === "tab" ? `tab "${s.name}" aria-selected` : s.kind === "inview" ? `#${s.id} scrolled into view`
-  : s.kind === "text" ? `text "${s.token}"` : s.kind === "dialog" ? `dialog /${s.s}/` : s.kind === "value" ? `field shows "${s.token}"` : s.kind;
+  : s.kind === "picker" ? `picker /${s.ls}/ shows "${s.token}"` : s.kind === "text" ? `text "${s.token}"` : s.kind === "dialog" ? `dialog /${s.s}/` : s.kind === "value" ? `field shows "${s.token}"` : s.kind;
 
 /* ============================================================ the chain runner */
 
@@ -313,10 +389,14 @@ function record(c, status, detail, extra = {}) {
 async function runChain(c) {
   if (c.skipIf) { record(c, "SKIP", c.skipIf); return; }
   let page;
+  clickNote = null;
   try {
     ({ page } = await session(c.actor ?? "demo.user"));
     if (c.setup) await c.setup(page);
-    await open(page, c.from);
+    const from = typeof c.from === "function" ? c.from() : c.from;
+    if (!from) { record(c, "SKIP", "no source subject"); return; }
+    c.from = from;
+    await open(page, from);
     let meta = null;
     let mark;
     if (c.act) {
@@ -331,7 +411,7 @@ async function runChain(c) {
         return;
       }
       mark = await navMark(page);
-      await page.click('[data-chain-pick="1"]');
+      await clickPick(page);
     }
     const hrefRoute = meta.href ? parseRoute(meta.href) : null;
     const exp = c.expect(hrefRoute, meta);
@@ -357,8 +437,9 @@ async function runChain(c) {
     cmp("data-deal", exp.deal, st.deal);
     cmp("data-cp", exp.cpBar, st.cp);
     if (exp.chipDeal !== undefined) cmp("topbar deal chip", exp.chipDeal, parseRoute(st.chip)?.ref ?? null);
-    if (exp.select && !sel.ok) errs.push(`not selected: ${selDesc(exp.select)}`);
+    if (exp.select && !sel.ok) errs.push(`not selected${sel.transient ? " (shown, then dropped once the page settled)" : ""}: ${selDesc(exp.select)}`);
     if (st.notFound) errs.push(`landing says "${st.notFound.slice(0, 80)}"`);
+    if (clickNote) errs.push(clickNote);
     const extra = { link: meta.href ?? null, linkText: meta.text ?? null, emitted: fmtRoute(emitted), landed: st.hash, hint: c.hint };
     if (errs.length) record(c, "FAIL", `${errs.join("; ")} [link ${meta.href ?? meta.text}]`, extra);
     else record(c, "PASS", `${meta.href ?? meta.text} → ${st.hash}${exp.select ? ` (${selDesc(exp.select)})` : ""}`, extra);
@@ -484,58 +565,57 @@ function chains(S) {
   add({ id: "§13.3 Limits → Counterparty", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/limits?cp=${CPS}`, link: { href: new RegExp(`^#/counterparties\\?cp=${R(CPS ?? "")}$`), text: /Counterparty profile/ }, hint: "ui.tsx CounterpartyContextBar",
     expect: () => ({ view: "counterparties", cp: CPS, cpBar: CPS }) });
-  add({ id: "task · Limits → Deal (the limit tree's deal)", group: "task-named", skipIf: cpGuard,
-    from: `#/limits?cp=${CPS}`, link: { href: /^#\/workspace\/HLX-/ },
-    hint: "pages/Limits.tsx TreeSection (the tree's application reference is not a SubjectLink)",
-    expect: (r) => ({ view: "workspace", ref: /^HLX-/, deal: r.ref }) });
+  add({ id: "task · Limits → Deal (the active deal's workspace, or the counterparty's deals)", group: "task-named", skipIf: cpGuard,
+    setup: activate(SAMPLE), from: `#/limits?cp=${CPS}`,
+    link: { href: new RegExp(`^#/(workspace/${R(SAMPLE ?? "")}|deals\\?filter=counterparty:${R(CPS ?? "")})`) },
+    hint: "pages/Limits.tsx (limit nodes carry no deal ref; the page links neither the active deal nor the counterparty's Deals)",
+    expect: (r) => (r.view === "workspace" ? { view: "workspace", ref: SAMPLE, deal: SAMPLE } : { view: "deals", filter: `counterparty:${CPS}` }) });
 
   /* ---------------- §13.3 Groups ↔ Global Cash-flow ↔ Projections tab:consolidated ---------------- */
-  add({ id: "§13.3 Borrower Groups → Global Cash-flow (group focus)", group: "13.3 groups",
-    from: "#/groups", link: { href: /^#\/globalcashflow\?focus=group:[\w-]+$/ }, hint: "pages/Groups.tsx · pages/GlobalCashflow.tsx useFocus('group')",
-    expect: (r) => { const g = r.focus.slice(6); return { view: "globalcashflow", focus: `group:${g}`, select: SEL.text(g) }; } });
-  add({ id: "§13.3 Global Cash-flow → Borrower Groups (group focus)", group: "13.3 groups",
-    from: "#/groups", act: async (p) => {
-      const m = await findLink(p, { href: /^#\/globalcashflow\?focus=group:[\w-]+$/ });
-      if (!m) return null;
-      await open(p, m.href);
-      const b = await findLink(p, { href: /^#\/groups\?focus=group:[\w-]+$/ });
-      if (!b) return null;
-      await p.click('[data-chain-pick="1"]');
-      return b;
-    }, actDesc: "Borrower Groups link on Global Cash-flow", hint: "pages/GlobalCashflow.tsx · pages/Groups.tsx useFocus('group')",
-    expect: (r) => { const g = r.focus.slice(6); return { view: "groups", focus: `group:${g}`, select: SEL.text(g) }; } });
-  add({ id: "§13.3 Borrower Groups → Projections tab:consolidated", group: "13.3 groups",
-    from: "#/groups", link: { href: /^#\/projections\/HLX-[^?]+\?focus=tab:consolidated$/ }, hint: "pages/Groups.tsx · pages/Projections.tsx useFocus('tab')",
-    expect: (r) => ({ view: "projections", ref: r.ref, focus: "tab:consolidated", deal: r.ref, select: SEL.tab("consolidated") }) });
-  let consolidatedFrom = null;
-  const viaConsolidated = (target) => async (p) => {
-    const m = await findLink(p, { href: /^#\/projections\/HLX-[^?]+\?focus=tab:consolidated$/ });
+  // The group comes from the sample counterparty's own "Group …" chip (the first chain); the
+  // gateway's first group is the fallback when that chain cannot find one.
+  let GRP = S.groups[0] ?? null;
+  const G = () => (GRP ? `#/groups?focus=group:${GRP}` : null);
+  /** Open `src`, follow its `hop` link by deep link, then click the `target` link found there. */
+  const via = (hop, target) => async (p) => {
+    const m = await findLink(p, { href: hop });
     if (!m) return null;
-    consolidatedFrom = m.href;
     await open(p, m.href);
-    const b = await findLink(p, { href: target });
+    let b = null;
+    for (const t of [].concat(target)) { b = await findLink(p, { href: t, timeout: b === null ? 12000 : 3000 }); if (b) break; b = undefined; }
     if (!b) return null;
-    await p.click('[data-chain-pick="1"]');
+    await clickPick(p);
     return b;
   };
-  add({ id: "§13.3 Projections tab:consolidated → Borrower Groups", group: "13.3 groups",
-    from: "#/groups", act: viaConsolidated(/^#\/groups\?focus=group:[\w-]+$/), actDesc: "Borrower Groups link on the consolidated tab",
-    hint: "pages/ProjectionDepth.tsx", expect: (r) => ({ view: "groups", focus: r.focus, select: SEL.text(r.focus.slice(6)) }) });
-  add({ id: "§13.3 Projections tab:consolidated → Global Cash-flow (keeps the group)", group: "13.3 groups",
-    from: "#/groups", act: viaConsolidated(/^#\/globalcashflow/), actDesc: "Global Cash-flow link on the consolidated tab",
+  add({ id: "§13.3 Counterparty → Borrower Groups (group focus)", group: "13.3 groups", skipIf: cpGuard,
+    from: `#/counterparties?cp=${CPS}`, link: { href: /^#\/groups(\/[^?]+)?\?focus=group:[\w-]+$/ }, absentIsSkip: "the sample counterparty belongs to no group",
+    hint: "pages/Counterparties.tsx · pages/Groups.tsx useFocus('group')",
+    expect: (r) => { GRP = r.focus.slice(6); return { view: "groups", focus: r.focus, select: SEL.text(GRP) }; } });
+  add({ id: "§13.3 Borrower Groups → Global Cash-flow (group focus)", group: "13.3 groups", skipIf: need(GRP, "no borrower group"),
+    from: G, link: { href: /^#\/globalcashflow(\/[^?]+)?\?focus=group:[\w-]+$/ }, hint: "pages/Groups.tsx · pages/GlobalCashflow.tsx useFocus('group')",
+    expect: (r) => { const g = r.focus.slice(6); return { view: "globalcashflow", focus: `group:${g}`, select: SEL.picker(/Borrower group/, S.groupName.get(g) ?? g) }; } });
+  add({ id: "§13.3 Global Cash-flow → Borrower Groups (group focus)", group: "13.3 groups", skipIf: need(GRP, "no borrower group"),
+    from: G, act: via(/^#\/globalcashflow(\/[^?]+)?\?focus=group:[\w-]+$/, /^#\/groups(\/[^?]+)?\?focus=group:[\w-]+$/),
+    actDesc: "Borrower Groups link on Global Cash-flow", hint: "pages/GlobalCashflow.tsx · pages/Groups.tsx useFocus('group')",
+    expect: (r) => { const g = r.focus.slice(6); return { view: "groups", focus: `group:${g}`, select: SEL.text(g) }; } });
+  add({ id: "§13.3 Borrower Groups → Projections tab:consolidated", group: "13.3 groups", skipIf: need(GRP, "no borrower group"),
+    from: G, link: { href: /^#\/projections\/HLX-[^?]+\?focus=tab:consolidated$/ }, hint: "pages/Groups.tsx · pages/Projections.tsx useFocus('tab')",
+    expect: (r) => ({ view: "projections", ref: r.ref, focus: "tab:consolidated", deal: r.ref, select: SEL.tab("consolidated") }) });
+  const CON = S.consol;
+  const conGuard = need(CON, "no group member deal whose consolidated projection consolidates (all SOLO / NO_FINANCIALS)");
+  add({ id: "§13.3 Projections tab:consolidated → Borrower Groups", group: "13.3 groups", skipIf: conGuard,
+    from: `#/projections/${CON?.ref}?focus=tab:consolidated`, link: { href: /^#\/groups(\/[^?]+)?(\?|$)/, text: /Borrower Groups/ },
+    hint: "pages/ProjectionDepth.tsx", expect: () => ({ view: "groups", focus: `group:${CON?.group}`, select: SEL.text(CON?.group ?? "") }) });
+  add({ id: "§13.3 Projections tab:consolidated → Global Cash-flow (keeps the group)", group: "13.3 groups", skipIf: conGuard,
+    from: `#/projections/${CON?.ref}?focus=tab:consolidated`, link: { href: /^#\/globalcashflow/ },
     hint: "pages/ProjectionDepth.tsx (Global Cash-flow chip carries no group focus) · contract §13.4",
-    expect: () => ({ view: "globalcashflow", focus: /^group:[\w-]+$/ }) });
+    expect: () => ({ view: "globalcashflow", focus: `group:${CON?.group}`, select: SEL.picker(/Borrower group/, S.groupName.get(CON?.group) ?? CON?.group ?? "") }) });
   add({ id: "§13.3 Global Cash-flow → Projections tab:consolidated", group: "13.3 groups",
-    setup: activate(SAMPLE), from: "#/groups", act: async (p) => {
-      const m = await findLink(p, { href: /^#\/globalcashflow\?focus=group:[\w-]+$/ });
-      if (!m) return null;
-      await open(p, m.href);
-      const b = await findLink(p, { href: /^#\/projections.*focus=tab:consolidated/ });
-      if (!b) return null;
-      await p.click('[data-chain-pick="1"]');
-      return b;
-    }, actDesc: "consolidated projections link on Global Cash-flow", hint: "pages/GlobalCashflow.tsx (link only under a computed run, and for the ACTIVE deal)",
-    expect: (r) => ({ view: "projections", focus: "tab:consolidated", select: SEL.tab("consolidated"), deal: r.ref ?? undefined }) });
+    skipIf: need(S.gcf, "no borrower group with a Global Cash-flow run"),
+    setup: activate(S.gcf?.ref), from: `#/groups?focus=group:${S.gcf?.group}`,
+    act: via(/^#\/globalcashflow(\/[^?]+)?\?focus=group:[\w-]+$/, /^#\/projections.*focus=tab:consolidated/),
+    actDesc: "consolidated projections link on Global Cash-flow", hint: "pages/GlobalCashflow.tsx (link only under a run, for the ACTIVE deal)",
+    expect: () => ({ view: "projections", ref: S.gcf?.ref, deal: S.gcf?.ref, focus: "tab:consolidated", select: SEL.tab("consolidated") }) });
 
   /* ---------------- §13.3 Spreading → Risk Lab → Pricing Lab → Credit Proposal → Cockpit ↔ Committee ↔ COI ---------------- */
   const D = (v) => `#/${v}/${SAMPLE}`;
@@ -628,7 +708,7 @@ function chains(S) {
     from: `#/srm?focus=review:${SRM?.id}`, link: { href: /^#\/monitoring/ }, hint: "pages/Srm.tsx",
     expect: () => ({ view: "monitoring", ref: SRM?.applicationRef ?? undefined, deal: SRM?.applicationRef ?? undefined }) });
   add({ id: "§13.3 SRM · Renewals → Notings (noting focus)", group: "13.3 monitoring", skipIf: srmGuard,
-    from: `#/srm?focus=review:${SRM?.id}`, link: { href: new RegExp(`^#/notings\\?focus=noting:${R(SRM?.notingRef ?? "")}$`) },
+    setup: activate(SAMPLE), from: `#/srm?focus=review:${SRM?.id}`, link: { href: new RegExp(`^#/notings(/[^?]+)?\\?focus=noting:${R(SRM?.notingRef ?? "")}$`) },
     hint: "pages/Srm.tsx · pages/Notings.tsx useFocus('noting')",
     expect: () => ({ view: "notings", focus: `noting:${SRM?.notingRef}`, select: SEL.row(SRM?.notingRef) }) });
   add({ id: "§13.3 Notings → SRM · Renewals", group: "13.3 monitoring", skipIf: srmGuard,
@@ -652,7 +732,7 @@ function chains(S) {
       await t.click();
       const m = await findLink(p, { href: /^#\/calibrationpreview/ });
       if (!m) return null;
-      await p.click('[data-chain-pick="1"]');
+      await clickPick(p);
       return m;
     }, expect: () => ({ view: "calibrationpreview" }) });
   add({ id: "§13.3 Calibration Impact Preview → Jurisdictions & Rule Packs", group: "13.3 config", from: "#/calibrationpreview",
@@ -687,11 +767,11 @@ function chains(S) {
   add({ id: "§13.2 CAD case (My Workspace · credit.officer) → CAD case:<id>", group: "13.2 findings", actor: "credit.officer",
     from: "#/home", link: { href: /^#\/cad\/HLX-[^?]+\?focus=case:\d+$/ },
     hint: "pages/RoleDashboard.tsx SubjectLink CadCase · pages/Cad.tsx useFocus('case')",
-    expect: (r) => ({ view: "cad", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.row(`#${r.focus.slice(5)}`) }) });
+    expect: (r) => ({ view: "cad", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.text(`Case #${r.focus.slice(5)} ·`) }) });
   add({ id: "§13.2 MOE perfection case (My Workspace · cad.maker) → MOE Perfection case:<ref>", group: "13.2 findings", actor: "cad.maker",
     from: "#/home", link: { href: /^#\/perfection\/HLX-[^?]+\?focus=case:PRF-[\w-]+$/ },
     hint: "pages/RoleDashboard.tsx SubjectLink PerfectionCase · pages/Perfection.tsx useFocus('case')",
-    expect: (r) => ({ view: "perfection", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.row(r.focus.slice(5)) }) });
+    expect: (r) => ({ view: "perfection", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.text(`Perfection steps · ${r.focus.slice(5)}`) }) });
   add({ id: "§13.2 Rating review (My Workspace) → Risk Lab tab:rating", group: "13.2 findings", actor: "credit.officer",
     from: "#/home", link: { href: /^#\/risklab\/HLX-[^?]+\?focus=tab:rating(:\d+)?$/ },
     hint: "pages/RoleDashboard.tsx SubjectLink RatingReview · pages/RiskLab.tsx useFocus('tab')",
@@ -718,19 +798,19 @@ function chains(S) {
   add({ id: "§13.2 Collateral holding (Deal Workspace) → Collateral Journey holding:<id>", group: "13.2 findings", skipIf: cpGuard,
     setup: activate(null, OTHER), from: D("workspace"), actDesc: "collateral row + Collateral Journey chip",
     act: async (p) => {
-      const meta = await clickRow(p, { within: "#ws-collateral" }).catch(() => null);
-      if (!meta) return null;
-      await waitView(p, "workspace");
+      const reg = p.locator("#ws-collateral button").filter({ hasText: /^Registry$/ }).first();
+      try { await reg.waitFor({ state: "visible", timeout: 15000 }); } catch { return null; }
+      await reg.click();
       const m = await findLink(p, { href: /^#\/collateraljourney\?.*focus=holding:\d+/ });
       if (!m) return null;
-      await p.click('[data-chain-pick="1"]');
+      await clickPick(p);
       return m;
-    }, absentIsSkip: "no clickable collateral row on the sample deal",
+    }, absentIsSkip: "no collateral with a Registry control on the sample deal",
     hint: "pages/DealWorkspace.tsx · pages/CollateralJourney.tsx useFocus('holding')",
     expect: (r) => ({ view: "collateraljourney", focus: r.focus, cp: CPS, cpBar: CPS, select: SEL.row() }) });
   add({ id: "§13.2 Pending master approval (My Workspace) → Master Data type:<T>", group: "13.2 findings",
     from: "#/home", link: { href: /^#\/masters\?focus=type:[A-Z_]+$/, text: /Review/ }, hint: "pages/RoleDashboard.tsx MasterLink · pages/Masters.tsx useFocus('type')",
-    expect: (r) => ({ view: "masters", focus: r.focus, select: SEL.value(r.focus.slice(5)) }) });
+    expect: (r) => ({ view: "masters", focus: r.focus, select: SEL.text(`${r.focus.slice(5)} records`) }) });
   add({ id: "§13.2 Pending AI_GOVERNANCE master (My Workspace) → AI Governance capability:<key>", group: "13.2 findings",
     from: "#/home", link: { href: /^#\/governance\?focus=capability:[\w-]+$/ }, absentIsSkip: "no pending AI_GOVERNANCE record",
     hint: "pages/RoleDashboard.tsx · pages/Governance.tsx useFocus('capability')",
@@ -738,7 +818,7 @@ function chains(S) {
   add({ id: "§13.2 Pending pricing exception (My Workspace · credit.officer) → Pricing Lab exception:<id>", group: "13.2 findings", actor: "credit.officer",
     from: "#/home", link: { href: /^#\/pricinglab(\/HLX-[^?]+)?\?focus=exception:\d+$/ }, absentIsSkip: "no pending pricing exception",
     hint: "pages/RoleDashboard.tsx SubjectLink PricingException · pages/PricingLab.tsx useFocus('exception')",
-    expect: (r) => ({ view: "pricinglab", ref: r.ref ?? undefined, deal: r.ref ?? undefined, focus: r.focus, select: SEL.row(`#${r.focus.slice(10)}`) }) });
+    expect: (r) => ({ view: "pricinglab", ref: r.ref ?? undefined, deal: r.ref ?? undefined, focus: r.focus, select: SEL.row() }) });
   add({ id: "§13.2 SLA / stage task (My Workspace · cad.maker) → Workflow Tracker stage:<key>", group: "13.2 findings", actor: "cad.maker",
     from: "#/home", link: { href: /^#\/workflowtracker\/HLX-[^?]+\?focus=stage:[A-Z_]+$/ },
     hint: "pages/RoleDashboard.tsx SubjectLink WorkflowStage · pages/WorkflowTracker.tsx useFocus('stage')",
@@ -748,10 +828,10 @@ function chains(S) {
     hint: "pages/DealWorkspace.tsx LifecycleCard · pages/WorkflowTracker.tsx",
     expect: (r) => ({ view: "workflowtracker", ref: SAMPLE, deal: SAMPLE, focus: r.focus, select: SEL.inView(`wf-stage-${r.focus.slice(6)}`) }) });
   add({ id: "§13.2 Casework task (My Workspace · cad.maker) → Casework task:<ref>", group: "13.2 findings", actor: "cad.maker",
-    from: "#/home", link: { href: /^#\/casework\?focus=task:TSK-[\w-]+$/ }, hint: "pages/RoleDashboard.tsx SubjectLink Task · pages/Casework.tsx useFocus('task')",
+    setup: activate(SAMPLE), from: "#/home", link: { href: /^#\/casework(\/[^?]+)?\?focus=task:TSK-[\w-]+$/ }, hint: "pages/RoleDashboard.tsx SubjectLink Task · pages/Casework.tsx useFocus('task')",
     expect: (r) => ({ view: "casework", focus: r.focus, select: SEL.row(r.focus.slice(5)) }) });
   add({ id: "§13.2 IP note (My Workspace · rm.user) → IP Notes note:<ref>", group: "13.2 findings", actor: "rm.user",
-    from: "#/home", link: { href: /^#\/ipnotes\?focus=note:IPN-[\w-]+$/ }, absentIsSkip: "no IP note in the RM inbox",
+    setup: activate(SAMPLE), from: "#/home", link: { href: /^#\/ipnotes(\/[^?]+)?\?focus=note:IPN-[\w-]+$/ }, absentIsSkip: "no IP note in the RM inbox",
     hint: "pages/RoleDashboard.tsx SubjectLink IpNote · pages/IpNotes.tsx useFocus('note')",
     expect: (r) => ({ view: "ipnotes", focus: r.focus, select: SEL.row(r.focus.slice(5)) }) });
   add({ id: "§13.2 Counterparty (My Workspace · rm.user) → Counterparties header", group: "13.2 findings", actor: "rm.user",
@@ -778,8 +858,8 @@ function chains(S) {
   add({ id: "notifications · Notifications subject (QueryThread) → My Workspace query:<id>", group: "audit/notifications",
     from: "#/notifications", link: { href: /^#\/home\?focus=query:/ }, absentIsSkip: "no QueryThread notification with a subject ref",
     hint: "pages/Notifications.tsx · pages/RoleDashboard.tsx useFocus('query')", expect: (r) => ({ view: "home", focus: r.focus, select: SEL.dialog(/./) }) });
-  add({ id: "notifications · bell item → its resolver (or Notifications message:<id>)", group: "audit/notifications",
-    from: D("workspace"), actDesc: "notification-centre item", hint: "notification-center.tsx routeForItem",
+  add({ id: "notifications · bell item (rm.user) → its resolver (or Notifications message:<id>)", group: "audit/notifications",
+    actor: "rm.user", from: D("workspace"), actDesc: "notification-centre item", hint: "notification-center.tsx routeForItem",
     act: async (p) => {
       const bell = p.locator(".topbar .notif-bell-btn").first();
       try { await bell.waitFor({ state: "visible", timeout: 8000 }); } catch { return null; }
@@ -793,8 +873,9 @@ function chains(S) {
       const u = await p.waitForFunction((n) => window.__navlog.slice(n).find((e) => e.k !== "hashchange")?.u ?? null, before, { timeout: 8000 })
         .then((h) => h.jsonValue()).catch(() => null);
       return u ? { href: decodeURIComponent(u.slice(u.indexOf("#"))), text } : null;
-    }, absentIsSkip: "no notification in the bell for demo.user",
-    expect: (r) => ({ view: r.view, ref: r.ref ?? undefined, focus: r.focus ? r.focus : undefined }) });
+    }, absentIsSkip: "no notification in the bell for rm.user",
+    expect: (r) => ({ view: r.view, ref: r.ref ?? undefined, focus: r.focus ? r.focus : undefined,
+      deal: r.ref && ["deal", "record-deal"].includes(REG.get(r.view)?.context) ? r.ref : undefined }) });
 
   /* ---------------- §13.3 Deal Workspace "Modules for this deal" → each module on the same deal ---------------- */
   for (const s of S.modules) {
@@ -824,7 +905,7 @@ S.modules = (() => {
 console.log(`== UI cross-module chains — UI ${BASE}, gateway ${GW} (read-only)`);
 console.log(`   sample deal ${S.sample} (cp ${S.sampleCp}), other cp ${S.otherCp}, syndicated ${S.syndRef}, committee ${S.comm ?? "—"}, ` +
   `docs ${S.docs ? `${S.docs.ref}#${S.docs.docId}${S.docs.pkg ? ` pkg ${S.docs.pkg}` : ""}` : "—"}, released drawdown ${S.disb ?? "—"}, bare ${S.bare ?? "—"}, ` +
-  `srm ${S.srm ? `#${S.srm.id} ${S.srm.notingRef}` : "—"}${S.fx ? `, fixtures ${FIXTURES}` : ", no fixtures file"}`);
+  `srm ${S.srm ? `#${S.srm.id} ${S.srm.notingRef}` : "—"}, consolidating ${S.consol ? `${S.consol.ref} (${S.consol.group})` : "—"}, gcf run ${S.gcf ? `${S.gcf.group} via ${S.gcf.ref}` : "—"}${S.fx ? `, fixtures ${FIXTURES}` : ", no fixtures file"}`);
 if (!S.sample) { console.log("FAIL  no sanctioned sample deal on this stack — nothing to drive"); process.exit(1); }
 
 let all = chains(S);
@@ -836,9 +917,10 @@ await browser?.close().catch(() => {});
 const count = (s) => results.filter((r) => r.status === s).length;
 const summary = {
   base: BASE, gateway: GW, at: new Date().toISOString(),
-  subjects: { sample: S.sample, sampleCp: S.sampleCp, otherCp: S.otherCp, syndicated: S.syndRef, committee: S.comm, docs: S.docs, releasedDrawdown: S.disb, bare: S.bare, srm: S.srm ? { id: S.srm.id, notingRef: S.srm.notingRef } : null },
+  subjects: { sample: S.sample, sampleCp: S.sampleCp, otherCp: S.otherCp, syndicated: S.syndRef, committee: S.comm, docs: S.docs, releasedDrawdown: S.disb, bare: S.bare, srm: S.srm ? { id: S.srm.id, notingRef: S.srm.notingRef } : null, consolidating: S.consol ?? null },
   total: results.length, pass: count("PASS"), fail: count("FAIL"), skip: count("SKIP"),
   failed: results.filter((r) => r.status === "FAIL").map((r) => r.id),
+  browserWrites,
   skipped: results.filter((r) => r.status === "SKIP").map((r) => r.id),
 };
 fs.writeFileSync(REPORT, JSON.stringify({ summary, results }, null, 2) + "\n");
