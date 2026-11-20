@@ -27,7 +27,7 @@ export default function Mis() {
   return (
     <div className="stack">
       <PageHeader lanes={["det"]} status={<BookCurrencyChip />}
-        context={<JurisdictionSelect value={jur} onChange={setJur} />} />
+        context={<div className="form-grid"><JurisdictionSelect value={jur} onChange={setJur} /></div>} />
 
       <AsyncState q={dash} what="the MIS dashboard">
         {(d: any) => <MisBody d={d} drill={drill} />}

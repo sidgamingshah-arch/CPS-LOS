@@ -31,12 +31,10 @@ export function JurisdictionSelect({ value, onChange, label = "Jurisdiction (lim
   const first = j.list[0]?.code as string | undefined;
   useEffect(() => { if (!value && first) onChange(first); }, [value, first, onChange]);
   return (
-    <div className="form-grid">
-      <Field label={label} error={j.error ? `Jurisdictions unavailable — ${j.error}` : undefined}>
-        <Select value={value} onChange={onChange} placeholder={j.loading ? "Loading…" : "Select a jurisdiction"}
-          options={j.list.map((x: any) => ({ code: x.code, label: `${x.code} · ${x.name ?? ""}` }))} />
-      </Field>
-    </div>
+    <Field label={label} error={j.error ? `Jurisdictions unavailable — ${j.error}` : undefined}>
+      <Select value={value} onChange={onChange} placeholder={j.loading ? "Loading…" : "Select a jurisdiction"}
+        options={j.list.map((x: any) => ({ code: x.code, label: `${x.code} · ${x.name ?? ""}` }))} />
+    </Field>
   );
 }
 
