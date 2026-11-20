@@ -589,16 +589,21 @@ small.prov { color: var(--muted); font-size: 11px; }
    which must keep working with the dock open. Responsive: the panel is capped so
    it never covers the whole viewport on mobile. */
 
-/* --- launcher (FAB) --- */
+/* --- launcher (FAB) ---
+   NEUTRAL by default: the AI colour is a claim that a model can answer, so it is worn only while a
+   provider is live (.ai-live, set by CopilotDock from providerIsLive(ctx.llmProvider) — the same
+   test as the PageHeader AI lane chip). On provider none the launcher is plain ink. */
 .copilot-fab {
   position: fixed; bottom: 24px; right: 24px; z-index: 70;
   display: inline-flex; align-items: center; gap: 9px;
   padding: 12px 18px; border-radius: var(--r-pill); cursor: pointer;
-  background: var(--ai); color: #fff; border: 1px solid var(--ai);
+  background: var(--surface-dark); color: var(--on-dark); border: 1px solid var(--surface-dark);
   font-family: var(--font-sans); font-size: 13.5px; font-weight: 600;
   box-shadow: var(--shadow-hover); transition: transform .14s ease, box-shadow .14s ease;
 }
-.copilot-fab:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(120,32,128,.28); }
+.copilot-fab:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(4,46,57,.24); }
+.copilot-fab.ai-live { background: var(--ai); border-color: var(--ai); }
+.copilot-fab.ai-live:hover { box-shadow: 0 8px 22px rgba(120,32,128,.28); }
 .copilot-fab .copilot-fab-glyph { font-size: 15px; line-height: 1; }
 
 /* --- expanded chat panel --- */
@@ -614,12 +619,13 @@ small.prov { color: var(--muted); font-size: 11px; }
   .copilot-fab { bottom: 16px; right: 16px; }
 }
 
-/* header — AI-purple tinted, like the advisory pane */
+/* header — neutral; AI-purple tinted (like the advisory pane) only while a provider is live */
 .copilot-dock-head {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 12px 14px; border-bottom: 1px solid var(--hairline);
-  background: linear-gradient(180deg, #faf6fb, #fff);
+  background: var(--surface-soft);
 }
+.copilot-dock.ai-live .copilot-dock-head { background: linear-gradient(180deg, #faf6fb, #fff); }
 .copilot-dock-head .cd-title { display: flex; align-items: center; gap: 9px; }
 .copilot-dock-head .cd-name { font-weight: 600; font-size: 14px; color: var(--ink); }
 .copilot-dock-head .cd-close {
@@ -627,7 +633,7 @@ small.prov { color: var(--muted); font-size: 11px; }
   width: 28px; height: 28px; border-radius: var(--r-sm); cursor: pointer; font-size: 18px; line-height: 1;
   display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
 }
-.copilot-dock-head .cd-close:hover { border-color: var(--ai); color: var(--ai); background: var(--ai-soft); }
+.copilot-dock-head .cd-close:hover { border-color: var(--ocean-6); color: var(--ocean-7); background: var(--ocean-soft); }
 
 /* sub-header — governance flow + active-deal scope chip */
 .copilot-dock-sub {
@@ -659,7 +665,7 @@ small.prov { color: var(--muted); font-size: 11px; }
 .cd-bubble .cd-gate { margin-top: 8px; }
 .cd-bubble .cd-suggest {
   margin-top: 8px; padding: 8px 10px; border-radius: var(--r-sm);
-  background: var(--ai-soft); color: #6a1c70; font-size: 12px; font-weight: 500;
+  background: var(--ocean-soft); color: var(--ocean-7); font-size: 12px; font-weight: 500;
 }
 .cd-bubble .cd-cites { margin-top: 8px; }
 .cd-bubble .cd-cites ul { margin: 4px 0 0; padding-left: 16px; }
@@ -685,7 +691,7 @@ small.prov { color: var(--muted); font-size: 11px; }
   padding: 6px 11px; border-radius: var(--r-pill); font-size: 11.5px; font-weight: 500;
   background: var(--surface-strong); color: var(--ink); border: 1px solid transparent;
 }
-.copilot-dock-quick .cd-chip:hover:not(:disabled) { background: var(--ai-soft); color: #6a1c70; }
+.copilot-dock-quick .cd-chip:hover:not(:disabled) { background: var(--ocean-soft); color: var(--ocean-7); }
 .copilot-dock-quick .cd-chip:disabled { opacity: .5; cursor: not-allowed; }
 
 /* composer */
@@ -694,10 +700,10 @@ small.prov { color: var(--muted); font-size: 11px; }
   flex: 1 1 auto; padding: 9px 12px; border: 1px solid var(--hairline); border-radius: var(--r-pill);
   font: inherit; font-family: var(--font-sans); font-size: 13px; background: var(--canvas); color: var(--ink);
 }
-.copilot-dock-input input:focus { outline: none; border-color: var(--ai); box-shadow: 0 0 0 3px var(--ai-soft); }
+.copilot-dock-input input:focus { outline: none; border-color: var(--ocean-6); box-shadow: 0 0 0 3px var(--ocean-soft); }
 .copilot-dock-input .cd-send {
   flex: 0 0 auto; width: 38px; height: 38px; border-radius: var(--r-pill); cursor: pointer;
-  background: var(--ai); color: #fff; border: 1px solid var(--ai); font-size: 16px; line-height: 1;
+  background: var(--ocean-8); color: #fff; border: 1px solid var(--ocean-8); font-size: 16px; line-height: 1;
   display: flex; align-items: center; justify-content: center;
 }
 .copilot-dock-input .cd-send:disabled { background: var(--ocean-disabled); border-color: var(--ocean-disabled); cursor: not-allowed; }

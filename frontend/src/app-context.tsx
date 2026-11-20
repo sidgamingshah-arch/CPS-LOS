@@ -71,12 +71,23 @@ export interface AppCtx {
   setFilter: (filter?: string) => void;
   /** Clear the pending focus once a page has applied it. */
   consumeFocus: () => void;
-  /** Re-fetch governance.resolved() so nav and AI controls follow an approved toggle at once. */
+  /**
+   * Re-fetch the whole AI posture — governance.resolved() (the capability switches) AND the LLM
+   * provider — so nav, AI controls and every AI lane chip follow an approved toggle at once.
+   */
   refreshAi: () => Promise<void>;
+  /**
+   * Re-read only the LLM provider. LLM Configuration calls it after a save (llm.saveConfig also
+   * fires LLM_CHANGED_EVENT, which the shell answers the same way); the shell also re-reads on
+   * window focus. Optional so the portal shell's context needs none.
+   */
+  refreshLlm?: () => Promise<void>;
   /**
    * The configured LLM provider from the governed chokepoint: "none" on the shipped default
    * (no model is ever called), a provider name when live, null when it could not be read,
-   * undefined while loading. The PageHeader AI lane follows it (critic correction 20).
+   * undefined while loading. The PageHeader AI lane follows it (critic correction 20). It is
+   * refreshed by refreshAi / refreshLlm, on LLM_CHANGED_EVENT and on window focus — never stale
+   * for a session.
    */
   llmProvider?: string | null;
   /** Most-recent-first deal references (max 8). */

@@ -3,7 +3,7 @@ import {
   AppContext, canOpen, buildHash, parseHash, isFilterShaped,
   type AppCtx, type NavOpts, type NotifyKind,
 } from "./app-context";
-import { auth, governance, llm, masters, origination, setAuthToken } from "./api";
+import { auth, governance, llm, LLM_CHANGED_EVENT, masters, origination, setAuthToken } from "./api";
 import {
   resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
   type RoleWorkspaceMap,
@@ -345,14 +345,48 @@ function InternalApp() {
   useEffect(() => { loadAi(); }, [loadAi]);
 
   // The configured LLM provider: the PageHeader AI lane reads "AI · ADVISORY" only when one is live.
+  // It is NOT read once and trusted for the session: a provider switch must reach every AI lane
+  // chip at once (a stale "AI · ADVISORY" after a switch to none is a false AI claim). So it is
+  // re-read by ctx.refreshLlm() / ctx.refreshAi(), on the LLM_CHANGED_EVENT llm.saveConfig fires,
+  // and when the window regains focus (another tab may have saved it).
+  const llmSeq = useRef(0);
+  const loadLlm = useCallback(async () => {
+    const seq = ++llmSeq.current;
+    try {
+      const c = await llm.getConfig();
+      if (seq === llmSeq.current) setLlmProvider(c?.provider ? String(c.provider) : null);
+    } catch {
+      if (seq === llmSeq.current) setLlmProvider(null);
+    }
+  }, []);
+  useEffect(() => { if (token) loadLlm(); }, [token, loadLlm]);
   useEffect(() => {
     if (!token) return;
-    let alive = true;
-    llm.getConfig()
-      .then((c) => { if (alive) setLlmProvider(c?.provider ? String(c.provider) : null); })
-      .catch(() => { if (alive) setLlmProvider(null); });
-    return () => { alive = false; };
-  }, [token]);
+    const onChanged = (e: Event) => {
+      const p = (e as CustomEvent<{ provider?: string | null }>).detail?.provider;
+      // A save reports the provider it stored; take it at once, then confirm with a re-read.
+      if (typeof p === "string" && p) { llmSeq.current++; setLlmProvider(p); }
+      loadLlm();
+    };
+    // Focus / visibility re-reads are throttled — they are cheap GETs, but a focus storm is not useful.
+    let last = Date.now();
+    const onFocus = () => {
+      if (document.visibilityState === "hidden" || Date.now() - last < 15000) return;
+      last = Date.now();
+      loadLlm();
+      loadAi();
+    };
+    window.addEventListener(LLM_CHANGED_EVENT, onChanged);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener(LLM_CHANGED_EVENT, onChanged);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [token, loadLlm, loadAi]);
+  /** refreshAi re-reads BOTH halves of the AI posture: the capability switches and the provider. */
+  const refreshAi = useCallback(async () => { await Promise.all([loadAi(), loadLlm()]); }, [loadAi, loadLlm]);
 
   // Pull the config-driven role→workspace map (ROLE_WORKSPACE master) on boot.
   // Best-effort: any failure/empty simply leaves the baked-in fallback map in force.
@@ -588,10 +622,10 @@ function InternalApp() {
   const ctx = useMemo<AppCtx>(() => ({
     actor, roles, notify, nav, aiEnabled, ref,
     view, filter, focus, focusSeq, cp,
-    setDeal, setCounterparty, setFilter, consumeFocus, refreshAi: loadAi,
+    setDeal, setCounterparty, setFilter, consumeFocus, refreshAi, refreshLlm: loadLlm,
     llmProvider, recentDeals, workspace, registerDealBar, dealBarMounted: dealBars > 0,
   }), [actor, roles, notify, nav, aiEnabled, ref, view, filter, focus, focusSeq, cp, setDeal, setCounterparty,
-       setFilter, consumeFocus, loadAi, llmProvider, recentDeals, workspace, registerDealBar, dealBars]);
+       setFilter, consumeFocus, refreshAi, loadLlm, llmProvider, recentDeals, workspace, registerDealBar, dealBars]);
 
   const meta: ScreenMeta | undefined = screenMeta(view);
   // The compact active-deal chip: shown while a deal is active and NO DealContextBar is on screen
@@ -756,7 +790,10 @@ function InternalApp() {
         </main>
       </div>
       <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav} />
-      {view !== "copilot" && <CopilotDock reference={ref} />}
+      {/* Credit Intel is the one wholly-AI capability (contract §3.7): its launcher follows the same
+          gate as its nav entry, so switching `copilot` off on AI Governance removes it everywhere —
+          not only from the sidebar. Hidden on the Credit Intel screen itself. */}
+      {view !== "copilot" && canOpen("copilot", { aiEnabled, workspace }) && <CopilotDock reference={ref} />}
       <ConfirmHost />
       {/* ui-contract: allow local-toast — the shell's single toast; pages call ctx.notify */}
       <Toast msg={msg} onClose={() => setMsg(null)} />

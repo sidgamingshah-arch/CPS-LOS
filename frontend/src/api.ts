@@ -249,12 +249,25 @@ export type LlmUsageRow = {
   occurredAt: string;
 };
 
+/**
+ * Fired on window after a successful LLM-config save (detail: {provider}). The shell listens and
+ * refreshes ctx.llmProvider, so every PageHeader AI lane follows a provider switch at once — a
+ * switch to `none` must never leave "AI · ADVISORY" on screen until a reload (contract §16.2).
+ */
+export const LLM_CHANGED_EVENT = "helix:llm-changed";
+
 export const llm = {
   // Masked config — the api key is NEVER returned (apiKeySet flags whether one is stored).
   getConfig: () => call<LlmConfig>("/config/api/governance/llm/config", "GET"),
   // Persist any subset of the fields (+ optional apiKey; blank/omitted keeps the stored key).
-  saveConfig: (body: Partial<LlmConfig> & { apiKey?: string }, actor: string) =>
-    call<LlmConfig>("/config/api/governance/llm/config", "PUT", body, actor),
+  // On success it signals LLM_CHANGED_EVENT so the shell's provider read can never go stale.
+  saveConfig: async (body: Partial<LlmConfig> & { apiKey?: string }, actor: string) => {
+    const saved = await call<LlmConfig>("/config/api/governance/llm/config", "PUT", body, actor);
+    try {
+      window.dispatchEvent(new CustomEvent(LLM_CHANGED_EVENT, { detail: { provider: (saved as any)?.provider ?? null } }));
+    } catch { /* no window (tests) — the shell also re-reads on focus */ }
+    return saved;
+  },
   // Drop every service's cached effective config so a save is live immediately. Best-effort per
   // service — a down service must not fail the fan-out (mirrors governance.invalidateCaches).
   invalidateCaches: () =>

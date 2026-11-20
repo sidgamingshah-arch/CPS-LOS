@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
-import { Badge, GovFlow, Notice, ProvenanceBadge } from "./ui";
+import { Badge, GovFlow, Notice, ProvenanceBadge, providerIsLive } from "./ui";
 import { CREDIT_INTEL_FLOW } from "./CopilotPanel";
 
 /**
@@ -16,6 +16,12 @@ import { CREDIT_INTEL_FLOW } from "./CopilotPanel";
  * the answer surfaces the same intent / role / grounded|refused affordances the
  * dedicated panel does, including refusal rationale and a "suggested action" hand-off
  * to the human-gated workflow.
+ *
+ * Truthful chrome (contract §3.7, critic 20/21): App mounts the dock only while the `copilot`
+ * capability is on (the same canOpen gate as the nav entry). The launcher and the dock header
+ * wear the AI colour ONLY while a model provider is live (providerIsLive(ctx.llmProvider), the
+ * same test as the PageHeader AI lane chip); on provider `none` they are neutral, because no
+ * model can be called and the answers carry no provenance flag (each says NOT STATED).
  */
 
 type Citation = { source: string; endpoint: string; field: string };
@@ -95,7 +101,9 @@ function MessageBubble({ msg }: { msg: Msg }) {
 }
 
 export default function CopilotDock({ reference }: { reference?: string }) {
-  const { actor, notify } = useApp();
+  const { actor, notify, llmProvider } = useApp();
+  const live = providerIsLive(llmProvider);
+  const tint = live ? " ai-live" : "";
   const [open, setOpen] = useState(() => lsGet("helix.copilot.dock", "closed") === "open");
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
@@ -139,7 +147,8 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   // Collapsed → a single floating launcher (FAB) in the bottom-right corner.
   if (!open) {
     return (
-      <button className="copilot-fab" aria-label="Open Credit Intel" title="Credit Intel — grounded, non-binding assistant"
+      <button className={`copilot-fab${tint}`} aria-label="Open Credit Intel" data-provider={live ? "live" : "none"}
+        title={live ? "Credit Intel — grounded, non-binding assistant" : "Credit Intel — grounded, non-binding; no model provider is configured"}
         onClick={() => setOpen(true)}>
         <span className="copilot-fab-glyph" aria-hidden="true">✦</span>
         <span className="copilot-fab-label">Credit Intel</span>
@@ -148,7 +157,7 @@ export default function CopilotDock({ reference }: { reference?: string }) {
   }
 
   return (
-    <div className="copilot-dock" role="dialog" aria-label="Credit Intel chat">
+    <div className={`copilot-dock${tint}`} role="dialog" aria-label="Credit Intel chat" data-provider={live ? "live" : "none"}>
       <div className="copilot-dock-head">
         <div className="cd-title">
           <span className="cd-name">CREDIT INTEL</span>

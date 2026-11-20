@@ -3120,6 +3120,15 @@ const LANE_DEFAULT_LABEL: Record<Lane, string> = { ai: "AI · ADVISORY", human: 
  * MODEL-CAPABLE · NO PROVIDER on provider=none; AI · OFF when the capability is switched off.
  * The two neutral states never use the AI colour.
  */
+/**
+ * True only when ctx.llmProvider names a LIVE provider (not "none", not unreadable, not loading).
+ * The one test every AI-coloured shell element uses (PageHeader AI lane, Credit Intel launcher),
+ * so they cannot disagree about whether a model can be called.
+ */
+export function providerIsLive(llmProvider: string | null | undefined): boolean {
+  return typeof llmProvider === "string" && !!llmProvider && llmProvider.toLowerCase() !== "none";
+}
+
 function AiLaneChip({ capability, label }: { capability?: string; label?: string }) {
   const { aiEnabled, llmProvider } = useApp();
   if (capability && aiEnabled[capability] === false) {
@@ -3131,7 +3140,7 @@ function AiLaneChip({ capability, label }: { capability?: string; label?: string
   if (llmProvider === null) {
     return <span className="gov-badge unstated" data-lane="ai-capable" title="The model provider could not be read">MODEL-CAPABLE · PROVIDER UNKNOWN</span>;
   }
-  if (String(llmProvider).toLowerCase() === "none" || !llmProvider) {
+  if (!providerIsLive(llmProvider)) {
     return <span className="gov-badge unstated" data-lane="ai-capable" title="No model provider is configured — every capability runs its deterministic built-in path">MODEL-CAPABLE · NO PROVIDER</span>;
   }
   // ui-contract: allow ai-badge — a live provider is configured and the capability is on
