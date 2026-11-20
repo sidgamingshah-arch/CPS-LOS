@@ -882,6 +882,20 @@ public class WorkItemService {
 
     // =============================================================== membership / supervisor gates
 
+    /**
+     * Whether {@code queueKey}'s {@code ASSIGNMENT_POOL} routes work to {@code actor} — as a member
+     * or a supervisor, by name or by one of the pool's declared roles. These are EXACTLY the
+     * semantics {@link #claim} / {@link #complete} already apply to the stage-entry task a
+     * queue-keyed workflow stage mints, so "the routed owner of a stage" means one thing on both
+     * surfaces. {@code WorkflowEngine} uses it to admit a stage's routed owner on THAT stage alone.
+     * False for a blank queue, a blank actor, or a queue with no ACTIVE pool record.
+     */
+    public boolean routesTo(String queueKey, String actor) {
+        if (blank(queueKey) || blank(actor)) return false;
+        PoolSpec pool = resolvePool(queueKey);
+        return isMember(pool, actor) || isSupervisor(pool, actor);
+    }
+
     private boolean isMember(PoolSpec pool, String actor) {
         if (blank(actor)) return false;
         if (containsIgnoreCase(pool.members(), actor)) return true;

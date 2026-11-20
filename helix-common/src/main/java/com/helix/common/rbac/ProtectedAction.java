@@ -46,11 +46,17 @@ public enum ProtectedAction {
     /** Author/edit a report definition draft (the master goes through maker-checker before ACTIVE). */
     REPORT_DEFINE("report-define",
             Set.of("CREDIT_OPS", "PORTFOLIO_OPS", "RISK_OFFICER", "MASTER_MAKER")),
-    /** Advance a workflow stage — the routed approver/owner of the next stage. */
+    /**
+     * Move a credit deal through ANY workflow stage (advance / record / convene a gate) — the
+     * operational roles whose act ROUTING a deal is. This set is deliberately NOT "whoever owns the
+     * stage": a stage that declares a {@code queueKey} additionally admits ITS routed owner (the
+     * members / supervisors of that queue's ASSIGNMENT_POOL — e.g. the analyst on SPREAD_CONFIRM)
+     * on that stage alone, which WorkflowEngine decides per stage. Widening this set to cover a
+     * stage owner would let that role move every stage.
+     */
     WORKFLOW_ADVANCE("workflow-advance",
             Set.of("RM", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD",
                    "TREASURY_OPS", "CAD_OPS", "COLLECTIONS_OPS", "CREDIT_COMMITTEE")),
-    /** Force a utilisation past an available / exposure / country-cap breach — a credit-risk override, not a system action. */
     /**
      * Recording a vote on a multi-actor approval gate (WorkflowEngine.recordApproval). Every role
      * here is one that can hold DELEGATED SANCTIONING AUTHORITY in the DoA matrix (rank >= 1 in
@@ -62,6 +68,7 @@ public enum ProtectedAction {
             Set.of("RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE", "CRO",
                    "BOARD_COMMITTEE")),
 
+    /** Force a utilisation past an available / exposure / country-cap breach — a credit-risk override, not a system action. */
     LIMIT_OVERRIDE("limit-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE")),
     /**
      * Originate a prospect / loan application — a FIRST-LINE coverage act. Enforced with the SOFT
