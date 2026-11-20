@@ -49,7 +49,7 @@ WHAT WOULD HAVE TO BREAK
   * Deleting GovFlow's `lane` prop, or making the deterministic lane render an AiBadge again,
     fails section 4 — the whole correction rides on that one primitive.
   * Removing the conditional AI badges (RatingExplain's aiDrafted branch, Annexures' per-section
-    AI-DRAFTED, BankingAsr's summaryModel branch, DocGen's llm-polished clause chip, the
+    AI-DRAFTED, BankingAsr's record-flag chip, DocGen's llm-polished clause chip, the
     collateral row's extractedBy chip) fails section 3 — the mirrored under-claim.
   * Section 5 proves the corpus was really read: if the glob stopped matching, or a page went
     missing, the scanned-file count collapses and it fails rather than every `all()` passing
@@ -398,12 +398,15 @@ GENUINE = [
     # every other filled section is PROVENANCE NOT STATED (the server persists no per-section flag).
     ("pages/Annexures.tsx", 'aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" />',
      "Annexures keeps its per-section AI badge"),
-    # BankingAsrService writes summaryModel = r.model() on the AI branch and the literal
-    # "banking-asr-summary-v1" otherwise — the same r.usable() observation as its audit stamp.
-    ("pages/BankingAsr.tsx", 'summaryIsLlm\n          ? <AiBadge label={`AI-DRAFTED',
-     "BankingAsr shows an AI badge when summaryModel is a real model id"),
-    ("pages/BankingAsr.tsx", 'a.summaryModel !== DETERMINISTIC_SUMMARY_MODEL',
-     "BankingAsr derives that badge from what the API returned for THIS record"),
+    # UI contract §3.2: the Banking ASR summary chip reads the record's OWN provenance flag and is
+    # PROVENANCE NOT STATED while the API exposes none — it must not infer a lane from the
+    # summaryModel name string (backend follow-up: persist BankingAsrService's llmDrafted on the
+    # record). The chip still follows THIS record, never a constant, so it cannot over- or
+    # under-claim; the AI badge returns by itself the day the flag is published.
+    ("pages/BankingAsr.tsx", '<ProvenanceBadge modelDrafted={drafted} />',
+     "BankingAsr's summary chip follows the record's own provenance flag (NOT STATED when absent)"),
+    ("pages/BankingAsr.tsx", 'typeof a?.summaryLlmDrafted === "boolean"',
+     "BankingAsr reads that flag from what the API returned for THIS record"),
     # DocGenService.addClause appends " · llm-polished" to the clause's own `source` only when
     # llmPolishClause returned usable text on that call.
     ("pages/DocGen.tsx", 'cl.source.includes("llm-polished")',
