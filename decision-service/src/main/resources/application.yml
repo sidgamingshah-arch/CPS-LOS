@@ -59,6 +59,25 @@ management:
       show-details: always
 
 helix:
+  # Built-in module: AI CAM, the credit-memo narrative drafter (modules/ai-cam, gateway :8092). Called
+  # server-to-server, never through the browser. Unreachable -> the memo endpoints answer 502 and name the
+  # built-in drafter as the offline fallback.
+  aicam:
+    base-url: ${AICAM_SERVICE_URL:http://localhost:8092}
+    template-key: ${AICAM_TEMPLATE_KEY:ca-full-review}
+    read-timeout-seconds: 60
+    segment-map:
+      LARGE_CORPORATE: corporate
+      MID_CORPORATE: corporate
+      SME: corporate
+      WHOLESALE: corporate
+      PROJECT_FINANCE: corporate
+      TRADE_FINANCE: corporate
+      FINANCIAL_INSTITUTION: institutional
+    product-map:
+      TERM_LOAN: term_loan
+      WORKING_CAPITAL: working_capital
+      REVOLVING_CREDIT: rcf
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
   counterparty-service:
