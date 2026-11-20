@@ -70,6 +70,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
 
   return (
     <div className="stack copilot-panel">
+      {/* ui-contract: allow govflow-lane — the copilot answer exposes no provenance flag; NOT STATED is the honest left half */}
       <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
       {!reference && (
         <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "book")}

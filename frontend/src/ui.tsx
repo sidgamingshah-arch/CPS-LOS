@@ -57,6 +57,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
         } : undefined}
       >
+        {/* ui-contract: allow undefined-class — the Stat tile's own label */}
         <div className="label">{label}</div>
         <div className="value">{value}</div>
         {delta && <div className="delta">{delta}</div>}
@@ -74,6 +75,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
       } : undefined}
     >
+      {/* ui-contract: allow undefined-class — the Stat tile's own label */}
       <div className="label">{label}</div>
       <div className="value">{value}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
@@ -336,6 +338,7 @@ export function SourceBadge({ source, simulated, asOf, label }: {
 export function ActorTypeChip({ type }: { type?: string | null }) {
   const t = String(type ?? "").toUpperCase();
   if (t === "HUMAN") return <HumanBadge label="HUMAN" />;
+  // ui-contract: allow ai-badge — the audit row's own actorType says AI
   if (t === "AI") return <AiBadge label="AI" />;
   return <span className="badge neutral">{t || "UNKNOWN"}</span>;
 }
@@ -359,6 +362,7 @@ export function provenanceFromActor(by?: string | null): boolean | undefined {
 
 /** A lane's badge, by lane (used by PageHeader, GovSplit and Notice). */
 function LaneBadge({ lane, label }: { lane: Lane; label: string }) {
+  // ui-contract: allow ai-badge — the caller declared the AI lane explicitly
   if (lane === "ai") return <AiBadge label={label} />;
   if (lane === "human") return <HumanBadge label={label} />;
   if (lane === "det") return <DeterministicBadge label={label} />;
@@ -413,6 +417,7 @@ export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLa
   return (
     <div className="gov-flow" data-lane={resolved}>
       {resolved === "det" ? <DeterministicBadge label={label} />
+        // ui-contract: allow ai-badge — resolved from the run's modelDrafted or a declared lane
         : resolved === "ai" ? <AiBadge label={label} />
         : resolved === "unstated"
           ? <UnstatedBadge label={`${label} · PROVENANCE NOT STATED`}
@@ -431,6 +436,7 @@ export function GovFlow({ ai, human, note, lane, modelDrafted, aiLabel, engineLa
  */
 export function ProvenanceBadge({ modelDrafted, aiLabel = "AI · advisory", engineLabel = "DETERMINISTIC · advisory" }:
   { modelDrafted?: boolean | null; aiLabel?: string; engineLabel?: string }) {
+  // ui-contract: allow ai-badge — driven by the object's own modelDrafted flag
   if (modelDrafted === true) return <AiBadge label={aiLabel} />;
   if (modelDrafted === false) return <DeterministicBadge label={engineLabel} />;
   return <UnstatedBadge label="PROVENANCE NOT STATED" />;
@@ -886,6 +892,7 @@ function DataTableInner<T>({
       ) : (
         <>
           <div className="dt-table-wrap">
+            {/* ui-contract: allow raw-table — this IS DataTable */}
             <table className="dt-table">
               <thead>
                 <tr>
@@ -992,6 +999,7 @@ function DataTableInner<T>({
           {!minimal && <div className="dt-footer">
             <label className="dt-pagesize">
               <span>Rows</span>
+              {/* ui-contract: allow raw-select — DataTable's own page-size control */}
               <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page">
                 <option value={10}>10</option>
                 <option value={25}>25</option>
@@ -1156,6 +1164,7 @@ export function QuickCreate({
                 return (
                   <Field key={f.name} label={f.label} required={f.required} hint={f.hint} error={err}>
                     {f.type === "select" ? (
+                      // ui-contract: allow raw-select — QuickCreate's spread props need the native element
                       <select {...shared}>
                         {(f.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                       </select>
@@ -1596,6 +1605,7 @@ export function Select({
   }, [codesKey, value, autoSingle, disabled]);
   const single = autoSingle && opts.length === 1;
   return (
+    // ui-contract: allow raw-select — this IS Select
     <select id={id} className={className} aria-label={ariaLabel} value={value} disabled={disabled}
       onChange={(e) => onChange(e.target.value)}>
       {placeholder != null && !single && <option value="">{placeholder}</option>}
@@ -2130,6 +2140,7 @@ export function MultiFileInput({
             ref={inputRef}
             id={inputId}
             className="multifile-input-hidden"
+            // ui-contract: allow raw-file-input — this IS MultiFileInput
             type="file"
             multiple={multiple}
             accept={accept}
@@ -2388,6 +2399,7 @@ const SOD_TEXT = /segregation|\bsod\b|maker|checker|same (actor|person|human|use
 export function RefusalNotice({ message, rule, kind }: { message: string; rule?: string; kind?: "sod" | "authority" }) {
   const sod = kind ? kind === "sod" : (!!rule || SOD_TEXT.test(message || ""));
   return (
+    // ui-contract: allow undefined-class — RefusalNotice is the gate-kind Notice
     <div className="notice gate refusal" role="alert">
       <div className="notice-head">
         <HumanBadge label={sod ? "SEGREGATION OF DUTIES" : "NOT AUTHORISED"} />
@@ -2575,8 +2587,8 @@ export const DocumentFrame = forwardRef<HTMLIFrameElement, { html: string; title
       if (h > 0) setHeight(Math.min(h + 2, maxHeight));
     };
     return (
-      // ui-contract: allow inline-style — measured document height
       <iframe ref={setRefs} title={title} className={`doc-frame${className ? " " + className : ""}`}
+        // ui-contract: allow html-injection — this IS DocumentFrame (sandboxed, scripts inert)
         sandbox="allow-same-origin allow-modals" srcDoc={srcDoc} onLoad={measure} style={{ height }} />
     );
   },
@@ -3050,6 +3062,7 @@ function AiLaneChip({ capability, label }: { capability?: string; label?: string
   if (String(llmProvider).toLowerCase() === "none" || !llmProvider) {
     return <span className="gov-badge unstated" data-lane="ai-capable" title="No model provider is configured — every capability runs its deterministic built-in path">MODEL-CAPABLE · NO PROVIDER</span>;
   }
+  // ui-contract: allow ai-badge — a live provider is configured and the capability is on
   return <AiBadge label={label ?? LANE_DEFAULT_LABEL.ai} />;
 }
 

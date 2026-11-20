@@ -261,6 +261,7 @@ function PortalShell({ token }: { token: string }) {
         <PortalScreen external token={token} />
       </div>
       <ConfirmHost />
+      {/* ui-contract: allow local-toast — the portal shell's single toast (it has no internal shell) */}
       <Toast msg={msg} onClose={() => setMsg(null)} />
     </AppContext.Provider>
   );
@@ -532,6 +533,7 @@ function InternalApp() {
     let alive = true;
     setDealName(null);
     if (ref && token) {
+      // ui-contract: allow optional-read — topbar chip enrichment; degrades to the bare reference
       origination.get(ref).then((d: any) => { if (alive) setDealName(d?.counterpartyName ?? null); }).catch(() => {});
     }
     return () => { alive = false; };
@@ -573,7 +575,13 @@ function InternalApp() {
     if (workspace.seeAll) return;
     const m = screenMeta(view);
     if (!m || !m.nav) return;
-    if (!isNavItemInScope(workspace, m.scopeGroup, view)) setView(workspace.landing);
+    if (!isNavItemInScope(workspace, m.scopeGroup, view)) {
+      // The bounce REPLACES the out-of-scope entry (never a Back target) and drops its filter/focus.
+      lastUrlView.current = workspace.landing;
+      setView(workspace.landing);
+      setFilterState(undefined);
+      setFocus(undefined);
+    }
   }, [workspace, view]);
 
   const ctx = useMemo<AppCtx>(() => ({
@@ -749,6 +757,7 @@ function InternalApp() {
       <CommandPalette open={cmdkOpen} onClose={() => setCmdkOpen(false)} screens={PALETTE_SCREENS} onPick={nav} />
       {view !== "copilot" && <CopilotDock reference={ref} />}
       <ConfirmHost />
+      {/* ui-contract: allow local-toast — the shell's single toast; pages call ctx.notify */}
       <Toast msg={msg} onClose={() => setMsg(null)} />
     </AppContext.Provider>
   );

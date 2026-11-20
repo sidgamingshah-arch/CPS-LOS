@@ -24,6 +24,7 @@ export const AUTHORITY_RANK: Record<string, number> = {
 
 /** See-all roles/actors — always allowed (mirrors role-scope.ts SEE_ALL_*). */
 const SEE_ALL_ROLES = new Set<string>(["CRO", "BOARD_COMMITTEE", "ADMIN", "SUPER"]);
+// ui-contract: allow fabricated-actor — an authority policy constant, never sent as an actor
 const SEE_ALL_ACTORS = new Set<string>(["demo.user"]);
 
 /**

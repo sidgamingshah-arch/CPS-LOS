@@ -332,6 +332,7 @@ export const counterparty = {
   setRationale: (hitId: number, rationale: string, actor: string) =>
     call<any>(`/counterparty/api/counterparties/screening/${hitId}/rationale`, "POST", { rationale }, actor),
   // Config-driven RISK_FLAG catalogue (label / cddImpact / screening severity+score / blocksKyc).
+  // ui-contract: allow optional-read — legacy helper: the risk-flag catalogue is an optional enrichment
   riskFlags: () => call<any[]>("/config/api/masters/RISK_FLAG", "GET").catch(() => []),
   resolveUbo: (id: number, body: any, actor: string) =>
     call<any[]>(`/counterparty/api/counterparties/${id}/ubo`, "POST", body, actor),
@@ -1211,6 +1212,7 @@ export const initiation = {
   tagToGroup: (counterpartyId: number, groupId: number, actor: string) =>
     call<any>(`/counterparty/api/initiation/counterparties/${counterpartyId}/group/${groupId}`,
               "POST", undefined, actor),
+  // ui-contract: allow optional-read — legacy helper kept for its callers; new code reads groups and renders AsyncState
   listGroups: () => call<any[]>("/counterparty/api/initiation/groups", "GET").catch(() => []),
   // ---- [UI foundation] RM ownership (the receiving RM must accept) ----
   requestOwnership: (counterpartyId: number, body: { toRm: string; mode?: string; note?: string }, actor: string) =>
@@ -1461,8 +1463,13 @@ export const amendments = {
 export const cpt = {
   generate: (ref: string, body: any, actor: string) =>
     call<any>(`/decision/api/cpt/${ref}/generate`, "POST", body, actor),
+  // ui-contract: allow optional-read — legacy helpers kept for Cpt.tsx until cpt-alignment moves it onto latestRaw / versionsRaw
   latest: (ref: string) => call<any>(`/decision/api/cpt/${ref}`, "GET").catch(() => null),
+  // ui-contract: allow optional-read — see latest
   versions: (ref: string) => call<any[]>(`/decision/api/cpt/${ref}/versions`, "GET").catch(() => [] as any[]),
+  /** The raw reads (errors propagate, so AsyncState can tell "none yet" from "couldn't load"). */
+  latestRaw: (ref: string) => call<any>(`/decision/api/cpt/${ref}`, "GET"),
+  versionsRaw: (ref: string) => call<any[]>(`/decision/api/cpt/${ref}/versions`, "GET"),
   review: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/cpt/templates/${id}/review`, "POST", body, actor),
 };

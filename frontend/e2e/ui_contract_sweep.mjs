@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * ui_contract_sweep — the browser half of docs/UI-CONTRACT.md §15 (foundation-owned).
+ *
+ *   E2E_BASE_URL=http://127.0.0.1:5183 node e2e/ui_contract_sweep.mjs [--routes=risklab,cad] \
+ *        [--widths=1440,390] [--report=path.json] [--foundation-only]
+ *
+ * Needs the stack (gateway) and a Vite serving the UI. Per route, at each width, it asserts:
+ *
+ *   FOUNDATION-owned (the shell; must pass from the foundation commit on)
+ *     F1 shell-screen      the topbar breadcrumb names the registry label
+ *     F2 url-hash          the URL hash is #/<view>[/<deal>] (the deal for deal- and record-scoped screens)
+ *     F3 chrome-height     ≤ 120 px of chrome above .content at 390 px (§1.8 / critic 31 i)
+ *     F4 topbar-one-row    the topbar is a single row at ≥ 1280 px
+ *     F5 shell-overflow    topbar and governance strip fit the viewport
+ *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed)
+ *     F7 deal-chip         no topbar deal chip while a .deal-bar is on screen (critic 13)
+ *     F8 errors-shell      no console / page error raised from a foundation file
+ *   PAGE-owned (each page unit makes its own routes pass)
+ *     P1 page-header       exactly one .page-header whose h1 equals the registry label
+ *     P2 overflow          §14 with the overflow clip disabled and the header InfoDot opened
+ *     P3 errors            no console / page errors
+ *     P4 marks             no .badge.err / .badge.ai inside .content
+ *     P5 deal-bar          deal-scoped: .deal-bar shows the sample deal
+ *     P6 tap-targets       390: visible buttons / links / tabs ≥ 40 px tall (dense tables exempt)
+ *     P7 not-covered       390: nothing fixed covers a visible button
+ *     P8 fixed-width       390: no fixed-width input / select wider than 160 px outside a scroll container
+ *     P9 provider-none     provider=none: no .gov-badge.ai inside .content (ActorTypeChip "AI" rows and
+ *                          the Model Builder prompt-field badge are allow-listed)
+ *
+ * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
+ * deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) on the gateway. Writes a JSON report and exits
+ * 1 when an assertion fails — with --foundation-only, only when a FOUNDATION assertion fails.
+ */
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { BASE, GW, registry, launch, login, gw } from "./e2e_common.mjs";
+
+const argv = process.argv.slice(2);
+const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
+const FOUNDATION_ONLY = argv.includes("--foundation-only");
+const WIDTHS = (opt("widths") || "1440,390").split(",").map(Number).filter(Boolean);
+const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-contract-sweep.json");
+const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
+const FOUNDATION_FILES = /\/src\/(ui\.tsx|App\.tsx|app-context\.tsx|screens\.ts|governed\.tsx|api\.ts|xai\.tsx|PeerBenchmark\.tsx|CommandPalette\.tsx|CopilotDock\.tsx|CopilotPanel\.tsx|notification-center\.tsx|pages\/PostureChip\.tsx)/;
+const BENIGN = [/DevTools/i, /favicon/i, /ResizeObserver/i, /Download the React/i, /\[vite\]/i, /net::ERR_/i,
+  /Failed to load resource/i, /manifest/i, /\[ui-contract\] status ".*" is not in the statusTone vocabulary/];
+
+const REG = registry();
+const SCREEN = Object.fromEntries(REG.map((s) => [s.key, s]));
+const wanted = (opt("routes") || "").split(",").filter(Boolean);
+const ROUTES = (wanted.length ? wanted : REG.filter((s) => s.nav).map((s) => s.key)).filter((k) => {
+  if (!SCREEN[k]) { console.error(`unknown route ${k}`); process.exit(2); }
+  return true;
+});
+const DEAL_CTX = new Set(["deal", "record-deal"]);
+const REF_IN_URL = new Set(["deal", "record-deal", "record"]);
+
+async function sampleRef() {
+  if (process.env.SAMPLE_REF) return process.env.SAMPLE_REF;
+  try { const f = JSON.parse(fs.readFileSync(FIXTURES, "utf8")); if (f.sampleRef) return f.sampleRef; } catch { /* none */ }
+  const r = await gw("GET", "/origination/api/applications");
+  const d = (r.data || []).find((x) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(String(x.status).toUpperCase()));
+  if (!d) throw new Error("no sanctioned deal for SAMPLE_REF — run e2e/contract_fixtures.mjs or set SAMPLE_REF");
+  return d.reference;
+}
+async function providerIsNone() {
+  const r = await gw("GET", "/config/api/governance/llm/config");
+  return r.status === 200 && String(r.data?.provider || "").toLowerCase() === "none";
+}
+
+const SAMPLE = await sampleRef();
+const PROVIDER_NONE = await providerIsNone();
+console.log(`ui_contract_sweep: ${ROUTES.length} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
+
+const results = [];
+for (const width of WIDTHS) {
+  const height = width <= 640 ? 844 : 900;
+  const { browser, page } = await launch({ width, height });
+  let current = "login";
+  const errors = [];
+  page.on("pageerror", (e) => errors.push({ route: current, hard: true, msg: String(e?.message || e), stack: String(e?.stack || "") }));
+  page.on("console", (m) => {
+    if (m.type() !== "error") return;
+    const t = m.text();
+    if (BENIGN.some((re) => re.test(t))) return;
+    const loc = m.location()?.url || "";
+    errors.push({ route: current, hard: false, msg: t.slice(0, 300), stack: loc });
+  });
+  try {
+    await login(page);
+    // Seed the active deal once through a deep link; every later deal-scoped route is opened WITHOUT
+    // the ref, so the sweep proves the shell carries the deal across modules (contract §2.8).
+    await page.goto(`${BASE}/#/risklab/${SAMPLE}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => document.querySelector(".crumb-screen")?.textContent?.trim() === "Risk Lab", null, { timeout: 15000 });
+
+    for (const key of ROUTES) {
+      const s = SCREEN[key];
+      current = key;
+      const before = errors.length;
+      const checks = [];
+      const add = (id, owner, pass, detail = "") => checks.push({ id, owner, pass: !!pass, detail });
+      try {
+        await page.goto(`${BASE}/#/${key}`, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(({ key, label }) =>
+          document.querySelector(".content")?.getAttribute("data-view") === key
+          && document.querySelector(".crumb-screen")?.textContent?.trim() === label,
+          { key, label: s.label }, { timeout: 15000 });
+        await page.waitForTimeout(1400);
+        const m = await page.evaluate(({ width }) => {
+          const q = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+          const content = document.querySelector(".content");
+          const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
+          const headers = content ? q(".page-header", content) : [];
+          const chrome = (sel) => q(sel).filter((el) => !content?.contains(el));
+          const topbar = document.querySelector(".topbar");
+          const strip = document.querySelector(".gov-strip");
+          const tb = topbar?.getBoundingClientRect();
+          const rowItems = topbar ? q(".hamburger, .crumbs, .deal-chip, .topsearch, .topbar-triad, .notif-bell, .topbar-actor", topbar).filter(vis) : [];
+          // One row = every visible topbar item crosses a common horizontal line.
+          const rects = rowItems.map((e) => e.getBoundingClientRect());
+          const oneRow = rects.length === 0 || Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
+          return {
+            hash: location.hash,
+            crumb: document.querySelector(".crumb-screen")?.textContent?.trim() ?? null,
+            headers: headers.length,
+            h1: headers.map((h) => h.querySelector("h1")?.textContent?.trim() ?? null),
+            contentTop: content ? Math.round(content.getBoundingClientRect().top + window.scrollY) : null,
+            topbarH: tb ? Math.round(tb.height) : null,
+            topbarRows: oneRow ? 1 : 2,
+            shellOverflow: [topbar, strip].filter(Boolean).map((el) => ({ cls: el.className, sw: el.scrollWidth, cw: el.clientWidth, right: Math.round(el.getBoundingClientRect().right) }))
+              .filter((x) => x.right > innerWidth + 1 || (x.cls.includes("topbar") && x.sw > x.cw + 1)),
+            chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").filter((e) => !e.closest(".topbar-triad")).length,
+            contentMarks: content ? q(".badge.err, .badge.ai", content).length : 0,
+            aiInContent: content ? q(".gov-badge.ai", content).filter((e) => e.textContent?.trim() !== "AI").length : 0,
+            dealBar: (() => { const b = content?.querySelector(".deal-bar"); return b ? b.getAttribute("data-deal") : null; })(),
+            dealChip: !!document.querySelector(".topbar .deal-chip"),
+            width,
+          };
+        }, { width });
+
+        // F1 / F2
+        add("F1 shell-screen", "foundation", m.crumb === s.label, `crumb=${m.crumb}`);
+        const expectHash = `#/${key}${REF_IN_URL.has(s.context) ? `/${SAMPLE}` : ""}`;
+        add("F2 url-hash", "foundation", m.hash === expectHash || m.hash.startsWith(expectHash + "?"), `hash=${m.hash} expected=${expectHash}`);
+        if (width <= 640) add("F3 chrome-height", "foundation", m.contentTop != null && m.contentTop <= 120, `content top ${m.contentTop}px`);
+        if (width >= 1280) add("F4 topbar-one-row", "foundation", m.topbarRows <= 1 && (m.topbarH ?? 99) <= 72, `rows=${m.topbarRows} h=${m.topbarH}`);
+        add("F5 shell-overflow", "foundation", m.shellOverflow.length === 0, JSON.stringify(m.shellOverflow));
+        add("F6 shell-marks", "foundation", m.chromeMarks === 0, `${m.chromeMarks} err/ai badge(s) in the chrome`);
+        if (m.dealBar !== null) add("F7 deal-chip", "foundation", !m.dealChip, "topbar deal chip shown beside a .deal-bar");
+
+        // P1
+        add("P1 page-header", "page", m.headers === 1 && m.h1[0] === s.label, `headers=${m.headers} h1=${JSON.stringify(m.h1)}`);
+
+        // P2 — overflow with the clip disabled and the header InfoDot opened
+        await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }).catch(() => {});
+        const dot = await page.$(".content .page-header .info-dot");
+        if (dot) { await dot.click().catch(() => {}); await page.waitForTimeout(150); }
+        const ov = await page.evaluate(() => {
+          const content = document.querySelector(".content");
+          const iw = innerWidth;
+          const bad = [];
+          if (content) {
+            for (const el of content.querySelectorAll("*")) {
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 || r.right <= iw + 1) continue;
+              let p = el.parentElement, scrolled = false;
+              while (p && p !== content.parentElement) {
+                const ox = getComputedStyle(p).overflowX;
+                if (ox === "auto" || ox === "scroll" || ox === "hidden" || ox === "clip") { scrolled = true; break; }
+                p = p.parentElement;
+              }
+              if (!scrolled && getComputedStyle(el).position !== "fixed") {
+                bad.push(`${el.tagName.toLowerCase()}${el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".") : ""} right=${Math.round(r.right)}`);
+                if (bad.length >= 4) break;
+              }
+            }
+          }
+          return { sw: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth), iw, bad };
+        });
+        add("P2 overflow", "page", ov.sw <= ov.iw + 1 && ov.bad.length === 0, `scrollWidth ${ov.sw} vs ${ov.iw}${ov.bad.length ? " · " + ov.bad.join(" | ") : ""}`);
+        await page.keyboard.press("Escape").catch(() => {});
+
+        // P4 / P5 / P9
+        add("P4 marks", "page", m.contentMarks === 0, `${m.contentMarks} .badge.err/.badge.ai in .content`);
+        if (DEAL_CTX.has(s.context)) add("P5 deal-bar", "page", m.dealBar === SAMPLE, `deal-bar=${m.dealBar ?? "absent"}`);
+        if (PROVIDER_NONE) {
+          const allowed = key === "modelbuilder" ? 1 : 0;
+          add("P9 provider-none", "page", m.aiInContent <= allowed, `${m.aiInContent} AI chip(s) in .content on provider=none`);
+        }
+
+        // P6 / P7 / P8 — phone only
+        if (width <= 640) {
+          const ph = await page.evaluate(() => {
+            const content = document.querySelector(".content");
+            const out = { small: [], covered: [], coveredByShell: [], fixedWide: [] };
+            if (!content) return out;
+            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && r.bottom > 0 && r.top < innerHeight; };
+            const label = (el) => (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 30);
+            for (const el of content.querySelectorAll("button, a[href], [role=tab]")) {
+              if (!vis(el)) continue;
+              const r = el.getBoundingClientRect();
+              if (r.height < 40 && !el.closest(".dt-table, .table-scroll table, .xai-table, td, th, .entity-picker-menu, .dp-pop")) out.small.push(`${label(el)} (${Math.round(r.height)}px)`);
+              if (el.tagName === "BUTTON") {
+                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
+                const hit = document.elementFromPoint(cx, cy);
+                if (hit && hit !== el && !el.contains(hit)) {
+                  const shell = hit.closest(".copilot-fab, .copilot-dock, .topbar, .gov-strip, .toast");
+                  (shell ? out.coveredByShell : out.covered).push(`${label(el)} under ${hit.className || hit.tagName}`);
+                }
+              }
+            }
+            for (const el of content.querySelectorAll("input, select")) {
+              if (!vis(el) || el.closest(".table-scroll, .dt, .data-table, .dt-table-wrap")) continue;
+              const cs = getComputedStyle(el);
+              const inlineW = parseFloat(el.style.width) || parseFloat(el.style.minWidth) || 0;
+              const minW = parseFloat(cs.minWidth) || 0;
+              if ((el.style.width.endsWith("px") && inlineW > 160) || minW > 160) out.fixedWide.push(`${el.tagName.toLowerCase()} ${Math.max(inlineW, minW)}px`);
+            }
+            for (const k of Object.keys(out)) out[k] = out[k].slice(0, 5);
+            return out;
+          });
+          add("P6 tap-targets", "page", ph.small.length === 0, ph.small.join(" | "));
+          add("P7 not-covered", "page", ph.covered.length === 0, ph.covered.join(" | "));
+          add("F9 shell-covers", "foundation", ph.coveredByShell.length === 0, ph.coveredByShell.join(" | "));
+          add("P8 fixed-width", "page", ph.fixedWide.length === 0, ph.fixedWide.join(" | "));
+        }
+      } catch (e) {
+        add("F0 render", "foundation", false, `route did not render: ${String(e?.message || e).slice(0, 200)}`);
+      }
+      const mine = errors.slice(before);
+      const shellErr = mine.filter((e) => FOUNDATION_FILES.test(e.stack) || FOUNDATION_FILES.test(e.msg));
+      add("F8 errors-shell", "foundation", shellErr.length === 0, shellErr.map((e) => e.msg).join(" | ").slice(0, 300));
+      add("P3 errors", "page", mine.length === 0, mine.map((e) => (e.hard ? "[uncaught] " : "") + e.msg).join(" | ").slice(0, 300));
+      results.push({ route: key, width, checks });
+      const failed = checks.filter((c) => !c.pass);
+      const fF = failed.filter((c) => c.owner === "foundation").length, pF = failed.length - fF;
+      console.log(`${failed.length ? "FAIL" : "PASS"}  ${String(width).padStart(4)}  ${key.padEnd(22)} ${fF ? `foundation:${fF} ` : ""}${pF ? `page:${pF} ` : ""}${failed.map((c) => c.id.split(" ")[0]).join(",")}`);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+const all = results.flatMap((r) => r.checks.map((c) => ({ ...c, route: r.route, width: r.width })));
+const fail = all.filter((c) => !c.pass);
+const byId = {};
+for (const c of fail) byId[c.id] = (byId[c.id] || 0) + 1;
+const foundationFails = fail.filter((c) => c.owner === "foundation");
+const summary = {
+  base: BASE, gateway: GW, sample: SAMPLE, providerNone: PROVIDER_NONE, widths: WIDTHS, routes: ROUTES.length,
+  assertions: all.length, failed: fail.length, foundationFailed: foundationFails.length,
+  pageFailed: fail.length - foundationFails.length, failuresById: byId,
+};
+fs.writeFileSync(REPORT, JSON.stringify({ summary, results }, null, 2) + "\n");
+console.log(`\n================ UI CONTRACT SWEEP ================`);
+console.log(JSON.stringify(summary, null, 2));
+for (const c of foundationFails) console.log(`  [foundation] ${c.width} ${c.route} ${c.id}: ${c.detail}`);
+console.log(`report: ${REPORT}`);
+process.exit(FOUNDATION_ONLY ? (foundationFails.length ? 1 : 0) : (fail.length ? 1 : 0));

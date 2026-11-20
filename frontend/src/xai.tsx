@@ -197,7 +197,8 @@ function FactorTable({ factors, headers }: { factors: XaiFactor[]; headers?: Xai
   const shown = optional.filter((c) => factors.some((f) => hasVal(f[c.key] as React.ReactNode)));
   const anyTag = factors.some((f) => !!f.tag);
   return (
-    <div className="xai-table-wrap">
+    <div className="xai-table-wrap table-scroll">
+      {/* ui-contract: allow raw-table — the shared XAI factor grid (dynamic column set), inside its own scroll container */}
       <table className="xai-table">
         <thead>
           <tr>

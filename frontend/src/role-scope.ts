@@ -48,6 +48,7 @@ export const LEGACY_SCOPE_GROUPS: readonly string[] = ALL_GROUPS;
 export const SEE_ALL_ROLES = new Set<string>(["CRO", "BOARD_COMMITTEE", "ADMIN", "SUPER"]);
 
 /** Actors that always see everything regardless of role (the demo super-user). */
+// ui-contract: allow fabricated-actor — a scope policy constant, never sent as an actor
 export const SEE_ALL_ACTORS = new Set<string>(["demo.user"]);
 
 /** The resolved, effective scope for the acting identity. */

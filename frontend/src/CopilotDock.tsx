@@ -157,6 +157,7 @@ export default function CopilotDock({ reference }: { reference?: string }) {
       </div>
 
       <div className="copilot-dock-sub">
+        {/* ui-contract: allow govflow-lane — the copilot answer exposes no provenance flag; NOT STATED is the honest left half */}
         <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
         {reference
           ? <span className="cd-scope">scoped to <b className="mono">{reference}</b></span>

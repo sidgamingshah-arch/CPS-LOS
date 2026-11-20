@@ -7,8 +7,14 @@
  *   • master default — an admin-marked CODE_VALUE default is surfaced by the resolver (authored
  *     through the live gateway, maker-checker), which is what CodeSelect pre-selects on empty fields.
  *
+ * Navigation is by URL HASH (#/<view>), and every step waits until the shell shows THAT screen
+ * (breadcrumb = registry label, .content[data-view] = key; and, once a page unit has migrated the
+ * screen, its .page-header h1 = the label). The previous localStorage('helix.view') + reload method
+ * is a false pass now that the hash is the source of truth on load (critic correction 1): a reload
+ * keeps the hash, so every iteration would have re-rendered the first screen and still counted.
+ *
  * PREREQUISITES (run on demand — not a CI unit test): the full stack must be up (gateway :8080) and
- * the Vite UI served (:5173). Typical:
+ * the Vite UI served. Typical:
  *     HELIX_DATA_DIR=./data bash scripts/run-all.sh
  *     (cd frontend && npm run dev)            # or `npm run preview` against a build
  *     (cd frontend && npm run e2e:browser)
@@ -17,95 +23,83 @@
  * (default http://localhost:8080), E2E_ACTOR (default demo.user), E2E_SHOTS (screenshot dir).
  * Chromium is located from PLAYWRIGHT_BROWSERS_PATH (pre-installed) or Playwright's default.
  */
-import pw from "playwright-core";
 import fs from "fs";
 import os from "os";
 import path from "path";
-const { chromium } = pw;
+import { GW, registry, launch, login, gotoView } from "./e2e_common.mjs";
 
-const BASE = process.env.E2E_BASE_URL || "http://localhost:5173";
-const GW = process.env.E2E_GATEWAY_URL || "http://localhost:8080";
-const ACTOR = process.env.E2E_ACTOR || "demo.user";
 const SHOTS = process.env.E2E_SHOTS || path.join(os.tmpdir(), "helix-e2e-shots");
 fs.mkdirSync(SHOTS, { recursive: true });
 
-// Locate the pre-installed Chromium (PLAYWRIGHT_BROWSERS_PATH) or let Playwright resolve its own.
-function chromePath() {
-  const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  if (root && fs.existsSync(root)) {
-    for (const d of fs.readdirSync(root)) {
-      if (!d.startsWith("chromium")) continue;
-      for (const bin of [["chrome-linux", "chrome"], ["chrome-mac", "Chromium.app/Contents/MacOS/Chromium"], ["chrome-win", "chrome.exe"]]) {
-        const p = path.join(root, d, ...bin);
-        if (fs.existsSync(p)) return p;
-      }
-    }
-  }
-  return undefined; // fall back to Playwright's bundled resolution
-}
-
-// Core screens (helix.view keys) — dropdown-heavy + every R4 surface. Extend as needed.
-const VIEWS = [
-  ["dashboard", "Portfolio Dashboard"], ["home", "My Workspace"], ["counterparties", "Counterparties"],
-  ["groups", "Borrower Groups"], ["cpt", "Client Planning"], ["deals", "Deals"], ["structuring", "Deal Structuring"],
-  ["scf", "Supply-Chain Finance"], ["spreading", "Financial Spreading"], ["docintel", "Doc Intelligence"],
-  ["risklab", "Risk Lab"], ["risknotes", "Risk Notes"], ["projections", "Projections"], ["pricinglab", "Pricing Lab"],
-  ["cad", "CAD"], ["docgen", "Doc Generation"], ["creditproposal", "Credit Proposal"], ["covenants", "Covenants"],
-  ["committee", "Committee Room"], ["disbursement", "Disbursement"], ["drawingpower", "Drawing Power"],
-  ["monitoring", "Monitoring"], ["escrow", "Escrow"], ["customer360", "Customer-360"], ["mis", "MIS"],
-  ["reportbuilder", "Ad-hoc Reports"], ["masters", "Master Data"], ["borrowerprofilepolicy", "Borrower Profile Policy"],
-  ["modelbuilder", "Model Builder"], ["governance", "AI Governance"], ["audit", "Audit Trail"],
+// Core screens (view keys) — dropdown-heavy + every R4 surface. Labels come from the screen
+// registry (src/screens.ts), so a rename is asserted rather than silently drifting.
+const KEYS = [
+  "dashboard", "home", "counterparties", "groups", "cpt", "deals", "structuring", "scf", "spreading",
+  "docintel", "risklab", "risknotes", "projections", "pricinglab", "cad", "docgen", "creditproposal",
+  "covenants", "committee", "disbursement", "drawingpower", "monitoring", "escrow", "customer360", "mis",
+  "reportbuilder", "masters", "borrowerprofilepolicy", "modelbuilder", "governance", "audit",
 ];
+const LABEL = Object.fromEntries(registry().map((s) => [s.key, s.label]));
+const VIEWS = KEYS.map((k) => {
+  if (!LABEL[k]) throw new Error(`browser_smoke: ${k} is not in the screen registry`);
+  return [k, LABEL[k]];
+});
 
 const BENIGN = [/DevTools/i, /favicon/i, /ResizeObserver/i, /Download the React/i, /\[vite\]/i, /net::ERR_/i, /Failed to load resource/i, /manifest/i];
 const results = [];
 const ok = (n, c, d = "") => { results.push({ n, pass: !!c, d }); console.log(`${c ? "PASS" : "FAIL"}  ${n}${d ? "  — " + d : ""}`); };
+/** A page-unit label expectation: reported, never failing the smoke (the unit's own sweep fails it). */
+const warns = [];
+const warn = (n, c, d = "") => { if (!c) warns.push(n); console.log(`${c ? "PASS" : "WARN"}  ${n}${d ? "  — " + d : ""}`); };
 const errors = [];
 let screen = "boot";
 
-const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
-const page = await (await browser.newContext({ viewport: { width: 1460, height: 940 } })).newPage();
+const { browser, page } = await launch({ width: 1460, height: 940 });
 page.on("pageerror", (e) => errors.push({ screen, hard: true, msg: String(e && e.message || e) }));
 page.on("console", (m) => { if (m.type() !== "error") return; const t = m.text(); if (BENIGN.some((re) => re.test(t))) return; errors.push({ screen, hard: false, msg: t.slice(0, 200) }); });
 const shot = async (n) => { try { await page.screenshot({ path: path.join(SHOTS, `${n}.png`) }); } catch {} };
 
+/** The screen identity check every step uses: breadcrumb = label, and h1 = label once migrated. */
+const ownScreen = (info, label) => info.crumb === label && (info.h1.length === 0 || (info.h1.length === 1 && info.h1[0] === label));
+
 try {
   // Login (persona select defaults; pick E2E_ACTOR when security.mode === none).
   screen = "login";
-  await page.goto(BASE, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
-  try { await page.selectOption("select", ACTOR); } catch {}
-  await page.click('button:has-text("Sign in")');
-  await page.waitForSelector(".topbar", { timeout: 25000 });
+  await login(page);
   await page.waitForTimeout(900);
   ok("login → app shell renders", await page.locator(".topbar").count() > 0);
 
-  // Screen sweep — deterministic via localStorage view + reload (session survives reload).
+  // Screen sweep — hash navigation; each screenshot must show its OWN screen.
   let loaded = 0;
   for (const [key, label] of VIEWS) {
     screen = label;
     const before = errors.length;
     try {
-      await page.evaluate((v) => localStorage.setItem("helix.view", v), key);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await page.waitForSelector(".topbar", { timeout: 15000 });
+      const info = await gotoView(page, key, label);
       await page.waitForTimeout(600);
       await shot(`v-${key}`);
       const hard = errors.slice(before).filter((e) => e.hard);
-      ok(`screen: ${label}`, hard.length === 0, hard.map((e) => e.msg).join(" | ").slice(0, 200));
-      loaded++;
+      const own = ownScreen(info, label);
+      ok(`screen: ${label}`, hard.length === 0 && own,
+        [own ? "" : `shows crumb=${info.crumb} h1=${JSON.stringify(info.h1)}`, hard.map((e) => e.msg).join(" | ")].filter(Boolean).join(" · ").slice(0, 200));
+      if (own) loaded++;
     } catch (e) { ok(`screen: ${label}`, false, "render failed: " + (e.message || e).slice(0, 160)); }
   }
-  ok("sweep loaded every core screen", loaded === VIEWS.length, `${loaded}/${VIEWS.length}`);
+  ok("sweep loaded every core screen (each showing its own screen)", loaded === VIEWS.length, `${loaded}/${VIEWS.length}`);
 
   // Feature — RBI-only + auto-single on the New-counterparty jurisdiction dropdown.
   screen = "create-modal";
   try {
-    await page.evaluate(() => localStorage.setItem("helix.view", "counterparties"));
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar", { timeout: 15000 });
+    const info = await gotoView(page, "counterparties", LABEL.counterparties);
     await page.waitForTimeout(700);
-    await page.click('button:has-text("+ New")', { timeout: 10000 });
+    ok("create-modal: on the Counterparties screen before clicking", ownScreen(info, LABEL.counterparties),
+      `crumb=${info.crumb} h1=${JSON.stringify(info.h1)}`);
+    // Contract §0.4 / §11: the full-create button reads "+ New counterparty" (ASCII +). Until the
+    // counterparty-onboarding unit renames it, the legacy "New counterparty" still opens the modal —
+    // reported as a page-unit WARN, so the modal flow itself is still exercised.
+    const plusNew = await page.locator('button:has-text("+ New counterparty")').count();
+    warn("create-modal: full-create button reads '+ New counterparty' (counterparty-onboarding)", plusNew > 0);
+    await page.click(plusNew > 0 ? 'button:has-text("+ New counterparty")' : 'button:has-text("New counterparty")', { timeout: 10000 });
     await page.waitForSelector("text=New counterparty", { timeout: 8000 });
     await page.waitForTimeout(500);
     await shot("feat-create-modal");
@@ -118,17 +112,17 @@ try {
       ok("RBI-only: CBUAE hidden from onboarding", !jur.options.some((o) => /CBUAE/i.test(o)));
       ok("auto-single: lone option auto-selected (IN-RBI)", /IN-RBI/i.test(jur.value) && jur.options.length === 1, `value=${jur.value} n=${jur.options.length}`);
     }
+    await page.keyboard.press("Escape").catch(() => {});
   } catch (e) { ok("create-modal flow", false, (e.message || String(e)).slice(0, 160)); }
 
   // Feature — Borrower Profile Policy editor renders its field grid.
   screen = "policy-editor";
   try {
-    await page.evaluate(() => localStorage.setItem("helix.view", "borrowerprofilepolicy"));
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar", { timeout: 15000 });
+    const info = await gotoView(page, "borrowerprofilepolicy", LABEL.borrowerprofilepolicy);
     await page.waitForTimeout(800);
     await shot("feat-policy-editor");
-    const t = await page.evaluate(() => document.body.innerText);
+    const t = await page.evaluate(() => document.querySelector(".content")?.innerText || "");
+    ok("policy editor: on its own screen", ownScreen(info, LABEL.borrowerprofilepolicy), `crumb=${info.crumb}`);
     ok("policy editor: Mandatory/Hidden field grid renders", /Mandatory/i.test(t) && /Hidden/i.test(t));
   } catch (e) { ok("policy-editor flow", false, (e.message || String(e)).slice(0, 160)); }
 
@@ -152,7 +146,8 @@ try {
   const hard = errors.filter((e) => e.hard), soft = errors.filter((e) => !e.hard);
   const passed = results.filter((r) => r.pass).length, failed = results.filter((r) => !r.pass).length;
   console.log(`\n================ SUMMARY ================`);
-  console.log(`checks: ${passed} passed, ${failed} failed`);
+  console.log(`checks: ${passed} passed, ${failed} failed, ${warns.length} page-unit warning(s)`);
+  warns.forEach((w) => console.log(`  [WARN] ${w}`));
   console.log(`uncaught page errors: ${hard.length}`);
   hard.forEach((e) => console.log(`  [UNCAUGHT] ${e.screen}: ${e.msg}`));
   console.log(`non-benign console errors: ${soft.length}`);

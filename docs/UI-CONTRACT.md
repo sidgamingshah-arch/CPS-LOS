@@ -1,6 +1,8 @@
 # Helix UI consistency contract — v1 (seamless across modules)
 
-Binding on every unit of the "UI seamless across modules" workstream. The **foundation unit lands first**; page units code only against the foundation APIs (§16 of this contract, mirrored in `foundationUnit.newPrimitives`) and never against another page unit's files. The thesis the UI must make visible and *true* on every screen: **AI where it helps · Humans where regulation demands · Deterministic figures throughout.**
+Binding on every unit of the "UI seamless across modules" workstream. The **foundation unit lands first**; page units code only against the foundation APIs (§16 of this contract — the APIs **as landed**, which supersede `foundationUnit.newPrimitives` in the plan where they differ) and never against another page unit's files. The thesis the UI must make visible and *true* on every screen: **AI where it helps · Humans where regulation demands · Deterministic figures throughout.**
+
+> **Revision note (foundation landing).** This text incorporates the 35 critic corrections at the end of `docs/UI-REDESIGN-PLAN.md` wherever they change a rule here (they are marked "critic N"). Where the plan and this contract still disagree, **this contract wins**.
 
 Evidence references are `File.tsx:line` from the four page audits, the backend-surface map, and the visual sweep (75 routes × 1440/390 px, deal HLX-2026-E9PWYQ). Counts are from a grep over `frontend/src/pages` at contract time: 72 native `prompt/confirm` calls in 36 files, 174 raw `<table>`s in 64 files, 83 swallowed reads (`.catch(() => …)`) in 32 files, 19 `Badge kind="ai"` in 12 files, 15 `className="stack"` in 13 files, 10 `dangerouslySetInnerHTML` in 9 files, 24 pages seeding a local deal state from `ctx.ref`, 1,074 inline `style={{}}`.
 
@@ -10,11 +12,11 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
 1. `cd frontend && npm run build` (tsc -b + vite build) passes.
 2. `node scripts/ui-contract-lint.mjs --strict <owned files>` exits 0 (rules in §15). An exception must be written on the line (or line above) as `// ui-contract: allow <rule> — <reason>` (JSX: `{/* ui-contract: allow <rule> — <reason> */}`).
-3. `node e2e/ui_contract_sweep.mjs --routes=<owned route keys>` passes at 1440×900 and 390×844 (assertions in §15).
-4. `npm run e2e:browser` (existing smoke) passes. It clicks `button:has-text("+ New")` on Counterparties, so the full-create button must read `+ New counterparty`.
+3. `node e2e/ui_contract_sweep.mjs --routes=<owned route keys>` passes at 1440×900 and 390×844 (assertions in §15). Run `node e2e/contract_fixtures.mjs` first when an acceptance item needs a fixture subject (critic 32).
+4. `npm run e2e:browser` (existing smoke) passes. It navigates by URL hash and asserts every screenshot shows its own screen (critic 1). On Counterparties the full-create button must read `+ New counterparty` (until it does, the smoke reports a page-unit WARN).
 5. No backend file changes in any page unit. Nothing in the figure path changes, so `scripts/e2e_smoke.py` is untouched and must stay green. If an endpoint lacks a flag the UI needs, render the honest third state (§3.2) and record a backend follow-up; do not invent the flag.
 6. Every write passes `ctx.actor`. There are no literal actor strings, no canned payload text and no `window.prompt/confirm`. Every 403 renders as a governance refusal (§6).
-7. Inline-style count in owned files does not rise, and no colour-bearing inline style remains (§10).
+7. Inline-style count in owned files does not rise above `frontend/scripts/inline-style-baseline.json` (`--strict` enforces it; `node scripts/ui-contract-lint.mjs --inline-styles <files>` reports before/after), and no colour-bearing inline style remains (§10, critic 30).
 
 ---
 
@@ -26,11 +28,11 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 - 1.1 Every routed screen renders exactly one `<PageHeader>` as the first child of its root `<div className="grid">`. Panels mounted inside another screen (FinExtractPanel, AiCamMemoPanel, RatingExplainPanel, PdCalibrationImport) render none.
 - 1.2 **Title** = the screen registry label (`screens.ts`). A page passes `title` only for a sub-view. **No Card may restate the title or purpose.** Delete the intro Cards named above; their controls move into the header's context or actions slot.
 - 1.3 **Purpose** is one line (≤ 140 chars) from the registry. Longer explanatory copy goes in the registry `info` and renders as the header's single InfoDot. The topbar carries no InfoDot.
-- 1.4 **Lanes.** The page declares which governance lanes it carries: `lanes={["ai"|"human"|"det"|"source"]}`. Declare `ai` only where a model-capable output is hosted, and pass `aiCapability="<key>"` so the chip reads **AI · OFF** when governance has switched it off. Per-object truth still comes from the object chips (§3).
+- 1.4 **Lanes.** The page declares which governance lanes it carries: `lanes={["ai"|"human"|"det"|"source"]}`. Declare `ai` only where a model-capable output is hosted, and pass `aiCapability="<key>"` (defaults to the registry's). The AI lane chip is truthful about the deployment (critic 20): **AI · ADVISORY** only while a model provider is live; **MODEL-CAPABLE · NO PROVIDER** (neutral) on the shipped `provider: none`; **AI · OFF** (neutral) when governance has switched the capability off. The shell reads the provider once into `ctx.llmProvider`. Per-object truth still comes from the object chips (§3).
 - 1.5 **Context row.** `context="deal"` renders the DealContextBar (§2). `context="counterparty"` renders the CounterpartyContextBar. A record-scoped page passes its labelled `EntityPicker` as the context node. Book and config screens pass nothing, or a jurisdiction or type picker.
-- 1.6 **Actions.** At most two primary Buttons. The rest are `ghost`/`subtle`. Book-wide or governance actions go here, never in a Card right slot (the four "Generate" buttons on IntegrationHub.tsx:307 and Exports.tsx:252 are the bad cases).
+- 1.6 **Actions.** At most two primary Buttons — a "primary" Button is a `Button` with **no `kind`** (critic 17); lint `header-actions` counts them in the `actions` slot. The rest are `ghost`/`subtle`. Book-wide or governance actions go here, never in a Card right slot (the four "Generate" buttons on IntegrationHub.tsx:307 and Exports.tsx:252 are the bad cases).
 - 1.7 **Banner variant** (dark hero) only on `risklab`, `pricinglab` and `cockpit`, per CLAUDE.md ("gov-banner … used at the top of Risk Lab and Pricing Lab. Use sparingly"). Cockpit's `.dc-hero` merges into it. All other gov-banners are removed: Groups, CPT, Copilot, RAROC Cases, Risk Notes, Rating Questionnaire, Rating Modifiers, Governance, LLM Config, Projections, Workflow Tracker, ICR, Report Builder, Model Builder and Formula Builder.
-- 1.8 **Topbar** (foundation). A single-line breadcrumb `Group › Screen` and a compact active-deal chip (one line, ellipsised, shown only when the screen is not deal-scoped). Then the search launcher, the compact governance triad (kept per CLAUDE.md chrome; hidden ≤ 640 px, where the GovernanceStrip and the page lanes carry it), the bell, and the identity cluster ("Signed in as <actor>", roles, RBAC posture chip, Logout). Budget: one row ≥ 1280 px; ≤ 120 px of chrome above content at 390 px.
+- 1.8 **Topbar** (foundation). A single-line breadcrumb `Group › Screen` and a compact active-deal chip (one line, ellipsised, shown only while **no DealContextBar is mounted** — critic 13). Then the search launcher, the compact governance triad (kept per CLAUDE.md chrome; its labels shorten below 1500 px and it hides ≤ 640 px, where the GovernanceStrip and the page lanes carry it), the bell, and the identity cluster ("Signed in as <actor>", roles, the neutral RBAC posture chip, Logout). To hold the budget the search label hides below 1600 px, the role chips move into the identity tooltip below 1500 px, and on a phone the identity moves into the navigation drawer (Logout stays). Budget: one row ≥ 1280 px; ≤ 120 px of chrome above content at 390 px.
 - 1.9 **Layout.** The root is `.grid` (16 px gap) or `.stack`. Sections are Cards. **No Card inside a Card**; use `Panel` (seen on CreditProposal.tsx:245 to Commentary.tsx:108, four levels deep, and Covenants.tsx:98). Stat rows use `StatGrid`.
 - 1.10 **Not found.** An unknown view renders a NotFound screen. It never falls back to "Deal Workspace".
 
@@ -47,11 +49,11 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
 **Rules.**
 - 2.1 **`ctx.ref` is the single active deal.** Pages read it only through `useDeal()` / `<RequireDeal>`. They change it only through `ctx.setDeal(ref)`, which keeps the view, updates the topbar and URL, and records it in recent deals. Local `useState` seeded from `ctx.ref` is forbidden (lint `no-local-ref-state`).
-- 2.2 **One deal picker.** On deal-scoped screens `PageHeader context="deal"` renders the DealContextBar: an EntityPicker labelled **Deal**, options `HLX-2026-XXXXXX · <Counterparty> · <STATUS>` with recent deals first. Beside it go deal facts (counterparty, StatusChip, `fmt.money(amount, currency)`) and links **Deal Workspace →** and **Customer-360**. A screen that works only on some deals passes `dealFilter` plus `dealFilterLabel`. If the active deal is not eligible, the bar says so ("HLX-… is PENDING_APPROVAL — this screen works on approved deals") and the body shows `RequireDeal`'s empty state. **The active deal is never silently replaced**, and never auto-selects the first deal in the list (Groups.tsx:42, Cpt.tsx:36, WorkflowTracker.tsx:66).
+- 2.2 **One deal picker.** On deal-scoped screens `PageHeader context="deal"` renders the DealContextBar: an EntityPicker labelled **Deal**, options `HLX-2026-XXXXXX · <Counterparty> · <STATUS>` with recent deals first. Beside it go deal facts (counterparty, StatusChip, `fmt.money(amount, currency)`) and links **Deal Workspace →** and **Customer-360**. A screen that works only on some deals passes `dealFilter` plus `dealFilterLabel` — and uses the **shared predicates only** (critic 15): `isSanctionedDeal` / `SANCTIONED_LABEL` ("approved deals": APPROVED, CONDITIONALLY_APPROVED, DISBURSED) for CAD, Disbursement and Drawing Power; `useSyndicatedDeals().filter` / `SYNDICATED_LABEL` for Syndication and Syndication IM. If the active deal is not eligible, the bar says so ("HLX-… is PENDING APPROVAL — this screen works on approved deals") and the body shows `RequireDeal`'s empty state. **The active deal is never silently replaced**, and never auto-selects the first deal in the list (Groups.tsx:42, Cpt.tsx:36, WorkflowTracker.tsx:66). The deal list is session-cached; `reloadDeals()` invalidates it after a create, and `setDeal(ref)` for an unknown ref refetches (critic 35).
 - 2.3 **Counterparty context.** `ctx.cp` holds a counterparty reference. It is explicit, or derived from the active deal's `counterpartyRef`. Counterparty-scoped screens use `PageHeader context="counterparty"` (CounterpartyContextBar) and `useCounterparty()`. These are Counterparties, Cpt, Source Feeds, Limits (CIF = reference), Collateral Journey and SCF anchors. Choosing a counterparty on Counterparties carries it to CPT, Limits, Source Feeds, Collateral Journey and IP Notes.
 - 2.4 **Record-scoped screens.** Where records belong to a deal (CAD case, Perfection case, Execution package, Annexure, Banking ASR, Risk Note, Syndication IM, workflow instance), the header carries the DealContextBar and the body lists that deal's records, with Tabs **This deal | All open** (the inbox). Clicking a row in "All open" calls `ctx.setDeal` and selects the record. The deal's single record auto-selects. Where records are not deal-owned (IP note, SCF programme, ICR review, SRM review, monitoring artifact, escrow account, RAROC case, noting, casework task), the header carries a **labelled** EntityPicker. Its list is pre-filtered to the active deal or counterparty when one exists ("Showing records for HLX-… · Show all"), and the record's subject renders as a `SubjectLink`.
 - 2.5 **Filters have their own channel.** Use `nav(view, undefined, { filter })` → `ctx.filter` → `useFilter()`. Formats are `all` or `<dim>:<value>`; Exposures dims are `stage|segment|grade|jurisdiction|status|name|counterparty`, and Deals accepts `counterparty:<ref>`. A filter never touches `ctx.ref`. Foundation adds a permanent guard: any `nav(v, "all" | "<word>:<x>")` is rerouted to `opts.filter` with a console warning, and a stored `helix.ref` in that shape is discarded on boot.
-- 2.6 **Focus has its own channel.** `nav(view, deal?, { focus: "<kind>:<id>" })` → `useFocus(kind)` consumes it once to preselect a record, tab or section. Canonical kinds:
+- 2.6 **Focus has its own channel.** `nav(view, deal?, { focus: "<kind>:<id>" })` → `useFocus(kind)` returns the text **after the first `<kind>:`** (so `subject:Application:HLX-…` yields `Application:HLX-…`) and consumes it once to preselect a record, tab or section (critic 12). A focused record that belongs to another deal: call `ctx.setDeal(record's deal)` first, then select it — **focus wins over auto-select**. An unknown id renders `Notice warn` "Record <id> not found". Canonical kinds:
 
   | screen | focus kinds |
   |---|---|
@@ -73,12 +75,12 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
   | casework / workflowtracker | `task:<id>`, `queue:<key>` / `stage:<key>` |
   | masters | `type:<MASTER_TYPE>`, `record:<id>` |
   | governance | `capability:<key>` |
-  | audit | `subject:<type>:<id>` |
+  | audit | `subject:<StoredType>:<id>` — the stored PascalCase type, e.g. `subject:Application:HLX-…` (critic 11) |
   | exports / reportbuilder / notifications | `batch:<id>` / `definition:<id>` / `message:<id>` |
   | home | `query:<ref>` |
 
-- 2.7 **Deep links.** The URL hash is the source of truth on load: `#/<view>[/<dealRef>][?filter=…&focus=…&cp=…]`. It overrides localStorage and is kept in sync (push on view change so Back works, replace on deal change within a view). The deal segment is written for deal- and record-scoped screens. Book screens keep `ctx.ref` in memory but omit it from the URL. `#/portal?token=…`, or the legacy `?token=`, renders the counterparty portal in an external shell with no Login, sidebar, topbar, copilot dock or internal identity (Portal.tsx:17-28, App.tsx:597).
-- 2.8 **Preservation.** Sidebar navigation keeps `ctx.ref` and `ctx.cp`. Moving between deal-scoped modules shows the same deal in every DealContextBar, and the topbar chip is hidden while a DealContextBar is visible.
+- 2.7 **Deep links.** The URL hash is the source of truth on load: `#/<view>[/<dealRef>][?filter=…&focus=…&cp=…]`. It overrides localStorage and is kept in sync (push on view change so Back works, replace on deal change within a view). The deal segment is written for deal-, record-deal- and record-scoped screens; `cp` only on counterparty screens. Book screens keep `ctx.ref` in memory but omit it from the URL. An unknown view renders NotFound and keeps its key in the URL. **Login and logout** (critic 2): signing in applies a role's landing only when no hash route was opened or the hash view is outside the role's scope; logout clears the hash (`history.replaceState`) before reloading, and drops recent deals and the active counterparty. `#/portal?token=…`, or the legacy `?token=`, renders the counterparty portal in an **external shell** with no Login, sidebar, topbar, copilot dock or internal identity (Portal.tsx:17-28). The external shell never installs the internal Bearer token, and `portal.*` API calls send **neither Authorization nor X-Actor**, even when a `helix.token` exists in localStorage (critic 3). The shell passes the parsed token as `<Portal external token=…>` and also keeps it in the legacy `?token=` form until the overview-book unit drops Portal's own URL parsing.
+- 2.8 **Preservation.** Sidebar navigation keeps `ctx.ref` and `ctx.cp`. Moving between deal-scoped modules shows the same deal in every DealContextBar, and the topbar chip is hidden **while a DealContextBar is mounted** (it registers itself; record screens without a deal bar keep the chip — critic 13).
 - 2.9 **Book scope.** Book screens (Dashboard, Book MIS, Exposures, reports, exports) have no deal bar. Regime-specific inputs are pickers fed from config, never hard-coded: `IN-RBI` (Dashboard.tsx:9,16; Mis.tsx:25,251; RulePacks.tsx:15; ModelBuilder.tsx:772), `MID_CORPORATE` (Dashboard.tsx:12), `₹` and the grade/authority ladders (ApprovalRules.tsx:23-36).
 
 ---
@@ -116,7 +118,10 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 | Covenant extraction / certificate assessment | `extractedBy` / `assessedBy` (`ai:` vs `engine:` prefix → `provenanceFromActor`) |
 | Group identification / group insights | `llmDrafted` / `narrativeLlmDrafted` |
 | CPT | `generatedBy` |
-| Screening rationale | `rationaleSource === "AI"` |
+| Screening rationale | `rationaleSource` (critic 22): `AI` → `ProvenanceBadge(true)`; `EXTERNAL` → `SourceBadge source="SCREENING VENDOR"`; `HUMAN` → `HumanBadge "HUMAN RATIONALE"`; `NONE` → `StatusChip "AWAITING RATIONALE"`. Never the boolean form. |
+| Collateral extraction | `provenanceFromActor(extractedBy)` (`ai:collateral-extraction` vs `engine:collateral-extraction`) on the CollateralIntelBlock and Collateral Journey extraction rows (critic 23) |
+| Language normalise / translate | `llmDrafted`; the Doc Intelligence headings bind to it (critic 23) |
+| UBO resolution | no response flag → NOT STATED (backend follow-up: expose UboService's llmDrafted) (critic 23) |
 | RAG / macro narrative | `llmDrafted` (band, score and PD deltas are deterministic) |
 | Pricing optimiser | narrative `llmDrafted` (scenario choice is deterministic goal-seek) |
 | Rating explanation | `aiDrafted` (factors and counterfactuals are deterministic) |
@@ -135,9 +140,9 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
 **3.5 Overlay beside record.** Wherever an advisory output sits next to the figure it could have moved, use `GovSplit`. Set `modelDrafted`, or `advisoryLane`, for the left pane, and put the figure of record with `Unchanged` on the right. Allowed `Unchanged` labels: `UNCHANGED`, `PRESERVED`, `PRICING OF RECORD · PRESERVED`, `OF RECORD · UNCHANGED`, `SOURCE DOCUMENT · UNCHANGED`. Everything else uses a StatusChip or a DeterministicBadge (e.g. `QUOTED · NOT RECOMPUTED`). Hand-built gov-split markup (RatingModifiers.tsx:198, PdCalibrationImport.tsx:254) is replaced by GovSplit with `advisoryLane`.
 
-**3.6 GovFlow** must pass `lane` ("ai" | "deterministic" | "human" | "source") or `modelDrafted`. The foundation default becomes NOT STATED, so a bare call no longer asserts AI. Use one flow per capability across screens, so Copilot page and dock read the same: "CREDIT INTEL ANSWERS → HUMAN ACTS" (Copilot.tsx:26 vs CopilotDock.tsx:157).
+**3.6 GovFlow** must pass `lane` or `modelDrafted`. Every lane prop uses ONE vocabulary — `"ai" | "human" | "det" | "source"` (critic 17); `"deterministic"` is accepted as a deprecated alias of `"det"` and flagged by the lint. The foundation default is NOT STATED: a bare call renders "<label> · PROVENANCE NOT STATED" on its left half and never asserts AI. `modelDrafted` (the run's own flag) wins over `lane`. Use one flow per capability across screens, so Copilot page and dock read the same: "CREDIT INTEL ANSWERS → HUMAN ACTS" (exported as `CREDIT_INTEL_FLOW` from CopilotPanel.tsx; lane not stated, because the copilot answer carries no provenance flag).
 
-**3.7 AI off-switch.** Every AI control checks `useAiCapability(key)` and hides, or renders disabled with "AI capability <key> is switched off — see AI Governance", when the capability is off. This covers Annexures draft (242), Covenants intelligence (`covenant-intel`), Doc-intel, Commentary, the Copilot links on RoleDashboard (95, 381) and QuickLinks. `NavLink` hides screens the user cannot open (AI-gated or out of role scope). Approving a toggle on AI Governance calls `ctx.refreshAi()`, so the claim "live immediately" (Governance.tsx:59) becomes true.
+**3.7 AI off-switch.** Every AI control checks `useAiCapability(key)` and hides, or renders disabled with "AI capability <key> is switched off — see AI Governance", when the capability is off. This covers Covenants intelligence (`covenant-intel`), Doc-intel, Commentary, the Copilot links on RoleDashboard (95, 381) and QuickLinks. Capability keys come from `CAPABILITY_CONTROLS` in `screens.ts` (keys of AiCapability.java: doc-intel, collateral-intel, rag-overlay, macro-impact, pricing-optimiser, pricing-exception, commentary, covenant-intel, cpt, group-suggest, copilot, model-scoring, financial-extraction, monte-carlo-projection, cad-doc-ai); each unit names its key explicitly (critic 19). Annexures' draft is client-gated on `commentary` only with the comment "client-side only — server does not enforce" (backend follow-up: an ANNEXURE capability). When `financial-extraction` or `model-scoring` is off, the module shows its built-in fallback and keeps the adopt / confirm gates. **`canOpen` / `NavLink` hide only a WHOLLY-AI screen** (Credit Intel) when its capability is off, plus screens outside the role scope (critic 18): Risk Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates and figures of record, so they and every link to them stay reachable with only their AI controls disabled. Approving a toggle on AI Governance calls `ctx.refreshAi()`, so the claim "live immediately" (Governance.tsx:59) becomes true.
 
 ---
 
@@ -152,9 +157,10 @@ Owner instruction: FinExtract, Auto-scoring and AI CAM are inherent parts of CPS
   - online: `Badge ok` "<MODULE> · ONLINE"
   - offline: `Badge warn` "<MODULE> OFFLINE · BUILT-IN FALLBACK"
   - status unknown: neutral "<MODULE> STATUS UNKNOWN"
+  - `status.clientCallsAModel === false` adds a neutral "MODULE CLIENT · SCRIPTED · NO MODEL" chip (critic 16; RiskLab.tsx:1388)
 
   This replaces "MODULE ONLINE" (FinExtractPanel:96), "AI CAM ONLINE" (AiCamMemoPanel:71) and "AUTO-SCORING ONLINE" (RiskLab:1386).
-- 4.3 **Flow.** Use `ModuleFlow module verb modelCalled human note`, which renders GovFlow with "<MODULE> <VERB> · MODEL CALLED" or "<MODULE> <VERB> · NO MODEL CALLED" from the run's own flag. Before a run is READY, no lane is asserted; the status chip shows alone. This replaces the ad-hoc labels "· MODEL-MAPPED / RULE-MAPPED", "· MODEL / OFFLINE COMPOSER" and "· MODEL-ASSESSED".
+- 4.3 **Flow.** Use `ModuleFlow module verb modelCalled human note`, which renders GovFlow with "<MODULE> <VERB> · MODEL CALLED" or "<MODULE> <VERB> · NO MODEL CALLED" from the run's own flag. Before a run is READY (`modelCalled` undefined) ModuleFlow returns **null** and the status chip shows alone; `modelCalled === null` renders the NOT STATED left half (critic 16). This replaces the ad-hoc labels "· MODEL-MAPPED / RULE-MAPPED", "· MODEL / OFFLINE COMPOSER" and "· MODEL-ASSESSED".
 - 4.4 **Offline fallback is labelled the same everywhere.**
   - Action label: "Use built-in <noun> (offline fallback)". Spreading.tsx:130 "Populate from built-in extraction (fallback)" becomes "Use built-in extraction (offline fallback)". AI CAM keeps "Use built-in drafter (offline fallback)".
   - Every object the fallback produced carries `FallbackBadge` ("BUILT-IN FALLBACK · NO MODEL") wherever it is shown: spread version, commentary entry, Auto-scoring row (the per-question built-in heuristic recommendation), and a hand-authored PD pack after an import.
@@ -177,13 +183,13 @@ Owner instruction: FinExtract, Auto-scoring and AI CAM are inherent parts of CPS
 
 | tone | statuses |
 |---|---|
-| ok | APPROVED, CONFIRMED, VERIFIED, DECIDED, AUTHORIZED, ACCEPTED, ADOPTED, APPLIED, COMPLIED, CLEARED, RELEASED, SIGNED, RECEIVED, COMPLETED, DONE, PASS, PASSED, AGREES, COMPLIANT, CURED, SETTLED, FINAL, FINALISED, CONVERTED, ACTIVE, LIVE, ENABLED, ONLINE, ELIGIBLE, SATISFIED, RECONCILES, FULLY_SEARCHED, MEETS_HURDLE, WITHIN_DP, STANDARD, STAGE_1, OK, STRONG, ADDED |
-| warn | PENDING, PENDING_APPROVAL, PENDING_L1, PENDING_L2, PENDING_CONFIRMATION, SUBMITTED, REVIEWED, PROPOSED, IN_REVIEW, AWAITING, OPEN, DUE, DUE_SOON, ESCALATED, RE_KYC_DUE, STAGE_2, CONDITIONAL_APPROVE, REFER, DEFERRED, WAIVED, EXCEPTION_GRANTED, PARTIAL, PARTIALLY_SEARCHED, NOT_SEARCHED, ASSUMED_REGISTRABLE, SENT, CIRCULATED, WARNING, WARN, WATCH, STALE, DISAGREES, DIFFERS, CHANGED, OFFLINE, HIGH, MAJOR |
+| ok | APPROVED, CONFIRMED, VERIFIED, DECIDED, AUTHORIZED, ACCEPTED, ADOPTED, APPLIED, COMPLIED, CLEARED, RELEASED, SIGNED, RECEIVED, COMPLETED, DONE, PASS, PASSED, AGREES, COMPLIANT, CURED, SETTLED, FINAL, FINALISED, CONVERTED, ACTIVE, LIVE, ENABLED, ONLINE, ELIGIBLE, SATISFIED, RECONCILES, FULLY_SEARCHED, MEETS_HURDLE, WITHIN_DP, STANDARD, STAGE_1, OK, STRONG, ADDED, DISBURSED |
+| warn | PENDING, PENDING_APPROVAL, PENDING_L1, PENDING_L2, PENDING_CONFIRMATION, SUBMITTED, REVIEWED, PROPOSED, IN_REVIEW, AWAITING, OPEN, DUE, DUE_SOON, ESCALATED, RE_KYC_DUE, STAGE_2, CONDITIONAL_APPROVE, REFER, DEFERRED, WAIVED, EXCEPTION_GRANTED, PARTIAL, PARTIALLY_SEARCHED, NOT_SEARCHED, ASSUMED_REGISTRABLE, SENT, CIRCULATED, WARNING, WARN, WATCH, STALE, DISAGREES, DIFFERS, CHANGED, OFFLINE, HIGH, MAJOR, CONDITIONALLY_APPROVED, LEGAL, NOT_ENQUEUED, UNMAPPED |
 | bad | REJECTED, DECLINED, DECLINE, FAILED, FAIL, BREACH, BREACHED, OVERDUE, EXPIRED, BLOCKED, FROZEN, SHORTFALL, BELOW_HURDLE, CONFLICTED, WRITTEN_OFF, NPA, STAGE_3, SEVERE, CRITICAL, LOSS, EXIT, REMOVED, INSECURE, NOT_ELIGIBLE, DOES_NOT_RECONCILE, UNREACHABLE |
-| info | DRAFT, NEW, RUNNING, DRAFTING, READY, PRICED, RECORDED, IN_PROGRESS, SCHEDULED, SUGGESTED, EXTRACTED, PREVIEW, UNLOCKED, MEDIUM, MINOR, INFO |
+| info | DRAFT, NEW, RUNNING, DRAFTING, READY, PRICED, RECORDED, IN_PROGRESS, SCHEDULED, SUGGESTED, EXTRACTED, PREVIEW, UNLOCKED, MEDIUM, MINOR, INFO, INTAKE, SPREADING, RATING, CAPITAL, PRICING, RESTRUCTURED, ACKNOWLEDGED, SOLO |
 | neutral | WITHDRAWN, SUPERSEDED, CANCELLED, CLOSED, ARCHIVED, SKIPPED, NOT_APPLICABLE, NOT_CONFIGURED, NOT_IMPORTED, UNCHANGED, DISMISSED, OPTIONAL, DISABLED, UNKNOWN, NONE, DEFAULT, LOW |
 
-The severity scale is CRITICAL/SEVERE → bad, HIGH/MAJOR → warn, MEDIUM/MINOR → info, LOW → neutral; a LOW priority is never green. **DRAFT is never purple.** Grades use `GradeBadge` only (Exports.tsx:47 duplicates it). `Badge kind="err"` and `Badge kind="ai"` are lint errors.
+The severity scale is CRITICAL/SEVERE → bad, HIGH/MAJOR → warn, MEDIUM/MINOR → info, LOW → neutral; a LOW priority is never green. An **unknown status renders neutral** (never info) and warns once in dev (critic 14); `.badge.neutral` is plain grey, and `StatusChip`'s `tone` is `"ok" | "warn" | "bad" | "info" | "neutral"`. **DRAFT is never purple.** Grades use `GradeBadge` only (Exports.tsx:47 duplicates it). `Badge kind="err"` and `Badge kind="ai"` are lint errors.
 
 ---
 
@@ -225,7 +231,7 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 - Copy still tells users to "switch the actor selector": Governance:37,98, Copilot:31, Spreading:165, DealWorkspace:296,1400.
 
 **Rules.**
-- 7.1 Every write runs through `useAction().run(fn, {success, reload, confirm?})` and passes `ctx.actor`. No literal actor; never a typed voter or "claimed" role. Where an API needs a role, it comes from the server (`requiredAuthority`) or a Select limited to `ctx.roles`.
+- 7.1 Every write runs through `useAction().run((input) => api.write(…, input?.reason, ctx.actor), {success, reload, confirm?})` and passes `ctx.actor`. With `confirm`, the dialog opens first; **Cancel never issues a request**, and the confirm values (`input`) are the only source of reason / note / amount fields (critic 8). No literal actor; never a typed voter or "claimed" role. Where an API needs a role, it comes from the server (`requiredAuthority`) or a Select limited to `ctx.roles`. Role gates use real roles: "ops" means ADMIN or any role ending in `_OPS` (`isOpsRole`, critic 33); "within my authority" uses `meetsAuthority(ctx.roles, requiredAuthority)` (critic 35).
 - 7.2 **Confirm before:**
   - any decision, approval, sign-off or vote
   - any write that changes a figure, record or limit of record (amendment approve, limit release, utilise/release, freeze, drawdown authorise/release, write-off, revaluation apply)
@@ -233,13 +239,14 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
   - any destructive act (remove, withdraw, reverse, cancel, reject)
   - any governance switch (AI toggle, LLM provider save)
 
-  Use `useConfirm()` (dialog; Cancel → no request). Drafts, advisory generation, idempotent exports and reads need no confirm.
+  Use `useConfirm()` (dialog; Cancel → `null` → no request). Drafts, advisory generation, idempotent exports and reads need no confirm. `AskSpec.tone` is `"default" | "danger"` (critic 17).
 - 7.3 **Reasons and inputs** are captured in the dialog's typed fields:
   - mandatory for reject, decline, reverse, withdraw, waive, override, supersede and exception
   - optional note for approve and confirm
   - dates use DatePicker; amounts carry an explicit currency (default = the record's currency)
+  - **no prefilled amount on a write to a record** (critic 28): an amount field starts empty and is required; the lint flags an `initial` on a field named `*amount*`
 
-  Attestations (CAD limit release) are explicit checkboxes the human ticks. Evidence references are typed, or picked from the deal's DMS documents. No canned text (lint `no-canned-payload`).
+  The field contract (critic 9): `AskResult = Record<string, string | boolean>`; checkbox → boolean, number → the string as typed, date → ISO `YYYY-MM-DD` from DatePicker; `required` on a checkbox means it must be **ticked**; the confirm button stays disabled until every required field is valid and `min` / `max` hold, with errors in Field error slots; `select` renders `Select` (never CodeSelect, so no master default) with the options given; field order follows the array. Attestations (CAD limit release) are explicit checkboxes the human ticks. Evidence references are typed, or picked from the deal's DMS documents. No canned text (lint `no-canned-payload`).
 - 7.4 **SoD pre-check.** When the client knows the maker, creator, proposer, drafter, ingesting actor, confirmer, owner or router, the action renders as `GateButton allowed={…} reason="You submitted this — a different person must approve (SoD)"`. The reason is visible text, not only a tooltip. The server stays authoritative.
 - 7.5 **403 is a governance message.** `useAction` routes 403 to `notify(msg, "sod")` (styled HumanBadge "SEGREGATION OF DUTIES", 7 s) and exposes `refusal` for an inline `RefusalNotice` at the action. 409 reads "Already decided / changed since you loaded it — reload". No copy mentions an actor selector: identity is the verified login (App.tsx:700).
 - 7.6 `Button type="button"` by default (Login.tsx:93,105 double-submits). Allowed `kind`: default, `ghost`, `subtle`, `danger`. `primary` and `ok` are not kinds (AiCamMemoPanel uses `kind="ok"`). `size="sm"` replaces the roughly 20 hand-sized `style={{fontSize:11,padding:'3px 8px'}}` buttons.
@@ -263,17 +270,21 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 - 8.2 Key/value facts use `KeyValue` (div.kv), never `table.kv` (RiskNotes:182, Notings:173, Srm:159, IpNotes:217). Stat tiles hold numbers, grades or ≤ 10-char codes and sit in `StatGrid`; text facts go in KeyValue. Stat `tone` is `ok|warn|bad`.
 - 8.3 References render with `.ref` (mono, nowrap). Numeric columns are right-aligned (`align:"right"` / `.num`). The selected row uses `rowClassName → "is-selected"`, not `.rowlink.active`, `.rowlink.selected` or an inline style.
 - 8.4 **Numbers.** Money always uses `fmt.money(v, ccy)` with the record's currency. The book uses the reporting currency the API returns, never a bare number and never the implicit INR default (Structuring:155-643, CollateralJourney:169-181, Disbursement:833-872, DrawingPower:51). PD uses `fmt.pct(pd, 2)`; calibration and PD-delta tables may use 3 dp, stated in the column header. Notch movement uses `fmt.notchMovement` only (RatingExplain.tsx:185 prints the legacy inverted sign). Dates use `fmt.date`/`fmt.dateTime`, never `toLocaleString` (RiskLab:536, CompanyRating:99, DocIntel:528).
-- 8.5 No fabricated figures. Milestone % by status (Disbursement:631-633), sample financials with invented provenance (Spreading:14-30) and demo-prefilled inputs (DrawingPower:22-27) are removed, or shown with `SimChip "DEMO DATA"`. A figure never gets the measured-provenance styling.
+- 8.5 No fabricated figures. Milestone % by status (Disbursement:631-633), sample financials with invented provenance (Spreading:14-30) and demo-prefilled inputs (DrawingPower:22-27) are removed, or shown with `SimChip "DEMO DATA"`. A figure never gets the measured-provenance styling. Demo sample data that could reach a figure of record renders only under `import.meta.env.VITE_HELIX_DEMO === "true"`, is written with `sourceDocument = "SIMULATED"`, and blocks Confirm with a visible reason (critic 25).
+- 8.6 **The UI never re-derives a figure or a policy** (critics 26–29):
+  - Materiality, thresholds and hurdles are server policy. Never compute override materiality client-side; when the server answers 400 "requires a reason", reopen the dialog with the reason required. A "material miss" flag needs the threshold from the pack / API; without it show actual vs projected and no flag — never a UI constant.
+  - Aggregates are quoted verbatim, with `fmt.money` only when the API states the currency. A mixed-currency set gets `Notice warn` "Mixed-currency total — not quoted; see holdings below" and per-row currencies — never a browser re-sum (Collateral 360, CPT `exposureByCurrency` as KeyValue per currency).
+  - A check computed in the browser never looks like a server status: label it as such ("RECONCILES · CHECKED IN BROWSER" / "LEVELS DISAGREE · DO NOT QUOTE") and never wear `Unchanged` or OF RECORD.
 
 ---
 
 ## 9. Forms, inputs and rich content
 
-- 9.1 Use `Select`/`CodeSelect`, never a raw `<select>` (64 in 32 files). Master-driven vocabularies come from CodeSelect or config. This covers IpNotes:16-18 (offers AE-CBUAE, which onboarding excludes), Scf:18, SourceFeeds DOC_TYPES:23 vs DOC_KIND, the Deals quick-create currency list:57, Perfection subject types:85, and free-text currency/country/type on IpNotes, Scf, BankingAsr, CollateralJourney, Groups, ICR and DocVersions.
+- 9.1 Use `Select`/`CodeSelect`, never a raw `<select>` (64 in 32 files). Master-driven vocabularies come from CodeSelect or config. This covers IpNotes:16-18 (offers AE-CBUAE, which onboarding excludes), Scf:18, SourceFeeds DOC_TYPES:23 vs DOC_KIND, the Deals quick-create currency list:57, Perfection subject types:85, and free-text currency/country/type on IpNotes, Scf, BankingAsr, CollateralJourney, Groups, ICR and DocVersions. **Only the seeded CODE_VALUE domains** exist (critic 6; `CODE_DOMAINS` in `screens.ts`): ADDRESS_TYPE, BANKING_ARRANGEMENT, BUREAU_NAME, COLLATERAL_TYPE, COUNTRY, CRS_STATUS, CURRENCY, CUSTOMER_RISK_CATEGORY, DECISION_OUTCOME, DEFAULTER_STATUS, DOC_KIND, FACILITY_TYPE, FATCA_STATUS, GRADE_SCALE, HOLDER_CATEGORY, INDUSTRY_CODE_TYPE, LEGAL_FORM, LIABILITY_TYPE, LISTING_STATUS, MSME_CATEGORY, OVERRIDE_REASON, OVERRIDE_ROLE, OWNERSHIP_TYPE, PARTICIPANT_ROLE, PERSON_TYPE, PRIORITY_SECTOR_CATEGORY, PRODUCT, PURPOSE, RATING_AGENCY, RATING_OUTLOOK, RELATIONSHIP_TYPE, SECTOR, SECTOR_OUTLOOK, SEGMENT, SORT_DIRECTION, STRUCTURE_TYPE, TRANSLATION_LANGUAGE. **Jurisdiction always comes from `config.jurisdictions()` via Select.** A vocabulary with no seeded domain (SCF programme type, escrow budget category, collateral margin, Perfection subject type, monitoring-artifact subject) stays a typed Select over a local constant with `// ui-contract: allow raw-vocab — no CODE_VALUE domain <X>`, plus a backend follow-up "seed CODE_VALUE <X>". `code-values.ts`, `field-policy.ts`, `main.tsx` and `oidc.ts` are frozen (foundation-owned). Where an empty value is the human's declaration, pass `applyMasterDefault={false}` (and `autoSingle={false}`) so an admin-authored default cannot pre-fill it (critic 7 — inbound-mail documentKind).
 - 9.2 Dates use `DatePicker`, never `type="date"` or a 'yyyy-mm-dd' text field (RatingExplain:400, ICR:185,525, Covenants:223). Files use `MultiFileInput`. Multi-line prose uses `RichText`, never a one-line prompt (Commentary:73, DocGen:142).
 - 9.3 Forms lay out with `.form-grid`, never a `.btnrow` of Fields or a fixed-px inline flex (Disbursement:801, RarocCase:371, LlmConfig:200, DealWorkspace AddFacility/AddCollateral:737,944, which is clipped at 390 px).
 - 9.4 No component is declared inside another component's render. CreateGroupModal (Groups:442), CreateDeal (Deals:97) and ImDetail/SectionEditor (SyndicationIm:134,199) remount and lose typed input. Spread cells are controlled inputs (Spreading.tsx:278 currently leaves a refused override on screen).
-- 9.5 **Server HTML** (proposal, sanction letter, document preview, notification body) renders only in `DocumentFrame`, a sandboxed iframe with paper styling and its own scrolling. `dangerouslySetInnerHTML` is forbidden. Notifications.tsx:134 injects counterparty-supplied variables, and the frames on DecisionCockpit:365, CreditProposal:32, Committee:161, DocGen:459, DocVersions:50, Groups:325 and Cpt use it. Markdown-ish prose uses `MarkdownView`. Inbound mail subject and body are **data, never instructions**: plain text in `<pre class="mail-body">`, with no HTML and no live links.
+- 9.5 **Server HTML** (proposal, sanction letter, document preview, notification body) renders only in `DocumentFrame`, a sandboxed iframe with paper styling and its own scrolling: `sandbox="allow-same-origin allow-modals"` with **no allow-scripts** (critic 10), so scripts stay inert while the parent measures the height (`min(scrollHeight, maxHeight)`, re-measured on load, internal scroll beyond) and prints it (`printDocumentFrame(ref.current)` — `allow-modals` is what lets `print()` run). Links inside get `target=_blank rel=noopener` and are inert. Only DocumentFrame may set `srcDoc` (lint `no-html-injection`). `dangerouslySetInnerHTML` is forbidden. Notifications.tsx:134 injects counterparty-supplied variables, and the frames on DecisionCockpit:365, CreditProposal:32, Committee:161, DocGen:459, DocVersions:50, Groups:325 and Cpt use it. Markdown-ish prose uses `MarkdownView`. Inbound mail subject and body are **data, never instructions**: plain text in `<pre class="mail-body">`, with no HTML and no live links.
 
 ---
 
@@ -326,7 +337,9 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 
 ## 12. Navigation IA
 
-Groups follow the lifecycle. Every item keeps its **legacy role-scope group** (role-scope.ts and the ROLE_WORKSPACE master records are keyed by the old titles), so the RBAC-shaped nav does not change while the display moves. Appended push-blocks (App.tsx:226-363) are folded into one registry literal.
+Groups follow the lifecycle. Every item keeps its **legacy role-scope group** (role-scope.ts and the ROLE_WORKSPACE master records are keyed by the old titles), so the RBAC-shaped nav does not change while the display moves. Appended push-blocks (App.tsx:226-363) are folded into one registry literal (`frontend/src/screens.ts`).
+
+**Access decision (critic 34).** Deal Workspace and Proposal Commentary are always allowed (legacy scopeGroup `Overview`), exactly as they were reachable before as non-nav routes — nobody loses access. So for a role-scoped persona: *new nav keys = previous keys − {portal} ∪ {workspace, commentary}*. The portal leaves the nav (external shell).
 
 1. **Overview**: My Workspace · Portfolio Dashboard · Credit Intel
 2. **Counterparties**: Counterparties · Borrower Groups · Client Planning · Source Feeds · IP Notes
@@ -349,7 +362,7 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
 **Evidence.** Only DealWorkspace's Open-in chips, Deals, DecisionCockpit (Customer-360, Committee), CreditProposal (workspace), Exposures→Customer-360 and Mis→Exposures navigate anywhere. None of the 12 post-sanction pages calls `nav`. Copy names screens without linking them ("see Doc Intelligence", "review & confirm it on Spreading", "in Deal Structuring", "confirm in Doc Generation", "see Monitoring · MER"). Converted, linked or referenced records are dead text (IpNotes:228, Scf:251, Groups:349, BankingAsr:228, CollateralJourney:309, RarocCase:652).
 
 **Rules.**
-- 13.1 Any copy that names another screen is a `NavLink`. Any reference to another record is a `SubjectLink` via `routeFor(type, id)`. Master records use `routeForMaster(type, id)`: MODEL_DEFINITION→Model Builder, FINANCIAL_TEMPLATE→Formula Builder, SCORING_APPROVAL_POLICY→Approval Rules, BORROWER_PROFILE_POLICY→Borrower Profile Policy, AI_GOVERNANCE→AI Governance, REPORT_DEFINITION→Ad-hoc Reports; otherwise Master Data `type:`.
+- 13.1 Any copy that names another screen is a `NavLink`. Any reference to another record is a `SubjectLink` via `routeFor(type, id, {deal?})` → `{view, ref?, opts?} | null`, keyed on the **stored PascalCase types** audit / notifications / tasks use (Application, Counterparty, CadCase, IpNote, CollectionsCase, …) with UPPER_SNAKE aliases (critic 11). When a type needs a deal and none is supplied, the route carries no ref and the page resolves it from the focused record. Master records use `routeForMaster(type, id, recordKey?)`: MODEL_DEFINITION→Model Builder, FINANCIAL_TEMPLATE→Formula Builder, SCORING_APPROVAL_POLICY→Approval Rules, BORROWER_PROFILE_POLICY→Borrower Profile Policy, AI_GOVERNANCE→AI Governance (`capability:<recordKey>`), REPORT_DEFINITION→Ad-hoc Reports (`definition:<id>`); otherwise Master Data `type:<TYPE>`.
 - 13.2 **Finding → resolver** (required):
 
   | Finding | Resolver |
@@ -415,23 +428,42 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
 
 ## 15. Enforcement
 
-**Lint** (`frontend/scripts/ui-contract-lint.mjs`, foundation-owned; rules accept `allow` comments):
-- `no-native-dialog`, `no-ai-tint` (Badge kind ai, `var(--ai`), `ai-badge-needs-reason`
-- `govflow-lane`, `govsplit-lane`
-- `no-badge-err`, `no-inline-colour`, `no-undefined-class` (§10.3)
-- `no-raw-select`, `no-native-date`, `no-raw-file-input`, `no-raw-table`
-- `no-html-injection`, `no-swallowed-read`
-- `no-fabricated-actor` (any ACTORS literal outside Login), `no-canned-payload` (§7 list)
-- `no-filter-in-ref`, `no-local-toast`, `no-local-ref-state`
-- `one-page-header` (routed files), `no-gov-banner` (except via PageHeader banner on risklab, pricinglab, cockpit)
-- `button-kinds`
+**Lint** (`frontend/scripts/ui-contract-lint.mjs`, foundation-owned).
 
-**Sweep** (`frontend/e2e/ui_contract_sweep.mjs`, needs the stack + Vite). Per route, at both widths:
-- exactly one `.page-header`, whose `h1` equals the registry label
-- the §14 overflow check, with the InfoDot opened
-- no console or page errors
-- no `.badge.err` or `.badge.ai`
-- for deal-scoped routes, after visiting another deal-scoped route: `.deal-bar` shows the sample deal, the topbar deal chip is absent, and the URL hash carries the ref
+```bash
+cd frontend
+node scripts/ui-contract-lint.mjs                        # report over every file in src/ (exit 0)
+node scripts/ui-contract-lint.mjs --strict <owned files> # exit 1 on any violation in those files
+node scripts/ui-contract-lint.mjs --inline-styles <files> # per-file inline-style counts vs the baseline
+node scripts/ui-contract-lint.mjs --rule=no-raw-table    # narrow the report; --json for machine output
+npm run ui:lint / npm run ui:lint:strict -- <files> / npm run ui:inline-styles
+```
+
+Output is `file:line  rule  message`, then a per-rule summary. Exceptions sit **on the line, or the line above**: `// ui-contract: allow <rule> — <reason>` (JSX: `{/* ui-contract: allow <rule> — <reason> */}`). `<rule>` is the rule id, the id without `no-` (`raw-table`), or an alias (`optional-read` = `no-swallowed-read`, `ai-badge` = `ai-badge-needs-reason`, `raw-vocab` for §9.1). **A reason is mandatory** — an allow without one is itself a violation (`allow-needs-reason`). Inside a multi-line JSX tag, put the comment directly above the offending attribute line. Rules:
+- `no-native-dialog` (window.prompt / confirm / alert, and a bare `confirm(` in a file that declares no `confirm`), `no-ai-tint` (Badge kind ai, `var(--ai`), `ai-badge-needs-reason`
+- `govflow-lane` (no `lane` / `modelDrafted`, or the deprecated `lane="deterministic"`), `govsplit-lane`
+- `no-badge-err`, `no-inline-colour` (hex / rgb / hsl / `var(--…)` in a `style={{…}}`), `no-undefined-class` (§10.3, incl. `.gate` outside Notice, `.rowlink.active|selected`, `p|td|div.prov`, a bare `.label`)
+- `no-raw-select`, `no-native-date`, `no-raw-file-input`, `no-raw-table`
+- `no-html-injection` (`dangerouslySetInnerHTML`, `srcDoc` outside DocumentFrame), `no-swallowed-read` (`.catch(() => null | [] | ({}) | {})`)
+- `no-fabricated-actor` (any ACTORS / persona literal outside Login and app-context), `no-canned-payload` (§7 strings, keyed canned notes such as `note: "ok"`, attestations hard-coded `true`, a prefilled `initial` on an `*amount*` confirm field)
+- `no-filter-in-ref`, `no-local-toast`, `no-local-ref-state`
+- `one-page-header` (routed files — derived from App.tsx's `ROUTES` map plus DealWorkspace; Portal excluded), `no-gov-banner`
+- `button-kinds` (kind ∈ default · ghost · subtle · danger), `header-actions` (≤ 2 default-kind Buttons in the PageHeader `actions` slot)
+- `inline-style-count` (`--strict` only): an owned file's `style={…}` count exceeds `frontend/scripts/inline-style-baseline.json` (critic 30). The baseline was written at foundation time (`--inline-styles --write-baseline`); a unit may LOWER its entries, never raise them.
+
+At foundation time the non-strict report over all of `src/` lists ~930 violations in 81 of 99 files; that is the page units' work list.
+
+**Fixtures** (`frontend/e2e/contract_fixtures.mjs`, critic 32): creates, through the gateway as named actors, a USD counterparty + deal + facility + USD limit node, a CONFIRMED projection on it, a released drawdown + OPEN collections case + PROPOSED write-off (proposer `collections.head`), a PENDING segment reclassification (proposer `rm.user`), a PENDING CP_MASTER (`UICONTRACTFX`) and a PENDING AI_GOVERNANCE record that proposes `enabled:true` (approving it changes nothing), one rating-review sweep (`--no-sweep` skips it), and the first sanctioned deal as `sampleRef`. Writes `$E2E_FIXTURES` (default `<tmp>/helix-contract-fixtures.json`); reuses a previous set while its deal still exists (`--force` rebuilds).
+
+**Sweep** (`frontend/e2e/ui_contract_sweep.mjs`, needs the stack + a Vite). `E2E_BASE_URL=<vite> node e2e/ui_contract_sweep.mjs [--routes=a,b] [--widths=1440,390] [--report=x.json] [--foundation-only]`. SAMPLE_REF is the env, else the fixtures' `sampleRef`, else the first `isSanctionedDeal` on the gateway. It seeds the active deal once through `#/risklab/<SAMPLE_REF>` and then opens every other route **without** the ref, so the deal must be carried by the shell. Per route, at both widths:
+- foundation-owned: **F1** the breadcrumb names the registry label; **F2** the URL hash is `#/<view>[/<SAMPLE_REF>]`; **F3** (390) `.content` starts ≤ 120 px down; **F4** (≥ 1280) the topbar is one row; **F5** topbar and governance strip fit the viewport; **F6** no `.badge.err` / `.badge.ai` in the chrome (the triad is allow-listed); **F7** no topbar deal chip while a `.deal-bar` is mounted (critic 13 — only where one exists); **F8** no console / page error raised from a foundation file; **F9** (390) no shell element (FAB, dock, topbar, toast) covers a visible button
+- page-owned: **P1** exactly one `.page-header`, whose `h1` equals the registry label; **P2** the §14 overflow check with the clip disabled and the header InfoDot opened; **P3** no console or page errors; **P4** no `.badge.err` / `.badge.ai` in `.content`; **P5** deal-scoped routes: `.deal-bar` shows the sample deal; **P6** (390) visible buttons / links / tabs ≥ 40 px tall, dense tables exempt (critic 31 ii); **P7** (390) nothing fixed covers a visible button (31 iii); **P8** (390) no fixed-width input / select over 160 px outside a scroll container (31 iv); **P9** provider=none: no `.gov-badge.ai` in `.content` (ActorTypeChip "AI" audit rows and the Model Builder prompt-field badge are allow-listed — critic 20)
+
+It writes a JSON report and exits 1 on any failure (`--foundation-only`: on a foundation failure). A unit's DoD is its own routes passing.
+
+**Browser smoke** (`npm run e2e:browser`): hash navigation; every screenshot must show its own screen (breadcrumb, and the h1 once migrated); the create-modal step asserts it is on Counterparties before clicking (critic 1).
+
+**Cross-module chains** (verify step, critic 5): each chain of §13.2 / §13.3 is checked end-to-end after all units merge — the landing screen preselects the record, applies the filter, or shows the counterparty. A unit's own acceptance asserts only the navigation it EMITS (the resulting hash: view, ref, filter, focus, cp).
 
 **Review checklist** (contract review step): lanes truthful per §3.2; every human gate reachable and marked; every finding linked (§13.2); module chips and fallback labels per §4; glossary per §11.
 
@@ -439,10 +471,130 @@ Non-nav routes: `portal` (token link, external shell) and `notfound`. Overview a
 
 ## 16. Foundation API (what page units code against)
 
-See `foundationUnit.newPrimitives` for the exact signatures. All are backward compatible except three deliberate default changes, which units fix on their own pages:
-- GovFlow without `lane` or `modelDrafted` renders NOT STATED on its left half.
-- GovSplit without `modelDrafted` or `advisoryLane` renders NOT STATED.
-- ExplainCard without `modelDrafted` renders NOT STATED.
+This is the API **as landed** by the foundation unit (it supersedes `foundationUnit.newPrimitives` in the plan where they differ). Everything is backward compatible for existing callers except these deliberate behaviour changes, which units fix on their own pages:
+- GovFlow without `lane` or `modelDrafted` renders "<label> · PROVENANCE NOT STATED" on its left half; GovSplit without `modelDrafted` / `advisoryLane` renders NOT STATED; ExplainCard without `modelDrafted` renders NOT STATED (pass `modelDrafted={false}` on deterministic factor cards — critic 21).
+- `statusTone` of an unknown status is `"neutral"` (it was `"info"`).
+- Navigation is built from the registry with the new labels and groups; navigation hides only a wholly-AI screen when its capability is off (Risk Lab / Pricing Lab / Document Intelligence / CPT / Proposal Commentary no longer vanish).
+- `nav(view, "<filter-shaped>")` reroutes to `opts.filter` (Exposures still reads `ctx.ref` until overview-book moves it to `useFilter()`, so its drill-down filter shows unfiltered in between).
+- `Button` defaults to `type="button"`; disabled buttons keep their variant and dim.
+- `portal.*` calls never send Authorization / X-Actor; the portal is not in the nav.
+- `InfoDot`'s closed popover is `display:none` and its open one is viewport-clamped (fixed position).
+
+### 16.1 `screens.ts` — the registry
+
+| Export | Shape |
+|---|---|
+| `ScreenContext` | `"deal" \| "record-deal" \| "record" \| "counterparty" \| "book" \| "config" \| "none"` (critic 13 split `record-deal` / `record`) |
+| `ScreenMeta` | `{key, label, group, scopeGroup, context, purpose, info, aiCapability?, wholeAi?, nav}` |
+| `SCREENS`, `DISPLAY_GROUPS` | every route incl. `workspace` (Originate, scopeGroup Overview), `commentary` ("Proposal Commentary", Decide, scopeGroup Overview), and non-nav `portal` / `notfound` |
+| `screenMeta(key)`, `isScreen(key)`, `navGroups()`, `groupOf(key)` | lookups |
+| `isDealScoped(key)` / `writesDealToUrl(key)` | deal / record-deal; deal / record-deal / record |
+| `dealScreens()` | `{group, items: ScreenMeta[]}[]` — deal- and record-deal-scoped nav screens (not the workspace), for the Workspace "Modules for this deal" row |
+| `subjectTypeLabel(code)` | stored PascalCase or UPPER_SNAKE → "Deal", "Counterparty", "Facility", "Collateral", "Exposure", … |
+| `BANNER_SCREENS` | `risklab`, `pricinglab`, `cockpit` |
+| `CAPABILITY_CONTROLS` | control → capability key (e.g. `"risklab.macro": "macro-impact"`, `"cad.docVerify": "cad-doc-ai"`) |
+| `isSanctionedDeal(d)`, `SANCTIONED_STATUSES`, `SANCTIONED_LABEL` | APPROVED / CONDITIONALLY_APPROVED / DISBURSED — "approved deals" |
+| `isSyndicatedDeal(d, refs?)`, `SYNDICATED_LABEL` | `structureType === "SYNDICATION"` on the object, else membership of `refs` (see `useSyndicatedDeals`) |
+| `CODE_DOMAINS`, `CodeDomain` | the seeded CODE_VALUE domains (§9.1) |
+
+Renames: Doc Intelligence → **Document Intelligence**, MIS · Reports → **Book MIS**, TAT · MIS Reports → **TAT · Operations Reports**, Doc Versions · Stages → **Doc Versions**; Customer Portal leaves the nav; `commentary` is the nav item **Proposal Commentary**.
+
+### 16.2 `app-context.tsx` — the context
+
+```ts
+type NavOpts = { filter?: string; focus?: string; cp?: string };
+type Nav = (view: string, ref?: string, opts?: NavOpts) => void;   // ref undefined keeps the deal; "" clears it
+type NotifyKind = boolean | "err" | "sod" | "ok";                    // true = "err" (legacy)
+interface AppCtx {
+  actor: string; roles: string[]; notify(text, kind?: NotifyKind): void; nav: Nav;
+  ref?: string; aiEnabled: Record<string, boolean>;
+  view: string; filter?: string; focus?: string; focusSeq: number; cp?: string;
+  setDeal(ref?: string): void; setCounterparty(cp?: string): void; setFilter(f?: string): void;
+  consumeFocus(): void; refreshAi(): Promise<void>;
+  llmProvider?: string | null;            // "none" | provider | null (unreadable) | undefined (loading)
+  recentDeals: string[];                  // most recent first, max 8 (localStorage helix.recentDeals)
+  workspace?: Workspace;                  // resolved role scope
+  registerDealBar(): () => void; dealBarMounted: boolean;
+}
+canOpen(view, {aiEnabled, workspace}) / cannotOpenReason(view, ctx)   // wholly-AI gate + role scope on scopeGroup
+routeFor(type, id, extra?: {deal?}) => {view, ref?, opts?} | null       // stored PascalCase types + UPPER_SNAKE aliases
+routeForMaster(type, id?, recordKey?) => Route
+parseHash(hash) / buildHash(view, ref?, opts?) / isFilterShaped(ref) / normaliseType(type)
+isNavEnabled, AI_BY_NAV (kept for existing callers), ACTORS (Login only)
+```
+`helix:navigate` (CustomEvent) still works and now accepts a view string **or** `{view, ref?, opts?}` — CalibrationPreview's `openCalibrationPreview` keeps working unchanged (critic 35).
+
+### 16.3 `ui.tsx` — primitives
+
+**Shell and context**
+- `PageHeader({lanes: Lane[], laneLabels?, aiCapability?, title?, purpose?, info?, context?: "deal" | "counterparty" | "none" | ReactNode, dealFilter?, dealFilterLabel?, cpFilter?, actions?, status?, variant?: "standard" | "banner"})` → `<header class="page-header" data-view>` with `h1.page-title` (registry label), one InfoDot (registry info), `.ph-purpose`, lane chips in canonical order (`ai` per §1.4 · `human` "HUMAN-GATED" · `det` "DETERMINISTIC" · `source` "SOURCE FEEDS"), `.ph-status`, `.ph-actions`, `.ph-context`. `banner` off the allow-list logs `console.error`.
+- `DealContextBar({filter?, filterLabel?, label = "Deal"})` (`.deal-bar[data-deal]`; registers itself), `CounterpartyContextBar({filter?, label = "Counterparty"})` (`.cp-bar[data-cp]`).
+- `RequireDeal({children: (ref, deal) => ReactNode, title?, sub?, filter?, filterLabel?})`, `RequireCounterparty({children: (cpRef, cp) => ReactNode, title?, sub?})`.
+- Hooks: `useDeal() → {ref?, deal, loading, error, errorStatus?, setRef}` · `useDeals() → {deals, loading, error, errorStatus?, reload}` (session-cached; `reloadDeals()`, `ensureDealInCache(ref)`) · `useCounterparty() → {cpRef?, cp, loading, error, setCp, derivedFromDeal}` · `useCounterparties()` (`reloadCounterparties()`) · `useSyndicatedDeals() → {refs, loading, error, filter, label}` · `useFilter() → [filter?, setFilter]` · `useFocus(kind, onFocus?) → string | undefined` · `useAiCapability(key) → boolean` · `useCanOpen(view) → boolean`.
+
+**Links**
+- `NavLink({to, deal?, opts?, kind?: "link" | "chip" | "button", title?, showDisabled?, className?, children})` → `<a class="navlink" href="#/…">` (new-tab safe; plain click navigates in place); null when `!canOpen` unless `showDisabled`.
+- `SubjectLink({type, id, label?, deal?, title?})` → NavLink via `routeFor`, else `<span class="ref">`.
+
+**Governance**
+- `type Lane = "ai" | "human" | "det" | "source"`; `type LaneProp = Lane | "deterministic"` (deprecated alias).
+- `GovFlow({ai, human, note?, lane?: "ai" | "deterministic" | "det" | "human" | "source", modelDrafted?, aiLabel?, engineLabel?})`.
+- `GovSplit({advisoryLabel, advisory, authLabel, auth, modelDrafted?, advisoryLane?: LaneProp, authBadgeLabel = "AUTHORITATIVE", unchangedLabel = "UNCHANGED"})` — the left pane's class and tint follow the resolved lane.
+- `ProvenanceBadge({modelDrafted?, aiLabel?, engineLabel?})` (unchanged), `provenanceFromActor(by) → boolean | undefined` (`ai:` / `llm…` / `model…` → true; `engine:` / `system…` → false).
+- `SourceBadge({source, simulated?, asOf?, label?})`, `ActorTypeChip({type})`, `FallbackBadge({label?})` ("BUILT-IN FALLBACK · NO MODEL").
+- `ModuleStatus({module: "FinExtract" | "Auto-scoring" | "AI CAM", status: {available, message?, clientCallsAModel?} | null | undefined})`, `ModuleFlow({module, verb, modelCalled?: boolean | null, human, note?})`.
+- `AiBadge`, `HumanBadge`, `DeterministicBadge`, `Unchanged`, `SimChip` keep their APIs (they now carry `data-lane`).
+
+**Status**
+- `statusTone(status) → "ok" | "warn" | "bad" | "info" | "neutral" | ""`, `type Tone`, `StatusChip({status?, label?, tone?: Tone, title?})` → `span.badge.status-chip[data-status]`, uppercased with spaces. `GradeBadge` unchanged.
+
+**States**
+- `useAsync` returns `AsyncResult<T> = {data, error, errorStatus?, loading, reload}`.
+- `LoadingState({label?, rows = 3})`, `ErrorState({what, error, status?, onRetry?})` (403 → RefusalNotice; 502/503/504 → unreachable copy), `RefusalNotice({message, rule?, kind?: "sod" | "authority"})`, `DegradedNotice({source, error?, children?})`, `AsyncState<T>({q, what, isEmpty?, empty?: {title, sub?, action?, glyph?}, notFoundIsEmpty?, children: (data) => ReactNode})`, `EmptyState` (unchanged).
+
+**Actions**
+- `useAction() → {run, busy, refusal, clearRefusal}`; `run<T>(fn: (input?: AskResult) => Promise<T>, opts?: {success?: string | ((r) => string), reload?, confirm?: AskSpec, onDone?, onError?, conflict?: string | ((msg) => string)}) → Promise<T | undefined>`. Cancel → undefined, no request; 403 → `notify(msg, "sod")` + `refusal`; 409 → conflict copy (overridable); other → `notify(msg, "err")`.
+- `useConfirm() → (spec: AskSpec) => Promise<AskResult | null>`; `AskSpec = {title, body?, confirmLabel?, cancelLabel?, tone?: "default" | "danger", fields?: AskField[], wide?}`; `AskField = {name, label, kind?: "text" | "textarea" | "number" | "date" | "select" | "checkbox", required?, options?: SelectOption[], hint?, initial?, min?, max?, placeholder?, validate?: (value, all) => string | null}`; `AskResult = Record<string, string | boolean>` (semantics §7.3). `ConfirmHost` is mounted once by App (and by the portal shell).
+- `GateButton({allowed, reason?, ...ButtonProps})` — disabled with a visible `.gate-reason`.
+- `Button({children, onClick?, kind?, disabled?, busy?, title?, size?: "sm", type?: "button" | "submit" = "button", ariaLabel?, className?})`; `ButtonProps` exported.
+- `Toast({msg: {text, err?, kind?: "ok" | "err" | "sod"} | null, onClose})` — shell-only (pages call `ctx.notify`); `sod` shows the SEGREGATION OF DUTIES prefix for 7 s.
+
+**Layout and data**
+- `StatGrid`, `Stat({label, value, delta?, tone?: "ok" | "warn" | "bad" | string, onClick?, title?})` (token tones colour the value + left rule), `KeyValue({items: [ReactNode, ReactNode][], keyPrefix?})`, `Notice({kind?: "gate" | "info" | "warn" | "err" | "ok", lane?: LaneProp, laneLabel?, title?, role?, children})`, `Panel({title?, right?, className?, children})`, `Progress({value, max = 1, tone?, label?})`, `TableScroll`, `DocumentFrame` (`forwardRef<HTMLIFrameElement>`; `{html, title, maxHeight = 560, className?}`) + `printDocumentFrame(el)`.
+- `DataTable` adds `minimal?`, `loading?`, `error?` and `Col.nowrap?`.
+- `PendingApprovals<T>({items, rowKey, title?, rule?, maker, describe, renderDiff, onApprove: (t, note?) => Promise, onReject: (t, reason) => Promise, loading?, error?, empty?, reload?})`.
+- `CodeSelect` adds `applyMasterDefault?: boolean` (default true). `RichText`'s link button now asks through the confirm dialog (https only) — no `window.prompt`. `InfoDot` clamps to the viewport. `Tabs`, `Modal`, `QuickCreate`, `Field`, `Select`, `DatePicker`, `EntityPicker`, `Workspace`, `MultiFileInput`, `MarkdownView` keep their APIs.
+
+### 16.4 `governed.tsx` — read-only governed chips
+`RatingValidityChip({reference})` · `ChargePostureChip({reference})` · `CommitteeGateChip({reference, stageKey = "APPROVAL"})` · `ReRateBanner({reference?, counterpartyId?})` (Clear via useAction + required reason) · `CollectionsChip({reference})`. Each fetches once, renders a StatusChip + lane badge + a NavLink to the resolving screen, and degrades to DegradedNotice.
+
+### 16.5 `authz.ts`, `role-scope.ts`, shared components
+- `sameActor(a, b)` (case-insensitive; blank is never "same"), `sodReason(actor, {maker?, checker?, rule, makerRole?}) → string | null`, `meetsAuthority(roles, requiredAuthority)`, `isOpsRole(roles)`, plus `canRole`, `can`, `authorityLabel`, `differsFromCreator`, `AUTHORITY_RANK`.
+- `LEGACY_SCOPE_GROUPS` (= `ALL_GROUPS`, frozen).
+- `xai.tsx` `ExplainCard` adds `modelDrafted?`, `engineBadgeLabel?`, `factorsDeterministic = true` (factor tables carry DeterministicBadge "FACTORS · DETERMINISTIC").
+- `PeerBenchmark` carries the one peer chip "PEER VIEW · DETERMINISTIC · ADVISORY" — pages remove theirs.
+- `CopilotPanel({reference?, compact?})` (scope follows `ctx.ref` with Tabs This deal | Whole book; answers PROVENANCE NOT STATED), `CREDIT_INTEL_FLOW`; `CopilotDock` (neutral "CREDIT INTEL" title, per-answer NOT STATED, hidden on the copilot route).
+- `CommandPalette` routes hits by identity: counterparty `{cp}`, group `{focus group:}`, country `limits {focus country:}`, exposure `exposures {filter name:}`, deal → workspace; recents keep their opts.
+- `notification-center` routes by eventType, then `routeFor(subjectType, subjectRef)`, then the outbox row.
+- `pages/PostureChip` is a neutral Badge "RBAC · FAIL-CLOSED" (info) / "RBAC · FAIL-OPEN" (warn) in the identity cluster.
+
+### 16.6 `api.ts` additions (paths verified against the controllers)
+- `inboundMail {mode, list(status?), forDeal(ref), attachments(id), accept(id, {reference?, promoteAttachments?, documentKind?, note?}, actor), reject(id, note, actor), poll(ref, actor)}`
+- `collateralRegistry {mode, bindAssetId(collateralId, registryAssetId, actor), search(collateralId, actor), searches(collateralId), review(searchId, {acknowledge, ourRanking?, note?, supersedesSearchId?}, actor), chargePosture(ref)}` + `type ChargePosture`
+- `marketData {mode, pull(instrument, actor)}`; `origination.colBindInstrument(collateralId, {instrumentRef, quantity?}, actor)`
+- `externalRatings {list(cpRef), live, summary, equivalence, ecra(cpRef, exposureClass = "CORPORATE"), pull(cpRef, agency?, actor), accept(id, note, actor), reject(id, note, actor), refreshEquivalence(cpRef, actor)}`
+- `collections {list(ref?), get, open(ref, {facilityRef, daysPastDue, overdueAmount}, actor), monitoringOpen(ref, {daysPastDue, overdueAmount, trigger?}), updateDpd(id, {daysPastDue, overdueAmount, note?}, actor), assign(id, assignee, actor), cure(id, note, actor), proposeRestructure(id, {newAmount?, newTenorMonths?, reason}, actor), restructureApplied(id, actor), legal(id, {legalRef, note?}, actor), proposeWriteOff(id, {amount, reason}, actor), approveWriteOff(id, comment, actor), rejectWriteOff(id, comment, actor)}`
+- `ratingReview {list({reference?, status?}), get, validity({reference, policyKey?, jurisdiction?, asOf?}), policy({policyKey?, jurisdiction?}), sweep({asOf?, policyKey?, jurisdiction?}, actor), grantException(id, {reason, deferDays?, deferUntil?, asOf?}, actor), complete(id, note, actor)}` + `type RatingValidity`
+- `rationale {precedents(ref), candidate(ref, candidateRef), synthesise(ref, hint, actor), syntheses(ref), synthesis(id), review(id, {approve, note?}, actor)}`
+- `workflow + {gate(ref, stageKey = "APPROVAL"), gateHistory(ref, stageKey), sendBack(ref, {toStageKey, note}, actor), withdraw(ref, {note?}, actor), slaSweep(actor) → {flagged}, autoMovementSweep(actor) → {moved}}` + `WorkflowGateView`, `WorkflowApproval`
+- `decision + {history(ref), doaLadder(jurisdiction?)}`
+- `projections + {versions(ref), captureVersion(ref, reason, actor), scenarios(ref), ttm(ref), consolidated(ref), simulate(ref, iterations?, actor)}`
+- `cps + {nudge(ref, actor) → {nudged}}`
+- `counterpartyLifecycle {history(id), newBusiness(id), proposeReclassify(id, {toSegment, reason}, actor), approveReclassify(id, reclassId, note, actor), rejectReclassify(id, reclassId, note, actor), reclassifications(id), relend(id, {reason, note?, overrideClosureBlock?, overrideJustification?}, actor), rerateFlags(id), allRerateFlags({applicationRef?, status?}), clearRerateFlag(flagId, note, actor)}`
+- `initiation + {requestOwnership(id, {toRm, mode?, note?}, actor), decideOwnership(assignmentId, accept, actor), ownership(id)}` — **the server takes no note on the ownership decision** (the plan's `note` argument does not exist)
+- `cad + {verifyDoc(caseId, itemId, {verificationType?, docText?, claimedSignatory?, specimenSignatory?, mandatoryFields?}, actor), docVerifications(caseId), docVerification(id), acceptVerification(id, note, actor), rejectVerification(id, note, actor)}`
+- `portfolio.signals(ref)` (GET …/exposures/{ref}/ews — a read, never a scan); `cpt.latestRaw / versionsRaw` (errors propagate)
+- `fmt` unchanged (`fmt.pct(v, dp = 2)`; calibration tables may pass 3, stated in the header).
 
 **Shared exports units must keep stable** (cross-unit imports):
 - `CalibrationChip({rating, compact})`, `calibrationLabel` and `openCalibrationPreview` from CalibrationPreview.tsx (used by DealWorkspace and RiskLab)
