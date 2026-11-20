@@ -59,6 +59,7 @@ REPEATABILITY
   Read-only. It authors no master record, creates no counterparty, touches no AI off-switch and
   makes no HTTP call at all, so it is byte-identical on run 2 against the same database.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -285,8 +286,9 @@ REQUIRED = [
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
     ("pages/RatingQuestionnaire.tsx", 'lane="deterministic" ai="EVIDENCE SUGGESTS" human="HUMAN CONFIRMS"',
      "questionnaire autofill names the evidence ladder and keeps HUMAN CONFIRMS"),
-    ("pages/RiskLab.tsx", 'lane="deterministic" ai="SCORECARD SCORES" human="HUMAN APPROVES"',
-     "scoring names the scorecard and keeps HUMAN APPROVES"),
+    # UI contract (risk-rating): canonical lane "det" (§3.6) and canonical gate label (§3.3).
+    ("pages/RiskLab.tsx", 'lane="det" ai="SCORECARD SCORES" human="HUMAN CONFIRMS"',
+     "scoring names the scorecard and keeps HUMAN CONFIRMS"),
     ("pages/Cpt.tsx", '<DeterministicBadge label="DETERMINISTIC rollup" />',
      "CPT client snapshot labelled a deterministic rollup"),
     ("pages/Cpt.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"',
@@ -334,15 +336,20 @@ REQUIRED = [
     # module step 3a: the card and each row follow the API's own flags.
     ("pages/RiskLab.tsx", "<ProvenanceBadge modelDrafted={q.recommendationModelCalled}",
      "each Auto-scoring recommendation's chip reads the module run's own record for that answer"),
-    ("pages/RiskLab.tsx", "modelDrafted={suggestModelDrafted}",
+    # UI contract §4.3: the module flow is ModuleFlow, driven by the run's own flag (modelCalled).
+    ("pages/RiskLab.tsx", "modelCalled={suggestModelDrafted}",
      "the scoring-model card's lane follows the latest Auto-scoring run, not a constant"),
     ("pages/RiskLab.tsx", "(as.recommendationsFromModel ?? 0) > 0",
      "...and that lane is AI only when a model-produced recommendation was actually written"),
-    ("pages/RiskLab.tsx", 'asAnswered === 0 ? "BUILT-IN HEURISTIC RECOMMENDS"',
-     "a run that answered nothing is labelled the built-in heuristic, never Auto-scoring"),
-    ("pages/RiskLab.tsx", '<DeterministicBadge label="BUILT-IN FALLBACK" />',
+    ("pages/RiskLab.tsx", "as && asAnswered > 0",
+     "a run that answered nothing is never labelled Auto-scoring..."),
+    ("pages/RiskLab.tsx", 'ai="BUILT-IN HEURISTIC RECOMMENDS"',
+     "...it is labelled the built-in heuristic"),
+    # UI contract §4.4: every object the fallback produced carries FallbackBadge.
+    ("pages/RiskLab.tsx", "<FallbackBadge />",
      "the built-in heuristic's recommendations are labelled as the fallback"),
-    ("pages/RiskLab.tsx", 'right={<Badge>ADVISORY · CONFIGURABLE</Badge>}',
+    # UI contract §4.2: the module's status chip, and no lane claim, when nothing has been drafted.
+    ("pages/RiskLab.tsx", 'right={<ModuleStatus module="Auto-scoring" status={moduleStatus} />}',
      "the empty scoring-model card keeps a neutral chip (nothing has been drafted)"),
     # module step 4: the AI CAM memo panel's chips follow the API's own record
     ("pages/AiCamMemoPanel.tsx", "<GovSplit modelDrafted={",
@@ -438,7 +445,8 @@ GENUINE = [
      "the Full-CPT chip can still say AI"),
     # module step 3a: with a live model the module's answers ARE model-assessed, and the card must
     # still be able to say so — the mirror of section 1's (d).
-    ("pages/RiskLab.tsx", 'aiLabel="AUTO-SCORING ANSWERS · MODEL-ASSESSED"',
+    # UI contract §4.3: ModuleFlow renders "AUTO-SCORING ANSWERS · MODEL CALLED" on its AI arm.
+    ("pages/RiskLab.tsx", '<ModuleFlow module="Auto-scoring" verb="ANSWERS" modelCalled={suggestModelDrafted}',
      "the scoring-model flow can still enter the AI lane when a model produced the answers"),
     ("pages/RiskLab.tsx", 'aiLabel="MODEL-ASSESSED"',
      "an individual Auto-scoring answer can still be labelled model-assessed"),
@@ -517,8 +525,13 @@ check("the per-object provenance chip is actually rendered by the corrected scre
 # deterministic lane on every configured deployment and pass every needle above that named only
 # the component. (The bare `<ProvenanceBadge />` on DocVersions is the deliberate exception — the
 # version endpoint genuinely cannot observe it — and is pinned by name in section 2.)
+# UI contract critic correction 21: an ExplainCard over a DETERMINISTIC factor table (no model in
+# that path, ever) must pass modelDrafted={false}, or the foundation renders PROVENANCE NOT STATED
+# over it. That is the one place a literal is the truth, so it is exempt; any other component with
+# a literal flag is still a pinned lane.
+_LITERAL_FLAG = re.compile(r"<(\w+)\b[^<>]*?modelDrafted=\{(?:true|false)\}")
 literal_driven = [rel for rel, src in FILES.items()
-                  if "modelDrafted={false}" in src or "modelDrafted={true}" in src]
+                  if any(m.group(1) != "ExplainCard" for m in _LITERAL_FLAG.finditer(src))]
 check("no corrected chip is driven by a hard-coded literal instead of the run's observation",
       not literal_driven, f"literal modelDrafted in: {sorted(literal_driven)}")
 
