@@ -277,7 +277,7 @@ REQUIRED = [
      "covenant suggestions credited to the COVENANT_LIBRARY master"),
     ("pages/DealWorkspace.tsx", "library-suggested covenants",
      "covenant suggestions credited to the master in DealWorkspace too"),
-    ("pages/DocGen.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
+    ("pages/DocGen.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "document generation names the template and keeps HUMAN CONFIRMS"),
     ("pages/Committee.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
@@ -291,8 +291,12 @@ REQUIRED = [
      "CPT client snapshot labelled a deterministic rollup"),
     ("pages/Cpt.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="RM CONFIRMS"',
      "CPT generation names the engine and keeps RM CONFIRMS"),
-    ("pages/Covenants.tsx", 'lane="deterministic" ai="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS"',
+    # The covenant-intel flow follows the latest run's own extractedBy / assessedBy marker (contract
+    # §3.2: no hard-coded lane on a two-branch path); its engine arm names the parser.
+    ("pages/Covenants.tsx", 'engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS"',
      "covenant intelligence names the parser and keeps HUMAN CONFIRMS"),
+    ("pages/Covenants.tsx", "<GovFlow modelDrafted={flowDrafted}",
+     "covenant intelligence flow is driven by the run's own marker, not a literal lane"),
     ("pages/Spreading.tsx", '<DeterministicBadge label="MASTER-DRIVEN" />',
      "the extraction map is labelled master-driven"),
     ("pages/DecisionCockpit.tsx", 'title="Credit summary"',
@@ -402,9 +406,9 @@ GENUINE = [
      "BankingAsr derives that badge from what the API returned for THIS record"),
     # DocGenService.addClause appends " · llm-polished" to the clause's own `source` only when
     # llmPolishClause returned usable text on that call.
-    ("pages/DocGen.tsx", 'cl.source.includes("llm-polished")',
+    ("pages/DocGen.tsx", 's.includes("llm-polished")',
      "DocGen badges the individual clauses a model actually polished"),
-    ("pages/DocGen.tsx", '<AiBadge label="AI-POLISHED" />',
+    ("pages/DocGen.tsx", 'aiLabel="AI · POLISHED CLAUSE"',
      "DocGen keeps an AI badge for that clause"),
     # CollateralIntelligenceService persists extractedBy per row, already conditional.
     ("pages/DealWorkspace.tsx", 'e.extractedBy === "ai:collateral-extraction"',
@@ -499,7 +503,8 @@ check("the scanned pages really do use the governance primitives",
       str([rel for rel, src in FILES.items() if "GovFlow" not in src and "Badge" not in src]))
 # The deterministic lane must actually be in USE, or sections 1-2 would be describing a prop
 # nobody passes.
-lane_users = [rel for rel, src in FILES.items() if 'lane="deterministic"' in src]
+# `lane="det"` is the canonical spelling (UI contract §3.6); `"deterministic"` is its deprecated alias.
+lane_users = [rel for rel, src in FILES.items() if 'lane="deterministic"' in src or 'lane="det"' in src]
 check("the deterministic lane is in use on the corrected screens",
       len(lane_users) >= 8, f"only {len(lane_users)} page(s) use it: {sorted(lane_users)}")
 # ...and the AI lane must still be in use somewhere, so the correction did not simply erase the
