@@ -133,7 +133,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
   const app = useAsync(() => origination.get(reference), [reference]);
   const section = useFocus("section");
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={["ai", "human", "det", "source"]} context="deal"
         actions={<NavLink to="deals" kind="button" withoutDeal>Pipeline</NavLink>} />
       <AsyncState q={app} what={`deal ${reference}`} notFoundIsEmpty
@@ -290,7 +290,7 @@ function LifecycleCard({ reference, wf, steps, nextStep, nextAction }: {
           {stage && <StatusChip status={stage.status} />}
           {stage?.slaBreached ? <StatusChip status="BREACHED" label="SLA BREACHED" />
             : stage?.slaDueAt ? <span className="wsw-sla">SLA due {fmt.dateTime(stage.slaDueAt)}</span> : null}
-          <NavLink to="workflowtracker" deal={reference} opts={inst.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker →</NavLink>
+          <NavLink to="workflowtracker" deal={reference} kind="chip" opts={inst.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker</NavLink>
         </div>
       )}
       <div className="pill-steps">
@@ -651,7 +651,7 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
         ai="EXTRACTOR READS / FLAGS" aiLabel="MODEL EXTRACTS / FLAGS" engineLabel="PARSER READS / FLAGS" human="HUMAN CONFIRMS"
         note="capital projection untouched" />}>
       {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:collateral-intel" }}>AI Governance</NavLink></Notice>}
-      <div className="grid cols-2">
+      <div className="stack">
         <div>
           <Field label="Document kind" required>
             <Select value={docKind} onChange={setDocKind} placeholder="Select" autoSingle={false} options={COLLATERAL_DOC_KINDS} />
@@ -862,7 +862,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
               <Notice kind="gate">A second human must confirm the spread before it feeds rating — the analyst who entered it, or overrode a cell on it, is refused. A material override re-opens this gate.</Notice>
             )}
             {(an.benchmarkFlags ?? []).length > 0 && <Notice kind="warn" title="Benchmark flags">{an.benchmarkFlags.join(" · ")}</Notice>}
-            <div className="grid cols-2 mt-12">
+            <div className="stack mt-12">
               <div>
                 <h4>{latest.label} canonical spread · {ccy}</h4>
                 <TableScroll>
@@ -940,7 +940,7 @@ function RatingCard({ reference, deal, summary, onChange }: { reference: string;
           <div className="stack">
             <ReRateBanner reference={reference} />
             <div className="row"><RatingValidityChip reference={reference} /></div>
-            <div className="grid cols-2">
+            <div className="stack">
               <div>
                 <StatGrid>
                   <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
@@ -1294,7 +1294,7 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
       right={<GovFlow modelDrafted={provenanceFromActor(latest?.extractedBy)} ai="EXTRACTS / READS" aiLabel="MODEL EXTRACTS / READS"
         engineLabel="PARSER EXTRACTS / READS" human="HUMAN CONFIRMS" note="never auto-applied to figures" />}>
       {capOff && <Notice kind="info">{capOff}. <NavLink to="governance" opts={{ focus: "capability:covenant-intel" }}>AI Governance</NavLink></Notice>}
-      <div className="grid cols-2">
+      <div className="stack">
         <div>
           <Field label="Covenant clauses (free text from the CP)">
             <textarea rows={4} value={clauseText} onChange={(e) => setClauseText(e.target.value)} placeholder="Paste the covenant clauses as they appear in the CP" />
@@ -1310,7 +1310,7 @@ function CovenantIntelBlock({ reference, onConfirmed }: { reference: string; onC
             loading={extractions.loading} error={extractions.error} empty={<span className="muted">None yet.</span>} />
         </div>
       </div>
-      <div className="grid cols-2 mt-16">
+      <div className="stack mt-16">
         <div>
           <Field label="Compliance certificate (borrower-submitted)">
             <textarea rows={4} value={certText} onChange={(e) => setCertText(e.target.value)} placeholder="Paste the borrower's compliance certificate" />
@@ -1436,7 +1436,7 @@ function RarocCard({ reference, deal }: { reference: string; deal: any }) {
         })}>Compute actual…</Button>
       </span>}>
       {hist.error ? <Notice kind="err" title="Couldn't load the RAROC history">{hist.error}</Notice> : (
-        <div className="grid cols-2">
+        <div className="stack">
           <div>
             {origin ? (
               <KeyValue keyPrefix="raroc-origin" items={[
