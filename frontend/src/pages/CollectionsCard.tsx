@@ -37,7 +37,7 @@ export default function CollectionsCard({ reference, deal, facilities, focusCase
     const n = Number(focusCaseId);
     if (focusCaseId && Number.isFinite(n)) setPickedId(n);
   }, [focusCaseId, focusSeq]);
-  const focusMissing = !!focusCaseId && !!q.data && !cases.some((c) => String(c.id) === focusCaseId);
+  const focusMissing = !!focusCaseId && !q.loading && !!q.data && !cases.some((c) => String(c.id) === focusCaseId);
   const shown = cases.find((c) => c.id === pickedId) ?? active ?? cases[0];
   const sanctioned = isSanctionedDeal(deal);
   const facOptions = facilities.map((f: any) => ({ code: String(f.reference), label: `#${f.ordinal} ${f.facilityType} · ${f.reference}` }));

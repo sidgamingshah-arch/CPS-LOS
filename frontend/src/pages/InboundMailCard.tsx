@@ -57,13 +57,13 @@ export default function InboundMailCard({ reference, onAccepted, focusMailId, fo
   // Apply a focused mail once its home is known: this deal's list first (its status is the tab),
   // then the unmatched inbox (a mail no deal matched yet). Not in either → say so.
   const [focusState, setFocusState] = useState<"none" | "deal" | "inbox" | "missing" | "unreadable">("none");
-  useEffect(() => { setFocusState(focusMailId ? "deal" : "none"); }, [focusMailId, focusSeq]);
+  useEffect(() => { setFocusState(focusMailId ? "deal" : "none"); }, [focusMailId, focusSeq, reference]);
   useEffect(() => {
-    if (focusState !== "deal" || !forDeal.data) return;
+    if (focusState !== "deal" || forDeal.loading || !forDeal.data) return; // never decide on the previous deal's list
     const m = forDeal.data.find((x) => String(x.id) === focusMailId);
     if (m) { setTab(m.status); setSelected(m.id); setFocusState("none"); }
     else setFocusState("inbox");
-  }, [focusState, forDeal.data, focusMailId]);
+  }, [focusState, forDeal.loading, forDeal.data, focusMailId]);
   useEffect(() => {
     if (focusState !== "inbox") return;
     let live = true;

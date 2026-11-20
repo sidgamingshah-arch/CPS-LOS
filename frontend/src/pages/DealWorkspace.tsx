@@ -1544,7 +1544,7 @@ function BookCard({ reference, deal, decided, focusSignalId }: { reference: stri
   const [ecl, setEcl] = useState<any>(null);
   const signals = useAsync<any[]>(() => portfolio.signals(reference), [reference]);
   // section:monitor:<signal id> — the linked EWS signal is the selected row.
-  const focusMissing = !!focusSignalId && !!signals.data && !signals.data.some((s) => String(s.id) === focusSignalId);
+  const focusMissing = !!focusSignalId && !signals.loading && !!signals.data && !signals.data.some((s) => String(s.id) === focusSignalId);
   const ccy = deal.currency;
   const sigCols: Col<any>[] = [
     { key: "signalType", header: "Signal", render: (s) => <span className="mono">{s.signalType}</span> },
