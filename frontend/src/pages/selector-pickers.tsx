@@ -24,12 +24,13 @@ export function jurisdictionOptions(rows: any[] | null | undefined): SelectOptio
 }
 
 /** A selector picker over a seeded CODE_VALUE domain; blank means "any". */
-export function SelectorPick({ domain, value, onChange, ariaLabel }: {
-  domain: "SECTOR" | "SEGMENT"; value: string; onChange: (v: string) => void; ariaLabel: string;
+/** `id` is forwarded so a wrapping <Field> (which clones one onto its child) labels the select. */
+export function SelectorPick({ domain, value, onChange, ariaLabel, id }: {
+  domain: "SECTOR" | "SEGMENT"; value: string; onChange: (v: string) => void; ariaLabel: string; id?: string;
 }) {
   const codes = useCodes(domain);
   const options = withCurrent(codes.map((c) => ({ code: c.code, label: c.label })), value, `not in ${domain}`);
-  return <Select value={value} onChange={onChange} options={options} placeholder="(any)" autoSingle={false} ariaLabel={ariaLabel} />;
+  return <Select value={value} onChange={onChange} options={options} placeholder="(any)" autoSingle={false} ariaLabel={ariaLabel} id={id} />;
 }
 
 // masters.approve / reject forward the checker's note as ?comment= (it reaches the audit trail).

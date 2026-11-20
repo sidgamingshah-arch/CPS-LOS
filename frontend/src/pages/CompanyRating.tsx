@@ -712,7 +712,7 @@ function DocumentBody({ reference, deal, q, r }: {
 
       <Card title="Obligor rollup"
         sub="The booked-exposure rollup for this obligor, quoted field by field. Absent until the deal is booked — reported explicitly, not as an empty panel."
-        right={<NavLink to="customer360">Customer-360 →</NavLink>}>
+        right={<NavLink to="customer360" kind="chip">Customer-360 →</NavLink>}>
         <SectionNotice section={sectionOf(r, "obligorRollup")} />
         {rollupRows.length > 0 && (
           <DataTable id="companyrating-rollup" columns={ROLLUP_COLS} rows={rollupRows}
