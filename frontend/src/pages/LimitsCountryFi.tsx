@@ -175,7 +175,9 @@ export function DepartmentLimitsTab({ country, onCountry }: { country?: string; 
       department: existing ? existing.department : String(input!.department).trim().toUpperCase(),
       limit: Number(input!.limit),
       currency: String(input!.currency),
-      cashCollateral: String(input!.cashCollateral ?? "").trim() === "" ? 0 : Number(input!.cashCollateral),
+      // Blank keeps what is recorded (none on a new line) — it never silently zeroes an existing figure.
+      cashCollateral: String(input!.cashCollateral ?? "").trim() === ""
+        ? Number(existing?.cashCollateral ?? 0) : Number(input!.cashCollateral),
     }, ctx.actor),
     {
       confirm: {
@@ -190,7 +192,7 @@ export function DepartmentLimitsTab({ country, onCountry }: { country?: string; 
           { name: "currency", label: "Currency", kind: "select", required: true, options: currencies,
             initial: existing?.currency ?? v.currency ?? undefined },
           { name: "cashCollateral", label: "Cash collateral", kind: "number", validate: nonNegative,
-            hint: existing ? `Currently ${money(existing.cashCollateral, existing.currency)}` : "Leave blank for none" },
+            hint: existing ? `Currently ${money(existing.cashCollateral, existing.currency)} — leave blank to keep it` : "Leave blank for none" },
         ],
       },
       success: (r: any) => `Department limit ${r.country} · ${r.department} · ${money(r.limit, r.currency)}`,
