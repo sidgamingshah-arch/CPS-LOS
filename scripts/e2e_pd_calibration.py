@@ -1235,13 +1235,26 @@ check("J1 and its pdSource names that pack + version",
 # =========================================================================== K
 print("== K. Static: the PD calibration screens carry no AI chip ==")
 FE = ROOT / "frontend" / "src"
+# GovSplit used to hard-code an AI badge on its advisory pane, so it was banned here outright. Since
+# the UI contract it renders the lane the page declares; it stays banned unless EVERY use on the page
+# declares a non-AI advisoryLane (human / det / source) and passes no modelDrafted flag.
+import re as _re
+def _govsplits_non_ai(src):
+    uses = _re.findall(r"<GovSplit\b(.*?)/>", src, flags=_re.S)
+    return all(_re.search(r'advisoryLane="(human|det|deterministic|source)"', u) and "modelDrafted" not in u
+               and 'advisoryLane="ai"' not in u for u in uses)
 for f in ("pages/RulePacks.tsx", "pages/PdCalibrationImport.tsx"):
     t = (FE / f).read_text()
-    for needle in ("AiBadge", "<GovSplit", "GovFlow", "ProvenanceBadge"):
+    for needle in ("AiBadge", "GovFlow", "ProvenanceBadge"):
         check(f"K1 {f} uses no {needle}", needle not in t)
+    check(f"K1 {f} uses GovSplit only on a declared non-AI lane", _govsplits_non_ai(t))
 t = (FE / "pages" / "PdCalibrationImport.tsx").read_text()
-for needle in ("DeterministicBadge", "HumanBadge", "<Unchanged"):
+for needle in ("DeterministicBadge", "HumanBadge"):
     check(f"K2 PdCalibrationImport uses {needle}", needle in t)
+# The active PD of record is shown UNCHANGED: either a literal <Unchanged> or a GovSplit, whose
+# authoritative pane always renders <Unchanged> (frontend/src/ui.tsx GovSplit).
+check("K2 PdCalibrationImport shows the PD of record UNCHANGED (<Unchanged> or a GovSplit authoritative pane)",
+      "<Unchanged" in t or "<GovSplit" in t)
 check("K2 the grid never pre-selects equal names (no auto-map)", "auto-map" not in t.lower() and "— choose —" in t)
 t = (FE / "pages" / "RulePacks.tsx").read_text()
 check("K3 'clone from active' strips calibration provenance for a hand-authored RATING_PD_MAP",
