@@ -269,7 +269,8 @@ for (const width of WIDTHS) {
         add("P1 page-header", "page", m.headers === 1 && m.h1[0] === s.label, `headers=${m.headers} h1=${JSON.stringify(m.h1)}`);
 
         // P2 — overflow with the clip disabled and the header InfoDot opened
-        const unclip = await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }).catch(() => null);
+        let unclip = null;
+        try { unclip = await page.addStyleTag({ content: "html,body{overflow-x:visible !important}" }); } catch { /* measured clipped */ }
         const dot = await page.$(".content .page-header .info-dot");
         if (dot) { await dot.click().catch(() => {}); await page.waitForTimeout(150); }
         const ov = await page.evaluate(() => {
@@ -297,7 +298,7 @@ for (const width of WIDTHS) {
         add("P2 overflow", "page", ov.sw <= ov.iw + 1 && ov.bad.length === 0, `scrollWidth ${ov.sw} vs ${ov.iw}${ov.bad.length ? " · " + ov.bad.join(" | ") : ""}`);
         await page.keyboard.press("Escape").catch(() => {});
         // The later checks measure the page as users get it: the shell's overflow clip restored.
-        if (unclip) await unclip.evaluate((el) => el.remove()).catch(() => {});
+        if (unclip) { try { await unclip.evaluate((el) => el.remove()); } catch { /* page navigated */ } }
 
         // P4 / P5 / P9
         add("P4 marks", "page", m.contentMarks === 0, `${m.contentMarks} .badge.err/.badge.ai in .content`);
@@ -402,15 +403,14 @@ for (const width of WIDTHS) {
             popoverChecked.add(width);
             const bell = await page.$(".topbar .notif-bell-btn");
             if (bell) {
-              await bell.click().catch(() => {});
-              await page.waitForSelector(".notif-panel", { timeout: 4000 }).catch(() => {});
+              try { await bell.click(); await page.waitForSelector(".notif-panel", { timeout: 4000 }); } catch { /* reported below */ }
               const pr = await page.evaluate(() => {
                 const r = document.querySelector(".notif-panel")?.getBoundingClientRect();
                 return r ? { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), iw: innerWidth, ih: innerHeight } : null;
               });
               add("F11 popover-viewport", "foundation", !!pr && pr.l >= 0 && pr.r <= pr.iw && pr.t >= 0 && pr.b <= pr.ih,
                 pr ? `notif-panel ${pr.l}..${pr.r} × ${pr.t}..${pr.b} in ${pr.iw}×${pr.ih}` : "bell panel did not open");
-              await page.keyboard.press("Escape").catch(() => {});
+              await page.keyboard.press("Escape");
             }
           }
         }
