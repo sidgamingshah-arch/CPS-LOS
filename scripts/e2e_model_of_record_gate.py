@@ -235,6 +235,21 @@ check("its payload carries ratingModelOfRecord=true (this IS the grade-setting p
       str(resolved["payload"].get("ratingModelOfRecord")))
 
 
+PIN_SOURCES = ("RULE_PACK", "AUTOSCORING", "PARTIAL_PACK", "BUILT_IN")
+
+
+def scorecard_pin_checks(tag, r):
+    """Step 3b (risk half): a SCORECARD rating pins its PD pack and carries no model-of-record pin."""
+    if "pdPackId" not in r:
+        print(f"  NOTE  {tag}: the rating exposes no calibration pins (pre-3b risk-service)")
+        return
+    check(f"{tag}: no model-of-record pin on a SCORECARD rating",
+          r.get("modelKey") is None and r.get("modelVersion") is None, f"{r.get('modelKey')} {r.get('modelVersion')}")
+    check(f"{tag}: the PD pack is pinned with a known calibration source",
+          bool(r.get("pdPackId")) and r.get("calibrationSource") in PIN_SOURCES,
+          f"{r.get('pdPackId')} {r.get('calibrationSource')}")
+
+
 # ============================================================ 2. deterministic baseline
 print("\n== 2. Baseline: the deterministic scorecard owns the grade ==")
 st, r0 = call("POST", f"/risk/api/risk/{ref_a}/rate", actor="analyst.user")
@@ -245,6 +260,7 @@ check("no confirmed model instance -> gradeSource=SCORECARD",
 check("the scorecard grade is NOT the probe model's grade (so a leak would be visible)",
       grade0 is not None and grade0 != OPTION_GRADE, f"{grade0} vs {OPTION_GRADE}")
 check("baseline carries a real PD", isinstance(pd0, (int, float)) and pd0 > 0, str(pd0))
+scorecard_pin_checks("baseline", r0)
 
 
 # ============================================================ 3. the machine recommendation
@@ -312,6 +328,7 @@ check("the instance is still DRAFT with no confirming human",
 print("\n== 5. The grade of record is BYTE-IDENTICAL after the pure-AI run ==")
 st, r1 = call("POST", f"/risk/api/risk/{ref_a}/rate", actor="analyst.user")
 r1 = must(st, r1, "rate A after suggest")
+scorecard_pin_checks("after suggest", r1)
 check("gradeSource is still SCORECARD (the AI composite did not become the grade)",
       source_of(r1) == "SCORECARD", str(source_of(r1)))
 check("finalGrade byte-identical to the pre-suggest snapshot",
@@ -398,6 +415,16 @@ check("the provenance names the confirming human and the model",
       mor.get("confirmedBy") == OFFICER and mor.get("modelKey") == MODEL_KEY, str(mor))
 check("the grade actually MOVED (so section 5's 'unchanged' was a governed unchanged)",
       r2["finalGrade"] != grade0, f"{grade0} -> {r2.get('finalGrade')}")
+if "pdPackId" in r2:
+    # modelVersion is the instance's resolved MODEL_DEFINITION version at rating time (owner decision 17:
+    # versions float). Asserted against config's own resolution, not against the same instance field.
+    mpin = (r2.get("scoreBreakdown") or {}).get("modelOfRecordPin") or {}
+    check("the rating pins the model of record (key)", r2.get("modelKey") == MODEL_KEY, str(r2.get("modelKey")))
+    check("the pinned model version is the resolved MODEL_DEFINITION version",
+          r2.get("modelVersion") == resolved.get("version") and mpin.get("resolvedDefinitionVersion") == resolved.get("version"),
+          f"{r2.get('modelVersion')} / {mpin.get('resolvedDefinitionVersion')} vs resolved {resolved.get('version')}")
+    check("the model-of-record rating still pins its PD pack", bool(r2.get("pdPackId"))
+          and r2.get("calibrationSource") in PIN_SOURCES, f"{r2.get('pdPackId')} {r2.get('calibrationSource')}")
 
 
 # ================================= 8b. D4: no call order silently unwinds the grade of record
@@ -435,6 +462,8 @@ check("the refused call left the instance CONFIRMED by the same human",
 # of record, byte-identical. Pre-fix this read SCORECARD with a different grade and PD.
 st, r3 = call("POST", f"/risk/api/risk/{ref_a}/rate", actor="analyst.user")
 r3 = must(st, r3, "rate A after the refused auto-score")
+if "pdPackId" in r3:
+    check("8b: the re-rating still pins the model of record", r3.get("modelKey") == MODEL_KEY, str(r3.get("modelKey")))
 check("the grade of record is STILL the model of record (it did not fall back to the scorecard)",
       source_of(r3) == "MODEL_OF_RECORD", str(source_of(r3)))
 check("finalGrade / pd / modelScore byte-identical to the signed composite",

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { origination, risk, models, peers, audit, fmt, withdrawalNotice, autoscoringAnswers } from "../api";
 import { useApp } from "../app-context";
 import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, EmptyState, Field, GradeBadge, GovFlow, GovSplit, HumanBadge, InfoDot, ProvenanceBadge, Select, Stat, Tabs, Unchanged, useAsync } from "../ui";
+import { CalibrationChip } from "./CalibrationPreview";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { ExplainCard, type XaiFactor } from "../xai";
 // ---- [R9-F] rating explainability + risk-entity manual reference (own tab below) ----
@@ -345,6 +346,7 @@ export default function RiskLab() {
             <span className="muted" style={{ fontSize: 12 }}>Selected deal</span>
             <b>{dealTitle}</b>
             {rating && <GradeBadge grade={rating.finalGrade} />}
+            {rating && <CalibrationChip rating={rating} compact />}
           </div>
         )}
       </Card>
@@ -394,6 +396,10 @@ export default function RiskLab() {
                     <Stat label="Final grade" value={<GradeBadge grade={rating.finalGrade} />} />
                     <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
                     <Stat label="PD" value={fmt.pct(rating.pd, 2)} />
+                  </div>
+                  <div className="inline" style={{ gap: 8, marginTop: 6 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>Calibration of record</span>
+                    <CalibrationChip rating={rating} />
                   </div>
                   <ScoringApproval
                     approval={approvalAsync.data}

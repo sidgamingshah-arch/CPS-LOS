@@ -5,6 +5,7 @@ import { AiBadge, Badge, Button, Card, CodeSelect, DeterministicBadge, Field, Go
 import { ExplainCard, type XaiFactor } from "../xai";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
+import { CalibrationChip } from "./CalibrationPreview";
 
 // CODE_VALUE-backed dropdowns now drive every selector below — admin-editable
 // under maker-checker. FALLBACK_REASON kept ONLY for the initial useState seed.
@@ -193,7 +194,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
   return (
     <div className="grid">
       <Card title={`${a.counterpartyName}`} sub={`${a.reference} · ${a.facilityType} · ${fmt.money(a.requestedAmount, a.currency)} · ${a.segment} · ${a.jurisdiction}`}
-        right={<Badge kind={statusTone(a.status)}>{a.status}</Badge>}>
+        right={<span className="inline" style={{ gap: 8 }}>{rating && <CalibrationChip rating={rating} compact />}<Badge kind={statusTone(a.status)}>{a.status}</Badge></span>}>
         {wfInst && (
           <div className="ws-workflow-strip">
             <span className="wsw-label">Workflow</span>
@@ -363,6 +364,7 @@ export default function DealWorkspace({ reference }: { reference: string }) {
                 <div className="k">PD</div><div className="v">{fmt.pct(rating.pd, 2)}</div>
                 <div className="k">LGD</div><div className="v">{fmt.pct(rating.lgd, 0)}</div>
                 <div className="k">EAD</div><div className="v">{fmt.money(rating.ead, "")}</div>
+                <div className="k">Calibration</div><div className="v"><CalibrationChip rating={rating} /></div>
                 {rating.overridden && <><div className="k">Override</div><div className="v">{fmt.notchMovement(rating)} · {rating.reasonCode}</div></>}
               </div>
               <div className="gate" style={{ marginTop: 10 }}>HITL gate: analyst proposes, approver confirms. Every override feeds the model-monitoring override-rate signal.</div>

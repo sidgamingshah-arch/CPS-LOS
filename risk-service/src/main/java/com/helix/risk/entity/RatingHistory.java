@@ -132,6 +132,42 @@ public class RatingHistory {
     @Column(nullable = false)
     private double ead;
 
+    // ---- calibration pins (risk V109.15) ----
+    // A SNAPSHOT of the rating row's pins at this transition, copied verbatim in the same transaction
+    // (CalibrationPin.copy) and never recomputed. Semantics as on Rating. A backfilled PROPOSED row
+    // carries the SCORING-time PD pin even when the rating row was later moved by a human.
+
+    private Long pdPackId;
+
+    @Column(length = 100)
+    private String pdPackCode;
+
+    private Integer pdPackVersion;
+
+    @Column(length = 100)
+    private String lgdPackCode;
+
+    private Integer lgdPackVersion;
+
+    @Column(length = 100)
+    private String scorecardPackCode;
+
+    private Integer scorecardPackVersion;
+
+    @Column(length = 80)
+    private String modelKey;
+
+    private Integer modelVersion;
+
+    @Column(length = 40)
+    private String calibrationSource;
+
+    @Column(length = 120)
+    private String calibrationRef;
+
+    @Column(length = 20)
+    private String pinBasis;
+
     /** The {@code ratings} row this transition acted on, for provenance. */
     private Long ratingId;
 

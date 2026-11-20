@@ -12,6 +12,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import RoleDashboard from "./pages/RoleDashboard";
 import RulePacks from "./pages/RulePacks";
+import CalibrationPreview from "./pages/CalibrationPreview";
 import Governance from "./pages/Governance";
 import Disbursement from "./pages/Disbursement";
 import Counterparties from "./pages/Counterparties";
@@ -200,6 +201,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Configure & Govern",
     items: [
       { key: "rulepacks", label: "Jurisdictions & Rule Packs" },
+      { key: "calibrationpreview", label: "Calibration Impact Preview" },
       { key: "masters", label: "Master Data" },
       { key: "borrowerprofilepolicy", label: "Borrower Profile Policy" },
       { key: "modelbuilder", label: "Model Builder" },
@@ -312,6 +314,7 @@ const CRUMB: Record<string, string> = {
   exports: "Canonical outbound feeds · ERM · Finance/GL · CPR · idempotent batches",
   copilot: "Scoped, grounded, non-binding assistant",
   rulepacks: "Regulatory abstraction layer",
+  calibrationpreview: "RATING_PD_MAP candidate vs active · per-grade counts · PD and EL deltas · DoA routing effect · read-only · no outcome-based evidence",
   masters: "Generic Master-Data engine · maker-checker SoD · 22 master types",
   borrowerprofilepolicy: "Field-level borrower-profile policy · mandatory / hidden per tab · deterministic completeness gate · maker-checker",
   modelbuilder: "Configure scoring models · sections · typed questions · visibility rules · master-driven options · maker-checker",
@@ -481,6 +484,16 @@ export default function App() {
     if (r !== undefined) setRef(r);
     setNavOpen(false); // close the mobile drawer on navigation
   }, []);
+  // Nav-free entry point (unit 3b-risk): a page without the nav prop (e.g. Rule Packs) dispatches
+  // `helix:navigate` with a view key — openCalibrationPreview(null, packId) does exactly that.
+  useEffect(() => {
+    const onNavigate = (e: Event) => {
+      const v = (e as CustomEvent).detail;
+      if (typeof v === "string" && v) nav(v);
+    };
+    window.addEventListener("helix:navigate", onNavigate);
+    return () => window.removeEventListener("helix:navigate", onNavigate);
+  }, [nav]);
 
   const onLogin = useCallback((tok: string, who: string, _displayName?: string, rolesArg: string[] = []) => {
     setAuthToken(tok);
@@ -758,6 +771,7 @@ export default function App() {
             {view === "integrationhub" && <IntegrationHub />}
             {view === "copilot" && <Copilot />}
             {view === "rulepacks" && <RulePacks />}
+            {view === "calibrationpreview" && <CalibrationPreview />}
             {view === "governance" && <Governance />}
             {view === "llmconfig" && <LlmConfig />}
             {view === "llmusage" && <LlmUsage />}

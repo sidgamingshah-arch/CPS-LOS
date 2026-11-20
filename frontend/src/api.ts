@@ -3045,3 +3045,58 @@ export const autoscoringAnswers = {
   runs: (ref: string) => call<any[]>(`/risk/api/risk/${ref}/model/autoscoring`, "GET"),
 };
 // ---- end [unit 3a] ------------------------------------------------------------------------------
+
+// ---- [unit 3b-risk] rating calibration pins + RATING_PD_MAP impact preview (read-only) ----
+// Deterministic reads only: nothing here is produced by a model. The preview writes nothing.
+export type CalibrationPackSide = {
+  id: number; code: string; version: number; jurisdiction: string; active: boolean; fullySignedOff: boolean;
+  status: string; createdBy?: string; calibrationSource: string; calibrationRef?: string | null; coverage: string;
+  missingGrades: string[]; pds: Record<string, number | null>; calibration: Record<string, any>;
+};
+export type CalibrationGradeImpact = {
+  grade: string; ratings: number; ead: number; activePd: number | null; activePdServedBy: string;
+  candidatePd: number | null; pdDelta: number | null; pdDeltaBps: number | null; elOfRecord: number;
+  elActive: number | null; elCandidate: number | null; elDelta: number | null; byPinnedPack: Record<string, number>;
+};
+export type CalibrationPreview = {
+  jurisdiction: string; packType: string; packId: number; packCode: string; version: number;
+  candidate: CalibrationPackSide; active: CalibrationPackSide | null; activeBasis?: string;
+  perGrade: CalibrationGradeImpact[];
+  totals: {
+    ratings: number; ead: number; elOfRecord: number; elActive: number | null; elCandidate: number | null;
+    elDelta: number | null; gradesWithPdChange: string[]; gradesNotInCandidate: string[]; amountBasis?: string;
+  };
+  routing: {
+    tierChanges: number; tierBasis: string;
+    belowHurdleIndicative: {
+      computed: boolean; basis: string; pricedRatings: number; notComputable: number; newlyBelowHurdle: number;
+      newlyAboveHurdle: number; deviationEscalatesOneLevel: boolean | null; indicativeRoutingChanges: number | null;
+      note?: string;
+    };
+  };
+  noRetroactiveMovement: string;
+  evidence: { outcomeBasedDiscriminatoryEvidence: boolean; statement: string };
+  bookAsOf: { ratingsConsidered: number; maxRatingId: number | null; excludedNoJurisdiction: number; excludedOtherJurisdiction: number };
+  previewHash: string; generatedAt: string;
+};
+export type CalibrationCoverageRow = {
+  jurisdiction: string; packId: number | null; packCode: string | null; packVersion: number | null; coverage: string;
+  missingGrades: string[]; calibrationSource: string | null; calibrationRef: string | null; behaviour: string;
+};
+export type CalibrationStatus = {
+  startup: { result: string; scannedAt: string | null; rows: CalibrationCoverageRow[]; message?: string };
+  live: { result: string; scannedAt: string | null; rows: CalibrationCoverageRow[]; message?: string };
+};
+export const calibration = {
+  preview: (q: { packId?: number; packCode?: string; version?: number }) => {
+    const p = new URLSearchParams();
+    if (q.packId != null) p.set("packId", String(q.packId));
+    if (q.packCode) p.set("packCode", q.packCode);
+    if (q.version != null) p.set("version", String(q.version));
+    return call<CalibrationPreview>(`/risk/api/risk/calibration/preview?${p}`, "GET");
+  },
+  status: () => call<CalibrationStatus>("/risk/api/risk/calibration/status", "GET"),
+  pdPackHistory: (j: string) =>
+    call<any[]>(`/config/api/rulepacks/history?jurisdiction=${encodeURIComponent(j)}&type=RATING_PD_MAP`, "GET"),
+};
+// ---- end [unit 3b-risk] ----
