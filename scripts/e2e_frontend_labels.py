@@ -112,6 +112,8 @@ FILES = {
         "pages/PricingLab.tsx",
         "pages/Groups.tsx",
         "pages/DocVersions.tsx",
+        # module step 4: AI CAM writes the memo narrative around CPS's figures of record
+        "pages/AiCamMemoPanel.tsx",
     )
 }
 
@@ -240,6 +242,10 @@ BANNED += [
      "the scoring-model card no longer carries an unconditional AI chip"),
     ("pages/RiskLab.tsx", "<Badge>model-scored</Badge>",
      "a standalone question is no longer labelled 'model-scored'"),
+    # module step 4: AI CAM's offline composer calls no model, so no chip on the memo panel may
+    # assert AI unconditionally — every chip follows the API's own flag.
+    ("pages/AiCamMemoPanel.tsx", "<AiBadge",
+     "the AI CAM memo panel carries no unconditional AI chip"),
 ]
 
 for rel, needle, name in BANNED:
@@ -327,6 +333,17 @@ REQUIRED = [
      "the built-in heuristic's recommendations are labelled as the fallback"),
     ("pages/RiskLab.tsx", 'right={<Badge>ADVISORY · CONFIGURABLE</Badge>}',
      "the empty scoring-model card keeps a neutral chip (nothing has been drafted)"),
+    # module step 4: the AI CAM memo panel's chips follow the API's own record
+    ("pages/AiCamMemoPanel.tsx", "<GovSplit modelDrafted={",
+     "the AI CAM narrative/figures split follows the row's own model record"),
+    ("pages/AiCamMemoPanel.tsx", "<ProvenanceBadge modelDrafted={r.llmDrafted}",
+     "each AI CAM narrative section's chip follows its llmDrafted"),
+    ("pages/AiCamMemoPanel.tsx", "<GovFlow modelDrafted={memo.modelCalled}",
+     "the memo flow chip follows memo.modelCalled (the module's own record)"),
+    ("pages/AiCamMemoPanel.tsx", 'DeterministicBadge label="CPS FIGURES · DETERMINISTIC"',
+     "figure sections are labelled CPS's deterministic render"),
+    ("pages/AiCamMemoPanel.tsx", 'label="BUILT-IN FALLBACK',
+     "the built-in drafter is labelled as the offline fallback"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
@@ -404,6 +421,9 @@ GENUINE = [
      "the scoring-model flow can still enter the AI lane when a model produced the answers"),
     ("pages/RiskLab.tsx", 'aiLabel="MODEL-ASSESSED"',
      "an individual Auto-scoring answer can still be labelled model-assessed"),
+    # module step 4: with a live model AI CAM's narrative IS model-drafted, and the chip must say so
+    ("pages/AiCamMemoPanel.tsx", 'aiLabel="AI CAM · MODEL-DRAFTED"',
+     "an AI CAM narrative section can still be labelled model-drafted"),
 ]
 for rel, needle, name in GENUINE:
     check(name, needle in FILES[rel], f"{rel} no longer contains {needle!r}")
@@ -482,7 +502,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 94
+MIN_ASSERTIONS = 101
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")

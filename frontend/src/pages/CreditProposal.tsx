@@ -17,6 +17,7 @@ import {
 } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { CommentaryPanel } from "./Commentary";
+import AiCamMemoPanel from "./AiCamMemoPanel";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
 const SEGMENT_SECTION_KEYS = new Set(["dscr_waterfall", "rent_roll", "scf_program"]);
@@ -236,6 +237,9 @@ export default function CreditProposal() {
               />
             )}
           </Card>
+
+          {/* ── AI CAM memo narrative (module step 4): AI CAM is the primary narrative path ── */}
+          <AiCamMemoPanel refId={selectedRef} />
 
           {/* ── AI commentary (advisory → human-confirmed) ── */}
           {/* "Advisory commentary", not "AI commentary": the drafter is two-branch, so on the
