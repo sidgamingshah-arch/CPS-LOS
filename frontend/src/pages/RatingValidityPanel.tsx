@@ -98,7 +98,7 @@ export function RatingValidityPanel({ reference, confirmer, ratingId, readOnly }
 
       {v.confirmed && (
         <div className="row mt-12">
-          <span className="small muted">Grade of record</span>
+          <span className="small muted">Confirmed grade in force</span>
           <GradeBadge grade={v.grade ?? undefined} />
           <span className="small muted">PD</span>
           <span className="num">{v.pd != null ? fmt.pct(v.pd, 2) : "—"}</span>

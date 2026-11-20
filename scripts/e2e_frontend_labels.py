@@ -393,10 +393,14 @@ print("\n== 3. the GENUINE AI badges survive — under-claiming is the same defe
 GENUINE = [
     # RatingExplainService keeps audit.ai: the stamp is unreachable unless res.usable(), and the
     # DTO carries aiDrafted, which this screen branches on.
-    ("pages/RatingExplain.tsx", 'narrative.aiDrafted\n                  ? <AiBadge label="AI-DRAFTED PROSE" />',
+    # UI contract (risk-rating): the narrative chip is a ProvenanceBadge on the response's own
+    # aiDrafted, and the GovSplit head follows the same flag (modelDrafted).
+    ("pages/RatingExplain.tsx", 'modelDrafted={narrative.aiDrafted} aiLabel="AI-DRAFTED PROSE"',
      "RatingExplain keeps its AI badge on the aiDrafted branch"),
-    ("pages/RatingExplain.tsx", '<DeterministicBadge label="DETERMINISTIC SUMMARY" />',
+    ("pages/RatingExplain.tsx", 'engineLabel="DETERMINISTIC SUMMARY"',
      "RatingExplain shows the deterministic branch when no model answered"),
+    ("pages/RatingExplain.tsx", "modelDrafted={narrative ? narrative.aiDrafted : undefined}",
+     "RatingExplain's GovSplit head follows aiDrafted, so a deterministic summary never wears AI"),
     # AnnexureService keeps audit.ai: aiSections is non-empty only if a model returned text, and
     # the screen badges only the sections that actually came back filled.
     ("pages/Annexures.tsx", 'aiDrafted.has(k) && <AiBadge label="AI-DRAFTED" />',
