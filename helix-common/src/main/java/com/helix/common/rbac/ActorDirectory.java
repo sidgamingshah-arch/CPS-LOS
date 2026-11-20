@@ -27,11 +27,17 @@ import java.util.TreeSet;
  * <p><b>Caching &amp; outage behaviour</b> mirrors
  * {@link com.helix.common.governance.AiGovernanceClient}: one snapshot fetch of
  * the full ACTOR_ROLE list per TTL window (lock-guarded), stale-served on refresh
- * failure. The cold-start fallback differs deliberately: with no snapshot ever
- * fetched we <b>fail open with a WARN</b> — blocking every human money movement
- * because config-service is restarting is the wrong failure mode, and the
- * name-equality SoD layer still applies. An actor that is simply absent from a
- * HEALTHY directory is denied — that is the point of a directory.</p>
+ * failure. With no snapshot ever fetched (a cold-start outage) the answer is the
+ * governed <b>RBAC posture</b> ({@code GOVERNANCE_POSTURE/rbac}, G7): <b>fail-closed by
+ * default</b> — {@link #rolesFor} throws {@code forbiddenPosture} (403
+ * {@code RBAC_POSTURE_DENY}) so a role-gated write is denied rather than waved through
+ * while config-service is unreachable. Fail-open (allow with a WARN; name-equality SoD
+ * still applies) is available only as a governed maker-checker change to that master
+ * record. Before the posture record itself has ever been read, the cold-start property
+ * {@code helix.rbac.fail-closed-default} decides, and it defaults to {@code true} — the
+ * same fail-closed answer (REVIEW-ASSESSMENT (i)#6). An actor that is simply absent from
+ * a HEALTHY directory is denied — that is the point of a directory — and a healthy
+ * directory is unaffected by the posture either way.</p>
  */
 @Component
 @ConditionalOnProperty(name = "helix.config-service.base-url")
@@ -53,7 +59,7 @@ public class ActorDirectory {
     public ActorDirectory(@Value("${helix.config-service.base-url}") String baseUrl,
                           @Value("${helix.rbac.cache-ttl-seconds:5}") long ttlSeconds,
                           @Value("${helix.rbac.posture-cache-ttl-seconds:5}") long postureTtlSeconds,
-                          @Value("${helix.rbac.fail-closed-default:false}") boolean failClosedDefault,
+                          @Value("${helix.rbac.fail-closed-default:true}") boolean failClosedDefault,
                           @Value("${spring.application.name:unknown}") String serviceName) {
         this.client = RestClient.builder().baseUrl(baseUrl).build();
         this.ttlSeconds = ttlSeconds;
@@ -64,9 +70,10 @@ public class ActorDirectory {
 
     /**
      * The actor's roles per the directory; empty set when unknown. When the directory is
-     * UNAVAILABLE the behaviour depends on the governance posture (G7): fail-open (default)
-     * returns null so callers apply their conservative-but-permissive fallback; fail-closed
-     * throws a 403 so the outage denies. A healthy directory is never affected either way.
+     * UNAVAILABLE the behaviour depends on the governance posture (G7): fail-closed (the
+     * default) throws a 403 so the outage denies; fail-open (a governed flip) returns null so
+     * callers apply their conservative-but-permissive fallback. A healthy directory is never
+     * affected either way.
      */
     public Set<String> rolesFor(String actor) {
         // Real-auth override (helix.security.mode=oidc|ldap): when the request carries a verified
@@ -106,8 +113,8 @@ public class ActorDirectory {
     public void require(String actor, ProtectedAction action) {
         Set<String> roles = rolesFor(actor);
         if (roles == null) {
-            // Cold-start outage — no directory ever fetched. Fail open, loudly:
-            // humans must be able to work; name-equality SoD still applies.
+            // Cold-start outage — no directory ever fetched — under the governed FAIL-OPEN posture
+            // (fail-closed threw from rolesFor above). Allow, loudly; name-equality SoD still applies.
             log.warn("ACTOR_ROLE directory unavailable and no snapshot cached — allowing '{}' for {} (fail-open)",
                     actor, action.key());
             return;
@@ -127,8 +134,10 @@ public class ActorDirectory {
      * wrong line of defence OUT" rather than "allow only a whitelist". Denies ONLY when the
      * directory positively recognises the actor as holding roles that are ALL outside the action's
      * allowed set (e.g. a COMPLIANCE-only actor originating). An unroled / unknown actor (empty
-     * roles) or a directory outage (null) is allowed — the gate narrows only for a role we
-     * positively recognise, mirroring the frontend's default-permissive nav philosophy. Money
+     * roles) is allowed, and so is a directory outage under the governed fail-open posture (null);
+     * under the default fail-closed posture an outage is denied by {@link #rolesFor} before this
+     * gate is reached. The gate narrows only for a role we positively recognise, mirroring the
+     * frontend's default-permissive nav philosophy. Money
      * movement and named sign-offs must use the HARD {@link #require} instead.
      */
     public void requireRecognised(String actor, ProtectedAction action) {
@@ -239,7 +248,11 @@ public class ActorDirectory {
 
     // ---- governance posture (G7) --------------------------------------------------------------
 
-    /** True when the current posture is FAIL-CLOSED (deny on directory outage). Default false. */
+    /**
+     * True when the current posture is FAIL-CLOSED (deny on directory outage). The
+     * {@code GOVERNANCE_POSTURE/rbac} record decides; with no record readable yet, or none present,
+     * the cold-start property {@code helix.rbac.fail-closed-default} does — default {@code true}.
+     */
     public boolean failClosed() {
         List<Map<String, Object>> recs = postureRecords();
         if (recs == null) return failClosedDefault;   // never fetched — cold-start property fallback

@@ -652,12 +652,18 @@ public class MasterSeeder implements CommandLineRunner {
                     map("enabled", true, "description", cap.description()));
         }
 
-        // G7 — RBAC governance posture. Default FAIL-OPEN: on a directory cold-start outage the
-        // authority checks allow (humans must be able to work; name-equality SoD still applies).
-        // A regulator-cautious bank flips this to failClosed:true (maker-checker) to DENY on outage.
+        // G7 — RBAC governance posture. Default FAIL-CLOSED (REVIEW-ASSESSMENT (i)#6, P0-2a(1)): on
+        // a directory cold-start outage a role-gated write is DENIED rather than allowed, because a
+        // gate that opens whenever config-service is unreachable is not a gate. A bank that prefers
+        // availability flips this to failClosed:false through the governed maker-checker change on
+        // this master record — never by code. Absent-only seeding: an installation that already
+        // holds this record keeps it, so flipping a live install is that operator act, not a
+        // restart. ActorDirectory's cold-start property fallback (helix.rbac.fail-closed-default)
+        // defaults to the same fail-closed answer for the window before this record is readable.
         seedShipped("GOVERNANCE_POSTURE", "rbac", null,
-                map("failClosed", false,
-                        "description", "RBAC directory-outage posture: fail-open (allow) by default"));
+                map("failClosed", true,
+                        "description", "RBAC directory-outage posture: fail-closed (deny) by default;"
+                                + " fail-open only through a governed maker-checker change"));
 
         // ---- floating-rate benchmarks ----        // currentRate = the rate the next reset boundary will apply. history is for
         // back-testing/audit (decision-service reads from it when the schedule's
