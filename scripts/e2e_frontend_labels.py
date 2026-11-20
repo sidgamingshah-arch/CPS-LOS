@@ -279,7 +279,8 @@ REQUIRED = [
      "covenant suggestions credited to the master in DealWorkspace too"),
     ("pages/DocGen.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "document generation names the template and keeps HUMAN CONFIRMS"),
-    ("pages/Committee.tsx", 'lane="deterministic" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
+    # contract §3.6: "deterministic" is the deprecated alias of the lane "det" (lint govflow-lane).
+    ("pages/Committee.tsx", 'lane="det" ai="TEMPLATE RENDERS" human="HUMAN CONFIRMS"',
      "sanction letter names the template and keeps HUMAN CONFIRMS"),
     ("pages/IcrCountryReview.tsx", 'lane="deterministic" ai="ENGINE DRAFTS" human="HUMAN CONFIRMS"',
      "ICR narrative names the engine and keeps HUMAN CONFIRMS"),
