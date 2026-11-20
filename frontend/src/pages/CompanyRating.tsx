@@ -103,6 +103,9 @@ const yesNo = (v: boolean | null | undefined) => (v == null ? dash : v ? "Yes" :
  */
 const notches = (n: number | null | undefined) => (n == null ? dash : fmt.notchMovement({ overrideNotches: n }));
 
+/** The peer percentile is served on a 0–100 scale (not a fraction), so it is never run through fmt.pct. */
+const percentile = (v: number | null | undefined) => (v == null ? dash : fmt.num(v, 0));
+
 /** A history movement plus its position, so the table key is unique even on identical content. */
 type HistoryRow = CompanyRatingMovement & { _i: number };
 
@@ -303,10 +306,10 @@ function buildPrintHtml(r: CompanyRatingReport): string {
     parts.push(
       `<div>Cohort basis ${esc(r.peers.basis)} · ${r.peers.cohortSize} comparable booked exposure(s)</div>` +
       printTable(
-        [ph("Metric"), ph("P25", true), ph("Median", true), ph("P75", true), ph("Subject", true), ph("Percentile", true)],
+        [ph("Metric"), ph("P25", true), ph("Median", true), ph("P75", true), ph("Subject", true), ph("Percentile (0–100)", true)],
         r.peers.metrics.map((m) => [
           pc(m.label), pc(num(m.p25, 4), true), pc(num(m.p50, 4), true), pc(num(m.p75, 4), true),
-          pc(num(m.subjectValue, 4), true), pc(m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0), true),
+          pc(num(m.subjectValue, 4), true), pc(percentile(m.subjectPercentile), true),
         ]),
       ),
     );
@@ -401,8 +404,8 @@ const PEER_COLS: Col<CompanyRatingPeerMetric>[] = [
     value: (m) => m.subjectValue ?? -1,
   },
   {
-    key: "percentile", header: "Percentile", align: "right",
-    render: (m) => (m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0)),
+    key: "percentile", header: "Percentile (0–100)", align: "right",
+    render: (m) => percentile(m.subjectPercentile),
     value: (m) => m.subjectPercentile ?? -1,
   },
 ];
