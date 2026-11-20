@@ -19,7 +19,7 @@ import { useApp } from "../app-context";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } from "../authz";
 import { ChargePostureChip, CollectionsChip, CommitteeGateChip, RatingValidityChip, ReRateBanner } from "../governed";
 import {
-  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge,
+  Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge, HumanBadge,
   KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat, StatGrid, StatusChip,
   humanize, useAsync, useDeal, type AsyncResult,
 } from "../ui";
@@ -177,7 +177,6 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
                   ]} />
               )}
               <RatingValidityChip reference={reference} />
-              <NavLink to="risklab" kind="chip" opts={{ focus: "tab:rating" }}>Risk Lab →</NavLink>
             </div>
           ))}
         </Card>
@@ -361,9 +360,18 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
   const routerSod = committee ? sodReason(actor, { maker: d?.routedBy, rule: ROUTER_RULE, makerRole: "router" }) : null;
   const reloadDecision = () => decA.reload();
 
-  return (
-    <div className="dc-actionbar" role="region" aria-label="Decision action bar">
-      <div className="dc-actionbar-inner stack">
+  const authorityLine = d ? (
+    <div className="row">
+      <span className="muted">Required authority <b>{authorityLabel(d.requiredAuthority)}</b>{committee ? " · committee tier" : ""}</span>
+      {committee && <CommitteeGateChip reference={reference} stageKey={d.approvalGateStageKey || "APPROVAL"} />}
+    </div>
+  ) : null;
+
+  // Nothing to act on (loading, unreadable, not routed, decided): an ordinary card, never a sticky
+  // bar that covers content (contract §14). Only a pending decision gets the sticky action bar.
+  if (!d || decided) {
+    return (
+      <Card title="Decision" right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
         {decA.loading && !d ? <LoadingState label="Loading the decision" rows={2} />
           : decA.error && !none(decA) ? <ErrorState what="the decision" error={decA.error} status={decA.errorStatus} onRetry={decA.reload} />
           : !d ? (
@@ -371,61 +379,61 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
               Route the deal from the <NavLink to="workspace" opts={{ focus: "section:approval" }}>Deal Workspace</NavLink>; the decision controls then appear here.
             </Notice>
           ) : (
-            <>
+            <div className="stack">
+              {authorityLine}
               <div className="row">
-                <span className="muted">Required authority <b>{authorityLabel(d.requiredAuthority)}</b>{committee ? " · committee tier" : ""}</span>
-                {committee && <CommitteeGateChip reference={reference} stageKey={d.approvalGateStageKey || "APPROVAL"} />}
-                {decided && (
-                  <span className="row">
-                    <StatusChip status={d.outcome} label={outcomeLabel(d.outcome).toUpperCase()} />
-                    <span className="muted small">decided by {d.decidedBy || "—"}{d.decidedAt ? ` · ${fmt.dateTime(d.decidedAt)}` : ""}</span>
-                  </span>
-                )}
+                <StatusChip status={d.outcome} label={outcomeLabel(d.outcome).toUpperCase()} />
+                <span className="muted small">decided by {d.decidedBy || "—"}{d.deciderRole ? ` (${authorityLabel(d.deciderRole)})` : ""}{d.decidedAt ? ` · ${fmt.dateTime(d.decidedAt)}` : ""}</span>
               </div>
-              {decided ? (
-                <div className="stack">
-                  <span className="muted">Decision of record captured.</span>
-                  {(d.conditions || []).length > 0 && (
-                    <KeyValue items={[["Conditions", <ul className="mb-0">{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>]]} />
-                  )}
+              {d.rationale && <div><span className="muted small">Rationale:</span> {d.rationale}</div>}
+              {(d.conditions || []).length > 0 && (
+                <div>
+                  <span className="muted small">Conditions</span>
+                  <ul className="mb-0">{d.conditions.map((c: string, i: number) => <li key={i}>{c}</li>)}</ul>
                 </div>
-              ) : (
-                <>
-                  {committee && (
-                    <Notice kind="info">
-                      Quorum is tallied in the <NavLink to="committee">Committee Room</NavLink>. An outcome recorded here is your named vote.
-                    </Notice>
-                  )}
-                  {belowAuthority && (
-                    <Notice kind="warn">
-                      Your roles ({roles.join(", ")}) are below {authorityLabel(d.requiredAuthority)} — the server will refuse this decision.
-                    </Notice>
-                  )}
-                  <DecisionOutcome
-                    verb={committee ? "vote" : "decision"}
-                    allowed={!routerSod} reason={routerSod} rule={ROUTER_RULE}
-                    reload={reloadDecision}
-                    summary={
-                      <KeyValue items={[
-                        ["Deal", <span className="ref">{reference}</span>],
-                        ["Counterparty", deal.counterpartyName ?? "—"],
-                        ["Required authority", authorityLabel(d.requiredAuthority)],
-                        ["Grade of record", <GradeBadge grade={rating?.finalGrade} />],
-                        ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
-                        ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
-                        ["Recorded as", <span className="ref">{actor}</span>],
-                      ]} />
-                    }
-                    onDecide={(o) => decision.decide(reference,
-                      { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
-                  />
-                  {committee && sameActor(actor, d.routedBy) && (
-                    <span className="muted small">Committee members other than the router vote in the <NavLink to="committee">Committee Room</NavLink>.</span>
-                  )}
-                </>
               )}
-            </>
+              <span className="muted small">Decision of record captured.</span>
+            </div>
           )}
+      </Card>
+    );
+  }
+
+  return (
+    <div className="dc-actionbar" role="region" aria-label="Decision action bar">
+      <div className="dc-actionbar-inner stack">
+        {authorityLine}
+        {committee && (
+          <Notice kind="info">
+            Quorum is tallied in the <NavLink to="committee">Committee Room</NavLink>. An outcome recorded here is your named vote.
+          </Notice>
+        )}
+        {belowAuthority && (
+          <Notice kind="warn">
+            Your roles ({roles.join(", ")}) are below {authorityLabel(d.requiredAuthority)} — the server will refuse this decision.
+          </Notice>
+        )}
+        <DecisionOutcome
+          verb={committee ? "vote" : "decision"}
+          allowed={!routerSod} reason={routerSod} rule={ROUTER_RULE}
+          reload={reloadDecision}
+          summary={
+            <KeyValue items={[
+              ["Deal", <span className="ref">{reference}</span>],
+              ["Counterparty", deal.counterpartyName ?? "—"],
+              ["Required authority", authorityLabel(d.requiredAuthority)],
+              ["Grade of record", <GradeBadge grade={rating?.finalGrade} />],
+              ["Recommended rate", pricing ? fmt.pct(pricing.recommendedRate, 2) : "—"],
+              ["RAROC vs hurdle", pricing ? `${fmt.pct(pricing.raroc, 2)} vs ${fmt.pct(pricing.hurdleRaroc, 2)}` : "—"],
+              ["Recorded as", <span className="ref">{actor}</span>],
+            ]} />
+          }
+          onDecide={(o) => decision.decide(reference,
+            { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
+        />
+        {committee && sameActor(actor, d.routedBy) && (
+          <span className="muted small">Committee members other than the router vote in the <NavLink to="committee">Committee Room</NavLink>.</span>
+        )}
       </div>
     </div>
   );
