@@ -37,7 +37,7 @@ const RESOLVER: Record<string, { view: string; focus?: (r: any) => string | unde
   CAD: { view: "cad" },
   LIMIT: { view: "limits" },
   EWS: { view: "workspace", focus: () => "section:monitor" },
-  RATING_REVIEW: { view: "risklab", focus: (r) => `tab:rating${r._reviewId ? `:${r._reviewId}` : ""}` },
+  RATING_REVIEW: { view: "risklab", focus: () => "tab:rating" },
 };
 
 export default function Exceptions() {
@@ -135,12 +135,16 @@ function Rollup({ subjectRef, reloadKey }: { subjectRef?: string; reloadKey: num
 function ResolveLink({ row }: { row: any }) {
   const rule = RESOLVER[row.source];
   const can = useCanOpen(rule?.view ?? "workspace");
+  const { deals } = useDeals();
   const ref = row.subjectRef as string | undefined;
   if (!ref) return <span className="muted">—</span>;
-  if (!rule || !can) return <SubjectLink type="Application" id={ref} />;
+  // The roll-up's subjectRef is the deal reference by contract; a source that stored another
+  // reference (a test CAD case, say) opens the resolving screen without re-pointing the active deal.
+  const isDeal = deals.some((d) => d.reference === ref);
+  if (!rule || !can) return isDeal ? <SubjectLink type="Application" id={ref} /> : <span className="ref">{ref}</span>;
   const focus = rule.focus?.(row);
   return (
-    <NavLink to={rule.view} deal={ref} opts={focus ? { focus } : undefined}
+    <NavLink to={rule.view} deal={isDeal ? ref : undefined} opts={focus ? { focus } : undefined}
       title={`Resolve in ${screenMeta(rule.view)?.label ?? rule.view}`}>
       <span className="ref">{ref}</span> <span className="small">→ {screenMeta(rule.view)?.label ?? rule.view}</span>
     </NavLink>
