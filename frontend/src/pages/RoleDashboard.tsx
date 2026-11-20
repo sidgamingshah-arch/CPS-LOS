@@ -121,11 +121,15 @@ export default function RoleDashboard() {
             : ["counterparties", "deals", "ipnotes", "groups"];
 
   return (
-    <div className="grid">
+    <div className="stack">
       <PageHeader lanes={["human"]}
         status={<>
-          <Badge kind="info">{personaLabel(persona)}</Badge>
-          {(roles ?? []).map((r) => <Badge key={r} kind="info">{r}</Badge>)}
+          <Badge kind="info">{isAdmin ? "See-all workspace" : personaLabel(persona)}</Badge>
+          {/* A see-all identity holds a dozen roles: the first two show, the rest sit behind a count. */}
+          {(roles ?? []).slice(0, 2).map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}
+          {(roles ?? []).length > 2 && (
+            <span title={(roles ?? []).slice(2).join(", ")}><Badge kind="info">+{(roles ?? []).length - 2} roles</Badge></span>
+          )}
         </>}
         actions={<>
           <NavLink to="dashboard" kind="button">Portfolio Dashboard →</NavLink>
@@ -175,7 +179,7 @@ export default function RoleDashboard() {
         empty={{ title: scope === "team" ? "No open team tasks" : "No open tasks", sub: "Work items routed to you by the workflow engine appear here." }}
         viewAll={<NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink>} />
 
-      <div className="grid cols-2">
+      <Pair>
         <QueueCard id="home-queries" title="My queries / RFIs" sub="Open collaboration threads addressed to me. Open one to read the thread."
           q={myQueries} select={openQueries} what="your query threads" cols={queryCols(setOpenQuery)}
           rowKey={(x) => String(x.queryRef ?? x.id)} onRowClick={(x) => x.queryRef && setOpenQuery(x.queryRef)}
@@ -185,13 +189,13 @@ export default function RoleDashboard() {
           q={coll} select={myColl} what="your collections cases" cols={collectionCols} rowKey={(c) => String(c.id)}
           empty={{ title: "No collections cases assigned to you", sub: "A case is assigned on the Deal Workspace collections section." }}
           viewAll={<NavLink to="dashboard" kind="chip">Collections book on Portfolio Dashboard →</NavLink>} />
-      </div>
+      </Pair>
 
       {openQuery && <QueryThreadModal queryRef={openQuery} onClose={() => setOpenQuery(null)} />}
 
       {/* ---- RELATIONSHIP ---- */}
       {isRel && (
-        <div className="grid cols-2">
+        <Pair>
           <QueueCard id="home-cps" title="My counterparties" sub="Counterparties where I am the relationship manager of record."
             q={cps} select={myCps} what="your counterparties" cols={cpCols} rowKey={(c) => String(c.id ?? c.reference)}
             empty={{ title: "No counterparties assigned to you", sub: "Counterparties you own as RM appear here." }}
@@ -204,12 +208,12 @@ export default function RoleDashboard() {
             q={notes} what="in-principle notes" cols={ipNoteCols} rowKey={(n) => String(n.ipNoteRef ?? n.id)}
             empty={{ title: "No in-principle notes", sub: "Notes raised before a full application appear here." }}
             viewAll={<NavLink to="ipnotes" kind="chip">View all IP notes →</NavLink>} />
-        </div>
+        </Pair>
       )}
 
       {/* ---- CREDIT ---- */}
       {isCredit && (
-        <div className="grid cols-2">
+        <Pair>
           <QueueCard id="home-decisions" title="Deals awaiting my decision"
             sub="Deals routed for a credit decision and not yet decided. Review and decide on the Decision Cockpit."
             right={<HumanBadge label="DoA-ROUTED" />}
@@ -231,22 +235,22 @@ export default function RoleDashboard() {
             q={cadCases} select={(d) => d.filter(cadOpen)} what="CAD cases" cols={cadCols} rowKey={(c) => String(c.id)}
             empty={{ title: "No CAD cases in flight", sub: "A CAD case opens after sanction." }}
             viewAll={<NavLink to="cad" kind="chip">View all on CAD →</NavLink>} />
-        </div>
+        </Pair>
       )}
 
       {/* ---- RISK / ANALYSIS ---- */}
       {isRisk && (
-        <div className="grid cols-2">
+        <Pair>
           <QueueCard id="home-analyse" title="Deals to analyse" sub="Deals in spreading, rating, capital or pricing."
             q={deals} select={toAnalyse} what="the analysis queue" cols={dealCols("risklab")} rowKey={(d) => String(d.reference)}
             empty={{ title: "No deals to analyse", sub: "Deals in spreading, rating, capital or pricing appear here." }}
             viewAll={<NavLink to="deals" kind="chip">View all deals →</NavLink>} />
-        </div>
+        </Pair>
       )}
 
       {/* ---- CAD / OPERATIONS ---- */}
       {isCad && (
-        <div className="grid cols-2">
+        <Pair>
           <QueueCard id="home-cad" title="CAD inbox" sub="Documentation checklists, deviations and waivers (limit not yet released)."
             right={<HumanBadge label="SECOND HUMAN CONFIRMS" />}
             q={cadCases} select={(d) => d.filter(cadOpen)} what="the CAD inbox" cols={cadCols} rowKey={(c) => String(c.id)}
@@ -261,7 +265,7 @@ export default function RoleDashboard() {
             q={merInbox} what="your MER items" cols={merCols} rowKey={(x) => String(x.id)}
             empty={{ title: "No MER items owned by you", sub: "Deferred documents and renewals you own appear here." }}
             viewAll={<NavLink to="monitoring" kind="chip">View all on Monitoring · MER →</NavLink>} />
-        </div>
+        </Pair>
       )}
 
       {/* ---- PORTFOLIO ---- */}
@@ -284,16 +288,17 @@ export default function RoleDashboard() {
           viewAll={canMasters ? <NavLink to="masters" kind="chip">View all on Master Data →</NavLink> : undefined} />
       )}
 
-      {/* ---- shared queues (P0/P1) ---- */}
-      {(showMail || showWriteOffs) && (
-        <div className="grid cols-2">
-          {showMail && (
-            <QueueCard id="home-mail" title="Inbound mail to triage"
-              sub="Mail received on the monitored mailbox, awaiting a named human to accept or reject it on the deal's documents."
-              right={<span className="row gap-6"><MailSource q={mailMode} /><HumanBadge label="HUMAN CONFIRMS" /></span>}
-              q={mail} what="inbound mail" cols={mailCols} rowKey={(m) => String(m.id)}
-              empty={{ title: "No inbound mail to triage", sub: "Received mail appears here until it is accepted or rejected." }} />
-          )}
+      {/* ---- shared queues (P0/P1). The two wide tables take the full width. ---- */}
+      {showMail && (
+        <QueueCard id="home-mail" title="Inbound mail to triage"
+          sub="Mail received on the monitored mailbox, awaiting a named human to accept or reject it on the deal's documents."
+          right={<span className="row gap-6"><MailSource q={mailMode} /><HumanBadge label="HUMAN CONFIRMS" /></span>}
+          q={mail} what="inbound mail" cols={mailCols} rowKey={(m) => String(m.id)}
+          empty={{ title: "No inbound mail to triage", sub: "Received mail appears here until it is accepted or rejected." }} />
+      )}
+
+      {(showWriteOffs || showReviews) && (
+        <Pair>
           {showWriteOffs && (
             <QueueCard id="home-writeoffs" title="Write-offs awaiting my authority"
               sub="Proposed write-offs whose required authority I meet. Proposals I raised are not listed (SoD)."
@@ -301,11 +306,6 @@ export default function RoleDashboard() {
               q={coll} select={writeOffsForMe} what="write-off proposals" cols={writeOffCols} rowKey={(c) => String(c.id)}
               empty={{ title: "No write-offs awaiting you", sub: "A proposed write-off within your authority appears here." }} />
           )}
-        </div>
-      )}
-
-      {(showReviews || showRerate) && (
-        <div className="grid cols-2">
           {showReviews && (
             <QueueCard id="home-reviews" title="Rating reviews due"
               sub="Ratings due, overdue or escalated for review under the rating-validity policy."
@@ -314,14 +314,15 @@ export default function RoleDashboard() {
               empty={{ title: "No rating reviews due", sub: "The rating-validity sweep raises reviews as ratings approach expiry." }}
               viewAll={<NavLink to="exceptions" opts={{ focus: "tab:rating-reviews" }} kind="chip">All rating reviews on Exceptions →</NavLink>} />
           )}
-          {showRerate && (
-            <QueueCard id="home-rerate" title="Open re-rate flags"
-              sub="Deals whose rating or spread basis went stale after a counterparty change."
-              right={<HumanBadge label="NAMED HUMAN DECIDES" />}
-              q={rerate} what="re-rate flags" cols={rerateCols} rowKey={(f) => String(f.id)}
-              empty={{ title: "No open re-rate flags", sub: "A flag is raised when a counterparty change makes a deal's basis stale." }} />
-          )}
-        </div>
+        </Pair>
+      )}
+
+      {showRerate && (
+        <QueueCard id="home-rerate" title="Open re-rate flags"
+          sub="Deals whose rating or spread basis went stale after a counterparty change."
+          right={<HumanBadge label="NAMED HUMAN DECIDES" />}
+          q={rerate} what="re-rate flags" cols={rerateCols} rowKey={(f) => String(f.id)}
+          empty={{ title: "No open re-rate flags", sub: "A flag is raised when a counterparty change makes a deal's basis stale." }} />
       )}
 
       <QuickLinks keys={quick} />
@@ -330,6 +331,20 @@ export default function RoleDashboard() {
 }
 
 /* ================================================================ the queue card */
+
+/**
+ * Two queues side by side. Each cell is a `.stack` (min-width 0) so a wide table scrolls inside its
+ * own card instead of widening the grid track and the page. A single queue takes the full width.
+ */
+function Pair({ children }: { children: React.ReactNode }) {
+  const items = React.Children.toArray(children);
+  if (items.length <= 1) return <>{items}</>;
+  return (
+    <div className="grid cols-2">
+      {items.map((c, i) => <div key={(c as React.ReactElement).key ?? i} className="stack">{c}</div>)}
+    </div>
+  );
+}
 
 /**
  * One queue: a real read through AsyncState, the first LIMIT rows as DataTable minimal and a
@@ -392,6 +407,8 @@ const money = (v: number | null | undefined, ccy?: string | null) => (v == null 
 
 // tone: a work item that is ASSIGNED is in progress (info); SENT_BACK awaits rework (warn) — §5 override
 const TASK_TONE: Record<string, Tone> = { ASSIGNED: "info", SENT_BACK: "warn" };
+// tone: a CAD case at CHECKLIST is being worked (info); a DEVIATION awaits approval (warn) — §5 override
+const CAD_TONE: Record<string, Tone> = { CHECKLIST: "info", DEVIATION: "warn" };
 // tone: a RESOLVED query thread is closed out (ok) — §5 override
 const QUERY_TONE: Record<string, Tone> = { RESOLVED: "ok", ANSWERED: "ok" };
 
@@ -399,13 +416,17 @@ const QUERY_TONE: Record<string, Tone> = { RESOLVED: "ok", ANSWERED: "ok" };
 function TaskSubject({ t }: { t: any }) {
   const stageKey = t.payload?.stageKey as string | undefined;
   const isStage = normaliseType(t.subjectType) === "WORKFLOW_INSTANCE" && !!stageKey;
+  // A workflow instance is keyed by its deal: when this identity cannot open Workflow Tracker the
+  // stage task still opens the deal it belongs to (the Deal Workspace), never a blank landing.
+  const canTracker = useCanOpen("workflowtracker");
   return (
     <span>
       <span className="small muted">{subjectTypeLabel(t.subjectType) || humanize(t.subjectType) || "Subject"}{isStage ? ` · ${t.payload?.stageLabel ?? humanize(stageKey)}` : ""}</span>
       <br />
       {!t.subjectRef ? <span className="muted">—</span>
-        : isStage ? <SubjectLink type="WorkflowStage" id={stageKey!} deal={t.subjectRef} label={t.subjectRef} title="Open this stage on Workflow Tracker" />
-          : <SubjectLink type={t.subjectType} id={t.subjectRef} label={t.subjectRef} />}
+        : isStage && canTracker ? <SubjectLink type="WorkflowStage" id={stageKey!} deal={t.subjectRef} label={t.subjectRef} title="Open this stage on Workflow Tracker" />
+          : isStage ? <SubjectLink type="Application" id={t.subjectRef} title="Open the deal on the Deal Workspace" />
+            : <SubjectLink type={t.subjectType} id={t.subjectRef} label={t.subjectRef} />}
     </span>
   );
 }
@@ -523,7 +544,7 @@ const cadCols: Col<any>[] = [
   { key: "applicationRef", header: "Deal", nowrap: true, render: (c) => ref(c.applicationRef), value: (c) => c.applicationRef ?? "" },
   { key: "counterpartyName", header: "Counterparty", value: (c) => c.counterpartyName ?? "" },
   { key: "checklistKey", header: "Checklist", render: (c) => ref(c.checklistKey), value: (c) => c.checklistKey ?? "" },
-  { key: "status", header: "Status", render: (c) => <StatusChip status={c.status} />, value: (c) => c.status ?? "" },
+  { key: "status", header: "Status", render: (c) => <StatusChip status={c.status} tone={CAD_TONE[up(c.status)]} />, value: (c) => c.status ?? "" },
 ];
 
 const perfectionCols: Col<any>[] = [
