@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
-import { tasks, fmt } from "../api";
+import { type ReactNode, useMemo, useState } from "react";
+import { tasks, tatMis, fmt } from "../api";
 import { useApp } from "../app-context";
+import { sameActor } from "../authz";
 import {
-  Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState,
-  Field, HumanBadge, Stat, useAsync,
+  ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DegradedNotice, EmptyState, EntityPicker,
+  type EntityPickerItem, Field, KeyValue, LoadingState, NavLink, Notice, PageHeader, RefusalNotice, Select, Stat, StatGrid,
+  StatusChip, SubjectLink, Tabs, useAction, useAsync, useCanOpen, useFocus,
 } from "../ui";
 
 /**
@@ -12,451 +14,448 @@ import {
  * the authoritative domain status machines: it records who must act and the append-only
  * TAT timeline of who did it, but it approves nothing and holds no credit figures.
  *
- * The screen has two lenses onto the same rows:
- *   • My inbox   — the acting identity's open tasks, with a "My team" roll-up that folds
- *                  in subordinates resolved from the USER_HIERARCHY master (scope=team).
- *   • Queue view — the OPEN (unclaimed) tasks in a named queue, with a Claim (pull) action.
+ * Lenses onto the same rows (Tabs):
+ *   • My inbox   — the signed-in identity's open tasks.
+ *   • My team    — the inbox plus subordinates resolved from the USER_HIERARCHY master (scope=team).
+ *   • Queue      — the OPEN (unclaimed) tasks in a named queue, with a Claim (pull) action.
+ *   • <assignee> — another assignee's inbox (from TAT · Operations Reports); only their supervisor
+ *                  may read it, anyone else is refused server-side (403 → RefusalNotice).
  *
- * Selecting a task opens its detail: metadata, the event timeline (the TAT / history
- * record — round-robin auto-assign, OOO-delegate routing, claim, reassign, send-back and
- * complete all show here), any fan-out / join siblings, and the case actions
- * (Claim · Reassign · Complete · Send back · Withdraw). Every gate — pool membership,
- * supervisor SoD, mandatory reassign reason — is enforced server-side; a 403 is toasted.
+ * Selecting a task opens its detail: metadata, the event timeline (round-robin auto-assign,
+ * OOO-delegate routing, claim, reassign, send-back and complete all show here), any fan-out /
+ * join siblings, and the case actions (Claim · Reassign · Complete · Send back · Withdraw). Every
+ * gate — pool membership, supervisor, mandatory reasons — is enforced server-side.
+ *
+ * Focus kinds: task:<taskRef>, queue:<queueKey>, assignee:<actor> (TAT drill-down).
  */
 
 const TERMINAL = ["COMPLETED", "WITHDRAWN", "CANCELLED", "SENT_BACK"];
 
-function taskTone(s?: string): string {
-  switch ((s || "").toUpperCase()) {
-    case "COMPLETED": return "ok";
-    case "ASSIGNED": return "info";
-    case "OPEN":
-    case "SENT_BACK": return "warn";
-    case "WITHDRAWN":
-    case "CANCELLED": return "bad";
-    default: return "";
-  }
+/** Task status. ASSIGNED / SENT_BACK are case-layer states outside the shared vocabulary. */
+function TaskStatus({ status }: { status?: string }) {
+  const s = String(status || "").toUpperCase();
+  // ASSIGNED = in a named person's hands (info); SENT_BACK = returned for rework (warn).
+  if (s === "ASSIGNED") return <StatusChip status={s} tone="info" />;
+  if (s === "SENT_BACK") return <StatusChip status={s} tone="warn" />;
+  return <StatusChip status={s} />;
 }
 
-function eventTone(e?: string): string {
-  switch ((e || "").toUpperCase()) {
-    case "COMPLETED": return "ok";
-    case "SENT_BACK":
-    case "REASSIGNED": return "warn";
-    case "WITHDRAWN": return "bad";
-    default: return "info"; // CREATED · ASSIGNED · CLAIMED
-  }
-}
-
-function actorTypeTone(t?: string): string {
-  switch ((t || "").toUpperCase()) {
-    case "HUMAN": return "info";
-    case "AI": return "warn";
-    default: return ""; // SYSTEM — round-robin / auto-assign / OOO delegation
-  }
+/** Timeline event. CREATED / ASSIGNED / CLAIMED / REASSIGNED are routing events (info). */
+function EventChip({ event }: { event?: string }) {
+  const e = String(event || "").toUpperCase();
+  if (["CREATED", "ASSIGNED", "CLAIMED", "REASSIGNED", "DELEGATED"].includes(e)) return <StatusChip status={e} tone="info" />;
+  if (e === "SENT_BACK") return <StatusChip status={e} tone="warn" />;
+  return <StatusChip status={e} />;
 }
 
 const isOpenState = (r: any) => !TERMINAL.includes((r.status || "").toUpperCase());
-const isOverdue = (r: any) =>
-  isOpenState(r) && !!r.dueAt && new Date(r.dueAt).getTime() < Date.now();
+const isOverdue = (r: any) => isOpenState(r) && !!r.dueAt && new Date(r.dueAt).getTime() < Date.now();
 
 function slaCell(r: any) {
   if (!r.dueAt) return <span className="muted">—</span>;
   const breached = r.slaBreached || isOverdue(r);
   return (
-    <span className="inline" style={{ gap: 6, justifyContent: "flex-end" }}>
-      <span className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(r.dueAt)}</span>
-      {breached && <Badge kind="bad">BREACHED</Badge>}
+    <span className="row gap-6 nowrap">
+      <span className="ref">{fmt.dateTime(r.dueAt)}</span>
+      {breached && <StatusChip status="BREACHED" />}
     </span>
   );
 }
 
+/**
+ * The task's subject, linked to the screen that resolves it (contract §13.1). A workflow-stage
+ * task opens the Workflow Tracker on its stage; anything else routes through routeFor.
+ */
+function TaskSubject({ t }: { t: any }) {
+  const canTrack = useCanOpen("workflowtracker");
+  if (!t?.subjectRef) return <span className="muted">—</span>;
+  const stageKey = t.payload?.stageKey;
+  if (String(t.subjectType || "").replace(/_/g, "").toUpperCase() === "WORKFLOWINSTANCE" && stageKey) {
+    // Outside the role's scope the tracker cannot open: the reference stays visible as text.
+    if (!canTrack) return <span className="ref">{t.subjectRef}</span>;
+    return (
+      <NavLink to="workflowtracker" deal={t.subjectRef} opts={{ focus: `stage:${stageKey}` }}
+        title={`Open stage ${stageKey} of ${t.subjectRef} on the Workflow Tracker`}>
+        <span className="ref">{t.subjectRef}</span>
+      </NavLink>
+    );
+  }
+  return <SubjectLink type={t.subjectType || ""} id={t.subjectRef} deal={/^HLX-/.test(t.subjectRef) ? t.subjectRef : undefined} />;
+}
+
 const columns: Col<any>[] = [
-  { key: "taskRef", header: "Task", render: (r) => <span className="mono">{r.taskRef}</span> },
-  { key: "taskType", header: "Type", render: (r) => <span className="mono">{r.taskType}</span> },
+  { key: "taskRef", header: "Task", nowrap: true, render: (r) => <span className="ref">{r.taskRef}</span> },
+  { key: "taskType", header: "Type", nowrap: true, render: (r) => <span className="ref">{r.taskType}</span> },
   {
-    key: "subjectRef", header: "Subject",
-    render: (r) => <span className="mono">{r.subjectRef}</span>,
+    key: "subjectRef", header: "Subject", nowrap: true,
+    render: (r) => <TaskSubject t={r} />,
     value: (r) => `${r.subjectType || ""} ${r.subjectRef || ""}`,
   },
   {
-    key: "queueKey", header: "Queue",
-    render: (r) => (r.queueKey ? <span className="mono">{r.queueKey}</span> : <span className="muted">—</span>),
+    key: "queueKey", header: "Queue", nowrap: true,
+    render: (r) => (r.queueKey ? <span className="ref">{r.queueKey}</span> : <span className="muted">—</span>),
   },
   {
-    key: "assignee", header: "Assignee",
-    render: (r) => (r.assignee ? <span className="mono">{r.assignee}</span> : <Badge kind="warn">unclaimed</Badge>),
+    key: "assignee", header: "Assignee", nowrap: true,
+    render: (r) => (r.assignee ? <span className="ref">{r.assignee}</span> : <StatusChip status="OPEN" label="UNCLAIMED" />),
     value: (r) => r.assignee || "",
   },
-  { key: "status", header: "Status", render: (r) => <Badge kind={taskTone(r.status)}>{r.status}</Badge> },
-  { key: "priority", header: "Prio", align: "right", value: (r) => r.priority ?? 5 },
+  { key: "status", header: "Status", render: (r) => <TaskStatus status={r.status} />, value: (r) => r.status ?? "" },
+  { key: "priority", header: "Priority", align: "right", value: (r) => r.priority ?? 5 },
   { key: "dueAt", header: "SLA / due", align: "right", render: slaCell, value: (r) => r.dueAt || "" },
   {
     key: "reworkCycle", header: "Rework", align: "right",
-    render: (r) => (r.reworkCycle ? <Badge kind="warn">×{r.reworkCycle}</Badge> : <span className="muted">0</span>),
+    render: (r) => (r.reworkCycle ? <StatusChip status="WARN" label={`×${r.reworkCycle}`} /> : <span className="muted">0</span>),
     value: (r) => r.reworkCycle ?? 0,
   },
 ];
 
+type Lens = "inbox" | "team" | "queue" | "assignee";
+
 export default function Casework() {
-  const { actor, notify } = useApp();
-  const [mode, setMode] = useState<"inbox" | "queue">("inbox");
-  const [teamMode, setTeamMode] = useState(false);
-  const [queueDraft, setQueueDraft] = useState("");
-  const [appliedQueue, setAppliedQueue] = useState("");
+  const { actor, ref: activeDeal } = useApp();
+  const [lens, setLens] = useState<Lens>("inbox");
+  const [queueKey, setQueueKey] = useState("");
+  const [assignee, setAssignee] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  // Deep links: casework {focus task:<ref> | queue:<key> | assignee:<actor>}. Focus wins over any
+  // list selection — a focused task opens even when it is not in the current lens.
+  useFocus("task", (v) => setSelected(v));
+  useFocus("queue", (v) => { setQueueKey(v); setLens("queue"); setSelected(null); });
+  useFocus("assignee", (v) => {
+    if (sameActor(v, actor)) setLens("inbox"); else { setAssignee(v); setLens("assignee"); }
+    setSelected(null);
+  });
 
   const inbox = useAsync(
-    () => tasks.inbox(actor, teamMode ? "team" : undefined, actor),
-    [actor, teamMode],
+    () => (lens === "inbox" || lens === "team" ? tasks.inbox(actor, lens === "team" ? "team" : undefined, actor) : Promise.resolve([] as any[])),
+    [actor, lens],
   );
   const queue = useAsync(
-    () => (appliedQueue ? tasks.queue(appliedQueue, actor) : Promise.resolve([] as any[])),
-    [appliedQueue, actor],
+    () => (lens === "queue" && queueKey ? tasks.queue(queueKey, actor) : Promise.resolve([] as any[])),
+    [queueKey, actor, lens],
   );
+  const other = useAsync(
+    () => (lens === "assignee" && assignee ? tasks.inbox(assignee, undefined, actor) : Promise.resolve([] as any[])),
+    [assignee, actor, lens],
+  );
+  // The queue picker lists every queue the case layer reports (TAT rollup) — an optional enrichment.
+  const queues = useAsync(() => tatMis.mis({}), []);
 
-  const active = mode === "inbox" ? inbox : queue;
-  const rows = active.data || [];
+  const active = lens === "queue" ? queue : lens === "assignee" ? other : inbox;
+  const allRows: any[] = active.data || [];
+  // Pre-filter to the active deal when any listed task is on it (contract §2.4), with "Show all".
+  const dealRows = activeDeal ? allRows.filter((r) => r.subjectRef === activeDeal) : [];
+  const dealScoped = !!activeDeal && dealRows.length > 0 && !showAll;
+  const rows = dealScoped ? dealRows : allRows;
 
-  // Quick-pick queue chips derived from the queues seen in the inbox — lets the screen
-  // work without hard-coding the demo seed's queue keys.
-  const queueKeys = useMemo(() => {
+  const queueOptions = useMemo(() => {
     const s = new Set<string>();
+    for (const r of ((queues.data as any)?.byQueue ?? [])) if (r.queueKey && r.queueKey !== "UNQUEUED") s.add(r.queueKey);
     for (const t of inbox.data || []) if (t.queueKey) s.add(t.queueKey);
+    if (queueKey) s.add(queueKey);
     return [...s].sort();
-  }, [inbox.data]);
+  }, [queues.data, inbox.data, queueKey]);
 
-  const reloadList = () => { inbox.reload(); if (appliedQueue) queue.reload(); };
-  const loadQueue = (key: string) => {
-    const k = key.trim();
-    setQueueDraft(k);
-    setAppliedQueue(k);
-    setMode("queue");
-    setSelected(null);
-  };
+  const pickerItems: EntityPickerItem[] = rows.map((r) => ({
+    id: r.taskRef, label: `${r.taskRef} · ${r.taskType}`,
+    sublabel: `${r.subjectRef ?? "—"} · ${r.status}`, meta: r.queueKey ?? undefined,
+  }));
+
+  const reloadList = () => active.reload();
+  const tabs = [
+    { key: "inbox", label: "My inbox" },
+    { key: "team", label: "My team" },
+    { key: "queue", label: "Queue" },
+    ...(lens === "assignee" && assignee ? [{ key: "assignee", label: `Inbox · ${assignee}` }] : []),
+  ];
+  const listTitle = lens === "inbox" ? "My inbox" : lens === "team" ? "Team inbox"
+    : lens === "queue" ? (queueKey ? `Queue · ${queueKey}` : "Queue") : `Inbox · ${assignee}`;
 
   return (
     <div className="grid">
-      <Card
-        title="Delegation & casework"
-        sub="A case-management view over the WorkItem layer — inbox, queues, claim, reassign, send-back, complete and the per-task TAT timeline. The case layer mirrors the authoritative status machines; it never approves anything and holds no credit figures."
-        right={<div className="gov-chips"><HumanBadge label="HUMAN-GATED · SoD" /><DeterministicBadge label="TASK MIRROR" /></div>}
-      >
-        <div className="cw-seg">
-          <button
-            className={`btn ${mode === "inbox" ? "primary" : "subtle"}`}
-            aria-pressed={mode === "inbox"}
-            onClick={() => { setMode("inbox"); setSelected(null); }}
-          >My inbox</button>
-          <button
-            className={`btn ${mode === "queue" ? "primary" : "subtle"}`}
-            aria-pressed={mode === "queue"}
-            onClick={() => { setMode("queue"); setSelected(null); }}
-          >Queue view</button>
-          <Button kind="subtle" onClick={reloadList}>Refresh</Button>
-        </div>
+      <PageHeader
+        lanes={["human"]}
+        laneLabels={{ human: "HUMAN-GATED · SERVER-ENFORCED" }}
+        status={<span className="badge info nowrap" title="The case layer mirrors the authoritative status machines; it approves nothing and holds no credit figures">TASK MIRROR</span>}
+        actions={<NavLink to="tatreports" kind="button">TAT · Operations Reports</NavLink>}
+        context={
+          <EntityPicker
+            label="Task"
+            ariaLabel="Select a task"
+            placeholder={rows.length ? `Select one of ${rows.length} task(s)` : "No task listed"}
+            items={pickerItems}
+            value={selected}
+            onChange={(id) => setSelected(id)}
+            loading={active.loading}
+          />
+        }
+      />
 
-        {mode === "inbox" ? (
-          <div style={{ marginTop: 12 }}>
-            <label className="inline" style={{ gap: 8, alignItems: "center" }}>
-              <input type="checkbox" checked={teamMode} onChange={(e) => { setTeamMode(e.target.checked); setSelected(null); }} />
-              <span>My team <span className="muted">(roll up subordinates from USER_HIERARCHY · fail-open to self-only)</span></span>
-            </label>
-            <div className="cw-note">
-              Showing open tasks assigned to <b className="mono">{actor}</b>{teamMode ? " and reports" : ""}. A supervisor
-              may read a subordinate's inbox; anyone else is refused server-side (403).
-            </div>
-          </div>
-        ) : (
-          <div style={{ marginTop: 12 }}>
-            <div className="inline" style={{ gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
-              <Field label="Queue key" hint="the ASSIGNMENT_POOL / queue key; you must be a pool member or supervisor to read it">
-                <input
-                  value={queueDraft}
-                  onChange={(e) => setQueueDraft(e.target.value)}
-                  placeholder="e.g. CREDIT_OPS"
-                  onKeyDown={(e) => { if (e.key === "Enter" && queueDraft.trim()) loadQueue(queueDraft); }}
-                />
-              </Field>
-              <Button kind="primary" disabled={!queueDraft.trim()} onClick={() => loadQueue(queueDraft)}>Load queue</Button>
-            </div>
-            {queueKeys.length > 0 && (
-              <div className="cw-chips">
-                <span className="muted" style={{ fontSize: 12, alignSelf: "center" }}>Queues in your inbox:</span>
-                {queueKeys.map((k) => (
-                  <button key={k} className="cmdk-btn" onClick={() => loadQueue(k)}>{k}</button>
-                ))}
-              </div>
-            )}
+      <Card title={listTitle}
+        right={<Button kind="subtle" size="sm" onClick={reloadList}>Refresh</Button>}>
+        <Tabs tabs={tabs} active={lens} onChange={(k) => { setLens(k as Lens); setSelected(null); setShowAll(false); }} />
+        {lens === "team" && (
+          <p className="muted small mt-8">Your open tasks plus your reports&apos; (USER_HIERARCHY); with no hierarchy record it shows your own only.</p>
+        )}
+        {lens === "assignee" && (
+          <p className="muted small mt-8">
+            Open tasks assigned to <b className="ref">{assignee}</b>. Only their supervisor may read this inbox — anyone else is refused.
+          </p>
+        )}
+        {lens === "queue" && (
+          <div className="form-grid mt-8">
+            <Field label="Queue" hint="the ASSIGNMENT_POOL key; reading it needs pool membership or supervision">
+              <Select value={queueKey} onChange={(v) => { setQueueKey(v); setSelected(null); }} options={queueOptions}
+                placeholder="Pick a queue" autoSingle={false} ariaLabel="Queue" />
+            </Field>
           </div>
         )}
-      </Card>
-
-      <div className="grid cols-2">
-        <Card
-          title={mode === "inbox" ? (teamMode ? "Team inbox" : "My inbox") : (appliedQueue ? `Queue · ${appliedQueue}` : "Queue")}
-          sub="Click a task to open its timeline and case actions."
-          right={<span className="muted" style={{ fontSize: 12 }}>{rows.length} task{rows.length === 1 ? "" : "s"}</span>}
-        >
-          {active.loading && <div className="loading">Loading tasks…</div>}
-          {active.error && <div className="alert err">{active.error}</div>}
-          {!active.loading && !active.error && (
-            mode === "queue" && !appliedQueue ? (
-              <EmptyState glyph="◴" title="Pick a queue" sub="Enter a queue key (or use a chip above) to list its open, unclaimed tasks." />
-            ) : rows.length === 0 ? (
-              <EmptyState
-                glyph="◴"
-                title={mode === "inbox" ? "Inbox is empty" : "No open tasks in this queue"}
-                sub={mode === "inbox"
-                  ? "No open work-items are assigned to you right now."
-                  : "Every task here has been claimed or closed."}
-              />
-            ) : (
-              <DataTable
-                id={mode === "inbox" ? "cw.inbox" : "cw.queue"}
-                columns={columns}
-                rows={rows}
-                rowKey={(r) => r.taskRef}
-                onRowClick={(r) => setSelected(r.taskRef)}
-                rowClassName={(r) => (r.taskRef === selected ? "dt-row-selected" : undefined)}
-                initialPageSize={10}
-              />
-            )
-          )}
-        </Card>
-
-        <div>
-          {selected ? (
-            <TaskDetail
-              key={selected}
-              taskRef={selected}
-              actor={actor}
-              notify={notify}
-              onChange={reloadList}
-            />
+        {lens === "queue" && queues.error && (
+          <DegradedNotice source="TAT rollup" error={queues.error}>the queue list shows only the queues in your inbox</DegradedNotice>
+        )}
+        {activeDeal && allRows.length > 0 && (
+          <div className="row mt-8 small">
+            {dealScoped
+              ? <>Showing tasks for <span className="ref">{activeDeal}</span> ({dealRows.length} of {allRows.length}) ·{" "}
+                  <Button kind="subtle" size="sm" onClick={() => setShowAll(true)}>Show all</Button></>
+              : dealRows.length > 0
+                ? <>Showing all {allRows.length} tasks ·{" "}
+                    <Button kind="subtle" size="sm" onClick={() => setShowAll(false)}>Only {activeDeal}</Button></>
+                : <span className="muted">No listed task is on {activeDeal}; showing all.</span>}
+          </div>
+        )}
+        <div className="mt-12">
+          {lens === "queue" && !queueKey ? (
+            <EmptyState glyph="◴" title="Pick a queue" sub="Choose a queue to list its open, unclaimed tasks." />
           ) : (
-            <Card>
-              <EmptyState
-                glyph="◳"
-                title="Select a task"
-                sub="Open a work-item to see its TAT timeline and act on it — claim from the queue, reassign (with a reason), send back for rework, complete, or withdraw."
-              />
-            </Card>
+            <AsyncState q={active} what={lens === "queue" ? `queue ${queueKey}` : "the inbox"}
+              isEmpty={(d: any[]) => d.length === 0}
+              empty={{
+                glyph: "◴",
+                title: lens === "queue" ? "No open tasks in this queue" : "Inbox is empty",
+                sub: lens === "queue" ? "Every task here has been claimed or closed." : "No open work-items are assigned here right now.",
+                action: <NavLink to="tatreports" kind="chip">TAT · Operations Reports</NavLink>,
+              }}>
+              {() => (
+                <DataTable
+                  id={`cw.${lens}`}
+                  columns={columns}
+                  rows={rows}
+                  rowKey={(r) => r.taskRef}
+                  onRowClick={(r) => setSelected(r.taskRef)}
+                  rowClassName={(r) => (r.taskRef === selected ? "is-selected" : undefined)}
+                  initialPageSize={10}
+                />
+              )}
+            </AsyncState>
           )}
         </div>
-      </div>
+      </Card>
+
+      {selected ? (
+        <TaskDetail key={selected} taskRef={selected} onChange={reloadList} />
+      ) : (
+        <Card>
+          <EmptyState
+            glyph="◳"
+            title="Select a task"
+            sub="Open a work-item to see its TAT timeline and act on it — claim from the queue, reassign (with a reason), send back for rework, complete, or withdraw."
+          />
+        </Card>
+      )}
     </div>
   );
 }
 
-function TaskDetail({ taskRef, actor, notify, onChange }: {
-  taskRef: string;
-  actor: string;
-  notify: (t: string, e?: boolean) => void;
-  onChange: () => void;
-}) {
+function TaskDetail({ taskRef, onChange }: { taskRef: string; onChange: () => void }) {
+  const { actor } = useApp();
   const view = useAsync(() => tasks.get(taskRef), [taskRef]);
   const tl = useAsync(() => tasks.timeline(taskRef), [taskRef]);
   const t = view.data;
+  const { run, busy, refusal, refusalKind } = useAction();
 
-  // Subject-level TAT rollup + fan-out/join siblings — both fail-soft (a null / [] result
-  // simply hides the block; neither is required to act on the task).
+  // Subject-level TAT rollup + fan-out/join siblings — enrichments; a failure renders DegradedNotice.
   const tat = useAsync(
-    () => (t?.subjectRef ? tasks.tat(t.subjectRef).catch(() => null) : Promise.resolve(null)),
+    () => (t?.subjectRef ? tasks.tat(t.subjectRef) : Promise.resolve(null)),
     [t?.subjectRef],
   );
   const siblings = useAsync(
     () => (t?.joinGroupId && t?.subjectRef
-      ? tasks.subject(t.subjectRef)
-          .then((list) => list.filter((x: any) => x.joinGroupId === t.joinGroupId))
-          .catch(() => [] as any[])
+      ? tasks.subject(t.subjectRef).then((list) => list.filter((x: any) => x.joinGroupId === t.joinGroupId))
       : Promise.resolve([] as any[])),
     [t?.joinGroupId, t?.subjectRef],
   );
 
-  const [assignTo, setAssignTo] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const reloadAll = () => { view.reload(); tl.reload(); tat.reload(); onChange(); };
 
-  const run = async (fn: () => Promise<any>, ok: string | ((res: any) => string)) => {
-    setBusy(true);
-    try {
-      const res = await fn();
-      notify(typeof ok === "function" ? ok(res) : ok);
-      setNote("");
-      setAssignTo("");
-      view.reload();
-      tl.reload();
-      tat.reload();
-      onChange();
-    } catch (e: any) {
-      notify(e?.message || "Action failed", true);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (view.loading) return <Card title="Loading…"><div className="loading">Loading task…</div></Card>;
-  if (view.error || !t) return <Card title="Error"><div className="alert err">{view.error || "Task not found"}</div></Card>;
+  if (view.loading && !t) {
+    return <Card title={taskRef}><LoadingState label={`Loading task ${taskRef}`} /></Card>;
+  }
+  if (view.error) {
+    return (
+      <Card title={taskRef}>
+        {view.errorStatus === 404
+          ? <Notice kind="warn" title={`Record ${taskRef} not found`}>No work-item has this reference.</Notice>
+          : <AsyncState q={view} what={`task ${taskRef}`}>{() => null}</AsyncState>}
+      </Card>
+    );
+  }
+  if (!t) return null;
 
   const st = (t.status || "").toUpperCase();
   const terminal = TERMINAL.includes(st);
   const payload = (t.payload || {}) as Record<string, any>;
   const tatData = tat.data as any;
-  const sibs = siblings.data || [];
+  const sibs: any[] = siblings.data || [];
   const sibsDone = sibs.filter((s: any) => (s.status || "").toUpperCase() === "COMPLETED").length;
+  const mine = sameActor(actor, t.assignee);
+  const creator = sameActor(actor, t.createdBy);
+
+  const claim = () => run(() => tasks.claim(taskRef, actor), { success: `Claimed ${taskRef}`, reload: reloadAll });
+  const reassign = () => run((i) => tasks.assign(taskRef, String(i?.assignee ?? "").trim(), String(i?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Reassign ${taskRef}`,
+      body: "Reassigning needs a supervisor of this task's pool. Leave the assignee blank to return the task to its queue.",
+      confirmLabel: "Reassign",
+      fields: [
+        { name: "assignee", label: "Reassign to", hint: "the person who should act; blank returns it to the queue" },
+        { name: "reason", label: "Reason", kind: "textarea", required: true },
+      ],
+    },
+    success: (r: any) => (r?.assignee ? `Reassigned ${taskRef} to ${r.assignee}` : `Returned ${taskRef} to its queue`),
+    reload: reloadAll,
+  });
+  const complete = () => run((i) => tasks.complete(taskRef, String(i?.note ?? "").trim() || undefined, actor), {
+    confirm: {
+      title: `Complete ${taskRef}`,
+      body: "Completing closes the case task. It records that the work was done; it approves nothing and changes no figure.",
+      confirmLabel: "Complete",
+      fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }],
+    },
+    success: (res: any) => res?.joinGroupId
+      ? `Completed · join ${res.joinPolicy} ${res.completedCount}/${res.totalCount}${res.joinGroupSatisfied ? " — group satisfied" : ""}`
+      : `Completed ${taskRef}`,
+    reload: reloadAll,
+  });
+  const sendBack = () => run((i) => tasks.sendBack(taskRef, String(i?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Send ${taskRef} back for rework`,
+      body: "A fresh rework task opens to the originator (rework cycle +1).",
+      confirmLabel: "Send back",
+      fields: [{ name: "reason", label: "What needs rework", kind: "textarea", required: true }],
+    },
+    success: (res: any) => `Sent back — rework ${res?.rework?.taskRef || ""} opened`,
+    reload: reloadAll,
+  });
+  const withdraw = () => run((i) => tasks.withdraw(taskRef, String(i?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Withdraw ${taskRef}?`,
+      body: "Withdrawing closes the case task for good. It changes no figure of record.",
+      confirmLabel: "Withdraw",
+      tone: "danger",
+      fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: `Withdrawn ${taskRef}`,
+    reload: reloadAll,
+  });
+
+  const siblingCols: Col<any>[] = [
+    { key: "taskRef", header: "Task", nowrap: true, render: (s) => <span className="ref">{s.taskRef}</span> },
+    { key: "assignee", header: "Assignee", render: (s) => (s.assignee ? <span className="ref">{s.assignee}</span> : <span className="muted">unclaimed</span>) },
+    { key: "status", header: "Status", render: (s) => <TaskStatus status={s.status} /> },
+  ];
+  const timelineCols: Col<any>[] = [
+    { key: "at", header: "When", nowrap: true, render: (e) => fmt.dateTime(e.at), value: (e) => e.at ?? "" },
+    { key: "event", header: "Event", render: (e) => <EventChip event={e.event} /> },
+    { key: "actor", header: "Actor", nowrap: true, render: (e) => (e.actor ? <span className="ref">{e.actor}</span> : <span className="muted">—</span>) },
+    { key: "actorType", header: "Type", render: (e) => <ActorTypeChip type={e.actorType} /> },
+    { key: "note", header: "Note", render: (e) => e.note || <span className="muted">—</span> },
+  ];
 
   return (
-    <div className="grid">
-      <Card
-        title={t.taskRef}
-        sub={`${t.taskType} · subject ${t.subjectType} ${t.subjectRef}`}
-        right={<Badge kind={taskTone(st)}>{st}</Badge>}
-      >
-        <div className="kv">
-          <span className="k">Queue</span>
-          <span className="v">{t.queueKey ? <span className="mono">{t.queueKey}</span> : <span className="muted">— (unqueued)</span>}</span>
-          <span className="k">Assignee</span>
-          <span className="v">{t.assignee ? <span className="mono">{t.assignee}</span> : <Badge kind="warn">unclaimed</Badge>}</span>
-          <span className="k">Priority</span>
-          <span className="v mono">{t.priority ?? 5}</span>
-          <span className="k">SLA</span>
-          <span className="v">{t.slaHours ? `${t.slaHours}h` : "—"}{t.dueAt ? <> · due <span className="mono">{fmt.dateTime(t.dueAt)}</span></> : null}
-            {(t.slaBreached || isOverdue(t)) && <> <Badge kind="bad">BREACHED</Badge></>}</span>
-          <span className="k">Rework cycle</span>
-          <span className="v">{t.reworkCycle ? <Badge kind="warn">×{t.reworkCycle}</Badge> : <span className="muted">0 · first pass</span>}</span>
-          {t.joinGroupId && <>
-            <span className="k">Fan-out / join</span>
-            <span className="v"><span className="mono">{t.joinGroupId}</span> · policy <b>{t.joinPolicy}</b></span>
-          </>}
-          <span className="k">Created by</span>
-          <span className="v mono">{t.createdBy || "—"}</span>
-          <span className="k">Created</span>
-          <span className="v mono">{fmt.dateTime(t.createdAt)}</span>
-          {payload.rework && <>
-            <span className="k">Rework reason</span>
-            <span className="v">{payload.reworkReason || "—"}{payload.originTaskRef ? <> · from <span className="mono">{payload.originTaskRef}</span></> : null}</span>
-          </>}
-        </div>
+    <>
+      <Card title={t.taskRef} right={<TaskStatus status={st} />}>
+        <KeyValue items={[
+          ["Type", <span className="ref">{t.taskType}</span>],
+          ["Subject", <span className="row gap-6">{t.subjectType ? <Badge kind="neutral">{t.subjectType}</Badge> : null}<TaskSubject t={t} /></span>],
+          ...(payload.stageLabel ? [["Stage", payload.stageLabel] as [ReactNode, ReactNode]] : []),
+          ["Queue", t.queueKey ? <span className="ref">{t.queueKey}</span> : <span className="muted">— (unqueued)</span>],
+          ["Assignee", t.assignee ? <span className="ref">{t.assignee}</span> : <StatusChip status="OPEN" label="UNCLAIMED" />],
+          ["Priority", String(t.priority ?? 5)],
+          ["SLA", <>{t.slaHours ? `${t.slaHours}h` : "—"}{t.dueAt ? <> · due {fmt.dateTime(t.dueAt)}</> : null}
+            {(t.slaBreached || isOverdue(t)) && <> <StatusChip status="BREACHED" /></>}</>],
+          ["Rework cycle", t.reworkCycle ? <StatusChip status="WARN" label={`×${t.reworkCycle}`} /> : "0 · first pass"],
+          ...(t.joinGroupId ? [["Fan-out / join", <><span className="ref">{t.joinGroupId}</span> · policy <b>{t.joinPolicy}</b></>] as [ReactNode, ReactNode]] : []),
+          ["Created by", <span className="ref">{t.createdBy || "—"}</span>],
+          ["Created", fmt.dateTime(t.createdAt)],
+          ...(payload.rework ? [["Rework reason", <>{payload.reworkReason || "—"}{payload.originTaskRef ? <> · from <span className="ref">{payload.originTaskRef}</span></> : null}</>] as [ReactNode, ReactNode]] : []),
+        ]} />
       </Card>
 
-      {t.joinGroupId && sibs.length > 0 && (
-        <Card title="Fan-out / join group"
-          sub={`Parallel siblings under ${t.joinGroupId} — join policy ${t.joinPolicy}. ${sibsDone}/${sibs.length} complete.`}>
-          <table className="cw-tl">
-            <thead>
-              <tr><th>Task</th><th>Assignee</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              {sibs.map((s: any) => (
-                <tr key={s.taskRef} className={s.taskRef === t.taskRef ? "dt-row-selected" : undefined}>
-                  <td className="mono">{s.taskRef}</td>
-                  <td className="mono">{s.assignee || <span className="muted">unclaimed</span>}</td>
-                  <td><Badge kind={taskTone(s.status)}>{s.status}</Badge></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {t.joinGroupId && (
+        <Card title="Fan-out / join group">
+          {siblings.error
+            ? <DegradedNotice source="Task subject listing" error={siblings.error}>the sibling tasks are not shown</DegradedNotice>
+            : <>
+                <p className="muted small mb-8">Parallel siblings under <span className="ref">{t.joinGroupId}</span> — join policy {t.joinPolicy}. {sibsDone}/{sibs.length} complete.</p>
+                <DataTable minimal id="cw.siblings" columns={siblingCols} rows={sibs} rowKey={(s) => s.taskRef}
+                  rowClassName={(s) => (s.taskRef === t.taskRef ? "is-selected" : undefined)} loading={siblings.loading} />
+              </>}
         </Card>
       )}
 
-      <Card title="Case actions" right={<HumanBadge label="SERVER-ENFORCED SoD" />}>
-        <div className="gate">
-          <b>Acting as {actor}.</b> Claim needs pool membership; reassign needs a pool supervisor and a
-          mandatory reason; complete / send-back need the assignee or a supervisor. All enforced server-side —
-          a refusal surfaces as a 403 toast.
-        </div>
-
-        {terminal ? (
-          <div className="muted" style={{ marginTop: 8 }}>
-            This task is <b>{st}</b> — a terminal state. No further case actions are available.
+      <Card title="Case actions">
+        <Notice kind="gate" lane="human" laneLabel="SERVER-ENFORCED">
+          {terminal
+            ? <>This task is <b>{st}</b> — a terminal state. No further case actions are available.</>
+            : <>
+                {mine ? <>You ({actor}) are the assignee. </>
+                  : t.assignee ? <>Assigned to <b className="ref">{t.assignee}</b> — only they or a pool supervisor can complete or send it back. </>
+                  : <>Unclaimed — a pool member may claim it. </>}
+                Reassign needs a pool supervisor and a reason; withdraw needs the assignee, the creator{creator ? " (you)" : ""} or a supervisor.
+                The server checks pool membership and supervision.
+              </>}
+        </Notice>
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+        {!terminal && (
+          <div className="row mt-12">
+            {st === "OPEN" && <Button busy={busy} onClick={claim}>Claim</Button>}
+            <Button kind="ghost" busy={busy} onClick={complete}>Complete</Button>
+            <Button kind="ghost" busy={busy} onClick={reassign}>Reassign</Button>
+            <Button kind="ghost" busy={busy} onClick={sendBack}>Send back</Button>
+            <Button kind="danger" busy={busy} onClick={withdraw}>Withdraw</Button>
           </div>
-        ) : (
-          <>
-            <Field label="Reassign to" hint="another actor; needed only for Reassign">
-              <input value={assignTo} onChange={(e) => setAssignTo(e.target.value)} placeholder="e.g. analyst.user" />
-            </Field>
-            <Field label="Reason / note" hint="mandatory to reassign or send back; optional for complete / withdraw">
-              <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)}
-                placeholder="Why is this action being taken?" />
-            </Field>
-            <div className="btnrow" style={{ flexWrap: "wrap", gap: 8 }}>
-              {st === "OPEN" && (
-                <Button kind="primary" disabled={busy}
-                  onClick={() => run(() => tasks.claim(taskRef, actor), `Claimed ${taskRef}`)}>
-                  Claim
-                </Button>
-              )}
-              <Button disabled={busy || !assignTo.trim() || !note.trim()}
-                onClick={() => run(
-                  () => tasks.assign(taskRef, assignTo.trim(), note.trim(), actor),
-                  `Reassigned to ${assignTo.trim()}`)}>
-                Reassign
-              </Button>
-              <Button disabled={busy}
-                onClick={() => run(
-                  () => tasks.complete(taskRef, note.trim() || undefined, actor),
-                  (res) => res?.joinGroupId
-                    ? `Completed · join ${res.joinPolicy} ${res.completedCount}/${res.totalCount}${res.joinGroupSatisfied ? " — group satisfied" : ""}`
-                    : `Completed ${taskRef}`)}>
-                Complete
-              </Button>
-              <button className="btn" disabled={busy || !note.trim()}
-                onClick={() => run(
-                  () => tasks.sendBack(taskRef, note.trim(), actor),
-                  (res) => `Sent back — rework ${res?.rework?.taskRef || ""} opened`)}>
-                Send back
-              </button>
-              <button className="btn danger" disabled={busy}
-                onClick={() => {
-                  if (window.confirm(`Withdraw task ${taskRef}? This closes the case (it changes no figure).`)) {
-                    run(() => tasks.withdraw(taskRef, note.trim() || undefined, actor), `Withdrawn ${taskRef}`);
-                  }
-                }}>
-                Withdraw
-              </button>
-            </div>
-          </>
         )}
       </Card>
 
-      {tatData && (tatData.taskCount ?? 0) > 0 && (
-        <div className="grid cols-2">
-          <Stat label="Tasks on subject" value={String(tatData.taskCount ?? 0)} />
-          <Stat label="Completed" value={String(tatData.completedCount ?? 0)} />
-          <Stat
-            label="SLA breached" value={String(tatData.breachedCount ?? 0)}
-            delta={(tatData.breachedCount ?? 0) > 0 ? "over SLA" : "within SLA"}
-            tone={(tatData.breachedCount ?? 0) > 0 ? "var(--down)" : "var(--up)"}
-          />
-          <Stat label="Avg TAT (min)" value={tatData.avgTatMinutes == null ? "—" : String(tatData.avgTatMinutes)} />
-        </div>
-      )}
+      {tat.error
+        ? <DegradedNotice source="Subject TAT rollup" error={tat.error}>the per-subject TAT tiles are not shown</DegradedNotice>
+        : tatData && (tatData.taskCount ?? 0) > 0 && (
+          <StatGrid>
+            <Stat label="Tasks on subject" value={String(tatData.taskCount ?? 0)} />
+            <Stat label="Completed" value={String(tatData.completedCount ?? 0)} />
+            <Stat label="SLA breached" value={String(tatData.breachedCount ?? 0)}
+              delta={(tatData.breachedCount ?? 0) > 0 ? "over SLA" : "within SLA"}
+              tone={(tatData.breachedCount ?? 0) > 0 ? "bad" : "ok"} />
+            <Stat label="Avg TAT (min)" value={tatData.avgTatMinutes == null ? "—" : String(tatData.avgTatMinutes)} />
+          </StatGrid>
+        )}
 
-      <Card title="Timeline · TAT record"
-        sub="Append-only event log for this task. SYSTEM rows are the round-robin auto-assign / OOO-delegate routing; every human action is named and audited.">
-        {tl.loading ? <div className="loading">Loading timeline…</div>
-          : tl.error ? <div className="alert err">{tl.error}</div>
-          : (tl.data || []).length === 0 ? <div className="muted">No events yet.</div>
-          : (
-            <table className="cw-tl">
-              <thead>
-                <tr><th>When</th><th>Event</th><th>Actor</th><th>Type</th><th>Note</th></tr>
-              </thead>
-              <tbody>
-                {(tl.data || []).map((e: any) => (
-                  <tr key={e.id}>
-                    <td className="mono" style={{ whiteSpace: "nowrap" }}>{fmt.dateTime(e.at)}</td>
-                    <td><Badge kind={eventTone(e.event)}>{e.event}</Badge></td>
-                    <td className="mono">{e.actor || "—"}</td>
-                    <td><Badge kind={actorTypeTone(e.actorType)}>{e.actorType || "—"}</Badge></td>
-                    <td>{e.note || <span className="muted">—</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <Card title="Timeline · TAT record">
+        <p className="muted small mb-8">
+          Append-only event log for this task. SYSTEM rows are the round-robin auto-assign / OOO-delegate routing; every human
+          action is named and audited.
+        </p>
+        <AsyncState q={tl} what="the task timeline" isEmpty={(d: any[]) => d.length === 0}
+          empty={{ title: "No events yet", sub: "The timeline fills as the task is routed and acted on." }}>
+          {(events: any[]) => (
+            <DataTable minimal id="cw.timeline" columns={timelineCols} rows={events} rowKey={(e) => String(e.id)} />
           )}
+        </AsyncState>
       </Card>
-    </div>
+    </>
   );
 }
