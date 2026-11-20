@@ -507,9 +507,20 @@ def _unread_pages(unread: list[dict]) -> str:
     return ", ".join(pages)
 
 
+CPS_DOCTYPE = "cps_figures"
+
+
+def _cps_label(cps: dict) -> str:
+    """How the memo names CPS's figures package (ADR-0054)."""
+    return (f"CPS figures of record · {cps.get('reference', '')} · package "
+            f"{(cps.get('package_sha256') or '')[:12]}")
+
+
 def _source_head(source: dict) -> str:
     """The document as the memo names it: `Annual report — FY2025
     (contoso-ar-2025.pdf)`, never the raw `doctype:label`."""
+    if source.get("cps"):
+        return (source.get("label") or "").strip()
     label = (source.get("label") or "").strip() or (source.get("doctype_code") or "")
     code = (source.get("doctype_code") or "").strip()
     # `label` is stored as "<doctype_code>:<period label or filename>", which is
@@ -1855,6 +1866,14 @@ def _grounding_for(run, job, *, allow_wait: bool, section: dict, prompt_payload:
                             page_map=list(extract.get("page_map") or [])))
     doc_items = list(items)
 
+    # ADR-0054: CPS's figures of record, a platform-supplied grounding item like
+    # the RAC parameters below, sent whole ahead of every document. Inert when the
+    # run carries no cps_input.
+    cps = resolution.get("cps_input") or {}
+    if cps.get("text"):
+        items.insert(0, G.Item(key="cps", kind="cps", label=_cps_label(cps),
+                               doctype_code=CPS_DOCTYPE, text=cps["text"]))
+
     # External-intelligence grounding: fetched once per run and snapshotted in
     # resolution["connector_context"] (see create_run). THIS SECTION'S OWN
     # results, resolved against THIS BLOCK's subject.
@@ -2012,6 +2031,12 @@ def _grounding_for(run, job, *, allow_wait: bool, section: dict, prompt_payload:
 
     sources: list[dict] = []
     records: list[dict] = []
+    if cps.get("text"):
+        # named first in the section's sources, so AI CAM's own Sources trailer
+        # says the figures came from CPS (ADR-0054)
+        sources.append({**_document_source({"doc_id": "", "label": _cps_label(cps),
+                                            "doctype_code": CPS_DOCTYPE}, text=cps["text"]),
+                        "cps": True})
 
     def unreadable(ref: dict) -> None:
         src = _unreadable_source(ref)
@@ -2073,7 +2098,7 @@ def _grounding_for(run, job, *, allow_wait: bool, section: dict, prompt_payload:
                         "line": f"{doc.get('label', '')}: "
                                 + ("sent whole" if ip.mode == "whole" else "passages only")})
     for it, ip in zip(items, plan.items):
-        if it.kind in ("rac", "section_output"):
+        if it.kind in ("rac", "section_output", "cps"):
             records.append({"kind": it.kind, "label": it.label, "read": ip.mode,
                             "chars": ip.chars, "share": ip.share, "sent_chars": ip.sent_chars,
                             "line": f"{it.label}: "
@@ -2810,6 +2835,12 @@ def _run_agent_pipeline(run: Run, job: SectionJob, trace: list[dict] | None = No
     # ADR-0050: the portfolio peer comparison, after every check and revision
     content = _with_peers(run, job, content, base["layers"].get("global_rules"), record)
 
+    if (run.resolution or {}).get("cps_input"):
+        # ADR-0054: the module's OWN record of whether the kept draft came from a
+        # model, read from the drafting call that produced it
+        jg = {**jg, "cps": {"drafted_offline": bool(generated.get("offline")),
+                            "model": generated.get("model", "")}}
+
     return {"content": content, "facts": facts, "checks": checks, "trace": trace,
             # The contract this section was drafted under, RETURNED rather than
             # written onto `job` here: this function is handed a job from a
@@ -2846,6 +2877,10 @@ def _with_peers(run: Run, job, content: str, global_rules, record) -> str:
     `record(agent, resp, since=None, **extra)` writes the job's trace."""
     frozen = (run.resolution or {}).get("peers")
     if not frozen or job.section_code != peer_rules.SECTION_CODE or not (content or "").strip():
+        return content
+    if (run.resolution or {}).get("cps_input"):
+        # ADR-0054: a CPS run imports this block as AI CAM narrative; platform-
+        # written peer figures are not CPS's figures of record, so none are added
         return content
     unavailable = bool(frozen.get("unavailable"))
     subject = None if unavailable else (frozen.get("subjects") or {}).get(job.subject_id or "")

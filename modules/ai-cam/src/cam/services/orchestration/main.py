@@ -165,6 +165,70 @@ class RunCreate(BaseModel):
     # presentation-currency units per 1 unit of it, as a decimal string.
     presentation_currency: str = ""
     exchange_rates: dict[str, str] = {}
+    # ADR-0054: CPS's figures of record as a STRUCTURED input (embedded in CPS).
+    # Inert when absent: every existing run is unchanged.
+    cps_input: "CpsInput | None" = None
+
+
+CPS_INPUT_MAX_CHARS = 200_000
+CPS_PACKAGE_MAX_CHARS = 400_000
+
+
+class CpsSkip(BaseModel):
+    section_code: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=240)
+
+
+class CpsInput(BaseModel):
+    """CPS's figures of record for the memo (ADR-0054). `text` is what every drafted
+    section reads, sent whole ahead of the case documents; `skip` names the sections
+    CPS renders itself (figure sections) or does not import, which are created
+    'skipped' with the given reason so no model drafts them. `package_sha256` is
+    CPS's own statement of its canonical package bytes; `text_sha256` is verified
+    here."""
+    source: str = Field(min_length=1, max_length=120)
+    reference: str = Field(min_length=1, max_length=60)
+    package_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    text: str = Field(min_length=1, max_length=CPS_INPUT_MAX_CHARS)
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    package: dict = {}
+    skip: list[CpsSkip] = Field(default_factory=list, max_length=60)
+
+
+RunCreate.model_rebuild()
+
+
+def _cps_input(body: RunCreate, resolved: dict) -> dict | None:
+    """Validate and freeze the CPS structured input (ADR-0054); None when absent."""
+    cps = body.cps_input
+    if cps is None:
+        return None
+    if hashlib.sha256(cps.text.encode("utf-8")).hexdigest() != cps.text_sha256:
+        raise ApiError.validation("cps_input.text_sha256 does not match the text sent")
+    codes = {s["section_code"] for s in resolved.get("sections") or []}
+    unknown = sorted({s.section_code for s in cps.skip} - codes)
+    if unknown:
+        raise ApiError.validation(
+            "cps_input.skip names section(s) not in the template: " + ", ".join(unknown))
+    import json as _json
+    if len(_json.dumps(cps.package)) > CPS_PACKAGE_MAX_CHARS:
+        raise ApiError.validation(
+            f"cps_input.package is larger than {CPS_PACKAGE_MAX_CHARS} characters")
+    skip: dict[str, str] = {}
+    for s in cps.skip:
+        skip.setdefault(s.section_code, s.reason)  # first reason wins
+    return {"source": cps.source, "reference": cps.reference,
+            "package_sha256": cps.package_sha256, "text": cps.text,
+            "text_sha256": cps.text_sha256, "package": cps.package, "skip": skip,
+            "chars": len(cps.text)}
+
+
+def cps_input_summary(cps: dict) -> dict:
+    """The acknowledgement echoed on the run and recorded on run.started."""
+    return {"source": cps.get("source"), "reference": cps.get("reference"),
+            "package_sha256": cps.get("package_sha256"),
+            "text_sha256": cps.get("text_sha256"), "chars": cps.get("chars"),
+            "skipped": sorted((cps.get("skip") or {}).keys())}
 
 
 def _presentation_basis(body: RunCreate) -> dict:
@@ -995,6 +1059,7 @@ def create_run(body: RunCreate, request: Request,
     resolved = resolver.fetch_resolved_template(
         body.template_key, case_industry, case.get("products") or [],
         sorted(set(party_industries.values()) - {case_industry}))
+    cps = _cps_input(body, resolved)
     _assert_template_covers(resolved["template"], case)
     kpi = resolver.fetch_kpi_set(case_industry) if case_industry else {}
     # One KPI/industry resolution per DISTINCT industry on the file, not per party:
@@ -1188,6 +1253,9 @@ def create_run(body: RunCreate, request: Request,
         resolution["settings_clamped"] = settings_clamped
     if peer_set is not None:
         resolution["peers"] = peer_set
+    if cps is not None:
+        # ADR-0054: frozen on the immutable resolution, like the knowledge block
+        resolution["cps_input"] = cps
     rule_based = [{"label": src["label"], "reason": src["reason"]} for src in rac_sources
                   if src.get("read") == "rule_based"]
     if rule_based:
@@ -1214,9 +1282,12 @@ def create_run(body: RunCreate, request: Request,
         db.flush()  # populate run.id before the section rows reference it
         all_codes = [s["section_code"] for s in resolved["sections"]]
         sections = []
+        cps_skip = (cps or {}).get("skip") or {}
         for s in resolved["sections"]:
             include_if = s.get("include_if_doctype")
-            skipped = bool(include_if) and include_if not in tags and not s.get("mandatory")
+            conditional_skip = (bool(include_if) and include_if not in tags
+                                and not s.get("mandatory"))
+            skipped = conditional_skip or s["section_code"] in cps_skip
             input_docs = []
             for code in s["prompt"]["payload"].get("source_doc_types", []):
                 input_docs += tags.get(code, [])
@@ -1245,7 +1316,9 @@ def create_run(body: RunCreate, request: Request,
                     prompt_key=s["prompt"].get("key") or s["section_code"],
                     fixed_format=True, part=s.get("part") or "",
                     length_guidance=s.get("length_guidance") or "",
-                    input_docs=input_docs, depends_on=deps, status="queued")
+                    input_docs=input_docs, depends_on=deps,
+                    status="skipped" if s["section_code"] in cps_skip else "queued",
+                    skip_reason=cps_skip.get(s["section_code"]))
                 db.add(job)
                 sections.append(job)
                 continue
@@ -1288,7 +1361,8 @@ def create_run(body: RunCreate, request: Request,
                     # from, named in its sources and the gap trailer (D-19)
                     grounding={"unreadable": unread} if unread else {},
                     status="skipped" if skipped else "queued",
-                    skip_reason=(f"conditional section: no '{include_if}' document on the case"
+                    skip_reason=(cps_skip[s["section_code"]] if s["section_code"] in cps_skip
+                                 else f"conditional section: no '{include_if}' document on the case"
                                  if skipped else None))
                 db.add(job)
                 sections.append(job)
@@ -1300,16 +1374,19 @@ def create_run(body: RunCreate, request: Request,
         run_dict = run.to_dict(sections)
         planned_events = [(detail, waiting) for detail, waiting in planned]
 
+    started_detail = {"template_key": body.template_key, "master_versions": master_versions,
+                      "applied_preferences": prefs, "gaps": gaps,
+                      "sections": [s["section_code"] for s in run_dict["sections"]],
+                      "audit_contract": auditcheck.AUDIT_CONTRACT}
+    if cps is not None:
+        started_detail["cps_input"] = cps_input_summary(cps)
     audit.emit(settings, action="run.started", entity_type="run", entity_id=run_dict["id"],
                # The borrower, so a search for the name finds the run and not
                # only the case (ADR-0029). One labelled event per entity is
                # enough for the resolver to name it.
                entity_label=case.get("borrower_name", ""),
                principal=principal, case_id=body.case_id, run_id=run_dict["id"],
-               detail={"template_key": body.template_key, "master_versions": master_versions,
-                       "applied_preferences": prefs, "gaps": gaps,
-                       "sections": [s["section_code"] for s in run_dict["sections"]],
-                       "audit_contract": auditcheck.AUDIT_CONTRACT})
+               detail=started_detail)
     for detail, waiting in planned_events:
         worker.emit_reading_planned(run_dict["id"], body.case_id, detail, waiting)
     if peer_set is not None:
@@ -1368,6 +1445,9 @@ def _plan_run_readings(db, run: Run, jobs: list[SectionJob],
             others.append(len(render_parameters(own) or ""))
         if payload.get("uses_external_context"):
             others += external
+        if (resolution.get("cps_input") or {}).get("text"):
+            # ADR-0054: the CPS figures are sent whole to every drafted section
+            others.append(len(resolution["cps_input"]["text"]))
         for doc_id in G.reading_needs(sizes, others, budget=budget, max_facts=max_facts):
             waiting.setdefault(doc_id, []).append(job)
     planned: list[tuple[dict, list[str]]] = []

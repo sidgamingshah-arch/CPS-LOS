@@ -42,13 +42,95 @@ public class CommentaryService {
     private final com.helix.common.governance.AiGovernanceClient governance;
     private final LlmClient llm;
 
+    private final org.springframework.transaction.support.TransactionTemplate tx;
+
     public CommentaryService(ProposalCommentaryRepository repo, UpstreamClient upstream, AuditService audit,
-                             com.helix.common.governance.AiGovernanceClient governance, LlmClient llm) {
+                             com.helix.common.governance.AiGovernanceClient governance, LlmClient llm,
+                             org.springframework.transaction.PlatformTransactionManager txm) {
         this.repo = repo;
         this.upstream = upstream;
         this.audit = audit;
         this.governance = governance;
         this.llm = llm;
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(txm);
+    }
+
+    /**
+     * The built-in drafter as the labelled OFFLINE FALLBACK for AI CAM (module step 4): the deterministic
+     * composers only, never the optional model reword, so this path never calls a model. Rows carry
+     * source BUILT_IN_FALLBACK and the trail records SYSTEM/engine with modelCall=false. Not
+     * transactional: the upstream reads and the governance check happen first, then one short write.
+     */
+    public ProposalCommentary draftFallback(String reference, String section, String hint, String actor,
+                                            String fallbackReason) {
+        if (section == null || !SECTIONS.contains(section.toLowerCase())) {
+            throw ApiException.badRequest("section must be one of " + SECTIONS);
+        }
+        String s = section.toLowerCase();
+        DealEnvelopeDto env = upstream.envelope(reference);
+        governance.enforce(com.helix.common.governance.AiCapability.COMMENTARY,
+                env == null ? null : env.jurisdiction());
+        RiskSummaryDto rs;
+        try { rs = upstream.riskSummary(reference); } catch (Exception e) { rs = null; }
+        Map<String, Object> sources = new LinkedHashMap<>();
+        List<String> bullets = new ArrayList<>();
+        String narrative = compose(s, env, rs, sources, bullets);
+        if (hint != null && !hint.isBlank()) {
+            narrative = narrative + " Reviewer hint: " + hint + ".";
+            sources.put("reviewer_hint", hint);
+        }
+        sources.put("fallback", true);
+        sources.put("fallbackFor", "ai-cam");
+        sources.put("fallbackReason", fallbackReason);
+        final String text = narrative;
+        final double confidence = rs == null ? 0.65 : 0.78;
+        return tx.execute(st -> {
+            ProposalCommentary c = new ProposalCommentary();
+            c.setApplicationReference(reference);
+            c.setSection(s);
+            c.setNarrative(text);
+            c.setBulletPoints(bullets);
+            c.setSources(sources);
+            c.setConfidence(confidence);
+            c.setAdvisory(true);
+            c.setLlmDrafted(false);
+            c.setStatus("DRAFT");
+            c.setDraftedBy(actor);
+            c.setSource("BUILT_IN_FALLBACK");
+            ProposalCommentary saved = repo.save(c);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("section", s);
+            detail.put("advisory", true);
+            detail.put("confidence", confidence);
+            detail.put("fallback", true);
+            detail.put("fallbackFor", "ai-cam");
+            detail.put("fallbackReason", fallbackReason);
+            detail.put("requestedBy", actor);
+            detail.put("commentaryId", saved.getId());
+            audit.advisory(false, "proposal-commentary", "COMMENTARY_DRAFTED", "Application", reference,
+                    "Drafted '%s' commentary with the built-in drafter (offline fallback for AI CAM: %s)"
+                            .formatted(s, fallbackReason), detail);
+            return saved;
+        });
+    }
+
+    private String compose(String s, DealEnvelopeDto env, RiskSummaryDto rs, Map<String, Object> sources,
+                           List<String> bullets) {
+        return switch (s) {
+            case "industry_outlook" -> draftIndustry(env, sources, bullets);
+            case "management_quality" -> draftManagement(env, sources, bullets);
+            case "financial_commentary" -> draftFinancials(env, rs, sources, bullets);
+            case "structure_commentary" -> draftStructure(env, sources, bullets);
+            case "risk_commentary" -> draftRisk(env, rs, sources, bullets);
+            default -> "";
+        };
+    }
+
+    private static void refuseModuleRows(ProposalCommentary c) {
+        if ("AICAM".equals(c.getSource()) || "BUILT_IN_FALLBACK".equals(c.getSource())) {
+            throw ApiException.conflict(("AICAM".equals(c.getSource()) ? "AI CAM narrative" : "A built-in fallback draft")
+                    + " is reviewed at /api/aicam/narratives/" + c.getId() + "/review (a named X-Actor is required)");
+        }
     }
 
     @Transactional
@@ -163,6 +245,7 @@ public class CommentaryService {
     @Transactional
     public ProposalCommentary review(Long id, boolean approve, String note, String actor) {
         ProposalCommentary c = get(id);
+        refuseModuleRows(c);
         if (!"DRAFT".equals(c.getStatus())) {
             throw ApiException.conflict("Commentary is " + c.getStatus());
         }
@@ -185,6 +268,9 @@ public class CommentaryService {
     @Transactional
     public ProposalCommentary edit(Long id, String narrative, String actor) {
         ProposalCommentary c = get(id);
+        if ("AICAM".equals(c.getSource())) {
+            throw ApiException.conflict("AI CAM narrative is edited at /api/aicam/narratives/" + id + "/edit");
+        }
         if (!"DRAFT".equals(c.getStatus())) {
             throw ApiException.conflict("Edit only DRAFT commentary");
         }

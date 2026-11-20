@@ -939,7 +939,7 @@ NO_READING = ReadingView(status="none", set_id="", parts=0, read=[], unread=[], 
 @dataclass
 class Item:
     key: str                           # doc_id, "dep:<section_code>:<subject>", "rac", "ext:<i>"
-    kind: str                          # "document" | "section_output" | "rac" | "external"
+    kind: str                          # "document" | "section_output" | "rac" | "external" | "cps" (ADR-0054)
     label: str
     doctype_code: str
     text: str
@@ -1035,7 +1035,7 @@ def plan_call(items: list[Item], *, budget: int, max_facts: int, query: Query) -
         room = avail
         for it in items:
             size = len(it.text or "")
-            if it.kind == "rac" and size <= room:
+            if it.kind in ("rac", "cps") and size <= room:
                 shares[it.key] = size
                 room -= size
             else:

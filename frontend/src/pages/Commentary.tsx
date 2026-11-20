@@ -6,9 +6,10 @@
  */
 
 import { useState } from "react";
-import { origination, commentary, fmt } from "../api";
+import { origination, commentary, fmt, aicam } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, EmptyState, Field, GovFlow, RichText, Select, Stat, useAsync } from "../ui";
+import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, RichText, Select, Stat, useAsync } from "../ui";
+import AiCamMemoPanel from "./AiCamMemoPanel";
 import { CitationList, normalizeCitations } from "../xai";
 
 // ── types ──────────────────────────────────────────────────────────────────
@@ -29,6 +30,9 @@ interface ProposalCommentary {
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
+  /** null = built-in drafter (legacy); AICAM = AI CAM narrative; BUILT_IN_FALLBACK = labelled offline fallback. */
+  source?: string | null;
+  memoId?: number | null;
 }
 
 // ── constants ──────────────────────────────────────────────────────────────
@@ -84,7 +88,9 @@ function CommentaryCard({
   const handleApprove = async () => {
     const note = window.prompt("Approval note (optional):") ?? "";
     try {
-      await commentary.review(entry.id, { approve: true, note }, actor);
+      // A fallback draft is reviewed through the AI CAM gate, which requires a named X-Actor.
+      if (entry.source === "BUILT_IN_FALLBACK") await aicam.reviewNarrative(entry.id, true, note, actor);
+      else await commentary.review(entry.id, { approve: true, note }, actor);
       notify("Commentary confirmed");
       onReload();
     } catch (e: any) {
@@ -96,7 +102,8 @@ function CommentaryCard({
     const note = window.prompt("Rejection reason:");
     if (note === null) return;
     try {
-      await commentary.review(entry.id, { approve: false, note }, actor);
+      if (entry.source === "BUILT_IN_FALLBACK") await aicam.reviewNarrative(entry.id, false, note, actor);
+      else await commentary.review(entry.id, { approve: false, note }, actor);
       notify("Commentary rejected");
       onReload();
     } catch (e: any) {
@@ -109,6 +116,7 @@ function CommentaryCard({
       {/* Header row */}
       <div className="btnrow" style={{ marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
         {statusBadge(entry.status)}
+        {entry.source === "BUILT_IN_FALLBACK" && <DeterministicBadge label="BUILT-IN FALLBACK · NO MODEL" />}
         <Stat label="Confidence" value={fmt.pct(entry.confidence)} />
         <small className="prov">drafted by {entry.draftedBy}</small>
       </div>
@@ -327,6 +335,9 @@ export default function Commentary() {
             options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
         </Field>
       </Card>
+
+      {/* Module step 4: AI CAM is the primary narrative path; the built-in drafter below is the fallback. */}
+      {selectedRef && <AiCamMemoPanel refId={selectedRef} />}
 
       <CommentaryPanel selectedRef={selectedRef} />
     </div>

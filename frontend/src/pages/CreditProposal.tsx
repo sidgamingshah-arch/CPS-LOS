@@ -17,6 +17,7 @@ import {
 } from "../ui";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { CommentaryPanel } from "./Commentary";
+import AiCamMemoPanel from "./AiCamMemoPanel";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
 const SEGMENT_SECTION_KEYS = new Set(["dscr_waterfall", "rent_roll", "scf_program"]);
@@ -237,12 +238,15 @@ export default function CreditProposal() {
             )}
           </Card>
 
+          {/* ── AI CAM memo narrative (module step 4): AI CAM is the primary narrative path ── */}
+          <AiCamMemoPanel refId={selectedRef} />
+
           {/* ── AI commentary (advisory → human-confirmed) ── */}
           {/* "Advisory commentary", not "AI commentary": the drafter is two-branch, so on the
               shipped provider=none default every section here is composed deterministically. The
               per-section lane is rendered inside CommentaryPanel from each row's own llmDrafted,
               which is the only place the fact is actually known. */}
-          <Card title="Advisory commentary (drafted → human-confirmed)"
+          <Card title="Advisory commentary · built-in drafter (offline fallback)"
             sub="Draft grounded narrative per section and confirm it as a named human. Confirmed commentary is woven into the generated proposal below; each entry states whether a model drafted it."
             right={<GovFlow lane="deterministic" ai="DRAFTED" human="HUMAN APPROVES" note="per-entry provenance below — figures untouched" />}>
             <CommentaryPanel selectedRef={selectedRef} />

@@ -270,13 +270,18 @@ export function GovernanceStrip() {
  * on the right marked UNCHANGED. One glance says "AI recommends, humans decide,
  * the figure of record is preserved."
  */
-export function GovSplit({ advisoryLabel, advisory, authLabel, auth }: {
+export function GovSplit({ advisoryLabel, advisory, authLabel, auth, modelDrafted }: {
   advisoryLabel: string; advisory: React.ReactNode; authLabel: string; auth: React.ReactNode;
+  /**
+   * The advisory object's OWN record of whether a model drafted it. Omitted (undefined) keeps the
+   * original AI chip for existing callers; pass it on a two-branch path so the head follows the object.
+   */
+  modelDrafted?: boolean | null;
 }) {
   return (
     <div className="gov-split">
       <div className="gov-pane ai">
-        <div className="gov-pane-head"><AiBadge /> <span>{advisoryLabel}</span></div>
+        <div className="gov-pane-head">{modelDrafted === undefined ? <AiBadge /> : <ProvenanceBadge modelDrafted={modelDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />} <span>{advisoryLabel}</span></div>
         <div className="gov-pane-body">{advisory}</div>
       </div>
       <div className="gov-arrow" aria-hidden="true">→</div>

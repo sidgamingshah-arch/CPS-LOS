@@ -148,6 +148,36 @@ def main() -> int:
         roles = sorted({tuple(e.get("actor_roles") or []) for e in mine})
         check(roles == [("analyst",)], f"audit actor_roles for {actor}: {roles}")
 
+        # ADR-0054: CPS's figures of record as a structured run input
+        text = ("CPS figures of record for SMOKE-1 (smoke borrower).\n"
+                "Revenue INR 6,840,000,000.\nEBITDA INR 1,340,000,000.\n")
+        import hashlib
+        text_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        reason = "rendered by CPS from its figures of record (deterministic); no model drafts this section"
+        r = c.post("/api/runs", headers=me, json={
+            "case_id": case["id"], "template_key": TEMPLATE_KEY, "proceed_with_gaps": True,
+            "cps_input": {"source": "CPS smoke", "reference": "SMOKE-1", "package_sha256": "0" * 64,
+                          "text": text, "text_sha256": text_sha, "package": {},
+                          "skip": [{"section_code": "p2_risk_rating", "reason": reason}]}})
+        check(r.status_code == 202, f"POST /api/runs with cps_input -> {r.status_code}"
+              + ("" if r.status_code == 202 else f" {r.text[:300]}"))
+        run = r.json()
+        ack = run.get("cps_input") or {}
+        check(ack.get("text_sha256") == text_sha and ack.get("package_sha256") == "0" * 64
+              and ack.get("skipped") == ["p2_risk_rating"], f"cps_input acknowledged: {ack}")
+        started = time.monotonic()
+        while run["status"] in ("queued", "running"):
+            if time.monotonic() - started > RUN_TIMEOUT_SECONDS:
+                check(False, f"cps run {run['id']} still {run['status']} after {RUN_TIMEOUT_SECONDS}s")
+            time.sleep(2.0)
+            run = c.get(f"/api/runs/{run['id']}", headers=me).json()
+        by = {s["section_code"]: s for s in run["sections"]}
+        check(by["p2_risk_rating"]["status"] == "skipped" and by["p2_risk_rating"]["skip_reason"] == reason,
+              "the listed section is skipped with CPS's reason")
+        drafted_cps = [s for s in run["sections"] if s.get("kind") == "initial"
+                       and s.get("status") == "complete" and "drafted_offline" in (s.get("cps") or {})]
+        check(drafted_cps, f"{len(drafted_cps)} drafted section(s) carry the module's own model record")
+
     print(f"\nCPS SMOKE PASSED ({len(_checks)} checks)")
     return 0
 

@@ -3100,3 +3100,34 @@ export const calibration = {
     call<any[]>(`/config/api/rulepacks/history?jurisdiction=${encodeURIComponent(j)}&type=RATING_PD_MAP`, "GET"),
 };
 // ---- end [unit 3b-risk] ----
+
+// ---- [unit 4] AI CAM memo narrative (CPS figures go in as input) ----
+// decision-service calls AI CAM server-to-server with CPS's figures package as a structured input;
+// figure sections are CPS's own deterministic render, AI CAM writes only the narrative, and each
+// narrative section waits for a named person other than the requester (and other than its editor).
+export interface AiCamStatus {
+  module: string; available: boolean; primaryPath: "AICAM" | "BUILT_IN_FALLBACK";
+  templateKey: string; baseUrl?: string; message: string;
+}
+export const aicam = {
+  status: () => call<AiCamStatus>("/decision/api/aicam/status", "GET"),
+  figuresPackage: (ref: string) => call<any>(`/decision/api/aicam/applications/${ref}/figures-package`, "GET"),
+  listMemos: (ref: string) => call<any[]>(`/decision/api/aicam/applications/${ref}/memos`, "GET"),
+  getMemo: (ref: string, id: number) => call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}`, "GET"),
+  requestMemo: (ref: string, body: { templateKey?: string }, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos`, "POST", body, actor),
+  refreshMemo: (ref: string, id: number, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/refresh`, "POST", {}, actor),
+  cancelMemo: (ref: string, id: number, actor: string) =>
+    call<any>(`/decision/api/aicam/applications/${ref}/memos/${id}/cancel`, "POST", {}, actor),
+  editNarrative: (id: number, narrative: string, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/edit`, "POST", { narrative }, actor),
+  reviewNarrative: (id: number, approve: boolean, note: string | undefined, actor: string) =>
+    call<any>(`/decision/api/aicam/narratives/${id}/review`, "POST", { approve, note }, actor),
+  fallbackDrafts: (ref: string, body: { sections?: string[]; hint?: string }, actor: string) =>
+    call<any[]>(`/decision/api/aicam/applications/${ref}/fallback-drafts`, "POST", body, actor),
+  figureCheck: (applicationReference: string, text: string) =>
+    call<any>("/decision/api/aicam/figure-check", "POST", { applicationReference, text }),
+  narratives: (ref: string) => call<any[]>(`/decision/api/commentary/applications/${ref}`, "GET"),
+};
+// ---- end [unit 4] ----

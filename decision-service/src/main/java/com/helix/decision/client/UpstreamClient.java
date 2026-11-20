@@ -239,6 +239,40 @@ public class UpstreamClient {
         }
     }
 
+    // ---- module step 4: verbatim JSON reads for the CPS figures package (values never retyped) ----
+
+    /** The deal envelope as the upstream wrote it. 404 passes through; any other failure is a 502. */
+    public com.fasterxml.jackson.databind.JsonNode envelopeJson(String reference) {
+        try {
+            return origination.get().uri("/api/applications/{ref}/envelope", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (HttpClientErrorException.NotFound e) {
+            throw ApiException.notFound("No application " + reference);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+        }
+    }
+
+    /** The risk summary (rating / capital / pricing) as risk-service wrote it; 502 on failure. */
+    public com.fasterxml.jackson.databind.JsonNode riskSummaryJson(String reference) {
+        try {
+            return risk.get().uri("/api/risk/{ref}", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+        }
+    }
+
+    /** The spread version chain (versionNo, confirmed, confirmedBy, confirmedAt, source); 502 on failure. */
+    public com.fasterxml.jackson.databind.JsonNode spreadVersionsJson(String reference) {
+        try {
+            return origination.get().uri("/api/applications/{ref}/spread/versions", reference)
+                    .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+        }
+    }
+
     public RiskSummaryDto riskSummary(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);

@@ -1513,6 +1513,14 @@ Block          = {text, sha256,          # of text; the empty block carries the 
 - `POST /api/runs` `{case_id, template_key, preference_override?: PreferenceProfileInput, proceed_with_gaps?: bool}`
   → `202 Run` (snapshots ResolvedTemplate versions, KPI set version, preference profile,
   computes gaps; refuses `conflict` if gaps exist and `proceed_with_gaps` is not true).
+  **`cps_input?`** (CPS embedded, ADR-0054): `{source (1..120), reference (1..60), package_sha256
+  (64 hex), text (1..200,000 chars), text_sha256 (64 hex, verified), package (object, ≤400,000
+  serialised), skip: [{section_code, reason (1..240)}] (≤60)}`. 422 on a sha mismatch, a skip code not
+  in the template, or an oversize input. The text is frozen on the run and sent whole, first, to every
+  drafted section (doctype `cps_figures`); each listed section (the policy section included) is created
+  `skipped` with the given `skip_reason`. The Run then carries `cps_input {source, reference,
+  package_sha256, text_sha256, chars, skipped}` and each drafted section `cps {drafted_offline, model}`
+  — the module's own record of whether the kept draft came from a model. Absent → nothing changes.
   When genai's config says a PDF may go as the file (`document_objects.enabled`, §6), a PDF intake
   found no text in counts as present: its doctype is not a gap, it is in its sections'
   `input_docs`, and a section sends it as the file where its budget has room (ADR-0053). One locked

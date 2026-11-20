@@ -281,6 +281,13 @@ class Run(Base):
                 row["subjects"] = subjects
             elif subjects:
                 row["subjects"] = subjects
+            # ADR-0054: per-entity blocks merge their own model records — the
+            # section counts as drafted offline only when every block was
+            cps_recs = [(j.grounding or {}).get("cps") for j in jobs
+                        if (j.grounding or {}).get("cps")]
+            if cps_recs:
+                row["cps"] = {"drafted_offline": all(bool(c.get("drafted_offline"))
+                                                     for c in cps_recs)}
             rows.append(row)
         # Run-level cost and elapsed (FR-D13). Summed over EVERY job including the
         # reconcile phase and each party's block, not over the collapsed rows: the
@@ -334,7 +341,19 @@ class Run(Base):
             # the parts of long documents read before drafting (D-19); a run
             # that read none keeps the keys it had
             **({"readings": readings} if readings else {}),
+            # ADR-0054: the acknowledgement of CPS's structured input, only on a
+            # run that was given one
+            **({"cps_input": _cps_ack((self.resolution or {})["cps_input"])}
+               if (self.resolution or {}).get("cps_input") else {}),
         }
+
+
+def _cps_ack(cps: dict) -> dict:
+    """The CPS structured-input acknowledgement echoed on a run (ADR-0054)."""
+    return {"source": cps.get("source"), "reference": cps.get("reference"),
+            "package_sha256": cps.get("package_sha256"),
+            "text_sha256": cps.get("text_sha256"), "chars": cps.get("chars"),
+            "skipped": sorted((cps.get("skip") or {}).keys())}
 
 
 # order matters: the least-advanced status of a section's subjects is the one the
@@ -496,6 +515,9 @@ class SectionJob(Base):
             "citation_summary": citation_summary(self.citations or []),
             "agent_trace": self.agent_trace or [],
             "updated_at": iso(self.updated_at),
+            # ADR-0054: the module's own record of model use, CPS runs only
+            **({"cps": dict((self.grounding or {})["cps"])}
+               if (self.grounding or {}).get("cps") else {}),
         }
 
 

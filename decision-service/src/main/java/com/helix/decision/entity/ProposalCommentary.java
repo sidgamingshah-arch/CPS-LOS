@@ -90,4 +90,44 @@ public class ProposalCommentary {
 
     @UpdateTimestamp
     private Instant updatedAt;
+
+    // ---- module step 4: provenance of the narrative (all nullable; V99) ----
+    /**
+     * Where the narrative came from. {@code null} = the built-in drafter (legacy rows, unchanged);
+     * {@code AICAM} = an AI CAM module narrative imported from a memo run around CPS's figures package;
+     * {@code BUILT_IN_FALLBACK} = the built-in deterministic drafter used as the labelled offline
+     * fallback for AI CAM (no model is ever called on that path).
+     */
+    @Column(length = 20)
+    private String source;
+
+    private Long memoId;
+
+    @Column(length = 200)
+    private String moduleSectionName;
+
+    private Integer moduleSectionOrder;
+
+    @Column(length = 64)
+    private String moduleContentSha256;
+
+    private Integer tablesWithheld;
+
+    @Column(length = 64)
+    private String packageSha256;
+
+    /** The memo's figures hash (the staleness key) at import time. */
+    @Column(length = 64)
+    private String figuresSha256;
+
+    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Column(length = 20000)
+    private Map<String, Object> figureCheck;
+
+    private Integer flaggedCount;
+
+    @Column(length = 120)
+    private String editedBy;
+
+    private Instant editedAt;
 }

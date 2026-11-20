@@ -9,4 +9,8 @@ public interface ProposalCommentaryRepository extends JpaRepository<ProposalComm
     List<ProposalCommentary> findByApplicationReferenceOrderByIdDesc(String applicationReference);
 
     List<ProposalCommentary> findByApplicationReferenceAndSectionOrderByIdDesc(String applicationReference, String section);
+
+    List<ProposalCommentary> findByMemoIdOrderByModuleSectionOrderAsc(Long memoId);
+
+    List<ProposalCommentary> findByApplicationReferenceAndSourceOrderByIdDesc(String applicationReference, String source);
 }
