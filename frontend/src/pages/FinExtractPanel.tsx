@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { finExtract, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, Field, GovFlow, HumanBadge, Select, useAsync } from "../ui";
+import {
+  Badge, Button, Card, type Col, DataTable, ErrorState, Field, HumanBadge, LoadingState, ModuleFlow, ModuleStatus,
+  MultiFileInput, NavLink, Notice, Panel, RefusalNotice, Select, StatusChip, useAction, useAiCapability, useAsync,
+} from "../ui";
 
 /**
- * FinExtract — the financial-statement extractor, built into CPS as a module.
+ * FinExtract — the financial-statement extractor, built into CPS as a module (a Card section of
+ * Financial Spreading, never a separate product).
  *
  * The flow on this panel is the governance, not a decoration of it:
  *   1. SEND: the analyst sends the statement; origination forwards it to the module server-side.
@@ -12,74 +16,60 @@ import { Badge, Button, Card, Field, GovFlow, HumanBadge, Select, useAsync } fro
  *      with its page and position. Nothing has reached the spread.
  *   3. ADOPT: a named human accepts the snapshot as ONE batch, on the basis they pick for this deal.
  *      That drafts an UNCONFIRMED spread whose maker is the adopter.
- *   4. CONFIRM (below, on the grid): a DIFFERENT human confirms the spread; the adopter is refused.
+ *   4. CONFIRM (on the grid): a DIFFERENT human confirms the spread; the adopter is refused.
  */
-export default function FinExtractPanel({ refId, onAdopted }: { refId: string; onAdopted: () => void }) {
-  const { actor, notify } = useApp();
-  const status = useAsync(() => finExtract.status().catch(() => null), []);
-  const runs = useAsync(() => finExtract.list(refId).catch(() => []), [refId]);
+
+/** A figure in the statement's own currency; when the statement states none, the bare number. */
+function money(v: number | null | undefined, ccy: string | null): string {
+  if (v == null) return "—";
+  return ccy ? fmt.money(v, ccy) : Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
+const BASES = [{ code: "STANDALONE", label: "Standalone" }, { code: "CONSOLIDATED", label: "Consolidated" }];
+
+export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
+  refId: string; onAdopted: () => void;
+  /** The host's offline fallback action ("Use built-in extraction (offline fallback)"). */
+  onFallback?: () => void;
+}) {
+  const ctx = useApp();
+  const { run: act, busy, refusal, refusalKind } = useAction();
+  const enabled = useAiCapability("financial-extraction");
+  const status = useAsync(() => finExtract.status(), []);
+  const runs = useAsync(() => finExtract.list(refId), [refId]);
   const [selected, setSelected] = useState<number | null>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [basis, setBasis] = useState("STANDALONE");
-  const [note, setNote] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [adoptResult, setAdoptResult] = useState<any>(null);
-  const [source, setSource] = useState<{ page: number; bbox?: any; label?: string; url?: string } | null>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [source, setSource] = useState<{ page: number; bbox?: any; label?: string; url?: string; error?: string } | null>(null);
 
   const list: any[] = runs.data || [];
   const run = list.find((r) => r.id === selected) || list[0] || null;
-  const available = status.data?.available ?? false;
+  // ModuleStatus: undefined while loading (nothing shown), null when the status could not be read.
+  const moduleStatus = status.loading && !status.data ? undefined : status.error ? null : status.data;
+  const available = !!status.data?.available;
 
-  // A RUNNING run is polled until the module finishes; the GET itself snapshots it.
+  // A RUNNING run is polled until the module finishes; the GET itself snapshots it. A failed poll is
+  // not swallowed for good: the next list load shows the run's real state (or its error).
   useEffect(() => {
     if (!run || run.status !== "RUNNING") return;
     const t = setTimeout(async () => {
-      try { await finExtract.get(refId, run.id, actor); } catch { /* shown on next load */ }
+      try { await finExtract.get(refId, run.id, ctx.actor); } catch { /* the reload below shows the run's state */ }
       runs.reload();
     }, 2000);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id, run?.status, refId]);
 
   useEffect(() => () => { if (source?.url) URL.revokeObjectURL(source.url); }, [source?.url]);
 
   const send = async () => {
+    const file = files[0];
     if (!file) return;
-    setBusy(true);
-    try {
-      const r = await finExtract.start(refId, file, actor);
-      setSelected(r.id); setAdoptResult(null);
-      notify(r.status === "READY" ? "FinExtract snapshot ready — review it, then adopt or reject" : "Sent to FinExtract");
-      setFile(null); if (fileInput.current) fileInput.current.value = "";
-      runs.reload();
-    } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
-
-  const adopt = async () => {
-    if (!run) return;
-    setBusy(true);
-    try {
-      const r = await finExtract.adopt(refId, run.id, { basis, note: note || undefined }, actor);
-      setAdoptResult(r);
-      notify(`Adopted as one batch of ${r.run.adoptedFigureCount} figures — a different person now confirms the spread`);
-      runs.reload(); onAdopted();
-    } catch (e: any) { notify(e.message, true); } finally { setBusy(false); }
-  };
-
-  const reject = async () => {
-    if (!run) return;
-    const reason = window.prompt("Reason for rejecting this FinExtract run:");
-    if (!reason) return;
-    try { await finExtract.reject(refId, run.id, reason, actor); notify("Run rejected"); runs.reload(); }
-    catch (e: any) { notify(e.message, true); }
-  };
-
-  const showSource = async (page: number, bbox?: any, label?: string) => {
-    if (!run || !page) return;
-    try {
-      const url = await finExtract.pageImage(refId, run.id, page, actor);
-      setSource({ page, bbox, label, url });
-    } catch (e: any) { notify(e.message, true); }
+    const r = await act(() => finExtract.start(refId, file, ctx.actor), {
+      success: (x: any) => (x.status === "READY" ? "FinExtract snapshot ready — review it, then adopt or reject" : "Sent to FinExtract"),
+      reload: runs.reload,
+    });
+    if (r) { setSelected(r.id); setAdoptResult(null); setFiles([]); }
   };
 
   const snap = run?.snapshot || null;
@@ -87,185 +77,226 @@ export default function FinExtractPanel({ refId, onAdopted }: { refId: string; o
   const unmapped: any[] = snap?.unmapped || [];
   const bases: string[] = (snap?.bases || []).map((b: any) => (b == null ? "NOT STATED" : String(b)));
   const batchSize = periods.reduce((n, p) => n + (p.lines || []).length, 0);
-  const ccy = (p: any) => p.currency || snap?.units?.currency || "INR";
+  const unitCcy: string | null = snap?.units?.currency || null;
+  const ccy = (p: any): string | null => p?.currency || unitCcy;
+  const noCurrency = periods.length > 0 && periods.some((p) => !ccy(p));
+
+  const adopt = async () => {
+    if (!run) return;
+    const r = await act((input) => finExtract.adopt(refId, run.id, {
+      basis: String(input?.basis ?? ""), note: String(input?.note ?? "").trim() || undefined,
+    }, ctx.actor), {
+      confirm: {
+        title: `Adopt FinExtract run #${run.id} as one batch?`,
+        body: (
+          <>
+            <p>This adopts all <strong>{batchSize}</strong> mapped figures as ONE batch and drafts an UNCONFIRMED spread version with
+              you as its maker. You cannot confirm that spread — a different person confirms it on the grid.</p>
+            {unmapped.length > 0 && <p className="small muted">{unmapped.length} printed line(s) the module could not map are held back and are not adopted.</p>}
+          </>
+        ),
+        confirmLabel: `Adopt ${batchSize} figures`,
+        fields: [
+          { name: "basis", label: "Basis for this deal", kind: "select", required: true, options: BASES,
+            hint: `The module states: ${bases.join(", ") || "none"}` },
+          { name: "note", label: "Note (optional)", kind: "textarea" },
+        ],
+      },
+      success: (x: any) => `Adopted as one batch of ${x.run.adoptedFigureCount} figures — a different person now confirms the spread`,
+      reload: runs.reload,
+    });
+    if (r) { setAdoptResult(r); onAdopted(); }
+  };
+
+  const reject = () => {
+    if (!run) return;
+    return act((input) => finExtract.reject(refId, run.id, String(input?.reason ?? "").trim(), ctx.actor), {
+      confirm: {
+        title: `Reject FinExtract run #${run.id}?`,
+        body: "Nothing from this run reaches the spread. The reason is recorded on the trail.",
+        confirmLabel: "Reject run", tone: "danger",
+        fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+      },
+      success: "Run rejected",
+      reload: runs.reload,
+    });
+  };
+
+  const showSource = async (page: number, bbox?: any, label?: string) => {
+    if (!run || !page) return;
+    try {
+      const url = await finExtract.pageImage(refId, run.id, page, ctx.actor);
+      setSource({ page, bbox, label, url });
+    } catch (e: any) {
+      setSource({ page, bbox, label, error: String(e?.message ?? `Source page ${page} unavailable`) });
+    }
+  };
+
+  const sourceLink = (page: number, bbox: any, text: string) => (
+    <Button kind="subtle" size="sm" onClick={() => { void showSource(page, bbox, text); }}>{text} · p{page}</Button>
+  );
+
+  const lineCols = (p: any): Col<any>[] => [
+    { key: "label", header: "Spread line" },
+    { key: "value", header: "Figure", align: "right", nowrap: true, render: (l) => <span title={ccy(p) ? fmt.moneyFull(l.value, ccy(p)!) : undefined}>{money(l.value, ccy(p))}</span>, value: (l) => l.value ?? 0 },
+    { key: "components", header: "Read from", sortable: false, render: (l) => (
+      <div className="stack gap-6">
+        {(l.components || []).map((c: any, i: number) => (
+          <span key={i} className="row gap-6">
+            {sourceLink(c.page, c.bbox, c.sourceLabel)}
+            {l.components.length > 1 && <span className="muted small">{money(c.value, ccy(p))}</span>}
+          </span>
+        ))}
+      </div>
+    ) },
+    { key: "confidence", header: "Confidence", align: "right", render: (l) => (l.confidence == null ? <span className="muted">not stated</span> : `${Math.round(l.confidence * 100)}%`), value: (l) => l.confidence ?? -1 },
+  ];
 
   return (
-    <Card title="FinExtract · financial-statement extraction"
+    <Card title="Statement extraction · FinExtract"
       sub="Send the audited statements. CPS keeps its own snapshot of what the module read, with the page and position of every figure. Nothing reaches the spread until a named person adopts the snapshot as one batch, and a different person then confirms the spread."
-      right={<span className="btnrow" style={{ gap: 6 }}>
-        {status.data && (available
-          ? <Badge kind="ok">MODULE ONLINE</Badge>
-          : <Badge kind="warn">MODULE OFFLINE · BUILT-IN FALLBACK</Badge>)}
-      </span>}>
-      <GovFlow modelDrafted={run && run.status !== "RUNNING" ? !!run.modelCalled : undefined} lane="deterministic"
-        aiLabel="FINEXTRACT EXTRACTS · MODEL-MAPPED" engineLabel="FINEXTRACT EXTRACTS · RULE-MAPPED"
-        ai="FINEXTRACT EXTRACTS" human="ANALYST ADOPTS ONE BATCH → CHECKER CONFIRMS"
-        note={run ? (run.modelCalled
-          ? "The module called a model to map captions on this run."
-          : "The module mapped captions with its own rules on this run; no model was called.") : undefined} />
+      right={moduleStatus === undefined ? undefined : <ModuleStatus module="FinExtract" status={moduleStatus} />}>
+      <ModuleFlow module="FinExtract" verb="EXTRACTS"
+        modelCalled={run && run.snapshotAt ? !!run.modelCalled : undefined}
+        human="ANALYST ADOPTS ONE BATCH → CHECKER CONFIRMS"
+        note={run && run.snapshotAt ? (run.modelCalled
+          ? "the module called a model to map captions on this run"
+          : "the module mapped captions with its own rules on this run; no model was called") : undefined} />
 
-      {!available && status.data && (
-        <div className="gate" style={{ marginTop: 8 }}>
-          {status.data.message} Use <strong>Populate from built-in extraction (fallback)</strong> above after extracting the
-          statement on Doc Intelligence. That path is labelled as the fallback on the spread version it creates.
-        </div>
+      {status.error && (
+        <Notice kind="warn" title="FinExtract status could not be read">
+          {status.error} Extraction may still work; if it does not, extract the statement on <NavLink to="docintel">Document Intelligence</NavLink> and
+          use the built-in extraction (offline fallback).
+        </Notice>
+      )}
+      {status.data && !available && (
+        <Notice kind="warn" title="FinExtract is offline">
+          {status.data.message} Extract the statement on <NavLink to="docintel">Document Intelligence</NavLink> and confirm it there, then use the
+          built-in extraction (offline fallback). The spread version it creates is labelled as the fallback.
+          {onFallback && <div className="mt-8"><Button kind="ghost" busy={busy} onClick={onFallback}>Use built-in extraction (offline fallback)</Button></div>}
+        </Notice>
+      )}
+      {!enabled && (
+        <Notice kind="warn" title="AI capability financial-extraction is switched off">
+          Sending to FinExtract is off — see <NavLink to="governance" opts={{ focus: "capability:financial-extraction" }}>AI Governance</NavLink>.
+          Runs already on file can still be adopted or rejected, and the built-in extraction (offline fallback) still works.
+        </Notice>
       )}
 
-      <div className="grid cols-3" style={{ alignItems: "end", marginTop: 10 }}>
-        <Field label="Audited financial statements (PDF)">
-          <input ref={fileInput} type="file" accept=".pdf,.xlsx,.xls,.csv"
-            onChange={(e) => setFile(e.target.files?.[0] || null)} />
+      <div className="form-grid mt-12">
+        <Field label="Audited financial statements">
+          <MultiFileInput multiple={false} accept=".pdf,.xlsx,.xls,.csv" files={files} onChange={setFiles}
+            buttonLabel="Choose statement" ariaLabel="Audited financial statements" disabled={!enabled || !available} />
         </Field>
-        <div className="btnrow">
-          <Button disabled={!file || !available} busy={busy} onClick={send}>Send to FinExtract</Button>
+        <div className="row">
+          <Button disabled={files.length === 0 || !available || !enabled} busy={busy} onClick={send}>Send to FinExtract</Button>
         </div>
         {list.length > 1 && (
           <Field label="Run">
-            <Select value={String(run?.id ?? "")} onChange={(v) => { setSelected(Number(v)); setAdoptResult(null); }}
+            <Select value={String(run?.id ?? "")} onChange={(v) => { setSelected(Number(v)); setAdoptResult(null); setSource(null); }}
               options={list.map((r) => ({ code: String(r.id), label: `#${r.id} · ${r.fileName} · ${r.status}` }))} />
           </Field>
         )}
       </div>
 
+      {runs.loading && !runs.data && <LoadingState rows={2} label="Loading FinExtract runs" />}
+      {runs.error && <ErrorState what="FinExtract runs" error={runs.error} status={runs.errorStatus} onRetry={runs.reload} />}
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+
       {run && (
-        <div style={{ marginTop: 12 }}>
-          <div className="btnrow" style={{ gap: 6, flexWrap: "wrap" }}>
-            <Badge kind={run.status === "ADOPTED" ? "ok" : run.status === "READY" ? "info"
-              : run.status === "FAILED" || run.status === "REJECTED" ? "bad" : ""}>{run.status}</Badge>
-            <span className="muted">Run #{run.id} · {run.fileName} · module run {run.moduleRunId}</span>
-            {run.moduleRulebook && <span className="muted">· chart {run.moduleRulebook}</span>}
+        <div className="mt-12">
+          <div className="row gap-6">
+            <StatusChip status={run.status} />
+            <span className="muted small">Run #{run.id} · {run.fileName} · module run {run.moduleRunId}{run.moduleRulebook ? ` · chart ${run.moduleRulebook}` : ""}</span>
           </div>
-          <div className="gate" style={{ marginTop: 6 }}>{run.batchStatement}</div>
-          {run.error && <div className="gate" style={{ marginTop: 6 }}>{run.error}</div>}
-          {(snap?.warnings || []).map((w: string, i: number) => (
-            <div key={i} className="gate" style={{ marginTop: 6 }}>⚠ {w}</div>
-          ))}
+          {run.batchStatement && <Notice kind="info">{run.batchStatement}</Notice>}
+          {run.error && <Notice kind="err">{run.error}</Notice>}
+          {(snap?.warnings || []).map((w: string, i: number) => <Notice key={i} kind="warn">{w}</Notice>)}
+          {noCurrency && (
+            <Notice kind="warn">The statement states no currency for some periods — those figures are shown as read, with no currency assumed.</Notice>
+          )}
         </div>
       )}
 
       {run && periods.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: source ? "minmax(0,1.2fr) minmax(0,1fr)" : "1fr", gap: 12, marginTop: 10 }}>
-          <div>
+        <div className={source ? "grid cols-2 mt-12" : "mt-12"}>
+          <div className="stack">
             {periods.map((p) => (
-              <div key={p.periodKey} style={{ marginBottom: 10 }}>
-                <div className="muted" style={{ marginBottom: 4 }}>
-                  Period ending <strong>{p.periodEnd || p.periodKey}</strong> · basis <strong>{p.basis || "not stated"}</strong> · {ccy(p)}
-                  {" "}· {(p.lines || []).length} figure(s)
-                </div>
-                <table>
-                  <thead><tr><th>Spread line</th><th style={{ textAlign: "right" }}>Figure</th><th>Read from</th><th>Confidence</th></tr></thead>
-                  <tbody>
-                    {(p.lines || []).map((l: any) => (
-                      <tr key={l.cpsKey}>
-                        <td>{l.label}</td>
-                        <td style={{ textAlign: "right" }} title={fmt.moneyFull(l.value, ccy(p))}>{fmt.money(l.value, ccy(p))}</td>
-                        <td>
-                          {(l.components || []).map((c: any, i: number) => (
-                            <div key={i}>
-                              <a href="#" onClick={(e) => { e.preventDefault(); showSource(c.page, c.bbox, c.sourceLabel); }}>
-                                {c.sourceLabel} · p{c.page}
-                              </a>
-                              {l.components.length > 1 && <span className="muted"> · {fmt.money(c.value, ccy(p))}</span>}
-                            </div>
-                          ))}
-                        </td>
-                        <td>{l.confidence == null ? <span className="muted">not stated</span> : `${Math.round(l.confidence * 100)}%`}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Panel key={p.periodKey}
+                title={<>Period ending <strong>{p.periodEnd || p.periodKey}</strong></>}
+                right={<span className="row gap-6">
+                  <Badge kind="info">BASIS · {p.basis || "NOT STATED"}</Badge>
+                  <Badge kind="info">{ccy(p) ?? "CURRENCY NOT STATED"}</Badge>
+                  <span className="muted small">{(p.lines || []).length} figure(s)</span>
+                </span>}>
+                <DataTable minimal id={`finextract-${run.id}-${p.periodKey}`} rows={p.lines || []} rowKey={(l: any) => l.cpsKey} columns={lineCols(p)} />
+              </Panel>
             ))}
 
             {unmapped.length > 0 && (
-              <details style={{ marginTop: 6 }}>
+              <details>
                 <summary>{unmapped.length} printed line(s) held back — not adopted</summary>
-                <table>
-                  <thead><tr><th>Printed line</th><th style={{ textAlign: "right" }}>Figure</th><th>Why</th></tr></thead>
-                  <tbody>
-                    {unmapped.map((u: any, i: number) => (
-                      <tr key={i}>
-                        <td>
-                          {u.page ? <a href="#" onClick={(e) => { e.preventDefault(); showSource(u.page, u.bbox, u.sourceLabel); }}>
-                            {u.sourceLabel} · p{u.page}</a> : u.sourceLabel}
-                        </td>
-                        <td style={{ textAlign: "right" }}>{u.value == null ? "—" : fmt.money(u.value, snap?.units?.currency || "INR")}</td>
-                        <td><Badge>{u.reason}</Badge> <span className="muted">{u.detail}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable minimal id={`finextract-${run.id}-unmapped`} rows={unmapped.map((u, i) => ({ ...u, _i: i }))} rowKey={(u: any) => String(u._i)}
+                  columns={[
+                    { key: "sourceLabel", header: "Printed line", render: (u: any) => (u.page ? sourceLink(u.page, u.bbox, u.sourceLabel) : u.sourceLabel) },
+                    { key: "value", header: "Figure", align: "right", nowrap: true, render: (u: any) => money(u.value, unitCcy), value: (u: any) => u.value ?? 0 },
+                    { key: "reason", header: "Why", render: (u: any) => <span className="row gap-6"><Badge>{u.reason}</Badge><span className="muted small">{u.detail}</span></span> },
+                  ]} />
               </details>
             )}
 
             {(snap?.crossChecks || []).length > 0 && (
-              <div className="muted" style={{ marginTop: 8 }}>
+              <p className="muted small">
                 Printed derived lines (compared with the engine after adoption, never adopted):{" "}
-                {(snap.crossChecks || []).map((c: any) => `${c.sourceLabel} ${fmt.money(c.value, snap?.units?.currency || "INR")}`).join(" · ")}
-              </div>
+                {(snap.crossChecks || []).map((c: any) => `${c.sourceLabel} ${money(c.value, unitCcy)}`).join(" · ")}
+              </p>
             )}
           </div>
 
           {source && (
-            <div>
-              <div className="btnrow" style={{ justifyContent: "space-between" }}>
-                <span className="muted">Source · page {source.page}{source.label ? ` · ${source.label}` : ""}</span>
-                <Button kind="ghost" onClick={() => setSource(null)}>Close</Button>
-              </div>
-              <div style={{ position: "relative", border: "1px solid var(--line)", marginTop: 4 }}>
-                {source.url && <img src={source.url} alt={`Source page ${source.page}`} style={{ width: "100%", display: "block" }} />}
-                {source.bbox && (
-                  <div aria-hidden="true" style={{
-                    position: "absolute", left: `${source.bbox.x0 * 100}%`, top: `${source.bbox.y0 * 100}%`,
-                    width: `${(source.bbox.x1 - source.bbox.x0) * 100}%`, height: `${(source.bbox.y1 - source.bbox.y0) * 100}%`,
-                    outline: "2px solid var(--ai)", background: "var(--ai-soft)", opacity: 0.6,
-                  }} />
-                )}
-              </div>
-            </div>
+            <Panel title={`Source · page ${source.page}${source.label ? ` · ${source.label}` : ""}`}
+              right={<Button kind="ghost" size="sm" onClick={() => setSource(null)}>Close</Button>}>
+              {source.error ? <Notice kind="warn">{source.error}</Notice> : (
+                // ui-contract: allow inline-style — positioning context for the data-driven bbox overlay
+                <div style={{ position: "relative" }}>
+                  {source.url && <img className="w-100" src={source.url} alt={`Source page ${source.page}`} />}
+                  {source.bbox && (
+                    // ui-contract: allow inline-style — data-driven geometry (the figure's position on the page)
+                    <div className="bbox-overlay" aria-hidden="true" style={{
+                      left: `${source.bbox.x0 * 100}%`, top: `${source.bbox.y0 * 100}%`,
+                      width: `${(source.bbox.x1 - source.bbox.x0) * 100}%`, height: `${(source.bbox.y1 - source.bbox.y0) * 100}%`,
+                    }} />
+                  )}
+                </div>
+              )}
+            </Panel>
           )}
         </div>
       )}
 
       {run && run.status === "READY" && (
-        <div className="grid cols-3" style={{ alignItems: "end", marginTop: 12 }}>
-          <Field label="Basis for this deal" hint={`The module states: ${bases.join(", ") || "none"}`}>
-            <Select value={basis} onChange={setBasis}
-              options={[{ code: "STANDALONE", label: "Standalone" }, { code: "CONSOLIDATED", label: "Consolidated" }]} />
-          </Field>
-          <Field label="Note (optional)">
-            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. checked to signed accounts" />
-          </Field>
-          <div className="btnrow">
-            <HumanBadge label="YOU ADOPT · SOMEONE ELSE CONFIRMS" />
-            <Button busy={busy} onClick={adopt}>Adopt as one batch of {batchSize} figures</Button>
-            <Button kind="ghost" onClick={reject}>Reject run</Button>
-          </div>
+        <div className="row mt-12">
+          <HumanBadge label="SECOND HUMAN CONFIRMS" />
+          <Button busy={busy} onClick={adopt}>Adopt as one batch of {batchSize} figures</Button>
+          <Button kind="danger" busy={busy} onClick={reject}>Reject run</Button>
         </div>
       )}
 
       {adoptResult && (
-        <div style={{ marginTop: 10 }}>
-          <div className="gate">
-            Spread version {adoptResult.run.spreadVersionNo} drafted from batch #{adoptResult.run.id}. It is a <strong>DRAFT</strong>:
-            confirm it on the grid below as a different person (the adopter is refused).
-          </div>
+        <div className="mt-12">
+          <Notice kind="ok" title={`Spread version ${adoptResult.run.spreadVersionNo} drafted from batch #${adoptResult.run.id}`}>
+            It is a DRAFT: a different person confirms it on the grid (the adopter is refused).
+          </Notice>
           {(adoptResult.crossChecks || []).length > 0 && (
-            <table style={{ marginTop: 6 }}>
-              <thead><tr><th>Engine line</th><th style={{ textAlign: "right" }}>Printed</th><th style={{ textAlign: "right" }}>Engine</th><th /></tr></thead>
-              <tbody>
-                {adoptResult.crossChecks.map((c: any) => (
-                  <tr key={c.line}>
-                    <td>{c.line}</td>
-                    <td style={{ textAlign: "right" }}>{fmt.money(c.printed, snap?.units?.currency || "INR")}</td>
-                    <td style={{ textAlign: "right" }}>{c.engine == null ? "—" : fmt.money(c.engine, snap?.units?.currency || "INR")}</td>
-                    <td>{c.agree ? <Badge kind="ok">AGREES</Badge> : <Badge kind="warn">DIFFERS</Badge>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <DataTable minimal id={`finextract-${adoptResult.run.id}-crosschecks`} rows={adoptResult.crossChecks} rowKey={(c: any) => String(c.line)}
+              columns={[
+                { key: "line", header: "Engine line" },
+                { key: "printed", header: "Printed", align: "right", nowrap: true, render: (c: any) => money(c.printed, unitCcy), value: (c: any) => c.printed ?? 0 },
+                { key: "engine", header: "Engine", align: "right", nowrap: true, render: (c: any) => money(c.engine, unitCcy), value: (c: any) => c.engine ?? 0 },
+                { key: "agree", header: "Check", render: (c: any) => <StatusChip status={c.agree ? "AGREES" : "DIFFERS"} /> },
+              ]} />
           )}
-          {(adoptResult.warnings || []).map((w: string, i: number) => <div key={i} className="gate" style={{ marginTop: 6 }}>⚠ {w}</div>)}
+          {(adoptResult.warnings || []).map((w: string, i: number) => <Notice key={i} kind="warn">{w}</Notice>)}
         </div>
       )}
     </Card>

@@ -275,7 +275,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
         </Panel>
       </Card>
 
-      <FinExtractPanel refId={refId} onAdopted={reloadAll} />
+      <FinExtractPanel refId={refId} onAdopted={reloadAll} onFallback={runFallback} />
 
       {template.error ? (
         <DegradedNotice source="FINANCIAL_TEMPLATE master" error={template.error}>the resolved chart-of-accounts template is not shown; spreading still works</DegradedNotice>
