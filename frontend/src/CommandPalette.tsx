@@ -6,9 +6,10 @@
  * open and cached for the session. The last few chosen targets are persisted to
  * localStorage and surfaced as a "Recent" section when the query is empty.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { config, counterparty, initiation, limits, origination, portfolio } from "./api";
 import type { NavOpts } from "./app-context";
+import { trapDialog } from "./ui";
 
 export type NavTarget = { key: string; label: string };
 
@@ -64,12 +65,19 @@ export default function CommandPalette({
   onClose,
   screens,
   onPick,
+  canOpen = () => true,
 }: {
   open: boolean;
   onClose: () => void;
   screens: { section: string; key: string; label: string }[];
   /** The shell's nav(view, ref?, opts?). */
   onPick: (view: string, ref?: string, opts?: NavOpts) => void;
+  /**
+   * The identity's canOpen (role scope + wholly-AI capability gate). Screen rows, recent targets
+   * and directory hits whose landing screen the identity cannot open are not offered at all —
+   * picking one used to bounce silently to the landing screen.
+   */
+  canOpen?: (view: string) => boolean;
 }) {
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
@@ -81,6 +89,10 @@ export default function CommandPalette({
   const [exposures, setExposures] = useState<any[] | null>(null);
   const [recent, setRecent] = useState<Target[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const baseId = useId();
+  const listId = `${baseId}-list`;
+  const optId = (i: number) => `${baseId}-opt-${i}`;
 
   // Refresh directory data every time the palette opens; refresh recents. The dynamic
   // directories (counterparties, deals, groups, exposures) are re-fetched on EACH open so an
@@ -93,7 +105,6 @@ export default function CommandPalette({
     setQ("");
     setActive(0);
     setRecent(loadRecent());
-    setTimeout(() => inputRef.current?.focus(), 0);
     // Refetch the dynamic directories on every open so newly-created records are searchable, but
     // keep the previously-loaded data on a transient failure (never blank a good directory to []).
     counterparty.list().then(setCps).catch(() => setCps((p) => p ?? []));
@@ -104,6 +115,16 @@ export default function CommandPalette({
     if (countries === null) limits.countries().then(setCountries).catch(() => setCountries([]));
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A real modal dialog: focus moves to the search input, Tab stays inside, Escape closes from
+  // anywhere in it (a window listener, not the input's onKeyDown), and focus returns to whatever
+  // opened it (the topbar search, or the element focused when ⌘K was pressed).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    return trapDialog(dialogRef.current, () => onCloseRef.current(), { restoreFocus: true, initial: inputRef.current });
+  }, [open]);
+
   const rows = useMemo<Row[]>(() => {
     const needle = q.trim().toLowerCase();
     const match = (s: string) => s.toLowerCase().includes(needle);
@@ -113,13 +134,17 @@ export default function CommandPalette({
     // Recent shortcuts only when the query is empty.
     const recentRows: Row[] = needle
       ? []
-      : recent.map((t) => ({ kind: "recent", view: t.view, ref: t.ref, opts: t.opts, label: t.label, meta: t.meta }));
+      : recent.filter((t) => canOpen(t.view))
+        .map((t) => ({ kind: "recent", view: t.view, ref: t.ref, opts: t.opts, label: t.label, meta: t.meta }));
 
+    // Directory hits route to a fixed screen (toTarget); offer a kind only when that screen opens.
+    const may = (view: string) => canOpen(view);
     const screenRows: Row[] = screens
+      .filter((s) => canOpen(s.key))
       .filter((s) => matchAny(s.label, s.section))
       .map((s) => ({ kind: "screen", key: s.key, label: s.label, section: s.section }));
 
-    const cpRows: Row[] = (cps ?? [])
+    const cpRows: Row[] = (may("counterparties") ? cps ?? [] : [])
       .filter((c) => matchAny(c.legalName, c.reference, c.recordType))
       .slice(0, 6)
       .map((c) => ({
@@ -129,7 +154,7 @@ export default function CommandPalette({
         ref: c.reference,
       }));
 
-    const dealRows: Row[] = (deals ?? [])
+    const dealRows: Row[] = (may("workspace") ? deals ?? [] : [])
       .filter((d) => matchAny(d.reference, d.counterpartyName))
       .slice(0, 6)
       .map((d) => ({
@@ -139,7 +164,7 @@ export default function CommandPalette({
         ref: d.reference,
       }));
 
-    const groupRows: Row[] = (groups ?? [])
+    const groupRows: Row[] = (may("groups") ? groups ?? [] : [])
       .filter((g) => matchAny(g.groupName, g.name, g.reference))
       .slice(0, 5)
       .map((g) => ({
@@ -149,7 +174,7 @@ export default function CommandPalette({
         ref: g.reference ?? (g.id != null ? String(g.id) : undefined),
       }));
 
-    const jurisdictionRows: Row[] = (jurisdictions ?? [])
+    const jurisdictionRows: Row[] = (may("rulepacks") ? jurisdictions ?? [] : [])
       .filter((j) => matchAny(j.name, j.label, j.code, j.jurisdiction))
       .slice(0, 6)
       .map((j) => ({
@@ -158,7 +183,7 @@ export default function CommandPalette({
         meta: `${j.code ?? j.jurisdiction ?? "—"} · rule packs`,
       }));
 
-    const countryRows: Row[] = (countries ?? [])
+    const countryRows: Row[] = (may("limits") ? countries ?? [] : [])
       .filter((c) => matchAny(c.country, c.name, c.code))
       .slice(0, 5)
       .map((c) => ({
@@ -168,7 +193,7 @@ export default function CommandPalette({
         code: c.code ?? c.country ?? undefined,
       }));
 
-    const exposureRows: Row[] = (exposures ?? [])
+    const exposureRows: Row[] = (may("exposures") ? exposures ?? [] : [])
       .filter((e) => matchAny(e.counterpartyName, e.reference, e.iracStage, e.stage))
       .slice(0, 5)
       .map((e) => ({
@@ -188,9 +213,14 @@ export default function CommandPalette({
       ...countryRows,
       ...exposureRows,
     ];
-  }, [q, screens, recent, cps, deals, groups, jurisdictions, countries, exposures]);
+  }, [q, screens, recent, cps, deals, groups, jurisdictions, countries, exposures, canOpen]);
 
   useEffect(() => { if (active >= rows.length) setActive(0); }, [rows.length, active]);
+  // Keep the active option visible while arrowing through a long list.
+  useEffect(() => {
+    if (!open) return;
+    document.getElementById(optId(active))?.scrollIntoView({ block: "nearest" });
+  }, [open, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const recordRecent = useCallback((t: Target) => {
     setRecent((prev) => {
@@ -213,7 +243,6 @@ export default function CommandPalette({
   );
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") { onClose(); return; }
     if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, rows.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
     else if (e.key === "Enter") { e.preventDefault(); if (rows[active]) choose(rows[active]); }
@@ -231,11 +260,12 @@ export default function CommandPalette({
     return (
       <div
         key={`${row.kind}-${i}-${row.label}`}
+        id={optId(i)} role="option" aria-selected={i === active}
         className={`cmdk-item${i === active ? " active" : ""}`}
         onMouseEnter={() => setActive(i)}
         onClick={() => choose(row)}
       >
-        <span className={`ci-dot ci-${row.kind}`} />
+        <span className={`ci-dot ci-${row.kind}`} aria-hidden="true" />
         <span>{row.label}</span>
         <span className="ci-meta">{metaOf(row)}</span>
       </div>
@@ -246,26 +276,30 @@ export default function CommandPalette({
     const items = rows.filter((r) => r.kind === kind);
     if (items.length === 0) return null;
     return (
-      <>
-        <div className="cmdk-section">{title}</div>
+      <div role="group" aria-label={title}>
+        <div className="cmdk-section" aria-hidden="true">{title}</div>
         {items.map(renderRow)}
-      </>
+      </div>
     );
   };
 
   return (
     <div className="cmdk-scrim" onClick={onClose}>
-      <div className="cmdk" onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
+      <div className="cmdk" ref={dialogRef} role="dialog" aria-modal="true" aria-label="Search screens, counterparties and deals"
+        onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <div className="cmdk-input-row">
-          <span className="ico">⌕</span>
+          <span className="ico" aria-hidden="true">⌕</span>
           <input
             ref={inputRef}
+            aria-label="Search"
+            role="combobox" aria-expanded={rows.length > 0} aria-controls={listId} aria-autocomplete="list"
+            aria-activedescendant={rows[active] ? optId(active) : undefined}
             placeholder="Search everything — screens, borrowers, deals, groups, jurisdictions…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
-        <div className="cmdk-list">
+        <div className="cmdk-list" id={listId} role={rows.length > 0 ? "listbox" : undefined} aria-label="Results">
           {rows.length === 0 && (
             <div className="cmdk-empty">
               {q ? `No matches for “${q}”.` : "Start typing to search across the platform."}
