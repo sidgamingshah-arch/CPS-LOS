@@ -1,18 +1,24 @@
-import { useMemo, useState } from "react";
-import { origination, risk, riskNotes, fmt } from "../api";
-import { useApp } from "../app-context";
-import {
-  AiBadge, Badge, Button, Card, Col, DataTable, EmptyState, Field, GovSplit,
-  GradeBadge, HumanBadge, InfoDot, Select, Stat, Unchanged, statusTone, useAsync,
-} from "../ui";
-
 /**
- * Independent Risk Note (CLoM R1-13) — the risk function's OWN narrative opinion on a
- * credit, with a governed lifecycle (draft → submit → review → approve, plus reassign /
- * reject / reverse). Distinct from the statistical RAG overlay: this is a qualitative
- * opinion RECORD. It never mutates the authoritative rating — the GovSplit below shows
- * the advisory opinion on the left and the untouched rating of record on the right.
+ * Independent Risk Note (CLoM R1-13) — the risk function's OWN narrative opinion on a credit, with
+ * a governed lifecycle (draft → submit → review → approve, plus reassign / reject / reverse).
+ *
+ * Governance: the note is a HUMAN-authored opinion record, distinct from the statistical RAG
+ * overlay. It quotes a snapshot of the rating but writes nothing back — the GovSplit shows the
+ * opinion (human lane) beside the rating of record marked UNCHANGED. A model can be asked to draft
+ * BLANK sections (capability `commentary`), but the API does not say which sections it filled, so
+ * the narrative's provenance renders as NOT STATED. Review, approval and rejection must be a human
+ * other than the author (server-enforced; GateButtons pre-check it).
  */
+import { useEffect, useState } from "react";
+import { risk, riskNotes, fmt } from "../api";
+import { useApp } from "../app-context";
+import { sameActor, sodReason } from "../authz";
+import {
+  Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, GateButton,
+  GovSplit, GradeBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RefusalNotice,
+  RequireDeal, Select, StatusChip, SubjectLink, Tabs, humanize, useAction, useAiCapability, useAsync,
+} from "../ui";
+import type { AskResult, AskSpec, Tone } from "../ui";
 
 const SECTIONS: { key: string; label: string; hint: string }[] = [
   { key: "RISK_OPINION", label: "Risk opinion", hint: "Independent risk view on the credit overall" },
@@ -21,321 +27,298 @@ const SECTIONS: { key: string; label: string; hint: string }[] = [
   { key: "RECOMMENDATION", label: "Recommendation", hint: "Risk-function recommendation and any conditions" },
 ];
 
+/** RiskNote.RecommendedAction — a server enum with no CODE_VALUE domain. */
 const ACTIONS = ["SUPPORT", "SUPPORT_WITH_CONDITIONS", "DECLINE"];
+const ACTION_OPTIONS = ACTIONS.map((a) => ({ code: a, label: humanize(a) }));
+const ACTION_TONE: Record<string, Tone> = { SUPPORT: "ok", SUPPORT_WITH_CONDITIONS: "warn", DECLINE: "bad" };
+const AI_OFF = "AI capability commentary is switched off — see AI Governance";
 
-function actionKind(a?: string): string {
-  if (a === "SUPPORT") return "ok";
-  if (a === "SUPPORT_WITH_CONDITIONS") return "warn";
-  if (a === "DECLINE") return "bad";
-  return "info";
+/** A recommended action is an opinion, not a workflow status: humanised label, tone given explicitly. */
+function ActionChip({ action }: { action?: string | null }) {
+  if (!action) return <span className="muted small">not set</span>;
+  return <StatusChip label={humanize(action).toUpperCase()} tone={ACTION_TONE[action] ?? "neutral"} />;
 }
 
+/** REVERSED is a risk-note-only terminal state (not in the shared vocabulary): neutral, stated explicitly. */
+function NoteStatus({ status }: { status?: string | null }) {
+  return <StatusChip status={status} tone={status === "REVERSED" ? "neutral" : undefined} />;
+}
+
+type Selected = { ref: string; subject: string } | null;
+
 export default function RiskNotes() {
-  const { actor, notify } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [subject, setSubject] = useState<string>("");
-  const list = useAsync(() => riskNotes.list(subject || undefined), [subject]);
-  const [selected, setSelected] = useState<string | null>(null);
-
-  const reload = () => { list.reload(); };
-
-  const columns: Col<any>[] = [
-    { key: "riskNoteRef", header: "Ref", render: (r) => <span className="mono">{r.riskNoteRef}</span> },
-    { key: "subjectRef", header: "Subject", render: (r) => <span className="mono">{r.subjectRef}</span> },
-    {
-      key: "recommendedAction", header: "Action",
-      render: (r) => r.recommendedAction
-        ? <Badge kind={actionKind(r.recommendedAction)}>{r.recommendedAction}</Badge>
-        : <span className="muted">—</span>,
-    },
-    { key: "author", header: "Author" },
-    { key: "assignedTo", header: "Assigned" },
-    {
-      key: "status", header: "Status",
-      render: (r) => <Badge kind={statusTone(r.status)}>{r.status}</Badge>,
-    },
-    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
-  ];
+  const ctx = useApp();
+  // Opens on This deal; with no active deal its body is the deal picker prompt and All notes is one tap away.
+  const [scope, setScope] = useState<"deal" | "all">("deal");
+  const [selected, setSelected] = useState<Selected>(null);
+  const [tick, setTick] = useState(0);
+  const changed = () => setTick((t) => t + 1);
+  // A note belongs to its deal: a different active deal closes the open note.
+  const shown = selected && (scope === "all" || selected.subject === ctx.ref) ? selected : null;
 
   return (
     <div className="grid">
-      <div className="gov-banner">
-        <h3>The risk function's own opinion — recorded, reviewed, approved. The rating never moves. <InfoDot text={<>
-          An Independent Risk Note is a governed <b>opinion record</b>, distinct from the statistical RAG overlay.
-          It forms a view <i>about</i> the deterministic rating and quotes a snapshot of it — but writes nothing back.
-        </>} /></h3>
-        <div className="gb-chips">
-          <span className="gb-chip"><b>AI</b> · optional advisory draft</span>
-          <span className="gb-chip"><b>Human</b> · authors, reviews, approves (SoD)</span>
-          <span className="gb-chip"><b>Deterministic</b> · rating of record unchanged</span>
-        </div>
-      </div>
-
-      <div className="grid cols-2">
-        <div className="grid">
-          <Card title="Independent Risk Notes"
-            right={<HumanBadge label="RISK OPINION RECORD" />}
-            sub="Filter by deal, or browse every note. Click a row to open its lifecycle.">
-            <Field label="Filter by deal">
-              <Select value={subject} onChange={(v) => { setSubject(v); setSelected(null); }} placeholder="— all deals —" autoSingle={false}
-                options={(apps.data ?? []).map((a: any) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName} · ${a.status}` }))} />
-            </Field>
-            {(list.data || []).length === 0 ? (
-              <EmptyState glyph="◲" title="No risk notes yet" sub="Raise one with the form below." />
-            ) : (
-              <DataTable
-                id="risk-notes"
-                columns={columns}
-                rows={list.data || []}
-                rowKey={(r) => r.riskNoteRef}
-                onRowClick={(r) => setSelected(r.riskNoteRef)}
-                initialPageSize={10}
-              />
-            )}
-          </Card>
-          <CreateRiskNote apps={apps.data ?? []} preset={subject} actor={actor} notify={notify}
-            onDone={(ref) => { reload(); setSelected(ref); }} />
-        </div>
-        <div>
-          {selected ? (
-            <RiskNoteDetail refId={selected} onChange={reload} />
-          ) : (
-            <Card>
-              <EmptyState glyph="◳" title="Select a risk note"
-                sub="Open a note to author its sections and drive its lifecycle — submit, review, approve, reassign, reject or reverse." />
-            </Card>
-          )}
-        </div>
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability="commentary"
+        laneLabels={{ human: "AUTHOR ≠ REVIEWER", det: "RATING OF RECORD · UNCHANGED" }} />
+      <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "all")}
+        tabs={[{ key: "deal", label: "This deal" }, { key: "all", label: "All notes" }]} />
+      <div role="tabpanel" id={`tabpanel-${scope}`} aria-labelledby={`tab-${scope}`} className="stack">
+        {scope === "deal" ? (
+          <RequireDeal sub="Choose a deal in the Deal picker above to see and raise its risk notes, or open All notes.">
+            {(ref) => <DealNotes key={`${ref}:${tick}`} dealRef={ref} selected={shown?.ref ?? null}
+              onSelect={(r) => setSelected({ ref: r, subject: ref })} onCreated={(r) => { setSelected({ ref: r, subject: ref }); changed(); }} />}
+          </RequireDeal>
+        ) : (
+          <AllNotes key={tick} selected={shown?.ref ?? null}
+            onSelect={(r) => { ctx.setDeal(r.subjectRef); setSelected({ ref: r.riskNoteRef, subject: r.subjectRef }); setScope("deal"); }} />
+        )}
+        {shown && <RiskNoteDetail key={shown.ref} refId={shown.ref} onChange={changed} />}
       </div>
     </div>
   );
 }
 
-function CreateRiskNote({ apps, preset, actor, notify, onDone }: {
-  apps: any[]; preset: string; actor: string;
-  notify: (t: string, e?: boolean) => void; onDone: (ref: string) => void;
+function noteColumns(withSubject: boolean): Col<any>[] {
+  return [
+    { key: "riskNoteRef", header: "Note", nowrap: true, render: (r) => <span className="ref">{r.riskNoteRef}</span> },
+    ...(withSubject ? [{ key: "subjectRef", header: "Deal", nowrap: true, render: (r: any) => <span className="ref">{r.subjectRef}</span> }] : []),
+    { key: "recommendedAction", header: "Recommendation", render: (r) => <ActionChip action={r.recommendedAction} /> },
+    { key: "author", header: "Author" },
+    { key: "assignedTo", header: "Assigned" },
+    { key: "status", header: "Status", render: (r) => <NoteStatus status={r.status} /> },
+    { key: "createdAt", header: "Created", value: (r) => r.createdAt || "", render: (r) => fmt.dateTime(r.createdAt) },
+  ];
+}
+
+function DealNotes({ dealRef, selected, onSelect, onCreated }: {
+  dealRef: string; selected: string | null; onSelect: (ref: string) => void; onCreated: (ref: string) => void;
 }) {
-  const [subjectRef, setSubjectRef] = useState(preset);
-  const [action, setAction] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const submit = async () => {
-    if (!subjectRef.trim()) { setErr("Select the deal this opinion is about"); return; }
-    setErr(null); setBusy(true);
-    try {
-      const n = await riskNotes.create(
-        { subjectRef: subjectRef.trim(), recommendedAction: action || undefined }, actor);
-      notify(`Risk note ${n.riskNoteRef} raised (DRAFT)`);
-      setAction("");
-      onDone(n.riskNoteRef);
-    } catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
-
+  const q = useAsync<any[]>(() => riskNotes.list(dealRef), [dealRef]);
+  const rows = q.data ?? [];
+  // The deal's single record auto-selects (contract §2.4).
+  useEffect(() => { if (!selected && rows.length === 1) onSelect(rows[0].riskNoteRef); }, [rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <Card title="Raise an independent risk note"
-      sub="Created as DRAFT under your name; author the sections next, then submit for review.">
-      <Field label="Deal (subject)" required error={err}>
-        <Select value={subjectRef} onChange={setSubjectRef} placeholder="— select a deal —"
-          options={apps.map((a) => ({ code: String(a.reference), label: `${a.reference} · ${a.counterpartyName}` }))} />
-      </Field>
-      <Field label="Recommended action" hint="Optional at draft; set it before approval">
-        <select value={action} onChange={(e) => setAction(e.target.value)}>
-          <option value="">— not set —</option>
-          {ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
-      </Field>
-      <Button onClick={submit} busy={busy}>Create draft</Button>
+    <>
+      <Card title={`Risk notes on ${dealRef}`} sub="Click a row to open its lifecycle below.">
+        <DataTable id="risk-notes-deal" columns={noteColumns(false)} rows={rows} rowKey={(r) => r.riskNoteRef}
+          loading={q.loading} error={q.error} onRowClick={(r) => onSelect(r.riskNoteRef)} initialPageSize={10}
+          rowClassName={(r) => (r.riskNoteRef === selected ? "is-selected" : undefined)}
+          empty={<EmptyState glyph="◲" title={`No risk notes on ${dealRef} yet`} sub="Raise one below — it is created as a DRAFT under your name." />} />
+      </Card>
+      <CreateRiskNote dealRef={dealRef} onDone={onCreated} />
+    </>
+  );
+}
+
+function AllNotes({ selected, onSelect }: { selected: string | null; onSelect: (row: any) => void }) {
+  const q = useAsync<any[]>(() => riskNotes.list(), []);
+  return (
+    <Card title="All risk notes" sub="Every deal's notes. Opening one makes its deal the active deal.">
+      <DataTable id="risk-notes-all" columns={noteColumns(true)} rows={q.data ?? []} rowKey={(r) => r.riskNoteRef}
+        loading={q.loading} error={q.error} onRowClick={onSelect} initialPageSize={10}
+        rowClassName={(r) => (r.riskNoteRef === selected ? "is-selected" : undefined)}
+        empty={<EmptyState glyph="◲" title="No risk notes yet" sub="Pick a deal and raise one on the This deal tab." />} />
+    </Card>
+  );
+}
+
+function CreateRiskNote({ dealRef, onDone }: { dealRef: string; onDone: (ref: string) => void }) {
+  const { actor } = useApp();
+  const { run, busy, refusal } = useAction();
+  const [action, setAction] = useState("");
+  const create = () => run(
+    () => riskNotes.create({ subjectRef: dealRef, recommendedAction: action || undefined }, actor),
+    { success: (n: any) => `Risk note ${n.riskNoteRef} raised as DRAFT`, onDone: (n: any) => { setAction(""); onDone(n.riskNoteRef); } },
+  );
+  return (
+    <Card title="Raise an independent risk note" sub={`Created as a DRAFT on ${dealRef} under your name; author the sections next, then submit it.`}>
+      <div className="form-grid">
+        <Field label="Recommended action" hint="Optional at draft; set it before approval">
+          <Select value={action} onChange={setAction} placeholder="— not set —" autoSingle={false} options={ACTION_OPTIONS} />
+        </Field>
+      </div>
+      <div className="btnrow"><Button onClick={create} busy={busy}>Create draft</Button></div>
+      {refusal && <div className="mt-8"><RefusalNotice message={refusal} /></div>}
     </Card>
   );
 }
 
 function RiskNoteDetail({ refId, onChange }: { refId: string; onChange: () => void }) {
-  const { actor, notify } = useApp();
-  const view = useAsync(() => riskNotes.get(refId), [refId]);
+  const { actor } = useApp();
+  const view = useAsync<any>(() => riskNotes.get(refId), [refId]);
   const n = view.data;
-  const ratingAsync = useAsync(
-    () => (n?.subjectRef ? risk.summary(n.subjectRef).catch(() => null) : Promise.resolve(null)),
-    [n?.subjectRef],
-  );
+  const ratingQ = useAsync<any>(() => (n?.subjectRef ? risk.summary(n.subjectRef) : Promise.resolve(null)), [n?.subjectRef]);
+  const { run, busy, refusal } = useAction();
 
-  const run = async (fn: () => Promise<any>, ok: string) => {
-    try { await fn(); notify(ok); view.reload(); onChange(); }
-    catch (e: any) { notify(e.message, true); }
-  };
-
-  if (view.loading) return <Card title="Loading…"><div className="loading" /></Card>;
-  if (view.error) return <Card title="Error"><div className="err">{view.error}</div></Card>;
+  if (view.loading && !n) return <LoadingState label={`Loading ${refId}`} />;
+  if (view.error) return <ErrorState what={`risk note ${refId}`} error={view.error} status={view.errorStatus} onRetry={view.reload} />;
+  if (!n) return null;
   const st: string = n.status;
-  const rating = ratingAsync.data?.rating ?? null;
+  const rating = ratingQ.data?.rating ?? null;
+  const authorGate = sodReason(actor, { maker: n.author, rule: "REVIEWER ≠ AUTHOR", makerRole: "author" });
+  const done = () => { view.reload(); onChange(); };
+
+  const act = (fn: (input?: AskResult) => Promise<any>, success: string, confirm?: AskSpec) =>
+    run(fn, { success, reload: done, confirm });
 
   return (
-    <div className="grid">
-      <Card title={`${n.riskNoteRef}`}
-        sub={`Independent risk note · subject ${n.subjectRef}`}
-        right={<Badge kind={statusTone(st)}>{st}</Badge>}>
-        <div className="gate">
-          <HumanBadge label="HUMAN-GATED" /> Every transition is a named-human action, audited. An independent
-          risk note is an opinion record — it never mutates the authoritative rating.
+    <div className="stack">
+      <Card title={n.riskNoteRef} sub="Independent risk note — an opinion record; it never moves the rating of record."
+        right={<NoteStatus status={st} />}>
+        <Notice lane="human" laneLabel="SoD · REVIEWER ≠ AUTHOR">
+          Every transition is a named-human action, audited. Review, approval and rejection must be done by someone other than the author.
+        </Notice>
+        <div className="mt-12">
+          <KeyValue items={[
+            ["Deal", <SubjectLink type="Application" id={n.subjectRef} deal={n.subjectRef} />],
+            ["Author", n.author],
+            ["Assigned to", n.assignedTo || "—"],
+            ...(n.reviewer ? [["Reviewer / approver", n.reviewer] as [string, string]] : []),
+            ["Recommended action", <ActionChip action={n.recommendedAction} />],
+            ...(n.gradeSnapshot ? [["Grade at authoring", <><GradeBadge grade={n.gradeSnapshot} /> <DeterministicBadge label="SNAPSHOT · DETERMINISTIC" /></>] as [string, React.ReactNode]] : []),
+            ...(n.decisionNote ? [["Note", n.decisionNote] as [string, string]] : []),
+          ]} />
         </div>
-        <table className="kv">
-          <tbody>
-            <tr><th>Author</th><td>{n.author}</td></tr>
-            <tr><th>Assigned to</th><td>{n.assignedTo || "—"}</td></tr>
-            {n.reviewer && <tr><th>Reviewer / approver</th><td>{n.reviewer}</td></tr>}
-            <tr><th>Recommended action</th><td>
-              {n.recommendedAction ? <Badge kind={actionKind(n.recommendedAction)}>{n.recommendedAction}</Badge> : <span className="muted">—</span>}
-            </td></tr>
-            {n.gradeSnapshot && <tr><th>Grade at authoring</th><td><GradeBadge grade={n.gradeSnapshot} /> <span className="muted">(snapshot · read-only)</span></td></tr>}
-            {n.decisionNote && <tr><th>Note</th><td>{n.decisionNote}</td></tr>}
-          </tbody>
-        </table>
       </Card>
 
-      {/* Signature governance frame: the advisory opinion ↔ the authoritative rating UNCHANGED */}
-      <Card title="Governance view" sub="The risk opinion on the left; the figure of record on the right — untouched.">
-        <GovSplit
-          advisoryLabel="Independent risk opinion (advisory)"
-          advisory={
-            <div className="inline" style={{ gap: 12, flexWrap: "wrap" }}>
-              {n.recommendedAction
-                ? <Badge kind={actionKind(n.recommendedAction)}>{n.recommendedAction}</Badge>
-                : <span className="muted">recommendation not set</span>}
-              <Badge kind={statusTone(st)}>{st}</Badge>
-            </div>
-          }
-          authLabel="Authoritative rating"
-          auth={
-            rating ? (
-              <div className="inline" style={{ gap: 12 }}>
-                <GradeBadge grade={rating.finalGrade} />
-                <span className="muted" style={{ fontSize: 13 }}>PD {fmt.pct(rating.pd, 2)}</span>
-              </div>
-            ) : <span className="muted">Rate the deal to see the rating of record.</span>
-          }
-        />
-      </Card>
+      {ratingQ.error ? (
+        <DegradedNotice source="Rating of record" error={ratingQ.error}>the opinion-beside-rating view is not shown</DegradedNotice>
+      ) : (
+        <GovSplit advisoryLabel="Independent risk opinion" advisoryLane="human"
+          advisory={<div className="row gap-6"><ActionChip action={n.recommendedAction} /><NoteStatus status={st} /></div>}
+          authLabel="Rating of record" authBadgeLabel="OF RECORD" unchangedLabel="UNCHANGED"
+          auth={rating
+            ? <div className="row gap-6"><GradeBadge grade={rating.finalGrade} /><span className="small muted">PD {fmt.pct(rating.pd, 2)}</span></div>
+            : <span className="small muted">{ratingQ.loading ? "Loading…" : <>Not rated yet — <NavLink to="risklab" opts={{ focus: "tab:rating" }}>rate it in Risk Lab</NavLink>.</>}</span>} />
+      )}
 
-      {st === "DRAFT" && <SectionsEditor n={n} actor={actor} notify={notify} onDone={() => { view.reload(); onChange(); }} />}
+      {st === "DRAFT" ? <SectionsEditor n={n} onDone={done} /> : <SectionsView sections={n.sections} />}
 
-      {st !== "DRAFT" && <SectionsView sections={n.sections} />}
-
-      <Card title="Workflow">
+      <Card title="Workflow" right={<span className="small muted">server-enforced</span>}>
         <div className="btnrow">
-          {st === "DRAFT" && (
-            <Button onClick={() => run(() => riskNotes.submit(refId, actor), "Submitted for review")}>Submit for review</Button>
-          )}
+          {st === "DRAFT" && <Button busy={busy} onClick={() => act(() => riskNotes.submit(refId, actor), "Submitted for review")}>Submit for approval</Button>}
           {st === "SUBMITTED" && (
-            <Button onClick={() => run(() => riskNotes.review(refId, actor), "Reviewed")}>Mark reviewed</Button>
+            <GateButton allowed={!authorGate} reason={authorGate} busy={busy}
+              onClick={() => act(() => riskNotes.review(refId, actor), "Marked reviewed",
+                { title: `Mark ${refId} reviewed?`, body: "You record that you reviewed this independent risk note.", confirmLabel: "Mark reviewed" })}>
+              Mark reviewed
+            </GateButton>
           )}
           {st === "REVIEWED" && (
-            <Button onClick={() => {
-              const note = window.prompt("Approval note (optional):") ?? undefined;
-              run(() => riskNotes.approve(refId, note || undefined, actor), "Approved");
-            }}>Approve</Button>
+            <GateButton allowed={!authorGate} reason={authorGate} busy={busy}
+              onClick={() => act((i) => riskNotes.approve(refId, String(i?.note ?? "").trim() || undefined, actor), "Approved",
+                { title: `Approve ${refId}?`, body: "Approving records the risk function's opinion. It changes no figure.", confirmLabel: "Approve",
+                  fields: [{ name: "note", label: "Approval note (optional)", kind: "textarea" }] })}>
+              Approve
+            </GateButton>
           )}
-          {(st === "SUBMITTED" || st === "REVIEWED") && (
-            <button className="btn danger" onClick={() => {
-              const reason = window.prompt("Rejection reason (mandatory):");
-              if (reason && reason.trim()) run(() => riskNotes.reject(refId, reason.trim(), actor), "Rejected");
-              else if (reason !== null) notify("A rejection reason is mandatory", true);
-            }}>Reject…</button>
+          {(st === "SUBMITTED" || st === "REVIEWED") && !authorGate && (
+            <Button kind="danger" busy={busy}
+              onClick={() => act((i) => riskNotes.reject(refId, String(i?.reason ?? "").trim(), actor), "Rejected",
+                { title: `Reject ${refId}?`, tone: "danger", confirmLabel: "Reject",
+                  fields: [{ name: "reason", label: "Rejection reason", kind: "textarea", required: true }] })}>
+              Reject
+            </Button>
           )}
           {(st === "DRAFT" || st === "SUBMITTED" || st === "REVIEWED") && (
-            <button className="btn" onClick={() => {
-              const to = window.prompt("Reassign to (actor):");
-              if (to && to.trim()) run(() => riskNotes.reassign(refId, to.trim(), actor), "Reassigned");
-              else if (to !== null) notify("A target actor is required", true);
-            }}>Reassign…</button>
+            <Button kind="ghost" busy={busy}
+              onClick={() => act((i) => riskNotes.reassign(refId, String(i?.toActor ?? "").trim(), actor), "Reassigned",
+                { title: `Reassign ${refId}?`, confirmLabel: "Reassign",
+                  fields: [{ name: "toActor", label: "Reassign to (user name)", required: true, placeholder: "the colleague's sign-in name" }] })}>
+              Reassign
+            </Button>
           )}
           {st === "APPROVED" && (
-            <button className="btn danger" onClick={() => {
-              const reason = window.prompt("Reversal reason (mandatory):");
-              if (reason && reason.trim()) {
-                if (window.confirm(`Reverse risk note ${refId}? This records a reversal — it changes no figure.`))
-                  run(() => riskNotes.reverse(refId, reason.trim(), actor), "Reversed");
-              } else if (reason !== null) notify("A reversal reason is mandatory", true);
-            }}>Reverse…</button>
+            <Button kind="danger" busy={busy}
+              onClick={() => act((i) => riskNotes.reverse(refId, String(i?.reason ?? "").trim(), actor), "Reversed",
+                { title: `Reverse ${refId}?`, tone: "danger", confirmLabel: "Reverse",
+                  body: "This records a reversal of the approved opinion. It changes no figure.",
+                  fields: [{ name: "reason", label: "Reversal reason", kind: "textarea", required: true }] })}>
+              Reverse
+            </Button>
           )}
         </div>
-        <small className="prov">
-          Acting as <b>{actor}</b>. Review and approval require a different human than the author (SoD); reject and
-          reverse require a mandatory reason. All server-enforced.
-        </small>
+        {refusal && <div className="mt-8"><RefusalNotice message={refusal} /></div>}
+        {sameActor(actor, n.author) && (st === "SUBMITTED" || st === "REVIEWED") && (
+          <div className="small muted mt-8">Reject is also reserved for a human other than the author.</div>
+        )}
+        <div className="row mt-12">
+          <span className="small muted">The opinion carries into:</span>
+          <NavLink to="creditproposal" kind="chip" deal={n.subjectRef}>Credit Proposal</NavLink>
+          <NavLink to="committee" kind="chip" deal={n.subjectRef}>Committee Room</NavLink>
+        </div>
       </Card>
     </div>
   );
 }
 
-function SectionsEditor({ n, actor, notify, onDone }: {
-  n: any; actor: string; notify: (t: string, e?: boolean) => void; onDone: () => void;
-}) {
-  const initial: Record<string, string> = {};
-  for (const s of SECTIONS) initial[s.key] = (n.sections?.[s.key] as string) ?? "";
-  const [sections, setSections] = useState<Record<string, string>>(initial);
+function SectionsEditor({ n, onDone }: { n: any; onDone: () => void }) {
+  const { actor } = useApp();
+  const aiOn = useAiCapability("commentary");
+  const { run, busy, refusal } = useAction();
+  const [sections, setSections] = useState<Record<string, string>>(
+    () => Object.fromEntries(SECTIONS.map((s) => [s.key, String(n.sections?.[s.key] ?? "")])));
   const [action, setAction] = useState<string>(n.recommendedAction ?? "");
   const [aiDraft, setAiDraft] = useState(false);
-  const [busy, setBusy] = useState(false);
 
-  const save = async () => {
-    setBusy(true);
-    try {
-      const updated = await riskNotes.updateSections(
-        n.riskNoteRef, { sections, aiDraft, recommendedAction: action || undefined }, actor);
-      // Reflect any AI-drafted blanks the server filled in.
-      const next: Record<string, string> = {};
-      for (const s of SECTIONS) next[s.key] = (updated.sections?.[s.key] as string) ?? "";
-      setSections(next);
-      notify(aiDraft ? "Sections saved (AI drafted any blanks where a model is configured)" : "Sections saved");
-      onDone();
-    } catch (e: any) { notify(e.message, true); }
-    finally { setBusy(false); }
-  };
+  const save = () => run(
+    () => riskNotes.updateSections(n.riskNoteRef, { sections, aiDraft: aiOn && aiDraft, recommendedAction: action || undefined }, actor),
+    {
+      success: aiOn && aiDraft
+        ? "Sections saved. Model drafting was requested for blank sections — the response does not state which, if any, a model filled."
+        : "Sections saved",
+      onDone: (updated: any) => {
+        setSections(Object.fromEntries(SECTIONS.map((s) => [s.key, String(updated?.sections?.[s.key] ?? "")])));
+        setAiDraft(false);
+        onDone();
+      },
+    },
+  );
 
   return (
     <Card title="Author sections"
-      right={<AiBadge label="AI DRAFT · OPTIONAL" />}
-      sub="Draft the narrative while the note is a DRAFT. AI-draft fills only blank sections, grounded on the rating snapshot, and never overwrites your text.">
+      sub="Draft the narrative while the note is a DRAFT. The optional model draft fills only blank sections and never overwrites your text."
+      right={<ProvenanceBadge />}>
       {SECTIONS.map((s) => (
         <Field key={s.key} label={s.label} hint={s.hint}>
-          <textarea rows={3} value={sections[s.key]}
-            onChange={(e) => setSections((m) => ({ ...m, [s.key]: e.target.value }))}
-            placeholder={`Author the ${s.label.toLowerCase()}…`} />
+          <textarea rows={3} value={sections[s.key]} placeholder={`Author the ${s.label.toLowerCase()}…`}
+            onChange={(e) => setSections((m) => ({ ...m, [s.key]: e.target.value }))} />
         </Field>
       ))}
-      <Field label="Recommended action">
-        <select value={action} onChange={(e) => setAction(e.target.value)}>
-          <option value="">— not set —</option>
-          {ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
-      </Field>
-      <label className="inline" style={{ gap: 8, alignItems: "center", margin: "8px 0" }}>
-        <input type="checkbox" checked={aiDraft} onChange={(e) => setAiDraft(e.target.checked)} />
-        <span>AI-draft blank sections <span className="muted">(advisory · fail-soft · audited as an AI event)</span></span>
-      </label>
-      <div className="btnrow">
-        <Button kind="primary" busy={busy} onClick={save}>Save sections</Button>
-        <Unchanged label="RATING OF RECORD UNTOUCHED" />
+      <div className="form-grid">
+        <Field label="Recommended action">
+          <Select value={action} onChange={setAction} placeholder="— not set —" autoSingle={false} options={ACTION_OPTIONS} />
+        </Field>
       </div>
+      {aiOn ? (
+        <label className="row gap-6 mb-8">
+          {/* Width override only: the global input rule stretches a checkbox to 100% (foundation follow-up: a .w-auto utility). */}
+          <input type="checkbox" style={{ width: "auto" }} checked={aiDraft} onChange={(e) => setAiDraft(e.target.checked)} />
+          <span>Ask the model to draft blank sections <Badge kind="info">OPTIONAL · ADVISORY</Badge></span>
+        </label>
+      ) : (
+        <div className="small muted mb-8">{AI_OFF}. <NavLink to="governance" opts={{ focus: "capability:commentary" }}>AI Governance</NavLink></div>
+      )}
+      <div className="btnrow"><Button busy={busy} onClick={save}>Save sections</Button></div>
+      {refusal && <div className="mt-8"><RefusalNotice message={refusal} /></div>}
     </Card>
   );
 }
 
 function SectionsView({ sections }: { sections?: Record<string, any> }) {
-  const has = sections && Object.keys(sections).length > 0;
+  const present = SECTIONS.filter((s) => sections?.[s.key]);
   return (
-    <Card title="Risk note narrative" sub="Read-only once submitted.">
-      {!has && <div className="muted">No sections were authored.</div>}
-      {has && (
+    <Card title="Risk note narrative" sub="Read-only once submitted. The API does not state which sections, if any, a model drafted."
+      right={<ProvenanceBadge />}>
+      {present.length === 0 ? (
+        <EmptyState glyph="◲" title="No sections were authored" sub="The note was submitted without narrative sections." />
+      ) : (
         <div className="rn-narrative">
-          {SECTIONS.map((s) => (
-            sections?.[s.key] ? (
-              <div key={s.key} className="rn-section">
-                <h4>{s.label}</h4>
-                <p className="prov">{String(sections[s.key])}</p>
-              </div>
-            ) : null
+          {present.map((s) => (
+            <div key={s.key} className="rn-section">
+              <h4>{s.label}</h4>
+              <p>{String(sections?.[s.key])}</p>
+            </div>
           ))}
         </div>
       )}
