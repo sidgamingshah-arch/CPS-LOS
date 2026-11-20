@@ -14,6 +14,15 @@ Proves the Wave-2 perfection module end-to-end:
   6. Case flips to COMPLETED once every step is DONE / WAIVED.
   7. The OPTIONAL limit-release gate is DEFAULT-OFF: a flow with NO perfectionRequired config
      releases exactly as before — even with an INCOMPLETE perfection case linked to the deal.
+  8. The CAD checklist is resolved BY PRODUCT x SECURITY (CadService.resolveChecklist), not "the
+     first CHECKLIST_MASTER key containing SECURED" for every deal: a TERM_LOAN x PROPERTY deal gets
+     TERM_LOAN:PROPERTY (mortgage + title items), WORKING_CAPITAL x RECEIVABLES the hypothecation
+     items, an unsecured deal *:NONE — which still carries the CAD_BASE documents and cannot complete
+     empty — an alias-typed facility (LC) resolves canonically to LETTER_OF_CREDIT:* and says so, a
+     second facility with no collateral of its own resolves separately and the items union without
+     duplicates, a facility type with no record falls back to LEGACY CORP_TERM_LOAN_SECURED labelled,
+     and a deal origination does not hold is labelled FALLBACK; the perfection / limit-release gate is
+     unchanged; and the rating + pricing of record are byte-identical across the CAD open.
 """
 import json
 import os
@@ -239,6 +248,216 @@ st, rel = call("POST", f"/decision/api/cad/cases/{cad_id}/limit-release",
                actor="cad.officer")
 check("DEFAULT-OFF: limit-release succeeds despite an incomplete perfection case",
       st == 200 and rel["cadCase"]["status"] == "LIMIT_RELEASED", f"{st} {rel}")
+check("...and that deal (unknown to origination) is LABELLED FALLBACK, never a silent pick",
+      str(cad["cadCase"].get("checklistKey") or "").startswith("FALLBACK:"), str(cad["cadCase"].get("checklistKey")))
+
+
+# =============================================================================================
+print("== 8. CAD checklist BY PRODUCT x SECURITY ==")
+# Every deal used to get the first ACTIVE CHECKLIST_MASTER whose key contained "SECURED". The case
+# is now resolved per facility: '<FT>:<SEC>' > '<FT>:*' > '*:<SEC>' > LEGACY CORP_TERM_LOAN_SECURED,
+# the facility type LITERAL_THEN_CANONICAL, the base documents (CAD_BASE) first, de-duplicated.
+
+
+def new_deal(tag, facility_type, collateral_type=None, collateral_value=None, amount=200_000_000):
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"CAD Checklist {tag} {NONCE} Ltd", "legalForm": "PUBLIC_LTD",
+        "registrationNo": f"CADCK{tag}{NONCE}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+        "sector": "MANUFACTURING", "country": "IN", "listedEntity": True, "regulatedFi": False,
+        "pep": False, "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False},
+        actor="rm.user")
+    cp = must(st, cp, f"counterparty {tag}")
+    body = {"counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+            "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": facility_type,
+            "requestedAmount": amount, "currency": "INR", "tenorMonths": 48, "purpose": f"CAD checklist {tag}",
+            "secured": collateral_type is not None}
+    if collateral_type is not None:
+        body["collateralType"] = collateral_type
+        body["collateralValue"] = collateral_value or amount * 1.2
+    st, app = call("POST", "/origination/api/applications", body, actor="rm.user")
+    return must(st, app, f"application {tag}")["reference"], cp["legalName"]
+
+
+def open_cad(ref, name):
+    st, v = call("POST", "/decision/api/cad/cases",
+                 {"applicationRef": ref, "counterpartyName": name, "cpType": "NEW"}, actor="cad.officer")
+    return must(st, v, f"open CAD case on {ref}")
+
+
+def descs(view):
+    return [i["description"] for i in view["items"]]
+
+
+def has(view, needle):
+    return any(needle.lower() in d.lower() for d in descs(view))
+
+
+def cad_initiated(ref):
+    st, t = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+    t = t if st == 200 and isinstance(t, list) else []
+    return [e for e in t if e.get("eventType") == "CAD_INITIATED"]
+
+
+def last_detail(events):
+    return (events[-1].get("detail") or {}) if events else {}
+
+
+BASE_DOCS = ("Sanction letter", "Facility agreement", "Board resolution")
+
+
+def figures_of_record(ref):
+    """The deal's authoritative figures through GET /risk/api/risk/{ref} (the summary every caller reads)."""
+    st, rs = call("GET", f"/risk/api/risk/{ref}")
+    if st != 200 or not isinstance(rs, dict) or not isinstance(rs.get("rating"), dict) \
+            or not isinstance(rs.get("pricing"), dict):
+        return st, None
+    r, p = rs["rating"], rs["pricing"]
+    return st, json.dumps({"finalGrade": r.get("finalGrade"), "pd": r.get("pd"), "lgd": r.get("lgd"),
+                           "recommendedRate": p.get("recommendedRate"), "raroc": p.get("raroc"),
+                           "rating": r, "pricing": p}, sort_keys=True)
+
+
+def rate_and_price(ref):
+    def line(v):
+        return {"value": v, "sourceDocument": f"cad_ck_{NONCE}.pdf", "sourcePage": "P1",
+                "coordinates": "tbl1", "confidence": 0.95}
+
+    def per(label, rev, cogs, opex, intexp, ta, ca, cash, cl, std, ltd, nw, cfo):
+        return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+            "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex),
+            "DEPRECIATION": line(rev * 0.04), "INTEREST_EXPENSE": line(intexp), "TAX": line(rev * 0.025),
+            "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca), "CASH": line(cash),
+            "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std), "LONG_TERM_DEBT": line(ltd),
+            "CURRENT_PORTION_LTD": line(std * 0.4), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+    must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
+        per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
+        per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
+    ]}, actor="analyst.user"), f"spread {ref}")
+    call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
+    must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {ref}")
+    call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
+    must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="risk.officer"), f"capital {ref}")
+    must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), f"pricing {ref}")
+
+
+st, ck_all = call("GET", "/config/api/masters/CHECKLIST_MASTER")
+ck_keys = {m["recordKey"] for m in must(st, ck_all, "list CHECKLIST_MASTER")}
+SHIPPED = {"CAD_BASE", "TERM_LOAN:PROPERTY", "WORKING_CAPITAL:RECEIVABLES", "CASH_CREDIT:RECEIVABLES",
+           "*:CASH", "*:NONE", "BANK_GUARANTEE:*", "LETTER_OF_CREDIT:*", "CORP_TERM_LOAN_SECURED"}
+check("the shipped product x security records are ACTIVE (CAD_BASE, TERM_LOAN:PROPERTY, *:NONE, ...)",
+      SHIPPED <= ck_keys, str(sorted(SHIPPED - ck_keys)))
+check("no new key carries the substring 'SECURED' — CORP_TERM_LOAN_SECURED stays the only one",
+      sorted(k for k in ck_keys if "SECURED" in k) == ["CORP_TERM_LOAN_SECURED"],
+      str(sorted(k for k in ck_keys if "SECURED" in k)))
+
+print("-- 8a. TERM_LOAN x PROPERTY (rated + priced: the figures of record across the CAD open) --")
+ref_tl, name_tl = new_deal("TLP", "TERM_LOAN", "PROPERTY", 300_000_000)
+rate_and_price(ref_tl)
+st0, fig0 = figures_of_record(ref_tl)
+check("non-vacuity: the TERM_LOAN deal's risk summary is 200 with a rating AND a pricing of record",
+      st0 == 200 and fig0 is not None, f"HTTP {st0}")
+tl = open_cad(ref_tl, name_tl)
+check("TERM_LOAN x PROPERTY -> checklistKey contains TERM_LOAN:PROPERTY",
+      "TERM_LOAN:PROPERTY" in (tl["cadCase"].get("checklistKey") or ""), str(tl["cadCase"].get("checklistKey")))
+check("...with the mortgage AND the title items", has(tl, "mortgage") and has(tl, "title"), str(descs(tl)))
+check("...and the CAD_BASE documents first, each exactly once",
+      descs(tl)[:3] == list(BASE_DOCS) and all(descs(tl).count(d) == 1 for d in BASE_DOCS), str(descs(tl)))
+check("...and NOT the legacy one-size list (no bare 'Mortgage deed' from CORP_TERM_LOAN_SECURED)",
+      "Mortgage deed" not in descs(tl), str(descs(tl)))
+det = last_detail(cad_initiated(ref_tl))
+fac0 = (det.get("facilities") or [{}])[0]
+m0 = (fac0.get("matches") or [{}])[0]
+check("CAD_INITIATED carries the per-facility basis (facility type, LINKED security, exact tier)",
+      det.get("basis") == "PRODUCT_SECURITY" and fac0.get("facilityType") == "TERM_LOAN"
+      and fac0.get("securitySource") == "LINKED" and m0.get("security") == "PROPERTY"
+      and m0.get("matchedKey") == "TERM_LOAN:PROPERTY" and m0.get("tier") == "FACILITY_SECURITY",
+      str(det))
+st1, fig1 = figures_of_record(ref_tl)
+check("INVARIANT: rating + pricing of record byte-identical across the CAD open",
+      st1 == 200 and fig1 is not None and fig1 == fig0, "figures drifted")
+# The perfection gate is unchanged: no perfectionRequired on the seeded packs -> the resolved case
+# completes and releases exactly as before.
+for it in tl["items"]:
+    call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-TLP"}, actor="cad.officer")
+st, comp = call("POST", f"/decision/api/cad/cases/{tl['cadCase']['id']}/complete", actor="cad.officer")
+check("the resolved case completes once every item is complied",
+      st == 200 and comp["cadCase"]["status"] == "COMPLETED", f"{st} {comp}")
+st, rel = call("POST", f"/decision/api/cad/cases/{tl['cadCase']['id']}/limit-release",
+               {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"},
+               actor="cad.officer")
+check("perfection gate unchanged (default-off): the resolved case limit-releases as before",
+      st == 200 and rel["cadCase"]["status"] == "LIMIT_RELEASED", f"{st} {rel}")
+st2, fig2 = figures_of_record(ref_tl)
+check("INVARIANT: ...and still byte-identical after the case completed and released",
+      st2 == 200 and fig2 == fig0, "figures drifted")
+
+print("-- 8b. WORKING_CAPITAL x RECEIVABLES --")
+ref_wc, name_wc = new_deal("WCR", "WORKING_CAPITAL", "RECEIVABLES")
+wc = open_cad(ref_wc, name_wc)
+check("WORKING_CAPITAL x RECEIVABLES -> checklistKey contains WORKING_CAPITAL:RECEIVABLES",
+      "WORKING_CAPITAL:RECEIVABLES" in (wc["cadCase"].get("checklistKey") or ""),
+      str(wc["cadCase"].get("checklistKey")))
+check("...with the hypothecation items (deed, stock/book-debt statement, ROC CHG-1)",
+      has(wc, "hypothecation") and has(wc, "book-debt") and has(wc, "CHG-1"), str(descs(wc)))
+check("...and no mortgage item (a receivables line is not a mortgage)", not has(wc, "mortgage"), str(descs(wc)))
+
+print("-- 8c. An UNSECURED deal: *:NONE, base documents only, and it cannot complete empty --")
+ref_un, name_un = new_deal("UNS", "TERM_LOAN")
+un = open_cad(ref_un, name_un)
+check("an unsecured deal matches *:NONE", "*:NONE" in (un["cadCase"].get("checklistKey") or ""),
+      str(un["cadCase"].get("checklistKey")))
+check("...and its case still carries the base documents (never an empty checklist)",
+      descs(un) == list(BASE_DOCS), str(descs(un)))
+fac_un = (last_detail(cad_initiated(ref_un)).get("facilities") or [{}])[0]
+check("...the basis says why: securitySource NONE, security NONE",
+      fac_un.get("securitySource") == "NONE" and fac_un.get("securityTypes") == ["NONE"], str(fac_un))
+st, err = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="cad.officer")
+check("an unsecured case does NOT complete with nothing complied -> 409 (the human gate holds)",
+      st == 409, f"{st} {err}")
+
+print("-- 8d. A facility type with no record falls back to LEGACY, labelled --")
+ref_lg, name_lg = new_deal("LEG", "PROJECT_LOAN", "PROPERTY", 400_000_000)
+lg = open_cad(ref_lg, name_lg)
+check("PROJECT_LOAN x PROPERTY (no record) -> LEGACY:CORP_TERM_LOAN_SECURED, labelled",
+      lg["cadCase"].get("checklistKey") == "LEGACY:CORP_TERM_LOAN_SECURED", str(lg["cadCase"].get("checklistKey")))
+check("...with the legacy record's items (Mortgage deed, Insurance assignment) after the base documents",
+      "Mortgage deed" in descs(lg) and "Insurance assignment" in descs(lg)
+      and descs(lg)[:3] == list(BASE_DOCS) and descs(lg).count("Sanction letter") == 1, str(descs(lg)))
+det_lg = last_detail(cad_initiated(ref_lg))
+check("...and the audit names the basis LEGACY with tier LEGACY on the facility",
+      det_lg.get("basis") == "LEGACY"
+      and ((det_lg.get("facilities") or [{}])[0].get("matches") or [{}])[0].get("tier") == "LEGACY",
+      str(det_lg))
+
+print("-- 8e. An alias-typed facility (LC) resolves through the canonical vocabulary, and says so --")
+ref_lc, name_lc = new_deal("ALC", "LC", "CASH", 100_000_000)
+lc = open_cad(ref_lc, name_lc)
+check("an LC facility reaches LETTER_OF_CREDIT:* (LITERAL_THEN_CANONICAL; <FT>:* beats *:CASH)",
+      lc["cadCase"].get("checklistKey") == "LETTER_OF_CREDIT:*", str(lc["cadCase"].get("checklistKey")))
+check("...with the counter-indemnity item", has(lc, "counter-indemnity"), str(descs(lc)))
+m_lc = (((last_detail(cad_initiated(ref_lc)).get("facilities") or [{}])[0].get("matches")) or [{}])[0]
+check("...and the per-facility basis records the alias resolution (LC -> LETTER_OF_CREDIT)",
+      m_lc.get("facilityTypeResolvedTo") == "LETTER_OF_CREDIT" and m_lc.get("tier") == "FACILITY_ANY_SECURITY",
+      str(m_lc))
+
+print("-- 8f. Two facilities, resolved separately; the items union without duplicates --")
+ref_mx, name_mx = new_deal("MIX", "TERM_LOAN", "PROPERTY", 250_000_000)
+must(*call("POST", f"/origination/api/applications/{ref_mx}/facilities",
+           {"facilityType": "BANK_GUARANTEE", "amount": 50_000_000, "currency": "INR", "tenorMonths": 24,
+            "purpose": "performance guarantee"}, actor="rm.user"), "add a BANK_GUARANTEE facility")
+mx = open_cad(ref_mx, name_mx)
+key_mx = mx["cadCase"].get("checklistKey") or ""
+check("the case key joins BOTH matched keys (TERM_LOAN:PROPERTY and BANK_GUARANTEE:*)",
+      "TERM_LOAN:PROPERTY" in key_mx and "BANK_GUARANTEE:*" in key_mx, key_mx)
+check("...the items are the union: mortgage + counter-indemnity, every description exactly once",
+      has(mx, "mortgage") and has(mx, "counter-indemnity")
+      and len(descs(mx)) == len({d.lower() for d in descs(mx)}), str(descs(mx)))
+facs_mx = last_detail(cad_initiated(ref_mx)).get("facilities") or []
+check("...and the guarantee, with no collateral linked to it, resolved on security NONE"
+      " (not the term loan's property)",
+      len(facs_mx) == 2 and facs_mx[1].get("facilityType") == "BANK_GUARANTEE"
+      and facs_mx[1].get("securityTypes") == ["NONE"], str(facs_mx))
 
 print(f"\nperfection e2e: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
