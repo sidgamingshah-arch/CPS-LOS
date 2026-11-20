@@ -1,529 +1,756 @@
-import { useState } from "react";
-import { collateralJourney, fmt } from "../api";
-import { useApp } from "../app-context";
-import {
-  Badge, Button, Card, DeterministicBadge, EmptyState, Field, HumanBadge,
-  Select, Stat, Toast, Unchanged, useAsync,
-} from "../ui";
-
 /**
- * The advanced collateral journey.
+ * Collateral Journey — the counterparty's collateral, held against the borrower rather than inside
+ * one deal (an OBLIGOR-LEVEL holding can exist before any deal and be allocated across several).
  *
- * An OBLIGOR-LEVEL holding is an asset the bank holds against a borrower rather than inside one
- * deal — it can exist before any application, and be allocated across several deals / borrowers
- * afterwards. Two things on this screen are the governance story:
+ * The counterparty comes from the shell (ctx.cp, or the active deal's counterparty) through the
+ * header's CounterpartyContextBar; a holding is selected from the 360 table or by the
+ * `holding:<collateralId>` focus. What is governed here, and how the screen shows it:
  *
- *  1. The ALLOCATION CAP is enforced by the server, not by this form. The sum of the live slices
- *     can never exceed the asset's effective value (market value net of haircut); the headroom
- *     stat below is the deterministic read of that, and an over-allocation attempt is refused with
- *     the arithmetic spelled out.
- *  2. Everything advisory says so. Monitoring triggers are ADVISORY items raised from
- *     COLLATERAL_MASTER thresholds — they never move a figure. Climate bands are advisory until a
- *     SECOND named human confirms them (the capturer cannot). And the market value carries an
- *     UNCHANGED tag, because it moves only through the collateral-intel revaluation apply-gate —
- *     nothing on this screen writes it.
+ *  1. The ALLOCATION CAP is the server's: the live slices can never exceed the effective value
+ *     (market value net of haircut). The headroom figures are quoted verbatim; a negative one
+ *     renders in the bad tone. Totals are quoted only when the holdings share one currency.
+ *  2. The MARKET VALUE moves only through the revaluation apply-gate, and a different named human
+ *     applies a PENDING row than the one who captured or pulled it — both are on this screen.
+ *  3. The prior-charge ruling on a registry search is a named-human act (the ingesting actor is
+ *     refused); market value and haircut are unchanged by it.
+ *  4. Monitoring triggers are DETERMINISTIC and ADVISORY (thresholds from the COLLATERAL_MASTER);
+ *     climate bands are advisory until a SECOND human confirms; the lien over cash margin is marked
+ *     by someone other than the lodger.
+ * Every write runs through useAction with typed dialogs and the verified actor.
  */
-function severityKind(sev?: string): string {
-  if (sev === "BREACH") return "bad";
-  if (sev === "WARN") return "warn";
-  return "";
-}
+import { useEffect, useMemo, useState } from "react";
+import { collateralJourney, config, origination, fmt } from "../api";
+import { useApp } from "../app-context";
+import { sameActor } from "../authz";
+import { useCodes } from "../code-values";
+import {
+  AsyncState, Badge, Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field,
+  GateButton, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireCounterparty,
+  Select, Stat, StatGrid, StatusChip, SubjectLink, Unchanged, useAction, useAsync, useCounterparty, useDeals,
+  useFocus, type AsyncResult, type Col, type SelectOption,
+} from "../ui";
+import { HoldingRegistry, MarketDataControls, RevaluationTable, type Revaluation } from "./ChargeRegistry";
 
-function statusKind(status?: string): string {
-  if (status === "OPEN") return "warn";
-  if (status === "ACKNOWLEDGED") return "";
-  if (status === "CLOSED") return "ok";
-  return "";
-}
+/* ------------------------------------------------------------------ vocabularies & helpers */
+
+const PERFECTION_STATUSES: SelectOption[] = ["NOT_PERFECTED", "IN_PROGRESS", "PERFECTED"]
+  .map((c) => ({ code: c, label: c.replace(/_/g, " ") }));
+// ui-contract: allow raw-vocab — no CODE_VALUE domain MARGIN_TYPE (CollateralCashMargin.marginType)
+const MARGIN_TYPES: SelectOption[] = ["INITIAL", "VARIATION", "INDEPENDENT_AMOUNT"]
+  .map((c) => ({ code: c, label: c.replace(/_/g, " ") }));
+// ui-contract: allow raw-vocab — no CODE_VALUE domain DERIVATIVE_PRODUCT (PRODUCT holds credit products)
+const DERIVATIVE_PRODUCTS: SelectOption[] = ["IRS", "CCS", "FX_FORWARD", "FX_SWAP", "FX_OPTION", "COMMODITY_SWAP", "CDS"]
+  .map((c) => ({ code: c, label: c.replace(/_/g, " ") }));
+
+const str = (v: unknown) => String(v ?? "").trim();
+/** Money in the holding's own currency; an unstated currency is shown as such, never as INR. */
+const money = (v: number | null | undefined, ccy?: string | null) => (v == null ? "—" : fmt.money(v, ccy || ""));
+
+type Holding = any;
+
+/* ------------------------------------------------------------------ page */
 
 export default function CollateralJourney() {
-  const { actor } = useApp();
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { actor, setCounterparty } = useApp();
+  const { cpRef } = useCounterparty();
+  const act = useAction();
+  const [holdingId, setHoldingId] = useState<number | null>(null);
+  const [fromFocus, setFromFocus] = useState(false);
+  const [missing, setMissing] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [scan, setScan] = useState<any | null>(null);
 
-  // obligor in focus + selected holding
-  const [cpRef, setCpRef] = useState("");
-  const [holdingId, setHoldingId] = useState("");
+  useFocus("holding", (v) => {
+    const n = Number(v);
+    setMissing(null);
+    if (Number.isFinite(n) && n > 0) { setHoldingId(n); setFromFocus(true); } else setMissing(v);
+  });
 
   const view = useAsync(() => (cpRef ? collateralJourney.obligor360(cpRef) : Promise.resolve(null)), [cpRef]);
-  const holding = useAsync(
-    () => (holdingId ? collateralJourney.holding(+holdingId) : Promise.resolve(null)), [holdingId]);
-  const [scan, setScan] = useState<any | null>(null);
-  // A holding's own revaluation rows. An obligor-level holding has no application reference, so
-  // this is the only place a PENDING market-value movement in front of the apply-gate is visible.
-  const revals = useAsync(
-    () => (holdingId ? collateralJourney.holdingRevaluations(+holdingId) : Promise.resolve([] as any[])),
-    [holdingId]);
+  const triggers = useAsync<any[]>(() => (cpRef ? collateralJourney.obligorTriggers(cpRef) : Promise.resolve([])), [cpRef]);
+  const holding = useAsync<Holding | null>(() => (holdingId ? collateralJourney.holding(holdingId) : Promise.resolve(null)), [holdingId]);
+  const revals = useAsync<Revaluation[]>(() => (holdingId ? collateralJourney.holdingRevaluations(holdingId) : Promise.resolve([])), [holdingId]);
 
-  // create-holding form
-  const [cType, setCType] = useState("PROPERTY");
-  const [cDesc, setCDesc] = useState("");
-  const [cMv, setCMv] = useState("");
-  const [cHaircut, setCHaircut] = useState("0.40");
-  const [cCcy, setCCcy] = useState("INR");
-  const [cJur, setCJur] = useState("IN-RBI");
+  // A focused holding that belongs to another counterparty switches the counterparty first (focus
+  // wins); a holding left over from a counterparty the human switched away from is dropped.
+  const h = holding.data;
+  useEffect(() => {
+    if (!h || !h.counterpartyRef || h.counterpartyRef === cpRef) return;
+    if (fromFocus) { setFromFocus(false); setCounterparty(h.counterpartyRef); } else setHoldingId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [h?.id, h?.counterpartyRef, cpRef]);
+  useEffect(() => {
+    if (fromFocus && holding.errorStatus === 404) { setMissing(String(holdingId)); setHoldingId(null); setFromFocus(false); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holding.errorStatus]);
 
-  // allocation form
-  const [aRef, setARef] = useState("");
-  const [aAmount, setAAmount] = useState("");
-  const [hHaircut, setHHaircut] = useState("");
-
-  // climate form
-  const [climPhysical, setClimPhysical] = useState("");
-  const [climTransition, setClimTransition] = useState("");
-  const [climHazard, setClimHazard] = useState("");
-  const [climSource, setClimSource] = useState("");
-
-  // cash-margin form
-  const [mDeriv, setMDeriv] = useState("");
-  const [mProduct, setMProduct] = useState("IRS");
-  const [mType, setMType] = useState("INITIAL");
-  const [mAmount, setMAmount] = useState("");
-  const [mMark, setMMark] = useState("0");
-  const [mCcy, setMCcy] = useState("INR");
-
-  const three60 = view.data as any;
-  const h = holding.data as any;
-
-  function reload() {
-    view.reload();
-    if (holdingId) {
-      holding.reload();
-      revals.reload();
-    }
-  }
-
-  async function run(label: string, fn: () => Promise<any>) {
-    setBusy(true);
-    try {
-      const out = await fn();
-      setToast({ text: label });
-      reload();
-      return out;
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function createHolding() {
-    const made = await run("Obligor-level holding created", () => collateralJourney.createHolding({
-      counterpartyRef: cpRef.trim(), collateralType: cType.trim(), description: cDesc.trim(),
-      marketValue: +cMv, haircut: +cHaircut, currency: cCcy.trim(), jurisdiction: cJur.trim(),
-    }, actor));
-    if (made?.id) {
-      setCDesc(""); setCMv("");
-      setHoldingId(String(made.id));
-    }
-  }
-
-  async function doScan() {
-    setBusy(true);
-    try {
-      const r = await collateralJourney.scanObligor(cpRef.trim(), actor);
-      setScan(r);
-      setToast({
-        text: `Scan: ${r.raised} raised · ${r.refreshed} refreshed · ${r.resolved} resolved`
-          + (r.checksSkipped?.length ? ` · ${r.checksSkipped.length} unconfigured check(s) skipped` : ""),
-      });
-      reload();
-    } catch (e: any) {
-      setToast({ text: e.message, err: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const holdingOptions = (three60?.holdingsDetail ?? []).map((x: any) => ({
-    code: String(x.id),
-    label: `#${x.id} · ${x.collateralType} · ${fmt.money(x.marketValue, x.currency || "INR")}`
-      + (x.obligorLevel ? " · obligor-level" : " · deal-scoped"),
-  }));
+  const reloadAll = () => { view.reload(); triggers.reload(); if (holdingId) { holding.reload(); revals.reload(); } };
+  const runScan = () => cpRef && act.run(() => collateralJourney.scanObligor(cpRef, actor), {
+    confirm: {
+      title: `Run the collateral monitoring scan for ${cpRef}`,
+      body: "Checks every holding of this counterparty against the COLLATERAL_MASTER thresholds. It raises, refreshes or resolves advisory items only — no figure moves. An unconfigured check does not run.",
+      confirmLabel: "Run scan",
+    },
+    success: (r: any) => `Scan: ${r?.raised ?? 0} raised · ${r?.refreshed ?? 0} refreshed · ${r?.resolved ?? 0} resolved`
+      + (r?.checksSkipped?.length ? ` · ${r.checksSkipped.length} unconfigured check(s) skipped` : ""),
+    onDone: (r: any) => setScan(r),
+    reload: reloadAll,
+  });
 
   return (
     <div className="stack">
-      <Toast msg={toast} onClose={() => setToast(null)} />
-
-      <Card title="Collateral journey · obligor-level holdings"
-        sub="An asset held against the borrower rather than inside one deal. Allocation across deals is capped server-side at the asset's effective value; monitoring triggers are advisory; the market value moves only through the revaluation apply-gate."
-        right={<div className="gov-chips">
-          <DeterministicBadge label="DETERMINISTIC · COVER" />
-          <HumanBadge label="HUMAN-ALLOCATED" />
-        </div>}>
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Obligor ref" hint="counterparty reference, e.g. CP-XXXXXXXX">
-            <input value={cpRef} onChange={(e) => setCpRef(e.target.value)} placeholder="CP-…" />
-          </Field>
-          <Button kind="subtle" onClick={reload} disabled={!cpRef.trim()}>Load 360</Button>
-          <Button onClick={doScan} busy={busy} disabled={!cpRef.trim()}>Run monitoring scan</Button>
-        </div>
-      </Card>
-
-      {three60 && (
-        <Card title="Collateral 360"
-          sub={`${three60.holdings} holding(s) — ${three60.obligorLevelHoldings} obligor-level, ${three60.dealScopedHoldings} deal-scoped`}
-          right={<DeterministicBadge />}>
-          <div className="statgrid">
-            <Stat label="Market value" value={fmt.money(three60.totalMarketValue)} />
-            <Stat label="Effective value (net of haircut)" value={fmt.money(three60.totalEffectiveValue)} />
-            <Stat label="Allocated" value={fmt.money(three60.totalAllocated)} />
-            <Stat label="Free cover (headroom)"
-              value={fmt.money(three60.allocationHeadroom)}
-              tone={three60.allocationHeadroom < 0 ? "bad" : undefined} />
-            <Stat label="Open triggers" value={String(three60.openTriggers)}
-              tone={three60.openTriggers > 0 ? "warn" : undefined} />
-            <Stat label="Acknowledged" value={String(three60.acknowledgedTriggers ?? 0)} />
-            <Stat label="Climate assessed / confirmed"
-              value={`${three60.climateAssessed} / ${three60.climateConfirmed}`} />
-            <Stat label="Cash-margin holdings" value={String(three60.cashMarginHoldings)} />
-            <Stat label="Margin shortfall" value={fmt.money(three60.cashMarginShortfall)}
-              tone={three60.cashMarginShortfall > 0 ? "bad" : undefined} />
-          </div>
-          {(three60.holdingsDetail ?? []).length === 0 ? (
-            <EmptyState glyph="◴" title="No collateral on file for this obligor"
-              sub="Create an obligor-level holding below — it needs no deal." />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th><th>Shape</th><th>Type</th><th>Description</th>
-                    <th>Market value</th><th>Haircut</th><th>Effective</th>
-                    <th>Allocated</th><th>Headroom</th><th>Perfection</th><th>Climate</th><th>Triggers</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {three60.holdingsDetail.map((x: any) => (
-                    <tr key={x.id} onClick={() => setHoldingId(String(x.id))} style={{ cursor: "pointer" }}>
-                      <td className="mono">{x.id}</td>
-                      <td>{x.obligorLevel
-                        ? <Badge kind="ok">obligor-level</Badge>
-                        : <Badge>deal-scoped</Badge>}</td>
-                      <td>{x.collateralType}</td>
-                      <td>{x.description}</td>
-                      <td>{fmt.money(x.marketValue, x.currency || "INR")} <Unchanged label="APPLY-GATED" /></td>
-                      <td className="mono">{(x.haircut * 100).toFixed(0)}%</td>
-                      <td>{fmt.money(x.effectiveValue, x.currency || "INR")}</td>
-                      <td>{fmt.money(x.allocatedTotal, x.currency || "INR")}</td>
-                      <td style={{ color: x.allocationHeadroom < 0 ? "var(--bad)" : undefined }}>
-                        {fmt.money(x.allocationHeadroom, x.currency || "INR")}</td>
-                      <td>{x.perfectionStatus}</td>
-                      <td>{x.climate
-                        ? <Badge kind={x.climate.advisory ? "warn" : "ok"}>
-                            {x.climate.physicalBand ?? "—"}{x.climate.advisory ? " · advisory" : " · confirmed"}
-                          </Badge>
-                        : <span className="muted">—</span>}</td>
-                      <td>
-                        {x.openTriggers > 0
-                          ? <Badge kind="warn">{x.openTriggers} open</Badge>
-                          : <span className="muted">0 open</span>}
-                        {(x.acknowledgedTriggers ?? 0) > 0 &&
-                          <> <Badge>{x.acknowledgedTriggers} ack</Badge></>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      )}
-
-      <Card title="Create an obligor-level holding"
-        sub="No application required — this is the independent journey. The supervisory haircut is stated explicitly; the market value captured here is the asset's opening valuation, and every later movement routes through the revaluation apply-gate.">
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Type"><input value={cType} onChange={(e) => setCType(e.target.value)} style={{ width: 150 }} /></Field>
-          <Field label="Description"><input value={cDesc} onChange={(e) => setCDesc(e.target.value)} placeholder="e.g. Warehouse, Plot 14 Pune" /></Field>
-          <Field label="Market value"><input value={cMv} onChange={(e) => setCMv(e.target.value)} /></Field>
-          <Field label="Haircut (fraction)"><input value={cHaircut} onChange={(e) => setCHaircut(e.target.value)} style={{ width: 90 }} /></Field>
-          <Field label="Currency"><input value={cCcy} onChange={(e) => setCCcy(e.target.value)} style={{ width: 80 }} /></Field>
-          <Field label="Jurisdiction"><input value={cJur} onChange={(e) => setCJur(e.target.value)} style={{ width: 110 }} /></Field>
-          <Button onClick={createHolding} busy={busy}
-            disabled={!cpRef.trim() || !cDesc.trim() || !cMv}>Create holding</Button>
-        </div>
-      </Card>
-
-      {three60 && holdingOptions.length > 0 && (
-        <Card title="Holding in focus" sub="Pick a holding (or click a row above) to allocate, assess or monitor it.">
-          <Field label="Holding">
-            <Select value={holdingId} onChange={setHoldingId} placeholder="— select holding —"
-              autoSingle={false} options={holdingOptions} />
-          </Field>
-        </Card>
-      )}
-
-      {h && (
-        <Card title={`Allocations · holding #${h.id}`}
-          sub="One asset, several borrowers or deals. The server refuses any allocation that would take the live slices past the effective value — that cap is the feature."
-          right={<div className="btnrow" style={{ gap: 8 }}>
-            <DeterministicBadge label="CAP ENFORCED SERVER-SIDE" />
-          </div>}>
-          <div className="statgrid" style={{ marginBottom: 10 }}>
-            <Stat label="Effective value" value={fmt.money(h.effectiveValue, h.currency || "INR")} />
-            <Stat label="Allocated" value={fmt.money(h.allocatedTotal, h.currency || "INR")} />
-            <Stat label="Headroom" value={fmt.money(h.allocationHeadroom, h.currency || "INR")}
-              tone={h.allocationHeadroom < 0 ? "bad" : undefined} />
-          </div>
-          {h.obligorLevel ? (
-            <>
-              <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
-                <Field label="Deal reference"><input value={aRef} onChange={(e) => setARef(e.target.value)} placeholder="HLX-…" /></Field>
-                <Field label="Amount"><input value={aAmount} onChange={(e) => setAAmount(e.target.value)} /></Field>
-                <Button busy={busy} disabled={!aRef.trim() || !aAmount}
-                  onClick={() => run("Allocated", () => collateralJourney.allocate(h.id, {
-                    applicationReference: aRef.trim(), allocatedAmount: +aAmount,
-                  }, actor))}>Allocate</Button>
-              </div>
-              <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
-                <Field label="Haircut (fraction)"
-                  hint="the haircut IS the cap — raising it is refused while live allocations would no longer fit">
-                  <input value={hHaircut} onChange={(e) => setHHaircut(e.target.value)} style={{ width: 90 }} />
-                </Field>
-                <Button kind="subtle" busy={busy} disabled={!hHaircut}
-                  onClick={() => run("Haircut changed", () => collateralJourney.changeHaircut(h.id, {
-                    haircut: +hHaircut, note: "changed from the collateral journey",
-                  }, actor))}>Change haircut</Button>
-              </div>
-            </>
-          ) : (
-            <div className="muted" style={{ marginBottom: 10 }}>
-              This holding is deal-scoped — it belongs wholly to its deal and is not allocatable.
-              Only an obligor-level holding can be spread across deals.
-            </div>
-          )}
-          {(h.allocations ?? []).length === 0 ? (
-            <EmptyState glyph="◴" title="Not allocated yet" />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Deal</th><th>Facility</th><th>Borrower</th><th>Amount</th>
-                    <th>Status</th><th>Rev</th><th>By</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {h.allocations.map((a: any) => (
-                    <tr key={a.id}>
-                      <td className="mono">{a.id}</td>
-                      <td className="mono">{a.applicationReference}</td>
-                      <td className="mono">{a.facilityReference ?? "pooled"}</td>
-                      <td className="mono">{a.counterpartyRef ?? "—"}</td>
-                      <td>{fmt.money(a.allocatedAmount, a.currency || "INR")}</td>
-                      <td><Badge kind={a.status === "ACTIVE" ? "ok" : ""}>{a.status}</Badge></td>
-                      <td className="mono">{a.revisions}</td>
-                      <td className="mono">{a.allocatedBy}</td>
-                      <td>{a.status === "ACTIVE" && (
-                        <Button kind="subtle" busy={busy}
-                          onClick={() => run("Allocation released",
-                            () => collateralJourney.releaseAllocation(a.id, { note: "released from UI" }, actor))}>
-                          Release
-                        </Button>
-                      )}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {h && (revals.data ?? []).length > 0 && (
-        <Card title={`Revaluations · holding #${h.id}`}
-          sub="The ONLY path that moves a market value: a revaluation lands PENDING and a DIFFERENT named human applies it. Listed here because an obligor-level holding has no deal reference to file these under."
-          right={<HumanBadge label="APPLY-GATED (SoD)" />}>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr><th>#</th><th>Trigger</th><th>Previous</th><th>New</th><th>LTV</th>
-                  <th>Severity</th><th>State</th><th>Captured by</th><th>Applied by</th></tr>
-              </thead>
-              <tbody>
-                {(revals.data ?? []).map((r: any) => (
-                  <tr key={r.id}>
-                    <td className="mono">{r.id}</td>
-                    <td>{r.trigger}</td>
-                    <td>{fmt.money(r.previousMarketValue, h.currency || "INR")}</td>
-                    <td>{fmt.money(r.newMarketValue, h.currency || "INR")}</td>
-                    <td className="mono">{fmt.num(r.ltvAfter)}</td>
-                    <td><Badge kind={severityKind(r.alertSeverity)}>{r.alertSeverity}</Badge></td>
-                    <td><Badge kind={r.confirmStatus === "APPLIED" ? "ok"
-                      : r.confirmStatus === "PENDING" ? "warn" : ""}>{r.confirmStatus}</Badge></td>
-                    <td className="mono">{r.triggeredBy}</td>
-                    <td className="mono">{r.reviewedBy ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="muted" style={{ marginTop: 8 }}>
-            Applying a PENDING row is done on the Deal Workspace / collateral-intel review gate — the
-            capturer cannot apply their own.
-          </div>
-        </Card>
-      )}
-
-      {h && (
-        <Card title={`Climate risk · holding #${h.id}`}
-          sub="Physical / transition bands with their provenance. Bands are validated against the governed CODE_VALUE band sets when a bank has authored them. ADVISORY until a second named human confirms — the capturer cannot confirm their own assessment."
-          right={<HumanBadge label="CAPTURE → CONFIRM (SoD)" />}>
-          {h.climate && (
-            <div className="statgrid" style={{ marginBottom: 10 }}>
-              <Stat label="Physical band" value={h.climate.physicalBand ?? "—"} />
-              <Stat label="Transition band" value={h.climate.transitionBand ?? "—"} />
-              <Stat label="Source" value={h.climate.source ?? "—"} />
-              <Stat label="Band set" value={h.climate.bandDomain ?? "—"} />
-              <Stat label="State"
-                value={<Badge kind={h.climate.advisory ? "warn" : "ok"}>
-                  {h.climate.advisory ? "ADVISORY" : `CONFIRMED by ${h.climate.confirmedBy}`}
-                </Badge>} />
-            </div>
-          )}
-          <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-            <Field label="Physical band"><input value={climPhysical} onChange={(e) => setClimPhysical(e.target.value)} placeholder="e.g. HIGH" /></Field>
-            <Field label="Transition band"><input value={climTransition} onChange={(e) => setClimTransition(e.target.value)} placeholder="e.g. ELEVATED" /></Field>
-            <Field label="Hazard"><input value={climHazard} onChange={(e) => setClimHazard(e.target.value)} placeholder="e.g. FLOOD" /></Field>
-            <Field label="Source (required)"><input value={climSource} onChange={(e) => setClimSource(e.target.value)} placeholder="vendor report / model / surveyor" /></Field>
-            <Button busy={busy} disabled={!climSource.trim() || (!climPhysical.trim() && !climTransition.trim())}
-              onClick={() => run("Climate assessment captured (advisory)",
-                () => collateralJourney.captureClimate(h.id, {
-                  physicalBand: climPhysical.trim() || undefined,
-                  transitionBand: climTransition.trim() || undefined,
-                  hazard: climHazard.trim() || undefined,
-                  source: climSource.trim(),
-                }, actor))}>Capture (advisory)</Button>
-            {h.climate?.advisory && (
-              <Button kind="primary" busy={busy}
-                onClick={() => run("Climate assessment confirmed",
-                  () => collateralJourney.confirmClimate(h.id, { note: "confirmed from UI" }, actor))}>
-                Confirm as a second human
-              </Button>
+      <PageHeader lanes={["human", "det", "source"]} context="counterparty"
+        actions={<>
+          <Button disabled={!cpRef} onClick={() => setCreating(true)}>+ New holding</Button>
+          <Button kind="subtle" disabled={!cpRef} busy={act.busy} onClick={runScan}>Run monitoring scan</Button>
+        </>} />
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+      {missing && <Notice kind="warn">Record {missing} not found.</Notice>}
+      <RequireCounterparty title="Pick a counterparty"
+        sub="Choose a counterparty in the picker above, or open a deal to use its counterparty. An obligor-level holding needs no deal.">
+        {(ref, cp) => (
+          <>
+            <AsyncState q={view} what={`collateral 360 for ${ref}`} notFoundIsEmpty>
+              {(d: any) => (
+                <Collateral360Card d={d} selectedId={holdingId} onSelect={(id) => { setFromFocus(false); setHoldingId(id); }} />
+              )}
+            </AsyncState>
+            {holdingId != null && (
+              <AsyncState q={holding} what={`holding #${holdingId}`}>
+                {(x: Holding) => x && x.counterpartyRef === ref ? (
+                  <HoldingSections h={x} revals={revals} onChange={reloadAll} />
+                ) : null}
+              </AsyncState>
             )}
-          </div>
-        </Card>
+            <CashMarginCard cpRef={ref} cp={cp} onDone={(id) => { reloadAll(); if (id) setHoldingId(id); }} />
+            <TriggersCard q={triggers} scan={scan} onSelect={(id) => { setFromFocus(false); setHoldingId(id); }}
+              onChange={() => { setScan(null); reloadAll(); }} />
+            {creating && <NewHoldingModal cpRef={ref} cp={cp} onClose={() => setCreating(false)}
+              onDone={(id) => { setCreating(false); reloadAll(); if (id) setHoldingId(id); }} />}
+          </>
+        )}
+      </RequireCounterparty>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ 360 */
+
+/** The deal currency for a deal-scoped holding whose own currency the record does not state. */
+function useHoldingCurrency(): (x: Holding) => string | null {
+  const { deals } = useDeals();
+  const byRef = useMemo(() => new Map(deals.map((d: any) => [String(d.reference), d.currency as string | undefined])), [deals]);
+  return (x) => x?.currency || (x?.applicationReference ? byRef.get(String(x.applicationReference)) ?? null : null);
+}
+
+function Collateral360Card({ d, selectedId, onSelect }: { d: any; selectedId: number | null; onSelect: (id: number) => void }) {
+  const ccyOf = useHoldingCurrency();
+  const rows: Holding[] = d?.holdingsDetail ?? [];
+  // Server totals are quoted verbatim, and only in a currency every holding shares. A mixed set is
+  // not re-summed in the browser — each holding is shown in its own currency below.
+  const ccys = new Set(rows.map((x) => ccyOf(x) ?? "?"));
+  const mixed = ccys.size > 1;
+  const single = ccys.size === 1 ? [...ccys][0] : undefined;
+  const totalCcy = single && single !== "?" ? single : "";
+  const quote = (v: number) => (mixed ? "—" : money(v, totalCcy));
+  const cmRows = rows.filter((x) => x.cashMargin);
+  const cmCcys = new Set(cmRows.map((x) => x.cashMargin.currency ?? "?"));
+  const cmCcy = cmCcys.size === 1 ? [...cmCcys][0] : undefined;
+
+  const cols: Col<Holding>[] = [
+    { key: "id", header: "#", render: (x) => <span className="ref">#{x.id}</span>, value: (x) => x.id },
+    { key: "shape", header: "Shape", render: (x) => <Badge kind="info">{x.obligorLevel ? "obligor-level" : "deal-scoped"}</Badge>,
+      value: (x) => (x.obligorLevel ? "obligor-level" : "deal-scoped") },
+    { key: "applicationReference", header: "Deal", render: (x) => (x.applicationReference
+      ? <SubjectLink type="Application" id={x.applicationReference} /> : <span className="muted">—</span>) },
+    { key: "collateralType", header: "Type" },
+    { key: "description", header: "Description" },
+    { key: "marketValue", header: "Market value", align: "right", nowrap: true, render: (x) => money(x.marketValue, ccyOf(x)) },
+    { key: "haircut", header: "Haircut", align: "right", render: (x) => fmt.pct(x.haircut, 0) },
+    { key: "effectiveValue", header: "Effective", align: "right", nowrap: true, render: (x) => money(x.effectiveValue, ccyOf(x)) },
+    { key: "allocatedTotal", header: "Allocated", align: "right", nowrap: true, render: (x) => money(x.allocatedTotal, ccyOf(x)) },
+    { key: "allocationHeadroom", header: "Headroom", align: "right", nowrap: true, render: (x) => (
+      <span className="row gap-6">{money(x.allocationHeadroom, ccyOf(x))}{x.allocationHeadroom < 0 && <StatusChip status="SHORTFALL" />}</span>) },
+    { key: "perfectionStatus", header: "Perfection", render: (x) => (
+      // PERFECTED is the good end state of perfection; the shared tone map does not list it.
+      <StatusChip status={x.perfectionStatus} tone={x.perfectionStatus === "PERFECTED" ? "ok" : undefined} />) },
+    { key: "climate", header: "Climate", value: (x) => x.climate?.physicalBand ?? "", render: (x) => (x.climate
+      ? <StatusChip status={x.climate.advisory ? "PENDING_CONFIRMATION" : "CONFIRMED"}
+          label={`${x.climate.physicalBand ?? x.climate.transitionBand ?? "—"} · ${x.climate.advisory ? "ADVISORY" : "CONFIRMED"}`} />
+      : <span className="muted">—</span>) },
+    { key: "openTriggers", header: "Triggers", value: (x) => x.openTriggers, render: (x) => (
+      <span className="row gap-6">
+        {x.openTriggers > 0 ? <StatusChip status="OPEN" label={`${x.openTriggers} OPEN`} /> : <span className="muted small">0 open</span>}
+        {(x.acknowledgedTriggers ?? 0) > 0 && <StatusChip status="ACKNOWLEDGED" label={`${x.acknowledgedTriggers} ACKNOWLEDGED`} />}
+      </span>) },
+  ];
+
+  return (
+    <Card title="Collateral 360"
+      sub={`${d.holdings} holding(s) — ${d.obligorLevelHoldings} obligor-level, ${d.dealScopedHoldings} deal-scoped`}
+      right={<DeterministicBadge label="DETERMINISTIC · COVER" />}>
+      {mixed && <Notice kind="warn">Mixed-currency total — not quoted; see holdings below.</Notice>}
+      {!mixed && single === "?" && rows.length > 0 && (
+        <Notice kind="info">The holdings do not state a currency — totals are quoted without one.</Notice>
       )}
-
-      <Card title="Cash margin for derivatives"
-        sub="Cash lodged against a named derivative under a CSA — its own collateral shape, with its own lien marking and a MARK (not an LTV) as its cover test. The lien marking is a separate named human from the one who lodged it.">
-        <div className="btnrow" style={{ alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
-          <Field label="Derivative ref"><input value={mDeriv} onChange={(e) => setMDeriv(e.target.value)} placeholder="DRV-…" /></Field>
-          <Field label="Product"><input value={mProduct} onChange={(e) => setMProduct(e.target.value)} style={{ width: 120 }} /></Field>
-          <Field label="Margin type"><input value={mType} onChange={(e) => setMType(e.target.value)} style={{ width: 130 }} /></Field>
-          <Field label="Cash lodged"><input value={mAmount} onChange={(e) => setMAmount(e.target.value)} /></Field>
-          <Field label="Mark-to-market exposure"><input value={mMark} onChange={(e) => setMMark(e.target.value)} /></Field>
-          <Field label="Currency"><input value={mCcy} onChange={(e) => setMCcy(e.target.value)} style={{ width: 80 }} /></Field>
-          <Button busy={busy} disabled={!cpRef.trim() || !mDeriv.trim() || !mAmount}
-            onClick={() => run("Cash margin lodged", () => collateralJourney.lodgeCashMargin({
-              counterpartyRef: cpRef.trim(), currency: mCcy.trim(), marginType: mType.trim(),
-              derivativeRef: mDeriv.trim(), derivativeProduct: mProduct.trim(),
-              lodgedAmount: +mAmount, markToMarketExposure: +mMark || 0,
-            }, actor))}>Lodge margin</Button>
+      <StatGrid>
+        <Stat label={`Market value${totalCcy ? ` · ${totalCcy}` : ""}`} value={quote(d.totalMarketValue)} />
+        <Stat label="Effective value (net of haircut)" value={quote(d.totalEffectiveValue)} />
+        <Stat label="Allocated" value={quote(d.totalAllocated)} />
+        <Stat label="Free cover (headroom)" value={quote(d.allocationHeadroom)}
+          tone={!mixed && d.allocationHeadroom < 0 ? "bad" : undefined} />
+        <Stat label="Open triggers" value={String(d.openTriggers)} tone={d.openTriggers > 0 ? "warn" : undefined} />
+        <Stat label="Acknowledged" value={String(d.acknowledgedTriggers ?? 0)} />
+        <Stat label="Climate assessed / confirmed" value={`${d.climateAssessed} / ${d.climateConfirmed}`} />
+        <Stat label="Cash-margin holdings" value={String(d.cashMarginHoldings)} />
+        <Stat label="Margin shortfall" value={cmCcy === undefined && cmRows.length > 1 ? "—" : money(d.cashMarginShortfall, cmCcy && cmCcy !== "?" ? cmCcy : "")}
+          tone={d.cashMarginShortfall > 0 ? "bad" : undefined} />
+      </StatGrid>
+      <div className="mt-12">
+        <DataTable id="cj-holdings" columns={cols} rows={rows} rowKey={(x) => String(x.id)}
+          onRowClick={(x) => onSelect(Number(x.id))}
+          rowClassName={(x) => (Number(x.id) === selectedId ? "is-selected" : undefined)}
+          empty={<span className="muted">No collateral on file for this counterparty — use “+ New holding” above; it needs no deal.</span>} />
+      </div>
+      {rows.length > 0 && (
+        <div className="mt-12">
+          <Field label="Holding" hint="Pick a holding, or click its row, to allocate, revalue, search or monitor it.">
+            <Select value={selectedId ? String(selectedId) : ""} onChange={(v) => v && onSelect(Number(v))} placeholder="— select holding —"
+              autoSingle={false} options={rows.map((x) => ({
+                code: String(x.id),
+                label: `#${x.id} · ${x.collateralType} · ${money(x.marketValue, ccyOf(x))} · ${x.obligorLevel ? "obligor-level" : "deal-scoped"}`,
+              }))} />
+          </Field>
         </div>
-        {h?.cashMargin && (
-          <div className="statgrid" style={{ marginTop: 12 }}>
-            <Stat label="Derivative" value={h.cashMargin.derivativeRef} />
-            <Stat label="Lodged cash" value={fmt.money(h.cashMargin.lodgedAmount, h.cashMargin.currency)} />
-            <Stat label="Mark" value={fmt.money(h.cashMargin.markToMarketExposure, h.cashMargin.currency)} />
-            <Stat label="Coverage" value={fmt.money(h.cashMargin.coverage, h.cashMargin.currency)}
-              tone={h.cashMargin.covered ? undefined : "bad"} />
-            <Stat label="Lien" value={<Badge kind={h.cashMargin.lienStatus === "LIEN_MARKED" ? "ok" : "warn"}>
-              {h.cashMargin.lienStatus}</Badge>} />
-          </div>
-        )}
-        {h?.cashMargin && h.cashMargin.lienStatus !== "LIEN_MARKED" && (
-          <div className="btnrow" style={{ gap: 8, marginTop: 10 }}>
-            <Button busy={busy}
-              onClick={() => run("Lien marked", () => collateralJourney.markLien(
-                h.cashMargin.id, { lienReference: "LIEN-" + h.cashMargin.derivativeRef }, actor))}>
-              Mark lien
-            </Button>
-          </div>
-        )}
-      </Card>
+      )}
+    </Card>
+  );
+}
 
+/* ------------------------------------------------------------------ holding focus */
+
+function HoldingSections({ h, revals, onChange }: { h: Holding; revals: AsyncResult<Revaluation[]>; onChange: () => void }) {
+  const ccyOf = useHoldingCurrency();
+  const ccy = ccyOf(h);
+  // A deal-scoped holding's registry id and instrument binding live on the deal's collateral row;
+  // the holding read does not carry them (an obligor-level holding's are NOT STATED here).
+  const deal = h.obligorLevel ? null : h.applicationReference as string | null;
+  const enrich = useAsync<any[] | null>(() => (deal ? origination.collaterals(deal) : Promise.resolve(null)), [deal, h.id]);
+  const row = (enrich.data ?? []).find((c: any) => Number(c.id) === Number(h.id));
+  const stated = !!row;
+  const reload = () => { onChange(); enrich.reload(); };
+  return (
+    <>
+      <HoldingCard h={h} ccy={ccy} revals={revals.data ?? []} onChange={reload} />
+      <AllocationsCard h={h} ccy={ccy} onChange={reload} />
+      <RevaluationsCard h={h} ccy={ccy} revals={revals} row={row} stated={stated}
+        enrichError={deal ? enrich.error : null} onChange={reload} />
+      <Card title={`Charge registry · holding #${h.id}`}
+        sub="Registry searches are append-only; a named human rules on a reported prior charge — the actor who ingested the search cannot."
+        right={<HumanBadge label="SoD · SOLE WRITER OF PRIOR-CHARGE STATUS" />}>
+        <HoldingRegistry collateralId={Number(h.id)} registryAssetId={row?.registryAssetId ?? null} registryIdStated={stated}
+          currency={ccy} marketValue={h.marketValue} haircut={h.haircut} onChange={reload} />
+      </Card>
+      <ClimateCard h={h} onChange={reload} />
+      {h.cashMargin && <MarginDetailCard h={h} onChange={reload} />}
+    </>
+  );
+}
+
+function HoldingCard({ h, ccy, revals, onChange }: { h: Holding; ccy: string | null; revals: Revaluation[]; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const pending = revals.filter((r) => r.confirmStatus === "PENDING").length;
+  const insurance = () => act.run((v) => collateralJourney.captureInsurance(Number(h.id), {
+    policyRef: str(v?.policyRef), insurerName: str(v?.insurerName) || undefined, expiry: str(v?.expiry),
+  }, actor), {
+    confirm: {
+      title: `Insurance cover · holding #${h.id}`,
+      body: "Feeds the INSURANCE_EXPIRY monitoring check.",
+      confirmLabel: "Save cover",
+      fields: [
+        { name: "policyRef", label: "Policy reference", required: true },
+        { name: "insurerName", label: "Insurer" },
+        { name: "expiry", label: "Expiry", kind: "date", required: true },
+      ],
+    },
+    success: "Insurance cover captured", reload: onChange,
+  });
+  const deals = [...new Set([h.applicationReference, ...(h.allocations ?? []).filter((a: any) => a.status === "ACTIVE").map((a: any) => a.applicationReference)]
+    .filter(Boolean) as string[])];
+  return (
+    <Card title={`Holding #${h.id} · ${h.collateralType}`} sub={h.description}
+      right={<Button size="sm" kind="subtle" busy={act.busy} onClick={insurance}>Insurance cover…</Button>}>
+      <KeyValue keyPrefix={`holding-${h.id}`} items={[
+        ["Shape", <Badge kind="info">{h.obligorLevel ? "obligor-level" : "deal-scoped"}</Badge>],
+        ["Deal", h.applicationReference ? <SubjectLink type="Application" id={h.applicationReference} /> : "— (held against the counterparty)"],
+        ["Counterparty", <span className="ref">{h.counterpartyRef}</span>],
+        ["Currency", ccy ?? <span className="muted">not stated</span>],
+        ["Jurisdiction", h.jurisdiction ?? "—"],
+        ["Market value", <span className="row gap-6"><span className="num">{money(h.marketValue, ccy)}</span>
+          {pending > 0 ? <Unchanged label="OF RECORD · UNCHANGED" /> : <DeterministicBadge label="OF RECORD" />}
+          {pending > 0 && <span className="small muted">{pending} PENDING revaluation(s) move it only once a different human applies one</span>}</span>],
+        ["Haircut", fmt.pct(h.haircut, 0)],
+        ["Effective value", money(h.effectiveValue, ccy)],
+        ["Valuation", [h.valuationDate ? fmt.date(h.valuationDate) : null, h.valuationSource].filter(Boolean).join(" · ") || "—"],
+        ["Owner · location", [h.owner, h.location].filter(Boolean).join(" · ") || "—"],
+        ["Perfection", <StatusChip status={h.perfectionStatus} tone={h.perfectionStatus === "PERFECTED" ? "ok" : undefined} />],
+        ["Insurance", h.insurancePolicyRef
+          ? `${h.insurancePolicyRef}${h.insurerName ? ` · ${h.insurerName}` : ""}${h.insuranceExpiry ? ` · expires ${fmt.date(h.insuranceExpiry)}` : ""}`
+          : "—"],
+      ]} />
+      {deals.length > 0 && (
+        <div className="row mt-8 small">
+          <span className="muted">Inbound mail for</span>
+          {deals.map((r) => <NavLink key={r} to="workspace" deal={r} opts={{ focus: "section:documents" }}>{r} →</NavLink>)}
+          {!h.obligorLevel && h.applicationReference && (
+            <NavLink to="workspace" deal={h.applicationReference} opts={{ focus: "section:collateral" }}>Collateral on the Deal Workspace →</NavLink>
+          )}
+        </div>
+      )}
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function RevaluationsCard({ h, ccy, revals, row, stated, enrichError, onChange }: {
+  h: Holding; ccy: string | null; revals: AsyncResult<Revaluation[]>; row?: any; stated: boolean;
+  enrichError?: string | null; onChange: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const capture = () => act.run((v) => origination.colRevalue(Number(h.id), {
+    newMarketValue: Number(v?.newMarketValue), drawnExposure: Number(v?.drawnExposure), trigger: "VALUATION_UPDATE",
+    note: str(v?.note) || undefined,
+  }, actor), {
+    confirm: {
+      title: `Capture a revaluation of holding #${h.id}`,
+      body: "Lands PENDING: the market value of record stays unchanged until a different named human applies it. The LTV threshold comes from the COLLATERAL_MASTER.",
+      confirmLabel: "Capture",
+      fields: [
+        { name: "newMarketValue", label: `New market value (${ccy || "holding currency"})`, kind: "number", required: true, min: 0 },
+        { name: "drawnExposure", label: `Drawn exposure against it (${ccy || "holding currency"})`, kind: "number", required: true, min: 0 },
+        { name: "note", label: "Basis (valuer, report reference)", kind: "textarea" },
+      ],
+    },
+    success: "Revaluation captured — it awaits a second human", reload: onChange,
+  });
+  return (
+    <Card title={`Revaluations · holding #${h.id}`}
+      sub="The only path that moves a market value: a revaluation lands PENDING and a different named human applies it."
+      right={<HumanBadge label="SoD · APPLIER ≠ CAPTURER" />}>
+      {enrichError && <DegradedNotice source="Deal collateral read" error={enrichError}>Instrument binding not shown.</DegradedNotice>}
+      <div className="row">
+        <span className="small muted">Market value of record</span>
+        <span className="num">{money(h.marketValue, ccy)}</span>
+        <Unchanged label="UNCHANGED" />
+        <span className="small muted">until a PENDING row is applied</span>
+        <Button size="sm" kind="subtle" busy={act.busy} onClick={capture}>Capture revaluation…</Button>
+      </div>
+      <Panel title="Market data">
+        <MarketDataControls collateralId={Number(h.id)} instrumentRef={row?.instrumentRef ?? null}
+          quantity={row?.instrumentQuantity ?? null} instrumentStated={stated} onChange={onChange} />
+      </Panel>
+      <div className="mt-8">
+        <RevaluationTable id={`cj-revaluations-${h.id}`} rows={revals.data ?? []} currencyOf={() => ccy}
+          loading={revals.loading} error={revals.error} onChange={onChange} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function AllocationsCard({ h, ccy, onChange }: { h: Holding; ccy: string | null; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const { deals } = useDeals();
+  const dealOptions: SelectOption[] = deals.map((d: any) => ({
+    code: String(d.reference), label: `${d.reference} · ${d.counterpartyName ?? d.counterpartyRef ?? "—"} · ${String(d.status ?? "").replace(/_/g, " ")}`,
+  }));
+  const allocate = () => act.run((v) => collateralJourney.allocate(Number(h.id), {
+    applicationReference: str(v?.deal), allocatedAmount: Number(v?.allocatedAmount),
+    currency: ccy || undefined, note: str(v?.note) || undefined,
+  }, actor), {
+    confirm: {
+      title: `Allocate holding #${h.id} to a deal`,
+      body: `Effective value ${money(h.effectiveValue, ccy)}, already allocated ${money(h.allocatedTotal, ccy)}. The server refuses any slice that takes the live allocations past the effective value.`,
+      confirmLabel: "Allocate",
+      fields: [
+        { name: "deal", label: "Deal", kind: "select", required: true, options: dealOptions },
+        { name: "allocatedAmount", label: `Amount (${ccy || "holding currency"})`, kind: "number", required: true, min: 0,
+          validate: (x) => (Number(x) > 0 ? null : "Must be positive") },
+        { name: "note", label: "Note", kind: "textarea" },
+      ],
+    },
+    success: "Allocated", reload: onChange,
+  });
+  const haircut = () => act.run((v) => collateralJourney.changeHaircut(Number(h.id), {
+    haircut: Number(v?.haircut), note: str(v?.note),
+  }, actor), {
+    confirm: {
+      title: `Change the haircut on holding #${h.id}`,
+      body: `Current haircut ${fmt.pct(h.haircut, 0)}. The haircut sets the allocation cap — a change that leaves the live allocations over the new effective value is refused.`,
+      confirmLabel: "Change haircut",
+      fields: [
+        { name: "haircut", label: "New haircut (fraction, 0 to below 1)", kind: "number", required: true, min: 0, max: 0.9999 },
+        { name: "note", label: "Reason", kind: "textarea", required: true },
+      ],
+    },
+    success: "Haircut changed", reload: onChange,
+  });
+  const release = (a: any) => act.run((v) => collateralJourney.releaseAllocation(a.id, { note: str(v?.note) }, actor), {
+    confirm: {
+      title: `Release allocation #${a.id}`,
+      body: `Frees ${money(a.allocatedAmount, a.currency || ccy)} of cover from ${a.applicationReference}.`,
+      tone: "danger", confirmLabel: "Release",
+      fields: [{ name: "note", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: "Allocation released", reload: onChange,
+  });
+  const cols: Col<any>[] = [
+    { key: "id", header: "#", render: (a) => <span className="ref">#{a.id}</span>, value: (a) => a.id },
+    { key: "applicationReference", header: "Deal", render: (a) => <SubjectLink type="Application" id={a.applicationReference} /> },
+    { key: "facilityReference", header: "Facility", render: (a) => <span className="ref">{a.facilityReference ?? "pooled"}</span> },
+    { key: "counterpartyRef", header: "Counterparty", render: (a) => <span className="ref">{a.counterpartyRef ?? "—"}</span> },
+    { key: "allocatedAmount", header: "Amount", align: "right", nowrap: true, render: (a) => money(a.allocatedAmount, a.currency || ccy) },
+    { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} /> },
+    { key: "revisions", header: "Rev", align: "right" },
+    { key: "allocatedBy", header: "By", render: (a) => <span className="ref">{a.allocatedBy}</span> },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (a) => (a.status === "ACTIVE"
+      ? <Button size="sm" kind="ghost" busy={act.busy} onClick={() => release(a)}>Release</Button> : null) },
+  ];
+  return (
+    <Card title={`Allocations · holding #${h.id}`}
+      sub="One asset, several borrowers or deals. The cap is the server's: the live slices never exceed the effective value."
+      right={<DeterministicBadge label="CAP ENFORCED SERVER-SIDE" />}>
+      <StatGrid>
+        <Stat label="Effective value" value={money(h.effectiveValue, ccy)} />
+        <Stat label="Allocated" value={money(h.allocatedTotal, ccy)} />
+        <Stat label="Headroom" value={money(h.allocationHeadroom, ccy)} tone={h.allocationHeadroom < 0 ? "bad" : undefined} />
+      </StatGrid>
+      {h.obligorLevel ? (
+        <div className="row mt-12">
+          <Button size="sm" busy={act.busy} onClick={allocate}>Allocate…</Button>
+          <Button size="sm" kind="subtle" busy={act.busy} onClick={haircut}>Change haircut…</Button>
+        </div>
+      ) : (
+        <Notice kind="info">This holding is deal-scoped — it belongs wholly to its deal and is not allocatable. Only an obligor-level holding is spread across deals.</Notice>
+      )}
+      <div className="mt-12">
+        <DataTable id={`cj-allocations-${h.id}`} minimal columns={cols} rows={h.allocations ?? []} rowKey={(a) => String(a.id)}
+          empty={<span className="muted">Not allocated yet.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function ClimateCard({ h, onChange }: { h: Holding; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const c = h.climate;
+  const own = !!c && sameActor(actor, c.capturedBy);
+  const capture = () => act.run((v) => collateralJourney.captureClimate(Number(h.id), {
+    physicalBand: str(v?.physicalBand) || undefined, transitionBand: str(v?.transitionBand) || undefined,
+    hazard: str(v?.hazard) || undefined, source: str(v?.source), asOf: str(v?.asOf) || undefined,
+  }, actor), {
+    confirm: {
+      title: `Capture a climate assessment · holding #${h.id}`,
+      body: "Lands ADVISORY. Bands are validated against the governed CODE_VALUE band sets where the bank has authored them; a second named human confirms.",
+      confirmLabel: "Capture",
+      fields: [
+        { name: "physicalBand", label: "Physical band", placeholder: "e.g. HIGH",
+          validate: (x, all) => (str(x) || str(all.transitionBand) ? null : "Give a physical and/or a transition band") },
+        { name: "transitionBand", label: "Transition band", placeholder: "e.g. ELEVATED" },
+        { name: "hazard", label: "Hazard", placeholder: "e.g. FLOOD" },
+        { name: "source", label: "Source", required: true, placeholder: "vendor report / model / surveyor" },
+        { name: "asOf", label: "As of", kind: "date" },
+      ],
+    },
+    success: "Climate assessment captured (advisory)", reload: onChange,
+  });
+  const confirm = () => act.run((v) => collateralJourney.confirmClimate(Number(h.id), { note: str(v?.note) || undefined }, actor), {
+    confirm: {
+      title: `Confirm the climate assessment · holding #${h.id}`,
+      body: `Captured by ${c?.capturedBy ?? "—"}. Confirming makes the bands the holding's assessment of record.`,
+      confirmLabel: "Confirm",
+      fields: [{ name: "note", label: "Note", kind: "textarea" }],
+    },
+    success: "Climate assessment confirmed", reload: onChange,
+  });
+  return (
+    <Card title={`Climate risk · holding #${h.id}`}
+      sub="Physical and transition bands with their declared source. Advisory until a second named human confirms — the capturer cannot confirm their own."
+      right={<HumanBadge label="SECOND HUMAN CONFIRMS" />}>
+      {c ? (
+        <KeyValue keyPrefix={`climate-${h.id}`} items={[
+          ["Physical band", c.physicalBand ?? "—"],
+          ["Transition band", c.transitionBand ?? "—"],
+          ["Hazard", c.hazard ?? "—"],
+          ["Source (declared)", c.source ?? "—"],
+          ["Band set", c.bandDomain ?? "not validated — no governed band set authored"],
+          ["As of", c.asOf ? fmt.date(c.asOf) : "—"],
+          ["Captured", <span><span className="ref">{c.capturedBy ?? "—"}</span>{c.capturedAt ? ` · ${fmt.dateTime(c.capturedAt)}` : ""}</span>],
+          ["State", c.advisory
+            ? <StatusChip status="PENDING_CONFIRMATION" label="ADVISORY · AWAITING SECOND HUMAN" />
+            : <span className="row gap-6"><StatusChip status="CONFIRMED" /><span className="small">by <span className="ref">{c.confirmedBy}</span></span></span>],
+        ]} />
+      ) : <span className="muted">No climate assessment captured on this holding.</span>}
+      <div className="row mt-12">
+        <Button size="sm" kind="subtle" busy={act.busy} onClick={capture}>{c ? "Re-capture…" : "Capture assessment…"}</Button>
+        {c?.advisory && (
+          <GateButton size="sm" allowed={!own} busy={act.busy} onClick={confirm}
+            reason={own ? `You (${actor}) captured this assessment — a different person must confirm it (SoD)` : null}>Confirm as a second human</GateButton>
+        )}
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ cash margin */
+
+function MarginDetailCard({ h, onChange }: { h: Holding; onChange: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const m = h.cashMargin;
+  const marked = m.lienStatus === "LIEN_MARKED";
+  const lodger = sameActor(actor, m.lodgedBy);
+  const marker = sameActor(actor, m.lienMarkedBy);
+  const mark = () => act.run((v) => collateralJourney.markLien(m.id, { lienReference: str(v?.lienReference), note: str(v?.note) || undefined }, actor), {
+    confirm: {
+      title: `Mark the lien over cash margin #${m.id}`,
+      body: `Lodged by ${m.lodgedBy ?? "—"} against ${m.derivativeRef}.`,
+      confirmLabel: "Mark lien",
+      fields: [
+        { name: "lienReference", label: "Lien reference (as recorded on the account)", required: true },
+        { name: "note", label: "Note", kind: "textarea" },
+      ],
+    },
+    success: "Lien marked", reload: onChange,
+  });
+  const release = () => act.run((v) => collateralJourney.releaseLien(m.id, { note: str(v?.note) }, actor), {
+    confirm: {
+      title: `Release the lien over cash margin #${m.id}`,
+      body: "Releasing withdraws enforceable cover over the derivative exposure.",
+      tone: "danger", confirmLabel: "Release lien",
+      fields: [{ name: "note", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: "Lien released", reload: onChange,
+  });
+  const remark = () => act.run((v) => collateralJourney.markMargin(m.id, {
+    markToMarketExposure: Number(v?.mark), asOf: str(v?.asOf) || undefined, note: str(v?.note) || undefined,
+  }, actor), {
+    confirm: {
+      title: `Update the mark · cash margin #${m.id}`,
+      body: `Current mark ${money(m.markToMarketExposure, m.currency)}. The cover test is lodged cash against the mark.`,
+      confirmLabel: "Update mark",
+      fields: [
+        { name: "mark", label: `Mark-to-market exposure (${m.currency})`, kind: "number", required: true, min: 0 },
+        { name: "asOf", label: "As of", kind: "date" },
+        { name: "note", label: "Basis", kind: "textarea" },
+      ],
+    },
+    success: "Mark updated", reload: onChange,
+  });
+  return (
+    <Card title={`Cash margin · holding #${h.id}`}
+      sub="Cash lodged against a named derivative under a CSA. Its cover test is the mark, not an LTV; the lien is marked by someone other than the lodger."
+      right={<HumanBadge label="SoD · LIEN MARKER ≠ LODGER" />}>
+      <StatGrid>
+        <Stat label="Lodged cash" value={money(m.lodgedAmount, m.currency)} />
+        <Stat label="Mark" value={money(m.markToMarketExposure, m.currency)} />
+        <Stat label="Coverage" value={money(m.coverage, m.currency)} tone={m.covered ? undefined : "bad"} />
+        <Stat label="Shortfall" value={money(m.shortfall, m.currency)} tone={m.shortfall > 0 ? "bad" : undefined} />
+      </StatGrid>
+      <KeyValue keyPrefix={`margin-${m.id}`} items={[
+        ["Derivative", <span className="ref">{m.derivativeRef}</span>],
+        ["Product · margin type", [m.derivativeProduct, m.marginType].filter(Boolean).join(" · ") || "—"],
+        ["CSA", m.csaReference ?? "—"],
+        ["Lodged by", <span className="ref">{m.lodgedBy ?? "—"}</span>],
+        // LIEN_MARKED is the margin's good end state; the shared tone map does not list it.
+        ["Lien", <span className="row gap-6"><StatusChip status={m.lienStatus} tone={marked ? "ok" : "warn"} />
+          {m.lienReference && <span className="ref">{m.lienReference}</span>}
+          {m.lienMarkedBy && <span className="small">by <span className="ref">{m.lienMarkedBy}</span></span>}</span>],
+      ]} />
+      <div className="row mt-12">
+        {!marked && <GateButton size="sm" allowed={!lodger} busy={act.busy} onClick={mark}
+          reason={lodger ? `You (${actor}) lodged this margin — a different person must mark the lien (SoD)` : null}>Mark lien…</GateButton>}
+        {marked && <GateButton size="sm" kind="danger" allowed={!marker} busy={act.busy} onClick={release}
+          reason={marker ? `You (${actor}) marked this lien — a different person must release it (SoD)` : null}>Release lien…</GateButton>}
+        <Button size="sm" kind="subtle" busy={act.busy} onClick={remark}>Update mark…</Button>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+function CashMarginCard({ cpRef, cp, onDone }: { cpRef: string; cp: any; onDone: (id?: number) => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const currencies = useCodes("CURRENCY").map((c) => ({ code: c.code, label: c.label ? `${c.code} · ${c.label}` : c.code }));
+  const lodge = () => act.run((v) => collateralJourney.lodgeCashMargin({
+    counterpartyRef: cpRef, counterpartyName: cp?.legalName ?? undefined, jurisdiction: cp?.jurisdiction ?? undefined,
+    derivativeRef: str(v?.derivativeRef), derivativeProduct: str(v?.derivativeProduct) || undefined,
+    marginType: str(v?.marginType), lodgedAmount: Number(v?.lodgedAmount), currency: str(v?.currency),
+    markToMarketExposure: str(v?.mark) ? Number(v?.mark) : undefined, csaReference: str(v?.csaReference) || undefined,
+    note: str(v?.note) || undefined,
+  }, actor), {
+    confirm: {
+      title: `Lodge cash margin for ${cpRef}`,
+      body: "Creates a CASH_MARGIN holding and its margin detail. The lien over it is then marked by a different named human.",
+      confirmLabel: "Lodge margin", wide: true,
+      fields: [
+        { name: "derivativeRef", label: "Derivative reference", required: true },
+        { name: "derivativeProduct", label: "Derivative product", kind: "select", options: DERIVATIVE_PRODUCTS },
+        { name: "marginType", label: "Margin type", kind: "select", required: true, options: MARGIN_TYPES },
+        { name: "lodgedAmount", label: "Cash lodged", kind: "number", required: true, min: 0,
+          validate: (x) => (Number(x) > 0 ? null : "Must be positive") },
+        { name: "currency", label: "Currency", kind: "select", required: true, options: currencies },
+        { name: "mark", label: "Mark-to-market exposure", kind: "number", min: 0, hint: "Optional — blank until the first mark is known" },
+        { name: "csaReference", label: "CSA reference" },
+        { name: "note", label: "Note", kind: "textarea" },
+      ],
+    },
+    success: "Cash margin lodged",
+    onDone: (r: any) => onDone(r?.collateralId ?? r?.holding?.id ?? undefined),
+  });
+  return (
+    <Card title="Cash margin for derivatives"
+      sub="Cash lodged against a named derivative under a CSA — its own collateral shape, with its own lien marking and a mark (not an LTV) as its cover test.">
+      <div className="row">
+        <Button size="sm" kind="subtle" busy={act.busy} onClick={lodge}>Lodge cash margin…</Button>
+        <span className="small muted">Select a CASH_MARGIN holding above to see its cover test and lien.</span>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ monitoring */
+
+function TriggersCard({ q, scan, onSelect, onChange }: {
+  q: AsyncResult<any[]>; scan: any | null; onSelect: (id: number) => void; onChange: () => void;
+}) {
+  const { actor } = useApp();
+  const act = useAction();
+  const ack = (i: any) => act.run((v) => collateralJourney.acknowledgeTrigger(i.id, { note: str(v?.note) || undefined }, actor), {
+    confirm: {
+      title: `Acknowledge trigger #${i.id}`, body: i.summary, confirmLabel: "Acknowledge",
+      fields: [{ name: "note", label: "Note", kind: "textarea" }],
+    },
+    success: "Trigger acknowledged", reload: onChange,
+  });
+  const close = (i: any) => act.run((v) => collateralJourney.closeTrigger(i.id, { note: str(v?.note) }, actor), {
+    confirm: {
+      title: `Close trigger #${i.id}`, body: i.summary, tone: "danger", confirmLabel: "Close",
+      fields: [{ name: "note", label: "Reason for closing", kind: "textarea", required: true }],
+    },
+    success: "Trigger closed", reload: onChange,
+  });
+  const cols: Col<any>[] = [
+    { key: "id", header: "#", render: (i) => <span className="ref">#{i.id}</span>, value: (i) => i.id },
+    { key: "collateralId", header: "Holding", render: (i) => (
+      <Button size="sm" kind="ghost" onClick={() => onSelect(Number(i.collateralId))}>#{i.collateralId}</Button>), value: (i) => i.collateralId },
+    { key: "triggerType", header: "Trigger" },
+    { key: "phase", header: "Phase", render: (i) => <Badge kind="info">{i.phase}</Badge> },
+    // Collateral monitoring severity: BREACH is bad (shared map); WARN is warn.
+    { key: "severity", header: "Severity", render: (i) => <StatusChip status={i.severity} /> },
+    { key: "status", header: "Status", render: (i) => <StatusChip status={i.status} /> },
+    { key: "observedValue", header: "Observed", align: "right", render: (i) => (i.observedValue == null ? "—" : fmt.num(i.observedValue)) },
+    { key: "thresholdValue", header: "Threshold", align: "right", render: (i) => (i.thresholdValue == null ? "—" : fmt.num(i.thresholdValue)) },
+    { key: "thresholdSource", header: "From", render: (i) => <span className="ref">{i.thresholdSource ?? "—"}</span> },
+    { key: "summary", header: "Summary" },
+    { key: "raisedAt", header: "Raised", nowrap: true, render: (i) => (i.raisedAt ? fmt.dateTime(i.raisedAt) : "—") },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (i) => (i.status === "CLOSED" ? null : (
+      <span className="row gap-6">
+        {i.status === "OPEN" && <Button size="sm" kind="subtle" busy={act.busy} onClick={() => ack(i)}>Acknowledge</Button>}
+        <Button size="sm" kind="ghost" busy={act.busy} onClick={() => close(i)}>Close</Button>
+      </span>)) },
+  ];
+  const skipped: any[] = scan?.checksSkipped ?? [];
+  return (
+    <Card title="Monitoring triggers"
+      sub="Raised by a deterministic scan from COLLATERAL_MASTER thresholds — advisory items that never move a figure. An unconfigured check does not run."
+      right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
       {scan && (
-        <Card title="Monitoring scan"
-          sub="Deterministic, SYSTEM-stamped and ADVISORY: a trigger raises a visible item and never moves a figure. Thresholds come from the COLLATERAL_MASTER — an unconfigured check does not run."
-          right={<div className="gov-chips">
-            <DeterministicBadge label="DETERMINISTIC · SCAN" />
-            <Badge kind="warn">ADVISORY</Badge>
-          </div>}>
-          <div className="statgrid" style={{ marginBottom: 10 }}>
+        <Panel title="Last scan">
+          <StatGrid>
             <Stat label="Holdings scanned" value={String(scan.holdingsScanned)} />
             <Stat label="Raised" value={String(scan.raised)} tone={scan.raised > 0 ? "warn" : undefined} />
             <Stat label="Refreshed" value={String(scan.refreshed)} />
             <Stat label="Resolved" value={String(scan.resolved)} />
-          </div>
-          <div className="muted" style={{ marginBottom: 10 }}>
-            Checks run: {(scan.checksRun ?? []).join(", ") || "—"}
-          </div>
-          {(scan.checksSkipped ?? []).length > 0 && (
-            <div className="table-scroll" style={{ marginBottom: 12 }}>
-              <table>
-                <thead><tr><th>Skipped check</th><th>Config key that enables it</th><th>Why</th></tr></thead>
-                <tbody>
-                  {scan.checksSkipped.map((s: any) => (
-                    <tr key={s.triggerType}>
-                      <td>{s.triggerType}</td>
-                      <td className="mono">{s.configKey}</td>
-                      <td className="muted">{s.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          </StatGrid>
+          <div className="small muted mt-8">Checks run: {(scan.checksRun ?? []).join(", ") || "—"}</div>
+          {skipped.length > 0 && (
+            <div className="mt-8">
+              <DataTable id="cj-skipped-checks" minimal rows={skipped} rowKey={(s) => String(s.triggerType)} columns={[
+                { key: "triggerType", header: "Skipped check" },
+                { key: "configKey", header: "Config key that enables it", render: (s) => <span className="ref">{s.configKey}</span> },
+                { key: "reason", header: "Why" },
+              ]} />
             </div>
           )}
-          {(scan.openItems ?? []).length === 0 ? (
-            <EmptyState glyph="◴" title="No open triggers" sub="Nothing configured fired on this scope." />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr><th>#</th><th>Holding</th><th>Trigger</th><th>Phase</th><th>Severity</th><th>Status</th>
-                    <th>Observed</th><th>Threshold</th><th>From</th><th>Summary</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {scan.openItems.map((i: any) => (
-                    <tr key={i.id}>
-                      <td className="mono">{i.id}</td>
-                      <td className="mono">#{i.collateralId}</td>
-                      <td>{i.triggerType}</td>
-                      <td><Badge>{i.phase}</Badge></td>
-                      <td><Badge kind={severityKind(i.severity)}>{i.severity}</Badge></td>
-                      <td><Badge kind={statusKind(i.status)}>{i.status}</Badge></td>
-                      <td className="mono">{i.observedValue ?? "—"}</td>
-                      <td className="mono">{i.thresholdValue ?? "—"}</td>
-                      <td className="mono">{i.thresholdSource ?? "—"}</td>
-                      <td>{i.summary}</td>
-                      <td>
-                        <div className="btnrow" style={{ gap: 6 }}>
-                          {i.status === "OPEN" && (
-                            <Button kind="subtle" busy={busy}
-                              onClick={() => run("Trigger acknowledged", async () => {
-                                const r = await collateralJourney.acknowledgeTrigger(
-                                  i.id, { note: "acknowledged from UI" }, actor);
-                                setScan(null);
-                                return r;
-                              })}>Ack</Button>
-                          )}
-                          <Button kind="subtle" busy={busy}
-                            onClick={() => run("Trigger closed", async () => {
-                              const r = await collateralJourney.closeTrigger(
-                                i.id, { note: "closed from UI" }, actor);
-                              setScan(null);
-                              return r;
-                            })}>Close</Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+        </Panel>
       )}
-    </div>
+      <div className="mt-8">
+        <DataTable id="cj-triggers" columns={cols} rows={q.data ?? []} rowKey={(i) => String(i.id)} loading={q.loading} error={q.error}
+          initialSort={{ key: "id", dir: "desc" }}
+          empty={<span className="muted">No monitoring items on this counterparty’s collateral. Run the scan from the header to check.</span>} />
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ new holding */
+
+function NewHoldingModal({ cpRef, cp, onClose, onDone }: { cpRef: string; cp: any; onClose: () => void; onDone: (id?: number) => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const jur = useAsync<any[]>(() => config.jurisdictions(), []);
+  const [v, setV] = useState<Record<string, string>>({
+    collateralType: "", description: "", marketValue: "", haircut: "", currency: "",
+    jurisdiction: cp?.jurisdiction ?? "", valuationDate: "", valuationSource: "", owner: "", location: "", perfectionStatus: "",
+  });
+  const set = (k: string) => (x: string) => setV((p) => ({ ...p, [k]: x }));
+  const hc = Number(v.haircut);
+  const problems = [
+    !v.collateralType && "type", !v.description.trim() && "description",
+    !(Number(v.marketValue) > 0) && "a positive market value",
+    (v.haircut === "" || !(hc >= 0 && hc < 1)) && "a haircut in [0, 1)", !v.currency && "currency",
+  ].filter(Boolean) as string[];
+  const save = () => act.run(() => collateralJourney.createHolding({
+    counterpartyRef: cpRef, counterpartyName: cp?.legalName ?? undefined, collateralType: v.collateralType,
+    description: v.description.trim(), marketValue: Number(v.marketValue), haircut: hc, currency: v.currency,
+    jurisdiction: v.jurisdiction || undefined, valuationDate: v.valuationDate || undefined,
+    valuationSource: v.valuationSource.trim() || undefined, owner: v.owner.trim() || undefined,
+    location: v.location.trim() || undefined, perfectionStatus: v.perfectionStatus || undefined,
+  }, actor), { success: "Obligor-level holding created", onDone: (r: any) => onDone(r?.id) });
+  return (
+    <Modal title={`New holding · ${cpRef}`} onClose={onClose} wide
+      sub="No deal required. The market value captured here is the opening valuation; every later movement routes through the revaluation apply-gate."
+      footer={<>
+        <Button kind="ghost" onClick={onClose}>Cancel</Button>
+        <GateButton allowed={problems.length === 0} reason={problems.length ? `Needs ${problems.join(", ")}` : null} busy={act.busy} onClick={save}>Create holding</GateButton>
+      </>}>
+      <div className="form-grid">
+        <Field label="Type" required><CodeSelect domain="COLLATERAL_TYPE" value={v.collateralType} onChange={set("collateralType")} placeholder="Select" autoSingle={false} /></Field>
+        <Field label="Description" required><input value={v.description} onChange={(e) => set("description")(e.target.value)} placeholder="e.g. Warehouse, Plot 14" /></Field>
+        <Field label="Market value" required><input type="number" min={0} value={v.marketValue} onChange={(e) => set("marketValue")(e.target.value)} /></Field>
+        <Field label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={set("currency")} placeholder="Select" applyMasterDefault={false} autoSingle={false} /></Field>
+        <Field label="Haircut (fraction)" required hint="The supervisory haircut is stated explicitly — it sets the allocation cap.">
+          <input type="number" min={0} max={0.9999} step="0.01" value={v.haircut} onChange={(e) => set("haircut")(e.target.value)} /></Field>
+        <Field label="Jurisdiction" error={jur.error ? `Couldn't load jurisdictions: ${jur.error}` : undefined}>
+          <Select value={v.jurisdiction} onChange={set("jurisdiction")} placeholder="—" autoSingle={false}
+            options={(jur.data ?? []).map((j: any) => ({ code: j.code, label: `${j.code} · ${j.name}` }))} /></Field>
+        <Field label="Valuation date"><DatePicker value={v.valuationDate} onChange={set("valuationDate")} /></Field>
+        <Field label="Valuation source"><input value={v.valuationSource} onChange={(e) => set("valuationSource")(e.target.value)} placeholder="valuer / report reference" /></Field>
+        <Field label="Owner"><input value={v.owner} onChange={(e) => set("owner")(e.target.value)} /></Field>
+        <Field label="Location"><input value={v.location} onChange={(e) => set("location")(e.target.value)} /></Field>
+        <Field label="Perfection"><Select value={v.perfectionStatus} onChange={set("perfectionStatus")} placeholder="—" autoSingle={false} options={PERFECTION_STATUSES} /></Field>
+      </div>
+      {act.refusal && <RefusalNotice message={act.refusal} />}
+    </Modal>
   );
 }

@@ -110,15 +110,18 @@ export function ChargePostureStrip({ q, mode, onSearched }: {
 }
 
 /** Per-holding registry cells for the collateral table (Registry ID · search · prior charge). */
-export function RegistryIdCell({ hp, registryAssetId, collateralId, onChange }: {
+export function RegistryIdCell({ hp, registryAssetId, collateralId, onChange, idStated = true }: {
   hp?: HoldingPosture; registryAssetId?: string | null; collateralId: number; onChange: () => void;
+  /** false where the read in hand does not carry the bound id: render NOT STATED, never "unbound". */
+  idStated?: boolean;
 }) {
   const { actor } = useApp();
   const act = useAction();
   const id = registryAssetId ?? hp?.registryAssetId ?? null;
   return (
     <span className="row gap-6">
-      {id ? <span className="ref" title="Registry asset id">{id}</span> : <span className="muted small">unbound</span>}
+      {id ? <span className="ref" title="Registry asset id">{id}</span>
+        : <span className="muted small">{idStated ? "unbound" : "not stated on this view"}</span>}
       <Button size="sm" kind="subtle" busy={act.busy} ariaLabel={`Bind registry asset id for holding ${collateralId}`}
         onClick={() => act.run((v) => collateralRegistry.bindAssetId(collateralId, String(v?.registryAssetId ?? "").trim(), actor), {
           confirm: {
@@ -171,8 +174,8 @@ type Search = {
  * prior-charge ruling. `currency` is the holding's own (for the finding's amount); `marketValue`
  * and `haircut` are shown with Unchanged — a registry ruling never moves them.
  */
-export function HoldingRegistry({ collateralId, registryAssetId, currency, marketValue, haircut, onChange }: {
-  collateralId: number; registryAssetId?: string | null; currency?: string | null;
+export function HoldingRegistry({ collateralId, registryAssetId, registryIdStated = true, currency, marketValue, haircut, onChange }: {
+  collateralId: number; registryAssetId?: string | null; registryIdStated?: boolean; currency?: string | null;
   marketValue?: number | null; haircut?: number | null; onChange?: () => void;
 }) {
   const { actor } = useApp();
@@ -234,7 +237,8 @@ export function HoldingRegistry({ collateralId, registryAssetId, currency, marke
     <div className="stack">
       <div className="row">
         <span className="small muted">Registry asset id</span>
-        <RegistryIdCell collateralId={collateralId} registryAssetId={registryAssetId ?? latest?.assetIdentifier ?? null} onChange={reload} />
+        <RegistryIdCell collateralId={collateralId} registryAssetId={registryAssetId ?? latest?.assetIdentifier ?? null}
+          idStated={registryIdStated} onChange={reload} />
         <Button size="sm" busy={act.busy}
           onClick={() => act.run(() => collateralRegistry.search(collateralId, actor), {
             success: (r: any) => r?.warnings?.length ? `Searched — ${r.warnings.join(" · ")}` : "Registry searched", reload,
@@ -380,8 +384,10 @@ export function RevaluationTable({ id, rows, currencyOf, loading, error, onChang
  * as a PENDING MARKET_DATA revaluation — the market value of record stays unchanged until a
  * different human applies it. Ingest warnings render inline.
  */
-export function MarketDataControls({ collateralId, instrumentRef, quantity, onChange }: {
+export function MarketDataControls({ collateralId, instrumentRef, quantity, onChange, instrumentStated = true }: {
   collateralId: number; instrumentRef?: string | null; quantity?: number | null; onChange: () => void;
+  /** false where the read in hand does not carry the binding: render NOT STATED, never "not bound". */
+  instrumentStated?: boolean;
 }) {
   const { actor } = useApp();
   const act = useAction();
@@ -392,7 +398,8 @@ export function MarketDataControls({ collateralId, instrumentRef, quantity, onCh
     <div className="stack">
       <div className="row">
         <span className="small muted">Instrument</span>
-        {instrumentRef ? <span className="ref">{instrumentRef}</span> : <span className="small muted">not bound</span>}
+        {instrumentRef ? <span className="ref">{instrumentRef}</span>
+          : <span className="small muted">{instrumentStated ? "not bound" : "not stated on this view"}</span>}
         {quantity != null && <span className="small muted">× {quantity}</span>}
         <Button size="sm" kind="subtle" busy={act.busy}
           onClick={() => act.run((v) => origination.colBindInstrument(collateralId, {
@@ -409,7 +416,7 @@ export function MarketDataControls({ collateralId, instrumentRef, quantity, onCh
               ],
             },
             success: "Instrument bound", reload: onChange,
-          })}>{instrumentRef ? "Re-bind" : "Bind instrument"}</Button>
+          })}>{instrumentRef || !instrumentStated ? "Bind / re-bind" : "Bind instrument"}</Button>
         <Button size="sm" kind="ghost" busy={act.busy}
           onClick={() => act.run((v) => marketData.pull(String(v?.instrument ?? instrumentRef ?? "").trim(), actor), {
             confirm: instrumentRef ? undefined : {
