@@ -1,14 +1,23 @@
 /**
- * Commentary — AI narrative commentary for credit-proposal sections.
- * Grounded, advisory, non-binding; the deterministic figure path is untouched.
- * Every draft must be reviewed (CONFIRMED or REJECTED) by a named human before
- * it may be included in a credit proposal.
+ * Proposal commentary — grounded narrative drafts for credit-proposal sections.
+ *
+ * The drafter is two-branch: a configured model drafts the prose, otherwise the built-in drafter
+ * composes it deterministically from the deal's data (the shipped provider=none default). Each
+ * entry states which, from its own `llmDrafted` flag; nothing here asserts a lane for it. The
+ * deterministic figure path (rating, capital, ECL, RAROC) is never modified. Every draft is
+ * reviewed (CONFIRMED or REJECTED) by a named human who did not draft it before it may be
+ * included in a credit proposal.
  */
 
 import { useState } from "react";
-import { origination, commentary, fmt, aicam } from "../api";
+import { commentary, fmt, aicam } from "../api";
 import { useApp } from "../app-context";
-import { Badge, Button, Card, DeterministicBadge, EmptyState, Field, GovFlow, RichText, Select, Stat, useAsync } from "../ui";
+import { sameActor, sodReason } from "../authz";
+import {
+  Button, Card, EmptyState, ErrorState, FallbackBadge, Field, GateButton, HumanBadge, KeyValue, LoadingState,
+  NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select, StatusChip,
+  humanize, useAction, useAiCapability, useAsync,
+} from "../ui";
 import AiCamMemoPanel from "./AiCamMemoPanel";
 import { CitationList, normalizeCitations } from "../xai";
 
@@ -24,13 +33,17 @@ interface ProposalCommentary {
   bulletPoints: string[];
   sources: object;
   confidence: number;
-  advisory: string;
+  /** Always true: commentary is advisory until confirmed, and even then it is not a figure. */
+  advisory: boolean;
+  /** The drafter's own record of whether a model drafted this entry. */
+  llmDrafted: boolean;
   status: CommentaryStatus;
   draftedBy: string;
+  editedBy?: string | null;
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
-  /** null = built-in drafter (legacy); AICAM = AI CAM narrative; BUILT_IN_FALLBACK = labelled offline fallback. */
+  /** null = built-in drafter; AICAM = AI CAM narrative; BUILT_IN_FALLBACK = labelled offline fallback. */
   source?: string | null;
   memoId?: number | null;
 }
@@ -45,301 +58,188 @@ const SECTIONS = [
   "risk_commentary",
 ] as const;
 
-type SectionKey = (typeof SECTIONS)[number];
+const CAPABILITY = "commentary"; // CAPABILITY_CONTROLS "commentary.draft"
+const RULE = "REVIEWER ≠ DRAFTER";
 
-function humaniseSection(key: string): string {
-  return key
-    .split("_")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-}
+// ── one commentary entry ────────────────────────────────────────────────────
 
-function statusBadge(status: CommentaryStatus) {
-  if (status === "CONFIRMED") return <Badge kind="ok">CONFIRMED</Badge>;
-  if (status === "REJECTED") return <Badge kind="bad">REJECTED</Badge>;
-  return <Badge kind="ai">DRAFT</Badge>;
-}
-
-// ── sub-component: single commentary card ─────────────────────────────────
-
-function CommentaryCard({
-  entry,
-  actor,
-  notify,
-  onReload,
-}: {
-  entry: ProposalCommentary;
-  actor: string;
-  notify: (msg: string, err?: boolean) => void;
-  onReload: () => void;
-}) {
-  const handleEdit = async () => {
-    const next = window.prompt("Edit narrative:", entry.narrative);
-    if (next === null) return;
-    try {
-      await commentary.edit(entry.id, { narrative: next }, actor);
-      notify("Narrative updated");
-      onReload();
-    } catch (e: any) {
-      notify(e.message, true);
-    }
-  };
-
-  const handleApprove = async () => {
-    const note = window.prompt("Approval note (optional):") ?? "";
-    try {
-      // A fallback draft is reviewed through the AI CAM gate, which requires a named X-Actor.
-      if (entry.source === "BUILT_IN_FALLBACK") await aicam.reviewNarrative(entry.id, true, note, actor);
-      else await commentary.review(entry.id, { approve: true, note }, actor);
-      notify("Commentary confirmed");
-      onReload();
-    } catch (e: any) {
-      notify(e.message, true);
-    }
-  };
-
-  const handleReject = async () => {
-    const note = window.prompt("Rejection reason:");
-    if (note === null) return;
-    try {
-      if (entry.source === "BUILT_IN_FALLBACK") await aicam.reviewNarrative(entry.id, false, note, actor);
-      else await commentary.review(entry.id, { approve: false, note }, actor);
-      notify("Commentary rejected");
-      onReload();
-    } catch (e: any) {
-      notify(e.message, true);
-    }
-  };
+function CommentaryEntry({ entry, onReload }: { entry: ProposalCommentary; onReload: () => void }) {
+  const { actor } = useApp();
+  const { run, busy, refusal, refusalKind } = useAction();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(entry.narrative);
+  const fallback = entry.source === "BUILT_IN_FALLBACK";
+  const sod = sodReason(actor, { maker: entry.draftedBy, checker: fallback ? entry.editedBy : null, rule: RULE, makerRole: "drafter" });
+  const canReview = !sameActor(actor, entry.draftedBy) && !(fallback && sameActor(actor, entry.editedBy));
+  // A fallback draft is reviewed through the AI CAM gate, which also refuses its last editor.
+  const review = (approve: boolean, note?: string) => (fallback
+    ? aicam.reviewNarrative(entry.id, approve, note, actor)
+    : commentary.review(entry.id, { approve, note }, actor));
 
   return (
-    <div className="card" style={{ marginBottom: 12, background: "#fbfaff" }}>
-      {/* Header row */}
-      <div className="btnrow" style={{ marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
-        {statusBadge(entry.status)}
-        {entry.source === "BUILT_IN_FALLBACK" && <DeterministicBadge label="BUILT-IN FALLBACK · NO MODEL" />}
-        <Stat label="Confidence" value={fmt.pct(entry.confidence)} />
-        <small className="prov">drafted by {entry.draftedBy}</small>
+    <Panel
+      title={<span className="row">
+        <StatusChip status={entry.status} />
+        {fallback ? <FallbackBadge /> : <ProvenanceBadge modelDrafted={entry.llmDrafted} aiLabel="AI · ADVISORY" engineLabel="DETERMINISTIC · ADVISORY" />}
+      </span>}
+      right={<span className="muted small">drafted by <span className="ref">{entry.draftedBy}</span></span>}>
+      <div className="stack">
+        {editing ? (
+          <div className="stack">
+            <RichText rows={6} value={text} onChange={setText} ariaLabel="Edit narrative" />
+            <div className="row">
+              <Button size="sm" busy={busy} disabled={!text.trim()}
+                onClick={() => run(() => commentary.edit(entry.id, { narrative: text }, actor), {
+                  success: "Narrative updated", reload: onReload, onDone: () => setEditing(false),
+                })}>Save</Button>
+              <Button size="sm" kind="ghost" onClick={() => { setText(entry.narrative); setEditing(false); }}>Cancel</Button>
+            </div>
+          </div>
+        ) : (
+          <div>{entry.narrative}</div>
+        )}
+        {entry.bulletPoints && entry.bulletPoints.length > 0 && (
+          <ul className="mb-0 small">{entry.bulletPoints.map((bp, i) => <li key={i}>{bp}</li>)}</ul>
+        )}
+        <KeyValue items={[["Confidence", fmt.pct(entry.confidence, 0)]]} />
+        <details open>
+          <summary className="muted small">Sources</summary>
+          <CitationList citations={normalizeCitations(entry.sources)} empty="No sources cited for this draft." />
+        </details>
+
+        {entry.status === "DRAFT" && !editing && (
+          <div className="row">
+            <Button size="sm" kind="ghost" onClick={() => { setText(entry.narrative); setEditing(true); }}>Edit</Button>
+            <GateButton size="sm" allowed={canReview} reason={sod} busy={busy}
+              onClick={() => run((i) => review(true, String(i?.note ?? "").trim() || undefined), {
+                confirm: { title: `Confirm ${humanize(entry.section)}`, confirmLabel: "Confirm",
+                  body: "Only confirmed commentary reaches the credit proposal. It changes no figure.",
+                  fields: [{ name: "note", label: "Note (optional)", kind: "textarea" }] },
+                success: "Commentary confirmed", reload: onReload,
+              })}>Confirm</GateButton>
+            <GateButton size="sm" kind="danger" allowed={canReview} reason={sod} busy={busy}
+              onClick={() => run((i) => review(false, String(i?.reason ?? "").trim()), {
+                confirm: { title: `Reject ${humanize(entry.section)}`, confirmLabel: "Reject", tone: "danger",
+                  fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
+                success: "Commentary rejected", reload: onReload,
+              })}>Reject</GateButton>
+          </div>
+        )}
+        {refusal && <RefusalNotice message={refusal} rule={refusalKind === "sod" ? RULE : undefined} kind={refusalKind ?? undefined} />}
+
+        {(entry.status === "CONFIRMED" || entry.status === "REJECTED") && entry.reviewedBy && (
+          <span className="muted small">
+            reviewed by {entry.reviewedBy}
+            {entry.reviewedAt ? ` · ${fmt.dateTime(entry.reviewedAt)}` : ""}
+            {entry.reviewNote ? ` · “${entry.reviewNote}”` : ""}
+          </span>
+        )}
       </div>
-
-      {/* Narrative */}
-      <p style={{ margin: "0 0 10px", lineHeight: 1.65, fontSize: 14 }}>{entry.narrative}</p>
-
-      {/* Bullet points */}
-      {entry.bulletPoints && entry.bulletPoints.length > 0 && (
-        <ul style={{ margin: "0 0 10px", paddingLeft: 20, fontSize: 13 }}>
-          {entry.bulletPoints.map((bp, i) => (
-            <li key={i}>{bp}</li>
-          ))}
-        </ul>
-      )}
-
-      {/* Sources — grounded citations, rendered by the shared XAI citation list. */}
-      <details style={{ marginBottom: 8 }} open>
-        <summary className="muted" style={{ cursor: "pointer", fontSize: 12 }}>
-          Sources
-        </summary>
-        <div style={{ marginTop: 6 }}>
-          <CitationList
-            citations={normalizeCitations(entry.sources)}
-            empty="No sources cited for this draft."
-          />
-        </div>
-      </details>
-
-      {/* Advisory note */}
-      {entry.advisory && (
-        <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-          <Badge kind="ai">AI · advisory</Badge> {entry.advisory}
-        </div>
-      )}
-
-      {/* DRAFT actions */}
-      {entry.status === "DRAFT" && (
-        <div className="btnrow" style={{ marginTop: 6 }}>
-          <Button kind="ghost" onClick={handleEdit}>Edit</Button>
-          <Button kind="ghost" onClick={handleApprove}>Approve</Button>
-          <Button kind="subtle" onClick={handleReject}>Reject</Button>
-        </div>
-      )}
-
-      {/* Reviewed-by line for CONFIRMED / REJECTED */}
-      {(entry.status === "CONFIRMED" || entry.status === "REJECTED") && entry.reviewedBy && (
-        <small className="prov" style={{ display: "block", marginTop: 6 }}>
-          reviewed by {entry.reviewedBy}
-          {entry.reviewedAt ? ` · ${fmt.dateTime(entry.reviewedAt)}` : ""}
-          {entry.reviewNote ? ` · "${entry.reviewNote}"` : ""}
-        </small>
-      )}
-    </div>
+    </Panel>
   );
 }
 
 // ── reusable commentary panel (deal-scoped) ─────────────────────────────────
-// Extracted so the Credit Proposal screen can host commentary drafting/review inline
-// (the standalone nav destination was folded into the proposal workspace). Takes the
-// selected deal reference; renders the draft form + grouped, human-gated review list.
-export function CommentaryPanel({ selectedRef }: { selectedRef: string }) {
-  const { actor, notify } = useApp();
+// Hosted inside a Card by Credit Proposal and Proposal Commentary, so it renders Panels only.
 
-  // Commentary list — reloaded whenever selectedRef changes or reload() called
+export function CommentaryPanel({ selectedRef }: { selectedRef: string }) {
+  const { actor } = useApp();
+  const aiOn = useAiCapability(CAPABILITY);
   const entries = useAsync<ProposalCommentary[]>(
-    () =>
-      selectedRef
-        ? (commentary.list(selectedRef) as Promise<ProposalCommentary[]>)
-        : Promise.resolve([]),
+    () => (selectedRef ? (commentary.list(selectedRef) as Promise<ProposalCommentary[]>) : Promise.resolve([])),
     [selectedRef],
   );
-
-  // Draft-section form
-  const [draftSection, setDraftSection] = useState<SectionKey>(SECTIONS[0]);
+  const { run, busy, refusal, refusalKind } = useAction();
+  const [draftSection, setDraftSection] = useState<string>(SECTIONS[0]);
   const [draftHint, setDraftHint] = useState<string>("");
-  const [drafting, setDrafting] = useState(false);
 
-  const handleDraft = async () => {
-    if (!selectedRef) return;
-    setDrafting(true);
-    try {
-      await commentary.draft(
-        selectedRef,
-        { section: draftSection, hint: draftHint.trim() || undefined },
-        actor,
-      );
-      notify("Commentary drafted — review it in the list below");
-      setDraftHint("");
-      entries.reload();
-    } catch (e: any) {
-      notify(e.message, true);
-    } finally {
-      setDrafting(false);
-    }
-  };
-
-  // Group entries by section
+  // The built-in drafter's rows (and its labelled fallback rows); AI CAM rows live in its own panel.
+  const own = (entries.data ?? []).filter((e) => e.source !== "AICAM");
   const grouped: Record<string, ProposalCommentary[]> = {};
-  for (const e of entries.data ?? []) {
-    (grouped[e.section] ??= []).push(e);
-  }
-  const sectionKeysWithEntries = SECTIONS.filter((s) => (grouped[s] ?? []).length > 0);
+  for (const e of own) (grouped[e.section] ??= []).push(e);
+  const sectionKeys = [...SECTIONS.filter((s) => grouped[s]), ...Object.keys(grouped).filter((s) => !(SECTIONS as readonly string[]).includes(s))];
 
   if (!selectedRef) {
-    return (
-      <EmptyState
-        glyph="✎"
-        title="Select a deal to draft AI commentary"
-        sub="Commentary is grounded in the deal's data; every draft is advisory and must be reviewed by a named human before it appears on the proposal."
-      />
-    );
+    return <EmptyState glyph="✎" title="Pick a deal to draft proposal commentary" sub="Choose a deal in the Deal picker above." />;
   }
 
   return (
-    <div className="grid">
-      {/* ── Draft section ── */}
-      <Card
-        title="Draft section"
-        sub="Choose a section, add an optional hint, and the AI will draft commentary grounded on deal data."
-      >
-        <div className="grid cols-2">
-          <Field label="Section">
-            <select
-              value={draftSection}
-              onChange={(e) => setDraftSection(e.target.value as SectionKey)}
-            >
-              {SECTIONS.map((s) => (
-                <option key={s} value={s}>
-                  {humaniseSection(s)}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Hint (optional)" hint="Rich text — stored as markdown; no HTML is ever rendered.">
-            <RichText
-              rows={3}
-              value={draftHint}
-              onChange={setDraftHint}
-              ariaLabel="Drafting hint"
-              placeholder="E.g. focus on leverage trend and covenant headroom…"
-            />
-          </Field>
-        </div>
-        <div className="btnrow" style={{ marginTop: 8 }}>
-          <Button onClick={handleDraft} busy={drafting}>
-            Draft commentary
-          </Button>
-          <small className="prov">Acting as {actor}</small>
-        </div>
-      </Card>
+    <div className="stack">
+      <Panel title="Draft a section">
+        {aiOn ? (
+          <>
+            <div className="form-grid">
+              <Field label="Section">
+                <Select value={draftSection} onChange={setDraftSection}
+                  options={SECTIONS.map((s) => ({ code: s, label: humanize(s) }))} />
+              </Field>
+              <Field label="Hint (optional)" hint="Stored as markdown; no HTML is ever rendered.">
+                <RichText rows={3} value={draftHint} onChange={setDraftHint} ariaLabel="Drafting hint"
+                  placeholder="E.g. focus on leverage trend and covenant headroom" />
+              </Field>
+            </div>
+            <div className="row">
+              <Button busy={busy} onClick={() => run(
+                () => commentary.draft(selectedRef, { section: draftSection, hint: draftHint.trim() || undefined }, actor),
+                { success: "Commentary drafted — a reviewer confirms it below", reload: entries.reload, onDone: () => setDraftHint("") },
+              )}>Draft commentary</Button>
+              <span className="muted small">
+                The built-in drafter composes the section from this deal's data; a configured model may draft it instead. Each entry states which.
+              </span>
+            </div>
+          </>
+        ) : (
+          <Notice kind="info">
+            AI capability {CAPABILITY} is switched off — <NavLink to="governance" opts={{ focus: `capability:${CAPABILITY}` }}>see AI Governance</NavLink>.
+            Existing drafts below can still be confirmed or rejected.
+          </Notice>
+        )}
+        {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
+      </Panel>
 
-      {/* ── Commentary list grouped by section ── */}
-      {entries.loading && (
-        <div className="loading">Loading commentary…</div>
-      )}
-      {!entries.loading && (entries.data ?? []).length === 0 && (
-        <Card>
-          <EmptyState
-            glyph="✎"
-            title="No commentary on this deal yet"
-            sub="Use the “Draft section” card above to generate the first piece. Drafts stay advisory until a named human approves them."
-          />
-        </Card>
-      )}
-
-      {sectionKeysWithEntries.map((section) => (
-        <Card key={section} title={humaniseSection(section)}>
-          <div className="grid cols-2">
-            {(grouped[section] ?? []).map((entry) => (
-              <CommentaryCard
-                key={entry.id}
-                entry={entry}
-                actor={actor}
-                notify={notify}
-                onReload={entries.reload}
-              />
-            ))}
-          </div>
-        </Card>
-      ))}
+      {entries.loading && !entries.data ? <LoadingState label="Loading commentary" />
+        : entries.error ? <ErrorState what="proposal commentary" error={entries.error} status={entries.errorStatus} onRetry={entries.reload} />
+        : own.length === 0 ? (
+          <EmptyState glyph="✎" title="No commentary on this deal yet"
+            sub="Draft the first section above. Drafts stay advisory until a reviewer who did not draft them confirms them." />
+        ) : sectionKeys.map((section) => (
+          <Panel key={section} title={humanize(section)} right={<HumanBadge label={`SoD · ${RULE}`} />}>
+            <div className="grid cols-2">
+              {(grouped[section] ?? []).map((entry) => <CommentaryEntry key={entry.id} entry={entry} onReload={entries.reload} />)}
+            </div>
+          </Panel>
+        ))}
     </div>
   );
 }
 
-// ── main page (standalone) ──────────────────────────────────────────────────
-// The AI-Commentary nav item was folded into the Credit Proposal screen; this page
-// remains for deep-links / the command palette, sharing the same CommentaryPanel.
+/** The built-in drafter's card, shared by Credit Proposal and Proposal Commentary (contract §4.4). */
+export function FallbackCommentaryCard({ selectedRef }: { selectedRef: string }) {
+  return (
+    <Card title="Advisory commentary · built-in drafter (offline fallback)"
+      sub="Grounded narrative per section, confirmed by a named human who did not draft it. Confirmed commentary is woven into the generated proposal; each entry states whether a model drafted it."
+      right={<HumanBadge label="HUMAN CONFIRMS" />}>
+      <CommentaryPanel selectedRef={selectedRef} />
+    </Card>
+  );
+}
+
+// ── main page ───────────────────────────────────────────────────────────────
 
 export default function Commentary() {
-  const { ref: ctxRef } = useApp();
-  const deals = useAsync(() => origination.list(), []);
-  const [selectedRef, setSelectedRef] = useState<string>(ctxRef ?? "");
-
   return (
     <div className="grid">
-      {/* ── AI advisory banner ── */}
-      <Card
-        title="AI Narrative Commentary"
-        sub="Advisory, grounded, non-binding. The deterministic figure path (rating, capital, ECL, RAROC) is never modified by this module."
-        right={<GovFlow ai="AI DRAFTS" human="HUMAN APPROVES" />}
-      >
-        <div className="muted" style={{ fontSize: 13, lineHeight: 1.65 }}>
-          Commentary is drafted by an AI assistant grounded on deal data retrieved live from the
-          platform. Every draft is labelled <Badge kind="ai">DRAFT</Badge> and must be{" "}
-          <Badge kind="ok">CONFIRMED</Badge> or <Badge kind="bad">REJECTED</Badge> by a named human
-          analyst before it may appear in a credit proposal. No figure, grade, or capital number is
-          computed or altered here — those remain on the hard-coded deterministic path.
-        </div>
-      </Card>
-
-      {/* ── Deal selector ── */}
-      <Card title="Deal selector">
-        <Field label="Deal">
-          <Select value={selectedRef} onChange={setSelectedRef} placeholder="— select deal —"
-            options={(deals.data ?? []).map((d: any) => ({ code: String(d.reference), label: `${d.reference} · ${d.counterpartyName} · ${d.status}` }))} />
-        </Field>
-      </Card>
-
-      {/* Module step 4: AI CAM is the primary narrative path; the built-in drafter below is the fallback. */}
-      {selectedRef && <AiCamMemoPanel refId={selectedRef} />}
-
-      <CommentaryPanel selectedRef={selectedRef} />
+      <PageHeader context="deal" lanes={["ai", "human", "det"]} aiCapability={CAPABILITY}
+        actions={<NavLink to="creditproposal" kind="chip">Credit Proposal →</NavLink>} />
+      <RequireDeal title="Pick a deal to draft proposal commentary">
+        {(ref) => (
+          <>
+            {/* AI CAM is the primary narrative path; the built-in drafter below is the fallback. */}
+            <AiCamMemoPanel refId={ref} />
+            <FallbackCommentaryCard selectedRef={ref} />
+          </>
+        )}
+      </RequireDeal>
     </div>
   );
 }

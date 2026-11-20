@@ -350,7 +350,8 @@ REQUIRED = [
      "the AI CAM narrative/figures split follows the row's own model record"),
     ("pages/AiCamMemoPanel.tsx", "<ProvenanceBadge modelDrafted={r.llmDrafted}",
      "each AI CAM narrative section's chip follows its llmDrafted"),
-    ("pages/AiCamMemoPanel.tsx", "<GovFlow modelDrafted={memo.modelCalled}",
+    # contract §4.3: ModuleFlow renders the module run's GovFlow from its own modelCalled flag.
+    ("pages/AiCamMemoPanel.tsx", 'modelCalled={memo.status === "READY" ? (typeof memo.modelCalled === "boolean" ? memo.modelCalled : null) : undefined}',
      "the memo flow chip follows memo.modelCalled (the module's own record)"),
     ("pages/AiCamMemoPanel.tsx", 'DeterministicBadge label="CPS FIGURES · DETERMINISTIC"',
      "figure sections are labelled CPS's deterministic render"),
