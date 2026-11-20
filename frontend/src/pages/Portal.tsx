@@ -1,46 +1,55 @@
 /**
- * Customer / vendor Portal (gap #23) — a standalone, external-facing surface.
+ * Counterparty portal — the external-facing RFI surface.
  *
- * An external counterparty opens a one-time link (or pastes its token), reads the
- * Request-for-Information (topic, question, message timeline), types a response,
- * and uploads a supporting document. The token is the sole credential: an
- * invalid/expired token is surfaced as a clean message, never a crash.
+ * An external counterparty opens a one-time link (#/portal?token=… or the legacy ?token=). The
+ * EXTERNAL shell (App) parses the token and renders <Portal external token=…/>: no Login, sidebar,
+ * topbar, copilot dock or internal identity. The token is the ONLY credential — portal.* calls send
+ * neither Authorization nor X-Actor — so this page never names an internal actor either. The
+ * counterparty reads the Request-for-Information (topic, question, message timeline), types a
+ * response, and uploads supporting documents. An invalid / expired token is a clean message.
  *
- * Deliberately visually distinct and minimal (`.portal-shell`) — this is what an
- * outside party sees, not an internal operator screen.
+ * Reached INSIDE the internal shell (no token), the page explains that RFIs are answered by the
+ * counterparty through their own link, and points to the internal query threads on My Workspace.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { portal, type PortalContext, fmt } from "../api";
-import { useApp } from "../app-context";
-import { Badge, Button, statusTone } from "../ui";
+import {
+  Button, Card, EmptyState, MultiFileInput, NavLink, PageHeader, StatusChip, type Tone, useAction,
+} from "../ui";
 
-// Best-effort: seed the token from ?token= or #token= if the portal was opened
-// from a real one-time link. Falls back to a paste box.
-function tokenFromUrl(): string {
-  try {
-    const q = new URLSearchParams(window.location.search).get("token");
-    if (q) return q;
-    const h = window.location.hash.replace(/^#/, "");
-    const hp = new URLSearchParams(h).get("token");
-    if (hp) return hp;
-  } catch { /* ignore */ }
-  return "";
+const PORTAL_TONE: Record<string, Tone | undefined> = { RESPONDED: "info", RESOLVED: "ok" };
+
+export default function Portal({ external, token: tokenProp }: { external?: boolean; token?: string }) {
+  if (!external) return <InternalPortalRoute />;
+  return <ExternalPortal initialToken={tokenProp ?? ""} />;
 }
 
-export default function Portal() {
-  const { actor, notify } = useApp();
-  const [tokenInput, setTokenInput] = useState<string>(tokenFromUrl());
+/** The internal route: never a token box inside the operator shell. */
+function InternalPortalRoute() {
+  return (
+    <div className="stack">
+      <PageHeader lanes={[]} />
+      <Card>
+        <EmptyState glyph="✉"
+          title="RFIs are answered by the counterparty, through their own link"
+          sub="Raising an external RFI mints a one-time link for the counterparty. They open it without signing in; their reply lands on the query thread. Internal teams follow those threads from My Workspace."
+          action={<NavLink to="home" kind="button">Open my queries on My Workspace →</NavLink>} />
+      </Card>
+    </div>
+  );
+}
+
+function ExternalPortal({ initialToken }: { initialToken: string }) {
+  const { run, busy } = useAction();
+  const [tokenInput, setTokenInput] = useState<string>(initialToken);
   const [token, setToken] = useState<string | null>(null);
   const [ctx, setCtx] = useState<PortalContext | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
   const [reply, setReply] = useState("");
-  const [sending, setSending] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
 
-  const load = async (t: string) => {
+  const load = useCallback(async (t: string) => {
     const tok = t.trim();
     if (!tok) return;
     setLoading(true);
@@ -56,55 +65,45 @@ export default function Portal() {
     } finally {
       setLoading(false);
     }
-  };
-
-  // Auto-open if a token arrived via the URL.
-  useEffect(() => {
-    const t = tokenFromUrl();
-    if (t) load(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const sendReply = async () => {
-    if (!token || !reply.trim()) return;
-    setSending(true);
-    try {
-      const c = await portal.respond(token, reply.trim(), actor);
-      setCtx(c);
-      setReply("");
-      notify("Response submitted");
-    } catch (e: any) { notify(e.message, true); }
-    finally { setSending(false); }
-  };
+  // The external shell hands the token in; open it straight away.
+  useEffect(() => { if (initialToken) load(initialToken); }, [initialToken, load]);
 
-  const doUpload = async () => {
-    if (!token || !file) return;
-    setUploading(true);
-    try {
-      const r = await portal.upload(token, file, actor);
-      notify(`Uploaded ${r.fileName}`);
-      setFile(null);
-      // Refresh the timeline so the upload event is reflected if the server logs it.
-      load(token);
-    } catch (e: any) { notify(e.message, true); }
-    finally { setUploading(false); }
-  };
+  const sendReply = () => run(async () => {
+    if (!token) return null;
+    const c = await portal.respond(token, reply.trim());
+    setCtx(c);
+    setReply("");
+    return c;
+  }, { success: "Response submitted" });
 
-  const reset = () => { setToken(null); setCtx(null); setError(null); setReply(""); setFile(null); };
+  const doUpload = () => run(async () => {
+    if (!token || files.length === 0) return [];
+    const names: string[] = [];
+    for (const f of files) {
+      const r = await portal.upload(token, f);
+      names.push(r.fileName ?? f.name);
+    }
+    setFiles([]);
+    await load(token);   // refresh the timeline so a logged upload shows
+    return names;
+  }, { success: (names) => `Uploaded ${(names ?? []).join(", ")}` });
+
+  const reset = () => { setToken(null); setCtx(null); setError(null); setReply(""); setFiles([]); };
 
   return (
     <div className="portal-shell">
-      <div className="portal-head">
-        <div className="portal-brand">Helix <span>Secure Portal</span></div>
-        <div className="portal-tag">External document &amp; information exchange · token-secured</div>
-      </div>
+      <header className="portal-head">
+        <div className="portal-brand">Heli<span>x</span> · Counterparty portal</div>
+        <div className="portal-tag">Requests for information from your bank · secured by your one-time link</div>
+      </header>
 
-      {/* Token entry */}
       {!ctx && (
-        <div className="portal-card portal-gate">
+        <section className="portal-card portal-gate">
           <h3>Open your request</h3>
           <p className="portal-lede">
-            Paste the secure token from your invitation email to view the request and respond.
+            {loading ? "Opening your request…" : "Paste the secure token from your invitation email to view the request and respond."}
           </p>
           <div className="portal-token-row">
             <input
@@ -118,29 +117,29 @@ export default function Portal() {
             <Button onClick={() => load(tokenInput)} busy={loading} disabled={!tokenInput.trim()}>Open</Button>
           </div>
           {error && <div className="alert err portal-error" role="alert">{error}</div>}
-        </div>
+        </section>
       )}
 
-      {/* Request context */}
       {ctx && (
         <>
-          <div className="portal-card">
+          <section className="portal-card">
             <div className="portal-req-head">
               <div>
                 <div className="portal-topic-label">Request topic</div>
                 <h3 className="portal-topic">{ctx.topic}</h3>
               </div>
               <div className="portal-meta">
-                <Badge kind={statusTone(ctx.status)}>{ctx.status}</Badge>
+                {/* tone: query-thread statuses outside the contract table — RESPONDED means the bank
+                    has the counterparty's reply (info), RESOLVED is closed (ok); the rest use statusTone */}
+                <StatusChip status={ctx.status} tone={PORTAL_TONE[String(ctx.status ?? "").toUpperCase()]} />
                 {ctx.deadline && <span className="portal-deadline">Due {fmt.date(ctx.deadline)}</span>}
               </div>
             </div>
             <div className="portal-question">{ctx.question}</div>
-            <button className="portal-link" onClick={reset}>← Open a different request</button>
-          </div>
+            <Button kind="ghost" size="sm" onClick={reset}>← Open a different request</Button>
+          </section>
 
-          {/* Message timeline */}
-          <div className="portal-card">
+          <section className="portal-card">
             <h4 className="portal-section-title">Conversation</h4>
             {(ctx.messages ?? []).length === 0 ? (
               <div className="muted">No messages yet — your response will start the thread.</div>
@@ -152,15 +151,15 @@ export default function Portal() {
                       <span className="portal-msg-author">{m.author}</span>
                       <span className="portal-msg-at">{fmt.dateTime(m.at)}</span>
                     </div>
+                    {/* Message bodies are data: plain text, never HTML, never live links. */}
                     <div className="portal-msg-body">{m.body}</div>
                   </li>
                 ))}
               </ul>
             )}
-          </div>
+          </section>
 
-          {/* Respond */}
-          <div className="portal-card">
+          <section className="portal-card">
             <h4 className="portal-section-title">Your response</h4>
             <textarea
               className="portal-reply"
@@ -170,30 +169,25 @@ export default function Portal() {
               placeholder="Type your response…"
               aria-label="Your response"
             />
-            <div className="btnrow" style={{ marginTop: 8 }}>
-              <Button onClick={sendReply} busy={sending} disabled={!reply.trim()}>Submit response</Button>
+            <div className="row mt-8">
+              <Button onClick={sendReply} busy={busy} disabled={!reply.trim()}>Submit response</Button>
             </div>
-          </div>
+          </section>
 
-          {/* Upload */}
-          <div className="portal-card">
-            <h4 className="portal-section-title">Upload a document</h4>
-            <p className="portal-lede">Attach a supporting document (PDF, image or office file).</p>
-            <div className="portal-upload-row">
-              <input
-                type="file"
-                aria-label="Choose a document to upload"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              />
-              <Button onClick={doUpload} busy={uploading} disabled={!file}>Upload</Button>
+          <section className="portal-card">
+            <h4 className="portal-section-title">Upload documents</h4>
+            <p className="portal-lede">Attach supporting documents (PDF, image or office files).</p>
+            <MultiFileInput files={files} onChange={setFiles} ariaLabel="Choose documents to upload"
+              buttonLabel="Choose documents" disabled={busy} />
+            <div className="row mt-8">
+              <Button onClick={doUpload} busy={busy} disabled={files.length === 0}>Upload</Button>
             </div>
-            {file && <div className="portal-file muted">Selected: {file.name}</div>}
-          </div>
+          </section>
         </>
       )}
 
       <div className="portal-foot">
-        Secured by Helix · Do not share your access token. This session acts as <span className="mono">{actor}</span>.
+        Secured by Helix · Do not share your access token — it is the only key to this request.
       </div>
     </div>
   );
