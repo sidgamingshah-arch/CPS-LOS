@@ -1,17 +1,21 @@
 /**
- * Company Rating — the per-obligor rating DOCUMENT (the last of the five rating reports).
+ * Company Rating — the per-deal rating DOCUMENT (the last of the five rating reports).
  *
- * This is a report a credit officer reads top-to-bottom, not a dashboard: identity → the
- * authoritative grade → the scorecard factors that produced it → who moved/signed it → capital →
- * pricing → where the obligor sits against its peers → the grade history.
+ * This is a report a credit officer reads top-to-bottom, not a dashboard: completeness → the grade
+ * of record → its validity → the scorecard factors that produced it → who moved / signed it →
+ * capital (with the external-rating ECRA readout beside the RWA of record) → pricing → where the
+ * obligor sits against its peers → the Customer-360 rollup → the grade history.
  *
  * Governance stance stated on the screen, not just here:
- *  - every figure is DETERMINISTIC and ASSEMBLED — quoted verbatim from an authoritative row.
- *    No AI touches this document, so it carries `DeterministicBadge` + `Unchanged`, never `AiBadge`;
+ *  - every figure is ASSEMBLED — quoted verbatim from an authoritative row. The response states its
+ *    own provenance (`aiInvolved`), and the document head renders it through ProvenanceBadge rather
+ *    than asserting it; the figures carry DeterministicBadge "OF RECORD";
  *  - a degraded section is VISIBLE. The server publishes a status per section
  *    (AVAILABLE / NOT_APPLICABLE / UNAVAILABLE) and this page renders every non-AVAILABLE one as an
  *    explicit notice naming the upstream and the reason. A rating document that silently dropped its
- *    peer section would still look complete — that is the failure mode this guards against.
+ *    peer section would still look complete — that is the failure mode this guards against;
+ *  - nothing here writes: the validity panel is mounted read-only (its review gate lives on Risk
+ *    Lab) and the ECRA readout is a read-only projection.
  *
  * Print/PDF reuses the existing dependency-free print pipeline's window helper
  * (`printing.openHtmlWindow` — blob URL, `noopener`, auto-print, revoked object URL). The
@@ -19,17 +23,21 @@
  * document is JSON, so the standalone page is composed here from the already-fetched payload and
  * handed to the same helper rather than duplicating that HTML shell into risk-service.
  */
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import {
-  companyRating, fmt, origination, printing,
+  companyRating, fmt, printing,
   type CompanyRatingFactor, type CompanyRatingMovement, type CompanyRatingPeerMetric,
   type CompanyRatingReport, type CompanyRatingSection,
 } from "../api";
 import { useApp } from "../app-context";
+import { authorityLabel } from "../authz";
 import {
-  Badge, Button, Card, Col, DataTable, DeterministicBadge, EmptyState, Field, GradeBadge, InfoDot,
-  Select, Stat, Unchanged, useAsync,
+  ActorTypeChip, Button, Card, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState,
+  GradeBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, ProvenanceBadge, RequireDeal, Stat,
+  StatGrid, StatusChip, useAsync, useDeal, type AsyncResult, type Col,
 } from "../ui";
+import { EcraReadout } from "./EcraReadout";
+import { RatingValidityPanel } from "./RatingValidityPanel";
 
 /* ─────────────────────────── section-status helpers ─────────────────────────── */
 
@@ -37,55 +45,45 @@ const sectionOf = (r: CompanyRatingReport | null, key: string): CompanyRatingSec
   r?.sections?.find((s) => s.key === key);
 
 /**
- * The explicit notice for a section the server could not fill. UNAVAILABLE (an outage) is an ERROR
- * — the reader must not mistake it for "no data"; NOT_APPLICABLE (the source is healthy and simply
- * has nothing for this subject) is an informational note.
+ * The explicit notice for a section the server could not fill. UNAVAILABLE (an outage) is a
+ * DegradedNotice — the reader must not mistake it for "no data"; NOT_APPLICABLE (the source is
+ * healthy and simply has nothing for this subject) is an informational note.
  */
 function SectionNotice({ section }: { section?: CompanyRatingSection }) {
   if (!section || section.status === "AVAILABLE") return null;
-  const outage = section.status === "UNAVAILABLE";
+  if (section.status === "UNAVAILABLE") {
+    return (
+      <DegradedNotice source={section.source} error={section.detail}>
+        {section.label} could not be read — it is reported here rather than rendered as absent data
+      </DegradedNotice>
+    );
+  }
   return (
-    <div className={`alert ${outage ? "err" : "info"}`}>
-      <b>{section.label} — {outage ? "UNAVAILABLE" : "NOT APPLICABLE"}</b>
-      {" · "}
-      <span className="mono">{section.source}</span>
-      {section.detail ? <> — {section.detail}</> : null}
-      {outage && (
-        <>
-          {" "}
-          This section could not be read. It is reported here rather than rendered as absent data.
-        </>
-      )}
-    </div>
+    <Notice kind="info" title={`${section.label} — not applicable`}>
+      <span className="mono">{section.source}</span>{section.detail ? <> — {section.detail}</> : null}
+    </Notice>
   );
 }
 
 /** Roll the non-AVAILABLE sections up to the head of the report so nothing is missed by scrolling. */
-function DegradedBanner({ sections }: { sections: CompanyRatingSection[] }) {
+function Completeness({ sections }: { sections: CompanyRatingSection[] }) {
   const degraded = sections.filter((s) => s.status !== "AVAILABLE");
   if (degraded.length === 0) {
-    return (
-      <div className="alert ok">
-        Complete document — all {sections.length} sections assembled.
-      </div>
-    );
+    return <Notice kind="ok">Complete document — all {sections.length} sections assembled.</Notice>;
   }
   const outages = degraded.filter((s) => s.status === "UNAVAILABLE");
   return (
-    <div className={`alert ${outages.length > 0 ? "err" : "info"}`}>
-      <b>
-        {degraded.length} of {sections.length} section(s) could not be filled
-        {outages.length > 0 ? ` — ${outages.length} upstream outage(s)` : ""}
-      </b>
-      <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
+    <Notice kind={outages.length > 0 ? "warn" : "info"}
+      title={`${degraded.length} of ${sections.length} section(s) could not be filled${outages.length > 0 ? ` — ${outages.length} upstream outage(s)` : ""}`}>
+      <ul className="mb-0">
         {degraded.map((s) => (
           <li key={s.key}>
-            {s.label} — <b>{s.status}</b> (<span className="mono">{s.source}</span>)
-            {s.detail ? <>: {s.detail}</> : null}
+            {s.label} — <StatusChip status={s.status} tone={s.status === "UNAVAILABLE" ? "bad" : "neutral"} />{" "}
+            (<span className="mono">{s.source}</span>){s.detail ? <>: {s.detail}</> : null}
           </li>
         ))}
       </ul>
-    </div>
+    </Notice>
   );
 }
 
@@ -96,16 +94,17 @@ const money = (v: number | null | undefined, ccy: string | null | undefined) =>
   v == null ? dash : fmt.money(v, ccy ?? "");
 const pct = (v: number | null | undefined, dp = 2) => (v == null ? dash : fmt.pct(v, dp));
 const num = (v: number | null | undefined, dp = 2) => (v == null ? dash : fmt.num(v, dp));
-const when = (v: string | null | undefined) => (v ? new Date(v).toLocaleString() : dash);
+const when = (v: string | null | undefined) => (v ? fmt.dateTime(v) : dash);
+const yesNo = (v: boolean | null | undefined) => (v == null ? dash : v ? "Yes" : "No");
+/**
+ * The document carries only the legacy `overrideNotches` (and the history rows' `notches`), signed
+ * the other way round from the canonical convention — fmt.notchMovement renders it as an undirected
+ * magnitude; the direction is read from the grade pair shown beside it.
+ */
+const notches = (n: number | null | undefined) => (n == null ? dash : fmt.notchMovement({ overrideNotches: n }));
 
 /** A history movement plus its position, so the table key is unique even on identical content. */
 type HistoryRow = CompanyRatingMovement & { _i: number };
-
-function movementKind(event: string): string {
-  if (event === "OVERRIDDEN") return "warn";
-  if (event === "CONFIRMED") return "ok";
-  return "info";
-}
 
 /* ─────────────────────────── print rendering ─────────────────────────── */
 
@@ -139,6 +138,7 @@ html,body{margin:0;padding:0;background:#eef1f5;color:#1a1f2b;font-size:12.5px;l
  border-radius:999px;border:1px solid}
 .chip.det{background:#e8f1fe;color:#1a5fbf;border-color:#c3ddf9}
 .chip.unch{background:#e9f8ef;color:#137a43;border-color:#bfe7cf}
+.chip.ns{background:#f3f4f6;color:#4b5563;border-color:#d1d5db}
 .gov .note{margin-top:10px;font-size:11px;color:#3a4453}
 h1{font-size:19px;margin:16px 0 4px}
 h2{font-size:14px;margin:20px 0 6px;padding-bottom:4px;border-bottom:1px solid #e3e8ef;page-break-after:avoid}
@@ -154,11 +154,26 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 @media print{.toolbar{display:none}body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;padding:0}}
 `;
 
-function kvTable(rows: [string, string][]): string {
-  return `<table class="kv"><tbody>${rows
-    .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`)
-    .join("")}</tbody></table>`;
+/** One print cell: a value, `n` right-aligns a figure, `th` makes it a header cell. */
+type PrintCell = { v: unknown; n?: boolean; th?: boolean };
+const pc = (v: unknown, n = false): PrintCell => ({ v, n });
+const ph = (v: unknown, n = false): PrintCell => ({ v, n, th: true });
+
+function printRow(cells: PrintCell[]): string {
+  return `<tr>${cells.map((c) => {
+    const tag = c.th ? "th" : "td";
+    return `<${tag}${c.n ? ' class="n"' : ""}>${esc(c.v)}</${tag}>`;
+  }).join("")}</tr>`;
 }
+
+/** The one table builder of the print document (a static HTML string for the print window). */
+function printTable(head: PrintCell[] | null, rows: PrintCell[][], cls?: string): string {
+  const thead = head ? `<thead>${printRow(head)}</thead>` : "";
+  const open = cls ? `<table class="${cls}">` : "<table>"; // ui-contract: allow raw-table — static HTML string composed for the print window, not React markup
+  return `${open}${thead}<tbody>${rows.map(printRow).join("")}</tbody></table>`;
+}
+
+const kvTable = (rows: [string, string][]) => printTable(null, rows.map(([k, v]) => [pc(k), pc(v)]), "kv");
 
 /** Compose the standalone, print-optimised document from the already-fetched payload. */
 function buildPrintHtml(r: CompanyRatingReport): string {
@@ -182,27 +197,27 @@ function buildPrintHtml(r: CompanyRatingReport): string {
   parts.push(r.obligor
     ? kvTable([
       ["Counterparty", `${r.obligor.counterpartyName ?? dash} (${r.obligor.counterpartyRef ?? dash})`],
-      ["Application", r.applicationReference],
+      ["Deal", r.applicationReference],
       ["Jurisdiction", r.obligor.jurisdiction ?? dash],
       ["Segment / sector", `${r.obligor.segment ?? dash} · ${r.obligor.sector ?? dash}`],
       ["Facility", `${r.obligor.facilityType ?? dash} · ${money(r.obligor.requestedAmount, ccy)} · ${r.obligor.tenorMonths} months`],
       ["Security", r.obligor.secured
         ? `${r.obligor.collateralType ?? "SECURED"} · ${money(r.obligor.collateralValue, ccy)}`
         : "UNSECURED"],
-      ["Spread confirmed", r.obligor.spreadConfirmed ? "Yes" : "No"],
+      ["Spread confirmed", yesNo(r.obligor.spreadConfirmed)],
     ])
     : `<div class="errbox">Obligor identity could not be read from origination-service.</div>`);
   parts.push(`</section>`);
 
   parts.push(`<section><h2>Rating of record</h2>`);
   parts.push(kvTable([
-    ["Final grade", r.rating.finalGrade],
+    ["Grade of record", r.rating.finalGrade],
     ["Model grade", r.rating.modelGrade],
     ["Model score", num(r.rating.modelScore, 2)],
-    ["PD", pct(r.rating.pd, 4)],
+    ["PD", pct(r.rating.pd, 2)],
     ["LGD", pct(r.rating.lgd, 2)],
     ["EAD", money(r.rating.ead, ccy)],
-    ["Investment grade", r.rating.investmentGrade ? "Yes" : "No"],
+    ["Investment grade", yesNo(r.rating.investmentGrade)],
     ["Grade source", r.rating.gradeSource ?? dash],
     ["Scorecard pack", r.rating.scorecardSource ?? dash],
     ["PD map / LGD map", `${r.rating.pdSource ?? dash} · ${r.rating.lgdSource ?? dash}`],
@@ -215,16 +230,17 @@ function buildPrintHtml(r: CompanyRatingReport): string {
   parts.push(`<section><h2>Scorecard factors</h2>`);
   if (r.scorecard) {
     parts.push(
-      `<table><thead><tr><th>Factor</th><th class="n">Value</th><th class="n">Score</th>` +
-      `<th class="n">Weight</th><th class="n">Contribution</th><th class="n">Share</th></tr></thead><tbody>` +
-      r.scorecard.factors.map((f) => `<tr><td>${esc(f.factor)}</td>` +
-        `<td class="n">${esc(num(f.value, 4))}</td><td class="n">${esc(num(f.score, 2))}</td>` +
-        `<td class="n">${esc(num(f.weight, 3))}</td><td class="n">${esc(num(f.contribution, 4))}</td>` +
-        `<td class="n">${esc(pct(f.contributionShare, 1))}</td></tr>`).join("") +
-      `<tr><th>Total</th><th class="n"></th><th class="n"></th>` +
-      `<th class="n">${esc(num(r.scorecard.weightTotal, 3))}</th>` +
-      `<th class="n">${esc(num(r.scorecard.contributionTotal, 4))}</th><th class="n"></th></tr>` +
-      `</tbody></table>` +
+      printTable(
+        [ph("Factor"), ph("Value", true), ph("Score", true), ph("Weight", true), ph("Contribution", true), ph("Share", true)],
+        [
+          ...r.scorecard.factors.map((f) => [
+            pc(f.factor), pc(num(f.value, 4), true), pc(num(f.score, 2), true), pc(num(f.weight, 3), true),
+            pc(num(f.contribution, 4), true), pc(pct(f.contributionShare, 1), true),
+          ]),
+          [ph("Total"), ph("", true), ph("", true), ph(num(r.scorecard.weightTotal, 3), true),
+            ph(num(r.scorecard.contributionTotal, 4), true), ph("", true)],
+        ],
+      ) +
       `<div class="${r.scorecard.internallyConsistent ? "" : "errbox"}">` +
       `Stored factor total ${esc(num(r.scorecard.totalScore, 4))} · variance ` +
       `${esc(num(r.scorecard.contributionVariance, 6))} · ` +
@@ -237,17 +253,16 @@ function buildPrintHtml(r: CompanyRatingReport): string {
 
   parts.push(`<section><h2>Override &amp; approval provenance</h2>`);
   parts.push(kvTable([
-    ["Overridden", r.provenance.overridden ? "Yes" : "No"],
-    ["Notches", r.provenance.overridden ? String(r.provenance.overrideNotches) : dash],
+    ["Overridden", yesNo(r.provenance.overridden)],
+    ["Notch movement", r.provenance.overridden ? notches(r.provenance.overrideNotches) : dash],
     ["Reason code", r.provenance.reasonCode ?? dash],
     ["Override note", r.provenance.overrideNote ?? dash],
     ["Overridden by", r.provenance.overriddenBy ?? dash],
-    ["Escalated", r.provenance.escalated ? "Yes" : "No"],
-    ["Approval required", r.provenance.approvalRequired == null
-      ? dash : (r.provenance.approvalRequired ? "Yes" : "No")],
-    ["Required authority", r.provenance.requiredAuthority ?? dash],
+    ["Escalated", yesNo(r.provenance.escalated)],
+    ["Approval required", yesNo(r.provenance.approvalRequired)],
+    ["Required authority", r.provenance.requiredAuthority ? authorityLabel(r.provenance.requiredAuthority) : dash],
     ["Approval status", r.provenance.approvalStatus],
-    ["Confirmed", r.provenance.confirmed ? "Yes" : "No"],
+    ["Confirmed", yesNo(r.provenance.confirmed)],
     ["Confirmed by", r.provenance.confirmedBy ?? dash],
     ["Confirmed at", when(r.provenance.confirmedAt)],
   ]));
@@ -274,7 +289,7 @@ function buildPrintHtml(r: CompanyRatingReport): string {
     ? kvTable([
       ["Recommended rate", pct(r.pricing.recommendedRate, 3)],
       ["RAROC vs hurdle", `${pct(r.pricing.raroc, 2)} vs ${pct(r.pricing.hurdleRaroc, 2)}`],
-      ["Below hurdle", r.pricing.belowHurdle ? "YES — escalation required" : "No"],
+      ["Hurdle", r.pricing.belowHurdle ? "Below hurdle" : "Meets hurdle"],
       ["Expected loss", money(r.pricing.expectedLoss, ccy)],
       ["Capital charge", money(r.pricing.capitalCharge, ccy)],
       ["Cost of funds / opex", `${money(r.pricing.costOfFundsAmount, ccy)} / ${money(r.pricing.opexAmount, ccy)}`],
@@ -283,17 +298,17 @@ function buildPrintHtml(r: CompanyRatingReport): string {
     : `<div class="warnbox">${esc(sectionOf(r, "pricing")?.detail ?? "No pricing result.")}</div>`);
   parts.push(`</section>`);
 
-  parts.push(`<section><h2>Peer positioning</h2>`);
+  parts.push(`<section><h2>Peer positioning (deterministic · advisory)</h2>`);
   if (r.peers) {
     parts.push(
       `<div>Cohort basis ${esc(r.peers.basis)} · ${r.peers.cohortSize} comparable booked exposure(s)</div>` +
-      `<table><thead><tr><th>Metric</th><th class="n">P25</th><th class="n">Median</th>` +
-      `<th class="n">P75</th><th class="n">Subject</th><th class="n">Percentile</th></tr></thead><tbody>` +
-      r.peers.metrics.map((m) => `<tr><td>${esc(m.label)}</td>` +
-        `<td class="n">${esc(num(m.p25, 4))}</td><td class="n">${esc(num(m.p50, 4))}</td>` +
-        `<td class="n">${esc(num(m.p75, 4))}</td><td class="n">${esc(num(m.subjectValue, 4))}</td>` +
-        `<td class="n">${esc(m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0))}</td></tr>`).join("") +
-      `</tbody></table>`,
+      printTable(
+        [ph("Metric"), ph("P25", true), ph("Median", true), ph("P75", true), ph("Subject", true), ph("Percentile", true)],
+        r.peers.metrics.map((m) => [
+          pc(m.label), pc(num(m.p25, 4), true), pc(num(m.p50, 4), true), pc(num(m.p75, 4), true),
+          pc(num(m.subjectValue, 4), true), pc(m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0), true),
+        ]),
+      ),
     );
   } else {
     const s = sectionOf(r, "peers");
@@ -305,15 +320,13 @@ function buildPrintHtml(r: CompanyRatingReport): string {
 
   parts.push(`<section><h2>Grade history</h2>`);
   if ((r.history ?? []).length > 0) {
-    parts.push(
-      `<table><thead><tr><th>When</th><th>Event</th><th>From → to</th><th class="n">Notches</th>` +
-      `<th>Reason</th><th>Actor</th></tr></thead><tbody>` +
-      (r.history ?? []).map((h) => `<tr><td>${esc(when(h.at))}</td><td>${esc(h.event)}</td>` +
-        `<td>${esc(h.fromGrade ?? dash)} → ${esc(h.toGrade ?? dash)}</td>` +
-        `<td class="n">${esc(h.notches ?? dash)}</td><td>${esc(h.reasonCode ?? dash)}</td>` +
-        `<td>${esc(h.actor ?? dash)} (${esc(h.actorType ?? dash)})</td></tr>`).join("") +
-      `</tbody></table>`,
-    );
+    parts.push(printTable(
+      [ph("When"), ph("Event"), ph("From → to"), ph("Notches", true), ph("Reason"), ph("Actor")],
+      (r.history ?? []).map((h) => [
+        pc(when(h.at)), pc(h.event), pc(`${h.fromGrade ?? dash} → ${h.toGrade ?? dash}`), pc(notches(h.notches), true),
+        pc(h.reasonCode ?? dash), pc(`${h.actor ?? dash} (${h.actorType ?? dash})`),
+      ]),
+    ));
   } else {
     const hs = sectionOf(r, "history");
     parts.push(`<div class="${hs?.status === "UNAVAILABLE" ? "errbox" : "warnbox"}">` +
@@ -321,6 +334,16 @@ function buildPrintHtml(r: CompanyRatingReport): string {
       (hs?.detail ? `: ${esc(hs.detail)}` : "") + `</div>`);
   }
   parts.push(`</section>`);
+
+  // The provenance line follows the response's own flag; it is never asserted.
+  const provenance = r.aiInvolved === false
+    ? `<span class="chip det">DETERMINISTIC &middot; ASSEMBLED</span>`
+    : r.aiInvolved === true
+      ? `<span class="chip ns">AI STEP INVOLVED &middot; SEE BASIS</span>`
+      : `<span class="chip ns">PROVENANCE NOT STATED</span>`;
+  const provenanceNote = r.aiInvolved === false
+    ? "the response states that no AI step contributed to this document"
+    : r.aiInvolved === true ? "the response states that an AI step was involved" : "the response does not state whether an AI step was involved";
 
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
@@ -337,115 +360,132 @@ function buildPrintHtml(r: CompanyRatingReport): string {
   humans where regulation demands &middot; deterministic figures throughout</div>
 </header>
 <section class="gov">
- <div class="chips"><span class="chip det">DETERMINISTIC &middot; ASSEMBLED</span>
-  <span class="chip unch">&#9679; GRADE / PD PRESERVED</span></div>
+ <div class="chips">${provenance}
+  <span class="chip unch">&#9679; OF RECORD &middot; UNCHANGED</span></div>
  <div class="note">${esc(r.basis)}<br/>
-  Generated ${esc(when(r.generatedAt))} by ${esc(r.generatedBy)} &middot; no AI step contributed to
-  this document and no authoritative figure was moved by producing it.</div>
+  Generated ${esc(when(r.generatedAt))} by ${esc(r.generatedBy)} &middot; ${esc(provenanceNote)}; producing it
+  moved no figure of record.</div>
 </section>
 ${parts.join("\n")}
 <footer class="docfoot">Rendered ${esc(new Date().toISOString())} &middot; Helix &middot; a faithful
- rendering of already-persisted authoritative figures — nothing recomputed, nothing changed.</footer>
+ rendering of already-persisted figures of record — nothing recomputed, nothing changed.</footer>
 </div>
 <script>setTimeout(function(){try{window.print();}catch(e){}},350);</script>
 </body></html>`;
 }
 
+/* ─────────────────────────── columns ─────────────────────────── */
+
+const FACTOR_COLS: Col<CompanyRatingFactor>[] = [
+  { key: "factor", header: "Factor", render: (f) => <span className="mono">{f.factor}</span> },
+  { key: "value", header: "Value", align: "right", render: (f) => num(f.value, 4), value: (f) => f.value },
+  { key: "score", header: "Band score", align: "right", render: (f) => num(f.score, 2), value: (f) => f.score },
+  { key: "weight", header: "Weight", align: "right", render: (f) => num(f.weight, 3), value: (f) => f.weight },
+  { key: "contribution", header: "Contribution", align: "right", render: (f) => num(f.contribution, 4), value: (f) => f.contribution },
+  {
+    key: "recomputed", header: "score × weight (server)", align: "right",
+    render: (f) => num(f.recomputedContribution, 4), value: (f) => f.recomputedContribution,
+  },
+  { key: "share", header: "Share of score", align: "right", render: (f) => pct(f.contributionShare, 1), value: (f) => f.contributionShare },
+];
+
+const PEER_COLS: Col<CompanyRatingPeerMetric>[] = [
+  { key: "label", header: "Metric" },
+  { key: "p25", header: "P25", align: "right", render: (m) => num(m.p25, 4), value: (m) => m.p25 },
+  { key: "p50", header: "Median", align: "right", render: (m) => num(m.p50, 4), value: (m) => m.p50 },
+  { key: "p75", header: "P75", align: "right", render: (m) => num(m.p75, 4), value: (m) => m.p75 },
+  { key: "count", header: "n", align: "right", value: (m) => m.count },
+  {
+    key: "subject", header: "This obligor", align: "right",
+    render: (m) => (m.subjectValue == null ? dash : <b>{num(m.subjectValue, 4)}</b>),
+    value: (m) => m.subjectValue ?? -1,
+  },
+  {
+    key: "percentile", header: "Percentile", align: "right",
+    render: (m) => (m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0)),
+    value: (m) => m.subjectPercentile ?? -1,
+  },
+];
+
+const HISTORY_COLS: Col<HistoryRow>[] = [
+  { key: "at", header: "When", nowrap: true, render: (h) => when(h.at), value: (h) => h.at ?? "" },
+  {
+    key: "event", header: "Event",
+    // OVERRIDDEN / SCORED are grade-event words, not workflow statuses: an override is the one event
+    // that moves the grade, so it reads warn; everything else takes the shared tone (neutral if unknown).
+    render: (h) => <StatusChip status={h.event} tone={h.event === "OVERRIDDEN" ? "warn" : h.event === "SCORED" ? "info" : undefined} />,
+    value: (h) => h.event,
+  },
+  {
+    key: "move", header: "Grade", nowrap: true,
+    render: (h) => <span className="mono">{h.fromGrade ?? dash} → {h.toGrade ?? dash}</span>,
+    value: (h) => `${h.fromGrade ?? ""}→${h.toGrade ?? ""}`,
+  },
+  { key: "notches", header: "Notches", align: "right", nowrap: true, render: (h) => notches(h.notches), value: (h) => Math.abs(h.notches ?? 0) },
+  { key: "reasonCode", header: "Reason", render: (h) => h.reasonCode ?? dash, value: (h) => h.reasonCode ?? "" },
+  {
+    key: "actor", header: "Actor", nowrap: true,
+    render: (h) => <span className="row gap-6">{h.actor ?? dash} <ActorTypeChip type={h.actorType} /></span>,
+    value: (h) => h.actor ?? "",
+  },
+  { key: "source", header: "Source", render: (h) => <span className="mono">{h.source}</span>, value: (h) => h.source },
+];
+
+type RollupRow = { k: string; v: string };
+const ROLLUP_COLS: Col<RollupRow>[] = [
+  { key: "k", header: "Field", render: (row) => <span className="mono">{row.k}</span> },
+  { key: "v", header: "Value (quoted)" },
+];
+
 /* ─────────────────────────── screen ─────────────────────────── */
 
 export default function CompanyRating() {
-  const { actor, notify, ref: ctxRef } = useApp();
-  const apps = useAsync(() => origination.list(), []);
-  const [ref, setRef] = useState<string>(ctxRef ?? "");
-
-  const reportAsync = useAsync<CompanyRatingReport | null>(
+  const { actor, notify } = useApp();
+  const { ref } = useDeal();
+  const q = useAsync<CompanyRatingReport | null>(
     () => (ref ? companyRating.get(ref, actor) : Promise.resolve(null)),
     [ref, actor],
   );
   // useAsync keeps the last successful payload across BOTH a failed reload and a dependency
   // change, so the reference must be matched explicitly: showing deal A's grade / PD / capital /
-  // pricing while the selector already says deal B would be a governance problem, and it is exactly
-  // what happens for the duration of the in-flight request if we only guard on `error`.
-  const loaded = reportAsync.error ? null : reportAsync.data;
+  // pricing while the Deal picker already says deal B would be a governance problem, and it is
+  // exactly what happens for the duration of the in-flight request if we only guard on `error`.
+  const loaded = q.error ? null : q.data;
   const r = loaded && loaded.applicationReference === ref ? loaded : null;
-  const ccy = r?.obligor?.currency ?? "";
 
-  const factorCols: Col<CompanyRatingFactor>[] = useMemo(() => [
-    { key: "factor", header: "Factor", render: (f) => <span className="mono">{f.factor}</span> },
-    { key: "value", header: "Value", align: "right", render: (f) => num(f.value, 4), value: (f) => f.value },
-    { key: "score", header: "Band score", align: "right", render: (f) => num(f.score, 2), value: (f) => f.score },
-    { key: "weight", header: "Weight", align: "right", render: (f) => num(f.weight, 3), value: (f) => f.weight },
-    {
-      key: "contribution", header: "Contribution", align: "right",
-      render: (f) => num(f.contribution, 4), value: (f) => f.contribution,
-    },
-    {
-      key: "recomputed", header: "score × weight", align: "right",
-      render: (f) => (
-        <span className="mono">
-          {num(f.recomputedContribution, 4)}
-          {Math.abs(f.recomputedContribution - f.contribution) > 1e-3 && " ⚠"}
-        </span>
-      ),
-      value: (f) => f.recomputedContribution,
-    },
-    {
-      key: "share", header: "Share of score", align: "right",
-      render: (f) => pct(f.contributionShare, 1), value: (f) => f.contributionShare,
-    },
-  ], []);
+  const handlePrint = () => {
+    if (r) printing.openHtmlWindow(buildPrintHtml(r), notify);
+  };
 
-  const peerCols: Col<CompanyRatingPeerMetric>[] = useMemo(() => [
-    { key: "label", header: "Metric" },
-    { key: "p25", header: "P25", align: "right", render: (m) => num(m.p25, 4), value: (m) => m.p25 },
-    { key: "p50", header: "Median", align: "right", render: (m) => num(m.p50, 4), value: (m) => m.p50 },
-    { key: "p75", header: "P75", align: "right", render: (m) => num(m.p75, 4), value: (m) => m.p75 },
-    { key: "count", header: "n", align: "right", value: (m) => m.count },
-    {
-      key: "subject", header: "This obligor", align: "right",
-      render: (m) => (m.subjectValue == null ? dash : <b>{num(m.subjectValue, 4)}</b>),
-      value: (m) => m.subjectValue ?? -1,
-    },
-    {
-      key: "percentile", header: "Percentile", align: "right",
-      render: (m) => (m.subjectPercentile == null ? dash : pct(m.subjectPercentile, 0)),
-      value: (m) => m.subjectPercentile ?? -1,
-    },
-  ], []);
+  return (
+    <div className="grid">
+      <PageHeader context="deal" lanes={["det"]}
+        actions={ref ? (
+          <>
+            <Button kind="subtle" onClick={q.reload}>Refresh</Button>
+            <Button kind="ghost" onClick={handlePrint} disabled={!r}>Print / Save as PDF</Button>
+          </>
+        ) : undefined} />
+      <RequireDeal title="Pick a rated deal"
+        sub="The rating document is assembled per deal. Choose a deal in the Deal picker above.">
+        {(dealRef, deal) => <DocumentBody reference={dealRef} deal={deal} q={q} r={r} />}
+      </RequireDeal>
+    </div>
+  );
+}
 
-  const historyCols: Col<HistoryRow>[] = useMemo(() => [
-    { key: "at", header: "When", render: (h) => when(h.at), value: (h) => h.at ?? "" },
-    {
-      key: "event", header: "Event",
-      render: (h) => <Badge kind={movementKind(h.event)}>{h.event}</Badge>, value: (h) => h.event,
-    },
-    {
-      key: "move", header: "Grade",
-      render: (h) => (
-        <span className="mono">{h.fromGrade ?? dash} → {h.toGrade ?? dash}</span>
-      ),
-      value: (h) => `${h.fromGrade ?? ""}→${h.toGrade ?? ""}`,
-    },
-    { key: "notches", header: "Notches", align: "right", render: (h) => (h.notches == null ? dash : String(h.notches)), value: (h) => h.notches ?? 0 },
-    { key: "reasonCode", header: "Reason", render: (h) => h.reasonCode ?? dash, value: (h) => h.reasonCode ?? "" },
-    {
-      key: "actor", header: "Actor",
-      render: (h) => <>{h.actor ?? dash} <Badge>{h.actorType ?? "?"}</Badge></>,
-      value: (h) => h.actor ?? "",
-    },
-    { key: "source", header: "Source", render: (h) => <span className="mono">{h.source}</span>, value: (h) => h.source },
-  ], []);
-
+function DocumentBody({ reference, deal, q, r }: {
+  reference: string; deal: any; q: AsyncResult<CompanyRatingReport | null>; r: CompanyRatingReport | null;
+}) {
   // Index-stamped so the React key is guaranteed unique: @CreationTimestamp is stored TRUNCATED,
   // so two scoring runs inside the same second yield two SCORED steps identical in timestamp, event
   // and model grade — a purely content-derived key would collide.
-  const historyRows: HistoryRow[] = useMemo(
-    () => (r?.history ?? []).map((h, i) => ({ ...h, _i: i })), [r]);
+  const historyRows: HistoryRow[] = useMemo(() => (r?.history ?? []).map((h, i) => ({ ...h, _i: i })), [r]);
 
   const rollupRows = useMemo(() => {
     const raw = r?.obligorRollup;
-    if (!raw) return [] as { k: string; v: string }[];
-    const flat: { k: string; v: string }[] = [];
+    if (!raw) return [] as RollupRow[];
+    const flat: RollupRow[] = [];
     Object.entries(raw).forEach(([k, v]) => {
       if (v == null) return;
       if (typeof v === "object") {
@@ -460,344 +500,231 @@ export default function CompanyRating() {
     return flat;
   }, [r]);
 
-  const handlePrint = () => {
-    if (!r) return;
-    printing.openHtmlWindow(buildPrintHtml(r), notify);
-  };
+  if (q.error) {
+    if (q.errorStatus === 404) {
+      return (
+        <EmptyState glyph="◴" title={`${reference} is not rated yet`}
+          sub="The rating document is assembled from the rating of record. Rate the deal on Risk Lab first."
+          action={<NavLink to="risklab" kind="button">Open Risk Lab →</NavLink>} />
+      );
+    }
+    return <ErrorState what="the rating document" error={q.error} status={q.errorStatus} onRetry={q.reload} />;
+  }
+  if (!r) return <LoadingState label="Assembling the rating document" rows={4} />;
+
+  const ccy = r.obligor?.currency ?? deal?.currency ?? "";
+  const p = r.provenance;
 
   return (
-    <div className="grid">
-      <Card
-        title="Company Rating — the obligor rating document"
-        sub="Identity · the authoritative grade with PD/LGD/EAD · the scorecard factors that produced it · who overrode and who signed · capital · pricing · peer positioning · grade history. ASSEMBLED, never recomputed: every figure is quoted verbatim from an authoritative row, and running the report moves nothing."
-        right={
-          <div className="gov-chips">
-            <DeterministicBadge label="DETERMINISTIC · ASSEMBLED" />
-            <Unchanged label="GRADE / PD PRESERVED" />
-          </div>
-        }
-      >
-        <div className="grid cols-2" style={{ alignItems: "end" }}>
-          <Field label="Application" hint="the deal whose rating document to assemble">
-            <Select
-              value={ref}
-              onChange={setRef}
-              placeholder="— select a deal —"
-              options={(apps.data ?? []).map((a: any) => ({
-                code: a.reference, label: `${a.reference} · ${a.counterpartyName} · ${a.status}`,
-              }))}
-              ariaLabel="Application"
-            />
-          </Field>
-          <div className="btnrow">
-            <Button kind="subtle" onClick={() => reportAsync.reload()} disabled={!ref}>Refresh</Button>
-            <Button kind="ghost" onClick={handlePrint} disabled={!r}>Print / Save as PDF</Button>
-          </div>
-        </div>
-        <div className="inline" style={{ gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-          <span className="muted" style={{ fontSize: 12 }}>
-            Read-only · requires a report-run role
-            <InfoDot
-              title="Why a named actor is required"
-              text={
-                <>
-                  The run is stamped into the append-only audit trail
-                  (<span className="mono">COMPANY_RATING_REPORT_GENERATED</span>), so an anonymous
-                  read of a credit document would be unattributable. The same
-                  <span className="mono"> report-run</span> role that gates the ad-hoc report builder
-                  and the transition matrix gates this document.
-                </>
-              }
-            />
-          </span>
-          {r && <span className="muted" style={{ fontSize: 12 }}>Generated {when(r.generatedAt)} by {r.generatedBy}</span>}
+    <>
+      <Card title="Document completeness"
+        sub="Each section reports its own status, so a degraded upstream is visible rather than rendering as absent data."
+        right={<ProvenanceBadge modelDrafted={r.aiInvolved} engineLabel="DETERMINISTIC · ASSEMBLED" aiLabel="AI STEP INVOLVED" />}>
+        <Completeness sections={r.sections} />
+        <div className="small muted mt-8">{r.basis}</div>
+        <div className="small muted mt-4">
+          Generated {when(r.generatedAt)} by {r.generatedBy} · read-only; the run is stamped into the audit
+          trail, so it requires a report-run role.
         </div>
       </Card>
 
-      {!ref && (
-        <Card>
-          <EmptyState
-            title="Select a deal"
-            sub="The company rating document is per-obligor. Pick an application that has been rated."
-          />
-        </Card>
-      )}
+      <Card title="Rating of record"
+        sub="Quoted verbatim from the stored rating — the document never recomputes it."
+        right={<DeterministicBadge label="OF RECORD" />}>
+        <SectionNotice section={sectionOf(r, "rating")} />
+        <StatGrid>
+          <Stat label="Grade of record" value={<GradeBadge grade={r.rating.finalGrade} />}
+            delta={r.rating.investmentGrade ? "investment grade" : "sub-investment grade"} />
+          <Stat label="Model grade" value={<GradeBadge grade={r.rating.modelGrade} />}
+            delta={`score ${num(r.rating.modelScore, 1)}`} />
+          <Stat label="PD" value={pct(r.rating.pd, 2)} />
+          <Stat label="LGD" value={pct(r.rating.lgd, 2)} />
+          <Stat label="EAD" value={money(r.rating.ead, ccy)} />
+        </StatGrid>
+        <div className="mt-12">
+          <KeyValue items={[
+            ["Grade source", r.rating.gradeSource ?? dash],
+            ["Scorecard pack", <span className="mono">{r.rating.scorecardSource ?? dash}</span>],
+            ["PD map · LGD map", <span className="mono">{r.rating.pdSource ?? dash} · {r.rating.lgdSource ?? dash}</span>],
+            ["Philosophy", r.rating.philosophy ?? dash],
+            ["Rated at", when(r.rating.ratedAt)],
+            ["Scoring runs", String(r.rating.scoringRuns)],
+          ]} />
+        </div>
+        <div className="row mt-12">
+          <NavLink to="risklab" opts={{ focus: "tab:rating" }}>Rating on Risk Lab →</NavLink>
+          <NavLink to="ratingtransitions">Rating Transitions →</NavLink>
+        </div>
+      </Card>
 
-      {reportAsync.loading && <div className="loading">Assembling the rating document…</div>}
-      {reportAsync.error && <div className="alert err">{reportAsync.error}</div>}
+      <RatingValidityPanel reference={reference} confirmer={p.confirmedBy} readOnly />
 
-      {r && (
-        <>
-          <Card title="Document completeness" sub="Each section reports its own status, so a degraded upstream is visible rather than rendering as absent data.">
-            <DegradedBanner sections={r.sections} />
-            <div className="muted" style={{ fontSize: 12 }}>{r.basis}</div>
-          </Card>
-
-          <div className="grid cols-4">
-            <Stat label="Final grade" value={<GradeBadge grade={r.rating.finalGrade} />}
-              delta={r.rating.investmentGrade ? "investment grade" : "sub-investment grade"}
-              tone={r.rating.investmentGrade ? "var(--ok)" : "var(--bad)"} />
-            <Stat label="Model grade" value={r.rating.modelGrade}
-              delta={`score ${num(r.rating.modelScore, 1)} · ${r.rating.gradeSource ?? dash}`} />
-            <Stat label="PD" value={pct(r.rating.pd, 4)} delta={r.rating.pdSource ?? dash} />
-            <Stat label="LGD" value={pct(r.rating.lgd, 2)} delta={r.rating.lgdSource ?? dash} />
-            <Stat label="EAD" value={money(r.rating.ead, ccy)} delta={`${r.rating.scoringRuns} scoring run(s)`} />
-          </div>
-
-          <Card title="Obligor" sub="Identity and deal envelope, quoted from the origination credit-inputs snapshot.">
-            <SectionNotice section={sectionOf(r, "obligor")} />
-            {r.obligor && (
-              <div className="grid cols-2">
-                <div className="kv">
-                  <div className="k">Counterparty</div>
-                  <div className="v">{r.obligor.counterpartyName ?? dash}</div>
-                  <div className="k">Reference</div>
-                  <div className="v mono">{r.obligor.counterpartyRef ?? dash}</div>
-                  <div className="k">Application</div>
-                  <div className="v mono">{r.applicationReference}</div>
-                  <div className="k">Jurisdiction</div>
-                  <div className="v">{r.obligor.jurisdiction ?? dash}</div>
-                  <div className="k">Segment</div>
-                  <div className="v">{r.obligor.segment ?? dash}</div>
-                  <div className="k">Sector</div>
-                  <div className="v">{r.obligor.sector ?? dash}</div>
-                </div>
-                <div className="kv">
-                  <div className="k">Facility type</div>
-                  <div className="v">{r.obligor.facilityType ?? dash}</div>
-                  <div className="k">Requested</div>
-                  <div className="v">{money(r.obligor.requestedAmount, ccy)}</div>
-                  <div className="k">Tenor</div>
-                  <div className="v">{r.obligor.tenorMonths} months</div>
-                  <div className="k">Security</div>
-                  <div className="v">{r.obligor.secured ? (r.obligor.collateralType ?? "SECURED") : "UNSECURED"}</div>
-                  <div className="k">Collateral value</div>
-                  <div className="v">{money(r.obligor.collateralValue, ccy)}</div>
-                  <div className="k">Spread confirmed</div>
-                  <div className="v">
-                    <Badge kind={r.obligor.spreadConfirmed ? "ok" : "warn"}>
-                      {r.obligor.spreadConfirmed ? "confirmed" : "not confirmed"}
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-            )}
-          </Card>
-
-          <Card
-            title="Scorecard factor breakdown"
-            sub="The deterministic factors that produced the model grade. score × weight is recomputed here only to evidence that the stored contribution is internally consistent — it never replaces it."
-            right={
-              r.scorecard
-                ? <Badge kind={r.scorecard.internallyConsistent ? "ok" : "bad"}>
-                    {r.scorecard.internallyConsistent ? "internally consistent" : "INCONSISTENT"}
-                  </Badge>
-                : undefined
-            }
-          >
-            <SectionNotice section={sectionOf(r, "scorecard")} />
-            {r.scorecard && (
-              <>
-                <div className="grid cols-4">
-                  <Stat label="Stored factor total" value={num(r.scorecard.totalScore, 4)}
-                    delta="scoreBreakdown.totalScore" />
-                  <Stat label="Sum of contributions" value={num(r.scorecard.contributionTotal, 4)}
-                    delta={`variance ${num(r.scorecard.contributionVariance, 6)}`} />
-                  <Stat label="Sum of weights" value={num(r.scorecard.weightTotal, 3)} delta="should be 1.000" />
-                  <Stat label="Factors" value={String(r.scorecard.factors.length)}
-                    delta={r.rating.scorecardSource ?? dash} />
-                </div>
-                <div style={{ overflowX: "auto" }}>
-                  <DataTable
-                    id="companyrating-factors"
-                    columns={factorCols}
-                    rows={r.scorecard.factors}
-                    rowKey={(f) => f.factor}
-                    initialPageSize={25}
-                    empty="No factors in the stored breakdown."
-                  />
-                </div>
-                {Object.keys(r.scorecard.quantitativeSource ?? {}).length > 0 && (
-                  <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-                    Quantitative source: {String(r.scorecard.quantitativeSource.template ?? dash)}
-                    {" · "}
-                    {String(r.scorecard.quantitativeSource.note ?? "")}
-                  </div>
-                )}
-              </>
-            )}
-          </Card>
-
-          <Card
-            title="Override & approval provenance"
-            sub="Who moved the grade, by how many notches, on what reason code — and the named human who signed it at the routed authority."
-            right={
-              <div className="gov-chips">
-                <Badge kind={r.provenance.overridden ? "warn" : "ok"}>
-                  {r.provenance.overridden ? "OVERRIDDEN" : "no override"}
-                </Badge>
-                <Badge kind={r.provenance.confirmed ? "ok" : "warn"}>
-                  {r.provenance.confirmed ? "CONFIRMED" : "not confirmed"}
-                </Badge>
-              </div>
-            }
-          >
-            <div className="grid cols-2">
-              <div className="kv">
-                <div className="k">Overridden</div>
-                <div className="v">{r.provenance.overridden ? "Yes" : "No"}</div>
-                <div className="k">Signed notches</div>
-                <div className="v">{r.provenance.overridden ? r.provenance.overrideNotches : dash}</div>
-                <div className="k">Reason code</div>
-                <div className="v">{r.provenance.reasonCode ?? dash}</div>
-                <div className="k">Override note</div>
-                <div className="v">{r.provenance.overrideNote ?? dash}</div>
-                <div className="k">Overridden by</div>
-                <div className="v">{r.provenance.overriddenBy ?? dash}</div>
-                <div className="k">Escalated</div>
-                <div className="v">{r.provenance.escalated ? "Yes" : "No"}</div>
-              </div>
-              <div className="kv">
-                <div className="k">Approval required</div>
-                <div className="v">
-                  {r.provenance.approvalRequired == null ? dash : (r.provenance.approvalRequired ? "Yes" : "No")}
-                </div>
-                <div className="k">Required authority</div>
-                <div className="v">{r.provenance.requiredAuthority ?? dash}</div>
-                <div className="k">Approval status</div>
-                <div className="v">{r.provenance.approvalStatus}</div>
-                <div className="k">Confirmed by</div>
-                <div className="v">{r.provenance.confirmedBy ?? dash}</div>
-                <div className="k">Confirmed at</div>
-                <div className="v">{when(r.provenance.confirmedAt)}</div>
-              </div>
+      <Card title="Scorecard factor breakdown"
+        sub="The deterministic factors that produced the model grade. score × weight is the server's recompute, shown only to evidence that the stored contribution is internally consistent — it never replaces it."
+        right={r.scorecard ? (
+          <span className="row gap-6">
+            <DeterministicBadge label="FACTORS · DETERMINISTIC" />
+            {/* the server's own internallyConsistent flag — not a browser check */}
+            <StatusChip status={r.scorecard.internallyConsistent ? "CONSISTENT" : "INCONSISTENT"}
+              tone={r.scorecard.internallyConsistent ? "ok" : "bad"}
+              label={r.scorecard.internallyConsistent ? "INTERNALLY CONSISTENT" : "INCONSISTENT"} />
+          </span>
+        ) : undefined}>
+        <SectionNotice section={sectionOf(r, "scorecard")} />
+        {r.scorecard && (
+          <>
+            <StatGrid>
+              <Stat label="Stored factor total" value={num(r.scorecard.totalScore, 4)} />
+              <Stat label="Sum of contributions" value={num(r.scorecard.contributionTotal, 4)}
+                delta={`variance ${num(r.scorecard.contributionVariance, 6)}`} />
+              <Stat label="Sum of weights" value={num(r.scorecard.weightTotal, 3)} />
+              <Stat label="Factors" value={String(r.scorecard.factors.length)} />
+            </StatGrid>
+            <div className="mt-12">
+              <DataTable minimal id="companyrating-factors" columns={FACTOR_COLS} rows={r.scorecard.factors}
+                rowKey={(f) => f.factor} empty="No factors in the stored breakdown." />
             </div>
-          </Card>
-
-          <Card title="Capital & RWA" sub="Deterministic capital of record with its rule-pack provenance.">
-            <SectionNotice section={sectionOf(r, "capital")} />
-            {r.capital && (
-              <>
-                <div className="grid cols-4">
-                  <Stat label="RWA" value={money(r.capital.rwa, ccy)}
-                    delta={`density ${pct(r.capital.rwaDensity, 2)}`} />
-                  <Stat label="Capital required" value={money(r.capital.capitalRequired, ccy)}
-                    delta={`ratio ${pct(r.capital.capitalRatio, 2)}`} />
-                  <Stat label="Applied risk weight" value={pct(r.capital.appliedRiskWeight, 2)}
-                    delta={`base ${pct(r.capital.baseRiskWeight, 2)}`} />
-                  <Stat label="Exposure class" value={r.capital.exposureClass ?? dash}
-                    delta={r.capital.jurisdiction ?? dash} />
-                </div>
-                <div className="kv" style={{ marginTop: 10 }}>
-                  <div className="k">EAD</div>
-                  <div className="v">{money(r.capital.ead, ccy)}</div>
-                  <div className="k">Secured / unsecured portion</div>
-                  <div className="v">
-                    {money(r.capital.securedPortion, ccy)} / {money(r.capital.unsecuredPortion, ccy)}
-                  </div>
-                  <div className="k">Collateral haircut</div>
-                  <div className="v">{pct(r.capital.collateralHaircut, 2)}</div>
-                  <div className="k">Rule packs</div>
-                  <div className="v mono">{r.capital.capitalPack ?? dash} · {r.capital.ecraPack ?? dash}</div>
-                  <div className="k">Computed at</div>
-                  <div className="v">{when(r.capital.computedAt)}</div>
-                </div>
-              </>
-            )}
-          </Card>
-
-          <Card title="RAROC pricing of record"
-            sub="The authoritative risk-adjusted price. Quoted, not re-derived — the pricing of record is untouched by this report."
-            right={r.pricing
-              ? <Badge kind={r.pricing.belowHurdle ? "bad" : "ok"}>
-                  {r.pricing.belowHurdle ? "BELOW HURDLE" : "clears hurdle"}
-                </Badge>
-              : undefined}
-          >
-            <SectionNotice section={sectionOf(r, "pricing")} />
-            {r.pricing && (
-              <>
-                <div className="grid cols-4">
-                  <Stat label="Recommended rate" value={pct(r.pricing.recommendedRate, 3)} />
-                  <Stat label="RAROC" value={pct(r.pricing.raroc, 2)}
-                    delta={`hurdle ${pct(r.pricing.hurdleRaroc, 2)}`}
-                    tone={r.pricing.belowHurdle ? "var(--bad)" : "var(--ok)"} />
-                  <Stat label="Expected loss" value={money(r.pricing.expectedLoss, ccy)} />
-                  <Stat label="Capital charge" value={money(r.pricing.capitalCharge, ccy)} />
-                </div>
-                <div className="kv" style={{ marginTop: 10 }}>
-                  <div className="k">Cost of funds / opex</div>
-                  <div className="v">
-                    {money(r.pricing.costOfFundsAmount, ccy)} / {money(r.pricing.opexAmount, ccy)}
-                  </div>
-                  <div className="k">EAD used</div>
-                  <div className="v">{money(r.pricing.ead, ccy)}</div>
-                  <div className="k">Computed at</div>
-                  <div className="v">{when(r.pricing.computedAt)}</div>
-                </div>
-              </>
-            )}
-          </Card>
-
-          <Card
-            title="Peer positioning"
-            sub="Deterministic percentiles over comparable BOOKED exposures. Advisory statistics — never a figure of record."
-            right={r.peers ? <Badge kind="info">{r.peers.basis} · n={r.peers.cohortSize}</Badge> : undefined}
-          >
-            <SectionNotice section={sectionOf(r, "peers")} />
-            {r.peers && (
-              <div style={{ overflowX: "auto" }}>
-                <DataTable
-                  id="companyrating-peers"
-                  columns={peerCols}
-                  rows={r.peers.metrics}
-                  rowKey={(m) => m.metric}
-                  initialPageSize={25}
-                  empty="No metrics in the cohort."
-                />
-                {r.peers.note && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>{r.peers.note}</div>}
+            {Object.keys(r.scorecard.quantitativeSource ?? {}).length > 0 && (
+              <div className="small muted mt-8">
+                Quantitative source: {String(r.scorecard.quantitativeSource.template ?? dash)}
+                {r.scorecard.quantitativeSource.note ? <> · {String(r.scorecard.quantitativeSource.note)}</> : null}
               </div>
             )}
-          </Card>
+          </>
+        )}
+      </Card>
 
-          <Card title="Obligor rollup (Customer-360)"
-            sub="The booked-exposure rollup for this obligor. Absent until the deal is booked — reported explicitly, not as an empty panel.">
-            <SectionNotice section={sectionOf(r, "obligorRollup")} />
-            {rollupRows.length > 0 && (
-              <div style={{ overflowX: "auto" }}>
-                <DataTable
-                  id="companyrating-rollup"
-                  columns={[
-                    { key: "k", header: "Field", render: (row: { k: string; v: string }) => <span className="mono">{row.k}</span> },
-                    { key: "v", header: "Value" },
-                  ]}
-                  rows={rollupRows}
-                  rowKey={(row) => row.k}
-                  initialPageSize={25}
-                  empty="Nothing in the rollup."
-                />
-              </div>
-            )}
-          </Card>
+      <Card title="Override & approval provenance"
+        sub="Who moved the grade, on what reason code — and the named human who signed it at the routed authority. The override gate itself lives on Risk Lab."
+        right={
+          <span className="row gap-6">
+            {/* OVERRIDDEN is a grade-event word, not a workflow status: it moved the grade, so it reads warn */}
+            {p.overridden ? <StatusChip status="OVERRIDDEN" tone="warn" /> : <StatusChip status="NONE" label="NO OVERRIDE" />}
+            <StatusChip status={p.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} label={p.confirmed ? undefined : "NOT CONFIRMED"} />
+          </span>
+        }>
+        <SectionNotice section={sectionOf(r, "provenance")} />
+        <div className="grid cols-2">
+          <KeyValue keyPrefix="ovr" items={[
+            ["Overridden", yesNo(p.overridden)],
+            ["Notch movement", p.overridden ? <span className="num">{notches(p.overrideNotches)}</span> : dash],
+            ["Reason code", p.reasonCode ?? dash],
+            ["Override note", p.overrideNote ?? dash],
+            ["Overridden by", p.overriddenBy ?? dash],
+            ["Escalated", yesNo(p.escalated)],
+          ]} />
+          <KeyValue keyPrefix="apr" items={[
+            ["Approval required", yesNo(p.approvalRequired)],
+            ["Required authority", p.requiredAuthority ? authorityLabel(p.requiredAuthority) : dash],
+            ["Approval status", <StatusChip status={p.approvalStatus} />],
+            ["Confirmed by", p.confirmedBy ?? dash],
+            ["Confirmed at", when(p.confirmedAt)],
+          ]} />
+        </div>
+        <div className="row mt-12">
+          <NavLink to="risklab" opts={{ focus: "tab:override" }}>Override on Risk Lab →</NavLink>
+        </div>
+      </Card>
 
-          <Card title="Grade history"
-            sub="Every scoring run merged with the append-only grade events (proposed / overridden / confirmed) and their named actors — oldest first.">
-            <SectionNotice section={sectionOf(r, "history")} />
-            {historyRows.length > 0 && (
-              <div style={{ overflowX: "auto" }}>
-                <DataTable
-                  id="companyrating-history"
-                  columns={historyCols}
-                  rows={historyRows}
-                  rowKey={(h) => String(h._i)}
-                  initialPageSize={25}
-                  empty="No grade movements recorded."
-                />
-              </div>
-            )}
-          </Card>
-        </>
-      )}
-    </div>
+      <Card title="Capital & RWA"
+        sub="The capital of record with its rule-pack provenance, and — beside it — what the ECRA pack would consume from the accepted external ratings."
+        right={<DeterministicBadge label="OF RECORD" />}>
+        <SectionNotice section={sectionOf(r, "capital")} />
+        {r.capital && (
+          <>
+            <StatGrid>
+              <Stat label="RWA" value={money(r.capital.rwa, ccy)} delta={`density ${pct(r.capital.rwaDensity, 2)}`} />
+              <Stat label="Capital required" value={money(r.capital.capitalRequired, ccy)}
+                delta={`ratio ${pct(r.capital.capitalRatio, 2)}`} />
+              <Stat label="Applied risk weight" value={pct(r.capital.appliedRiskWeight, 2)}
+                delta={`base ${pct(r.capital.baseRiskWeight, 2)}`} />
+            </StatGrid>
+            <div className="mt-12">
+              <KeyValue keyPrefix="cap" items={[
+                ["Exposure class", r.capital.exposureClass ?? dash],
+                ["Jurisdiction", r.capital.jurisdiction ?? dash],
+                ["EAD", money(r.capital.ead, ccy)],
+                ["Secured / unsecured portion", `${money(r.capital.securedPortion, ccy)} / ${money(r.capital.unsecuredPortion, ccy)}`],
+                ["Collateral haircut", pct(r.capital.collateralHaircut, 2)],
+                ["Rule packs", <span className="mono">{r.capital.capitalPack ?? dash} · {r.capital.ecraPack ?? dash}</span>],
+                ["Computed at", when(r.capital.computedAt)],
+              ]} />
+            </div>
+          </>
+        )}
+        <div className="mt-12">
+          <EcraReadout counterpartyRef={r.obligor?.counterpartyRef ?? deal?.counterpartyRef} capital={r.capital} currency={ccy} />
+        </div>
+      </Card>
+
+      <Card title="RAROC pricing of record"
+        sub="The risk-adjusted price of record. Quoted, not re-derived — producing this document leaves it untouched."
+        right={r.pricing ? (
+          <span className="row gap-6">
+            <DeterministicBadge label="OF RECORD" />
+            <StatusChip status={r.pricing.belowHurdle ? "BELOW_HURDLE" : "MEETS_HURDLE"} />
+          </span>
+        ) : undefined}>
+        <SectionNotice section={sectionOf(r, "pricing")} />
+        {r.pricing && (
+          <>
+            <StatGrid>
+              <Stat label="Recommended rate" value={pct(r.pricing.recommendedRate, 3)} />
+              <Stat label="RAROC" value={pct(r.pricing.raroc, 2)} delta={`hurdle ${pct(r.pricing.hurdleRaroc, 2)}`}
+                tone={r.pricing.belowHurdle ? "bad" : "ok"} />
+              <Stat label="Expected loss" value={money(r.pricing.expectedLoss, ccy)} />
+              <Stat label="Capital charge" value={money(r.pricing.capitalCharge, ccy)} />
+            </StatGrid>
+            <div className="mt-12">
+              <KeyValue keyPrefix="prc" items={[
+                ["Cost of funds / opex", `${money(r.pricing.costOfFundsAmount, ccy)} / ${money(r.pricing.opexAmount, ccy)}`],
+                ["EAD used", money(r.pricing.ead, ccy)],
+                ["Computed at", when(r.pricing.computedAt)],
+              ]} />
+            </div>
+          </>
+        )}
+        <div className="row mt-12">
+          <NavLink to="pricinglab">Pricing Lab →</NavLink>
+        </div>
+      </Card>
+
+      <Card title="Peer positioning"
+        sub="Percentiles over comparable BOOKED exposures. Advisory statistics — never a figure of record."
+        right={
+          <span className="row gap-6">
+            <DeterministicBadge label="DETERMINISTIC · ADVISORY" />
+            {r.peers && <span className="badge neutral nowrap">{r.peers.basis} · n={r.peers.cohortSize}</span>}
+          </span>
+        }>
+        <SectionNotice section={sectionOf(r, "peers")} />
+        {r.peers && (
+          <>
+            <DataTable minimal id="companyrating-peers" columns={PEER_COLS} rows={r.peers.metrics}
+              rowKey={(m) => m.metric} empty="No metrics in the cohort." />
+            {r.peers.note && <div className="small muted mt-8">{r.peers.note}</div>}
+          </>
+        )}
+      </Card>
+
+      <Card title="Obligor rollup"
+        sub="The booked-exposure rollup for this obligor, quoted field by field. Absent until the deal is booked — reported explicitly, not as an empty panel."
+        right={<NavLink to="customer360">Customer-360 →</NavLink>}>
+        <SectionNotice section={sectionOf(r, "obligorRollup")} />
+        {rollupRows.length > 0 && (
+          <DataTable id="companyrating-rollup" columns={ROLLUP_COLS} rows={rollupRows}
+            rowKey={(row) => row.k} initialPageSize={25} empty="Nothing in the rollup." />
+        )}
+      </Card>
+
+      <Card title="Grade history"
+        sub="Every scoring run merged with the append-only grade events (proposed / overridden / confirmed) and their named actors — oldest first.">
+        <SectionNotice section={sectionOf(r, "history")} />
+        {r.history && (
+          <DataTable id="companyrating-history" columns={HISTORY_COLS} rows={historyRows}
+            rowKey={(h) => String(h._i)} initialPageSize={25} empty="No grade movements recorded." />
+        )}
+      </Card>
+    </>
   );
 }
