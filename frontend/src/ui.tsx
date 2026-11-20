@@ -348,13 +348,22 @@ export function SourceBadge({ source, simulated, asOf, label }: {
   );
 }
 
-/** Actor type chip for audit / timeline rows: HUMAN → human lane, AI → AI lane, else neutral. */
+/**
+ * Actor type chip for audit / timeline rows: HUMAN → human lane, AI → AI lane, else neutral. It
+ * states the RECORD's own actorType (who acted), not a gate, so it carries its own titles; every
+ * chip is marked data-chip="actor-type" — the contract sweep's provider=none check (P9) allow-lists
+ * the AI chip by that marker, never by its text, so a bare <AiBadge label="AI"/> is still caught.
+ */
 export function ActorTypeChip({ type }: { type?: string | null }) {
   const t = String(type ?? "").toUpperCase();
-  if (t === "HUMAN") return <HumanBadge label="HUMAN" />;
-  // ui-contract: allow ai-badge — the audit row's own actorType says AI
-  if (t === "AI") return <AiBadge label="AI" />;
-  return <span className="badge neutral">{t || "UNKNOWN"}</span>;
+  if (t === "HUMAN") {
+    return <span className="gov-badge human" data-lane="human" data-chip="actor-type" title="A named human performed this act"><span className="gdot" aria-hidden="true" />HUMAN</span>;
+  }
+  if (t === "AI") {
+    // The audit row's own actorType says AI — a recorded fact about that act, not a claim about this screen.
+    return <span className="gov-badge ai" data-lane="ai" data-chip="actor-type" title="An AI capability performed this act (advisory)"><span className="gdot" aria-hidden="true" />AI</span>;
+  }
+  return <span className="badge neutral" data-chip="actor-type">{t || "UNKNOWN"}</span>;
 }
 
 /** Built-in fallback output — no model was called (contract §4.4). */

@@ -10,20 +10,29 @@
  *     → $E2E_FIXTURES (default <os tmp>/helix-contract-fixtures.json)
  *
  * What it creates (all named "UI Contract Fixture …", so they are recognisable on a shared stack):
- *   usd          a USD counterparty + USD deal (spread confirmed, rated + confirmed), its facility
- *                and its limit tree (a USD limit node)
+ *   usd          a USD counterparty + USD deal taken through the WHOLE pre-sanction path in order —
+ *                spread confirmed, rated + confirmed, capital, pricing, routed per DoA, APPROVED by
+ *                a second human holding the routed authority (cro; the router is credit.ops) and
+ *                marked APPROVED — then its facility and its limit tree (a USD limit node). The
+ *                deal is asserted isSanctionedDeal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED),
+ *                so CAD, Disbursement and Drawing Power — which refuse any other deal — have a USD
+ *                subject. usd.status / usd.sanctioned / usd.decision record it.
  *   projection   that deal's projection, CONFIRMED by a second human
- *   collections  a released drawdown on it, an OPEN collections case and a PROPOSED write-off
- *                (proposer collections.head — a different human must decide)
+ *   collections  a released drawdown on the APPROVED deal, an OPEN collections case and a PROPOSED
+ *                write-off (proposer collections.head — a different human must decide)
  *   reclass      a PENDING segment reclassification on the fixture counterparty (proposer rm.user)
  *   masters      a PENDING CP_MASTER (recordKey UICONTRACTFX, its own facility type) and a PENDING
  *                AI_GOVERNANCE record that proposes enabled:true — approving it changes nothing
- *   ratingReview the counts of one rating-review sweep (SYSTEM, idempotent)
+ *   ratingReview ONLY with --sweep: the counts of one rating-review sweep. It is book-wide and
+ *                state-changing on a shared stack (it refreshes / withdraws review items across every
+ *                deal), so it is opt-in; --no-sweep is accepted and is the default.
  *   sampleRef    the first sanctioned deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED)
  *
- * Idempotent: if the JSON file already names a fixture deal that still exists, it is reused
- * (pass --force to build a fresh set). Each step is independent and reports its own failure; the
- * file records what succeeded so a unit can see exactly which subject is missing.
+ * Idempotent: if the JSON file already names a fixture deal that still exists it is reused (pass
+ * --force to build a fresh set). A reused deal that is NOT sanctioned (a set written before the
+ * deal was taken through approval) is REPAIRED in place — priced, routed and approved — rather than
+ * another deal being created. Each step is independent and reports its own failure; the file records
+ * what succeeded so a unit can see exactly which subject is missing.
  */
 import fs from "fs";
 import os from "os";
@@ -32,6 +41,8 @@ import { GW, gw } from "./e2e_common.mjs";
 
 const OUT = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
 const FORCE = process.argv.includes("--force");
+// Book-wide and state-changing on a shared stack → opt-in (critic follow-up). --no-sweep is the default.
+const SWEEP = process.argv.includes("--sweep") && !process.argv.includes("--no-sweep");
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
 const stamp = Date.now().toString(36).toUpperCase();
 
@@ -49,6 +60,56 @@ const SPREAD = (ccy) => ({ periods: [{ label: "FY2025", gaap: "IFRS", currency: 
   CASH: line(0.5e8), CURRENT_LIABILITIES: line(1.3e8), SHORT_TERM_DEBT: line(0.4e8), LONG_TERM_DEBT: line(1.0e8),
   CURRENT_PORTION_LTD: line(0.15e8), NET_WORTH: line(2.3e8), CFO: line(0.55e8) } }] });
 
+/** The second human who decides: holds CREDIT_COMMITTEE + BOARD_COMMITTEE, so every DoA tier. */
+const DECIDER = "cro";
+/** Committee tiers need a quorum of DISTINCT qualifying voters (never the router, credit.ops). */
+const COMMITTEE_VOTERS = ["cro", "credit.committee", "credit.officer", "policy.officer"];
+
+/**
+ * Take a rated + confirmed deal to APPROVED in the order the platform requires: capital → pricing →
+ * route (credit.ops) → decide APPROVE by a second human holding the routed authority (a committee
+ * tier takes distinct votes until DECIDED) → status APPROVED (as e2e_smoke §9 does). Idempotent: a
+ * step whose result already exists is skipped. Throws unless the deal ends sanctioned.
+ */
+async function sanction(ref) {
+  let app = await must("deal", gw("GET", `/origination/api/applications/${ref}`));
+  if (SANCTIONED.has(String(app.status || "").toUpperCase())) {
+    const d = await gw("GET", `/decision/api/decisions/${ref}`);
+    return { status: app.status, decision: d.status === 200 ? { status: d.data?.status, outcome: d.data?.outcome, decidedBy: d.data?.decidedBy, requiredAuthority: d.data?.requiredAuthority } : null };
+  }
+  const risk = await must("risk view", gw("GET", `/risk/api/risk/${ref}`));
+  if (!risk?.capital) await must("capital", gw("POST", `/risk/api/risk/${ref}/capital`, undefined, "credit.ops"));
+  if (!risk?.pricing) await must("pricing", gw("POST", `/risk/api/risk/${ref}/pricing`, undefined, "rm.user"));
+  let dec = await gw("GET", `/decision/api/decisions/${ref}`);
+  const approved = (d) => d?.status === "DECIDED" && ["APPROVE", "CONDITIONAL_APPROVE"].includes(String(d?.outcome || "").toUpperCase());
+  if (dec.status === 404 || (dec.status === 200 && dec.data?.status === "DECIDED" && !approved(dec.data))) {
+    dec = { status: 200, data: await must("route", gw("POST", `/decision/api/decisions/${ref}/route`, undefined, "credit.ops")) };
+  } else if (dec.status !== 200) throw new Error(fail("decision", dec));
+  let d = dec.data;
+  if (!approved(d)) {
+    const voters = d.committeeMode ? COMMITTEE_VOTERS : [DECIDER];
+    for (const voter of voters) {
+      if (approved(d)) break;
+      const r = await gw("POST", `/decision/api/decisions/${ref}/decide`, {
+        outcome: "APPROVE", role: d.requiredAuthority,
+        rationale: "UI contract fixture — approved by a second human so the approved-deal screens have a USD subject",
+      }, voter);
+      if (r.status === 200) d = r.data;
+      else if (!d.committeeMode) throw new Error(fail(`decide (${voter})`, r));
+      else log(`  note  committee vote by ${voter}: HTTP ${r.status}`);
+    }
+    if (!approved(d)) {
+      const latest = await gw("GET", `/decision/api/decisions/${ref}`);
+      if (latest.status === 200) d = latest.data;
+    }
+    if (!approved(d)) throw new Error(`decision not approved: status ${d?.status} outcome ${d?.outcome}`);
+  }
+  await must("status APPROVED", gw("PATCH", `/origination/api/applications/${ref}/status`, { status: "APPROVED" }, "credit.ops"));
+  app = await must("deal", gw("GET", `/origination/api/applications/${ref}`));
+  if (!SANCTIONED.has(String(app.status || "").toUpperCase())) throw new Error(`deal ${ref} is ${app.status} after approval, not sanctioned`);
+  return { status: app.status, decision: { status: d.status, outcome: d.outcome, decidedBy: d.decidedBy, requiredAuthority: d.requiredAuthority } };
+}
+
 async function step(name, fn) {
   try { const v = await fn(); log(`  ok    ${name}`); return v; }
   catch (e) { const m = `${name}: ${e.message}`; out.errors.push(m); log(`  FAIL  ${m}`); return null; }
@@ -56,11 +117,22 @@ async function step(name, fn) {
 
 log(`== UI contract fixtures via ${GW} → ${OUT}`);
 
-// ---- reuse a previous set when it is still there
+// ---- reuse a previous set when it is still there (repairing an unsanctioned deal in place)
 let reuse = false;
 if (!FORCE && prev?.usd?.dealRef) {
   const r = await gw("GET", `/origination/api/applications/${prev.usd.dealRef}`);
-  if (r.status === 200) { reuse = true; Object.assign(out, prev, { reusedAt: new Date().toISOString(), errors: [] }); log(`  reuse fixture deal ${prev.usd.dealRef}`); }
+  if (r.status === 200) {
+    reuse = true;
+    Object.assign(out, prev, { reusedAt: new Date().toISOString(), errors: [] });
+    log(`  reuse fixture deal ${prev.usd.dealRef} (${r.data?.status})`);
+    if (!SANCTIONED.has(String(r.data?.status || "").toUpperCase())) {
+      const s = await step(`repair: take ${prev.usd.dealRef} through pricing, routing and approval`, () => sanction(prev.usd.dealRef));
+      if (s) Object.assign(out.usd, { status: s.status, sanctioned: true, decision: s.decision, repairedAt: new Date().toISOString() });
+      else out.usd.sanctioned = false;
+    } else {
+      Object.assign(out.usd, { status: r.data.status, sanctioned: true });
+    }
+  }
 }
 
 if (!reuse) {
@@ -81,6 +153,9 @@ if (!reuse) {
     await must("spread confirm", gw("POST", `/origination/api/applications/${ref}/spread/confirm`, undefined, "credit.officer"));
     await must("rate", gw("POST", `/risk/api/risk/${ref}/rate`, undefined, "analyst.user"));
     await gw("POST", `/risk/api/risk/${ref}/rating/confirm`, undefined, "credit.officer");
+    // Approved BEFORE anything post-sanction (limit tree, drawdown, collections) touches it, so the
+    // fixture never carries a book state the lifecycle forbids (a drawdown on an unsanctioned deal).
+    const sanctioned = await sanction(ref);
     const facs = await must("facilities", gw("GET", `/origination/api/applications/${ref}/facilities`));
     const tree = await must("limit tree", gw("POST", `/limits/api/limits/build/${ref}`, undefined, "credit.ops"));
     const usdNode = (tree.nodes || []).find((n) => String(n.currency || "").toUpperCase() === "USD") || (tree.nodes || [])[0];
@@ -89,6 +164,7 @@ if (!reuse) {
       facilityRef: facs?.[0]?.reference ?? null, facilityCurrency: facs?.[0]?.currency ?? null,
       cif: tree.cif ?? null, limitNodeId: usdNode?.id ?? null, limitNodeRef: usdNode?.reference ?? usdNode?.nodeRef ?? null,
       limitNodeCurrency: usdNode?.currency ?? null,
+      status: sanctioned.status, sanctioned: true, decision: sanctioned.decision,
     };
   });
 
@@ -100,8 +176,8 @@ if (!reuse) {
     return { dealRef: ref, status: c?.status ?? "CONFIRMED", confirmedBy: c?.confirmedBy ?? "credit.officer" };
   });
 
-  // ---- 3. drawdown → collections case → proposed write-off
-  if (out.usd?.facilityRef) out.collections = await step("collections case + proposed write-off", async () => {
+  // ---- 3. drawdown → collections case → proposed write-off (only on the SANCTIONED deal)
+  if (out.usd?.facilityRef && out.usd?.sanctioned) out.collections = await step("collections case + proposed write-off", async () => {
     const { dealRef: ref, facilityRef: fref } = out.usd;
     await gw("POST", `/decision/api/cps/${ref}/seed`, undefined, "credit.ops");
     const reg = await must("cp register", gw("GET", `/decision/api/cps/${ref}`));
@@ -155,8 +231,9 @@ out.masters = await step("pending CP_MASTER + AI_GOVERNANCE", async () => {
            aiGovernanceId: gov.id, aiGovernanceMaker: gov.maker ?? "config.admin" };
 });
 
-// ---- 6. rating-review sweep (SYSTEM, idempotent; book-wide — pass --no-sweep to skip it)
-if (!process.argv.includes("--no-sweep")) out.ratingReview = await step("rating-review sweep", async () => {
+// ---- 6. rating-review sweep — OPT-IN (--sweep): book-wide and state-changing on a shared stack
+if (!SWEEP) log("  skip  rating-review sweep (book-wide; pass --sweep to run it)");
+else out.ratingReview = await step("rating-review sweep", async () => {
   const s = await must("sweep", gw("POST", "/risk/api/rating-review/sweep", undefined, "credit.ops"));
   const items = (await gw("GET", "/risk/api/rating-review")).data || [];
   return { sweep: s, items: Array.isArray(items) ? items.length : null, sampleItemId: Array.isArray(items) && items[0] ? items[0].id : null };

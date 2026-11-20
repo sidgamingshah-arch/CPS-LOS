@@ -39,6 +39,11 @@ const WRITE_BASELINE = flag("--write-baseline");
 const JSON_OUT = flag("--json");
 const ONLY = (opt("--rule") || "").split(",").filter(Boolean);
 const fileArgs = argv.filter((a) => !a.startsWith("--"));
+/**
+ * Synchronous stdout. console.log to a PIPE is asynchronous, and process.exit() then drops what is
+ * still queued — `--json | node …` used to receive ~128 KB of a 190 KB report, i.e. invalid JSON.
+ */
+const out = (text) => { const b = Buffer.from(text + "\n"); let o = 0; while (o < b.length) { try { o += fs.writeSync(1, b, o); } catch (e) { if (e.code !== "EAGAIN") throw e; } } };
 
 /* ------------------------------------------------------------------ file set */
 
@@ -159,6 +164,66 @@ function attrExpr(tag, name) {
   return tag.slice(start, i - 1);
 }
 const hasAttr = (tag, name) => new RegExp(`\\s${name}(=|\\s|/?>)`).test(tag);
+/**
+ * A JSX attribute's value inside a tag → {kind: "str", value, at} for name="x" / name={"x"} /
+ * name={'x'}, {kind: "expr", value, at} for name={…}, {kind: "bool", at} for a bare name (shorthand
+ * true), else null. `at` is the attribute's offset inside the tag (so a violation is reported on the
+ * attribute's own line, where a multi-line tag's allow comment sits).
+ */
+function attrValue(tag, name) {
+  const re = new RegExp(`(\\s)${name}(?=[\\s=/>])`, "g");
+  let m;
+  while ((m = re.exec(tag))) {
+    const at = m.index + 1;
+    let i = at + name.length;
+    while (/\s/.test(tag[i] || "")) i++;
+    if (tag[i] !== "=") return { kind: "bool", at };
+    i++;
+    while (/\s/.test(tag[i] || "")) i++;
+    const q = tag[i];
+    if (q === '"' || q === "'") { const e = tag.indexOf(q, i + 1); return { kind: "str", value: tag.slice(i + 1, e < 0 ? undefined : e), at }; }
+    if (q === "{") {
+      let depth = 1, j = i + 1;
+      while (j < tag.length && depth > 0) { if (tag[j] === "{") depth++; else if (tag[j] === "}") depth--; j++; }
+      const expr = tag.slice(i + 1, j - 1).trim();
+      const lit = /^(["'`])([^"'`]*)\1$/.exec(expr);
+      return lit ? { kind: "str", value: lit[2], at } : { kind: "expr", value: expr, at };
+    }
+    return null;
+  }
+  return null;
+}
+/**
+ * The string literals an expression can RESOLVE to (`c ? "primary" : "ghost"` → ["primary", "ghost"]).
+ * A literal that is a comparison operand (`x.status === "NOTED" ? …`) is not a result, so it is skipped.
+ */
+const stringsIn = (expr) => {
+  const e = String(expr);
+  return [...e.matchAll(/(["'`])([^"'`$\n]*)\1/g)]
+    .filter((x) => !/[=!]==?\s*$/.test(e.slice(0, x.index)) && !/^\s*[=!]==?/.test(e.slice(x.index + x[0].length)))
+    .map((x) => x[2]);
+};
+/** The `{…}` object-literal body bound to `name` in the file (const|let|var name[: T] = {…}), or null. */
+function objectBody(code, name) {
+  const re = new RegExp(`\\b(?:const|let|var)\\s+${name}\\b[^=;\\n]*=\\s*(?:\\(\\s*)?\\{`, "g");
+  const m = re.exec(code);
+  if (!m) return null;
+  let depth = 1, i = m.index + m[0].length;
+  const start = i - 1;
+  while (i < code.length && depth > 0) { if (code[i] === "{") depth++; else if (code[i] === "}") depth--; i++; }
+  return code.slice(start, i);
+}
+/** A one-level member `S.box` inside an object body → the `box: {…}` sub-object (else the whole body). */
+function memberBody(body, member) {
+  if (!body || !member) return body;
+  const m = new RegExp(`\\b${member}\\s*:\\s*\\{`).exec(body);
+  if (!m) return body;
+  let depth = 1, i = m.index + m[0].length;
+  const start = i - 1;
+  while (i < body.length && depth > 0) { if (body[i] === "{") depth++; else if (body[i] === "}") depth--; i++; }
+  return body.slice(start, i);
+}
+const COLOUR = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|var\(--/;
 
 const ACTORS = [
   "demo.user", "rm.user", "analyst.user", "credit.officer", "credit.committee", "compliance.officer",
@@ -209,12 +274,12 @@ const ROUTED = routedFiles();
 
 const RULES = {
   "no-native-dialog": "window.prompt / confirm / alert — use useConfirm() (Cancel sends no request)",
-  "no-ai-tint": "Badge kind=\"ai\" / var(--ai) on a non-AI thing — AI purple only through ProvenanceBadge",
-  "ai-badge-needs-reason": "<AiBadge> needs `allow ai-badge — <reason>`; use ProvenanceBadge driven by the object's flag",
+  "no-ai-tint": "Badge kind=\"ai\" (literal or inside a kind={…} expression) / var(--ai) on a non-AI thing — AI purple only through ProvenanceBadge",
+  "ai-badge-needs-reason": "an AI mark (<AiBadge>, lane=\"ai\", advisoryLane=\"ai\", a conditional AI lane, modelDrafted={true}) needs `allow ai-badge — <reason>`; pass the object's own flag as modelDrafted={flag}",
   "govflow-lane": "<GovFlow> must pass lane=\"ai|det|human|source\" or modelDrafted (\"deterministic\" is deprecated)",
   "govsplit-lane": "<GovSplit> must pass modelDrafted or advisoryLane",
   "no-badge-err": "Badge kind=\"err\" has no style — use StatusChip / kind=\"bad\"",
-  "no-inline-colour": "colour in an inline style (hex / rgb / hsl / var(--…)) — use tokens and classes",
+  "no-inline-colour": "colour in an inline style (hex / rgb / hsl / var(--…)), incl. a style object passed by name or spread — use tokens and classes",
   "no-undefined-class": "undefined or page-local class (§10.3)",
   "no-raw-select": "raw <select> — use Select / CodeSelect",
   "no-native-date": "native date input — use DatePicker",
@@ -229,7 +294,7 @@ const RULES = {
   "no-local-ref-state": "local state seeded from ctx.ref — use useDeal() / RequireDeal / ctx.setDeal",
   "one-page-header": "a routed screen renders exactly one <PageHeader>",
   "no-gov-banner": "gov-banner outside PageHeader",
-  "button-kinds": "Button kind must be default, ghost, subtle or danger",
+  "button-kinds": "Button kind must be default, ghost, subtle or danger (also every string inside kind={…})",
   "header-actions": "at most two default-kind Buttons in the PageHeader actions slot (§1.6)",
   "allow-needs-reason": "an allow comment must state its reason after a dash",
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
@@ -263,6 +328,11 @@ function lintFile(abs) {
     found.push({ line, rule, msg: RULES[rule] + (extra ? ` (${extra})` : "") });
   };
   const each = (re, fn) => { re.lastIndex = 0; let m; while ((m = re.exec(code))) fn(m); };
+  /** Report at `idx`, unless an allow for the rule sits on the line (or the line above) of ANY of `alsoAt`. */
+  const addAny = (idx, alsoAt, rule, extra = "") => {
+    for (const j of alsoAt) if (allows.get(lineOf(starts, j))?.has(rule)) return;
+    add(idx, rule, extra);
+  };
 
   // ---- native dialogs
   const declaresConfirm = /\b(const|let|var)\s+confirm\b|\bconfirm\s*[,}]\s*[^=]*=\s*use/.test(code);
@@ -272,12 +342,38 @@ function lintFile(abs) {
 
   if (isTsx) {
     // ---- AI tint / AiBadge / err badge
-    each(/<(Badge|GateButton)\b[^>]*\bkind=(["'])ai\2/g, (m) => add(m.index, "no-ai-tint", "Badge kind=\"ai\""));
-    each(/<Badge\b[^>]*\bkind=\{\s*["']ai["']\s*\}/g, (m) => add(m.index, "no-ai-tint", "Badge kind=\"ai\""));
+    // kind="ai" AND any "ai" string inside a kind={…} expression (`kind={x ? "ok" : "ai"}` — the
+    // conditional DRAFT-purple defects the contract names), on Badge / GateButton / Button.
+    each(/<(Badge|GateButton|Button)\b/g, (m) => {
+      const tag = openingTag(code, m.index);
+      const k = attrValue(tag, "kind");
+      if (!k) return;
+      if ((k.kind === "str" && k.value === "ai") || (k.kind === "expr" && stringsIn(k.value).includes("ai"))) {
+        addAny(m.index + k.at, [m.index], "no-ai-tint", k.kind === "str" ? `${m[1]} kind="ai"` : `${m[1]} kind={${k.value.slice(0, 50)}} can resolve to "ai"`);
+      }
+    });
     each(/var\(--ai(-soft)?\)/g, (m) => add(m.index, "no-ai-tint", "var(--ai)"));
     each(/<AiBadge\b/g, (m) => add(m.index, "ai-badge-needs-reason"));
     each(/<Badge\b[^>]*\bkind=(["'])err\1/g, (m) => add(m.index, "no-badge-err"));
     each(/\bkind=\{[^}]*["']err["'][^}]*\}/g, (m) => add(m.index, "no-badge-err"));
+
+    // ---- AI lane declarations render an AiBadge exactly like <AiBadge> does, so they need the same
+    // stated reason: lane="ai" / advisoryLane="ai" (laneLabel then names the chip), a CONDITIONAL
+    // lane that can resolve to "ai" (it re-derives a flag the object already carries — pass it as
+    // modelDrafted), and a literal modelDrafted={true} / bare modelDrafted on any component.
+    each(/<([A-Z][\w.]*)\b/g, (m) => {
+      const tag = openingTag(code, m.index);
+      for (const name of ["lane", "advisoryLane"]) {
+        const v = attrValue(tag, name);
+        if (!v) continue;
+        if (v.kind === "str" && v.value === "ai") addAny(m.index + v.at, [m.index], "ai-badge-needs-reason", `<${m[1]} ${name}="ai">${hasAttr(tag, "laneLabel") ? " with laneLabel" : ""}`);
+        else if (v.kind === "expr" && stringsIn(v.value).includes("ai")) addAny(m.index + v.at, [m.index], "ai-badge-needs-reason", `<${m[1]} ${name}={${v.value.slice(0, 50)}}> — a conditional AI lane; pass the object's flag as modelDrafted`);
+      }
+      const md = attrValue(tag, "modelDrafted");
+      if (md && (md.kind === "bool" || (md.kind === "expr" && md.value === "true"))) {
+        addAny(m.index + md.at, [m.index], "ai-badge-needs-reason", `<${m[1]} modelDrafted={true}> — a literal, not the object's flag`);
+      }
+    });
 
     // ---- lanes
     each(/<GovFlow\b/g, (m) => {
@@ -296,7 +392,21 @@ function lintFile(abs) {
       let depth = 2, i = m.index + m[0].length;
       while (i < code.length && depth > 0) { if (code[i] === "{") depth++; else if (code[i] === "}") depth--; i++; }
       const body = code.slice(m.index, i);
-      if (/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|var\(--/.test(body)) add(m.index, "no-inline-colour");
+      if (COLOUR.test(body)) { add(m.index, "no-inline-colour"); return; }
+      // a spread style object: style={{ ...S, … }} / style={{ ...S.box }}
+      for (const sp of body.matchAll(/\.\.\.\s*([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?/g)) {
+        if (COLOUR.test(memberBody(objectBody(code, sp[1]), sp[2]) ?? "")) { add(m.index, "no-inline-colour", `spread style object ${sp[0].slice(3)}`); return; }
+      }
+    });
+    // a style object passed by name: style={S} / style={S.box} / style={c ? A : B}
+    each(/\bstyle=\{(?!\{)/g, (m) => {
+      let depth = 1, i = m.index + m[0].length;
+      while (i < code.length && depth > 0) { if (code[i] === "{") depth++; else if (code[i] === "}") depth--; i++; }
+      const expr = code.slice(m.index + m[0].length, i - 1);
+      for (const id of expr.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?/g)) {
+        if (["undefined", "null", "true", "false"].includes(id[1])) continue;
+        if (COLOUR.test(memberBody(objectBody(code, id[1]), id[2]) ?? "")) { add(m.index, "no-inline-colour", `style object ${id[0]}`); return; }
+      }
     });
 
     // ---- classes
@@ -327,9 +437,11 @@ function lintFile(abs) {
     each(/<Toast\b/g, (m) => add(m.index, "no-local-toast"));
     each(/<(Button|GateButton)\b/g, (m) => {
       const tag = openingTag(code, m.index);
-      const k = /\bkind=(?:"([^"]*)"|\{\s*"([^"]*)"\s*\})/.exec(tag);
-      const kind = k ? (k[1] ?? k[2]) : "";
-      if (k && !["", "ghost", "subtle", "danger"].includes(kind)) add(m.index, "button-kinds", `kind="${kind}"`);
+      const k = attrValue(tag, "kind");
+      if (!k || k.kind === "bool") return;
+      const kinds = k.kind === "str" ? [k.value] : stringsIn(k.value);
+      const bad = kinds.filter((x) => !["", "ghost", "subtle", "danger"].includes(x));
+      if (bad.length) addAny(m.index + k.at, [m.index], "button-kinds", k.kind === "str" ? `kind="${bad[0]}"` : `kind={…} can be "${bad.join('", "')}"`);
     });
     const headers = [...code.matchAll(/<PageHeader\b/g)];
     if (ROUTED.has(file) && headers.length !== 1) add(headers[1]?.index ?? 0, "one-page-header", `found ${headers.length}`);
@@ -364,7 +476,18 @@ function lintFile(abs) {
   each(ATTEST_TRUE, (m) => add(m.index, "no-canned-payload", `${m[1]}: true (attestations are ticked by the human)`));
   each(/name:\s*["'`]\w*amount\w*["'`][^}]*\binitial\s*:/gi, (m) => add(m.index, "no-canned-payload", "prefilled amount in a useConfirm field"));
   each(/\bnav\(\s*["'`][\w-]+["'`]\s*,\s*["'`](all|[a-z_]+:)/gi, (m) => add(m.index, "no-filter-in-ref"));
-  each(/\buseState\b[^(]*\(\s*(\(\)\s*=>\s*)?(ctxRef|ctx\.ref|useApp\(\)\.ref)\b/g, (m) => add(m.index, "no-local-ref-state"));
+  // The active deal under any name it is read by: ctx.ref / useApp().ref, the conventional ctxRef,
+  // a destructured `const { ref } = useApp()` / `{ ref: alias }`, and `<x>.ref` for `const x = useApp()`.
+  const refNames = new Set(["ctxRef", "ctx\\.ref", "useApp\\(\\)\\.ref"]);
+  for (const d of code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*useApp\(\s*\)/g)) {
+    for (const part of d[1].split(",")) {
+      const pm = /^\s*ref\s*(?::\s*([A-Za-z_$][\w$]*))?\s*(?:=[^,]*)?$/.exec(part);
+      if (pm) refNames.add(pm[1] ?? "ref");
+    }
+  }
+  for (const d of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*useApp\(\s*\)/g)) refNames.add(`${d[1]}\\.ref`);
+  const refAlt = [...refNames].join("|");
+  each(new RegExp(`\\buseState\\b[^(]*\\(\\s*(\\(\\)\\s*=>\\s*)?(${refAlt})\\b(?!\\s*:)`, "g"), (m) => add(m.index, "no-local-ref-state", m[2].replace(/\\/g, "")));
 
   return { file, abs, violations: found.filter((v) => !ONLY.length || ONLY.includes(v.rule)).sort((a, b) => a.line - b.line) };
 }
@@ -389,10 +512,10 @@ if (INLINE) {
   const base = readBaseline()?.files ?? {};
   const shown = fileArgs.length ? files.map(rel) : Object.keys(counts);
   const rows = shown.map((f) => ({ file: f, count: counts[f] ?? inlineCount(path.join(FRONTEND, f)), baseline: base[f] ?? 0 }));
-  if (JSON_OUT) console.log(JSON.stringify(rows, null, 2));
+  if (JSON_OUT) out(JSON.stringify(rows, null, 2));
   else {
-    for (const r of rows) console.log(`${String(r.count).padStart(4)}  (baseline ${String(r.baseline).padStart(4)})  ${r.count > r.baseline ? "ROSE " : r.count < r.baseline ? "down " : "     "}${r.file}`);
-    console.log(`total ${rows.reduce((a, r) => a + r.count, 0)} (baseline ${rows.reduce((a, r) => a + r.baseline, 0)})`);
+    out(rows.map((r) => `${String(r.count).padStart(4)}  (baseline ${String(r.baseline).padStart(4)})  ${r.count > r.baseline ? "ROSE " : r.count < r.baseline ? "down " : "     "}${r.file}`).join("\n"));
+    out(`total ${rows.reduce((a, r) => a + r.count, 0)} (baseline ${rows.reduce((a, r) => a + r.baseline, 0)})`);
   }
   const rose = rows.filter((r) => r.count > r.baseline);
   process.exit(STRICT && rose.length ? 1 : 0);
@@ -411,13 +534,15 @@ if (STRICT) {
 }
 const total = results.reduce((a, r) => a + r.violations.length, 0);
 if (JSON_OUT) {
-  console.log(JSON.stringify({ strict: STRICT, total, files: results.map(({ file, violations }) => ({ file, violations })) }, null, 2));
+  out(JSON.stringify({ strict: STRICT, total, files: results.map(({ file, violations }) => ({ file, violations })) }, null, 2));
 } else {
-  for (const r of results) for (const v of r.violations) console.log(`${r.file}:${v.line}  ${v.rule}  ${v.msg}`);
+  const lines = [];
+  for (const r of results) for (const v of r.violations) lines.push(`${r.file}:${v.line}  ${v.rule}  ${v.msg}`);
   const byRule = {};
   for (const r of results) for (const v of r.violations) byRule[v.rule] = (byRule[v.rule] || 0) + 1;
   const dirty = results.filter((r) => r.violations.length).length;
-  console.log(`\nui-contract-lint: ${total} violation(s) in ${dirty} of ${results.length} file(s)${STRICT ? " [strict]" : ""}`);
-  for (const [k, v] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(5)}  ${k}`);
+  lines.push(`\nui-contract-lint: ${total} violation(s) in ${dirty} of ${results.length} file(s)${STRICT ? " [strict]" : ""}`);
+  for (const [k, v] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) lines.push(`  ${String(v).padStart(5)}  ${k}`);
+  out(lines.join("\n"));
 }
 process.exit(STRICT && total > 0 ? 1 : 0);

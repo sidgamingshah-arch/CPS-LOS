@@ -15,18 +15,24 @@
  *     F5 shell-overflow    topbar and governance strip fit the viewport
  *     F6 shell-marks       no .badge.err / .badge.ai in the chrome (the triad is allow-listed)
  *     F7 deal-chip         no topbar deal chip while a .deal-bar is on screen (critic 13)
- *     F8 errors-shell      no console / page error raised from a foundation file
+ *     F8 errors-shell      no console / page error ATTRIBUTED to a foundation file: a React warning
+ *                          that names its component ("Check the render method of `X`") by X's
+ *                          component-stack frame, else the file that defines X; any other error
+ *                          only when all its /src/ frames are foundation files (see
+ *                          attribute()). A deliberate "[ui-contract] …" misuse diagnostic is the
+ *                          CALLING page's fault → P3.
  *   PAGE-owned (each page unit makes its own routes pass)
  *     P1 page-header       exactly one .page-header whose h1 equals the registry label
  *     P2 overflow          §14 with the overflow clip disabled and the header InfoDot opened
- *     P3 errors            no console / page errors
+ *     P3 errors            no console / page errors not attributed to a foundation file
  *     P4 marks             no .badge.err / .badge.ai inside .content
  *     P5 deal-bar          deal-scoped: .deal-bar shows the sample deal
  *     P6 tap-targets       390: visible buttons / links / tabs ≥ 40 px tall (dense tables exempt)
  *     P7 not-covered       390: nothing fixed covers a visible button
  *     P8 fixed-width       390: no fixed-width input / select wider than 160 px outside a scroll container
- *     P9 provider-none     provider=none: no .gov-badge.ai inside .content (ActorTypeChip "AI" rows and
- *                          the Model Builder prompt-field badge are allow-listed)
+ *     P9 provider-none     provider=none: no .gov-badge.ai inside .content (ActorTypeChip "AI" rows —
+ *                          identified by data-chip="actor-type", not by their text — and the Model
+ *                          Builder prompt-field badge are allow-listed)
  *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
  * deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) on the gateway. Writes a JSON report and exits
@@ -35,7 +41,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { BASE, GW, registry, launch, login, gw } from "./e2e_common.mjs";
+import { BASE, GW, FRONTEND, registry, launch, login, gw } from "./e2e_common.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
@@ -43,7 +49,86 @@ const FOUNDATION_ONLY = argv.includes("--foundation-only");
 const WIDTHS = (opt("widths") || "1440,390").split(",").map(Number).filter(Boolean);
 const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-contract-sweep.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
-const FOUNDATION_FILES = /\/src\/(ui\.tsx|App\.tsx|app-context\.tsx|screens\.ts|governed\.tsx|api\.ts|xai\.tsx|PeerBenchmark\.tsx|CommandPalette\.tsx|CopilotDock\.tsx|CopilotPanel\.tsx|notification-center\.tsx|pages\/PostureChip\.tsx)/;
+const FOUNDATION_FILES = new Set(["src/ui.tsx", "src/App.tsx", "src/app-context.tsx", "src/screens.ts", "src/governed.tsx",
+  "src/api.ts", "src/xai.tsx", "src/PeerBenchmark.tsx", "src/CommandPalette.tsx", "src/CopilotDock.tsx", "src/CopilotPanel.tsx",
+  "src/notification-center.tsx", "src/pages/PostureChip.tsx", "src/role-scope.ts", "src/authz.ts", "src/main.tsx"]);
+
+/* ---- error attribution (F8 vs P3) ------------------------------------------------------------
+   A console error's Playwright location is wherever console.error was CALLED — for every React
+   warning that is react-dom's dev bundle under node_modules/.vite, never a /src/ file — so the
+   location alone can never pin a React warning on the foundation. Attribute it instead by the
+   component the warning names, mapped to the file that defines that component. */
+const SRC_DIR = path.join(FRONTEND, "src");
+function walkSrc(dir) {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkSrc(p));
+    else if (/\.(tsx|ts)$/.test(e.name) && !/\.d\.ts$/.test(e.name)) out.push(p);
+  }
+  return out;
+}
+/** Component name → the src files that define it (function X / const X = …). */
+const DEFINED_IN = (() => {
+  const m = new Map();
+  for (const abs of walkSrc(SRC_DIR)) {
+    const rel = path.relative(FRONTEND, abs).split(path.sep).join("/");
+    const src = fs.readFileSync(abs, "utf8");
+    for (const x of src.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:function\s+([A-Z]\w*)|(?:const|let)\s+([A-Z]\w*)\s*(?::[^=\n]+)?=)/g)) {
+      const name = x[1] ?? x[2];
+      if (!m.has(name)) m.set(name, new Set());
+      m.get(name).add(rel);
+    }
+  }
+  return m;
+})();
+/** "http://host/src/pages/X.tsx?t=1:2:3" → "src/pages/X.tsx" (null outside /src/). */
+function srcFileOf(url) {
+  const m = /\/(src\/[^?:#)\s]+\.(?:tsx|ts))/.exec(String(url || ""));
+  return m ? m[1] : null;
+}
+const isFoundation = (file) => !!file && FOUNDATION_FILES.has(file);
+/**
+ * → {owner: "foundation" | "page" | "unknown", file?, why}. Order:
+ *  1. "[ui-contract] …" — a primitive reporting its own MISUSE (e.g. PageHeader variant="banner" off
+ *     the allow-list): the calling page is at fault, even though ui.tsx logged it.
+ *  2. a React warning naming its component ("Check the render method of `X`" / "… using <X>"):
+ *     X's frame in the component stack, else the file that defines X (ambiguous names → unknown).
+ *  3. otherwise the /src/ frames of the stack (and the console location): only foundation frames →
+ *     foundation; innermost frame in a page → page; innermost in a foundation primitive that a page
+ *     composed → unknown (booked under P3 with both files named — a component stack follows the
+ *     parent chain, so a page's children inside a Card look like the Card's).
+ */
+function attribute(e) {
+  const text = e.full || e.msg || "";
+  if (/^\s*(Warning:\s*)?\[ui-contract\]/.test(text)) return { owner: "page", why: "ui-contract misuse diagnostic" };
+  const named = /Check the render method of `([A-Za-z_$][\w$]*)`/.exec(text)
+    || /Check the top-level render call using <([A-Za-z_$][\w$]*)>/.exec(text)
+    || /while rendering a different component \(`([A-Za-z_$][\w$]*)`\)/.exec(text);
+  if (named) {
+    const comp = named[1];
+    const frame = new RegExp(`\\bat ${comp.replace(/\$/g, "\\$")} \\(([^)]+)\\)`).exec(text);
+    const fromFrame = frame ? srcFileOf(frame[1]) : null;
+    if (fromFrame) return { owner: isFoundation(fromFrame) ? "foundation" : "page", file: fromFrame, why: `render method of ${comp}` };
+    const defs = [...(DEFINED_IN.get(comp) ?? [])];
+    if (defs.length === 1) return { owner: isFoundation(defs[0]) ? "foundation" : "page", file: defs[0], why: `render method of ${comp}` };
+    return { owner: "unknown", why: `render method of ${comp} (${defs.length ? "defined in " + defs.join(", ") : "not found in src/"})` };
+  }
+  // No named component: use the /src/ frames (JS stack for an uncaught error, component stack for a
+  // React warning), innermost first, then the console location.
+  const frames = [...String(e.stack || "").matchAll(/https?:\/\/[^\s)]+/g), ...text.matchAll(/https?:\/\/[^\s)]+/g)]
+    .map((x) => srcFileOf(x[0])).filter(Boolean);
+  const loc = srcFileOf(e.loc);
+  if (loc && !frames.includes(loc)) frames.unshift(loc);
+  if (!frames.length) return { owner: "unknown", why: "no /src/ frame" };
+  const pages = frames.filter((f) => !isFoundation(f) && f !== "src/App.tsx");
+  if (!pages.length) return { owner: "foundation", file: frames[0], why: "only foundation frames" };
+  if (!isFoundation(frames[0])) return { owner: "page", file: frames[0], why: "innermost frame" };
+  // Innermost in a foundation primitive (Card, Field, Modal …) but composed by a page: a component
+  // stack follows the PARENT chain, so a page's own children rendered inside a primitive look like
+  // the primitive's. Not provably either side's → reported under P3 with both files named.
+  return { owner: "unknown", file: frames[0], why: `innermost ${frames[0]} inside ${pages[0]}` };
+}
 const BENIGN = [/DevTools/i, /favicon/i, /ResizeObserver/i, /Download the React/i, /\[vite\]/i, /net::ERR_/i,
   /Failed to load resource/i, /manifest/i, /\[ui-contract\] status ".*" is not in the statusTone vocabulary/];
 
@@ -80,13 +165,13 @@ for (const width of WIDTHS) {
   const { browser, page } = await launch({ width, height });
   let current = "login";
   const errors = [];
-  page.on("pageerror", (e) => errors.push({ route: current, hard: true, msg: String(e?.message || e), stack: String(e?.stack || "") }));
+  page.on("pageerror", (e) => errors.push({ route: current, hard: true, msg: String(e?.message || e), full: String(e?.message || e), stack: String(e?.stack || ""), loc: "" }));
   page.on("console", (m) => {
     if (m.type() !== "error") return;
     const t = m.text();
     if (BENIGN.some((re) => re.test(t))) return;
     const loc = m.location()?.url || "";
-    errors.push({ route: current, hard: false, msg: t.slice(0, 300), stack: loc });
+    errors.push({ route: current, hard: false, msg: t.slice(0, 300), full: t, stack: "", loc });
   });
   try {
     await login(page);
@@ -133,7 +218,10 @@ for (const width of WIDTHS) {
               .filter((x) => x.right > innerWidth + 1 || (x.cls.includes("topbar") && x.sw > x.cw + 1)),
             chromeMarks: chrome(".badge.err, .badge.ai").length + chrome(".gov-badge.ai").filter((e) => !e.closest(".topbar-triad")).length,
             contentMarks: content ? q(".badge.err, .badge.ai", content).length : 0,
-            aiInContent: content ? q(".gov-badge.ai", content).filter((e) => e.textContent?.trim() !== "AI").length : 0,
+            // ActorTypeChip's AI row chip is the audit record's own actorType — allow-listed by its
+            // data-chip marker (and its exact text), never by text alone.
+            aiInContent: content ? q(".gov-badge.ai", content)
+              .filter((e) => !(e.getAttribute("data-chip") === "actor-type" && e.textContent?.trim() === "AI")).length : 0,
             dealBar: (() => { const b = content?.querySelector(".deal-bar"); return b ? b.getAttribute("data-deal") : null; })(),
             dealChip: !!document.querySelector(".topbar .deal-chip"),
             width,
@@ -242,10 +330,12 @@ for (const width of WIDTHS) {
       } catch (e) {
         add("F0 render", "foundation", false, `route did not render: ${String(e?.message || e).slice(0, 200)}`);
       }
-      const mine = errors.slice(before);
-      const shellErr = mine.filter((e) => FOUNDATION_FILES.test(e.stack) || FOUNDATION_FILES.test(e.msg));
-      add("F8 errors-shell", "foundation", shellErr.length === 0, shellErr.map((e) => e.msg).join(" | ").slice(0, 300));
-      add("P3 errors", "page", mine.length === 0, mine.map((e) => (e.hard ? "[uncaught] " : "") + e.msg).join(" | ").slice(0, 300));
+      const mine = errors.slice(before).map((e) => ({ ...e, at: attribute(e) }));
+      const shellErr = mine.filter((e) => e.at.owner === "foundation");
+      const pageErr = mine.filter((e) => e.at.owner !== "foundation");
+      const show = (list) => list.map((e) => `${e.hard ? "[uncaught] " : ""}${e.msg.split("\n")[0].slice(0, 140)} {${e.at.owner}: ${e.at.file ?? e.at.why}}`).join(" | ").slice(0, 400);
+      add("F8 errors-shell", "foundation", shellErr.length === 0, show(shellErr));
+      add("P3 errors", "page", pageErr.length === 0, show(pageErr));
       results.push({ route: key, width, checks });
       const failed = checks.filter((c) => !c.pass);
       const fF = failed.filter((c) => c.owner === "foundation").length, pF = failed.length - fF;
