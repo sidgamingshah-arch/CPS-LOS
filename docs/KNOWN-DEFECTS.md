@@ -364,8 +364,11 @@ The binding contract is `docs/UI-CONTRACT.md`. The contract is enforced by
   fixtures, smoke), then `74d52cb`, `e02ddfa`, `4d86b45`, `84b19e2`, `f82f166`, `e7fef58`, `69be290`
   and `86b84e8`.
 * Page units: merged between `5df46de` and `537a5e8`.
-* Fix units for the round's verification findings: `909bf37`, `4fab847`, `fc40e19`, `1935549`, and
-  the cross-file change requests in `9914391` and `26adac1`.
+* Fix units for the round's verification findings: `909bf37`, `4fab847`, `fc40e19` (deal / risk);
+  `e25a81e`, `fe215dc`, `64eff0c`, `ab31915`, `c203f54` (foundation); `06d011a`, `b62b7e4`,
+  `3ff88cb` (pages). The cross-file change requests are in `9914391` and `26adac1`. The verification
+  sweeps that found them are `fcb732a` and `0efc603`. Client Planning moved onto the contract shell
+  in `1935549`.
 
 The round plan counts the verification findings as 68. The per-finding list was not committed to the
 repository, so this file cites the fixing commits and the gate instead of restating each finding.
