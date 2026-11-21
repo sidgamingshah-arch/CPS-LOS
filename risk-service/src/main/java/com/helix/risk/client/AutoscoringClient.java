@@ -158,17 +158,11 @@ public class AutoscoringClient {
                     .retrieve().body(String.class);
         } catch (RestClientResponseException e) {
             int code = e.getStatusCode().value();
-            String moduleCode = null;
-            String message = e.getResponseBodyAsString();
-            try {
-                Map<String, Object> err = json.readValue(message, new TypeReference<Map<String, Object>>() { });
-                if (err.get("error") instanceof Map<?, ?> m) {
-                    moduleCode = m.get("code") == null ? null : String.valueOf(m.get("code"));
-                    message = m.get("message") == null ? message : String.valueOf(m.get("message"));
-                }
-            } catch (Exception ignored) {
-                // a non-JSON refusal is reported verbatim
-            }
+            // The module's own code and message, lifted out of whichever error shape arrived — never its
+            // raw body (UpstreamErrors logs that at WARN for the operator).
+            UpstreamErrors.Refusal r = UpstreamErrors.refusal("Auto-scoring", e);
+            String moduleCode = r.code();
+            String message = r.message() != null ? r.message() : r.text();
             throw new ModuleRefused(code, moduleCode, "Auto-scoring refused the answers request (" + code
                     + (moduleCode == null ? "" : " " + moduleCode) + "): " + clip(message) + " " + FALLBACK_HINT);
         } catch (Exception e) {

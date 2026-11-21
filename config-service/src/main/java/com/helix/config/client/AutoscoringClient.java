@@ -212,8 +212,12 @@ public class AutoscoringClient {
     }
 
     private String errorMessage(String body) {
+        // The module's message when it states one; otherwise whatever readable message the body carries
+        // (UpstreamErrors), never the raw body itself.
         String m = errorField(body, "message");
-        return m == null ? (body == null ? "" : body) : m;
+        if (m != null) return m;
+        String any = UpstreamErrors.messageOf(body);
+        return any == null ? "(the module gave no message)" : any;
     }
 
     @SuppressWarnings("unchecked")
