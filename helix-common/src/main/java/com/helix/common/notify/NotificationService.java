@@ -2,6 +2,8 @@ package com.helix.common.notify;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -323,7 +325,7 @@ public class NotificationService {
             if ("SENT".equals(res.status())) saved.setSentAt(Instant.now());
         } catch (Exception e) {
             saved.setStatus("FAILED");
-            saved.setFailureReason(e.getMessage());
+            saved.setFailureReason(UpstreamErrors.reason(e));
             log.warn("notification transport failed for {} ({})", saved.getIdempotencyKey(), e.getMessage());
         }
     }
@@ -676,15 +678,15 @@ public class NotificationService {
         return cmd.eventType().replace('_', ' ') + (cmd.subjectRef() == null ? "" : " — " + cmd.subjectRef());
     }
 
+    /**
+     * The body when no EMAIL_TEMPLATE renders one: the event and subject, then one {@code "Label: value"}
+     * line per variable — a list joined with {@code ", "}, a map as {@code "Key value"} pairs — never a
+     * {@code key=value} dump or a Java collection's toString.
+     */
     private String fallbackBody(Enqueue cmd, Map<String, Object> vars) {
         StringBuilder sb = new StringBuilder(cmd.eventType().replace('_', ' '));
         if (cmd.subjectRef() != null) sb.append(" for ").append(cmd.subjectRef());
-        if (!vars.isEmpty()) {
-            sb.append(" — ");
-            List<String> parts = new ArrayList<>();
-            for (Map.Entry<String, Object> e : vars.entrySet()) parts.add(e.getKey() + "=" + e.getValue());
-            sb.append(String.join(", ", parts));
-        }
+        if (!vars.isEmpty()) sb.append('\n').append(HumanText.lines(vars));
         return sb.toString();
     }
 

@@ -2,6 +2,7 @@ package com.helix.common.coedit;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -111,7 +112,7 @@ public class GraphCoEditProvider implements CoEditProvider {
             // Fail soft — a Graph outage must never break the caller. Hand back the local artifact.
             log.warn("Graph co-edit unavailable for {}/{} ({}) — falling back to local artifact",
                     request.subjectType(), request.subjectId(), e.getMessage());
-            return CoEditResult.fallback(name(), request, "Graph co-edit unavailable: " + e.getMessage());
+            return CoEditResult.fallback(name(), request, "Graph co-edit unavailable: " + UpstreamErrors.reason("Microsoft Graph", e));
         }
     }
 
@@ -168,7 +169,7 @@ public class GraphCoEditProvider implements CoEditProvider {
             return s == null ? null : s.id();
         } catch (Exception e) {
             log.debug("workbook session not opened for {} ({})", mask(itemId), e.getMessage());
-            warnings.add("Excel workbook session unavailable: " + e.getMessage());
+            warnings.add("Excel workbook session unavailable: " + UpstreamErrors.reason("Microsoft Graph", e));
             return null;
         }
     }

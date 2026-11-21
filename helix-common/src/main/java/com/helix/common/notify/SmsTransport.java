@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -81,7 +82,7 @@ public class SmsTransport implements NotificationTransport {
             return Result.sent("sms:" + providerId + "->" + String.join(",", to));
         } catch (Exception e) {
             log.warn("SMS send failed for notification {} ({})", n.getId(), e.getMessage());
-            return Result.failed(truncate("SMS send failed: " + e.getMessage()));
+            return Result.failed(truncate("SMS send failed: " + UpstreamErrors.reason("SMS gateway", e)));
         }
     }
 

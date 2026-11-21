@@ -2,6 +2,7 @@ package com.helix.common.rbac;
 
 import com.helix.common.security.AuthContext;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -157,7 +158,7 @@ public class ActorDirectory {
         if (!allowed) {
             throw ApiException.forbiddenAutonomy(
                     "Actor '" + actor + "' does not hold a role permitted to perform " + action.key()
-                    + " (needs one of " + permitted + ", has " + roles
+                    + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles)
                     + ") — see the ACTOR_ROLE + ACTION_ROLE masters");
         }
     }
@@ -185,7 +186,7 @@ public class ActorDirectory {
         if (!allowed) {
             throw ApiException.forbiddenAutonomy(
                     "Actor '" + actor + "' holds only roles outside those permitted to " + action.key()
-                    + " (needs one of " + permitted + ", has " + roles
+                    + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles)
                     + ") — origination is a first-line act; see the ACTOR_ROLE + ACTION_ROLE masters");
         }
     }

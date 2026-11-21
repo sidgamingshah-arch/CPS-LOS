@@ -2,6 +2,7 @@ package com.helix.common.notify;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -133,7 +134,7 @@ public class GraphMailTransport implements NotificationTransport {
             // Fail soft — a Graph outage must never break the caller. The secret/token are never
             // in the message here (only the transport-level error), but keep it truncated + safe.
             log.warn("Graph mail send failed for notification {} ({})", n.getId(), e.getMessage());
-            return Result.failed(truncate("Graph mail send failed: " + e.getMessage()));
+            return Result.failed(truncate("Graph mail send failed: " + UpstreamErrors.reason("Microsoft Graph", e)));
         }
     }
 
