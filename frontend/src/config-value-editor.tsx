@@ -183,7 +183,8 @@ function TableEditor({ n, onChange, label }: { n: Extract<JNode, { t: "table" }>
                 <tr>
                   <th scope="col">#</th>
                   {n.cols.map((c) => <th key={c} scope="col" title={c}>{humanizeKey(c)}</th>)}
-                  <th scope="col"><span className="sr-only">Row actions</span></th>
+                  {/* no .sr-only here: an absolutely positioned label escapes TableScroll and widens the page */}
+                  <th scope="col" aria-label="Row actions" />
                 </tr>
               </thead>
               <tbody>

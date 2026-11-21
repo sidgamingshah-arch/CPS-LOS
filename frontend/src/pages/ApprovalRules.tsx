@@ -95,7 +95,7 @@ function problemsOf(conds: Draft[], dflt: Rule): Record<string, string[]> {
     if (!isDefault) {
       const keys = Object.keys(r.when || {});
       if (keys.length === 0) p.push("has no conditions — it would match every deal ahead of the rules below it");
-      for (const c of keys) if (isBlank(r.when[c])) p.push(`${CONDITION_BY_KEY[c]?.label ?? c} needs a value`);
+      for (const c of keys) if (isBlank(r.when[c])) p.push(`${CONDITION_BY_KEY[c]?.label ?? humanizeKey(c)} needs a value`);
     }
     if (r.requireApproval && !r.approverAuthority) p.push("requires approval but names no approver authority");
     if (p.length) out[k] = p;
