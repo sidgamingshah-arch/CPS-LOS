@@ -673,6 +673,67 @@ check("GovFlow still renders the HumanBadge half in both lanes",
       len(det_flows) >= 1 and "<HumanBadge label={human} />" in ui,
       "GovFlow lost its human half")
 
+print("\n== 4b. no raw JSON on screen: the shared renderers and their guards (contract §8A) ==")
+# The same false-claim lesson as above, one layer down: a screen that dumps JSON is not a
+# governed rendering of the record. These needles pin the FOUNDATION half — the shared renderers
+# every page now imports, the three read-side surfaces that dumped JSON for everyone (DataTable's
+# default cell, the citation list, the config payload / diff views), and the two guards (lint rule,
+# sweep check). Each assertion fails on the pre-§8A source.
+xai_src = read("xai.tsx")
+cfg_src = read("config-forms.tsx")
+LINT_SRC = (ROOT / "frontend" / "scripts" / "ui-contract-lint.mjs").read_text(encoding="utf-8")
+SWEEP_SRC = (ROOT / "frontend" / "e2e" / "ui_contract_sweep.mjs").read_text(encoding="utf-8")
+CONTRACT_SRC = (ROOT / "docs" / "UI-CONTRACT.md").read_text(encoding="utf-8")
+
+
+def region(src, start, end):
+    """The text between two markers (both must exist — a missing marker is a FAIL, not a pass)."""
+    a = src.find(start)
+    b = src.find(end, a + 1) if a >= 0 else -1
+    return src[a:b] if a >= 0 and b > a else None
+
+
+check("ui.tsx exports the four shared human renderers",
+      all(f"export function {n}(" in ui for n in ("humanizeKey", "formatScalar", "plainText", "ValueView")),
+      "humanizeKey / formatScalar / plainText / ValueView missing from ui.tsx")
+vv = region(ui, "human value rendering (contract §8A)", "A progress bar")
+check("the renderers themselves never call JSON.stringify",
+      vv is not None and "JSON.stringify(" not in vv, "ValueView / plainText region missing or stringifies")
+check("DataTable's default cell no longer prints String(row[key]) ([object Object] for an object)",
+      'String((row as any)[c.key] ?? "")' not in ui and "defaultCell((row as any)[c.key])" in ui,
+      "the DataTable default cell is still String(row[key])")
+check("DataTable's sort / filter / CSV basis flattens a structure with plainText, not String()",
+      "plainText(v, { full: true })" in ui and "defaultBasis((row as any)[col.key])" in ui,
+      "DataTable basis still String(v) for objects")
+check("citations never JSON.stringify a nested value",
+      "JSON.stringify(" not in xai_src and "plainText" in xai_src and "idListSentence" in xai_src,
+      "xai.tsx normalizeCitations still stringifies")
+check("PayloadView renders through ValueView, not a pretty-printed <pre>",
+      (region(cfg_src, "export function PayloadView(", "export function RationaleBox(") or "").count("<ValueView") == 1
+      and "<pre" not in (region(cfg_src, "export function PayloadView(", "export function RationaleBox(") or "<pre"),
+      "PayloadView still prints JSON")
+jd = region(cfg_src, "/* ================================ JsonDiff", "/* =============================== PayloadView")
+check("JsonDiff diffs leaf paths and renders values through ValueView (no JSON cell())",
+      jd is not None and "JSON.stringify(" not in jd and "function cell(" not in jd
+      and "itemKeyField" in jd and "<ValueView" in jd,
+      "JsonDiff still diffs top-level keys / stringifies its cells")
+check("the bulk-upload preview shows payload keys as columns, not a stringified payload",
+      "value: (r) => JSON.stringify(r.payload)" not in cfg_src and "payloadKeys.map((k)" in cfg_src,
+      "the bulk preview still stringifies the payload")
+check("the lint knows no-raw-json and its colon allow form",
+      '"no-raw-json":' in LINT_SRC and "ui-contract-allow" in LINT_SRC and "each(/<pre\\b/g" in LINT_SRC,
+      "ui-contract-lint.mjs lacks the no-raw-json rule")
+check("the sweep runs P10 no-raw-json as a FAILING page check that skips only the raw-JSON editor",
+      'add("P10 no-raw-json", "page"' in SWEEP_SRC and "[data-raw-json-editor]" in SWEEP_SRC
+      and "\\[object Object\\]" in SWEEP_SRC,
+      "ui_contract_sweep.mjs lacks the P10 check")
+check("the contract states the policy, its one exception and the guards",
+      "## 8A. No raw JSON on screen" in CONTRACT_SRC and "data-raw-json-editor" in CONTRACT_SRC
+      and "P10" in CONTRACT_SRC and "no-raw-json" in CONTRACT_SRC,
+      "docs/UI-CONTRACT.md lacks §8A")
+check("a blocked GateButton names the action its reason blocks (row layout fix)",
+      "data-action={action || undefined}" in ui, "GateButton lost data-action")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -731,8 +792,10 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 160   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
-                       # 28 required incl. the CPT helper, 1 Disbursement guard) on 127
+MIN_ASSERTIONS = 172   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+                       # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
+                       # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
+                       # lint, sweep, contract, GateButton) on 160
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")

@@ -24,7 +24,10 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { masters } from "./api";
-import { Badge, Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs } from "./ui";
+import {
+  Badge, Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs, ValueView,
+  formatScalar, humanizeKey, plainText,
+} from "./ui";
 
 /* ============================ checker decisions ============================
    The config-service approve / reject endpoints take the checker's note as `?comment=`
@@ -885,31 +888,122 @@ export function PayloadEditor({ schema, initial, resetKey, onChange }: {
   );
 }
 
-/* ================================ JsonDiff ================================ */
+/* ================================ JsonDiff ================================
+   A LEAF-PATH diff for the diff-on-submit gate (contract §8A — never a JSON cell): nested objects are
+   flattened to their leaves; an array of objects is matched item by item on its id / code / key / name /
+   field (else by position); an array of scalars is compared as a set (added / removed chips, a pure
+   re-order is its own CHANGED). One row per path, labelled with humanised segments joined by " · " —
+   the technical path rides in the row's title. Before / after render through ValueView. */
 
-type DiffRow = { key: string; status: "added" | "removed" | "changed" | "same"; before?: any; after?: any };
+type DiffStatus = "added" | "removed" | "changed" | "same";
+type DiffRow = {
+  id: string; path: string; status: DiffStatus; before?: unknown; after?: unknown;
+  /** Scalar-set rows: the members only in `after` / only in `before`, and whether only the order moved. */
+  added?: unknown[]; removed?: unknown[]; reordered?: boolean;
+};
 
-function diffRows(before: any, after: any): DiffRow[] {
-  const b = before && typeof before === "object" ? before : {};
-  const a = after && typeof after === "object" ? after : {};
-  const keys = Array.from(new Set([...Object.keys(b), ...Object.keys(a)])).sort();
-  return keys.map((key) => {
-    const inB = key in b, inA = key in a;
-    const bs = JSON.stringify(b[key]);
-    const as = JSON.stringify(a[key]);
-    let status: DiffRow["status"] = "same";
-    if (inB && !inA) status = "removed";
-    else if (!inB && inA) status = "added";
-    else if (bs !== as) status = "changed";
-    return { key, status, before: b[key], after: a[key] };
-  });
+const isObj = (v: unknown): v is Record<string, unknown> => v != null && typeof v === "object" && !Array.isArray(v);
+const isScalar = (v: unknown) => v == null || typeof v !== "object";
+const ITEM_KEYS = ["id", "code", "key", "name", "field"];
+
+/** The identity field shared by every item on BOTH sides (scalar, unique within each side), or null. */
+function itemKeyField(before: unknown[], after: unknown[]): string | null {
+  const all = [...before, ...after];
+  if (!all.length || !all.every(isObj)) return null;
+  for (const k of ITEM_KEYS) {
+    const ok = [before, after].every((side) => {
+      const vals = side.map((x) => (x as Record<string, unknown>)[k]);
+      return vals.every((v) => v != null && v !== "" && typeof v !== "object") && new Set(vals.map(String)).size === vals.length;
+    });
+    if (ok) return k;
+  }
+  return null;
 }
 
-function cell(v: any): string {
-  if (v === undefined) return "—";
-  if (v === null) return "null";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+function diffRows(before: unknown, after: unknown): DiffRow[] {
+  const out: DiffRow[] = [];
+  const walk = (b: unknown, a: unknown, id: string, label: string[]) => {
+    if (b === undefined && a === undefined) return;
+    const push = (row: Omit<DiffRow, "id" | "path">) =>
+      out.push({ id: id || "(payload)", path: label.join(" · ") || "Payload", ...row });
+    const oneSided: DiffStatus | null = b === undefined ? "added" : a === undefined ? "removed" : null;
+    if (isObj(b) || isObj(a)) {
+      if ((isObj(b) || b === undefined) && (isObj(a) || a === undefined)) {
+        const bo = (b ?? {}) as Record<string, unknown>, ao = (a ?? {}) as Record<string, unknown>;
+        const keys = [...Object.keys(bo), ...Object.keys(ao).filter((k) => !(k in bo))];
+        if (!keys.length) { push({ status: oneSided ?? "same", before: b, after: a }); return; }
+        for (const k of keys) walk(bo[k], ao[k], id ? `${id}.${k}` : k, [...label, humanizeKey(k)]);
+        return;
+      }
+      push({ status: "changed", before: b, after: a });   // the shape changed (object <-> list / value)
+      return;
+    }
+    if (Array.isArray(b) || Array.isArray(a)) {
+      if ((Array.isArray(b) || b === undefined) && (Array.isArray(a) || a === undefined)) {
+        const bl = (b ?? []) as unknown[], al = (a ?? []) as unknown[];
+        if ([...bl, ...al].every(isScalar)) {
+          const tag = (x: unknown) => `${typeof x}:${String(x)}`;
+          const minus = (xs: unknown[], ys: unknown[]) => {
+            const left = new Map<string, number>();
+            for (const y of ys) left.set(tag(y), (left.get(tag(y)) ?? 0) + 1);
+            return xs.filter((x) => {
+              const n = left.get(tag(x)) ?? 0;
+              if (n > 0) { left.set(tag(x), n - 1); return false; }
+              return true;
+            });
+          };
+          const added = minus(al, bl), removed = minus(bl, al);
+          const reordered = !added.length && !removed.length && bl.some((x, i) => tag(x) !== tag(al[i]));
+          push({
+            status: oneSided ?? (added.length || removed.length || reordered ? "changed" : "same"),
+            before: b, after: a, added, removed, reordered,
+          });
+          return;
+        }
+        const kf = itemKeyField(bl, al);
+        if (kf) {
+          const bm = new Map(bl.map((x) => [String((x as Record<string, unknown>)[kf]), x] as const));
+          const am = new Map(al.map((x) => [String((x as Record<string, unknown>)[kf]), x] as const));
+          for (const ident of [...bm.keys(), ...[...am.keys()].filter((k) => !bm.has(k))]) {
+            walk(bm.get(ident), am.get(ident), `${id}[${kf}=${ident}]`, [...label, ident]);
+          }
+          return;
+        }
+        const n = Math.max(bl.length, al.length);
+        if (n === 0) { push({ status: oneSided ?? "same", before: b, after: a }); return; }
+        for (let i = 0; i < n; i++) {
+          walk(i < bl.length ? bl[i] : undefined, i < al.length ? al[i] : undefined, `${id}[${i}]`, [...label, `#${i + 1}`]);
+        }
+        return;
+      }
+      push({ status: "changed", before: b, after: a });
+      return;
+    }
+    push({ status: oneSided ?? (b === a ? "same" : "changed"), before: b, after: a });
+  };
+  // No active version (null) diffs as "everything added", as before.
+  walk(before == null ? undefined : before, after == null ? undefined : after, "", []);
+  return out;
+}
+
+function DiffValue({ v }: { v: unknown }) {
+  return v === undefined ? <span className="muted">—</span> : <ValueView value={v} compact />;
+}
+
+function DiffAfter({ r }: { r: DiffRow }) {
+  const moved = (r.added?.length ?? 0) + (r.removed?.length ?? 0) > 0;
+  return (
+    <div className="vv-diff-after">
+      <DiffValue v={r.after} />
+      {r.status === "changed" && (moved || r.reordered) && (
+        <span className="vv-chips">
+          {(r.added ?? []).map((x, i) => <StatusChip key={`a${i}`} status="ADDED" label={`+ ${formatScalar(x)}`} />)}
+          {(r.removed ?? []).map((x, i) => <StatusChip key={`r${i}`} status="REMOVED" label={`− ${formatScalar(x)}`} />)}
+          {r.reordered && <span className="muted small">Same items, new order</span>}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export function JsonDiff({ before, after }: { before: any; after: any }) {
@@ -926,14 +1020,14 @@ export function JsonDiff({ before, after }: { before: any; after: any }) {
         <Button kind="subtle" size="sm" onClick={() => setShowAll((s) => !s)}>{showAll ? "Only changes" : "Show all fields"}</Button>
       </div>
       {shown.length > 0 && (
-        <DataTable<DiffRow> id="cfg-json-diff" minimal={shown.length <= 12} rows={shown} rowKey={(r) => r.key}
+        <DataTable<DiffRow> id="cfg-json-diff" minimal={shown.length <= 12} rows={shown} rowKey={(r) => r.id}
           initialPageSize={25}
           columns={[
-            { key: "key", header: "Field", nowrap: true, render: (r) => <span className="mono">{r.key}</span> },
+            { key: "path", header: "Field", render: (r) => <span title={r.id}>{r.path}</span> },
             // added → ok, removed → bad, changed → warn (statusTone); an unchanged field is neutral
             { key: "status", header: "Change", render: (r) => <StatusChip status={r.status === "same" ? "UNCHANGED" : r.status.toUpperCase()} /> },
-            { key: "before", header: "Before", sortable: false, value: (r) => cell(r.before), render: (r) => <span className="mono cfg-cell">{cell(r.before)}</span> },
-            { key: "after", header: "After", sortable: false, value: (r) => cell(r.after), render: (r) => <span className="mono cfg-cell">{cell(r.after)}</span> },
+            { key: "before", header: "Before", sortable: false, value: (r) => plainText(r.before, { full: true }), render: (r) => <DiffValue v={r.before} /> },
+            { key: "after", header: "After", sortable: false, value: (r) => plainText(r.after, { full: true }), render: (r) => <DiffAfter r={r} /> },
           ]} />
       )}
     </div>
@@ -941,7 +1035,8 @@ export function JsonDiff({ before, after }: { before: any; after: any }) {
 }
 
 /* =============================== PayloadView ==============================
-   Full, collapsible, pretty-printed payload (replaces the truncated preview). */
+   A full, collapsible payload rendered for a human through ValueView (labels, chips, nested sections,
+   small tables) — never pretty-printed JSON (contract §8A). */
 export function PayloadView({ payload, defaultOpen = false }: { payload: any; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   if (!payload || typeof payload !== "object") return <span className="muted">—</span>;
@@ -952,7 +1047,7 @@ export function PayloadView({ payload, defaultOpen = false }: { payload: any; de
         {open ? "▾" : "▸"} {keys.length} field{keys.length === 1 ? "" : "s"}
       </Button>
       {open && (
-        <pre className="trace mt-8">{JSON.stringify(payload, null, 2)}</pre>
+        <div className="vv-panel mt-8"><ValueView value={payload} /></div>
       )}
     </div>
   );
@@ -1103,6 +1198,12 @@ export function BulkUpload({ type, actor, notify, onDone }: {
   const csvSample = `recordKey,jurisdiction,criticality,enabled\nCHEQUE_RETURNS,,HIGH,true\nGST_MISMATCH,IN-RBI,MEDIUM,true`;
   const jsonSample = `[\n  { "recordKey": "CHEQUE_RETURNS", "payload": { "enabled": true, "criticality": "HIGH" } }\n]`;
   const indexed = rows.map((r, i) => ({ ...r, _i: i }));
+  const payloadKeys = useMemo(() => {
+    const ks: string[] = [];
+    for (const r of rows) if (isObj(r.payload)) for (const k of Object.keys(r.payload)) if (!ks.includes(k)) ks.push(k);
+    return ks;
+  }, [rows]);
+  const oddPayload = rows.some((r) => r.payload != null && !isObj(r.payload));
 
   return (
     <div>
@@ -1120,8 +1221,11 @@ export function BulkUpload({ type, actor, notify, onDone }: {
       <Field label={mode === "csv" ? "Paste CSV (header row + rows; a recordKey column is required, other columns become payload keys)"
         : "Paste JSON (array of { recordKey, payload, jurisdiction?, comment? })"}
         error={parseError || undefined}>
-        <textarea rows={7} className="mono small" value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={mode === "csv" ? csvSample : jsonSample} />
+        {/* The JSON paste box is the explicit, non-default raw-JSON input of this admin editor (§8A). */}
+        <div data-raw-json-editor={mode === "json" ? "bulk-upload" : undefined}>
+          <textarea rows={7} className="mono small" value={text} onChange={(e) => setText(e.target.value)}
+            placeholder={mode === "csv" ? csvSample : jsonSample} />
+        </div>
       </Field>
 
       <div className="btnrow">
@@ -1140,7 +1244,18 @@ export function BulkUpload({ type, actor, notify, onDone }: {
               { key: "recordKey", header: "Record key", nowrap: true,
                 render: (r) => r.recordKey ? <span className="ref">{r.recordKey}</span> : <StatusChip status="BLOCKED" label="MISSING" /> },
               { key: "jurisdiction", header: "Juris.", render: (r) => <span className="mono small">{r.jurisdiction || "—"}</span> },
-              { key: "payload", header: "Payload", sortable: false, value: (r) => JSON.stringify(r.payload), render: (r) => <PayloadView payload={r.payload} /> },
+              // One column per payload key, each value through ValueView (contract §8A — no JSON cell);
+              // the raw key is the header's title. A payload that is not an object keeps one column.
+              ...payloadKeys.map((k) => ({
+                key: `payload.${k}`, header: humanizeKey(k), title: `payload.${k}`, sortable: false,
+                value: (r: BulkRow & { _i: number }) => plainText(r.payload?.[k], { full: true }),
+                render: (r: BulkRow & { _i: number }) => <ValueView value={r.payload?.[k]} compact />,
+              })),
+              ...(oddPayload ? [{
+                key: "payload", header: "Payload", sortable: false,
+                value: (r: BulkRow & { _i: number }) => plainText(r.payload, { full: true }),
+                render: (r: BulkRow & { _i: number }) => (isObj(r.payload) ? <span className="muted">—</span> : <ValueView value={r.payload} compact />),
+              }] : []),
               { key: "comment", header: "Rationale", render: (r) => <span className="muted small">{r.comment || "—"}</span> },
               ...(results ? [{
                 key: "result", header: "Result", sortable: false,

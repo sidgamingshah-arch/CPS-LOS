@@ -3,7 +3,7 @@
  * ui_contract_sweep — the browser half of docs/UI-CONTRACT.md §15 (foundation-owned).
  *
  *   E2E_BASE_URL=http://127.0.0.1:5183 node e2e/ui_contract_sweep.mjs [--routes=risklab,cad] \
- *        [--widths=1440,390] [--report=path.json] [--foundation-only]
+ *        [--widths=1440,390] [--report=path.json] [--foundation-only] [--report-only]
  *
  * Needs the stack (gateway) and a Vite serving the UI. Per route, at each width, it asserts:
  *
@@ -43,10 +43,16 @@
  *     P9 provider-none     provider=none: no .gov-badge.ai inside .content (ActorTypeChip "AI" rows —
  *                          identified by data-chip="actor-type", not by their text — and the Model
  *                          Builder prompt-field badge are allow-listed)
+ *     P10 no-raw-json      no raw JSON visible (§8A): every visible text run and title attribute in
+ *                          .content, open dialogs and toasts is tested against the serialised-structure
+ *                          shapes ({"k": / "k": value / [object Object] / a Java Map toString
+ *                          {a=1, b=…}); anything inside [data-raw-json-editor] (the explicit raw-JSON
+ *                          editor tab) and iframes is skipped. A FAILING check.
  *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
  * deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) on the gateway. Writes a JSON report and exits
- * 1 when an assertion fails — with --foundation-only, only when a FOUNDATION assertion fails.
+ * 1 when an assertion fails — with --foundation-only, only when a FOUNDATION assertion fails; with
+ * --report-only it always exits 0 (a work-list run: read the report, nothing is gated).
  */
 import fs from "fs";
 import os from "os";
@@ -56,6 +62,7 @@ import { BASE, GW, FRONTEND, registry, launch, login, gw } from "./e2e_common.mj
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
 const FOUNDATION_ONLY = argv.includes("--foundation-only");
+const REPORT_ONLY = argv.includes("--report-only");
 const WIDTHS = (opt("widths") || "1440,390").split(",").map(Number).filter(Boolean);
 const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-contract-sweep.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
@@ -308,6 +315,56 @@ for (const width of WIDTHS) {
           add("P9 provider-none", "page", m.aiInContent <= allowed, `${m.aiInContent} AI chip(s) in .content on provider=none`);
         }
 
+        // P10 — no raw JSON visible (§8A). Text runs (each element's own text nodes, plus the whole
+        // text of a <pre> / <code>) and title attributes inside .content, open dialogs and toasts.
+        const rawJson = await page.evaluate(() => {
+          // The four serialised shapes, plus two the audit found on screen: a JSON string array
+          // (["b1225e…"]) and a raw key dump — two camelCase / SCREAMING_SNAKE "key: value" pairs in
+          // a row ("facilityReference: FAC-1 · facilityType: TERM_LOAN", "EBITDA_MARGIN: 0.18 · NET_MARGIN: …").
+          const KEY = "(?:[a-z]+(?:[A-Z][a-z0-9]*)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)";
+          const SHAPES = [/[{[]\s*"[^"\n]{1,60}"\s*:/, /"\w+"\s*:\s*("|\d|\{|\[|true|false|null)/, /\[object Object\]/, /\{\w+=[^}]+,\s*\w+=/,
+            /\[\s*"[^"\n]*"\s*(,\s*"[^"\n]*"\s*)*\]/,
+            new RegExp(`(?:^|[^\\w])${KEY}:\\s*[^·;\\n]{1,60}?\\s*[·;,]\\s*${KEY}:`)];
+          const roots = [document.querySelector(".content"), ...document.querySelectorAll('[role="dialog"], .toast')]
+            .filter((r, i, all) => r && !all.some((o, j) => j !== i && o && o !== r && o.contains(r)));
+          const skip = (el) => !!el.closest("[data-raw-json-editor], iframe, script, style, noscript, textarea");
+          const shown = (el) => typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true });
+          const where = (el) => {
+            const card = el.closest(".card, [role=dialog], .toast");
+            const h = card?.querySelector("h3, h2, .qc-head h3")?.textContent?.trim();
+            const cls = typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
+            return `${el.tagName.toLowerCase()}${cls}${h ? ` in "${h.slice(0, 40)}"` : ""}`;
+          };
+          const hits = [];
+          const seen = new Set();
+          const test = (text, el, how) => {
+            for (const re of SHAPES) {
+              const m = re.exec(text);
+              if (!m) continue;
+              const key = `${how}|${text.slice(0, 80)}`;
+              if (seen.has(key)) return;
+              seen.add(key);
+              const at = Math.max(0, m.index - 20);
+              hits.push(`${where(el)}${how === "title" ? " [title]" : ""}: "${text.slice(at, at + 70).replace(/\s+/g, " ").trim()}"`);
+              return;
+            }
+          };
+          for (const root of roots) {
+            for (const el of [root, ...root.querySelectorAll("*")]) {
+              if (hits.length >= 6) break;
+              if (skip(el) || !shown(el)) continue;
+              let own = "";
+              for (const n of el.childNodes) if (n.nodeType === 3) own += n.textContent;
+              if (own.trim()) test(own, el, "text");
+              if (el.matches("pre, code")) test(el.innerText || "", el, "text");
+              const t = el.getAttribute("title");
+              if (t) test(t, el, "title");
+            }
+          }
+          return hits;
+        });
+        add("P10 no-raw-json", "page", rawJson.length === 0, rawJson.join(" | ").slice(0, 600));
+
         // P6 / P7 / P8 — phone only
         if (width <= 640) {
           const ph = await page.evaluate(() => {
@@ -448,4 +505,4 @@ console.log(`\n================ UI CONTRACT SWEEP ================`);
 console.log(JSON.stringify(summary, null, 2));
 for (const c of foundationFails) console.log(`  [foundation] ${c.width} ${c.route} ${c.id}: ${c.detail}`);
 console.log(`report: ${REPORT}`);
-process.exit(FOUNDATION_ONLY ? (foundationFails.length ? 1 : 0) : (fail.length ? 1 : 0));
+process.exit(REPORT_ONLY ? 0 : FOUNDATION_ONLY ? (foundationFails.length ? 1 : 0) : (fail.length ? 1 : 0));

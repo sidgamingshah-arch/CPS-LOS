@@ -2510,6 +2510,19 @@ button.btn.subtle:disabled, button.btn.subtle:disabled:hover { background: var(-
 button.btn.danger:disabled, button.btn.danger:disabled:hover { background: var(--down); border-color: var(--down); }
 .gate-btn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
 .gate-reason { font-size: 11.5px; color: var(--warn); font-weight: 600; line-height: 1.35; white-space: normal; max-width: 360px; }
+/* A blocked GateButton inside a button row: the column box (button over reason) used to be
+   vertically centred in the row, so its button sat higher than its neighbours and its reason
+   wrapped into a 360 px column between them. In a row the gate's box dissolves: the button is an
+   ordinary row item (tops line up), and the reason drops to its own full-width line beneath the
+   row, named after the action it blocks — at 1460 and at 390 alike. */
+.row > .gate-btn.blocked, .btnrow > .gate-btn.blocked { display: contents; }
+.row > .gate-btn.blocked > .gate-reason, .btnrow > .gate-btn.blocked > .gate-reason {
+  order: 1; flex: 1 0 100%; max-width: none; margin-top: -4px;
+}
+.row > .gate-btn.blocked > .gate-reason[data-action]::before,
+.btnrow > .gate-btn.blocked > .gate-reason[data-action]::before { content: attr(data-action) " — "; font-weight: 700; }
+/* Every button on the row's first line now shares one box model, so their tops line up; the
+   row's own centring then only ever aligns a chip / link with a button of the same line. */
 
 /* ---- stat tiles + grid (§8.2) ---- */
 .stat-grid, .statgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
@@ -2871,3 +2884,42 @@ button.topsearch {
     clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
   }
 }
+
+/* ---- ValueView (§8A): a structured value rendered for a human — tokens only ---- */
+.vv-scalar { overflow-wrap: anywhere; }
+.vv-id { font-size: .95em; }
+.vv-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; max-width: 100%; }
+.vv-chip { font-weight: 500; }
+.vv-more { display: inline-flex; }
+.vv-kv {
+  display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: 4px 14px; font-size: 13px; min-width: 0;
+}
+.vv-kv > .vv-k { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.vv-kv > .vv-v { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.vv-kv > .vv-k-block { grid-column: 1 / -1; font-weight: 600; color: var(--body); margin-top: 4px; }
+.vv-kv > .vv-v-block { grid-column: 1 / -1; padding-left: 12px; border-left: 2px solid var(--hairline-soft); }
+.vv-inline { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; min-width: 0; }
+.vv-inline .vv-pair { min-width: 0; overflow-wrap: anywhere; }
+.vv-inline .vv-k { color: var(--muted); }
+.vv-inline .vv-k::after { content: ":"; }
+.vv-inline .vv-inline::before { content: "("; color: var(--muted); }
+.vv-inline .vv-inline::after { content: ")"; color: var(--muted); }
+.vv-table-block, .vv-list-block { min-width: 0; max-width: 100%; }
+/* hug the table; no edge-shadow covers (they are painted in --canvas, and a ValueView often sits on a tinted panel) */
+.vv-table-block > .table-scroll { display: inline-block; max-width: 100%; vertical-align: top; background: none; }
+.table-scroll > table.vv-table, table.vv-table { width: auto; min-width: 0; font-size: 12px; }
+.vv-table th { padding: 5px 8px; font-size: 10.5px; }
+.vv-table td { padding: 5px 8px; vertical-align: top; }
+.vv-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.vv-panel { padding: 10px 12px; border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--surface-soft); }
+/* Inside a table cell a value keeps its longest word whole (break-word does not shrink the cell's
+   min-content the way anywhere does), and an opened payload claims a readable width — the table
+   wrapper scrolls instead of squeezing the panel into a one-word column. */
+td .vv-scalar, td .vv-kv > .vv-k, td .vv-kv > .vv-v, td .vv-pair { overflow-wrap: break-word; }
+td .vv-panel { min-width: min(420px, 80vw); }
+@media (max-width: 640px) {
+  .vv-kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+  .vv-kv > .vv-k { font-weight: 600; margin-top: 4px; }
+}
+.vv-diff-after { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
