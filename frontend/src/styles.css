@@ -2747,7 +2747,10 @@ button.topsearch {
   .deal-chip { order: 4; flex: 1 1 100%; max-width: none; min-width: 0; padding: 3px 10px; font-size: 11.5px; }
   /* The chip keeps its compact 20 px look (the chrome budget is 120 px), but its HIT AREA is 40 px:
      6 px up (exactly the row gap — never over the first row's buttons) and 15 px down. */
-  .deal-chip { position: relative; }
+  /* z-index: the 15 px below the chip overlap the strip row (.shell-strips, position: relative, which
+     the DEMO banner added); without its own stacking level the strip paints over that half of the hit
+     area and swallows the tap (sweep F10). */
+  .deal-chip { position: relative; z-index: 1; }
   .deal-chip::after { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -15px; }
   /* The bell's popover spans the viewport width instead of hanging off the bell's right edge
      (which pushed 50 px of it past the left edge at 390 — §14). */

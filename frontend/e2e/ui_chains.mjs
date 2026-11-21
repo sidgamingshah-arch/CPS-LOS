@@ -144,7 +144,12 @@ async function discover() {
   // A DIFFERENT counterparty, set explicitly before the counterparty-module chains, so a link that
   // drops the deal's counterparty lands on the wrong one instead of passing by accident.
   const otherCp = [fx?.usd?.counterpartyRef, ...deals.map((d) => d.counterpartyRef)].find((c) => c && c !== sampleCp) ?? null;
-  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm, groups, groupName, consol, gcf };
+  // An OPEN / IN_PROGRESS perfection case on a real deal: My Workspace lists every open case, but the
+  // perfection suite creates its cases on placeholder refs (PERF-APP-* / PERF-GATE-*), and a fresh
+  // regression database may hold no case on an HLX deal at all — that is a data condition, not a defect.
+  const perfOnDeal = list(await get("/decision/api/perfection/cases"))
+    .find((c) => ["OPEN", "IN_PROGRESS"].includes(String(c.status || "").toUpperCase()) && byRef.has(c.applicationRef)) ?? null;
+  return { fx, deals, byRef, cpOf, sample, sampleCp, otherCp, syndRef, comm, docs, disb, bare, srm, groups, groupName, consol, gcf, perfOnDeal };
 }
 
 /* ============================================================ browser plumbing */
@@ -769,6 +774,7 @@ function chains(S) {
     hint: "pages/RoleDashboard.tsx SubjectLink CadCase · pages/Cad.tsx useFocus('case')",
     expect: (r) => ({ view: "cad", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.text(`Case #${r.focus.slice(5)} ·`) }) });
   add({ id: "§13.2 MOE perfection case (My Workspace · cad.maker) → MOE Perfection case:<ref>", group: "13.2 findings", actor: "cad.maker",
+    skipIf: need(S.perfOnDeal, "no open perfection case on a real (HLX) deal in this database"),
     from: "#/home", link: { href: /^#\/perfection\/HLX-[^?]+\?focus=case:PRF-[\w-]+$/ },
     hint: "pages/RoleDashboard.tsx SubjectLink PerfectionCase · pages/Perfection.tsx useFocus('case')",
     expect: (r) => ({ view: "perfection", ref: r.ref, deal: r.ref, focus: r.focus, select: SEL.text(`Perfection steps · ${r.focus.slice(5)}`) }) });
