@@ -31,6 +31,18 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      committee round recorded before the engine (planted in the live decision.db, because today's
      API cannot produce one) is never restarted at zero on a fresh gate.
 
+  0. DoA ON THE DEAL TOTAL and THE COMMITTEE-CLASS INVARIANT, first, on the SEEDED IN-RBI pack (whose
+     levels declare no committee): (b) a single facility routes on its requested amount, byte-identical to
+     before, single signatory at quorum 1; (a) a 200M + 150M deal routes on the SUM (350M) to
+     CREDIT_COMMITTEE — a tier above the primary alone — as a committee of quorum 2; (c) a USD facility is
+     converted at limit-service's table and the rate cited; (d) a currency the table cannot convert is a
+     409 naming it, with no decision row written; (e) the open-ended BOARD_COMMITTEE tier is a committee
+     whose rule text says "no upper limit", the router's vote is 403, one vote leaves it pending, a second
+     decides it, and DECISION_RECORDED is SYSTEM naming both members; (e') the true fall-through, on a
+     transient pack with no open-ended tier, is a committee too. Every deal's figures of record
+     (GET /risk/api/risk/{ref}: grade, PD, LGD, recommended rate, RAROC) are byte-identical before the
+     route and after the decision.
+
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED (original payload re-authored + dual-signed) in a finally
 block, so the shared DB is left with the seeded single-approver semantics and no
@@ -39,6 +51,7 @@ other suite is perturbed. This suite is registered LAST in run_regression.
 import copy
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -109,20 +122,33 @@ def wf_stages(ref):
     return {x["stageKey"]: x for x in v["stages"]}, v["instance"]
 
 
-def rated_deal(suffix, amount):
-    """cp -> app -> spread -> confirm -> rate -> rating/confirm; returns (ref, facility_ref)."""
+def rated_deal(suffix, amount, extra_facilities=(), priced=False):
+    """cp -> app [-> extra facilities] -> spread -> confirm -> rate -> rating/confirm [-> capital -> pricing];
+    returns (ref, facility_ref of the primary).
+
+    `extra_facilities` is a list of (facilityType, amount, currency) added as further MAIN-LINE proposed
+    facilities before the deal is rated. `priced=True` makes the deal UNSECURED (so its RWA, and with it
+    the RAROC of record, is non-zero and the route carries no below-hurdle deviation) and runs capital +
+    pricing, so the figures of record include a recommended rate and a RAROC to hold constant."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Decisioning {suffix} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"DEC{suffix}",
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
         "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
         "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
     cp = must(st, cp, "cp")
+    secured = not priced
     st, app = call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
         "requestedAmount": amount, "currency": "INR", "tenorMonths": 60, "purpose": "Capex",
-        "collateralType": "PROPERTY", "collateralValue": amount * 1.5, "secured": True}, actor="rm.user")
+        "collateralType": "PROPERTY" if secured else None, "collateralValue": amount * 1.5 if secured else 0,
+        "secured": secured}, actor="rm.user")
     ref = must(st, app, "app")["reference"]
+    for ftype, famt, fccy in extra_facilities:
+        must(*call("POST", f"/origination/api/applications/{ref}/facilities",
+                   {"facilityType": ftype, "amount": famt, "currency": fccy, "tenorMonths": 12,
+                    "purpose": "Additional main-line facility"}, actor="rm.user"),
+             f"add a {fccy} {ftype} facility to {ref}")
     call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         per("FY2024", 5e9, 3.0e9, 0.8e9, 0.12e9, 6e9, 2.6e9, 0.7e9, 1.4e9, 0.45e9, 1.1e9, 3.0e9, 0.9e9),
         per("FY2023", 4.5e9, 2.8e9, 0.78e9, 0.13e9, 5.6e9, 2.4e9, 0.6e9, 1.4e9, 0.5e9, 1.15e9, 2.7e9, 0.8e9),
@@ -130,9 +156,155 @@ def rated_deal(suffix, amount):
     call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
+    if priced:
+        must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital for {ref}")
+        must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), f"pricing for {ref}")
     st, facs = call("GET", f"/origination/api/applications/{ref}/facilities")
     facs = must(st, facs, "facilities")
     return ref, facs[0]["reference"]
+
+
+# ============================================================ DoA on the deal total — helpers
+# A re-derivation of DoaRouter.route + DoaRouter.enforceCommitteeClass from the pack AS SERVED by
+# config-service, so the assertions below compare the decision against the matrix, not against a
+# second copy of the code's constants.
+GRADES = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
+LADDER = ["RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE"]
+AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+COMMITTEE_CLASS = {"CREDIT_COMMITTEE", "BOARD_COMMITTEE"}
+FX_SOURCE = "limit-service /api/limits/eod/fx"
+BASIS_SUM = "SUM_OF_MAIN_LINE_FACILITIES"
+BASIS_SINGLE = "REQUESTED_AMOUNT_SINGLE_FACILITY"
+
+
+def grade_index(g):
+    g = str(g or "").upper()
+    return GRADES.index(g) if g in GRADES else len(GRADES) - 1   # unknown grade treated as worst
+
+
+def amount_clause(mx):
+    if mx != mx or mx == float("inf") or mx >= 1e300:
+        return "amount with no upper limit"
+    return f"amount <= {mx:.0f}"
+
+
+def expected_routing(payload, amount, grade, has_deviation):
+    """(authority, ruleApplied, committee, quorum) the credit-decision route must produce."""
+    lvls = payload.get("levels") or []
+    base, rule = "BOARD_COMMITTEE", "amount/grade exceeded all delegated tiers"
+    for lv in lvls:
+        mx = float(lv["max_amount"])
+        if amount <= mx and grade_index(grade) <= grade_index(lv.get("min_grade")):
+            base = lv["authority"]
+            rule = f"{amount_clause(mx)} and grade >= {lv.get('min_grade')} -> {base}"
+            break
+    final = base
+    if has_deviation and payload.get("deviation_escalates_one_level") is True:
+        final = LADDER[min(LADDER.index(base) + 1, len(LADDER) - 1)] if base in LADDER else base
+        rule = f"{rule}; deviation present -> escalated to {final}"
+    declared_committee, declared_quorum = False, 0
+    for lv in lvls:
+        if str(lv.get("authority")).upper() == final.upper():
+            declared_committee = lv.get("committee") is True
+            declared_quorum = int(lv.get("quorum") or 0)
+            break
+    default_q = int(payload.get("committee_default_quorum") or 2)
+    if final in COMMITTEE_CLASS:
+        return final, rule, True, max(2, declared_quorum, default_q)
+    if declared_committee:
+        return final, rule, True, max(1, declared_quorum or default_q)
+    return final, rule, False, 1
+
+
+def fx_rates():
+    st, fx = call("GET", "/limits/api/limits/eod/fx")
+    fx = must(st, fx, "limit-service FX table")
+    return {str(k).upper(): float(v) for k, v in (fx.get("rates") or {}).items()}
+
+
+def figures_of_record(ref):
+    """The authoritative figures — GET /risk/api/risk/{ref} (the risk summary; there is no /summary path).
+    Returns (status, the five named figures, the whole body serialised)."""
+    st, rs = call("GET", f"/risk/api/risk/{ref}")
+    if st != 200 or not isinstance(rs, dict):
+        return st, None, None
+    rt, pr = rs.get("rating") or {}, rs.get("pricing") or {}
+    figs = {"finalGrade": rt.get("finalGrade"), "pd": rt.get("pd"), "lgd": rt.get("lgd"),
+            "recommendedRate": pr.get("recommendedRate"), "raroc": pr.get("raroc")}
+    return st, figs, json.dumps(rs, sort_keys=True)
+
+
+def figures_present(snap):
+    st, figs, _ = snap
+    return st == 200 and figs is not None and all(figs[k] is not None for k in figs)
+
+
+def check_figures_unchanged(label, before, after):
+    check(f"{label}: non-vacuity — GET /risk/api/risk/{{ref}} is 200 with a rating AND a pricing of record,"
+          " before and after", figures_present(before) and figures_present(after),
+          f"before={before[:2]} after={after[:2]}")
+    check(f"{label}: INVARIANT — grade, PD, LGD, recommended rate and RAROC (and the whole risk summary)"
+          " byte-identical before the route and after the decision",
+          before[1] == after[1] and before[2] == after[2], f"{before[1]} -> {after[1]}")
+
+
+_PREFERRED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot"]
+
+
+def actor_roles():
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE")
+    recs = must(st, recs, "ACTOR_ROLE master")
+    return {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+            for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+
+
+def committee_members(authority, router, n):
+    """`n` distinct members holding `authority`'s rank, read from ACTOR_ROLE at run time, NEVER the
+    router. The named seeded members come first; demo.user (the demo super-user persona, whose committee
+    roles are open owner decision (h)7) is only ever the last resort."""
+    need = AUTH_RANK.get(str(authority), 99)
+    held = actor_roles()
+    eligible = [a for a, roles in held.items()
+                if a and a.lower() != str(router or "").lower()
+                and any(AUTH_RANK.get(str(x), -1) >= need for x in roles)]
+    ordered = ([a for a in _PREFERRED_MEMBERS if a in eligible]
+               + sorted(a for a in eligible if a not in _PREFERRED_MEMBERS and a != "demo.user")
+               + (["demo.user"] if "demo.user" in eligible else []))
+    return ordered[:n]
+
+
+def committee_round(ref, d, rationale):
+    """Vote a routed committee to a decision with distinct eligible members (router excluded).
+    Returns (voters, the decision after the last vote, the decision after the FIRST vote)."""
+    members = committee_members(d["requiredAuthority"], d.get("routedBy"), int(d.get("quorumRequired") or 2))
+    voters, first, last = [], None, d
+    for m in members:
+        st, last = call("POST", f"/decision/api/decisions/{ref}/decide",
+                        {"outcome": "APPROVE", "role": d["requiredAuthority"], "rationale": f"{rationale} ({m})"},
+                        actor=m)
+        last = must(st, last, f"committee vote by {m} on {ref}")
+        voters.append(m)
+        first = first or last
+        if last.get("status") == "DECIDED":
+            break
+    return voters, last, first
+
+
+def decide_as_routed(ref, d, rationale, single_actor="credit.officer"):
+    if d.get("committeeMode"):
+        _, last, _ = committee_round(ref, d, rationale)
+        return last
+    st, out = call("POST", f"/decision/api/decisions/{ref}/decide",
+                   {"outcome": "APPROVE", "role": d["requiredAuthority"], "rationale": rationale},
+                   actor=single_actor)
+    return must(st, out, f"single-signatory decision on {ref}")
+
+
+def routed_event(ref):
+    st, t = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+    t = t if st == 200 and isinstance(t, list) else []
+    ev = [e for e in t if e.get("eventType") == "APPROVAL_ROUTED"]
+    return t, ((ev[0].get("detail") or {}) if ev else None), len(ev)
 
 
 # ============================================================ committee-pack author/restore
@@ -151,9 +323,11 @@ def max_for(auth):
     return None
 
 
+rm_max = max_for("RM_HEAD") or 50_000_000
 co_max = max_for("CREDIT_OFFICER") or 250_000_000
 cc_max = max_for("CREDIT_COMMITTEE") or 1_000_000_000
 committee_amount = (co_max + cc_max) / 2.0     # lands in the CREDIT_COMMITTEE band
+officer_amount = (rm_max + co_max) / 2.0       # lands in the CREDIT_OFFICER band (single signatory)
 
 
 def author_committee_pack():
@@ -188,19 +362,306 @@ def restore_original_pack():
 # A committee decision recorded before the committee moved into the engine has committee_mode=1, no
 # approval_gate_stage_key, local committee_votes rows with no engine id, and NO gate armed in the
 # engine. Today's API cannot produce that (route is fail-loud and always arms a gate for a committee
-# tier), so 3g plants it: these two deals are routed under the SEEDED single-approver pack — which
-# arms no gate — and 3g then flips their rows to a quorum-2 committee in the live decision.db.
-LEGACY_REF, _ = rated_deal("CMTL", committee_amount)
+# tier), so 3g plants it: these two deals are routed in the CREDIT_OFFICER band — a single-signatory
+# tier, which arms no gate — and 3g then flips their rows to a quorum-2 CREDIT_COMMITTEE in the live
+# decision.db. (They used to be routed in the CREDIT_COMMITTEE band under the seeded pack, which was
+# single-approver there; the committee-class invariant now makes ANY CREDIT_COMMITTEE route a committee
+# with a gate, so only an individual tier can stand in for "routed, no gate".)
+LEGACY_REF, _ = rated_deal("CMTL", officer_amount)
 LEGACY_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route", actor="credit.ops"),
-                     "route the pre-engine fixture (seeded pack, no gate)")
-LEGACY_ZERO_REF, _ = rated_deal("CMTZ", committee_amount)
+                     "route the pre-engine fixture (single-signatory tier, no gate)")
+LEGACY_ZERO_REF, _ = rated_deal("CMTZ", officer_amount)
 LEGACY_ZERO_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_ZERO_REF}/route", actor="credit.ops"),
-                          "route the zero-vote pre-engine fixture (seeded pack, no gate)")
+                          "route the zero-vote pre-engine fixture (single-signatory tier, no gate)")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DECISION_DB = os.path.join(os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data"), "decision.db")
 
 
+def author_doa(payload, label):
+    """Author + dual-sign a transient IN-RBI DOA_MATRIX version (restored in the finally block)."""
+    st, draft = call("POST", "/config/api/rulepacks",
+                     {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": payload},
+                     actor="pack.author.alice")
+    draft = must(st, draft, f"author {label}")
+    did = draft["id"]
+    must(*call("POST", f"/config/api/rulepacks/{did}/signoff?control=policy", actor="policy.betty"),
+         f"policy sign-off of {label}")
+    must(*call("POST", f"/config/api/rulepacks/{did}/signoff?control=model-risk", actor="modelrisk.carol"),
+         f"model-risk sign-off of {label}")
+
+
+def run_doa_total_section():
+    """DoA ON THE DEAL TOTAL (5.5-3(a)) and THE COMMITTEE-CLASS INVARIANT (P0-3a), on the SEEDED IN-RBI pack
+    — whose levels declare no committee anywhere — and then on a transient pack with no open-ended tier
+    (the true fall-through). Every deal holds its figures of record constant across route + decision."""
+    print("\n== 0. DoA on the deal total and committee class (seeded IN-RBI DOA_MATRIX) ==")
+    st, pk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    pk = must(st, pk, "the DOA_MATRIX pack the routes will read")
+    payload = pk["payload"]
+    by_auth = {lv.get("authority"): lv for lv in payload.get("levels") or []}
+    check("non-vacuity: the seeded pack declares NO committee on any level, so every committee below is the"
+          " invariant's, not the pack's",
+          not any(lv.get("committee") for lv in payload.get("levels") or []),
+          str([(lv.get("authority"), lv.get("committee")) for lv in payload.get("levels") or []]))
+    l1 = float(by_auth["RM_HEAD"]["max_amount"])
+    l2 = float(by_auth["CREDIT_OFFICER"]["max_amount"])
+    l3 = float(by_auth["CREDIT_COMMITTEE"]["max_amount"])
+    primary_amt = round(l2 * 0.8)      # 200M on IN-RBI: inside the CREDIT_OFFICER band on its own
+    second_amt = round(l2 * 0.6)       # 150M: the two together cross l2 into the CREDIT_COMMITTEE band
+    check("non-vacuity: the fixture straddles a tier — the primary alone is in (l1, l2], the deal total in"
+          " (l2, l3] (IN-RBI: l1 50M / l2 250M / l3 1bn)",
+          l1 < primary_amt <= l2 < primary_amt + second_amt <= l3, str((l1, l2, l3, primary_amt, second_amt)))
+
+    # ---- (b) single-facility control: byte-identical to routing on the requested amount ----
+    bref, bfac = rated_deal("DTB", primary_amt, priced=True)
+    b_before = figures_of_record(bref)
+    st, b = call("POST", f"/decision/api/decisions/{bref}/route", actor="credit.ops")
+    b = must(st, b, "(b) route the single-facility control")
+    exp = expected_routing(payload, primary_amt, b.get("finalGrade"), bool(b.get("deviations")))
+    check("(b) non-vacuity: the control carries no deviation, so its tier is the matrix tier itself",
+          not b.get("deviations"), str(b.get("deviations")))
+    check("(b) requiredAuthority and ruleApplied are the tier recomputed from GET /config/api/rulepacks",
+          b["requiredAuthority"] == exp[0] and b.get("ruleApplied") == exp[1],
+          f"{b['requiredAuthority']} / {b.get('ruleApplied')!r} vs {exp[:2]}")
+    check("(b) the single facility lands in the CREDIT_OFFICER band: single signatory, quorum 1, no gate",
+          b["requiredAuthority"] == "CREDIT_OFFICER" and b["committeeMode"] is False and b["quorumRequired"] == 1
+          and b.get("decisionMode") == "SINGLE_SIGNATORY" and b.get("approvalGateStageKey") is None,
+          str({k: b.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "decisionMode",
+                                     "approvalGateStageKey")}))
+    bb = b.get("routingBasis") or {}
+    check("(b) routed on the requested amount: routedExposure == requestedAmount, basis"
+          " REQUESTED_AMOUNT_SINGLE_FACILITY, the one facility listed, no FX cited",
+          b.get("routedExposure") == b.get("amount") == primary_amt and bb.get("basis") == BASIS_SINGLE
+          and [f.get("reference") for f in bb.get("facilities") or []] == [bfac] and bb.get("fxSource") is None,
+          str({"routedExposure": b.get("routedExposure"), "amount": b.get("amount"), "basis": bb}))
+    check("(b) the pack of record is cited on the decision (doaPackCode / doaPackVersion == the served pack)",
+          b.get("doaPackCode") == pk["code"] and b.get("doaPackVersion") == pk["version"],
+          str((b.get("doaPackCode"), b.get("doaPackVersion"), pk["code"], pk["version"])))
+    check("(b) a bounded tier keeps its 'amount <= N' rule text (readers parse it)",
+          str(b.get("ruleApplied")).startswith("amount <= "), repr(b.get("ruleApplied")))
+    bd = decide_as_routed(bref, b, "single-signatory control")
+    check("(b) one named signatory decides it; no committee round exists",
+          bd["status"] == "DECIDED" and bd["decidedBy"] == "credit.officer" and bd.get("committeeMode") is False,
+          str((bd.get("status"), bd.get("decidedBy"))))
+    check_figures_unchanged("(b)", b_before, figures_of_record(bref))
+
+    # ---- (a) two INR facilities: routed on their sum, a tier higher than the primary alone ----
+    aref, afac = rated_deal("DTA", primary_amt, extra_facilities=[("WORKING_CAPITAL", second_amt, "INR")],
+                            priced=True)
+    st, afacs = call("GET", f"/origination/api/applications/{aref}/facilities")
+    afacs = must(st, afacs, "(a) facilities")
+    a_before = figures_of_record(aref)
+    st, a = call("POST", f"/decision/api/decisions/{aref}/route", actor="credit.ops")
+    a = must(st, a, "(a) route the two-facility deal")
+    total = primary_amt + second_amt
+    exp = expected_routing(payload, total, a.get("finalGrade"), bool(a.get("deviations")))
+    alone = expected_routing(payload, primary_amt, a.get("finalGrade"), bool(a.get("deviations")))
+    ab = a.get("routingBasis") or {}
+    lines = ab.get("facilities") or []
+    check("(a) non-vacuity: origination lists exactly the two main-line facilities, and the route has no deviation",
+          len(afacs) == 2 and not a.get("deviations"), str(([f.get("reference") for f in afacs], a.get("deviations"))))
+    check("(a) routedExposure is the SUM of the main-line facilities (350M on IN-RBI), basis"
+          " SUM_OF_MAIN_LINE_FACILITIES",
+          a.get("routedExposure") == total and ab.get("basis") == BASIS_SUM, str((a.get("routedExposure"), ab.get("basis"))))
+    check("(a) routingBasis lists BOTH facilities, each counted once at its own amount in INR (rate 1.0)",
+          sorted(f.get("reference") for f in lines) == sorted(f["reference"] for f in afacs)
+          and all(f.get("counted") is True and f.get("currency") == "INR" and f.get("fxRate") == 1.0
+                  and f.get("convertedAmount") == f.get("amount") for f in lines)
+          and sum(f.get("convertedAmount") or 0 for f in lines) == total
+          and [f.get("reference") for f in lines if f.get("primary")] == [afac],
+          json.dumps(lines))
+    check("(a) `amount` keeps its meaning (the requested amount); the matrix was evaluated on routedExposure",
+          a.get("amount") == primary_amt and a.get("routedExposure") != a.get("amount"),
+          str((a.get("amount"), a.get("routedExposure"))))
+    check("(a) it routes to the tier of the deal TOTAL — CREDIT_COMMITTEE — higher than the primary alone"
+          " (CREDIT_OFFICER)",
+          a["requiredAuthority"] == exp[0] == "CREDIT_COMMITTEE" and alone[0] == "CREDIT_OFFICER"
+          and AUTH_RANK[a["requiredAuthority"]] > AUTH_RANK[alone[0]] and a.get("ruleApplied") == exp[1],
+          f"{a['requiredAuthority']} / {a.get('ruleApplied')!r} vs total {exp[:2]} alone {alone[0]}")
+    check("(a) committee class on a pack that declares no committee: committeeMode true, quorum 2,"
+          " decisionMode COMMITTEE, a gate on APPROVAL",
+          a["committeeMode"] is True and a["quorumRequired"] == exp[3] == 2 and a.get("decisionMode") == "COMMITTEE"
+          and a.get("approvalGateStageKey") == "APPROVAL",
+          str({k: a.get(k) for k in ("committeeMode", "quorumRequired", "decisionMode", "approvalGateStageKey")}))
+    st, ag = gate_of(aref)
+    ag = must(st, ag, "(a) engine gate")
+    check("(a) the ENGINE holds the committee: an armed gate, quorum 2, the router excluded, 0 votes",
+          ag["armed"] is True and ag["quorum"] == 2 and ag["excludedActor"] == "credit.ops" and ag["approvals"] == 0,
+          str({k: ag.get(k) for k in ("armed", "quorum", "excludedActor", "approvals")}))
+    _, adet, n_routed = routed_event(aref)
+    check("(a) APPROVAL_ROUTED cites the routed exposure, its basis, the pack code/version and that the"
+          " committee class was enforced",
+          n_routed == 1 and adet is not None and adet.get("routedExposure") == total
+          and adet.get("basis") == BASIS_SUM and adet.get("doaPackCode") == pk["code"]
+          and adet.get("doaPackVersion") == pk["version"] and adet.get("committeeClassEnforced") is True
+          and adet.get("quorumRequired") == 2 and adet.get("requestedAmount") == primary_amt,
+          str(adet))
+    voters, ad, first = committee_round(aref, a, "deal-total committee")
+    check("(a) one member's vote leaves it PENDING; a second distinct member (router excluded) decides it"
+          " BY COMMITTEE",
+          len(voters) == 2 and "credit.ops" not in voters and first.get("status") == "PENDING_APPROVAL"
+          and ad["status"] == "DECIDED" and ad["decidedBy"] == "COMMITTEE",
+          str((voters, first.get("status"), ad.get("status"), ad.get("decidedBy"))))
+    check_figures_unchanged("(a)", a_before, figures_of_record(aref))
+
+    # ---- (c) cross-currency: an INR deal plus a USD facility, converted at limit-service's table ----
+    usd_amt = 1_000_000
+    inr_amt = round(l1 * 0.6)
+    cref_, cfac = rated_deal("DTC", inr_amt, extra_facilities=[("WORKING_CAPITAL", usd_amt, "USD")], priced=True)
+    c_before = figures_of_record(cref_)
+    fx_before = fx_rates()
+    st, c = call("POST", f"/decision/api/decisions/{cref_}/route", actor="credit.ops")
+    c = must(st, c, "(c) route the cross-currency deal")
+    fx_after = fx_rates()
+    check("(c) non-vacuity: limit-service's table quotes USD and INR at a rate other than 1, unchanged across"
+          " the route", "USD" in fx_before and "INR" in fx_before and fx_before["USD"] != fx_before["INR"]
+          and fx_before == fx_after, str((fx_before, fx_after)))
+    rate = fx_before.get("USD", 0.0) / (fx_before.get("INR") or 1.0)
+    cb = c.get("routingBasis") or {}
+    usd_lines = [f for f in cb.get("facilities") or [] if f.get("currency") == "USD"]
+    inr_lines = [f for f in cb.get("facilities") or [] if f.get("currency") == "INR"]
+    want_usd = round(usd_amt * rate, 2)
+    check("(c) the USD facility is converted at rate(USD)/rate(INR) from GET /limits/api/limits/eod/fx and the"
+          " rate is cited: convertedAmount == round(amount x rate, 2)",
+          len(usd_lines) == 1 and usd_lines[0].get("amount") == usd_amt
+          and abs(float(usd_lines[0].get("fxRate") or 0) - rate) < 1e-12
+          and usd_lines[0].get("convertedAmount") == want_usd,
+          f"{usd_lines} vs rate {rate} -> {want_usd}")
+    check("(c) the FX source is named on the basis, and the INR facility is counted at rate 1.0",
+          cb.get("fxSource") == FX_SOURCE and cb.get("basis") == BASIS_SUM and cb.get("currency") == "INR"
+          and len(inr_lines) == 1 and inr_lines[0].get("fxRate") == 1.0 and inr_lines[0].get("convertedAmount") == inr_amt,
+          str({k: cb.get(k) for k in ("fxSource", "basis", "currency")}))
+    check("(c) routedExposure is the INR facility plus the converted USD facility",
+          abs(float(c.get("routedExposure") or 0) - (inr_amt + want_usd)) < 0.005,
+          str((c.get("routedExposure"), inr_amt + want_usd)))
+    cexp = expected_routing(payload, inr_amt + want_usd, c.get("finalGrade"), bool(c.get("deviations")))
+    check("(c) the tier is the matrix tier of the CONVERTED total",
+          c["requiredAuthority"] == cexp[0] and c.get("ruleApplied") == cexp[1]
+          and c["committeeMode"] is cexp[2] and c["quorumRequired"] == cexp[3],
+          f"{c['requiredAuthority']} {c.get('ruleApplied')!r} vs {cexp}")
+    cd = decide_as_routed(cref_, c, "cross-currency deal")
+    check("(c) decided as routed", cd["status"] == "DECIDED", str(cd.get("status")))
+    check_figures_unchanged("(c)", c_before, figures_of_record(cref_))
+
+    # ---- (d) a currency the FX table cannot convert: 409 naming it, and nothing saved ----
+    missing = next(x for x in ("JPY", "CHF", "CAD", "AUD", "HKD", "CNY", "ZAR", "SEK", "NOK", "DKK", "NZD")
+                   if x not in fx_after)
+    dref, _ = rated_deal("DTD", inr_amt, extra_facilities=[("WORKING_CAPITAL", usd_amt, missing)], priced=True)
+    st, dfacs = call("GET", f"/origination/api/applications/{dref}/facilities")
+    dfacs = must(st, dfacs, "(d) facilities")
+    dfx = next((f["reference"] for f in dfacs if f.get("currency") == missing), None)
+    d_before = figures_of_record(dref)
+    st, h0 = call("GET", f"/decision/api/decisions/{dref}/history")
+    check(f"(d) non-vacuity: {missing} is absent from the FX table, the deal carries a {missing} facility and"
+          " has no decision row yet", missing not in fx_after and dfx is not None and st == 200 and h0 == [],
+          str((missing, dfx, st, h0)))
+    st, r = call("POST", f"/decision/api/decisions/{dref}/route", actor="credit.ops")
+    check(f"(d) routing refuses with 409 naming the currency ({missing}) and the facility — never an assumed 1.0",
+          st == 409 and missing in str(r) and str(dfx) in str(r), f"{st} {r}")
+    st, h1 = call("GET", f"/decision/api/decisions/{dref}/history")
+    st2, _ = call("GET", f"/decision/api/decisions/{dref}")
+    dtrail, _, d_routed = routed_event(dref)
+    check("(d) NO credit_decisions row exists for the deal (history empty, latest 404) and no APPROVAL_ROUTED"
+          " was stamped", st == 200 and h1 == [] and st2 == 404 and d_routed == 0, str((st, h1, st2, d_routed)))
+    if os.path.exists(DECISION_DB):
+        ro = sqlite3.connect(f"file:{DECISION_DB}?mode=ro", uri=True, timeout=30)
+        try:
+            n = ro.execute("SELECT count(*) FROM credit_decisions WHERE application_reference = ?",
+                           (dref,)).fetchone()[0]
+        finally:
+            ro.close()
+        check("(d) ...and the live decision.db holds no row for it", n == 0, str(n))
+    check_figures_unchanged("(d) (route refused)", d_before, figures_of_record(dref))
+
+    # ---- (e) the open-ended BOARD_COMMITTEE tier: a committee, and the router cannot vote ----
+    big = round(l3 * 1.5)
+    eref, _ = rated_deal("DTE", big, priced=True)
+    e_before = figures_of_record(eref)
+    held = actor_roles()
+    check("(e) non-vacuity: the router cro HOLDS BOARD_COMMITTEE, so a 403 on its vote is the router rule,"
+          " not an authority refusal", "BOARD_COMMITTEE" in (held.get("cro") or []), str(held.get("cro")))
+    st, e = call("POST", f"/decision/api/decisions/{eref}/route", actor="cro")
+    e = must(st, e, "(e) route the open-ended-tier deal as cro (a committee-role holder)")
+    eexp = expected_routing(payload, big, e.get("finalGrade"), bool(e.get("deviations")))
+    rule = str(e.get("ruleApplied") or "")
+    longest = max((len(x) for x in re.findall(r"\d+", rule)), default=0)
+    check("(e) the unbounded tier routes BOARD_COMMITTEE with the recomputed rule text",
+          e["requiredAuthority"] == eexp[0] == "BOARD_COMMITTEE" and rule == eexp[1],
+          f"{e['requiredAuthority']} {rule!r} vs {eexp[:2]}")
+    check("(e) the rule says 'no upper limit' and carries no number longer than 20 digits (it printed"
+          " Double.MAX_VALUE as 309 digits)", "no upper limit" in rule and longest <= 20, f"{rule!r} longest={longest}")
+    check("(e) committee class: committeeMode true, quorum >= 2, decisionMode COMMITTEE",
+          e["committeeMode"] is True and e["quorumRequired"] >= 2 and e.get("decisionMode") == "COMMITTEE",
+          str({k: e.get(k) for k in ("committeeMode", "quorumRequired", "decisionMode")}))
+    st, eg = gate_of(eref)
+    eg = must(st, eg, "(e) engine gate")
+    check("(e) the engine gate excludes the router (cro)", eg["armed"] is True and eg["excludedActor"] == "cro",
+          str({k: eg.get(k) for k in ("armed", "excludedActor")}))
+    vote = {"outcome": "APPROVE", "role": "BOARD_COMMITTEE", "rationale": "router's own vote"}
+    st, r = call("POST", f"/decision/api/decisions/{eref}/decide", vote, actor="cro")
+    check("(e) the router's vote is 403 — the engine's router exclusion, relayed",
+          st == 403 and "Workflow engine refused" in str(r), f"{st} {r}")
+    st, eg = gate_of(eref)
+    check("(e) ...and it reached no round (0 approvals)", st == 200 and eg["approvals"] == 0, str(eg.get("approvals")))
+    members = committee_members("BOARD_COMMITTEE", "cro", int(e["quorumRequired"]))
+    check("(e) non-vacuity: ACTOR_ROLE names enough distinct BOARD_COMMITTEE holders besides the router",
+          len(members) == e["quorumRequired"] and "cro" not in members, str(members))
+    voters, ed, first = committee_round(eref, e, "open-ended tier committee")
+    check("(e) one member's vote leaves the decision PENDING_APPROVAL",
+          first.get("status") == "PENDING_APPROVAL" and first.get("outcome") is None, str(first.get("status")))
+    check("(e) a second distinct member's vote decides it BY COMMITTEE",
+          ed["status"] == "DECIDED" and ed["decidedBy"] == "COMMITTEE" and voters == members, str((voters, ed.get("status"))))
+    st, eg = gate_of(eref)
+    etrail, _, _ = routed_event(eref)
+    recd = [x for x in etrail if x.get("eventType") == "DECISION_RECORDED"]
+    cast = [x for x in etrail if x.get("eventType") == "COMMITTEE_VOTE_CAST"]
+    rd = (recd[0].get("detail") or {}) if recd else {}
+    named = sorted(m.get("approver") for m in rd.get("approvingMembers") or [])
+    check("(e) the committee's DECISION_RECORDED is SYSTEM ('engine'), never a HUMAN named 'COMMITTEE'",
+          len(recd) == 1 and recd[0].get("actorType") == "SYSTEM" and recd[0].get("actor") == "engine",
+          str([(x.get("actor"), x.get("actorType")) for x in recd]))
+    check("(e) ...and it names both approving members with their engine approval ids, the quorum and the round",
+          named == sorted(voters) and all(isinstance(m.get("engineApprovalId"), int) for m in rd.get("approvingMembers") or [])
+          and rd.get("quorum") == e["quorumRequired"] and rd.get("decidedBy") == "COMMITTEE"
+          and rd.get("roundEntryStamp") == eg.get("entryStamp") and eg.get("entryStamp") is not None,
+          str(rd))
+    check("(e) each member's own vote stays a HUMAN act by that member",
+          sorted(x.get("actor") for x in cast) == sorted(voters) and all(x.get("actorType") == "HUMAN" for x in cast),
+          str([(x.get("actor"), x.get("actorType")) for x in cast]))
+    check_figures_unchanged("(e)", e_before, figures_of_record(eref))
+
+    # ---- (e') the TRUE fall-through, on a transient pack with no open-ended tier ----
+    # Unreachable on the seeded pack (its top tier is unbounded), so a pack whose levels stop at l3 is
+    # authored for this step only; author_committee_pack() replaces it next and the finally block restores
+    # the seeded payload either way.
+    variant = copy.deepcopy(original_payload)
+    variant["levels"] = [lv for lv in variant["levels"] if float(lv["max_amount"]) < 1e300]
+    author_doa(variant, "a DOA_MATRIX with no open-ended tier")
+    st, vpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    vpk = must(st, vpk, "the no-open-ended-tier pack")
+    check("(e') non-vacuity: the active pack has no open-ended tier and no BOARD_COMMITTEE level",
+          all(float(lv["max_amount"]) < 1e300 for lv in vpk["payload"]["levels"])
+          and not any(lv.get("authority") == "BOARD_COMMITTEE" for lv in vpk["payload"]["levels"]),
+          str([(lv.get("max_amount"), lv.get("authority")) for lv in vpk["payload"]["levels"]]))
+    fref, _ = rated_deal("DTF", round(l3 * 1.2), priced=True)
+    f_before = figures_of_record(fref)
+    st, fr = call("POST", f"/decision/api/decisions/{fref}/route", actor="credit.ops")
+    fr = must(st, fr, "(e') route past every delegated tier")
+    fexp = expected_routing(vpk["payload"], round(l3 * 1.2), fr.get("finalGrade"), bool(fr.get("deviations")))
+    check("(e') the fall-through routes BOARD_COMMITTEE as a committee (quorum >= 2) though no level declares one",
+          fr["requiredAuthority"] == fexp[0] == "BOARD_COMMITTEE" and fr.get("ruleApplied") == fexp[1]
+          and fr["committeeMode"] is True and fr["quorumRequired"] >= 2 and fr.get("decisionMode") == "COMMITTEE"
+          and fr.get("doaPackVersion") == vpk["version"],
+          str({k: fr.get(k) for k in ("requiredAuthority", "ruleApplied", "committeeMode", "quorumRequired",
+                                      "doaPackVersion")}))
+    fd = decide_as_routed(fref, fr, "fall-through committee")
+    check("(e') decided by a committee of distinct members", fd["status"] == "DECIDED" and fd["decidedBy"] == "COMMITTEE",
+          str((fd.get("status"), fd.get("decidedBy"))))
+    check_figures_unchanged("(e')", f_before, figures_of_record(fref))
+
+
 try:
+    run_doa_total_section()
     author_committee_pack()
     st, chk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
     chk = must(st, chk, "committee pack active")
@@ -334,9 +795,20 @@ try:
     recd = [e for e in dtrail if e.get("eventType") == "DECISION_RECORDED"]
     check("decision-service still emits COMMITTEE_VOTE_CAST x2, COMMITTEE_QUORUM_MET and"
           " DECISION_RECORDED (the shipped audit contract)",
-          len(cast) == 2 and len(metq) == 1 and len(recd) == 1
-          and all(e.get("actorType") == "HUMAN" for e in cast + metq + recd),
+          len(cast) == 2 and len(metq) == 1 and len(recd) == 1,
           str({"cast": len(cast), "met": len(metq), "recorded": len(recd)}))
+    check("each member's vote and the quorum-meeting act stay HUMAN acts by named members",
+          all(e.get("actorType") == "HUMAN" and bool(e.get("actor")) for e in cast + metq),
+          str([(e.get("eventType"), e.get("actor"), e.get("actorType")) for e in cast + metq]))
+    # P0-3d: 'COMMITTEE' is not a human. The finalisation the quorum produced is stamped SYSTEM ('engine')
+    # and names every approving member of the deciding round, so it traces to the named humans behind it.
+    recd_detail = (recd[0].get("detail") or {}) if recd else {}
+    check("the committee's DECISION_RECORDED is SYSTEM ('engine') and names both approving members",
+          len(recd) == 1 and recd[0].get("actorType") == "SYSTEM" and recd[0].get("actor") == "engine"
+          and sorted(m.get("approver") for m in recd_detail.get("approvingMembers") or [])
+          == ["credit.officer.bot", "cro"]
+          and recd_detail.get("quorum") == 2 and recd_detail.get("decidedBy") == "COMMITTEE",
+          str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in recd]))
 
     # AUTHORITATIVE FIGURES UNCHANGED by the whole committee round.
     st, ra = call("GET", f"/risk/api/risk/{cref}")
@@ -693,10 +1165,18 @@ try:
         legacy_rationale = "Pre-engine local vote: approve"
         conn = sqlite3.connect(DECISION_DB, timeout=30)
         try:
+            # A pre-engine committee row was routed to CREDIT_COMMITTEE before V99.1 existed, so its
+            # routing-evidence columns are NULL — exactly what an upgraded deployment holds. Those
+            # columns are cleared (when present) so the planted row IS that legacy shape.
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(credit_decisions)")}
+            legacy_null = [c for c in ("routed_exposure", "routing_basis", "doa_pack_code", "doa_pack_version",
+                                       "rule_applied", "decision_mode") if c in cols]
+            set_null = "".join(f", {c} = NULL" for c in legacy_null)
             planted = 0
             for did, dref in ((lid, LEGACY_REF), (zid, LEGACY_ZERO_REF)):
                 planted += conn.execute(
-                    "UPDATE credit_decisions SET committee_mode = 1, quorum_required = 2"
+                    "UPDATE credit_decisions SET committee_mode = 1, quorum_required = 2,"
+                    " required_authority = 'CREDIT_COMMITTEE'" + set_null +
                     " WHERE id = ? AND application_reference = ? AND status = 'PENDING_APPROVAL'"
                     " AND approval_gate_stage_key IS NULL AND committee_mode = 0", (did, dref)).rowcount
             if planted == 2:
@@ -716,6 +1196,10 @@ try:
               and LEGACY_ZERO_ROUTED.get("approvalGateStageKey") is None,
               f"planted={planted} routed={LEGACY_ROUTED.get('committeeMode')}")
         ld = decision_of(LEGACY_REF)
+        check("the planted legacy row reads NULL routing evidence (routed before V99.1) and still serves",
+              all(ld.get(k) is None for k in ("routedExposure", "routingBasis", "doaPackCode", "doaPackVersion",
+                                              "ruleApplied", "decisionMode")),
+              str({k: ld.get(k) for k in ("routedExposure", "routingBasis", "doaPackCode", "decisionMode")}))
         st, lv = votes_of(LEGACY_REF)
         lg = must(*gate_of(LEGACY_REF), "engine gate of the pre-engine fixture")
         check("non-vacuity: the service reads it as a pre-engine committee in flight — committee, quorum 2,"
@@ -747,12 +1231,25 @@ try:
               and ld2.get("approvalGateStageKey") is None,
               str((lg2.get("armed"), ld2.get("approvalGateStageKey"))))
 
-        # BOTH DIRECTIONS (1): the governed way forward is a re-route, which convenes in the engine.
+        # BOTH DIRECTIONS (1): the governed way forward is a re-route, which convenes in the engine. The
+        # fixture was routed in the CREDIT_OFFICER band, so a second main-line facility lifts its DEAL
+        # TOTAL into the CREDIT_COMMITTEE band first — the re-route then lands on the committee tier the
+        # planted row claims, through the deal-total routing rather than another plant.
+        top_up = committee_amount - officer_amount
+        must(*call("POST", f"/origination/api/applications/{LEGACY_REF}/facilities",
+                   {"facilityType": "WORKING_CAPITAL", "amount": top_up, "currency": "INR", "tenorMonths": 12,
+                    "purpose": "Second main-line facility"}, actor="rm.user"),
+             "add the facility that lifts the pre-engine fixture's deal total into the committee band")
         lr = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route", actor="credit.ops"),
                   "re-route the pre-engine fixture")
         check("re-routing convenes the committee in the engine: a NEW decision on the APPROVAL gate",
               lr["id"] != lid and lr["committeeMode"] is True and lr.get("approvalGateStageKey") == "APPROVAL",
               str((lr.get("id"), lr.get("approvalGateStageKey"))))
+        check("...routed on its deal total (two main-line facilities) to CREDIT_COMMITTEE",
+              lr.get("routedExposure") == committee_amount
+              and (lr.get("routingBasis") or {}).get("basis") == BASIS_SUM
+              and lr.get("requiredAuthority") == "CREDIT_COMMITTEE",
+              str((lr.get("routedExposure"), (lr.get("routingBasis") or {}).get("basis"), lr.get("requiredAuthority"))))
         lnv = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/decide", body, actor="cro"),
                    "cro votes on the re-routed decision")
         st, lv3 = votes_of(LEGACY_REF)
@@ -780,13 +1277,21 @@ try:
 
     # ============================================================ 1. conditions -> CP register
     print("\n== 1. CONDITIONAL_APPROVE conditions -> CP register ==")
-    ref, fac1 = rated_deal("COND", 40_000_000)
+    # 35M + 15M: the DoA now evaluates the DEAL TOTAL (two main-line facilities), so the primary is sized
+    # to keep that total at 50M — the same RM_HEAD/CREDIT_OFFICER band the old 40M primary routed in.
+    ref, fac1 = rated_deal("COND", 35_000_000)
     # add a second facility so the fan-out (blank facilityRef) is observable
     st, fac2obj = call("POST", f"/origination/api/applications/{ref}/facilities",
                        {"facilityType": "WORKING_CAPITAL", "amount": 15_000_000, "currency": "INR",
                         "tenorMonths": 12, "purpose": "WC"}, actor="rm.user")
     fac2 = must(st, fac2obj, "second facility")["reference"]
-    call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+    st, cond_routed = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
+    cond_routed = must(st, cond_routed, "route the conditions deal")
+    check("the two-facility conditions deal is routed on its deal total (35M + 15M), a single-signatory tier",
+          cond_routed.get("routedExposure") == 50_000_000
+          and (cond_routed.get("routingBasis") or {}).get("basis") == BASIS_SUM
+          and cond_routed.get("committeeMode") is False,
+          str((cond_routed.get("routedExposure"), cond_routed.get("requiredAuthority"))))
 
     st, neg = call("POST", f"/decision/api/decisions/{ref}/decide",
                    {"outcome": "CONDITIONAL_APPROVE", "role": "CREDIT_OFFICER",

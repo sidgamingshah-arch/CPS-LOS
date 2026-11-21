@@ -1,8 +1,12 @@
 package com.helix.decision.entity;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.util.JsonAttributeConverters;
+import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Column;
 import jakarta.persistence.Convert;
+import jakarta.persistence.Converter;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -126,9 +130,15 @@ public class CreditDecision {
      * How {@link #routedExposure} was formed: {@code basis} (SUM_OF_MAIN_LINE_FACILITIES |
      * REQUESTED_AMOUNT_SINGLE_FACILITY), the deal {@code currency}, the {@code fxSource}, and one entry
      * per facility (reference, ordinal, primary, facilityType, amount, currency, fxRate, convertedAmount).
+     *
+     * <p>NULL-preserving on purpose ({@link NullableJsonMapConverter}, not helix-common's MapConverter,
+     * which reads NULL as {@code {}} and writes {@code {}} for null): a decision routed before V99.1 has NO
+     * recorded basis, and the shared converter would both serve it as an empty basis and rewrite the column
+     * to {@code {}} on that row's next save (a vote, a decision), so "never recorded" would silently become
+     * "recorded as empty".</p>
      */
     @Lob
-    @Convert(converter = JsonAttributeConverters.MapConverter.class)
+    @Convert(converter = NullableJsonMapConverter.class)
     @Column(name = "routing_basis", length = 8000)
     private Map<String, Object> routingBasis;
 
@@ -167,4 +177,35 @@ public class CreditDecision {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;
+
+    /**
+     * Map &lt;-&gt; JSON text that keeps an absent value absent: NULL reads as {@code null} and {@code null}
+     * writes NULL. Used for the routing evidence, where NULL is the truthful value on every legacy row.
+     */
+    @Converter
+    public static class NullableJsonMapConverter implements AttributeConverter<Map<String, Object>, String> {
+        private static final ObjectMapper MAPPER = new ObjectMapper();
+
+        @Override
+        public String convertToDatabaseColumn(Map<String, Object> attribute) {
+            try {
+                return attribute == null ? null : MAPPER.writeValueAsString(attribute);
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot serialize the routing basis to JSON", e);
+            }
+        }
+
+        @Override
+        public Map<String, Object> convertToEntityAttribute(String dbData) {
+            try {
+                if (dbData == null || dbData.isBlank()) {
+                    return null;
+                }
+                return MAPPER.readValue(dbData, new TypeReference<>() {
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException("Cannot deserialize the routing basis JSON", e);
+            }
+        }
+    }
 }
