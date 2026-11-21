@@ -38,6 +38,22 @@ to leave alone are byte-identical to the DEFAULT baseline, and (d) the audit tra
 A mock 5xx (outage) phase confirms every representative capability falls back to deterministic
 output with no marker and unchanged figures.
 
+THREE BRANCHES, each asserted on the published flags (ROUND-5-VERIFICATION KD: "flags asserted on
+only two of the three branches"):
+  * none                    — nothing configured: every llmDrafted false, CPT engine:, SYSTEM events;
+  * usable mock             — the model answered: every llmDrafted true, CPT ai:, AI events;
+  * configured-but-failing  — a provider IS configured but answers HTTP 500 or an EMPTY reply:
+    NormaliseResponse / TranslateResponse / DocCheckResponse / OptimisationResult /
+    GroupSuggestionResult.llmDrafted false, RagAssessment and MacroImpactAssessment.llmDrafted false
+    read back through their history endpoints, CPT generatedBy engine:cpt-generator with
+    CPT_GENERATED SYSTEM — each after proving the provider WAS called, so the false is observed.
+
+DOC-INTEL (5.3.10): a text-LESS document is never sent to a model on any branch (a model drafting
+from a file name invents too) and yields the synthetic placeholder contract (model
+doc-intel-synthetic, NO_SOURCE_TEXT, null confidences, overallConfidence null). A text-BEARING
+statement is read by the content parser on 'none' / failing branches and model-drafted (AI) on the
+usable branch.
+
 No gateway, no full regression: this drives the service ports directly and manages only the
 PIDs it starts. Run:  python3 scripts/e2e_llm.py
 """
@@ -54,6 +70,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,7 +80,8 @@ LOG_DIR = tempfile.mkdtemp(prefix="helix-llm-logs-")
 
 # ---- mock LLM server state -------------------------------------------------------------
 MOCK_CALLS = 0
-MOCK_FAIL = False
+MOCK_FAIL = False       # configured-but-failing, shape 1: the provider answers HTTP 500
+MOCK_EMPTY = False      # configured-but-failing, shape 2: the provider answers 200 with EMPTY content
 MOCK_LOCK = threading.Lock()
 MARKER = "MOCKLLM"          # appears in prose the mock drafts, so we can prove its text is used
 
@@ -143,6 +161,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
         with MOCK_LOCK:
             MOCK_CALLS += 1
             fail = MOCK_FAIL
+            empty = MOCK_EMPTY
         raw = self._read_body() or b"{}"
         try:
             body = json.loads(raw.decode())
@@ -151,6 +170,11 @@ class MockLLMHandler(BaseHTTPRequestHandler):
 
         if fail:
             self._send(500, {"error": {"message": "mock LLM injected failure"}})
+            return
+        if empty:
+            # A well-formed reply with nothing in it: the provider "answered", but unusably.
+            self._send(200, {"model": "mock-llm-model",
+                             "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}}]})
             return
 
         system, user = self._prompts(body)
@@ -346,6 +370,30 @@ def call(base, method, path, body=None, actor="test.user"):
         return e.code, (json.loads(txt) if txt else None)
 
 
+def upload_text(base, ref, filename, text, declared="FINANCIAL_STATEMENT", actor="analyst.user"):
+    """multipart/form-data upload of a REAL text document (origination /documents/upload)."""
+    b = "----llm" + uuid.uuid4().hex
+    body = (f'--{b}\r\nContent-Disposition: form-data; name="declaredType"\r\n\r\n{declared}\r\n'
+            f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: text/plain\r\n\r\n").encode() + text.encode() + f"\r\n--{b}--\r\n".encode()
+    req = urllib.request.Request(f"{base}/api/applications/{ref}/documents/upload", data=body, method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={b}")
+    req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        return e.code, (json.loads(txt) if txt else None)
+
+
+# A real statement as TEXT: the content parser reads revenue off line 2 and net worth off line 3.
+STATEMENT_TEXT = ("Audited Financial Statements FY2025\n"
+                  "Revenue from operations: INR 5,000,000,000\n"
+                  "Net worth: INR 2,800,000,000\n")
+
+
 def _q(s):
     return urllib.parse.quote(str(s), safe="")
 
@@ -413,6 +461,28 @@ def setup_deal(orig, risk):
     call(risk, "POST", f"/api/risk/{ref}/capital", actor="credit.ops")
     call(risk, "POST", f"/api/risk/{ref}/pricing", actor="rm.user")
     return ref, doc_id
+
+
+def text_doc(orig, ref, name):
+    """A TEXT-bearing statement on the deal (the only kind a model is ever asked to extract from)."""
+    st, d = upload_text(orig, ref, name, STATEMENT_TEXT)
+    assert st == 200, f"text upload {st} {d}"
+    return d["id"]
+
+
+def assert_synthetic(tag, ext):
+    """The 5.3.10 contract for a text-less document's extraction (U1 / U6 read exactly these fields)."""
+    flds = (ext or {}).get("fields") or {}
+    check(f"{tag}: text-less doc-intel is SYNTHETIC — model doc-intel-synthetic, NO_SOURCE_TEXT, "
+          "overallConfidence null",
+          ext is not None and ext.get("model") == "doc-intel-synthetic" and ext.get("synthetic") is True
+          and ext.get("sourceStatus") == "NO_SOURCE_TEXT" and ext.get("overallConfidence", "missing") is None,
+          str({k: (ext or {}).get(k, "missing") for k in ("model", "synthetic", "sourceStatus", "overallConfidence")}))
+    check(f"{tag}: every placeholder field carries confidence/sourcePage/sourceLine null and synthetic true",
+          bool(flds) and all(isinstance(c, dict) and c.get("synthetic") is True
+                             and all(k in c and c[k] is None for k in ("confidence", "sourcePage", "sourceLine"))
+                             for c in flds.values()),
+          json.dumps(flds)[:240])
 
 
 def authoritative(orig, risk, ref):
@@ -1009,7 +1079,137 @@ def drive_advisory_caps(ports, mode, ref, doc_id, baseline):
         check("configured: authoritative rating/pricing/DSCR unchanged after ALL 20 advisory capabilities",
               figs_after == figs_start, f"start={figs_start} after={figs_after}")
 
-    return {"ref": ref, "screening_cp_id": scr_id, "docgen_doc_id": docgen_id}
+    return {"ref": ref, "screening_cp_id": scr_id, "docgen_doc_id": docgen_id,
+            "group_cp_id": fam_ids[0], "group_cp_ref": fam_refs[0], "checks_doc_id": docb_id}
+
+
+def failing_branch_flags(ports, ctx, shape):
+    """THE THIRD BRANCH — a provider IS configured but the call fails (`shape`: HTTP 500, or a 200
+    with empty content). The other two branches are asserted above: provider 'none' (flags false
+    because nothing is configured) and the usable mock (flags true). This is the branch a flag
+    derived from CONFIGURATION, or set before the call and never cleared when it failed, would get
+    wrong: it would publish llmDrafted=true for output that only deterministic Java produced. So
+    every published flag is asserted FALSE here, the model is asserted to have been CALLED (so the
+    false is an observation, not a skipped call), and the persisted columns are read back through
+    the history endpoints the screens use."""
+    orig = f"http://localhost:{ports['origination']}"
+    risk = f"http://localhost:{ports['risk']}"
+    dec = f"http://localhost:{ports['decision']}"
+    cpt = f"http://localhost:{ports['counterparty']}"
+    ref = ctx["ref"]
+    tag = f"configured-but-failing ({shape})"
+    print(f"\n-- {tag}: every published llmDrafted is FALSE, the CPT is engine-generated --")
+
+    def attempted(name, c0):
+        check(f"{tag}: {name} DID call the configured provider (the false below is observed, not skipped)",
+              mock_calls() > c0, f"calls {c0}->{mock_calls()}")
+
+    c0 = mock_calls()
+    st, nz = call(orig, "POST", "/api/doc-intel/normalise-language",
+                  {"text": "we will pay the amount of INR 5,000,000 on the due date", "target": "LEGAL"},
+                  actor="analyst.user")
+    attempted("language-normalise", c0)
+    check(f"{tag}: NormaliseResponse.llmDrafted is false (deterministic rewrite served)",
+          st == 200 and (nz or {}).get("llmDrafted") is False and MARKER not in ((nz or {}).get("rewritten") or ""),
+          f"{st} llmDrafted={(nz or {}).get('llmDrafted')!r}")
+
+    c0 = mock_calls()
+    st, tr = call(orig, "POST", "/api/doc-intel/translate",
+                  {"text": "The borrower shall repay the facility on maturity.", "targetLanguage": "fr"},
+                  actor="analyst.user")
+    attempted("translation", c0)
+    check(f"{tag}: TranslateResponse.llmDrafted is false", st == 200 and (tr or {}).get("llmDrafted") is False,
+          f"{st} llmDrafted={(tr or {}).get('llmDrafted')!r}")
+
+    c0 = mock_calls()
+    st, chk = call(orig, "GET", f"/api/doc-intel/documents/{ctx['checks_doc_id']}/checks", actor="doc.intel")
+    attempted("doc-checks", c0)
+    check(f"{tag}: DocCheckResponse.llmDrafted is false", st == 200 and (chk or {}).get("llmDrafted") is False,
+          f"{st} llmDrafted={(chk or {}).get('llmDrafted')!r}")
+
+    c0 = mock_calls()
+    st, opt = call(risk, "POST", f"/api/risk/{ref}/pricing/optimise", {"targetRaroc": 0.18}, actor="pricing.analyst")
+    attempted("pricing-narrative", c0)
+    check(f"{tag}: OptimisationResult.llmDrafted is false", st == 200 and (opt or {}).get("llmDrafted") is False,
+          f"{st} llmDrafted={(opt or {}).get('llmDrafted')!r}")
+
+    c0 = mock_calls()
+    st, rag = call(risk, "POST", f"/api/risk/{ref}/rag", None, actor="risk.analyst")
+    attempted("rag-narrative", c0)
+    check(f"{tag}: RagAssessment.llmDrafted is false on the POST response",
+          st == 200 and (rag or {}).get("llmDrafted") is False, f"{st} llmDrafted={(rag or {}).get('llmDrafted')!r}")
+    _, rag_hist = call(risk, "GET", f"/api/risk/{ref}/rag")
+    top = rag_hist[0] if isinstance(rag_hist, list) and rag_hist else {}
+    check(f"{tag}: ...and on the PERSISTED row read back through GET /rag (the one just written)",
+          top.get("id") == (rag or {}).get("id") and top.get("llmDrafted") is False,
+          f"id {top.get('id')} vs {(rag or {}).get('id')} llmDrafted={top.get('llmDrafted')!r}")
+
+    macro_body = {"scenarioName": "Adverse-fail", "interestRateBps": 150, "gdpGrowthDeltaPct": -1.5,
+                  "fxDepreciationPct": 8, "sectorOutlook": "NEGATIVE", "commodityShockPct": 12}
+    c0 = mock_calls()
+    st, macro = call(risk, "POST", f"/api/risk/{ref}/macro-impact", macro_body, actor="risk.analyst")
+    attempted("macro-narrative", c0)
+    check(f"{tag}: MacroImpactAssessment.llmDrafted is false on the POST response",
+          st == 200 and (macro or {}).get("llmDrafted") is False,
+          f"{st} llmDrafted={(macro or {}).get('llmDrafted')!r}")
+    _, macro_hist = call(risk, "GET", f"/api/risk/{ref}/macro-impact")
+    top = macro_hist[0] if isinstance(macro_hist, list) and macro_hist else {}
+    check(f"{tag}: ...and on the PERSISTED row read back through GET /macro-impact",
+          top.get("id") == (macro or {}).get("id") and top.get("llmDrafted") is False,
+          f"id {top.get('id')} vs {(macro or {}).get('id')} llmDrafted={top.get('llmDrafted')!r}")
+
+    c0 = mock_calls()
+    st, gs = call(cpt, "POST", f"/api/initiation/counterparties/{ctx['group_cp_id']}/group/suggest", actor="rm.user")
+    attempted("group-identification", c0)
+    check(f"{tag}: GroupSuggestionResult.llmDrafted is false",
+          st == 200 and (gs or {}).get("llmDrafted") is False, f"{st} llmDrafted={(gs or {}).get('llmDrafted')!r}")
+
+    suffix = "FAIL5" if shape == "HTTP 500" else "FAILE"
+    _cid, cref = make_counterparty(cpt, suffix, f"Vertex {suffix} Planning Ltd",
+                                   "U72200MH2016PLC229001" if suffix == "FAIL5" else "U72200MH2016PLC229002",
+                                   sector="IT")
+    c0 = mock_calls()
+    st, _ = call(dec, "POST", f"/api/cpt/{cref}/generate", None, actor="rm.user")
+    attempted("cpt-draft", c0)
+    _, latest = call(dec, "GET", f"/api/cpt/{cref}")
+    check(f"{tag}: CPT generatedBy is 'engine:cpt-generator' (the server follows r.usable())",
+          st == 200 and (latest or {}).get("generatedBy") == "engine:cpt-generator",
+          f"{st} generatedBy={(latest or {}).get('generatedBy')!r}")
+    ev = audit_event(dec, "Counterparty", cref, "CPT_GENERATED")
+    check(f"{tag}: CPT_GENERATED is stamped SYSTEM/engine with modelCall=false",
+          ev is not None and ev.get("actorType") == "SYSTEM" and ev.get("actor") == "engine"
+          and (ev.get("detail") or {}).get("modelCall") is False,
+          f"{None if ev is None else (ev.get('actor'), ev.get('actorType'), ev.get('detail'))}")
+
+    # doc-intel on this branch: a TEXT-bearing document IS sent (and the call fails, so the content
+    # parser's reading stands); a TEXT-LESS one is never sent at all.
+    tdoc = text_doc(orig, ref, f"failing_{suffix}_statement.txt")
+    c0 = mock_calls()
+    st, ext = call(orig, "POST", f"/api/doc-intel/documents/{tdoc}/extract", actor="doc.intel")
+    attempted("doc-extract (text-bearing)", c0)
+    check(f"{tag}: text-bearing doc-intel falls back to the content parser (doc-intel-ocr-v1, UNAVAILABLE), "
+          "values read off the text",
+          st == 200 and (ext or {}).get("model") == "doc-intel-ocr-v1" and (ext or {}).get("aiStatus") == "UNAVAILABLE"
+          and (((ext or {}).get("fields") or {}).get("revenue") or {}).get("value") == 5_000_000_000
+          and "mock_llm_field" not in ((ext or {}).get("fields") or {}),
+          str({k: (ext or {}).get(k) for k in ("model", "aiStatus", "synthetic")}))
+    c0 = mock_calls()       # before the upload: its auto-extract must not call the model either
+    st, ldoc = call(orig, "POST", f"/api/applications/{ref}/documents",
+                    {"fileName": f"failing_{suffix}_financials.pdf", "declaredType": "FINANCIAL_STATEMENT"},
+                    actor="analyst.user")
+    st, ext = call(orig, "POST", f"/api/doc-intel/documents/{ldoc['id']}/extract", actor="doc.intel")
+    check(f"{tag}: a text-less document is NEVER sent to the configured model (upload + extract: no call)",
+          mock_calls() == c0, f"calls {c0}->{mock_calls()}")
+    assert_synthetic(tag, ext)
+    check(f"{tag}: ...and the response says why the configured model was not applied",
+          (ext or {}).get("aiStatus") == "UNAVAILABLE" and "No source text" in ((ext or {}).get("aiNote") or ""),
+          f"{(ext or {}).get('aiStatus')} {(ext or {}).get('aiNote')!r}")
+
+
+def set_mock(fail=False, empty=False):
+    global MOCK_FAIL, MOCK_EMPTY
+    with MOCK_LOCK:
+        MOCK_FAIL, MOCK_EMPTY = fail, empty
 
 
 def advisory_outage(ports, ctx):
@@ -1084,13 +1284,25 @@ def run_none(ports):
     figs = authoritative(orig, risk, ref)
     check("deal set up (deterministic rating produced)", figs["grade"] is not None, str(figs))
 
-    # doc-intel extraction: deterministic template
+    # doc-intel extraction of the TEXT-LESS document: a synthetic placeholder set (5.3.10). It used to
+    # be the per-deal template at invented confidences under model 'doc-intel-v1'.
     st, ext = call(orig, "POST", f"/api/doc-intel/documents/{doc_id}/extract", actor="doc.intel")
     det_keys = set(ext.get("fields", {}).keys()) if ext else set()
-    check("none: doc-intel returns deterministic template fields", st == 200 and ext["status"] == "SUGGESTED"
+    check("none: doc-intel keeps the per-type placeholder KEYS for a text-less document",
+          st == 200 and ext["status"] == "SUGGESTED"
           and {"reporting_period", "revenue", "ebitda", "auditor"}.issubset(det_keys), f"{st} {sorted(det_keys)}")
-    check("none: doc-intel model is the built-in 'doc-intel-v1'", ext and ext.get("model") == "doc-intel-v1", ext.get("model") if ext else None)
+    assert_synthetic("none", ext)
     check("none: doc-intel carries NO llm marker fields", "mock_llm_field" not in det_keys and "ai_extraction" not in det_keys, sorted(det_keys))
+    check("none: aiStatus DISABLED (no provider configured)", (ext or {}).get("aiStatus") == "DISABLED",
+          (ext or {}).get("aiStatus"))
+    # ...and of a TEXT-bearing statement: the content parser's reading, values off their lines.
+    tdoc = text_doc(orig, ref, "Meridian_FY2025_statement.txt")
+    st, text_ext = call(orig, "POST", f"/api/doc-intel/documents/{tdoc}/extract", actor="doc.intel")
+    rev = ((text_ext or {}).get("fields") or {}).get("revenue") or {}
+    check("none: a text-bearing statement is READ (doc-intel-ocr-v1, synthetic false, revenue off line 2, no page)",
+          st == 200 and (text_ext or {}).get("model") == "doc-intel-ocr-v1" and (text_ext or {}).get("synthetic") is False
+          and rev.get("value") == 5_000_000_000 and rev.get("sourceLine") == 2 and rev.get("sourcePage") is None,
+          str({k: (text_ext or {}).get(k) for k in ("model", "synthetic")}) + f" revenue={rev}")
 
     # commentary draft: deterministic narrative
     st, d = call(dec, "POST", f"/api/commentary/applications/{ref}/draft", {"section": "financial_commentary"}, actor="analyst.user")
@@ -1134,14 +1346,34 @@ def run_configured(ports, none_figs, none_caps):
           and before["rate"] == none_figs["rate"] and before["dscr"] == none_figs["dscr"],
           f"configured={before} none={none_figs}")
 
-    # -- doc-intel: uses the model's text but stays an advisory SUGGESTED extraction --
+    # -- doc-intel on the TEXT-LESS document: a configured model is still NOT asked (it would draft from
+    #    a file name). The result is the same synthetic placeholder set as under provider 'none'.
+    c0 = mock_calls()
+    st, ext0 = call(orig, "POST", f"/api/doc-intel/documents/{doc_id}/extract", actor="doc.intel")
+    check("configured: a text-less document is NOT sent to the model (no call, even with a provider configured)",
+          st == 200 and mock_calls() == c0, f"{st} calls {c0}->{mock_calls()}")
+    assert_synthetic("configured", ext0)
+    check("configured: ...aiStatus UNAVAILABLE with the reason (no source text), not APPLIED",
+          (ext0 or {}).get("aiStatus") == "UNAVAILABLE" and "No source text" in ((ext0 or {}).get("aiNote") or ""),
+          f"{(ext0 or {}).get('aiStatus')} {(ext0 or {}).get('aiNote')!r}")
+
+    # -- doc-intel on a TEXT-BEARING statement: the usable mock drafts it (AI), still an advisory SUGGESTED
+    #    extraction behind a human confirm.
+    tdoc = text_doc(orig, ref, "Meridian_FY2025_statement.txt")
     with MOCK_LOCK:
         c0 = MOCK_CALLS
-    st, ext = call(orig, "POST", f"/api/doc-intel/documents/{doc_id}/extract", actor="doc.intel")
+    st, ext = call(orig, "POST", f"/api/doc-intel/documents/{tdoc}/extract", actor="doc.intel")
     with MOCK_LOCK:
         c1 = MOCK_CALLS
     keys = set(ext.get("fields", {}).keys()) if ext else set()
-    check("configured: doc-intel CALLED the LLM", c1 > c0, f"calls {c0}->{c1}")
+    check("configured: doc-intel CALLED the LLM on the text-bearing statement", c1 > c0, f"calls {c0}->{c1}")
+    check("configured: ...and it is MODEL-drafted (AI): aiStatus APPLIED, not synthetic",
+          (ext or {}).get("aiStatus") == "APPLIED" and (ext or {}).get("synthetic") is False,
+          str({k: (ext or {}).get(k) for k in ("aiStatus", "synthetic", "model")}))
+    dx = audit_event(orig, "Application", ref, "DOC_EXTRACTED")
+    check("configured: its DOC_EXTRACTED is stamped AI/document-intelligence with llmDrafted",
+          dx is not None and dx.get("actorType") == "AI" and (dx.get("detail") or {}).get("llmDrafted") is True,
+          f"{None if dx is None else (dx.get('actor'), dx.get('actorType'), dx.get('detail'))}")
     check("configured: doc-intel used the model text (llm-drafted fields)", "mock_llm_field" in keys or "ai_extraction" in keys, sorted(keys))
     check("configured: doc-intel model reflects the configured model", ext and ext.get("model") == "mock-llm-model", ext.get("model") if ext else None)
     check("configured: doc-intel output is STILL an advisory SUGGESTED extraction (not auto-applied)",
@@ -1200,14 +1432,22 @@ def run_configured(ports, none_figs, none_caps):
     st, d = call(dec, "POST", f"/api/commentary/applications/{ref}/draft", {"section": "structure_commentary"}, actor="analyst.user")
     check("fail-soft: commentary falls back to deterministic narrative (no marker)",
           st == 200 and MARKER not in d.get("narrative", "") and d["status"] == "DRAFT", f"{st}")
+    c0 = mock_calls()
     st, doc2 = call(orig, "POST", f"/api/applications/{ref}/documents", {"fileName": "more_financials_FY23.pdf", "declaredType": None}, actor="analyst.user")
     st, ext2 = call(orig, "POST", f"/api/doc-intel/documents/{doc2['id']}/extract", actor="doc.intel")
     k2 = set(ext2.get("fields", {}).keys()) if ext2 else set()
-    check("fail-soft: doc-intel falls back to deterministic template + built-in model",
-          st == 200 and ext2["model"] == "doc-intel-v1" and "mock_llm_field" not in k2 and "reporting_period" in k2, f"{st} {sorted(k2)}")
+    check("fail-soft: a text-less doc-intel run is the synthetic placeholder set — and never reached the model",
+          st == 200 and ext2["model"] == "doc-intel-synthetic" and "mock_llm_field" not in k2
+          and "reporting_period" in k2 and mock_calls() == c0, f"{st} {sorted(k2)} calls {c0}->{mock_calls()}")
 
     # extended outage coverage across the 20-capability surface (one representative per service)
     advisory_outage(ports, ctx)
+
+    # THE THIRD BRANCH, asserted on every published flag, in both failure shapes.
+    failing_branch_flags(ports, ctx, "HTTP 500")
+    set_mock(empty=True)
+    failing_branch_flags(ports, ctx, "empty reply")
+    set_mock(fail=True)
 
     # figures still unchanged after the full outage sweep
     outage_figs = authoritative(orig, risk, ref)
