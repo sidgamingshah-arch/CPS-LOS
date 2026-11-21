@@ -7,7 +7,7 @@
    CpConfigValidator, the same one the maker-submit and checker-approve gates run. The governed
    write path is unchanged — POST /api/masters/CP_MASTER → a DIFFERENT person approves.
 
-   - CpMasterEditor    structured screen → section → item editor (raw JSON escape hatch kept), with a
+   - CpMasterEditor    structured screen → section → item editor (the Advanced · raw JSON tab kept), with a
                        live dry-run Analyse panel (POST /api/cp-config/analyse, persists nothing).
    - CpPendingQueue    pending CP_MASTER records, each expanded to the checker's findings
                        (GET /api/cp-config/review/{id}); Approve stays disabled while the review says
@@ -22,7 +22,7 @@ import {
   AsyncState, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, GateButton, HumanBadge,
   Notice, Panel, RefusalNotice, Select, Stat, StatGrid, StatusChip, Tabs, useAction, useAsync,
 } from "../ui";
-import { JsonDiff, masterDecision, PayloadEditor, RationaleBox } from "../config-forms";
+import { ADVANCED_RAW_TAB, JsonDiff, masterDecision, RationaleBox, RawJsonEditor } from "../config-forms";
 import { sodReason } from "../authz";
 
 export const CP_MASTER = "CP_MASTER";
@@ -193,7 +193,7 @@ function StructuredEditor({ model, setModel }: { model: any; setModel: (m: any) 
     <div className="stack">
       {preservedTop > 0 && (
         <Notice kind="info">{preservedTop} top-level condition(s) sit beside the screens and are read as a trailing
-          default screen. They are kept as they are; edit them in Raw JSON.</Notice>
+          default screen. They are kept as they are; edit them on the {ADVANCED_RAW_TAB} tab.</Notice>
       )}
       {screens.map((s, si) => (
         <Panel key={si} title={`Screen ${si + 1}${s.key ? ` · ${s.key}` : ""}`}
@@ -208,7 +208,7 @@ function StructuredEditor({ model, setModel }: { model: any; setModel: (m: any) 
           </div>
           {Array.isArray(s.items) && s.items.length > 0 && (
             <Notice kind="info">{s.items.length} screen-level condition(s) beside these sections are kept as they are
-              (read as a trailing default section); edit them in Raw JSON.</Notice>
+              (read as a trailing default section); edit them on the {ADVANCED_RAW_TAB} tab.</Notice>
           )}
           {(s.sections || []).map((sec: any, ci: number) => (
             <div key={ci} className="cfgform-block mt-8">
@@ -339,12 +339,12 @@ export function CpMasterEditor({ activeRecords, cloneFrom, onDone, onCancel }: {
           if (k === "raw") { setRawPayload(fromModel(model)); setRawErrors({}); setRawKey((x) => x + 1); setMode("raw"); }
           else if (Object.keys(rawErrors).length === 0 && rawPayload) { setModel(toModel(rawPayload)); setMode("form"); }
           else setMode("form");
-        }} tabs={[{ key: "form", label: "Structured" }, { key: "raw", label: "Raw JSON" }]} />
-        <span className="muted small">{mode === "form" ? "screen → section → condition" : "escape hatch — hand-edit the full payload"}</span>
+        }} tabs={[{ key: "form", label: "Structured" }, { key: "raw", label: ADVANCED_RAW_TAB }]} />
+        <span className="muted small">{mode === "form" ? "screen → section → condition" : "hand-edit the full payload"}</span>
       </div>
       {mode === "form"
         ? <StructuredEditor model={model} setModel={setModel} />
-        : <PayloadEditor schema={null} initial={rawPayload ?? fromModel(model)} resetKey={rawKey}
+        : <RawJsonEditor initial={rawPayload ?? fromModel(model)} resetKey={rawKey} editorId="cp-master"
             onChange={(p, errs) => { setRawPayload(p); setRawErrors(errs); }} />}
 
       <Panel title="Analyse · dry run" right={<span className="muted small">persists nothing</span>}>

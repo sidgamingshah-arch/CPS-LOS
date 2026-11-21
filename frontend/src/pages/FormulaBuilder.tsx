@@ -40,7 +40,8 @@ import {
   type EntityPickerItem, ErrorState, Field, GovFlow, HumanBadge, LoadingState, NavLink, Notice, PageHeader, Panel,
   PendingApprovals, Select, StatusChip, Tabs, useAction, useAsync, useDeal, useDeals,
 } from "../ui";
-import { JsonDiff, PayloadView, RationaleBox } from "../config-forms";
+import { ADVANCED_RAW_TAB, JsonDiff, PayloadView, RationaleBox } from "../config-forms";
+import { SelectorChips, selectorPlain, TemplateLinesReadout } from "../config-readouts";
 import { approveMaster, jurisdictionOptions as toJurisdictionOptions, rejectMaster, SelectorPick, withCurrent } from "./selector-pickers";
 
 /* ==========================================================================
@@ -1035,8 +1036,6 @@ export default function FormulaBuilder() {
   const activeRecordFor = (rec: FinancialTemplateRecord) => (active.data || []).find((r) =>
     r.recordKey === rec.recordKey && (r.jurisdiction || "") === (rec.jurisdiction || "")) || null;
 
-  const selectorText = (sel: any) => Object.entries(sel || {}).map(([k, v]) => `${k}=${v}`).join(", ");
-
   const activeCols: Col<FinancialTemplateRecord>[] = [
     {
       key: "template", header: "Template", value: (r) => r.payload?.templateKey || r.recordKey,
@@ -1045,8 +1044,8 @@ export default function FormulaBuilder() {
       ),
     },
     {
-      key: "selector", header: "Selector", value: (r) => selectorText(r.payload?.selector),
-      render: (r) => <span className="mono small">{selectorText(r.payload?.selector) || "(any)"}</span>,
+      key: "selector", header: "Selector", value: (r) => selectorPlain(r.payload?.selector),
+      render: (r) => <SelectorChips selector={r.payload?.selector} />,
     },
     {
       key: "lines", header: "Lines", nowrap: true, sortable: false,
@@ -1118,8 +1117,8 @@ export default function FormulaBuilder() {
                   ? <JsonDiff before={was.payload} after={r.payload} />
                   : (
                     <>
-                      <p className="muted small mb-0">A new template — there is no active version to diff against. The full payload:</p>
-                      <PayloadView payload={r.payload} defaultOpen />
+                      <p className="muted small mb-0">A new template — there is no active version to diff against. What it adds:</p>
+                      <TemplateLinesReadout payload={r.payload} />
                     </>
                   )}
                 {flagged.length === 0
@@ -1233,7 +1232,7 @@ export default function FormulaBuilder() {
       </Card>
 
       <Card id="fb-author" title="Author / edit a FINANCIAL_TEMPLATE"
-        sub="A structured editor over the template payload; the Raw JSON tab stays available as an escape hatch. Submit goes through maker-checker."
+        sub="A structured editor over the template payload; the Advanced · raw JSON tab stays available for anything the form does not model. Submit goes through maker-checker."
         right={isEdit
           ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
           : <HumanBadge label="MAKER-CHECKER" />}>
@@ -1248,12 +1247,12 @@ export default function FormulaBuilder() {
           </Field>
         </div>
 
-        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} active={mode}
+        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} active={mode}
           onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
         <p className="muted small mt-4">
           {mode === "form"
             ? "Structured — lines, formulas, live validation and dry run."
-            : "Escape hatch — hand-edit the full payload (extractionMap and any key the form does not model live here)."}
+            : "Hand-edit the full payload (the extraction map and any key the form does not model live here)."}
         </p>
 
         {mode === "form" ? (
@@ -1319,14 +1318,16 @@ export default function FormulaBuilder() {
             </div>
           </>
         ) : (
-          <Field label="Template payload (JSON)" error={rawError || undefined}>
-            <textarea rows={22} value={rawText} spellCheck={false} className="mono small"
-              onChange={(e) => {
-                setRawText(e.target.value);
-                try { JSON.parse(e.target.value); setRawError(""); }
-                catch (err: any) { setRawError("Invalid JSON: " + err.message); }
-              }} />
-          </Field>
+          <div data-raw-json-editor="financial-template">
+            <Field label="Template payload (JSON)" error={rawError || undefined}>
+              <textarea rows={22} value={rawText} spellCheck={false} className="mono small"
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  try { JSON.parse(e.target.value); setRawError(""); }
+                  catch (err: any) { setRawError("Invalid JSON: " + err.message); }
+                }} />
+            </Field>
+          </div>
         )}
 
         <Panel title="Validation"

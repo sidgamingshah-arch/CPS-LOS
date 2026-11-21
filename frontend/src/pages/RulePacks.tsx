@@ -7,7 +7,8 @@ import {
   GateButton, HumanBadge, KeyValue, LoadingState, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, Select,
   StatusChip, Tabs, useAction, useAsync,
 } from "../ui";
-import { JsonDiff, NumberInput, PayloadEditor, PayloadView, RationaleBox } from "../config-forms";
+import { ADVANCED_RAW_TAB, JsonDiff, NumberInput, PayloadEditor, RationaleBox } from "../config-forms";
+import { PackReadout } from "../config-readouts";
 import PdCalibrationImport, { ImpactPreviewModal } from "./PdCalibrationImport";
 import { openCalibrationPreview } from "./CalibrationPreview";
 
@@ -271,7 +272,7 @@ export default function RulePacks() {
                     )}
                     <div>
                       <div className="sub mb-8">Pack parameters</div>
-                      <PayloadView payload={pack.payload} />
+                      <PackReadout type={sel} payload={pack.payload} />
                     </div>
                     <div className="row small">
                       <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }} kind="chip">Pack history in the Audit Trail →</NavLink>
@@ -357,12 +358,21 @@ function ProposePack({ jurisdiction, initialType, packs, onDone, onCancel }: {
   const [rationale, setRationale] = useState("");
   const [attempted, setAttempted] = useState(false);
 
-  // Rule-pack payloads are deeply nested and vary by type, so there is no curated schema — the
-  // raw-JSON editor (PayloadEditor with no schema) is the editor here. Superseding an existing active
-  // pack of this type is treated as an edit → the before/after diff + a rationale are shown.
+  // Rule-pack payloads vary by type, so there is no curated schema: the editor is the form INFERRED
+  // from the active pack's payload (contract §8A — never raw JSON by default; WORKFLOW_DEFINITION keeps
+  // its own stage editor). Superseding an existing active pack of this type is treated as an edit →
+  // the before/after diff + a rationale are shown.
   const activePack = packs[type]?.pack || null;
   const before = activePack?.payload || null;
   const isEdit = !!activePack;
+  // The shape a new version's form offers: the active payload, minus a RATING_PD_MAP's calibration
+  // provenance (written only by the Auto-scoring import — a hand-authored draft never carries it).
+  const shape = useMemo(() => {
+    if (!before) return undefined;
+    const p = { ...before };
+    if (type === "RATING_PD_MAP") delete p.calibration;
+    return p;
+  }, [before, type]);
 
   // A RATING_PD_MAP's `calibration` object is provenance written ONLY by the Auto-scoring import
   // connector; the server refuses a hand-made draft that carries one. So cloning an imported pack
@@ -380,7 +390,7 @@ function ProposePack({ jurisdiction, initialType, packs, onDone, onCancel }: {
   const errs = {
     code: attempted && !code.trim() ? "Pack code is required" : null,
     effectiveFrom: attempted && !effectiveFrom ? "Effective-from date is required" : null,
-    payload: attempted && Object.keys(payloadErrors).length > 0 ? "The payload must be valid JSON" : null,
+    payload: attempted && Object.keys(payloadErrors).length > 0 ? "Fix the highlighted payload fields first" : null,
   };
   const submit = () => {
     setAttempted(true);
@@ -430,7 +440,7 @@ function ProposePack({ jurisdiction, initialType, packs, onDone, onCancel }: {
         <WorkflowEditor initial={initial} resetKey={resetKey}
           onChange={(p, e) => { setPayload(p); setPayloadErrors(e); }} />
       ) : (
-        <PayloadEditor schema={null} initial={initial} resetKey={resetKey}
+        <PayloadEditor schema={null} initial={initial} resetKey={resetKey} shape={shape}
           onChange={(p, e) => { setPayload(p); setPayloadErrors(e); }} />
       )}
       {errs.payload && <Notice kind="err">{errs.payload}</Notice>}
@@ -458,7 +468,7 @@ function ProposePack({ jurisdiction, initialType, packs, onDone, onCancel }: {
    Guided editor for a WORKFLOW_DEFINITION pack payload
    ({ segment, stp_eligible?, stages:[{ key,label,autonomy,ai,humanGate,slaHours,
    queueKey? }] }). A stage list is added / removed / reordered instead of raw
-   JSON; a Raw JSON tab is kept as the escape hatch. Reports the same
+   JSON; an Advanced · raw JSON tab (never the default) is kept. Reports the same
    (payload, errors) shape as PayloadEditor so the sign-off flow + diff are
    unchanged. The structured form edits the payload object in place, so it
    round-trips faithfully — the JSON the backend receives is unchanged. */
@@ -568,8 +578,8 @@ function WorkflowEditor({ initial, resetKey, onChange }: {
     <div>
       <div className="row mb-8">
         <Tabs active={mode} onChange={(k) => (k === mode ? undefined : k === "form" ? toForm() : toRaw())}
-          tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} />
-        <span className="muted small">{mode === "form" ? "structured — workflow stages" : "escape hatch — hand-edit the full payload"}</span>
+          tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} />
+        <span className="muted small">{mode === "form" ? "structured — workflow stages" : "hand-edit the full payload"}</span>
       </div>
 
       {mode === "form" ? (
@@ -620,9 +630,11 @@ function WorkflowEditor({ initial, resetKey, onChange }: {
           ))}
         </div>
       ) : (
-        <Field label="Payload (JSON)" error={rawError || undefined}>
-          <textarea rows={14} className="mono small" value={rawText} onChange={(e) => setRawText(e.target.value)} />
-        </Field>
+        <div data-raw-json-editor="workflow-definition">
+          <Field label="Payload (JSON)" error={rawError || undefined}>
+            <textarea rows={14} className="mono small" value={rawText} onChange={(e) => setRawText(e.target.value)} />
+          </Field>
+        </div>
       )}
     </div>
   );

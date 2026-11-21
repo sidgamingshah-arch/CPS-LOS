@@ -1,0 +1,64 @@
+/* The inferred payload form (config-value-editor.tsx) — contract §8A: an editor opens in a FORM.
+   Shared design tokens only; no colour literals beyond the tokens already in styles.css. */
+
+.jv-form { min-width: 0; }
+.jv-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-items: start; min-width: 0; }
+.jv-fields > * { min-width: 0; }
+.jv-wide { grid-column: 1 / -1; }
+.jv-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.jv-label { display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12px; font-weight: 600; color: var(--ink); }
+.jv-fieldset { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 8px 12px 12px;
+  margin: 0; min-width: 0; background: var(--surface-soft); }
+.jv-fieldset > legend { font-size: 12px; font-weight: 600; color: var(--ocean-7); padding: 0 6px; }
+
+.jv-num-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.jv-num { font-variant-numeric: tabular-nums; }
+.jv-bool { display: inline-flex; }
+.jv-err { color: var(--bad); font-size: 11.5px; font-weight: 600; }
+.jv-errlist { margin: 8px 0 0; padding-left: 18px; }
+
+.jv-chips-editor { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.jv-chip { gap: 4px; padding-right: 3px; max-width: 100%; }
+.jv-chip > span { overflow: hidden; text-overflow: ellipsis; }
+.jv-chip .jv-chip-x { padding: 0 6px; min-height: 0; line-height: 1.4; }
+.jv-chip-add { display: inline-flex; gap: 6px; align-items: center; flex: 1 1 160px; min-width: 0; }
+.jv-chip-add input { min-width: 0; flex: 1 1 auto; padding: 6px 8px; }
+
+.jv-map { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.jv-map-row { display: grid; grid-template-columns: minmax(90px, 1fr) auto minmax(110px, 2fr) auto; gap: 6px;
+  align-items: start; min-width: 0; }
+.jv-map-row > * { min-width: 0; }
+.jv-map-key, .jv-map-row .jv-map-kind { padding: 6px 8px; }
+.jv-map-val input, .jv-map-val textarea { padding: 6px 8px; }
+.jv-map-err { grid-column: 1 / -1; }
+
+/* A grid with a minmax(0, 1fr) track: the table's width never leaks up as min-content (it scrolls in TableScroll). */
+.jv-table-block { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
+.jv-table { border-collapse: collapse; font-size: 12px; }
+.jv-table th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+  padding: 4px 6px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+.jv-table td { padding: 4px 6px; vertical-align: top; border-bottom: 1px solid var(--hairline-soft); }
+.jv-table td input, .jv-table td textarea { min-width: 110px; padding: 6px 8px; }
+.jv-table td .jv-map { min-width: 260px; }
+.jv-row-ctrls { white-space: nowrap; }
+.jv-row-ctrls .btn + .btn { margin-left: 4px; }
+
+.jv-fixed { padding: 6px 8px; border: 1px dashed var(--hairline); border-radius: var(--r-sm); background: var(--surface-soft);
+  min-width: 0; overflow-wrap: anywhere; }
+
+.jv-add-field { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0;
+  padding-top: 10px; border-top: 1px solid var(--hairline-soft); }
+.jv-add-field input { flex: 1 1 140px; min-width: 0; width: auto; padding: 6px 8px; }
+.jv-add-field select { width: auto; padding: 6px 8px; }
+
+/* readouts (config-readouts.tsx) */
+.cr-selector { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.cr-rule-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.cr-prov { padding: 8px 10px; border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--surface-soft); }
+
+@media (max-width: 760px) {
+  .jv-fields { grid-template-columns: 1fr; }
+  .jv-map-row { grid-template-columns: 1fr auto; }
+  .jv-map-row .jv-map-val { grid-column: 1 / -1; }
+}

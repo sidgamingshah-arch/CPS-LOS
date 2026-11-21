@@ -2,15 +2,16 @@
  * Schema-aware config UX — shared building blocks for the config screens
  * (Masters · RulePacks · ModelBuilder).
  *
- * Everything here is additive to the existing raw-JSON flows. The raw-JSON
- * textarea is preserved as an escape hatch on every editor (PayloadEditor keeps
- * a "Raw JSON" mode), so an operator can always fall back to hand-editing a
- * payload for a master/pack type that has no curated schema.
+ * Every editor opens in a FORM (contract §8A): a curated schema when one exists, otherwise a form
+ * INFERRED from the payload and its sibling records (config-value-editor.tsx). The raw-JSON textarea
+ * survives only as an explicit, non-default "Advanced · raw JSON" tab whose container carries
+ * data-raw-json-editor — an operator can still hand-edit anything the form cannot.
  *
  * Components:
- *  - PayloadEditor  — Form (schema-driven) ↔ Raw JSON toggle over one payload.
- *  - SchemaForm     — typed inputs (text/number/select/checkbox/textarea/tags/json)
- *                     built from a field descriptor list, with inline validation.
+ *  - PayloadEditor  — Form (schema or inferred) ↔ Advanced · raw JSON over one payload.
+ *  - SchemaForm     — typed inputs (text/number/select/checkbox/textarea/tags/list) built from a
+ *                     field descriptor list, with inline validation; a structured ("json") field is a
+ *                     key-value map / table / chip editor, never a JSON textarea.
  *  - JsonDiff       — before/after key-level diff for the "diff on submit" gate.
  *  - PayloadView    — full, collapsible, pretty-printed payload (replaces the old
  *                     truncated 4-key preview).
@@ -20,14 +21,19 @@
  *  - masterDecision — approve / reject a pending master record with the checker's note.
  *
  * Schemas are a curated map (no backend schema endpoint exists for masters); any
- * type not in the map falls back to raw JSON automatically.
+ * type not in the map gets the inferred form.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { masters } from "./api";
 import {
-  Badge, Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs, ValueView,
+  Button, CodeSelect, DataTable, Field, MultiFileInput, Select, StatusChip, Tabs, ValueView,
   formatScalar, humanizeKey, plainText,
 } from "./ui";
+import { ADVANCED_RAW_TAB, InferredForm, JsonValueField, RawJsonEditor } from "./config-value-editor";
+import { JError, JNode, ValueKind, decode as decodeNode, encode as encodeNode } from "./config-value-model";
+
+export { RawJsonEditor, ADVANCED_RAW_TAB } from "./config-value-editor";
+export { shapeOf } from "./config-value-model";
 
 /* ============================ checker decisions ============================
    The config-service approve / reject endpoints take the checker's note as `?comment=`
@@ -65,6 +71,9 @@ export type SchemaField = {
   /** For a checkbox sub-field inside a `list`: radio-like "at most one row true".
    *  Toggling it ON in one row clears it on every other row. */
   exclusive?: boolean;
+  /** For type "json" (a structured value — a key-value map, a table of rows, a chip list): the kind
+   *  a newly added map entry starts as when the map is empty (default text). */
+  mapValue?: ValueKind;
 };
 
 export type MasterSchema = {
@@ -73,7 +82,7 @@ export type MasterSchema = {
 };
 
 /* ---- curated schemas for the common master types (shape mirrors the seed data).
-   Anything not listed falls back to the raw-JSON editor. ---- */
+   Anything not listed gets the form inferred from its records (InferredForm). ---- */
 export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
   FACILITY_MASTER: {
     keyHint: "e.g. TERM_LOAN, WORKING_CAPITAL, LETTER_OF_CREDIT",
@@ -118,8 +127,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "criticality", label: "Criticality", type: "select", required: true,
         enum: ["HIGH", "MEDIUM", "LOW"] },
       { name: "nature", label: "Nature", type: "select", enum: ["REAL_TIME", "LAGGING"] },
-      { name: "thresholds", label: "Thresholds (JSON)", type: "json",
-        hint: 'e.g. {"red":">=90","amber":">=30","green":"<30"}' },
+      { name: "thresholds", label: "Thresholds", type: "json",
+        hint: "One entry per band: the band (red, amber, green) and its condition, e.g. red → >=90, amber → >=30, green → <30." },
     ],
   },
   EMAIL_TEMPLATE: {
@@ -204,10 +213,11 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
         type: "json",
         required: true,
         hint:
-          'Each rule: {"id","when":{...},"requireApproval":true,"approverAuthority":"CREDIT_OFFICER|CREDIT_COMMITTEE|CRO"}. ' +
-          "when keys (all optional, ALL must hold): exposureGte / exposureLte, gradeIn (list) / gradeWorseThan (BB), " +
-          "scoreBandIn (STRONG/ADEQUATE/WEAK), overrideNotchesGte, overriddenEq, segmentIn, jurisdictionIn. " +
-          "An empty when {} is the catch-all default.",
+          "One row per rule, in order — the first rule that matches wins. Each rule has an id, its conditions, whether " +
+          "approval is required and the approver authority (Credit officer, Credit committee or CRO). Conditions are all " +
+          "optional and must ALL hold: exposure at or above / at or below, grade in a list or worse than a grade, score " +
+          "band in (Strong, Adequate, Weak), override notches at or above, overridden, segment in, jurisdiction in. A rule " +
+          "with no conditions is the catch-all default. The Approval Rules screen is the guided editor for this policy.",
         default: [
           { id: "large-exposure", when: { exposureGte: 10000000000 }, requireApproval: true, approverAuthority: "CREDIT_COMMITTEE" },
           { id: "deep-override", when: { overrideNotchesGte: 2 }, requireApproval: true, approverAuthority: "CRO" },
@@ -331,8 +341,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "templateKey", label: "Template key", type: "text", required: true },
       { name: "displayName", label: "Display name", type: "text", required: true },
-      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
-        hint: 'most-specific match wins, e.g. {"segment":"SME"} — {} matches all' },
+      { name: "selector", label: "Selector", type: "json", default: {},
+        hint: "The most specific match wins, e.g. segment → SME. With no entries the template matches every deal." },
       { name: "horizonYears", label: "Horizon (years)", type: "number", required: true },
       {
         name: "drivers", label: "Drivers", type: "list", itemLabel: "driver",
@@ -362,8 +372,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
     fields: [
       { name: "templateKey", label: "Template key", type: "text", required: true },
       { name: "displayName", label: "Display name", type: "text", required: true },
-      { name: "selector", label: "Selector (JSON)", type: "json", default: {},
-        hint: 'most-specific match wins, e.g. {"sector":"MANUFACTURING"} — {} matches all' },
+      { name: "selector", label: "Selector", type: "json", default: {},
+        hint: "The most specific match wins, e.g. sector → MANUFACTURING. With no entries the template matches every deal." },
       {
         name: "extraInputLines", label: "Extra input lines", type: "list", itemLabel: "line",
         itemFields: [
@@ -387,8 +397,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
           { name: "formula", label: "Formula", type: "text", required: true },
         ],
       },
-      { name: "extractionMap", label: "Extraction map (JSON)", type: "json",
-        hint: "extraction-field → canonical taxonomy key mapping" },
+      { name: "extractionMap", label: "Extraction map", type: "json",
+        hint: "Extraction field → canonical taxonomy key, e.g. turnover → REVENUE." },
     ],
   },
 
@@ -405,13 +415,14 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       {
         name: "rules", label: "Validity rules (ordered · first match wins)", type: "list", required: true,
         itemLabel: "rule",
-        hint: "An empty when {} is the catch-all. when keys: gradeWorseThan, pdGte, segmentIn, …",
+        hint: "A rule with no conditions is the catch-all. Condition keys include gradeWorseThan, pdGte and segmentIn.",
         itemFields: [
           { name: "id", label: "Rule id", type: "text", required: true },
           { name: "validityMonths", label: "Validity (months)", type: "number", required: true },
           { name: "graceDays", label: "Grace (days)", type: "number", hint: "overrides the policy default" },
           { name: "escalationDays", label: "Escalation (days)", type: "number" },
-          { name: "when", label: "When (JSON)", type: "json", default: {}, hint: '{"gradeWorseThan":"BBB"}' },
+          { name: "when", label: "When", type: "json", default: {},
+            hint: "Conditions that must all hold, e.g. gradeWorseThan → BBB. No entries matches every rating." },
         ],
       },
     ],
@@ -423,8 +434,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "scaleType", label: "Scale type", type: "text", required: true, hint: "e.g. LONG_TERM_ISSUER" },
       { name: "internalLadder", label: "Internal ladder (best → worst)", type: "tags", required: true,
         hint: "comma-separated master-ladder grades" },
-      { name: "scaleMap", label: "Agency value → internal grade (JSON)", type: "json", required: true,
-        hint: 'e.g. {"AA+":"AA","AA":"AA"} — a value absent here resolves UNMAPPED, never approximated' },
+      { name: "scaleMap", label: "Agency value → internal grade", type: "json", required: true,
+        hint: "One entry per agency value, e.g. AA+ → AA. A value missing here resolves UNMAPPED, never approximated." },
       { name: "note", label: "Note", type: "textarea" },
     ],
   },
@@ -447,8 +458,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "label", label: "Label", type: "text", required: true },
       { name: "reopenableLifecycleStatuses", label: "Re-openable lifecycle statuses", type: "tags", required: true },
       { name: "forbiddenClosureCategories", label: "Closure categories that forbid relending", type: "tags", required: true },
-      { name: "closureCategoryKeywords", label: "Closure category → keywords (JSON)", type: "json",
-        hint: '{"FRAUD":["fraud","forgery"], …}' },
+      { name: "closureCategoryKeywords", label: "Closure category → keywords", type: "json", mapValue: "list",
+        hint: "One entry per closure category with its keywords, e.g. FRAUD → fraud, forgery." },
       { name: "uncategorisedClosureReopenable", label: "An uncategorised closure is re-openable", type: "checkbox" },
       { name: "requireKycVerified", label: "Require KYC verified", type: "checkbox", default: true },
       { name: "requireReKycCurrent", label: "Require re-KYC current", type: "checkbox", default: true },
@@ -469,8 +480,8 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
         itemFields: [
           { name: "code", label: "Code", type: "text", required: true, hint: "LIKELY / BEST / WORST" },
           { name: "label", label: "Label", type: "text", required: true },
-          { name: "deltas", label: "Driver deltas (JSON)", type: "json", default: {},
-            hint: '{"revenue_growth":0.05,"ebitda_margin":0.02}' },
+          { name: "deltas", label: "Driver deltas", type: "json", default: {}, mapValue: "num",
+            hint: "Driver → additive delta, e.g. revenue_growth → 0.05, ebitda_margin → 0.02." },
         ],
       },
     ],
@@ -495,9 +506,8 @@ function encodeFieldValue(f: SchemaField, v: any): any {
     case "tags":
       return Array.isArray(v) ? v.join(", ") : (v != null ? String(v) : (f.default ?? ""));
     case "json":
-      return v != null
-        ? JSON.stringify(v, null, 2)
-        : (f.default != null ? JSON.stringify(f.default, null, 2) : "");
+      // A structured value is edited as a node tree (map / table / chips) — never as JSON text.
+      return encodeJsonField(f, v);
     case "number":
       return v != null ? String(v) : (f.default != null ? String(f.default) : "");
     case "list": {
@@ -507,6 +517,14 @@ function encodeFieldValue(f: SchemaField, v: any): any {
     default:
       return v != null ? String(v) : (f.default != null ? String(f.default) : "");
   }
+}
+
+/** A structured field's editing node: its value, else its default, else an empty map (stored only once
+ *  an entry is added). The default is also the shape that names an empty table's columns. */
+function encodeJsonField(f: SchemaField, v: any): JNode {
+  if (v != null) return encodeNode(v, f.default ?? undefined, 1);
+  if (f.default != null) return encodeNode(f.default, undefined, 1);
+  return { t: "obj", entries: [], flat: true, omitEmpty: true, mapKind: f.mapValue ?? "str" };
 }
 
 function encodeRow(itemFields: SchemaField[], row: any): Record<string, any> {
@@ -539,10 +557,13 @@ function decodeFieldValue(f: SchemaField, raw: any): Decoded {
       return { present: false, error: f.required ? "Required" : undefined };
     }
     case "json": {
-      const s = raw == null ? "" : String(raw).trim();
-      if (!s.length) return { present: false, error: f.required ? "Required" : undefined };
-      try { return { present: true, value: JSON.parse(s) }; }
-      catch { return { present: false, error: "Invalid JSON" }; }
+      const n = raw as JNode | undefined;
+      if (!n || typeof n !== "object" || !("t" in n)) return { present: false, error: f.required ? "Required" : undefined };
+      const errs: JError[] = [];
+      const d = decodeNode(n, errs, "");
+      if (errs.length) return { present: false, error: `${errs[0].path ? `${errs[0].path}: ` : ""}${errs[0].message}` };
+      if (!d.present) return { present: false, error: f.required ? "Required" : undefined };
+      return { present: true, value: d.value };
     }
     case "list": {
       const rows: any[] = Array.isArray(raw) ? raw : [];
@@ -589,7 +610,7 @@ function toPayload(schema: MasterSchema, form: Record<string, any>, extra: Recor
   return { payload, errors };
 }
 
-/* One leaf control (text / number / select / checkbox / textarea / tags / json).
+/* One leaf control (text / number / select / checkbox / textarea / tags / structured).
    Shared by the top-level SchemaForm and each list-row cell so both look/behave
    identically. `list` is handled separately by ListField. */
 function FieldInput({ f, value, onChange }: {
@@ -626,8 +647,7 @@ function FieldInput({ f, value, onChange }: {
       onChange={(e) => onChange(e.target.value)} />;
   }
   if (f.type === "json") {
-    return <textarea rows={5} className="mono small" value={value ?? ""} placeholder={f.placeholder}
-      onChange={(e) => onChange(e.target.value)} />;
+    return <JsonValueField node={value} label={f.label} onChange={onChange} />;
   }
   if (f.type === "number") {
     return <input type="number" value={value ?? ""} placeholder={f.placeholder}
@@ -764,8 +784,8 @@ export function SchemaForm({ schema, initial, resetKey, showErrors, onChange }: 
       </div>
       {extraNames.length > 0 && (
         <div className="muted small mt-4">
-          + {extraNames.length} unmodelled field(s) preserved: <span className="mono">{extraNames.join(", ")}</span>
-          {" "}(edit via Raw JSON)
+          {extraNames.length} field{extraNames.length === 1 ? "" : "s"} this form does not model {extraNames.length === 1 ? "is" : "are"} kept
+          as stored: {extraNames.map((k) => humanizeKey(k)).join(", ")} — edit {extraNames.length === 1 ? "it" : "them"} on the {ADVANCED_RAW_TAB} tab.
         </div>
       )}
     </div>
@@ -799,18 +819,21 @@ export function NumberInput({ value, onChange, placeholder, step, className, id,
 }
 
 /* ============================== PayloadEditor =============================
-   Form (schema) ↔ Raw JSON, over one payload. Raw JSON is always available so
-   the escape hatch is never removed; when no schema exists it is the only mode. */
-export function PayloadEditor({ schema, initial, resetKey, onChange }: {
+   Form ↔ Advanced · raw JSON, over one payload (contract §8A.3). The FORM is always the default: the
+   curated SchemaForm when the type has a schema, otherwise the form inferred from the payload plus
+   `shape` (merged from the type's active records — see shapeOf). The raw-JSON textarea lives only on
+   the explicit, non-default Advanced tab, inside a data-raw-json-editor container. */
+export function PayloadEditor({ schema, initial, resetKey, onChange, shape }: {
   schema?: MasterSchema | null;
   initial: any;
   resetKey?: any;
   onChange: (payload: any, errors: Record<string, string>) => void;
+  /** Sibling payloads merged (shapeOf) — names the fields / columns a no-schema form offers. */
+  shape?: unknown;
 }) {
-  const [mode, setMode] = useState<"form" | "raw">(schema ? "form" : "raw");
+  const [mode, setMode] = useState<"form" | "raw">("form");
   const [payload, setPayload] = useState<any>(initial ?? {});
-  const [rawText, setRawText] = useState<string>(() => JSON.stringify(initial ?? {}, null, 2));
-  const [rawError, setRawError] = useState<string>("");
+  const [rawValid, setRawValid] = useState(true);
   const [formResetKey, setFormResetKey] = useState(0);
   const [showErrors, setShowErrors] = useState(false);
 
@@ -823,66 +846,51 @@ export function PayloadEditor({ schema, initial, resetKey, onChange }: {
     if (first.current) { first.current = false; return; }
     const base = initial ?? {};
     setPayload(base);
-    setRawText(JSON.stringify(base, null, 2));
-    setRawError("");
+    setRawValid(true);
     setShowErrors(false);
-    setMode(schema ? "form" : "raw");
+    setMode("form");
     setFormResetKey((k) => k + 1);
     onChangeRef.current(base, {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
+  // The raw tab reports every parse; leaving it carries the last good payload back into the form.
   function toForm() {
-    // parse the raw buffer into the form so edits carry across
-    try {
-      const p = JSON.parse(rawText);
-      setPayload(p);
-      setRawError("");
-      onChangeRef.current(p, {});
-    } catch { /* keep last good payload */ }
+    if (!rawValid) onChangeRef.current(payload, {});
+    setRawValid(true);
     setFormResetKey((k) => k + 1);
     setMode("form");
-  }
-  function toRaw() {
-    setRawText(JSON.stringify(payload ?? {}, null, 2));
-    setMode("raw");
   }
 
   return (
     <div>
       <div className="row mb-8 gap-6">
-        {schema && (
-          <>
-            <Tabs active={mode} onChange={(k) => (k === mode ? undefined : k === "form" ? toForm() : toRaw())}
-              tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} />
-            <span className="muted small">
-              {mode === "form" ? "schema-guided" : "escape hatch — hand-edit"}
-            </span>
-          </>
-        )}
-        {!schema && <Badge kind="neutral">NO SCHEMA · RAW JSON</Badge>}
+        <Tabs active={mode} onChange={(k) => (k === mode ? undefined : k === "form" ? toForm() : setMode("raw"))}
+          tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} />
+        <span className="muted small">
+          {mode === "raw" ? "hand-edit the full payload"
+            : schema ? "schema-guided" : "fields inferred from the active records"}
+        </span>
       </div>
 
-      {mode === "form" && schema ? (
-        <div onBlur={() => setShowErrors(true)}>
-          <SchemaForm schema={schema} initial={payload} resetKey={formResetKey} showErrors={showErrors}
+      {mode === "form" ? (
+        schema ? (
+          <div onBlur={() => setShowErrors(true)}>
+            <SchemaForm schema={schema} initial={payload} resetKey={formResetKey} showErrors={showErrors}
+              onChange={(p, errs) => { setPayload(p); onChangeRef.current(p, errs); }} />
+          </div>
+        ) : (
+          <InferredForm initial={payload} shape={shape} resetKey={formResetKey}
             onChange={(p, errs) => { setPayload(p); onChangeRef.current(p, errs); }} />
-        </div>
+        )
       ) : (
-        <Field label="Payload (JSON)" error={rawError || undefined}>
-          <textarea rows={12} className="mono small" value={rawText}
-            onChange={(e) => {
-              setRawText(e.target.value);
-              try {
-                const p = JSON.parse(e.target.value);
-                setPayload(p); setRawError("");
-                onChangeRef.current(p, {});
-              } catch (err: any) {
-                setRawError("Invalid JSON: " + err.message);
-                onChangeRef.current(payload, { _raw: "Invalid JSON" });
-              }
-            }} />
-        </Field>
+        <RawJsonEditor initial={payload} editorId="payload"
+          onChange={(p, errs) => {
+            const ok = !errs._raw;
+            setRawValid(ok);
+            if (ok) setPayload(p);
+            onChangeRef.current(p, errs);
+          }} />
       )}
     </div>
   );
