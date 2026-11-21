@@ -214,8 +214,12 @@ st, sp = call("POST", f"/origination/api/applications/{ref}/spread", {"periods":
 must(st, sp, "spread with a 6-month stub")
 req = urllib.request.Request(f"{GW}/origination/api/applications/{ref}/spread/export", method="GET")
 req.add_header("X-Actor", "rm.user")
-with urllib.request.urlopen(req, timeout=60) as r:
-    check("the spread CSV export is served", r.status == 200, str(r.status))
+try:
+    with urllib.request.urlopen(req, timeout=60) as r:
+        export_status = r.status
+except urllib.error.HTTPError as e:
+    export_status = e.code
+check("the spread CSV export is served", export_status == 200, str(export_status))
 
 st, trail = call("GET", f"/origination/api/audit/subject?type=Application&id={ref}")
 trail = must(st, trail, "application audit trail")
