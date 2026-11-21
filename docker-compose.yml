@@ -4,6 +4,15 @@
 #
 # UI:      http://localhost:5173
 # Gateway: http://localhost:8080
+#
+# The built-in Python modules (finextract :8091, aicam :8092, autoscoring :8093 — the services
+# scripts/run-all.sh starts from modules/*/cps-run.sh) are built from source by docker/Dockerfile.*,
+# which needs the package index once at build time. They are OPTIONAL: no Java service
+# `depends_on` one, and each owning service falls back to its labelled built-in path while its
+# module is down (origination's Doc Intelligence, decision's built-in CAM narrative, risk's built-in
+# heuristic, config's 502 naming the hand-authored RATING_PD_MAP path). They publish NO host port:
+# CPS's gateway (/finextract/**, /aicam/**, /autoscoring/**) is the way in, as on loopback under
+# run-all.sh, and AI CAM's ten internal services (8101-8110) stay inside its container.
 
 name: helix
 
@@ -19,9 +28,9 @@ services:
       # risk-service's read-only Calibration Impact Preview, recorded before a model-risk sign-off of a
       # RATING_PD_MAP. Lazy client, no `depends_on` (risk-service reads THIS service).
       RISK_SERVICE_URL: http://risk-service:8084
-      # The Auto-scoring module (PD calibration import). Compose ships NO module container, so under
-      # compose the import answers 502 by design and names the hand-authored RATING_PD_MAP path; the
-      # jurisdiction's active pack stays in force.
+      # The Auto-scoring module (PD calibration import) — the `autoscoring` service below. No
+      # `depends_on`: with the module down the import answers 502 by design and names the
+      # hand-authored RATING_PD_MAP path; the jurisdiction's active pack stays in force.
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8081:8081"]
     volumes: ["config-data:/data"]
@@ -64,6 +73,9 @@ services:
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       LIMIT_SERVICE_URL: http://limit-service:8088
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # FinExtract adoption (the `finextract` module below). Optional — no `depends_on`: with the
+      # module down, Doc Intelligence is the labelled offline fallback.
+      FINEXTRACT_SERVICE_URL: http://finextract:8091
     ports: ["8083:8083"]
     volumes: ["origination-data:/data"]
 
@@ -75,6 +87,9 @@ services:
       COUNTERPARTY_SERVICE_URL: http://counterparty-service:8082
       ORIGINATION_SERVICE_URL: http://origination-service:8083
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # Auto-scoring answers behind /model/suggest (the `autoscoring` module below). Optional — no
+      # `depends_on`: with the module down every question is the labelled BUILT_IN heuristic.
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8084:8084"]
     volumes: ["risk-data:/data"]
     depends_on: [config-service, origination-service]
@@ -95,6 +110,9 @@ services:
       # unset, the container would resolve localhost:8089 in its own namespace and every committee
       # routing would 502. Hence the env var AND the depends_on, unlike the best-effort clients.
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # The AI CAM narrative (the `aicam` module below). Optional — not in `depends_on`: with the
+      # module down the CAM narrative is the labelled built-in path.
+      AICAM_SERVICE_URL: http://aicam:8092
     ports: ["8085:8085"]
     volumes: ["decision-data:/data"]
     depends_on: [config-service, counterparty-service, origination-service, risk-service, workflow-service]
@@ -162,6 +180,11 @@ services:
       COPILOT_SERVICE_URL: http://copilot-service:8087
       LIMIT_SERVICE_URL: http://limit-service:8088
       WORKFLOW_SERVICE_URL: http://workflow-service:8089
+      # The module routes (/finextract/**, /aicam/**, /autoscoring/**). Not in `depends_on`: a
+      # module that is down answers 503 on its own route and breaks nothing else.
+      FINEXTRACT_SERVICE_URL: http://finextract:8091
+      AICAM_SERVICE_URL: http://aicam:8092
+      AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8080:8080"]
     depends_on:
       - config-service
@@ -173,6 +196,44 @@ services:
       - copilot-service
       - limit-service
       - workflow-service
+
+  # ---- built-in Python modules (modules/*) -------------------------------------------------
+  # Each mirrors its modules/<m>/cps-run.sh (see the Dockerfile's header for the flag-by-flag
+  # mapping); the one difference is binding 0.0.0.0 inside the container so the CPS services reach
+  # it over this network. No `ports:` — never published to the host.
+
+  finextract:
+    build: { context: ., dockerfile: docker/Dockerfile.finextract }
+    environment:
+      CPS_EMBEDDED: "1"
+    volumes: ["finextract-data:/data"]
+
+  aicam:
+    build: { context: ., dockerfile: docker/Dockerfile.aicam }
+    environment:
+      CPS_EMBEDDED: "1"
+      CAM_BIND_HOST: 0.0.0.0
+      CAM_GATEWAY_PORT: "8092"
+      CAM_DATA_DIR: /data
+      # AI CAM's gateway honours X-Actor only from these client addresses (default loopback, which
+      # under compose is no CPS caller at all — decision-service and the gateway reach it from this
+      # network). The private ranges Docker allocates bridge networks from: the module publishes no
+      # host port, so only containers on this project's network, and the Docker host itself (the
+      # loopback-equivalent of run-all.sh), can reach it. Narrow this to the project network's
+      # subnet in a deployment that pins one.
+      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+    volumes: ["aicam-data:/data"]
+
+  autoscoring:
+    build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
+    environment:
+      CPS_EMBEDDED: "1"
+      # The Host names answered: the compose service name risk-service and config-service call,
+      # and the loopback names the container's own health probe uses.
+      CPS_AUTOSCORING_ALLOWED_HOSTS: autoscoring,localhost,127.0.0.1
+      # The offline scripted client (cps-run.sh's default). `anthropic` needs ANTHROPIC_API_KEY.
+      AUTOSCORING_LLM: fixture
+    volumes: ["autoscoring-data:/data"]
 
   frontend:
     build:
@@ -193,3 +254,6 @@ volumes:
   copilot-data:
   limit-data:
   workflow-data:
+  finextract-data:
+  aicam-data:
+  autoscoring-data:

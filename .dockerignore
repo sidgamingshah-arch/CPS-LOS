@@ -6,3 +6,41 @@ data
 .git
 docs
 *.md
+Dockerfile.service
+
+# ---- the built-in Python modules (modules/*), built by docker/Dockerfile.{finextract,aicam,autoscoring}
+# Patterns without a leading **/ match at the context ROOT only, so '*.md' above keeps every module's
+# README.md (FinExtract's pyproject names it as its readme) and 'data' keeps nothing out of modules/.
+# What follows is what each module's own .gitignore keeps out of git, and must keep out of an image:
+# the venv cps-run.sh creates, caches, local runtime data, and this machine's config and secrets.
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/*.log
+**/*.pid
+**/.env
+**/.env.*
+!**/.env.example
+**/config.local.toml
+**/.jwt-secret*
+modules/autoscoring/var
+modules/autoscoring/data
+modules/ai-cam/.data*
+modules/ai-cam/deploy/wheelhouse
+modules/finextract/_object_store
+modules/finextract/_exports
+modules/finextract/_scratch
+modules/finextract/_run_output
+modules/finextract/models
+modules/finextract/offline
