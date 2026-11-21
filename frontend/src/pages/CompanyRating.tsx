@@ -37,6 +37,7 @@ import {
   StatGrid, StatusChip, useAsync, useDeal, type AsyncResult, type Col,
 } from "../ui";
 import { EcraReadout } from "./EcraReadout";
+import { ObligorRollup } from "./obligor-rollup";
 import { RatingValidityPanel } from "./RatingValidityPanel";
 
 /* ─────────────────────────── section-status helpers ─────────────────────────── */
@@ -434,11 +435,6 @@ const HISTORY_COLS: Col<HistoryRow>[] = [
   { key: "source", header: "Source", render: (h) => <span className="mono">{h.source}</span>, value: (h) => h.source },
 ];
 
-type RollupRow = { k: string; v: string };
-const ROLLUP_COLS: Col<RollupRow>[] = [
-  { key: "k", header: "Field", render: (row) => <span className="mono">{row.k}</span> },
-  { key: "v", header: "Value (quoted)" },
-];
 
 /* ─────────────────────────── screen ─────────────────────────── */
 
@@ -485,23 +481,6 @@ function DocumentBody({ reference, deal, q, r }: {
   // and model grade — a purely content-derived key would collide.
   const historyRows: HistoryRow[] = useMemo(() => (r?.history ?? []).map((h, i) => ({ ...h, _i: i })), [r]);
 
-  const rollupRows = useMemo(() => {
-    const raw = r?.obligorRollup;
-    if (!raw) return [] as RollupRow[];
-    const flat: RollupRow[] = [];
-    Object.entries(raw).forEach(([k, v]) => {
-      if (v == null) return;
-      if (typeof v === "object") {
-        Object.entries(v as Record<string, unknown>).forEach(([k2, v2]) => {
-          if (v2 == null || typeof v2 === "object") return;
-          flat.push({ k: `${k}.${k2}`, v: String(v2) });
-        });
-      } else {
-        flat.push({ k, v: String(v) });
-      }
-    });
-    return flat;
-  }, [r]);
 
   if (q.error) {
     if (q.errorStatus === 404) {
@@ -714,10 +693,7 @@ function DocumentBody({ reference, deal, q, r }: {
         sub="The booked-exposure rollup for this obligor, quoted field by field. Absent until the deal is booked — reported explicitly, not as an empty panel."
         right={<NavLink to="customer360" kind="chip">Customer-360 →</NavLink>}>
         <SectionNotice section={sectionOf(r, "obligorRollup")} />
-        {rollupRows.length > 0 && (
-          <DataTable id="companyrating-rollup" columns={ROLLUP_COLS} rows={rollupRows}
-            rowKey={(row) => row.k} initialPageSize={25} empty="Nothing in the rollup." />
-        )}
+        {r.obligorRollup && <ObligorRollup rollup={r.obligorRollup} ccy={ccy || undefined} />}
       </Card>
 
       <Card title="Grade history"
