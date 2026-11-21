@@ -849,7 +849,9 @@ public class ModelEngine {
      *
      * <p>Reaches LIVE recommendations only. An adopted row is not a target (deleting its stamp is
      * the same hole), and neither is a row already disposed of (re-disposing would move the stamp
-     * onto a second actor and hand the first a clean confirm).</p>
+     * onto a second actor and hand the first a clean confirm). A disposed row a re-suggest has
+     * REFILLED holds a live recommendation again and is a target; its earlier discarder is retired
+     * to {@code priorDisposers} rather than overwritten, for the same reason.</p>
      */
     @Transactional
     public ModelView discard(String reference, List<String> questionKeys, String reason, String actor) {
@@ -872,8 +874,14 @@ public class ModelEngine {
             // question reads unanswered to every deterministic evaluator exactly as a deleted row
             // did -- a rejected machine value leaves no value behind, which is the honest outcome
             // -- while the accountability for rejecting it stays on the row.
+            //
+            // A re-suggest can have refilled a row an EARLIER human already discarded, so the row
+            // may carry a disposedBy that is not this actor's. It is retired to priorDisposers, not
+            // overwritten: dropping it let the first discarder type the machine's own value and
+            // confirm alone once a second human had discarded the refill.
             a.setValueText(null);
             a.setValueNum(null);
+            retainDisposer(a, a.getDisposedBy(), actor);
             a.setDisposedBy(actor);
             a.setRationale(truncate("DISCARDED by " + actor + ": " + reason));
             answers.save(a);
@@ -1026,6 +1034,13 @@ public class ModelEngine {
         // human. The stamps now survive every exit from the slot, so there is no order of calls
         // that empties one without leaving the actor on it.
         //
+        // A SET per question, matched against EVERY member. The slot can be disposed of more than
+        // once — discard, re-suggest into the same value-less row, then a second human adopts or
+        // discards the fresh recommendation — and this used to read one actor per key, built so a
+        // row holding both stamps kept only the discarder: the ADOPTER then confirmed the composite
+        // their own adoption fed. A stamp a later write replaces is retired to priorDisposers
+        // (retainDisposer) rather than lost, and the set carries it too.
+        //
         // Scoped to EXACTLY the set that can reach the composite: a question this definition still
         // defines, that is currently VISIBLE, and that is SCORED with a positive weight — the same
         // three conditions Scorer uses to fold a question into the figure. An adopted value on a
@@ -1035,7 +1050,7 @@ public class ModelEngine {
         // for no governance at all.
         List<String> selfAdopted = new ArrayList<>();
         for (var e : st.disposers().entrySet()) {
-            if (!actor.equalsIgnoreCase(e.getValue())) continue;
+            if (e.getValue().stream().noneMatch(actor::equalsIgnoreCase)) continue;
             ModelDefs.Question q = def.question(e.getKey());
             if (q == null || !q.scored() || q.weight() <= 0) continue;
             if (!VisibilityEvaluator.visible(q.visibleWhen(), st.scalar())) continue;
@@ -1255,7 +1270,8 @@ public class ModelEngine {
      *       stamped with the actor and the recommendation's own rationale is kept as provenance.
      *       {@code adoptedBy} is then STICKY — a later human edit of the same slot does not erase
      *       it, so the confirm-time segregation of duties cannot be shaken off by re-typing the
-     *       value. Only a fresh recommendation overwriting the slot clears the stamp.</li>
+     *       value. Only a fresh recommendation overwriting the slot clears the stamp, and even
+     *       then the adopter is retired to {@code priorDisposers}, so they stay barred at confirm.</li>
      *   <li>a BLANK may not empty a slot carrying AI provenance — see
      *       {@link #refuseBlankOverAiProvenance}. Deleting the row would delete the stamp with it,
      *       so that exit is routed through {@link #discard}, which demands a reason.</li>
@@ -1368,7 +1384,8 @@ public class ModelEngine {
      * maker-checker pair with nothing on the trail to say the AI value had been laundered. Keeping
      * the empty row costs one dormant record and makes the stamp survive everything except a fresh
      * recommendation landing on the slot (which makes it unadopted again, so whoever adopts it next
-     * is stamped in turn) or an explicit model re-resolve, which clears every answer on the
+     * is stamped in turn — the displaced adopter moves to {@code priorDisposers} and stays in the
+     * confirm bar) or an explicit model re-resolve, which clears every answer on the
      * instance and starts the whole questionnaire over.</p>
      *
      * <p>Note what this deliberately does NOT do: refuse the blank. The guided questionnaire
@@ -1421,7 +1438,8 @@ public class ModelEngine {
 
     private void clearRow(ModelAnswer row, List<ModelAnswer> existing) {
         if (row == null) return;
-        if (row.getAdoptedBy() != null || row.getDisposedBy() != null) {
+        if (row.getAdoptedBy() != null || row.getDisposedBy() != null
+                || (row.getPriorDisposers() != null && !row.getPriorDisposers().isEmpty())) {
             row.setValueText(null);
             row.setValueNum(null);
             answers.save(row);
@@ -1473,11 +1491,15 @@ public class ModelEngine {
                 row.setRationale(truncate("ADOPTED by " + actor
                         + " from the model recommendation" + (carried == null ? "" : ": " + carried)));
             }
+            retainDisposer(row, row.getAdoptedBy(), actor);
             row.setAdoptedBy(actor);
         } else {
             row.setRationale(rationale);
             if (AnswerSnapshot.isRecommendation(source)) {
                 // A fresh recommendation is nobody's adoption, and it carries its own origin and run.
+                // The adopter it displaces stays a disposer of this slot (priorDisposers): clearing
+                // the stamp must not clear the bar.
+                retainDisposer(row, row.getAdoptedBy(), null);
                 row.setAdoptedBy(null);
                 row.setRecommendationOrigin(origin);
                 row.setRecommendationRunId(runId);
@@ -1497,6 +1519,24 @@ public class ModelEngine {
 
     private static String truncate(String s) {
         return s.length() <= RATIONALE_MAX ? s : s.substring(0, RATIONALE_MAX - 1) + "…";
+    }
+
+    /**
+     * Retires {@code outgoing} — a stamp a write is about to replace or clear — into the row's
+     * {@code priorDisposers}, so the human it names stays in the slot's disposer SET that
+     * {@link #confirm} bars. A no-op for no one, for the actor taking the stamp over ({@code incoming},
+     * who is on the row anyway), and for anyone already listed. Always writes a NEW list: the
+     * converter hands back an immutable one for a NULL column.
+     */
+    private static void retainDisposer(ModelAnswer row, String outgoing, String incoming) {
+        if (outgoing == null || outgoing.isBlank()) return;
+        if (incoming != null && incoming.equalsIgnoreCase(outgoing)) return;
+        List<String> prior = row.getPriorDisposers() == null ? new ArrayList<>() : new ArrayList<>(row.getPriorDisposers());
+        for (String p : prior) {
+            if (p.equalsIgnoreCase(outgoing)) return;
+        }
+        prior.add(outgoing);
+        row.setPriorDisposers(prior);
     }
 
     private void recompute(ModelInstance wf, ModelDefs.Def def) {
@@ -1583,6 +1623,11 @@ public class ModelEngine {
                     // refused the confirm, so the view publishes both stamps. Display only — read by
                     // nothing that scores.
                     qv.put("disposedBy", st.disposedBy().get(q.key()));
+                    // ...and EVERY disposer of this slot as one list — the current two stamps plus
+                    // any a re-suggest-and-dispose cycle retired (priorDisposers) — which is exactly
+                    // the set confirm() matches the confirmer against. adoptedBy / disposedBy alone
+                    // can no longer name everyone barred, so a pre-check must read this.
+                    qv.put("disposers", List.copyOf(st.disposers().getOrDefault(q.key(), java.util.Set.of())));
                     // Module step 3a: whose recommendation the slot holds (or held, once disposed of),
                     // whether a MODEL produced it (the module run's own record; the built-in heuristic
                     // never), the module's evidence for an Auto-scoring answer — kept through adoption,

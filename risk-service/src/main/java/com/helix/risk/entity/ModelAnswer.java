@@ -1,6 +1,8 @@
 package com.helix.risk.entity;
 
+import com.helix.common.util.JsonAttributeConverters;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -9,6 +11,8 @@ import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
+
+import java.util.List;
 
 /**
  * One captured answer for a question on a {@link ModelInstance}. For ITERATIVE
@@ -133,6 +137,26 @@ public class ModelAnswer {
      */
     @Column(length = 80)
     private String disposedBy;
+
+    /**
+     * Every named human who EARLIER disposed of a machine recommendation in this slot and whose
+     * stamp a later write replaced, oldest first, no repeats (V109.16). {@link #adoptedBy} and
+     * {@link #disposedBy} each hold ONE actor, and the slot can be disposed of more than once: a
+     * re-suggest writes a fresh recommendation into a value-less, already-disposed row, and that
+     * recommendation is then adopted or discarded by someone else. Without this list the second
+     * discard overwrote the first discarder and the fresh recommendation cleared the adopter, so a
+     * human who had disposed of the machine's proposal dropped off the row — and could then type the
+     * machine's own value and confirm the composite alone.
+     *
+     * <p>Whatever leaves {@code adoptedBy} / {@code disposedBy} lands here first (ModelEngine
+     * {@code retainDisposer}), so {@link com.helix.risk.model.AnswerSnapshot} can read the slot's
+     * disposers as a SET — current stamps plus these — which is what confirm bars. Never shrinks:
+     * only a model re-resolve, which deletes every answer on the instance, starts it over. NULL on
+     * rows written before V109.16 (read as empty, not backfilled).</p>
+     */
+    @Convert(converter = JsonAttributeConverters.StringListConverter.class)
+    @Column(name = "prior_disposers", length = 1000)
+    private List<String> priorDisposers;
 
     /** For module-sourced or model-recommended answers: why this value/score (traceability). */
     @Column(length = 600)

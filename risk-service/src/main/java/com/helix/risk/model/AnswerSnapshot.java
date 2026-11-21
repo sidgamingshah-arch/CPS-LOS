@@ -138,24 +138,38 @@ public class AnswerSnapshot {
      *                    deterministic
      * @param recommendationRunId the autoscoring_runs row carrying that recommendation's evidence or
      *                    fallback reason, {@code questionKey -> id}; read from value-less rows too
+     * @param disposers   EVERY named human who disposed of a machine recommendation in a question's
+     *                    slot, whichever way they decided and however many times the slot was
+     *                    refilled, {@code questionKey -> actors}: the {@code adoptedBy}, the
+     *                    {@code disposedBy} and the {@code priorDisposers} of every row under the key,
+     *                    value-less rows included. The set the confirm-time segregation of duties
+     *                    bars — see {@link #disposers()}
      */
     public record State(Map<String, String> scalar, Map<String, String> source,
                         Map<String, String> rationale, Map<String, Integer> iterCounts,
                         Map<String, List<Map<String, Object>>> iterItems,
                         Map<String, String> recommended, Set<String> recommendedKeys,
                         Map<String, String> adoptedBy, Map<String, String> disposedBy,
-                        Map<String, String> origin, Map<String, Long> recommendationRunId) {
+                        Map<String, String> origin, Map<String, Long> recommendationRunId,
+                        Map<String, Set<String>> disposers) {
 
         /**
-         * The named human who DISPOSED of a machine recommendation in this slot, whichever way
-         * they decided — the adopter, or the rejecter. One map, because the confirm-time
-         * segregation of duties treats the two acts identically: each makes that human the maker
-         * for a slot a machine spoke to first.
+         * The named humans who DISPOSED of a machine recommendation in each slot — the adopter and
+         * the rejecter alike, because the confirm-time segregation of duties treats the two acts
+         * identically: each makes that human the maker for a slot a machine spoke to first.
+         *
+         * <p>A SET per question, never one actor per key. One slot can carry several: a discard
+         * leaves the row value-less with {@code disposedBy} stamped, a re-suggest writes a fresh
+         * recommendation into that same row, and a second human then adopts it (both stamps on one
+         * row) or discards it (the first stamp retired to {@code priorDisposers}). This used to be a
+         * {@code Map<String, String>} built as {@code putAll(adoptedBy)} then
+         * {@code putAll(disposedBy)}, so a row carrying both stamps kept only the discarder, and the
+         * adopter confirmed the composite their own adoption fed — while the model view, publishing
+         * both stamps, showed them barred.</p>
          */
-        public Map<String, String> disposers() {
-            Map<String, String> all = new LinkedHashMap<>(adoptedBy);
-            all.putAll(disposedBy);
-            return all;
+        @Override
+        public Map<String, Set<String>> disposers() {
+            return disposers;
         }
 
         /** The value sitting in a question's slot, answer or recommendation, for rendering only. */
@@ -182,6 +196,7 @@ public class AnswerSnapshot {
         Map<String, String> disposedBy = new LinkedHashMap<>();
         Map<String, String> origin = new LinkedHashMap<>();
         Map<String, Long> recommendationRunId = new LinkedHashMap<>();
+        Map<String, Set<String>> disposers = new LinkedHashMap<>();
 
         // group iterative item fields by (questionKey, itemIndex)
         Map<String, TreeMap<Integer, Map<String, Object>>> iter = new LinkedHashMap<>();
@@ -196,6 +211,14 @@ public class AnswerSnapshot {
             // what every deterministic reader sees, and no null is ever put into a value map.
             if (a.getAdoptedBy() != null) adoptedBy.put(a.getQuestionKey(), a.getAdoptedBy());
             if (a.getDisposedBy() != null) disposedBy.put(a.getQuestionKey(), a.getDisposedBy());
+            // The SoD set reads every stamp on every row under the key — the current adopter, the
+            // current discarder AND every disposer an earlier write retired — and never lets one
+            // displace another (see State#disposers).
+            addDisposer(disposers, a.getQuestionKey(), a.getAdoptedBy());
+            addDisposer(disposers, a.getQuestionKey(), a.getDisposedBy());
+            if (a.getPriorDisposers() != null) {
+                for (String p : a.getPriorDisposers()) addDisposer(disposers, a.getQuestionKey(), p);
+            }
             if (a.getItemIndex() == null && a.getRecommendationOrigin() != null) {
                 origin.put(a.getQuestionKey(), a.getRecommendationOrigin());
             }
@@ -231,6 +254,16 @@ public class AnswerSnapshot {
             iterItems.put(e.getKey(), items);
         }
         return new State(scalar, source, rationale, iterCounts, iterItems,
-                recommended, recommendedKeys, adoptedBy, disposedBy, origin, recommendationRunId);
+                recommended, recommendedKeys, adoptedBy, disposedBy, origin, recommendationRunId, disposers);
+    }
+
+    /** Adds one named disposer to a question's set; blank is no one, and case never makes two. */
+    private static void addDisposer(Map<String, Set<String>> disposers, String questionKey, String actor) {
+        if (actor == null || actor.isBlank()) return;
+        Set<String> set = disposers.computeIfAbsent(questionKey, k -> new LinkedHashSet<>());
+        for (String known : set) {
+            if (known.equalsIgnoreCase(actor)) return;
+        }
+        set.add(actor);
     }
 }
