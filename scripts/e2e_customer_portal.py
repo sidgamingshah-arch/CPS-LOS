@@ -144,7 +144,10 @@ data_dir.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, SERVER_PORT=str(PORT), HELIX_DATA_DIR=str(data_dir),
            # point config-service at a dead port so cross-service reads fail-soft fast (never used)
            CONFIG_SERVICE_URL="http://127.0.0.1:1", WORKFLOW_SERVICE_URL="http://127.0.0.1:1")
-proc = subprocess.Popen(["java", "-jar", str(jar)], env=env,
+# TEST-ONLY OVERRIDE: with config dead the ACTOR_ROLE directory never loads, and a fail-closed cold
+# start would refuse this suite's internal raise/cancel/resolve writes with RBAC_POSTURE_DENY before
+# the portal under test is reached. Pinned explicitly so the suite tests the portal, not the posture.
+proc = subprocess.Popen(["java", "-Dhelix.rbac.fail-closed-default=false", "-jar", str(jar)], env=env,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 gw_proc = None
 
