@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { decision, workflow, printing, fmt, type WorkflowApproval, type WorkflowGateView } from "../api";
 import { useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
@@ -24,6 +24,99 @@ import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
  */
 const ROUTER_RULE = "ROUTER ≠ VOTER";
 const APPROVING = new Set(["APPROVE", "CONDITIONAL_APPROVE"]);
+
+/* ================================================================ the routing (sanction) record */
+
+/** Shown wherever a routing-evidence field is absent — the decision was routed before it was recorded. */
+export const NOT_RECORDED = "not recorded (routed before this field existed)";
+const COMMITTEE_CLASS = new Set(["CREDIT_COMMITTEE", "BOARD_COMMITTEE"]);
+
+/**
+ * How this decision is taken, from the decision's own `decisionMode` (decision V99.1). A decision
+ * routed before that field existed has none: when its authority is a committee tier yet it was NOT
+ * routed in committee mode, it was taken by one signatory under a committee label — that is named
+ * LEGACY_SINGLE_SIGNATORY, never presented as a committee. Otherwise the mode is not recorded (null).
+ */
+export function decisionModeOf(d: any): "COMMITTEE" | "SINGLE_SIGNATORY" | "LEGACY_SINGLE_SIGNATORY" | string | null {
+  if (!d) return null;
+  if (d.decisionMode) return String(d.decisionMode).toUpperCase();
+  if (COMMITTEE_CLASS.has(String(d.requiredAuthority ?? "").toUpperCase()) && d.committeeMode === false && d.decisionMode == null) {
+    return "LEGACY_SINGLE_SIGNATORY";
+  }
+  return null;
+}
+
+/** A neutral chip for the decision mode (a mode is a fact about the route, not a governance lane). */
+export function DecisionModeChip({ d }: { d: any }) {
+  const m = decisionModeOf(d);
+  if (!m) return null;
+  if (m === "LEGACY_SINGLE_SIGNATORY") {
+    return <span title="Routed before the decision mode was recorded: a committee-tier authority decided by one signatory, not a convened committee">
+      <StatusChip status="LEGACY_SINGLE_SIGNATORY" label="LEGACY · SINGLE SIGNATORY" tone="warn" />
+    </span>;
+  }
+  // A recorded mode is neutral information about how the decision is taken.
+  return <StatusChip status={m} label={m.replace(/_/g, " ")} tone="neutral" />;
+}
+
+/**
+ * The committee row: a convened committee shows its label; any other mode shows the PACK's tier
+ * label and says one signatory decides (the pack may label an individual tier a "committee" —
+ * whether those tiers are committees is an open owner decision, REVIEW-ASSESSMENT (h)3).
+ */
+export function committeeRow(d: any): [string, ReactNode] {
+  const m = decisionModeOf(d);
+  const committee = m === "COMMITTEE" || (m == null && !!d?.committeeMode);
+  if (committee) return ["Committee", d.committeeLabel ?? "Committee tier"];
+  return ["Pack tier label", d.committeeLabel ? `${d.committeeLabel} · decided by one signatory` : "Single approver · decided by one signatory"];
+}
+
+/** The routing evidence of record: mode, DoA pack, matched rule, routed exposure and its per-facility basis. */
+export function RoutingRecord({ d }: { d: any }) {
+  const mode = decisionModeOf(d);
+  const basis = d?.routingBasis && typeof d.routingBasis === "object" ? d.routingBasis : null;
+  const lines: any[] = Array.isArray(basis?.facilities) ? basis.facilities : [];
+  const ccy: string | undefined = d?.currency ?? basis?.currency ?? undefined;
+  return (
+    <div className="stack">
+      <KeyValue keyPrefix="routing" items={[
+        ["Decision mode", mode ? <DecisionModeChip d={d} /> : <span className="muted">{NOT_RECORDED}</span>],
+        ["DoA pack", d?.doaPackCode
+          ? <span className="ref">{d.doaPackCode} v{d.doaPackVersion ?? "?"}</span>
+          : <span className="muted">{NOT_RECORDED}</span>],
+        ["Rule applied", d?.ruleApplied ? <span className="mono">{d.ruleApplied}</span> : <span className="muted">{NOT_RECORDED}</span>],
+        ["Routed exposure", d?.routedExposure != null
+          ? <span className="mono">{fmt.money(d.routedExposure, d.currency)}</span>
+          : <span className="muted">{NOT_RECORDED}</span>],
+        ["Exposure basis", basis?.basis ? <span className="ref">{basis.basis}</span> : <span className="muted">{NOT_RECORDED}</span>],
+      ]} />
+      {basis && (
+        <>
+          {basis.note && <span className="small muted">{basis.note}</span>}
+          {lines.length === 0
+            ? <span className="small muted">The deal envelope carried no proposed facility.</span>
+            : (
+              <DataTable minimal id="routing-basis" rows={lines} rowKey={(f: any) => String(f.reference ?? `ordinal-${f.ordinal}`)}
+                columns={[
+                  { key: "facility", header: "Facility", render: (f: any) => (
+                    <span>Facility {f.ordinal ?? "—"}{f.facilityType ? ` — ${f.facilityType}` : ""}{f.primary ? " · primary" : ""}
+                      {f.reference && <span className="small muted"> <span className="ref">{f.reference}</span></span>}</span>) },
+                  { key: "amount", header: "Amount", align: "right", render: (f: any) => <span className="mono">{fmt.num(f.amount, 2)}</span> },
+                  { key: "currency", header: "Ccy", render: (f: any) => f.currency ?? "—" },
+                  { key: "fxRate", header: "FX rate (cited)", align: "right",
+                    render: (f: any) => (f.fxRate == null ? <span className="muted">—</span> : <span className="mono">{fmt.num(f.fxRate, 6)}</span>) },
+                  { key: "convertedAmount", header: `Converted${ccy ? ` (${ccy})` : ""}`, align: "right",
+                    render: (f: any) => (f.convertedAmount == null
+                      ? <span className="muted">{f.counted === false ? "not counted" : "—"}</span>
+                      : <span className="mono">{fmt.money(f.convertedAmount, ccy as string)}</span>) },
+                ]} />
+            )}
+          {basis.fxSource && <span className="small muted">FX rates cited from {basis.fxSource}.</span>}
+        </>
+      )}
+    </div>
+  );
+}
 
 export default function Committee() {
   return (
@@ -80,7 +173,7 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
       <Card title="Decision state" right={<StatusChip status={d.status} />}>
         <KeyValue items={[
           ["Required authority", authorityLabel(d.requiredAuthority)],
-          ["Committee", d.committeeLabel ?? (d.committeeMode ? "Committee tier" : "Single approver")],
+          committeeRow(d),
           ...(d.committeeComposition ? [["Composition", d.committeeComposition] as [string, string]] : []),
           ["Quorum required", String(d.quorumRequired ?? 1)],
           ["Routed by", <span className="ref">{d.routedBy || "—"}</span>],
@@ -88,6 +181,9 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
           ["Decided by", d.decidedBy ? <span className="ref">{d.decidedBy}</span> : "—"],
           ["Gate stage (workflow engine)", <span className="ref">{stageKey}</span>],
         ]} />
+        <Panel title="Routing record" right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
+          <RoutingRecord d={d} />
+        </Panel>
         <DoaLadder jurisdiction={deal.jurisdiction} required={d.requiredAuthority} />
       </Card>
 

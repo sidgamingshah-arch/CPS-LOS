@@ -25,6 +25,7 @@ import {
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { DecisionModeChip, RoutingRecord, committeeRow } from "./Committee";
 
 const ROUTER_RULE = "ROUTER ≠ VOTER";
 
@@ -55,6 +56,9 @@ export default function DecisionCockpit() {
               : none(decA) ? <StatusChip status="NOT_ROUTED" label="NOT ROUTED" tone="warn" />
               : null}
             {d?.committeeMode && <Badge kind="info">COMMITTEE TIER</Badge>}
+            {/* How the decision is taken (decision V99.1); LEGACY · SINGLE SIGNATORY for a committee-tier
+                authority routed before the mode was recorded and not in committee mode. */}
+            {d && !d.committeeMode && <DecisionModeChip d={d} />}
           </>
         ) : undefined}
         actions={ref ? <Button kind="ghost" onClick={reloadAll}>Refresh</Button> : undefined} />
@@ -250,6 +254,14 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
       </Card>
 
       <PrecedentsCard reference={reference} />
+
+      {decA.data && (
+        <Card title="Routing record" sub="How the DoA matrix routed this deal, as recorded at routing time. Absent fields predate the record."
+          right={<DeterministicBadge label="DoA ROUTING · OF RECORD" />}>
+          <KeyValue keyPrefix="cockpit-routing" items={[committeeRow(decA.data)]} />
+          <RoutingRecord d={decA.data} />
+        </Card>
+      )}
 
       <DecisionBar reference={reference} deal={deal} decA={decA} rating={rating} pricing={pricing} />
     </>
