@@ -102,9 +102,11 @@ public class DoaRouter {
      * with {@code quorum = max(2, the resolved level's declared quorum, committee_default_quorum)}.
      *
      * <p>Applied by credit-decision routing only ({@code DecisionService.initiate}), which convenes the
-     * engine's multi-actor gate for it. {@link #route} itself is unchanged for its other callers (ICR
-     * country review, notings, collections write-offs, facility amendments): those flows have no committee
-     * gate yet, and moving them onto one is its own deferred item (P0-3b). Individual tiers
+     * engine's multi-actor gate for it. The authority, committee flag and quorum {@link #route} resolves
+     * are unchanged for its other callers (ICR country review, notings, collections write-offs, facility
+     * amendments): those flows have no committee gate yet, and moving them onto one is its own deferred
+     * item (P0-3b). The one change every caller does see is the rule TEXT of the open-ended top tier
+     * ({@link #amountClause}). Individual tiers
      * ({@code RM_HEAD}, {@code CREDIT_OFFICER}) are returned untouched, and so are the named-tier label and
      * composition — the invariant relabels nothing in the pack.</p>
      */
