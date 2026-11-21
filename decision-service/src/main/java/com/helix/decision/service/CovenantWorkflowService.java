@@ -147,9 +147,15 @@ public class CovenantWorkflowService {
             if (c == null || !c.isActive()) continue;
             Double observedOrNull = ratios.get(s.getMetric());
             if (observedOrNull == null || observedOrNull.isNaN() || observedOrNull.isInfinite()) {
+                // lastTestedAt is deliberately NOT touched: nothing was tested. The event is written
+                // once per owed period (the due date is held, so a schedule already NOT_TESTABLE is
+                // still on the same period) — a daily sweep must not flood the trail.
+                boolean firstForPeriod = !NOT_TESTABLE.equals(s.getStatus());
                 s.setStatus(NOT_TESTABLE);
-                s.setLastTestedAt(today);
                 updated.add(schedules.save(s));
+                if (!firstForPeriod) {
+                    continue;
+                }
                 Map<String, Object> nt = new java.util.LinkedHashMap<>();
                 nt.put("metric", c.getMetric());
                 nt.put("status", NOT_TESTABLE);

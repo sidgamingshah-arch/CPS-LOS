@@ -247,7 +247,7 @@ check("human accept transitions DRAFT -> ACCEPTED (records the human actor)",
       acc["status"] == "ACCEPTED" and acc["reviewedBy"] == "cad.checker", str(acc.get("status")))
 check("checklist item STILL PENDING after the human accept (accept is not a comply)",
       item_status(case_id, prop_item_id) == "PENDING")
-check("ADVISORY INVARIANT: the whole CAD checklist is BYTE-IDENTICAL after three AI verifications, "
+check("ADVISORY INVARIANT: the whole CAD checklist is BYTE-IDENTICAL after four AI verifications, "
       "two refused self-decides and the human accept (no item field moved outside the CAD workflow)",
       items_snapshot(case_id) == CHECKLIST_BEFORE_AI, "checklist drifted under the advisory path")
 st, acc_ev = call("GET", f"/decision/api/audit/subject?type=CadItem&id={prop_item_id}")

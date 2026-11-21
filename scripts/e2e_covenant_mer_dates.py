@@ -202,6 +202,14 @@ check("the not-yet-due schedule is still untouched after a second sweep",
 check("NOT_TESTABLE still holds its due date on the second sweep",
       s2[nt_cov["id"]]["currentDueDate"] == first_due.isoformat()
       and s2[nt_cov["id"]]["status"] == "NOT_TESTABLE", str(s2[nt_cov["id"]]))
+check("a NOT_TESTABLE schedule records no 'last tested' date (nothing was tested)",
+      s2[nt_cov["id"]].get("lastTestedAt") is None, str(s2[nt_cov["id"]].get("lastTestedAt")))
+st, trail2 = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+trail2 = trail2 if isinstance(trail2, list) else []
+check("COVENANT_NOT_TESTABLE is written once per owed period, not on every sweep",
+      sum(1 for e in trail2 if e.get("eventType") == "COVENANT_NOT_TESTABLE"
+          and (e.get("detail") or {}).get("metric") == MISSING) == 1,
+      str(sum(1 for e in trail2 if e.get("eventType") == "COVENANT_NOT_TESTABLE")))
 
 print("\n== B2. The one-shot /covenants/test never invents a 0.0 observation either ==")
 st, one = call("POST", f"/decision/api/decisions/{ref}/covenants/test", actor="analyst.user")
