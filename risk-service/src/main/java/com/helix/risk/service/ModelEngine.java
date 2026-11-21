@@ -1577,6 +1577,12 @@ public class ModelEngine {
                             ? Scorer.questionScore(q, st.recommended().get(q.key()), optionResolver::resolve)
                             : null);
                     qv.put("adoptedBy", st.adoptedBy().get(q.key()));
+                    // The named human who DISCARDED the recommendation that was in this slot. It is
+                    // the other half of disposers(), the set confirm() bars from confirming: a
+                    // reader who sees only adoptedBy cannot tell why a human with no adoption is
+                    // refused the confirm, so the view publishes both stamps. Display only — read by
+                    // nothing that scores.
+                    qv.put("disposedBy", st.disposedBy().get(q.key()));
                     // Module step 3a: whose recommendation the slot holds (or held, once disposed of),
                     // whether a MODEL produced it (the module run's own record; the built-in heuristic
                     // never), the module's evidence for an Auto-scoring answer — kept through adoption,
