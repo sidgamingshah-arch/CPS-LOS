@@ -27,12 +27,12 @@
  *     computed for, so an in-flight check can never refuse an already-fixed model.
  *  2. THE CHECKER READS COMPONENTS, NOT JSON. The pending queue renders a component-level change
  *     table ("Parameter 'leverage' - weight 0.40 -> 0.55"), keyed by each component's own key so a
- *     reordered section does not read as every parameter changing. The raw JSON diff is one click
- *     away, never the default.
+ *     reordered section does not read as every parameter changing. The field-level diff (every leaf
+ *     path, rendered for a human) is one click away, never the default.
  *
  * The default editor is a STRUCTURED form (top-level fields · repeatable sections ·
  * repeatable parameters with type-aware option / score-band / repeating-group
- * editors). A "Raw JSON" toggle is kept as an escape hatch for power users and for
+ * editors). An "Advanced · raw JSON" tab (never the default) is kept for power users and for
  * fine-tuning the parts the structured form deliberately preserves untouched
  * (constraints + scoring bands). The structured form edits the real payload object
  * graph in place, so every key it does not model (constraints, scoring, any future
@@ -47,9 +47,10 @@ import { useApp } from "../app-context";
 import {
   AiBadge, AsyncState, Badge, Button, Card, CodeSelect, type Col, DataTable, DegradedNotice, DeterministicBadge,
   EmptyState, Field, HumanBadge, InfoDot, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals,
-  Select, type SelectOption, StatusChip, TableScroll, Tabs, useAction, useAsync,
+  Select, type SelectOption, StatusChip, TableScroll, Tabs, plainText, useAction, useAsync,
 } from "../ui";
-import { JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
+import { ADVANCED_RAW_TAB, JsonDiff, NumberInput, PayloadView, RationaleBox } from "../config-forms";
+import { SelectorChips, selectorPlain } from "../config-readouts";
 import { approveMaster, jurisdictionOptions as toJurisdictionOptions, rejectMaster, SelectorPick, withCurrent } from "./selector-pickers";
 
 const STARTER = {
@@ -643,9 +644,11 @@ function ScaleEditor({ bands, scale, scales, onChange }: {
  */
 function flattenModel(p: any): Map<string, string> {
   const m = new Map<string, string>();
+  // A value for a human (contract §8A): a list joined with ", ", an object as "Key: value" pairs —
+  // never JSON. The diff compares these strings, so the stored value is kept exactly (full).
   const put = (k: string, v: any) => {
     if (v === undefined || v === null || v === "") return;
-    m.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+    m.set(k, typeof v === "object" ? plainText(v, { full: true }) : String(v));
   };
   put("Model · key", p?.modelKey);
   put("Model · display name", p?.displayName);
@@ -726,7 +729,7 @@ function ModelChangeTable({ before, after, id }: { before: any; after: any; id: 
             : `${rows.length} model component(s) change on approval`}
         </span>
         <Button kind="ghost" size="sm" onClick={() => setRaw((r) => !r)}>
-          {raw ? "Component diff" : "Raw JSON diff"}
+          {raw ? "Component diff" : "Field-level diff"}
         </Button>
       </div>
       {raw ? <JsonDiff before={before} after={after} /> : rows.length > 0 && (
@@ -869,14 +872,16 @@ export default function ModelBuilder() {
 
   // ---- pre-submit gate: dry-run the SAME validator the submit path enforces, debounced so the
   // findings track the payload as it is composed instead of arriving as a 400 after the fact.
-  const payloadJson = current.ok ? JSON.stringify(current.value) : "";
+  // The validated payload's identity (a dependency / cache key, never shown).
+  const valueKey = JSON.stringify(current.ok ? current.value : null);
+  const payloadKey = current.ok ? valueKey : "";
   useEffect(() => {
     if (!current.ok) { setReport(null); setGateError(null); return; }
     let alive = true;
     setChecking(true);
     const t = setTimeout(() => {
-      modelRepo.validate(recordKey.trim(), JSON.parse(payloadJson))
-        .then((r) => { if (alive) { setReport({ forPayload: payloadJson, value: r }); setGateError(null); } })
+      modelRepo.validate(recordKey.trim(), JSON.parse(payloadKey))
+        .then((r) => { if (alive) { setReport({ forPayload: payloadKey, value: r }); setGateError(null); } })
         // A gate we cannot reach is not a pass: drop the verdict so the submit is never blocked
         // (or waved through) on a stale one — the server re-runs the same gate anyway.
         .catch((e) => { if (alive) { setReport(null); setGateError(e?.message ?? "unreachable"); } })
@@ -884,10 +889,10 @@ export default function ModelBuilder() {
     }, 400);
     return () => { alive = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payloadJson, recordKey, current.ok]);
+  }, [payloadKey, recordKey, current.ok]);
 
   /** The verdict for exactly what is on screen now, or null while a check is in flight. */
-  const liveReport = report && report.forPayload === payloadJson ? report.value : null;
+  const liveReport = report && report.forPayload === payloadKey ? report.value : null;
 
   // ---- pre-submit gate: what the resolver would do with the selector being authored. An
   // ambiguous selector is how a wrong scorecard gets picked, and the resolver only WARNs to a
@@ -1037,12 +1042,8 @@ export default function ModelBuilder() {
     },
     {
       key: "selector", header: "Selector",
-      value: (r) => Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", "),
-      render: (r) => (
-        <span className="mono small">
-          {Object.entries(r.payload?.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "(any)"}
-        </span>
-      ),
+      value: (r) => selectorPlain(r.payload?.selector),
+      render: (r) => <SelectorChips selector={r.payload?.selector} />,
     },
     { key: "version", header: "Version", nowrap: true, value: (r) => r.version, render: (r) => <span className="ref">v{r.version}</span> },
     { key: "payload", header: "Payload", sortable: false, filterable: false, csv: false, render: (r) => <PayloadView payload={r.payload} /> },
@@ -1137,7 +1138,7 @@ export default function ModelBuilder() {
       </Card>
 
       <Card id="mb-author" title="Author / edit a model definition"
-        sub="A structured editor over the definition payload; the Raw JSON tab stays available as an escape hatch. Submit goes through maker-checker."
+        sub="A structured editor over the definition payload; the Advanced · raw JSON tab stays available for anything the form does not model. Submit goes through maker-checker."
         right={isEdit
           ? <StatusChip tone="warn" label={`EDIT · SUPERSEDES v${activeMatch.version}`} />
           : <HumanBadge label="MAKER-CHECKER" />}>
@@ -1151,10 +1152,10 @@ export default function ModelBuilder() {
           </Field>
         </div>
 
-        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: "Raw JSON" }]} active={mode}
+        <Tabs tabs={[{ key: "form", label: "Form" }, { key: "raw", label: ADVANCED_RAW_TAB }]} active={mode}
           onChange={(k) => { if (k !== mode) (k === "form" ? toForm() : toRaw()); }} />
         <p className="muted small mt-4">
-          {mode === "form" ? "Structured — sections and parameters." : "Escape hatch — hand-edit the full payload."}
+          {mode === "form" ? "Structured — sections and parameters." : "Hand-edit the full payload."}
         </p>
 
         {mode === "form" ? (
@@ -1198,16 +1199,18 @@ export default function ModelBuilder() {
 
             <div className="cfgform-mb-note">
               Constraints (min/max answered · mandatory parameters) and the composite score-to-band
-              ladder are preserved as-is and can be fine-tuned on the <b>Raw JSON</b> tab.
+              ladder are preserved as-is and can be fine-tuned on the <b>{ADVANCED_RAW_TAB}</b> tab.
             </div>
           </div>
         ) : (
-          <Field label="Definition (JSON)" error={rawError || undefined}>
-            <textarea rows={22} value={rawText} className="mono small" spellCheck={false} onChange={(e) => {
-              setRawText(e.target.value);
-              try { JSON.parse(e.target.value); setRawError(""); } catch (err: any) { setRawError("Invalid JSON: " + err.message); }
-            }} />
-          </Field>
+          <div data-raw-json-editor="model-definition">
+            <Field label="Definition (JSON)" error={rawError || undefined}>
+              <textarea rows={22} value={rawText} className="mono small" spellCheck={false} onChange={(e) => {
+                setRawText(e.target.value);
+                try { JSON.parse(e.target.value); setRawError(""); } catch (err: any) { setRawError("Invalid JSON: " + err.message); }
+              }} />
+            </Field>
+          </div>
         )}
 
         <Panel title="Authoring gate"

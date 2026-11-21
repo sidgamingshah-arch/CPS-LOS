@@ -23,7 +23,7 @@ import { useCodes } from "../code-values";
 import {
   AsyncState, Button, Card, CodeSelect, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field, GateButton,
   HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, PendingApprovals, RefusalNotice, Select, StatusChip,
-  useAction, useAsync,
+  ValueView, formatScalar, humanizeKey, plainText, useAction, useAsync,
 } from "../ui";
 import { JsonDiff, masterDecision, NumberInput, RationaleBox } from "../config-forms";
 
@@ -104,6 +104,48 @@ function problemsOf(conds: Draft[], dflt: Rule): Record<string, string[]> {
 }
 
 const grouped = (v: number) => new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(v);
+
+/* ------------------------------------------------------------------ plain-language rule list */
+
+const listText = (v: any) => (Array.isArray(v) ? (v.length ? v.map((x) => formatScalar(x)).join(", ") : "—") : formatScalar(v));
+
+/** One condition as a phrase: "exposure ≥ 10,000,000,000", "grade worse than BB", "segment in SME, MID". */
+function conditionPhrase(k: string, v: any): string {
+  switch (k) {
+    case "exposureGte": return `exposure ≥ ${typeof v === "number" ? grouped(v) : formatScalar(v)}`;
+    case "exposureLte": return `exposure ≤ ${typeof v === "number" ? grouped(v) : formatScalar(v)}`;
+    case "gradeWorseThan": return `grade worse than ${formatScalar(v)}`;
+    case "gradeIn": return `grade in ${listText(v)}`;
+    case "scoreBandIn": return `score band in ${listText(v)}`;
+    case "overrideNotchesGte": return `an override of ≥ ${formatScalar(v)} notch${v === 1 ? "" : "es"}`;
+    case "overriddenEq": return v ? "the rating is overridden" : "the rating is not overridden";
+    case "segmentIn": return `segment in ${listText(v)}`;
+    case "jurisdictionIn": return `jurisdiction in ${listText(v)}`;
+    default: return `${humanizeKey(k).toLowerCase()} ${plainText(v) || "—"}`;
+  }
+}
+
+/** The rules the submission would store, as an ordered plain-language list (first match wins). */
+function RuleSentenceList({ rules }: { rules: Rule[] }) {
+  return (
+    <ol className="cr-rule-list small">
+      {rules.map((r, i) => {
+        const conds = Object.entries(r.when || {});
+        const outcome = r.requireApproval
+          ? <>requires <b>{r.approverAuthority || "— (no authority named)"}</b> approval</>
+          : <>no approval is required</>;
+        return (
+          <li key={`${i}:${r.id}`}>
+            <span className="mono">{r.id || "(no id)"}</span>{" — "}
+            {conds.length === 0
+              ? <>Otherwise (every rating no rule above matched) → {outcome}</>
+              : <>If {conds.map(([k, v]) => conditionPhrase(k, v)).join(" and ")} → {outcome}</>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
 /* ------------------------------------------------------------------ chip multi-select */
 
@@ -206,8 +248,8 @@ function RuleCard({
             if (!def) {
               return (
                 <div className="cond-row" key={k}>
-                  <span className="cond-key mono">{k}</span>
-                  <span className="mono small">{JSON.stringify(rule.when[k])}</span>
+                  <span className="cond-key" title={k}>{humanizeKey(k)}</span>
+                  <span className="small"><ValueView value={rule.when[k]} compact k={k} /></span>
                   <span className="cond-hint">a condition this editor does not know — kept as stored</span>
                 </div>
               );
@@ -543,8 +585,8 @@ export default function ApprovalRules() {
         )}
 
         <details className="mt-8">
-          <summary className="muted small">Payload preview (JSON)</summary>
-          <pre className="trace mt-8">{JSON.stringify(builtPayload, null, 2)}</pre>
+          <summary className="muted small">What this policy says, in order ({builtRules.length} rule{builtRules.length === 1 ? "" : "s"} · first match wins)</summary>
+          <div className="mt-8"><RuleSentenceList rules={builtRules} /></div>
         </details>
 
         {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
