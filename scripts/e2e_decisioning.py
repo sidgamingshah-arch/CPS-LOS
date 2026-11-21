@@ -38,17 +38,23 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      converted at limit-service's table and the rate cited; (d) a currency the table cannot convert is a
      409 naming it, with no decision row written; (e) the open-ended BOARD_COMMITTEE tier is a committee
      whose rule text says "no upper limit", the router's vote is 403, one vote leaves it pending, a second
-     decides it, and DECISION_RECORDED is SYSTEM naming both members; (e') the true fall-through, on a
-     transient pack with no open-ended tier, is a committee too. Every deal's figures of record
+     decides it, and DECISION_RECORDED is SYSTEM naming both members; (e') a pack with no open-ended tier
+     can no longer be AUTHORED (config's DoaMatrixValidator, 400 — so the true fall-through is unreachable
+     from a governed pack) and the active pack is unchanged by the refusal. Every deal's figures of record
      (GET /risk/api/risk/{ref}: grade, PD, LGD, recommended rate, RAROC) are byte-identical before the
      route and after the decision.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
-the start and RESTORED (original payload re-authored + dual-signed) in a finally
-block, so the shared DB is left with the seeded single-approver semantics and no
-other suite is perturbed. This suite is registered LAST in run_regression.
+the start and RESTORED in a finally block. Since P0-3a a v1-shaped pack (no declared
+currency, committee-class tiers declaring no committee) cannot be authored, so every
+transient pack and the restore are in DoaMatrixValidator's form (scripts/doa_governed.py):
+the same tiers, the jurisdiction-default currency routing already converts into, and the
+committee-class tiers declaring the quorum 2 the credit-decision invariant already enforces —
+credit decisions route byte-identically on it. This suite is registered LAST in run_regression.
 """
 import copy
+
+from doa_governed import COMMITTEE_CLASS, governed, routing_keys  # DoaMatrixValidator's form (P0-3a)
 import json
 import os
 import re
@@ -337,7 +343,7 @@ officer_amount = (rm_max + co_max) / 2.0       # lands in the CREDIT_OFFICER ban
 
 
 def author_committee_pack():
-    payload = copy.deepcopy(original_payload)
+    payload = governed(original_payload)
     for lv in payload["levels"]:
         if lv.get("authority") == "CREDIT_COMMITTEE":
             lv["committee"] = True
@@ -355,7 +361,7 @@ def author_committee_pack():
 def restore_original_pack():
     st, draft = call("POST", "/config/api/rulepacks",
                      {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code,
-                      "payload": original_payload}, actor="pack.author.alice")
+                      "payload": governed(original_payload)}, actor="pack.author.alice")
     if st != 200:
         print(f"  WARN  could not re-author original DOA_MATRIX ({st})")
         return
@@ -567,10 +573,21 @@ def run_doa_total_section():
     pk = must(st, pk, "the DOA_MATRIX pack the routes will read")
     payload = pk["payload"]
     by_auth = {lv.get("authority"): lv for lv in payload.get("levels") or []}
-    check("non-vacuity: the seeded pack declares NO committee on any level, so every committee below is the"
-          " invariant's, not the pack's",
-          not any(lv.get("committee") for lv in payload.get("levels") or []),
-          str([(lv.get("authority"), lv.get("committee")) for lv in payload.get("levels") or []]))
+    # The seeded v1 declares no committee anywhere; once any suite has restored it in DoaMatrixValidator's
+    # form, the committee-class tiers declare exactly the quorum 2 the invariant enforces. Both are asserted.
+    declares_committee = any(lv.get("committee") for lv in payload.get("levels") or [])
+    if not declares_committee:
+        check("non-vacuity: the seeded pack declares NO committee on any level, so every committee below is the"
+              " invariant's, not the pack's",
+              True, "")
+    else:
+        check("the active pack is the seeded one in DoaMatrixValidator's form: only the committee-class tiers"
+              " declare a committee, each at quorum 2 (what the invariant enforces), so routing is unchanged",
+              all(str(lv.get("authority")) in COMMITTEE_CLASS and lv.get("quorum") == 2
+                  for lv in payload.get("levels") or [] if lv.get("committee"))
+              and all(lv.get("committee") is True for lv in payload.get("levels") or []
+                      if str(lv.get("authority")) in COMMITTEE_CLASS),
+              str([(lv.get("authority"), lv.get("committee"), lv.get("quorum")) for lv in payload.get("levels") or []]))
     l1 = float(by_auth["RM_HEAD"]["max_amount"])
     l2 = float(by_auth["CREDIT_OFFICER"]["max_amount"])
     l3 = float(by_auth["CREDIT_COMMITTEE"]["max_amount"])
@@ -668,7 +685,8 @@ def run_doa_total_section():
           " committee class was enforced",
           n_routed == 1 and adet is not None and adet.get("routedExposure") == total
           and adet.get("basis") == BASIS_SUM and adet.get("doaPackCode") == pk["code"]
-          and adet.get("doaPackVersion") == pk["version"] and adet.get("committeeClassEnforced") is True
+          and adet.get("doaPackVersion") == pk["version"]
+          and adet.get("committeeClassEnforced") is (not declares_committee)
           and adet.get("quorumRequired") == 2 and adet.get("requestedAmount") == primary_amt,
           str(adet))
     voters, ad, first = committee_round(aref, a, "deal-total committee")
@@ -807,34 +825,25 @@ def run_doa_total_section():
 
     run_matrix_currency_and_aggregate(payload, pk, l1, l2, l3)
 
-    # ---- (e') the TRUE fall-through, on a transient pack with no open-ended tier ----
-    # Unreachable on the seeded pack (its top tier is unbounded), so a pack whose levels stop at l3 is
-    # authored for this step only; author_committee_pack() replaces it next and the finally block restores
-    # the seeded payload either way.
-    variant = copy.deepcopy(original_payload)
+    # ---- (e') a pack with no open-ended tier can no longer be AUTHORED (P0-3a pack validation) ----
+    # The true fall-through used to be exercised on a transient pack whose levels stop at l3. config's
+    # DoaMatrixValidator now refuses that draft (400, named), so no governed pack can produce it; the
+    # router's fall-through stays covered for a legacy active pack and the outage pack by the code invariant.
+    variant = governed(original_payload)
     variant["levels"] = [lv for lv in variant["levels"] if float(lv["max_amount"]) < 1e300]
-    author_doa(variant, "a DOA_MATRIX with no open-ended tier")
-    st, vpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
-    vpk = must(st, vpk, "the no-open-ended-tier pack")
-    check("(e') non-vacuity: the active pack has no open-ended tier and no BOARD_COMMITTEE level",
-          all(float(lv["max_amount"]) < 1e300 for lv in vpk["payload"]["levels"])
-          and not any(lv.get("authority") == "BOARD_COMMITTEE" for lv in vpk["payload"]["levels"]),
-          str([(lv.get("max_amount"), lv.get("authority")) for lv in vpk["payload"]["levels"]]))
-    fref, _ = rated_deal("DTF", round(l3 * 1.2), priced=True)
-    f_before = figures_of_record(fref)
-    st, fr = call("POST", f"/decision/api/decisions/{fref}/route", actor="credit.ops")
-    fr = must(st, fr, "(e') route past every delegated tier")
-    fexp = expected_routing(vpk["payload"], round(l3 * 1.2), fr.get("finalGrade"), bool(fr.get("deviations")))
-    check("(e') the fall-through routes BOARD_COMMITTEE as a committee (quorum >= 2) though no level declares one",
-          fr["requiredAuthority"] == fexp[0] == "BOARD_COMMITTEE" and fr.get("ruleApplied") == fexp[1]
-          and fr["committeeMode"] is True and fr["quorumRequired"] >= 2 and fr.get("decisionMode") == "COMMITTEE"
-          and fr.get("doaPackVersion") == vpk["version"],
-          str({k: fr.get(k) for k in ("requiredAuthority", "ruleApplied", "committeeMode", "quorumRequired",
-                                      "doaPackVersion")}))
-    fd = decide_as_routed(fref, fr, "fall-through committee")
-    check("(e') decided by a committee of distinct members", fd["status"] == "DECIDED" and fd["decidedBy"] == "COMMITTEE",
-          str((fd.get("status"), fd.get("decidedBy"))))
-    check_figures_unchanged("(e')", f_before, figures_of_record(fref))
+    st, before_pk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    st, refused = call("POST", "/config/api/rulepacks",
+                       {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": variant},
+                       actor="pack.author.alice")
+    text = str((refused or {}).get("message") if isinstance(refused, dict) else refused)
+    check("(e') a DOA_MATRIX with no open-ended tier is refused at draft (400, 'no open-ended top tier')",
+          st == 400 and "no open-ended top tier" in text, f"{st} {text[:400]}")
+    st, after_pk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    check("(e') the refusal wrote nothing: the active pack is the same row, version and payload",
+          isinstance(before_pk, dict) and isinstance(after_pk, dict)
+          and (before_pk.get("id"), before_pk.get("version"), before_pk.get("payload"))
+          == (after_pk.get("id"), after_pk.get("version"), after_pk.get("payload")),
+          str(((before_pk or {}).get("version"), (after_pk or {}).get("version"))))
 
 
 try:
@@ -1714,9 +1723,11 @@ finally:
     restore_original_pack()
     st, chk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
     if st == 200:
-        cc = next((lv for lv in chk["payload"]["levels"] if lv.get("authority") == "CREDIT_COMMITTEE"), {})
-        restored = not cc.get("committee")
-        check("DOA_MATRIX restored to seeded single-approver semantics", restored, str(cc))
+        restored = (chk["payload"] == governed(original_payload)
+                    and routing_keys(chk["payload"]) == routing_keys(original_payload))
+        check("DOA_MATRIX restored to the seeded tiers in DoaMatrixValidator's form (credit routing unchanged)",
+              restored, str([(lv.get("authority"), lv.get("committee"), lv.get("quorum"))
+                             for lv in chk["payload"]["levels"]]))
 
 
 print(f"\n== decisioning loop closure e2e: {PASS} passed, {FAIL} failed ==")

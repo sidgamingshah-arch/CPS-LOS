@@ -28,6 +28,8 @@ dual-signed) in a finally block, so the shared DB is left with the seeded semant
 This suite is NOT registered in run_regression (run it standalone against the gateway).
 """
 import copy
+
+from doa_governed import governed  # DoaMatrixValidator's form (P0-3a): routes credit decisions identically
 import json
 import sys
 import urllib.error
@@ -122,7 +124,8 @@ pack_code = cur["code"]
 
 
 def author_coi_pack():
-    payload = copy.deepcopy(original_payload)
+    # The validator's form of the current pack (a v1-shaped draft is a 400 since P0-3a), plus the flag.
+    payload = governed(original_payload)
     payload["require_coi_attestation"] = True     # additive top-level key
     st, draft = call("POST", "/config/api/rulepacks",
                      {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": payload},
@@ -137,7 +140,7 @@ def author_coi_pack():
 def restore_original_pack():
     st, draft = call("POST", "/config/api/rulepacks",
                      {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code,
-                      "payload": original_payload}, actor="pack.author.alice")
+                      "payload": governed(original_payload)}, actor="pack.author.alice")
     if st != 200:
         print(f"  WARN  could not re-author original DOA_MATRIX ({st})")
         return
