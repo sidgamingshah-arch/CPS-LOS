@@ -124,7 +124,7 @@ def per(label, rev, cogs, opex, intexp, ta, ca, cash, cl, std, ltd, nw, cfo):
 SUFFIX = str(int(time.time()) % 1_000_000)
 
 
-def new_deal(tag, amount=120_000_000):
+def new_deal(tag, amount=120_000_000, second_ccy="INR", second_amount=20_000_000):
     """A rated, priced deal with one extra facility (a two-leg tree). Returns (ref, cif)."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Sanctioned {tag} Ltd {SUFFIX}", "legalForm": "PUBLIC_LTD",
@@ -140,7 +140,7 @@ def new_deal(tag, amount=120_000_000):
         "collateralType": "PROPERTY", "collateralValue": amount, "secured": True}, actor="rm.user")
     ref = must(st, app, f"application {tag}")["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/facilities",
-               {"facilityType": "TERM_LOAN", "amount": 20_000_000, "currency": "INR",
+               {"facilityType": "TERM_LOAN", "amount": second_amount, "currency": second_ccy,
                 "tenorMonths": 48, "purpose": "capex"}, actor="rm.user"), f"second facility {tag}")
     must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         per("FY2024", 4.0e9, 2.4e9, 0.65e9, 0.10e9, 5.0e9, 2.2e9, 0.6e9, 1.2e9, 0.40e9, 0.9e9, 2.5e9, 0.75e9),
@@ -189,10 +189,14 @@ def utilise(cif, line_id, amount, txn):
 # ============================================================ A. flag off — byte-identical build
 print("== A. Flag OFF (no pack carries release_required_for_utilisation): build exactly as before ==")
 A_REF, A_CIF = new_deal("A")
-a_fig_before = figures_of_record(A_REF)
 st, a_dec = decide(A_REF, "APPROVE")
 check("A: deal APPROVED by the routed authority", st == 200 and (a_dec or {}).get("status") == "DECIDED",
       f"{st} {a_dec}")
+# Snapshot AFTER the decision: the claim under test is that the limit build / release / utilise
+# path never moves the figures of record, not anything about the decision itself.
+a_fig_before = figures_of_record(A_REF)
+check("A: the rating and pricing of record exist (so 'byte-identical' below compares real records)",
+      json.loads(a_fig_before).get("rating") and json.loads(a_fig_before).get("pricing"), a_fig_before[:200])
 st, a_tree = call("POST", f"/limits/api/limits/build/{A_REF}", actor="credit.ops")
 check("A: build of an APPROVED deal succeeds", st == 200 and len((a_tree or {}).get("nodes") or []) >= 3,
       f"{st} {a_tree}")
@@ -295,10 +299,11 @@ try:
     check("C: with the flag on, a deal with NO decision is refused (409 NO_APPROVED_DECISION)",
           st == 409 and "NO_APPROVED_DECISION" in json.dumps(n2), f"{st} {n2}")
 
-    B_REF, B_CIF = new_deal("B")
-    b_fig_before = figures_of_record(B_REF)
+    # A USD leg, so the EOD revaluation of a SANCTIONED node is observable.
+    B_REF, B_CIF = new_deal("B", second_ccy="USD", second_amount=200_000)
     st, b_dec = decide(B_REF, "APPROVE")
     check("C: deal B APPROVED", st == 200 and (b_dec or {}).get("status") == "DECIDED", f"{st} {b_dec}")
+    b_fig_before = figures_of_record(B_REF)
     st, b_tree = call("POST", f"/limits/api/limits/build/{B_REF}", actor="credit.ops")
     check("C: build of the APPROVED deal succeeds", st == 200, f"{st} {b_tree}")
     b_nodes = nodes_of(B_REF)
@@ -330,6 +335,38 @@ try:
     check("C: an application unfreeze moves 0 SANCTIONED nodes",
           st == 200 and (auf or {}).get("affectedCount") == 0
           and all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)), f"{st} {auf}")
+
+    # EOD revalues SANCTIONED nodes too: a sanctioned-but-unreleased USD line must not go stale.
+    usd_node = next((n for n in b_nodes if n.get("currency") == "USD"), None)
+    check("C: deal B carries a SANCTIONED USD line", usd_node is not None and usd_node.get("status") == "SANCTIONED",
+          str([(n.get("currency"), n.get("status")) for n in b_nodes]))
+    st, fx0 = call("GET", "/limits/api/limits/eod/fx")
+    usd0 = float(((fx0 or {}).get("rates") or {}).get("USD") or 0)
+    bumped = round(usd0 * 1.001, 6)
+    fx_moved = False
+    try:
+        st, fxr = call("POST", "/limits/api/limits/eod/fx/refresh", {"currency": "USD", "rate": bumped},
+                       actor="treasury.ops")
+        fx_moved = st == 200
+        check("C: an in-band USD refresh (+0.1%) by treasury.ops is accepted", fx_moved, f"{st} {fxr}")
+        st, run = call("POST", "/limits/api/limits/eod/run", actor="eod.batch")
+        st2, detail = call("GET", f"/limits/api/limits/eod/runs/{(run or {}).get('id')}")
+        revals = (detail or {}).get("revaluations") or []
+        check("C: the EOD run revalued the SANCTIONED USD node (it is no longer skipped as non-ACTIVE)",
+              st == 200 and usd_node is not None and any(e.get("nodeId") == usd_node.get("id") for e in revals),
+              f"{st} {st2} revals={len(revals)}")
+        after_usd = next((n for n in nodes_of(B_REF) if usd_node and n.get("id") == usd_node.get("id")), {})
+        check("C: ...its base amount moved to the new rate and it is still SANCTIONED",
+              after_usd.get("status") == "SANCTIONED"
+              and abs(float(after_usd.get("baseAmount") or 0) - 200_000 * bumped) < 1.0,
+              f"{after_usd.get('status')} {after_usd.get('baseAmount')} vs {200_000 * bumped}")
+    finally:
+        if fx_moved:
+            st, _ = call("POST", "/limits/api/limits/eod/fx/refresh", {"currency": "USD", "rate": usd0},
+                         actor="treasury.ops")
+            if st != 200:
+                print(f"  WARN  could not restore USD to {usd0} ({st})")
+            call("POST", "/limits/api/limits/eod/run", actor="eod.batch")   # bring the book back to it
 
     st, r400 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "anon"}, actor=None)
     check("C: the release without an X-Actor is 400", st == 400, f"{st} {r400}")
