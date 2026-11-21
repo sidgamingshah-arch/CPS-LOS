@@ -11,8 +11,16 @@ import {
   Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, EmptyState, ErrorState, FallbackBadge, Field,
   GateButton, GovFlow, GovSplit, GradeBadge, HumanBadge, LoadingState, ModuleFlow, ModuleStatus, NavLink, Notice,
   PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select, Stat, StatGrid, StatusChip, TableScroll, Tabs,
-  Unchanged, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col, type ModuleStatusValue,
+  Unchanged, humanizeKey, isOpaqueId, shortId, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col,
+  type ModuleStatusValue,
 } from "../ui";
+
+/** A module id / hash: short when it is a UUID or a long hash, the full value in a title. */
+function OpaqueId({ v }: { v: unknown }) {
+  if (v == null || v === "") return <span className="muted">—</span>;
+  const s = String(v);
+  return <span className="mono" title={s}>{isOpaqueId(s) ? shortId(s) : s}</span>;
+}
 import { CAPABILITY_CONTROLS } from "../screens";
 import { ReRateBanner } from "../governed";
 import { CalibrationChip } from "./CalibrationPreview";
@@ -1118,6 +1126,8 @@ function ModelCard({ refValue, grade, model }: {
   // confirmation, so a screen driven by the narrower list would leave the flow with no way forward.
   const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
   const allQuestions: any[] = (v.sections || []).flatMap((s: any) => s.questions || []);
+  /** A question key ("as_mgmt") → the question's own label, for every place a key would otherwise show. */
+  const questionLabel = (key: string) => allQuestions.find((q: any) => q.key === key)?.label || humanizeKey(key);
   // ADOPTER ≠ CONFIRMER, scoped as the server scopes it (ModelEngine.confirm): only a question that is
   // VISIBLE and SCORED with a positive weight — the set that can reach the composite. The set counts
   // whoever ADOPTED a recommendation and whoever DISCARDED one and answered in its place
@@ -1213,8 +1223,8 @@ function ModelCard({ refValue, grade, model }: {
       {as && (
         <div className="small muted mt-8">
           Auto-scoring run #{as.runId}
-          {as.moduleCaseId ? ` · module case ${as.moduleCaseId}` : ""}
-          {as.moduleAssessmentRunId ? ` · run ${as.moduleAssessmentRunId}` : ""}
+          {as.moduleCaseId ? <> · module case <OpaqueId v={as.moduleCaseId} /></> : ""}
+          {as.moduleAssessmentRunId ? <> · run <OpaqueId v={as.moduleAssessmentRunId} /></> : ""}
           {as.assessmentClient ? ` · client ${as.assessmentClient}` : ""}
           {as.replayed ? " · replayed" : ""} · {asAnswered} answered · {asFallbacks} built-in ·
           documents sent {as.documentsSent ?? 0} / withheld {as.documentsWithheld ?? 0}
@@ -1281,7 +1291,9 @@ function ModelCard({ refValue, grade, model }: {
           {v.compositeHeld
             ? `Composite withheld — ${heldKeys.length} machine recommendation(s) await a named human: `
             : `${heldKeys.length} machine recommendation(s) await a named human before the answers can be confirmed: `}
-          {heldKeys.join(" · ")}. Adopting one makes it a HUMAN answer and scores it; a different human must then confirm the model answers.
+          {heldKeys.map((k, i) => (
+            <span key={k}>{i > 0 ? " · " : ""}<span title={k}>{questionLabel(k)}</span></span>
+          ))}. Adopting one makes it a HUMAN answer and scores it; a different human must then confirm the model answers.
         </Notice>
       )}
 
@@ -1318,6 +1330,18 @@ function ModelCard({ refValue, grade, model }: {
           <TableScroll>
             {/* ui-contract: allow raw-table — answer-editor grid: inline inputs per question and an expandable evidence row */}
             <table>
+              {/* The Answer select is width:100% of its cell, so in auto layout its column would shrink to
+                  nothing beside the badge-heavy Recommendation column ("Ad…" / "Mo…" at 1460 px). The col
+                  width is the Answer column's floor; the Recommendation cell's badges wrap (.row). */}
+              <colgroup>
+                <col />
+                <col />
+                <col />
+                <col width={220} />
+                <col />
+                <col />
+                <col />
+              </colgroup>
               <thead><tr><th>Question</th><th>Source</th><th>Recommendation</th><th>Answer</th><th className="num">Weight</th><th className="num">Score</th><th>Gate</th></tr></thead>
               <tbody>
                 {(s.questions || []).filter((q: any) => q.visible).flatMap((q: any) => {
@@ -1406,7 +1430,7 @@ function ModelCard({ refValue, grade, model }: {
                               </ul>
                             )}
                             <div className="muted small">
-                              module case {ev.moduleCaseId} · run {ev.moduleAssessmentRunId} · frozen snapshot {(ev.snapshotSha256 || "").slice(0, 12)}
+                              module case <OpaqueId v={ev.moduleCaseId} /> · run <OpaqueId v={ev.moduleAssessmentRunId} /> · frozen snapshot <OpaqueId v={ev.snapshotSha256} />
                             </div>
                           </div>
                         </td>

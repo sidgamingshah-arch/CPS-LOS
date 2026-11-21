@@ -225,7 +225,7 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
                 { key: "dissent", header: "Dissent", value: (v: any) => (v.dissent ? 1 : 0), // A dissent flag on a vote, not a workflow status: warn by design.
                   render: (v: any) => (v.dissent ? <StatusChip status="DISSENT" label="DISSENT" tone="warn" /> : "—") },
                 { key: "rationale", header: "Rationale", render: (v: any) => v.rationale || "—" },
-                { key: "conditions", header: "Conditions", value: (v: any) => (v.conditions ?? []).join("; "), render: (v: any) => (v.conditions ?? []).join("; ") || "—" },
+                { key: "conditions", header: "Conditions", value: (v: any) => (v.conditions ?? []).join("; "), render: (v: any) => <VoteConditions a={v} /> },
               ]} />
           )}
         </AsyncState>
@@ -240,15 +240,33 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
   );
 }
 
+/**
+ * When a member's vote was cast. The workflow engine sends `castAt`; `recordedAt` is the name the
+ * client type carried before, kept only as a fallback so an older engine still shows a time.
+ */
+const castAt = (a: WorkflowApproval): string | undefined => (a as any).castAt ?? a.recordedAt ?? undefined;
+
+/** A vote's conditions — the engine sends a List<String>; one condition per line, never run together. */
+function VoteConditions({ a }: { a: WorkflowApproval }) {
+  const c: unknown = (a as any).conditions;
+  const list = Array.isArray(c) ? c.map((x) => String(x ?? "").trim()).filter(Boolean)
+    : typeof c === "string" && c.trim() ? [c.trim()] : [];
+  if (list.length === 0) return <span className="muted">—</span>;
+  if (list.length === 1) return <span>{list[0]}</span>;
+  return <ul className="mb-0 small">{list.map((x, i) => <li key={i}>{x}</li>)}</ul>;
+}
+
 /** The committee's live state, read from the workflow engine — never a client-side count. */
 function GateCard({ gateA, stageKey, reference }: { gateA: AsyncResult<WorkflowGateView>; stageKey: string; reference: string }) {
   const gate = gateA.data;
   const cols: Col<WorkflowApproval>[] = [
-    { key: "recordedAt", header: "When", nowrap: true, value: (a) => a.recordedAt ?? "", render: (a) => fmt.dateTime(a.recordedAt) },
+    { key: "castAt", header: "When", nowrap: true, value: (a) => castAt(a) ?? "", render: (a) => fmt.dateTime(castAt(a)) },
     { key: "approver", header: "Member", render: (a) => <span className="ref">{a.approver}</span> },
     { key: "approverRole", header: "Role", render: (a) => authorityLabel(a.approverRole) || "—" },
     { key: "outcome", header: "Vote", render: (a) => <StatusChip status={a.outcome} label={outcomeLabel(a.outcome).toUpperCase()} /> },
-    { key: "conditions", header: "Conditions", render: (a) => a.conditions || "—" },
+    { key: "conditions", header: "Conditions", sortable: false,
+      value: (a) => { const c: unknown = (a as any).conditions; return Array.isArray(c) ? c.join("; ") : String(c ?? ""); },
+      render: (a) => <VoteConditions a={a} /> },
   ];
   return (
     <Card title="Committee gate" right={<DeterministicBadge label="WORKFLOW ENGINE · GATE STATE" />}>
@@ -313,10 +331,13 @@ function RoundHistory({ reference, stageKey, currentStamp }: { reference: string
             <Panel key={stamp} title={<>Round entered <span className="ref">#{stamp}</span></>} right={<StatusChip status="SUPERSEDED" />}>
               <DataTable minimal id={`committee-round-${stamp}`} rows={rows} rowKey={(a) => String(a.id)}
                 columns={[
-                  { key: "recordedAt", header: "When", nowrap: true, render: (a) => fmt.dateTime(a.recordedAt) },
+                  { key: "castAt", header: "When", nowrap: true, value: (a) => castAt(a) ?? "", render: (a) => fmt.dateTime(castAt(a)) },
                   { key: "approver", header: "Member", render: (a) => <span className="ref">{a.approver}</span> },
                   { key: "outcome", header: "Vote", render: (a) => <StatusChip status={a.outcome} label={outcomeLabel(a.outcome).toUpperCase()} /> },
                   { key: "rationale", header: "Rationale", render: (a) => a.rationale || "—" },
+                  { key: "conditions", header: "Conditions", sortable: false,
+                    value: (a) => { const c: unknown = (a as any).conditions; return Array.isArray(c) ? c.join("; ") : String(c ?? ""); },
+                    render: (a) => <VoteConditions a={a} /> },
                 ]} />
             </Panel>
           ))}
