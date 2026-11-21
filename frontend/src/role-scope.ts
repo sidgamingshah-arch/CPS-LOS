@@ -22,6 +22,9 @@
  *
  * The `Overview` group (Portfolio Dashboard · My Workspace · Copilot) is always
  * in scope for everyone, so no role is ever stranded without a landing page.
+ *
+ * Nav SCOPE (above) and the My Workspace LANES (`personasFor`, below) are separate: a see-all nav
+ * scope never turns into an ADMIN lane. Lanes are the union of the roles an identity holds.
  */
 
 /* ---- LEGACY role-scope group titles ----
@@ -210,28 +213,65 @@ export function isNavItemInScope(ws: Workspace, groupTitle: string, itemKey: str
   return ws.items.includes(itemKey);
 }
 
-/* ---- persona (drives the RoleDashboard layout) ---- */
+/* ---- persona lanes (drive the RoleDashboard layout) ---- */
 export type Persona = "RELATIONSHIP" | "CREDIT" | "RISK" | "CAD" | "PORTFOLIO" | "ADMIN";
 
+/** Lane order on My Workspace (stable, so a multi-role identity always reads the same way). */
+export const PERSONA_ORDER: readonly Persona[] = ["RELATIONSHIP", "CREDIT", "RISK", "CAD", "PORTFOLIO", "ADMIN"];
+
 /**
- * Coarse persona bucket for the landing dashboard. See-all identities render the
- * ADMIN persona (quick links to everything); otherwise the highest-priority held
- * role decides the layout.
+ * Each held role's workspace lane (P1-WS-a: lanes come from the roles the identity HOLDS).
+ * A role absent from this map contributes no lane; it never falls through to ADMIN.
+ *  - The authority roles CREDIT_COMMITTEE / BOARD_COMMITTEE / CRO decide routed deals → CREDIT; the
+ *    CRO also owns book oversight → PORTFOLIO. CRO and BOARD_COMMITTEE widen the NAV scope
+ *    (SEE_ALL_ROLES in `resolveWorkspace`), but they never grant the ADMIN lane.
+ *  - ADMIN comes only from ADMIN or SUPER.
+ *  - POLICY_APPROVER / MODEL_RISK (rule-pack sign-off) have no queue lane today; their work opens on
+ *    Rule Packs, which their nav scope reaches.
  */
-export function personaFor(actor: string, roles: string[]): Persona {
-  if (SEE_ALL_ACTORS.has(actor)) return "ADMIN";
-  const has = (r: string) => (roles || []).includes(r);
-  if (roles?.some((r) => SEE_ALL_ROLES.has(r))) return "ADMIN";
-  if (has("CREDIT_OFFICER") || has("CREDIT_COMMITTEE") || has("CREDIT_OPS") || has("LEGAL")) return "CREDIT";
-  if (has("CAD_OPS") || has("LOAN_OPS") || has("TREASURY_OPS") || has("LIE")) return "CAD";
-  if (has("ANALYST")) return "RISK";
-  if (has("RM") || has("RM_HEAD")) return "RELATIONSHIP";
-  // Compliance is oversight, not coverage — bucket it with the portfolio/monitoring persona.
-  if (has("PORTFOLIO") || has("COLLECTIONS_HEAD") || has("COLLECTIONS_OPS") || has("COMPLIANCE")) return "PORTFOLIO";
-  return "ADMIN";
+const ROLE_LANES: Record<string, Persona[]> = {
+  RM: ["RELATIONSHIP"],
+  RM_HEAD: ["RELATIONSHIP"],
+  CREDIT_OFFICER: ["CREDIT"],
+  CREDIT_COMMITTEE: ["CREDIT"],
+  BOARD_COMMITTEE: ["CREDIT"],
+  CRO: ["CREDIT", "PORTFOLIO"],
+  CREDIT_OPS: ["CREDIT"],
+  LEGAL: ["CREDIT"],
+  ANALYST: ["RISK"],
+  CAD_OPS: ["CAD"],
+  LOAN_OPS: ["CAD"],
+  TREASURY_OPS: ["CAD"],
+  LIE: ["CAD"],
+  PORTFOLIO: ["PORTFOLIO"],
+  COLLECTIONS_HEAD: ["PORTFOLIO"],
+  COLLECTIONS_OPS: ["PORTFOLIO"],
+  // Compliance is oversight, not coverage — bucketed with the portfolio / monitoring lane.
+  COMPLIANCE: ["PORTFOLIO"],
+  ADMIN: ["ADMIN"],
+  SUPER: ["ADMIN"],
+};
+
+/**
+ * The union of every held role's lane, in {@link PERSONA_ORDER}. Empty when no held role maps to a
+ * lane — the page says so rather than inventing one. Precedence (review correction): a SEE_ALL_ACTORS
+ * identity (the demo super-user) is NOT special-cased and SEE_ALL_ROLES grant no lane of their own; it
+ * renders its held roles' lanes like anyone else and RoleDashboard adds the DEMO SUPER-USER badge.
+ * Nav scope (`resolveWorkspace().seeAll`) is separate and unchanged.
+ */
+export function personasFor(actor: string, roles: string[]): Persona[] {
+  void actor; // lanes come from roles only — the actor name never grants a lane
+  const held = new Set<Persona>();
+  for (const r of roles ?? []) for (const p of ROLE_LANES[String(r).toUpperCase()] ?? []) held.add(p);
+  return PERSONA_ORDER.filter((p) => held.has(p));
 }
 
-/** Human-friendly label for a persona (dashboard heading). */
+/** True for the demo super-user identity (badged DEMO SUPER-USER on My Workspace; owner decision (h)7 is open). */
+export function isDemoSuperUser(actor: string): boolean {
+  return SEE_ALL_ACTORS.has(actor);
+}
+
+/** Human-friendly label for a persona lane (dashboard heading). */
 export function personaLabel(p: Persona): string {
   switch (p) {
     case "RELATIONSHIP": return "Relationship workspace";
@@ -239,6 +279,7 @@ export function personaLabel(p: Persona): string {
     case "RISK": return "Risk & analysis workspace";
     case "CAD": return "Administration & operations workspace";
     case "PORTFOLIO": return "Portfolio workspace";
+    case "ADMIN": return "Platform administration workspace";
     default: return "Workspace";
   }
 }

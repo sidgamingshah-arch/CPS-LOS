@@ -2844,3 +2844,28 @@ button.topsearch {
     display: inline-flex; align-items: center; min-height: 40px;
   }
 }
+
+/* ---- DEMO ENVIRONMENT banner (REVIEW-ASSESSMENT P0-2g demo slice; App.tsx DemoBanner) ----
+   A non-dismissable status line above the governance strip, from existing tokens only. On a phone
+   the banner and the strip share ONE row (the tag shortens to "DEMO"; the full sentence stays in
+   the DOM for assistive tech) so the ≤ 120 px chrome budget (§1.8, sweep F3) and the strip's
+   no-overflow rule (F5) both hold. */
+.shell-strips { position: relative; min-width: 0; }
+.demo-banner {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 0;
+  padding: 6px 32px; background: var(--warn-soft); color: var(--warn);
+  border-bottom: 1px solid var(--hairline); font-size: 12px; line-height: 1.4;
+}
+.demo-banner-tag { font-weight: 700; font-size: 11px; letter-spacing: .06em; white-space: nowrap; }
+.demo-banner-sep { margin: 0 6px; }
+@media (max-width: 980px) { .demo-banner { padding: 6px 16px; } }
+@media (max-width: 640px) {
+  .shell-strips { display: flex; align-items: stretch; border-bottom: 1px solid var(--hairline); }
+  .shell-strips .demo-banner { flex: 0 0 auto; flex-wrap: nowrap; padding: 0 8px 0 12px; border-bottom: 0; }
+  .shell-strips .demo-banner-tag { font-size: 10px; }
+  .shell-strips .gov-strip { flex: 1 1 0; min-width: 0; border-bottom: 0; padding-left: 8px; }
+  .demo-banner-tag-tail, .demo-banner-text {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+}

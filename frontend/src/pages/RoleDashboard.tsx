@@ -5,7 +5,7 @@ import {
 } from "../api";
 import { canOpen, normaliseType, routeForMaster, useApp } from "../app-context";
 import { authorityLabel, meetsAuthority, sameActor } from "../authz";
-import { personaFor, personaLabel } from "../role-scope";
+import { isDemoSuperUser, personaLabel, personasFor, type Persona } from "../role-scope";
 import { screenMeta, subjectTypeLabel } from "../screens";
 import {
   type AsyncResult, ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge,
@@ -33,6 +33,15 @@ const PIPELINE = new Set(["INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING",
 const ANALYSIS = new Set(["INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
 const COLL_CLOSED = new Set(["CURED", "WRITTEN_OFF", "CLOSED"]);
 const REVIEW_STATUSES = ["DUE", "OVERDUE", "ESCALATED"];
+/** Each lane's most-used screens; a multi-lane identity sees the union (QuickLinks drops what it cannot open). */
+const QUICK_LINKS: Record<Persona, string[]> = {
+  RELATIONSHIP: ["counterparties", "deals", "ipnotes", "groups"],
+  CREDIT: ["cockpit", "committee", "risklab", "commentary", "docgen"],
+  RISK: ["risklab", "projections", "pricinglab", "spreading"],
+  CAD: ["limits", "disbursement", "drawingpower"],
+  PORTFOLIO: ["dashboard", "mis", "customer360", "exports"],
+  ADMIN: ["rulepacks", "masters", "governance", "audit", "workflowtracker"],
+};
 
 /** Holds the routed role outright, or out-ranks it on the authority ladder (critic 35). */
 const holdsOrMeets = (roles: string[], role?: string | null) =>
@@ -58,18 +67,23 @@ const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ b
 
 export default function RoleDashboard() {
   const { actor, roles } = useApp();
-  const persona = personaFor(actor, roles);
-  const isRel = persona === "RELATIONSHIP";
-  const isCredit = persona === "CREDIT";
-  const isRisk = persona === "RISK";
-  const isCad = persona === "CAD";
-  const isPortfolio = persona === "PORTFOLIO";
-  const isAdmin = persona === "ADMIN";
+  // P1-WS-a: one lane per held role, unioned — never a see-all collapse to ADMIN. Nav scope is separate.
+  const lanes = personasFor(actor, roles);
+  const demoSuper = isDemoSuperUser(actor);
+  const isRel = lanes.includes("RELATIONSHIP");
+  const isCredit = lanes.includes("CREDIT");
+  const isRisk = lanes.includes("RISK");
+  const isCad = lanes.includes("CAD");
+  const isPortfolio = lanes.includes("PORTFOLIO");
+  const isAdmin = lanes.includes("ADMIN");
   const showMail = isRel || isCad || isAdmin;
   const showWriteOffs = isCredit || isPortfolio || isAdmin;
   const showReviews = isRisk || isCredit || isPortfolio || isAdmin;
   const showRerate = isRisk || isRel || isCredit || isAdmin;
   const canMasters = useCanOpen("masters");
+  // Master approvals are not a role lane: the server gates them on checker ≠ maker only (no role), so
+  // the queue follows access to the screen that resolves it (Master Data), as well as the ADMIN lane.
+  const showMasters = isAdmin || canMasters;
 
   // ---- always-on "my work": my own task inbox and the query threads addressed to me ----
   const [scope, setScope] = useState<"self" | "team">("self");
@@ -83,7 +97,7 @@ export default function RoleDashboard() {
   useFocus("query", (v) => setOpenQuery(v));
 
   // ---- persona queues ----
-  const dep = [actor, persona];
+  const dep = [actor, lanes.join("|"), showMasters];
   const deals = useAsync(() => when(isRel || isRisk || isCredit, () => origination.list()), dep);
   const cps = useAsync(() => when(isRel, () => counterparty.list()), dep);
   const notes = useAsync(() => when(isRel, () => ipNotes.list()), dep);
@@ -93,7 +107,7 @@ export default function RoleDashboard() {
   const perfCases = useAsync(() => when(isCad, () => perfection.list()), dep);
   const merInbox = useAsync(() => when(isCad, () => mer.inbox(actor)), dep);
   const watch = useAsync(() => when(isPortfolio, () => portfolio.watchlist()), dep);
-  const pendMasters = useAsync(() => when(isAdmin, () => masters.pending()), dep);
+  const pendMasters = useAsync(() => when(showMasters, () => masters.pending()), dep);
   const mail = useAsync(() => when(showMail, () => inboundMail.list("RECEIVED")), dep);
   const mailMode = useAsync(() => (showMail ? inboundMail.mode() : Promise.resolve(null)), dep);
   const reviews = useAsync(() => when(showReviews, () =>
@@ -113,18 +127,21 @@ export default function RoleDashboard() {
   const pricingForMe = (d: any[]) => d.filter((x) => pricingAwaitsMe(x, actor, roles));
   const len = (q: Rows, f: (d: any[]) => any[] = (d) => d) => f(q.data ?? []).length;
 
-  const quick = isCredit ? ["cockpit", "committee", "risklab", "commentary", "docgen"]
-    : isRisk ? ["risklab", "projections", "pricinglab", "spreading"]
-      : isCad ? ["limits", "disbursement", "drawingpower"]
-        : isPortfolio ? ["dashboard", "mis", "customer360", "exports"]
-          : isAdmin ? ["rulepacks", "masters", "governance", "audit", "workflowtracker"]
-            : ["counterparties", "deals", "ipnotes", "groups"];
+  // The union of every held lane's quick links, in lane order, without repeats.
+  const quick = [...new Set(lanes.flatMap((l) => QUICK_LINKS[l]))];
 
   return (
     <div className="stack">
       <PageHeader lanes={["human"]}
         status={<>
-          <Badge kind="info">{isAdmin ? "See-all workspace" : personaLabel(persona)}</Badge>
+          {demoSuper && (
+            <span title="A demo identity holding many operational roles so a walkthrough needs no login switching. Its lanes are the union of the roles it holds; segregation of duties still applies on every write.">
+              <Badge kind="warn">DEMO SUPER-USER</Badge>
+            </span>
+          )}
+          {lanes.length === 0
+            ? <Badge kind="info">No workspace lane</Badge>
+            : lanes.map((l) => <Badge key={l} kind="info">{personaLabel(l)}</Badge>)}
           {/* A see-all identity holds a dozen roles: the first two show, the rest sit behind a count. */}
           {(roles ?? []).slice(0, 2).map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}
           {(roles ?? []).length > 2 && (
@@ -157,9 +174,17 @@ export default function RoleDashboard() {
           onClick={() => scrollTo("home-analyse")} title="Jump to the analysis queue" />}
         {isPortfolio && <Stat label="Open EWS signals" value={countOf([watch], () => len(watch))}
           onClick={() => scrollTo("home-ews")} title="Jump to the early-warning watchlist" />}
-        {isAdmin && <Stat label="Master approvals pending" value={countOf([pendMasters], () => len(pendMasters))}
+        {showMasters && <Stat label="Master approvals pending" value={countOf([pendMasters], () => len(pendMasters))}
           onClick={() => scrollTo("home-masters")} title="Jump to the master approval queue" />}
       </StatGrid>
+
+      {lanes.length === 0 && (
+        <Notice kind="info" title="No workspace lane for your roles">
+          {(roles ?? []).length === 0
+            ? "Your identity carries no roles, so My Workspace has no lane queues. Your tasks and queries are below; other screens open from the navigation."
+            : `None of the roles you hold (${(roles ?? []).map((r) => r.replace(/_/g, " ")).join(", ")}) maps to a My Workspace lane. Your tasks and queries are below; other screens open from the navigation.`}
+        </Notice>
+      )}
 
       {/* ---- my work ---- */}
       <QueueCard id="home-tasks" title={scope === "team" ? "My team's tasks" : "My tasks"}
@@ -169,10 +194,12 @@ export default function RoleDashboard() {
         head={<>
           <Tabs active={scope} onChange={(k) => setScope(k as "self" | "team")}
             tabs={[{ key: "self", label: "My tasks" }, { key: "team", label: "My team" }]} />
+          {/* P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get,
+              so this states configuration only — never enforcement. */}
           <div className="small muted">
-            Field-level visibility follows the{" "}
-            {canMasters ? <NavLink to="masters" opts={{ focus: "type:FIELD_ACCESS" }}>FIELD_ACCESS master</NavLink> : "FIELD_ACCESS master"}
-            {" "}(read / write / hidden per role); the server enforces it.
+            Field-level visibility per role (read / write / hidden) is configured in the{" "}
+            {canMasters ? <NavLink to="masters" opts={{ focus: "type:FIELD_ACCESS" }}>FIELD_ACCESS master</NavLink> : "FIELD_ACCESS master"}.
+            {" "}The screens do not apply it yet, and server enforcement is not yet wired.
           </div>
         </>}
         q={taskLane} select={openTasks} what="your tasks" cols={taskCols} rowKey={(t) => String(t.taskRef ?? t.id)}
@@ -231,10 +258,13 @@ export default function RoleDashboard() {
             right={<HumanBadge label="MAKER-CHECKER" />}
             q={pendPricing} select={pricingForMe} what="pricing exceptions" cols={pricingCols} rowKey={(x) => String(x.id)}
             empty={{ title: "No pricing exceptions awaiting you", sub: "Concessions routed to your authority appear here." }} />
-          <QueueCard id="home-cad" title="CAD cases" sub="Credit-administration checklists in flight (limit not yet released)."
-            q={cadCases} select={(d) => d.filter(cadOpen)} what="CAD cases" cols={cadCols} rowKey={(c) => String(c.id)}
-            empty={{ title: "No CAD cases in flight", sub: "A CAD case opens after sanction." }}
-            viewAll={<NavLink to="cad" kind="chip">View all on CAD →</NavLink>} />
+          {/* A CREDIT + CAD identity sees the CAD lane's inbox below instead (one card, one #home-cad). */}
+          {!isCad && (
+            <QueueCard id="home-cad" title="CAD cases" sub="Credit-administration checklists in flight (limit not yet released)."
+              q={cadCases} select={(d) => d.filter(cadOpen)} what="CAD cases" cols={cadCols} rowKey={(c) => String(c.id)}
+              empty={{ title: "No CAD cases in flight", sub: "A CAD case opens after sanction." }}
+              viewAll={<NavLink to="cad" kind="chip">View all on CAD →</NavLink>} />
+          )}
         </Pair>
       )}
 
@@ -279,8 +309,8 @@ export default function RoleDashboard() {
           viewAll={<NavLink to="dashboard" kind="chip">Watchlist on Portfolio Dashboard →</NavLink>} />
       )}
 
-      {/* ---- ADMIN / SUPER-USER ---- */}
-      {isAdmin && (
+      {/* ---- ADMIN lane, or anyone who can open Master Data (the approval needs checker ≠ maker, no role) ---- */}
+      {showMasters && (
         <QueueCard id="home-masters" title="Master approvals pending" sub="Maker-checker queue across the master-data engine. Each row opens its owning screen."
           right={<HumanBadge label="MAKER-CHECKER" />}
           q={pendMasters} what="pending master approvals" cols={masterCols} rowKey={(m) => String(m.id)}
