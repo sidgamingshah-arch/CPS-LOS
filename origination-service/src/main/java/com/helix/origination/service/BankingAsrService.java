@@ -258,6 +258,26 @@ public class BankingAsrService {
         }
     }
 
+    /**
+     * Whether a model drafted the persisted advisory summary — read back from the
+     * {@code BANKING_ASR_SUMMARISED} event that persisted it (newest first), whose {@code llmDrafted}
+     * is {@link #summary}'s own {@code r.usable()} observation. No column holds it, so the trail is the
+     * record of it. {@code null} when there is no summary yet or the event states no boolean — the
+     * screen then renders PROVENANCE NOT STATED. Never inferred from {@code summaryModel} or from
+     * configuration. A CONFIRMED review cannot be redrafted, so the event read stays the one the
+     * confirmer saw.
+     */
+    @Transactional(readOnly = true)
+    public Boolean summaryLlmDrafted(BankingAsr a) {
+        if (a == null || a.getAdvisorySummary() == null || a.getApplicationRef() == null) return null;
+        return audit.forSubject("Application", a.getApplicationRef()).stream()
+                .filter(e -> "BANKING_ASR_SUMMARISED".equals(e.getEventType()))
+                .filter(e -> e.getDetail() != null && a.getAsrRef().equals(e.getDetail().get("asrRef")))
+                .findFirst()
+                .map(e -> e.getDetail().get("llmDrafted") instanceof Boolean b ? b : null)
+                .orElse(null);
+    }
+
     // ---- human confirm gate ----
 
     /** DRAFT → CONFIRMED. Named-human accountability for the reviewed conduct record. */

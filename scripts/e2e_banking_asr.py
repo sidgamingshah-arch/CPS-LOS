@@ -170,6 +170,8 @@ for k in METRIC_KEYS:
 check("per-line chequeReturns is inward+outward (M1=1, M2=1, M3=2)",
       approx(a["lines"][0]["chequeReturns"], 1) and approx(a["lines"][1]["chequeReturns"], 1)
       and approx(a["lines"][2]["chequeReturns"], 2), str([l["chequeReturns"] for l in a["lines"]]))
+check("no summary drafted yet -> summaryLlmDrafted states nothing (null, never a guess)",
+      a.get("summaryLlmDrafted") is None and not a.get("advisorySummary"), repr(a.get("summaryLlmDrafted")))
 
 
 print("\n== 2. get by ref + list by applicationRef ==")
@@ -197,6 +199,16 @@ check("every metric byte-identical after the advisory summary",
 # equality against the sentinel, never as "is not None" — a missing field must fail, not pass.
 check("summaryModel is the deterministic sentinel on a no-model run (what the UI badges from)",
       sm.get("summaryModel") == "banking-asr-summary-v1", str(sm.get("summaryModel")))
+# The record now states its summary's OWN provenance (summaryLlmDrafted, read back from the
+# BANKING_ASR_SUMMARISED event's llmDrafted — r.usable() on that run). The screen's ProvenanceBadge
+# is driven by it: on this no-model run it must be the boolean False (DETERMINISTIC), never absent —
+# the old response carried no such key, which left the chip PROVENANCE NOT STATED.
+check("summaryLlmDrafted is False on a no-model run (the summary's own provenance, published)",
+      sm.get("summaryLlmDrafted") is False, repr(sm.get("summaryLlmDrafted")))
+st, sm_get = call("GET", f"/origination/api/banking-asr/{asr_ref}")
+sm_get = must(st, sm_get, "get after summary")
+check("...and a plain GET of the record states the same flag",
+      sm_get.get("summaryLlmDrafted") is False, repr(sm_get.get("summaryLlmDrafted")))
 
 
 print("\n== 4. authoritative rating byte-identical after the advisory run ==")
@@ -247,6 +259,9 @@ check("the confirmed summary, model, status and confirmer are byte-identical aft
 st, aud_post = call("GET", f"/origination/api/audit/subject?type=Application&id={aref}")
 aud_post = must(st, aud_post, "audit after redraft attempt")
 summarised_post = [e for e in aud_post if e.get("eventType") == "BANKING_ASR_SUMMARISED"]
+check("the confirmed record still states its summary's provenance (summaryLlmDrafted False)",
+      cf.get("summaryLlmDrafted") is False and after_rd.get("summaryLlmDrafted") is False,
+      f"{cf.get('summaryLlmDrafted')!r} / {after_rd.get('summaryLlmDrafted')!r}")
 check("the refused redraft stamped no BANKING_ASR_SUMMARISED event",
       len(summarised_pre) >= 1 and len(summarised_post) == len(summarised_pre),
       f"{len(summarised_pre)} -> {len(summarised_post)}")

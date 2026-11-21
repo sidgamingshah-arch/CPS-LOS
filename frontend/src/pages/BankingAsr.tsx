@@ -33,9 +33,10 @@ const emptyLine = (label: string): LineRow => ({
 });
 
 /**
- * Whether a model drafted the advisory summary, from the API's OWN flag. The record carries no
- * such flag today (only `summaryModel`, a name — which must not be read as a provenance claim), so
- * this is undefined → PROVENANCE NOT STATED until the backend exposes it.
+ * Whether a model drafted the advisory summary, from the API's OWN flag: every banking-asr response
+ * states `summaryLlmDrafted` (read back from the BANKING_ASR_SUMMARISED event that persisted the
+ * summary; null before any summary). `summaryModel` is a name and is never read as a provenance
+ * claim; a response without the boolean stays undefined → PROVENANCE NOT STATED.
  */
 function summaryDraftedFlag(a: any): boolean | undefined {
   if (typeof a?.summaryLlmDrafted === "boolean") return a.summaryLlmDrafted;
