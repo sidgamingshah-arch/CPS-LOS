@@ -643,15 +643,17 @@ def seed_prereq_masters(stats):
 
 
 def seed_pools_and_ooo():
+    # ASSIGNMENT_POOL is a governance-control master: maker and checker must each hold ACCESS_ADMIN
+    # (config-service GovernanceControlAuthority) — the seeded access admins.
     sm("ASSIGNMENT_POOL", "DEMO_CREDIT_QUEUE",
        {"members": ["rm.user", "analyst.user", "credit.head"], "supervisors": ["credit.head"],
-        "strategy": "ROUND_ROBIN"}, "pool.maker", "pool.checker")
+        "strategy": "ROUND_ROBIN"}, "config.admin", "config.checker")
     sm("ASSIGNMENT_POOL", "DEMO_MONITORING_QUEUE",
        {"members": ["analyst.user", "credit.head"], "supervisors": ["credit.head"],
-        "strategy": "MANUAL"}, "pool.maker", "pool.checker")
+        "strategy": "MANUAL"}, "config.admin", "config.checker")
     sm("ASSIGNMENT_POOL", "DEMO_DELEGATION_QUEUE",
        {"members": ["vacation.rm", "credit.head"], "supervisors": ["credit.head"],
-        "strategy": "ROUND_ROBIN"}, "pool.maker", "pool.checker")
+        "strategy": "ROUND_ROBIN"}, "config.admin", "config.checker")
     # vacation.rm is OOO -> its tasks route to the demo login rm.user (delegation demo).
     sm("OOO_CALENDAR", "vacation.rm", {"delegateTo": "rm.user"}, "ooo.maker", "ooo.checker")
 

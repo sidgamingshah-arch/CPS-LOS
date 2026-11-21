@@ -232,16 +232,20 @@ A1, A2, A3 = f"gate.alice.{SUF}", f"gate.bob.{SUF}", f"gate.carol.{SUF}"
 # like a pass-shaped failure — the advance still refused, but for an unrelated reason — so the
 # control would quietly stop controlling anything.
 CONVENER = f"gate.convener.{SUF}"
+# ACTOR_ROLE is a governance-control master (config-service GovernanceControlAuthority): its maker and
+# checker must each hold ACCESS_ADMIN, so the grants below are authored by the seeded access admins
+# rather than by two invented names (which the generic master path used to accept for a role grant).
+ACCESS_MAKER, ACCESS_CHECKER = "config.admin", "config.checker"
 
 
 def seed_convener_principal():
     st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
                    {"recordKey": CONVENER,
                     "payload": {"displayName": f"Gate convener {SUF}", "roles": ["CREDIT_OPS"]}},
-                   actor="gate.actor.maker")
+                   actor=ACCESS_MAKER)
     rec = must(st, rec, "submit the convener ACTOR_ROLE record")
     st, ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve",
-                  actor="gate.actor.checker")
+                  actor=ACCESS_CHECKER)
     must(st, ok, "approve the convener ACTOR_ROLE record")
     st, inv = call("POST", "/workflow/api/governance/rbac/cache/invalidate")
     must(st, inv, "invalidate the workflow-service ACTOR_ROLE cache")
@@ -258,9 +262,9 @@ seed_convener_principal()
 def seed_principal(key, roles):
     st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
                    {"recordKey": key, "payload": {"displayName": key, "roles": roles}},
-                   actor="gate.actor.maker")
+                   actor=ACCESS_MAKER)
     rec = must(st, rec, f"submit ACTOR_ROLE {key}")
-    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="gate.actor.checker"),
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=ACCESS_CHECKER),
          f"approve ACTOR_ROLE {key}")
 
 

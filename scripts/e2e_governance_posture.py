@@ -6,7 +6,8 @@ The platform's authority resolution FAILS CLOSED on a cold-start directory outag
 the shipped GOVERNANCE_POSTURE/rbac record is {failClosed: true}, and ActorDirectory's cold-start
 property fallback (helix.rbac.fail-closed-default) defaults to true for the window before that
 record is readable. A bank that prefers availability may flip the record to fail-OPEN, but only
-through the governed maker-checker change on the master (maker != checker) — never by code.
+through the governed maker-checker change on the master (maker != checker, each a named human
+holding ACCESS_ADMIN) — never by code, never by a header-less request.
 
 The outage is SIMULATED (a test-only hook, gated by helix.rbac.simulate-outage-enabled) on the
 ACTOR_ROLE directory only, while config-service stays up — so the posture master itself reads
@@ -18,8 +19,18 @@ Order (the default is asserted FIRST, on a fresh stack, before this suite touche
       (200), and an unknown actor is refused for the ORDINARY ACTOR_ROLE reason, not the posture.
   §3  simulated ACTOR_ROLE outage: the unknown actor's role-gated write is 403 with an
       RBAC_POSTURE_DENY audit (actorType SYSTEM, posture FAIL_CLOSED, reason DIRECTORY_OUTAGE).
-  §4  governed maker-checker flip to FAIL-OPEN (self-approval refused; maker != checker): the
-      SAME call is now 200.
+  §1b the posture master is a GOVERNANCE CONTROL, and so are its three siblings (ACTOR_ROLE,
+      ACTION_ROLE, ASSIGNMENT_POOL — each decides who may act): a write with no X-Actor is 400 (it
+      used to be attributed to master.maker / master.checker), an invisible-only X-Actor is 400, and
+      the maker AND the checker (approve and reject alike) must each be a named human holding
+      ACCESS_ADMIN — the old default names, an actor the directory does not hold, a role holder
+      without ACCESS_ADMIN, a system principal and an AI_AGENT (even one holding ACCESS_ADMIN) are
+      403, leaving no record. Nobody is maker or checker of their OWN ACTOR_ROLE record (403), and
+      the maker is re-verified at approval: a pending change whose maker lost ACCESS_ADMIN is 409
+      and stays rejectable. Non-vacuity: config.admin / config.checker hold ACCESS_ADMIN, and
+      their proposal / decision is 200.
+  §4  governed maker-checker flip to FAIL-OPEN (self-approval refused; maker != checker; both
+      ACCESS_ADMIN holders): the SAME call is now 200.
   §7  restore the fail-closed baseline (outage cleared, posture FAIL-CLOSED, source MASTER), back
       on the healthy-directory ACTOR_ROLE refusal.
   INVARIANT — the posture decides WHO may act, never a figure: a rated deal's rating and pricing
@@ -47,10 +58,12 @@ SEEDED_DESCRIPTION = ("RBAC directory-outage posture: fail-closed (deny) by defa
 
 
 def call(method, path, body=None, actor="rm.user"):
+    """actor=None sends NO X-Actor header at all (the header-less probes of §1b)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(GW + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
-    req.add_header("X-Actor", actor)
+    if actor is not None:
+        req.add_header("X-Actor", actor)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             txt = r.read().decode()
@@ -233,6 +246,197 @@ check("the default comes from the MASTER (the governed record), not the cold-sta
       p0.get("source") == "MASTER", str(p0))
 check("no outage simulated at baseline", p0["simulateOutage"] is False, str(p0))
 assert_invariant("§1 baseline")
+
+
+print("\n== 1b. GOVERNANCE_POSTURE (and its siblings) are GOVERNANCE CONTROLS: named ACCESS_ADMIN holders only ==")
+# The round's promise is "fail-open only through a governed maker-checker change". The generic master
+# path checked only maker != checker, refused no system or AI principal, and DEFAULTED a missing X-Actor
+# to master.maker / master.checker — so two header-less requests flipped the posture, and the live
+# fail-open flip was approved by config.admin / config.checker, two names the ACTOR_ROLE master did not
+# hold. config-service's GovernanceControlAuthority now requires a named human holding ACCESS_ADMIN on
+# BOTH sides of GOVERNANCE_POSTURE, ACTOR_ROLE, ACTION_ROLE and ASSIGNMENT_POOL, and the defaults are gone.
+ACCESS_ROLE = "ACCESS_ADMIN"
+NBSP_SHY = "\u00a0\u00ad"                     # an X-Actor of nothing but invisible characters
+AI_ADMIN = f"posture.ai.{SUF}"                # an AI agent that ALSO holds ACCESS_ADMIN
+ADMIN3 = f"posture.admin.{SUF}"               # a third, run-unique access admin
+GRANTEE = f"posture.grantee.{SUF}"            # an inert grantee nobody logs in as
+PROBE_POOL = f"POSTURE_PROBE_{SUF}"           # an inert queue no workflow stage names
+PROBE_ACTION = f"posture-probe-{SUF}"         # an inert ACTION_ROLE key no ProtectedAction has
+PROBE_BODY = {"recordKey": "rbac", "payload": {
+    "failClosed": True, "description": "governance-gate probe (proposes the baseline; must never go ACTIVE)"}}
+
+
+PROBE_IDS = []                                # every record this section caused, for the exit cleanup
+
+
+def probe(method, path, body=None, actor=None):
+    """A call whose 200 would leave a record behind: remember its id so the exit cleanup can reject it."""
+    st, b = call(method, path, body, actor=actor)
+    if st == 200 and isinstance(b, dict) and b.get("id") is not None:
+        PROBE_IDS.append(b["id"])
+    elif st == 200 and isinstance(b, list):
+        PROBE_IDS.extend(r["id"] for r in b if isinstance(r, dict) and r.get("id") is not None)
+    return st, b
+
+
+def pending_of(mtype, key):
+    st, q = call("GET", "/config/api/masters/queue/pending")
+    q = q if st == 200 and isinstance(q, list) else []
+    return [r for r in q if r.get("masterType") == mtype and r.get("recordKey") == key]
+
+
+def history_of(mtype, key):
+    st, h = call("GET", f"/config/api/masters/{mtype}/{key}/history")
+    return h if st == 200 and isinstance(h, list) else []
+
+
+def roles_of(actor):
+    st, r = call("GET", f"/config/api/masters/ACTOR_ROLE/{actor}")
+    return (r.get("payload") or {}).get("roles") or [] if st == 200 and isinstance(r, dict) else None
+
+
+def grant(actor, roles, display):
+    """A governed ACTOR_ROLE change: ACCESS_ADMIN maker -> a DIFFERENT ACCESS_ADMIN checker."""
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": actor, "jurisdiction": None, "payload": {"displayName": display, "roles": roles}},
+                   actor="config.admin")
+    rec = must(st, rec, f"governed ACTOR_ROLE submit for {actor}")
+    return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+                f"governed ACTOR_ROLE approve for {actor}")
+
+
+def _reject_leftovers():
+    """Never leave a probe PENDING on the shared stack — an old build ACCEPTS what this section refuses,
+    and a run that aborts part-way must not leave its own proposal in the queue. Only ids this run
+    created are touched."""
+    try:
+        st, q = call("GET", "/config/api/masters/queue/pending")
+        live = {r.get("id") for r in (q if st == 200 and isinstance(q, list) else [])}
+        for rid in PROBE_IDS:
+            if rid in live:
+                call("POST", f"/config/api/masters/records/{rid}/reject?comment=probe-cleanup", actor="config.checker")
+    except Exception as e:   # never mask the run's own result
+        print(f"  NOTE  probe cleanup could not run ({e})")
+
+
+atexit.register(_reject_leftovers)
+
+# Non-vacuity: the 200s below come from the ROLE, not from the gate being absent.
+check("non-vacuity: config.admin holds ACCESS_ADMIN in the ACTOR_ROLE master (the seeded governed maker)",
+      ACCESS_ROLE in (roles_of("config.admin") or []), str(roles_of("config.admin")))
+check("non-vacuity: config.checker holds ACCESS_ADMIN in the ACTOR_ROLE master (the seeded governed checker)",
+      ACCESS_ROLE in (roles_of("config.checker") or []), str(roles_of("config.checker")))
+check("the old header defaults are names the directory does not hold (master.maker / master.checker -> 404)",
+      roles_of("master.maker") is None and roles_of("master.checker") is None,
+      f"{roles_of('master.maker')} {roles_of('master.checker')}")
+
+hist0 = history_of("GOVERNANCE_POSTURE", "rbac")
+pend0 = pending_of("GOVERNANCE_POSTURE", "rbac")
+
+# (a) MAKER side. A missing X-Actor is 400 — it used to be attributed to master.maker.
+st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=None)
+check("POST /config/api/masters/GOVERNANCE_POSTURE with no X-Actor -> 400 (was a PENDING record by master.maker)",
+      st == 400, f"{st} {str(b)[:200]}")
+st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=NBSP_SHY)
+check("...and an X-Actor of only invisible characters -> 400 (it names nobody)", st == 400, f"{st} {str(b)[:200]}")
+st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE/bulk", [PROBE_BODY], actor=None)
+check("...and the spreadsheet path (bulk) with no X-Actor -> 400", st == 400, f"{st} {str(b)[:200]}")
+
+grant(AI_ADMIN, ["AI_AGENT", ACCESS_ROLE], f"Posture AI agent {SUF}")
+for who, what in (("master.maker", "the old header default"), (GHOST, "an actor the directory does not hold"),
+                  (KNOWN, "a CREDIT_OPS holder without ACCESS_ADMIN"), ("system.config", "a system principal"),
+                  (AI_ADMIN, "an AI_AGENT, even one holding ACCESS_ADMIN")):
+    st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=who)
+    check(f"{what} ({who}) cannot propose a posture change -> 403", st == 403, f"{st} {str(b)[:220]}")
+st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=GHOST)
+check("...the role refusal names ACCESS_ADMIN and the ACTOR_ROLE master (it says what to fix)",
+      st == 403 and ACCESS_ROLE in str(b) and "ACTOR_ROLE" in str(b), str(b)[:220])
+st, b = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor=AI_ADMIN)
+check("...and the AI refusal names AI_AGENT (the role does not buy an agent the change)",
+      st == 403 and "AI_AGENT" in str(b), str(b)[:220])
+
+# The SIBLINGS: each decides who may act, each refuses the same ungoverned maker. Inert keys throughout.
+for mtype, body in (
+        ("ACTOR_ROLE", {"recordKey": GRANTEE, "payload": {"displayName": "probe", "roles": ["CREDIT_HEAD"]}}),
+        ("ACTION_ROLE", {"recordKey": PROBE_ACTION, "payload": {"roles": ["COMPLIANCE"], "description": "probe"}}),
+        ("ASSIGNMENT_POOL", {"recordKey": PROBE_POOL, "payload": {"members": [GHOST], "strategy": "ROUND_ROBIN"}})):
+    st, b = probe("POST", f"/config/api/masters/{mtype}", body, actor=None)
+    check(f"{mtype}: no X-Actor -> 400", st == 400, f"{st} {str(b)[:160]}")
+    st, b = probe("POST", f"/config/api/masters/{mtype}", body, actor="master.maker")
+    check(f"{mtype}: an ungoverned maker (master.maker) -> 403 naming ACCESS_ADMIN",
+          st == 403 and ACCESS_ROLE in str(b), f"{st} {str(b)[:200]}")
+    key = body["recordKey"]
+    check(f"{mtype}: the refusals left nothing behind (no pending row, no history for {key})",
+          pending_of(mtype, key) == [] and history_of(mtype, key) == [], str(pending_of(mtype, key)))
+
+check("no refused submit left a GOVERNANCE_POSTURE record (history and pending queue unchanged)",
+      history_of("GOVERNANCE_POSTURE", "rbac") == hist0 and pending_of("GOVERNANCE_POSTURE", "rbac") == pend0,
+      f"history {len(hist0)} -> {len(history_of('GOVERNANCE_POSTURE', 'rbac'))}")
+
+# (b) CHECKER side: a governed maker proposes; no ungoverned principal can approve OR reject it.
+st, prop = probe("POST", "/config/api/masters/GOVERNANCE_POSTURE", PROBE_BODY, actor="config.admin")
+prop = must(st, prop, "a governed maker (config.admin, ACCESS_ADMIN) proposes a posture change")
+check("a governed maker's proposal is accepted -> PENDING_APPROVAL (non-vacuity for every 403 above)",
+      prop.get("status") == "PENDING_APPROVAL" and prop.get("maker") == "config.admin", str(prop))
+PID = prop["id"]
+st, b = call("POST", f"/config/api/masters/records/{PID}/approve", actor=None)
+check("approve with no X-Actor -> 400 (was approved as master.checker)", st == 400, f"{st} {str(b)[:200]}")
+st, b = call("POST", f"/config/api/masters/records/{PID}/reject", actor=None)
+check("reject with no X-Actor -> 400", st == 400, f"{st} {str(b)[:200]}")
+for who, what in (("master.checker", "the old header default"), (GHOST, "an actor the directory does not hold"),
+                  ("credit.officer", "a CREDIT_OFFICER without ACCESS_ADMIN"), ("engine", "a system principal"),
+                  (AI_ADMIN, "an AI_AGENT holding ACCESS_ADMIN")):
+    st, b = call("POST", f"/config/api/masters/records/{PID}/approve", actor=who)
+    check(f"approve of a GOVERNANCE_POSTURE record by {what} ({who}) -> 403", st == 403, f"{st} {str(b)[:220]}")
+st, b = call("POST", f"/config/api/masters/records/{PID}/reject", actor="master.checker")
+check("...and an ungoverned principal cannot REJECT it either -> 403", st == 403, f"{st} {str(b)[:200]}")
+row = next((r for r in history_of("GOVERNANCE_POSTURE", "rbac") if r.get("id") == PID), {})
+check("after every refused decision the probe is still PENDING_APPROVAL with no checker",
+      row.get("status") == "PENDING_APPROVAL" and not row.get("checker"), str(row))
+pz = posture()
+check("the effective posture is untouched by the refused decisions (still FAIL-CLOSED, from the MASTER)",
+      pz["failClosed"] is True and pz.get("source") == "MASTER", str(pz))
+st, rej = call("POST", f"/config/api/masters/records/{PID}/reject?comment=governance-gate-probe",
+               actor="config.checker")
+check("a governed checker (config.checker, ACCESS_ADMIN) can decide it -> REJECTED",
+      st == 200 and (rej or {}).get("status") == "REJECTED" and (rej or {}).get("checker") == "config.checker",
+      f"{st} {rej}")
+
+# (c) NOBODY IS MAKER OR CHECKER OF THEIR OWN ACCESS.
+grant(ADMIN3, [ACCESS_ROLE], f"Posture access admin {SUF}")
+check("a governed grant gives a third principal ACCESS_ADMIN (ACCESS_ADMIN maker -> ACCESS_ADMIN checker)",
+      ACCESS_ROLE in (roles_of(ADMIN3) or []), str(roles_of(ADMIN3)))
+st, b = probe("POST", "/config/api/masters/ACTOR_ROLE",
+              {"recordKey": ADMIN3, "payload": {"displayName": "self-edit", "roles": [ACCESS_ROLE, "CREDIT_HEAD"]}},
+              actor=ADMIN3)
+check("an access admin cannot PROPOSE a change to their own ACTOR_ROLE record -> 403", st == 403, f"{st} {str(b)[:200]}")
+st, own = probe("POST", "/config/api/masters/ACTOR_ROLE",
+                {"recordKey": ADMIN3, "payload": {"displayName": f"Posture access admin {SUF} (renamed)",
+                                                  "roles": [ACCESS_ROLE]}}, actor="config.admin")
+own = must(st, own, "config.admin proposes a change to ADMIN3's own record")
+st, b = call("POST", f"/config/api/masters/records/{own['id']}/approve", actor=ADMIN3)
+check("...nor APPROVE a change to their own ACTOR_ROLE record, though they hold ACCESS_ADMIN -> 403",
+      st == 403 and "OWN" in str(b).upper(), f"{st} {str(b)[:200]}")
+must(*call("POST", f"/config/api/masters/records/{own['id']}/approve", actor="config.checker"),
+     "a different governed checker approves the change to ADMIN3's record")
+
+# (d) THE MAKER IS RE-VERIFIED AT APPROVAL: a pending change whose maker lost the role cannot go ACTIVE.
+st, pool = probe("POST", "/config/api/masters/ASSIGNMENT_POOL",
+                 {"recordKey": PROBE_POOL, "payload": {"members": [GHOST], "strategy": "ROUND_ROBIN",
+                                                       "description": "governance-gate probe"}}, actor=ADMIN3)
+pool = must(st, pool, "ADMIN3 (ACCESS_ADMIN) proposes an inert pool")
+grant(ADMIN3, [], f"Posture access admin {SUF} (revoked)")
+check("ADMIN3's ACCESS_ADMIN is revoked through the governed path", roles_of(ADMIN3) == [], str(roles_of(ADMIN3)))
+st, b = call("POST", f"/config/api/masters/records/{pool['id']}/approve", actor="config.checker")
+check("approving a pending ASSIGNMENT_POOL change whose maker no longer holds ACCESS_ADMIN -> 409 naming the maker",
+      st == 409 and ADMIN3 in str(b), f"{st} {str(b)[:220]}")
+st, rj = call("POST", f"/config/api/masters/records/{pool['id']}/reject?comment=maker-lost-role",
+              actor="config.checker")
+check("...and a governed checker can still REJECT it, so the queue cannot wedge",
+      st == 200 and (rj or {}).get("status") == "REJECTED", f"{st} {rj}")
+st, _ = call("GET", f"/config/api/masters/ASSIGNMENT_POOL/{PROBE_POOL}")
+check("the probe pool never became ACTIVE (404)", st == 404, f"HTTP {st}")
+assert_invariant("§1b governance-control gate")
 
 
 print("\n== 2. ONLINE (healthy directory): known actors are unaffected by the posture ==")

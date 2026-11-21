@@ -1,5 +1,6 @@
 package com.helix.config.service;
 
+import com.helix.common.actor.ActorIdentity;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
@@ -17,6 +18,12 @@ import java.util.Map;
  * in the platform; the entity-specific masters are just different {@code masterType}
  * values over the same lifecycle: create (maker) → approve/reject (checker) →
  * ACTIVE, versioned. Bulk upsert is supported for spreadsheet-style maintenance.
+ *
+ * <p>Every maker and checker is a NAMED actor: a write with no {@code X-Actor} (or one made only of
+ * invisible characters) is 400, never attributed to a placeholder name. The governance-control types
+ * ({@link GovernanceControlAuthority#GOVERNED_TYPES} — the RBAC posture, actor roles, the action-role
+ * catalogue and the assignment pools) additionally require a named human holding a governance role on
+ * BOTH sides; see {@link GovernanceControlAuthority}.</p>
  */
 @Service
 public class MasterDataService {
@@ -28,10 +35,32 @@ public class MasterDataService {
 
     private final MasterRecordRepository repo;
     private final AuditService audit;
+    private final GovernanceControlAuthority governance;
 
-    public MasterDataService(MasterRecordRepository repo, AuditService audit) {
+    public MasterDataService(MasterRecordRepository repo, AuditService audit,
+                             GovernanceControlAuthority governance) {
         this.repo = repo;
         this.audit = audit;
+        this.governance = governance;
+    }
+
+    /**
+     * The MAKER's identity gate, callable before any payload work: 400 for an absent actor, and for a
+     * governance-control type the {@link GovernanceControlAuthority#requireMaker} refusals (403).
+     */
+    public void requireMaker(String masterType, String recordKey, String maker) {
+        if (ActorIdentity.isAbsent(maker)) {
+            throw ApiException.badRequest("X-Actor (a named maker) is required to submit a master record");
+        }
+        governance.requireMaker(masterType, recordKey, maker);
+    }
+
+    /** The CHECKER's identity gate for {@code decision} ("approve" / "reject"): 400 for an absent actor. */
+    private static void requireNamedChecker(String checker, String decision) {
+        if (ActorIdentity.isAbsent(checker)) {
+            throw ApiException.badRequest("X-Actor (a named checker) is required to " + decision
+                    + " a master record");
+        }
     }
 
     /** Maker submits a new/updated record; it enters the approval queue. */
@@ -50,6 +79,8 @@ public class MasterDataService {
     @Transactional
     public MasterRecord submit(String masterType, String recordKey, String jurisdiction,
                                Map<String, Object> payload, String maker, String rationale) {
+        // Identity first: a named maker always, and a governed one for the governance-control types.
+        requireMaker(masterType, recordKey, maker);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -80,6 +111,9 @@ public class MasterDataService {
     /** Bulk submit (spreadsheet-style). Each item: {recordKey, payload, jurisdiction?, comment?}. */
     @Transactional
     public List<MasterRecord> bulkSubmit(String masterType, List<Map<String, Object>> rows, String maker) {
+        // Every row's identity gate up-front, so a refused row fails the bulk before any row is written
+        // (submit re-checks each row inside this transaction as well).
+        for (Map<String, Object> row : rows) requireMaker(masterType, String.valueOf(row.get("recordKey")), maker);
         return rows.stream().map(row -> {
             String key = String.valueOf(row.get("recordKey"));
             String jur = row.get("jurisdiction") == null ? null : String.valueOf(row.get("jurisdiction"));
@@ -94,6 +128,7 @@ public class MasterDataService {
     /** Checker approves: supersedes the prior ACTIVE record for the same key. SoD enforced. */
     @Transactional
     public MasterRecord approve(Long id, String checker, String comment) {
+        requireNamedChecker(checker, "approve");
         MasterRecord m = get(id);
         if (!PENDING.equals(m.getStatus())) {
             throw ApiException.conflict("Record is not pending approval");
@@ -101,6 +136,11 @@ public class MasterDataService {
         if (checker != null && checker.equalsIgnoreCase(m.getMaker())) {
             throw ApiException.forbiddenAutonomy("Maker and checker must differ (segregation of duties)");
         }
+        // Governance-control types: the checker must be a governed human (403), and the record's
+        // maker is re-verified — a pending record whose maker was never (or is no longer) governed
+        // cannot go ACTIVE (409; a governed checker can still reject it).
+        governance.requireChecker(m, checker, "approve");
+        governance.requireApprovableMaker(m);
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).
@@ -123,6 +163,7 @@ public class MasterDataService {
 
     @Transactional
     public MasterRecord reject(Long id, String checker, String comment) {
+        requireNamedChecker(checker, "reject");
         MasterRecord m = get(id);
         if (!PENDING.equals(m.getStatus())) {
             throw ApiException.conflict("Record is not pending approval");
@@ -130,6 +171,7 @@ public class MasterDataService {
         if (checker != null && checker.equalsIgnoreCase(m.getMaker())) {
             throw ApiException.forbiddenAutonomy("Maker and checker must differ (segregation of duties)");
         }
+        governance.requireChecker(m, checker, "reject");
         m.setStatus(REJECTED);
         m.setChecker(checker);
         m.setCheckerAt(Instant.now());

@@ -777,6 +777,14 @@ public class MasterSeeder implements CommandLineRunner {
         // segregation-of-duties test only if the role gate would otherwise have admitted the second
         // signature — so its 403 is provably the dual-control rule, not a missing role.
         seedActor("dual.control", "Dual-control probe (regression)", "POLICY_APPROVER", "MODEL_RISK");
+        // Access administration (GovernanceControlAuthority): GOVERNANCE_POSTURE, ACTOR_ROLE, ACTION_ROLE
+        // and ASSIGNMENT_POOL decide WHO MAY ACT, so their maker AND checker must each hold ACCESS_ADMIN
+        // (maker != checker on top, and nobody is maker or checker of their own ACTOR_ROLE record). These
+        // are the existing Configuration Admin / Configuration Checker logins (UserSeeder), which until
+        // now held no role at all — the live fail-open flip was approved by two names this master did
+        // not hold. Absent-only like every seeded actor: a running install gains them on restart.
+        seedActor("config.admin", "Configuration Admin", "ACCESS_ADMIN");
+        seedActor("config.checker", "Configuration Checker", "ACCESS_ADMIN");
         // The frontend's default actor — a demo super-user holding every operational
         // role so the UI walkthrough is frictionless. SoD still applies on top: even
         // with every role, the same person cannot be maker AND checker.

@@ -21,6 +21,13 @@ import java.util.Map;
 /**
  * Generic master-maintenance API (front-end CRUD + maker-checker + bulk).
  * Every "X Master" in the platform is a {@code masterType} over this controller.
+ *
+ * <p><b>X-Actor is REQUIRED on every write, with no default.</b> A header-less submit / bulk /
+ * approve / reject used to be attributed to {@code master.maker} / {@code master.checker} — two names
+ * no directory holds — so two header-less calls satisfied maker != checker on any master, including
+ * the RBAC posture. A missing header is now 400 (Spring), and an invisible-only one is 400 from
+ * {@link MasterDataService}. The governance-control types additionally need a governed human on both
+ * sides ({@link com.helix.config.service.GovernanceControlAuthority}).</p>
  */
 @RestController
 @RequestMapping("/api/masters")
@@ -91,8 +98,12 @@ public class MasterController {
     /** Maker submits a record for approval. */
     @PostMapping("/{type}")
     public MasterRecord submit(@PathVariable String type, @RequestBody Map<String, Object> body,
-                               @RequestHeader(value = "X-Actor", defaultValue = "master.maker") String actor) {
+                               @RequestHeader("X-Actor") String actor) {
         String key = String.valueOf(body.get("recordKey"));
+        // Identity BEFORE the payload gate: who may make this change is answered first (400 for an
+        // unnamed maker; 403 for an ungoverned one on a governance-control type), so a refused maker
+        // never learns anything from payload validation.
+        masters.requireMaker(type, key, actor);
         String jur = body.get("jurisdiction") == null ? null : String.valueOf(body.get("jurisdiction"));
         // Optional maker rationale ("comment"/"rationale") for the change — persisted &
         // audited, never merged into the payload.
@@ -111,9 +122,10 @@ public class MasterController {
 
     @PostMapping("/{type}/bulk")
     public List<MasterRecord> bulk(@PathVariable String type, @RequestBody List<Map<String, Object>> rows,
-                                   @RequestHeader(value = "X-Actor", defaultValue = "master.maker") String actor) {
-        // Same gate on the spreadsheet path — every row is validated up-front so the whole
-        // bulk fails before a single audit event is written for it.
+                                   @RequestHeader("X-Actor") String actor) {
+        // Same gates on the spreadsheet path — identity, then every row's payload, all up-front so
+        // the whole bulk fails before a single audit event is written for it.
+        for (Map<String, Object> row : rows) masters.requireMaker(type, String.valueOf(row.get("recordKey")), actor);
         for (Map<String, Object> row : rows) {
             @SuppressWarnings("unchecked")
             Map<String, Object> payload = row.get("payload") instanceof Map<?, ?> p
@@ -125,7 +137,7 @@ public class MasterController {
 
     @PostMapping("/records/{id}/approve")
     public MasterRecord approve(@PathVariable Long id, @RequestParam(required = false) String comment,
-                                @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
+                                @RequestHeader("X-Actor") String actor) {
         // The checker's gate too, not only the maker's: a formula-carrying, model-definition or
         // CP_MASTER record that was already sitting in the pending queue (submitted before this
         // validation existed, or by a path that bypassed it) must not be approvable into ACTIVE with
@@ -145,7 +157,7 @@ public class MasterController {
 
     @PostMapping("/records/{id}/reject")
     public MasterRecord reject(@PathVariable Long id, @RequestParam(required = false) String comment,
-                               @RequestHeader(value = "X-Actor", defaultValue = "master.checker") String actor) {
+                               @RequestHeader("X-Actor") String actor) {
         return masters.reject(id, actor, comment);
     }
 }

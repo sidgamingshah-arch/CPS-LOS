@@ -133,10 +133,11 @@ def seed_ai_agent_principal():
     st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
                    {"recordKey": AI_AGENT,
                     "payload": {"displayName": f"Workflow AI agent {SUF}", "roles": ["AI_AGENT"]}},
-                   actor="wf.actor.maker")
+                   actor="config.admin")
     rec = must(st, rec, "submit the AI_AGENT ACTOR_ROLE record")
-    # maker != checker, like every other master gate in the suite set.
-    st, ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="wf.actor.checker")
+    # maker != checker, and ACTOR_ROLE is a governance-control master: both sides must hold
+    # ACCESS_ADMIN (config-service GovernanceControlAuthority) — the seeded access admins.
+    st, ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
     must(st, ok, "approve the AI_AGENT ACTOR_ROLE record")
     st, inv = call("POST", "/workflow/api/governance/rbac/cache/invalidate")
     must(st, inv, "invalidate the workflow-service ACTOR_ROLE cache")

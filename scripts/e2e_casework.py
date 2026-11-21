@@ -70,10 +70,13 @@ def canon(o):
 
 # ---- master helpers (maker-checker; maker != checker for SoD) ----
 def make_pool(queue_key, payload):
+    # ASSIGNMENT_POOL is a governance-control master (membership is an authority grant since the
+    # routed-owner door), so its maker and checker must each hold ACCESS_ADMIN — the seeded access
+    # admins, not two invented names (config-service GovernanceControlAuthority).
     st, rec = call("POST", "/config/api/masters/ASSIGNMENT_POOL",
-                   {"recordKey": queue_key, "payload": payload}, actor="pool.maker")
+                   {"recordKey": queue_key, "payload": payload}, actor="config.admin")
     rec = must(st, rec, f"submit pool {queue_key}")
-    st, rec = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="pool.checker")
+    st, rec = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
     must(st, rec, f"approve pool {queue_key}")
 
 
