@@ -483,7 +483,7 @@ public class LimitService {
         audit.human(actor, "LIMIT_SANCTION_RELEASED", "Application", applicationRef,
                 "Released %d/%d SANCTIONED limit node(s) for %s to ACTIVE under %s%s%s".formatted(
                         affected.size(), all.size(), applicationRef, sanction.describe(),
-                        skipped.isEmpty() ? "" : " (" + skipped.size() + " still awaiting release: " + skipped + ")",
+                        skipped.isEmpty() ? "" : " (" + skipped.size() + " still awaiting release: " + String.join(", ", skipped) + ")",
                         reason == null || reason.isBlank() ? "" : " — " + reason),
                 Map.of("applicationRef", applicationRef, "affected", affected.size(), "total", all.size(),
                         "skipped", skipped, "decisionId", sanction.id() == null ? "" : sanction.id(),

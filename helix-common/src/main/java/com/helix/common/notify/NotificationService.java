@@ -293,7 +293,7 @@ public class NotificationService {
             Notification scheduled = repo.save(n);
             safeAudit("NOTIFICATION_SCHEDULED", cmd.subjectType(), cmd.subjectRef(),
                     "%s notification SCHEDULED for %s via %s%s".formatted(cmd.eventType(), scheduleAt,
-                            scheduled.getTransport(), roles.isEmpty() ? "" : " to " + roles),
+                            scheduled.getTransport(), roles.isEmpty() ? "" : " to " + String.join(", ", roles)),
                     Map.of("eventType", cmd.eventType(), "templateKey", String.valueOf(cmd.templateKey()),
                             "status", scheduled.getStatus(), "scheduledFor", String.valueOf(scheduleAt),
                             "recipientRoles", roles, "notificationId", scheduled.getId()));
@@ -306,7 +306,7 @@ public class NotificationService {
 
         safeAudit("NOTIFICATION_ENQUEUED", cmd.subjectType(), cmd.subjectRef(),
                 "%s notification %s via %s%s".formatted(cmd.eventType(), done.getStatus(),
-                        done.getTransport(), roles.isEmpty() ? "" : " to " + roles),
+                        done.getTransport(), roles.isEmpty() ? "" : " to " + String.join(", ", roles)),
                 Map.of("eventType", cmd.eventType(), "templateKey", String.valueOf(cmd.templateKey()),
                         "status", done.getStatus(), "transport", done.getTransport(),
                         "recipientRoles", roles, "notificationId", done.getId()));

@@ -1239,12 +1239,32 @@ public class OriginationService {
                         cashFlowPeriods > 0
                                 ? "; cash-flow statement derived for " + cashFlowPeriods + " period(s)" : "",
                         annualisedCount > 0
-                                ? "; " + annualisedCount + " part-year period(s) annualised " + annualisationDetail
+                                ? "; " + annualisedCount + " part-year period(s) annualised ("
+                                        + annualisationSentence(annualisationDetail) + ")"
                                 : ""),
                 detail);
         SpreadAnalysis result = analysis(reference);
         recordSpreadVersion(app, reference, req, result, actor);
         return result;
+    }
+
+    /**
+     * The part-year annualisation for a human reader: {@code "H1-2025 × 2, 9M-2025 × 1.3333"}. The audit
+     * summary used to concatenate the map itself, which printed Java's {@code {H1-2025=2.0}} on the
+     * Audit screen; the structured map is still carried on the event's detail.
+     */
+    static String annualisationSentence(Map<String, ?> annualisationDetail) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, ?> e : annualisationDetail.entrySet()) {
+            if (!sb.isEmpty()) sb.append(", ");
+            Object f = e.getValue();
+            String factor = f instanceof Number n
+                    ? java.math.BigDecimal.valueOf(n.doubleValue())
+                            .setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    : String.valueOf(f);
+            sb.append(e.getKey()).append(" × ").append(factor);
+        }
+        return sb.toString();
     }
 
     /**

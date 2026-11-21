@@ -119,7 +119,7 @@ public class CalibrationCoverageMonitor {
                             ("Active RATING_PD_MAP %s v%d for %s is PARTIAL: grades %s carry no PD; ratings at those "
                                     + "grades take the built-in PD and are stamped PARTIAL_PACK (never swapped whole "
                                     + "to BUILT_IN)").formatted(row.packCode(), row.packVersion(), row.jurisdiction(),
-                                    row.missingGrades()),
+                                    String.join(", ", row.missingGrades())),
                             detail);
                 });
             } catch (Exception e) {

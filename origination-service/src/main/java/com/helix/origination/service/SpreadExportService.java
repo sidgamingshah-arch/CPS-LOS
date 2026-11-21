@@ -148,7 +148,7 @@ public class SpreadExportService {
                 ("Exported the financial spread as CSV: %d period(s), %d line row(s), %d ratio row(s)%s")
                         .formatted(a.periods().size(), lineRows, ratioRows,
                                 a.annualisation() == null || a.annualisation().isEmpty() ? ""
-                                        : "; annualised " + a.annualisation()),
+                                        : "; annualised " + OriginationService.annualisationSentence(a.annualisation())),
                 detail);
         return sb.toString();
     }

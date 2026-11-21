@@ -182,7 +182,7 @@ public class QuestionnaireService {
                         + "advisory composite %s")
                         .formatted(sectionKey, saved.getModelKey(), batch.size(),
                                 cleared.isEmpty() ? ""
-                                        : ", cleared " + cleared + " now hidden by the model rules",
+                                        : ", cleared " + String.join(", ", cleared) + " now hidden by the model rules",
                                 view.totalAnswered(), view.totalAskable(), view.compositeBand()),
                 Map.of("step", sectionKey, "modelKey", saved.getModelKey(),
                         "answers", batch.size(), "clearedByRule", cleared,
