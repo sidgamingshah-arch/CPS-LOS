@@ -84,6 +84,12 @@ public class ClientPlanningTemplateService {
         Map<String, Double> exposureByCcy = new LinkedHashMap<>();
         Map<String, Double> latestRatios = null;
         Map<String, Double> latestFinancials = null;
+        // The currency the wallet-sizing base is denominated in: the latest spread period's own
+        // currency, read from the SAME envelope latestFinancials is taken from (origination builds
+        // latestFinancials as periodFinancials[0].values, so the two cannot disagree). Null when that
+        // envelope states no period — an older upstream, or a spread with no periods. Never the
+        // facility or application currency: a deal can be booked in INR against a USD spread.
+        String spreadCurrency = null;
         Set<String> facilityTypes = new HashSet<>();
         double wPdNum = 0.0, wRarocNum = 0.0, wDen = 0.0;
         int facCount = 0;
@@ -106,6 +112,7 @@ public class ClientPlanningTemplateService {
             if (latestFinancials == null && env.latestFinancials() != null
                     && !env.latestFinancials().isEmpty()) {
                 latestFinancials = env.latestFinancials();
+                spreadCurrency = latestSpreadCurrency(env);
             }
             if (rs != null && rs.rating() != null) {
                 wPdNum += rs.rating().pd() * env.totalProposedAmount();
@@ -136,7 +143,7 @@ public class ClientPlanningTemplateService {
 
         // ---------- wallet sizing: 3 scenarios on latest revenue ----------
         Double baseRevenue = approxRevenue(latestFinancials, latestRatios);
-        Map<String, Object> walletSizing = composeWalletSizing(baseRevenue, trendOverride);
+        Map<String, Object> walletSizing = composeWalletSizing(baseRevenue, trendOverride, spreadCurrency);
 
         // ---------- macro / industry signals (heuristic — sector + region tagging) ----------
         Map<String, Object> industryInsights = composeIndustryInsights(cp);
@@ -345,10 +352,30 @@ public class ClientPlanningTemplateService {
         return null;
     }
 
-    private static Map<String, Object> composeWalletSizing(Double baseRevenue, Double trendOverride) {
+    /**
+     * The latest spread period's currency on an envelope ({@code periodFinancials} is latest first),
+     * or null when the envelope carries no period or the period states none.
+     */
+    private static String latestSpreadCurrency(DealEnvelopeDto env) {
+        if (env.periodFinancials() == null || env.periodFinancials().isEmpty()) return null;
+        UpstreamClient.PeriodFinancialsDto latest = env.periodFinancials().get(0);
+        if (latest == null || latest.currency() == null || latest.currency().isBlank()) return null;
+        return latest.currency().trim();
+    }
+
+    /**
+     * Three-scenario wallet sizing over the base revenue. {@code currency} / {@code currencySource}
+     * say what the amounts are denominated in and where that was read: the latest spread period
+     * ({@code LATEST_SPREAD_PERIOD}), or both null when no period stated one. Stating it changes no
+     * amount — every figure below is computed exactly as before.
+     */
+    private static Map<String, Object> composeWalletSizing(Double baseRevenue, Double trendOverride,
+                                                           String spreadCurrency) {
         double trend = trendOverride != null ? trendOverride : 0.10;
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("baseRevenue", baseRevenue);
+        out.put("currency", spreadCurrency);
+        out.put("currencySource", spreadCurrency == null ? null : "LATEST_SPREAD_PERIOD");
         out.put("trendFactor", trend);
         out.put("horizonYears", 3);
         List<Map<String, Object>> scenarios = new ArrayList<>();

@@ -112,6 +112,14 @@ WHAT IS ASSERTED
     are deliberately different (4 / 3 / none), because on a one-facility deal the accumulator bug
     and the per-facility fix produce the identical number and the assertion proves nothing.
 
+10b. A CONFIG-SERVICE OUTAGE IS SAID AS AN OUTAGE — against a PRIVATE decision-service (free port,
+    scratch DB, CONFIG_SERVICE_URL on a port nobody listens on, other upstreams the shared stack):
+    seeding a three-facility deal is 502 naming config-service with ZERO rows and NO CP_NO_TEMPLATE
+    (the fail-soft read stamped one per facility); the resolved-config read is 502 rather than
+    resolution NONE; the gate over every empty register is canDrawdown=false with its own reason
+    CONFIG_UNAVAILABLE, distinct from 7d's three. Online control: the shared stack's register and CP
+    trail for that deal are unchanged, and its config read still answers 200.
+
 11. CLOSING INVARIANT — the authoritative rating / booked capital / pricing of record are
     byte-identical across the whole run. Configuring a register decides which conditions exist; it
     never produces a figure.
@@ -141,7 +149,13 @@ Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh)
 """
 import datetime
 import json
+import os
+import shutil
+import socket
+import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -1519,6 +1533,152 @@ check("and the facility with NO template is RECORDED rather than walked past in 
       and str(mix_notmpl[0].get("actor") or "").strip()
       and (mix_notmpl[0].get("detail") or {}).get("facilityType") == NOTMPL_TYPE,
       str([(e.get("actorType"), e.get("detail")) for e in mix_notmpl]))
+
+# ============================================================ 10b. a config OUTAGE is not "no template"
+print("\n== 10b. A config-service OUTAGE is a 502 and its own gate reason — never 'no template' ==")
+# UpstreamClient.masters() answered [] on ANY config-service failure, so seeding during an outage
+# walked every facility, found no CP_MASTER record, and stamped CP_NO_TEMPLATE ("No CP_MASTER
+# template declares a condition") for each — a FINDING about the configuration, recorded in an
+# append-only trail, by a service that never read the configuration. The gate's "which kind of empty"
+# read made the same claim on the screen. This branch takes config-service away from a PRIVATE
+# decision-service and asserts the outage is said as an outage.
+#
+# The private instance binds an OS-assigned free port (never 8080-8093 / 8101-8110), keeps its own
+# scratch database, and points CONFIG_SERVICE_URL at a second free port nobody listens on; its other
+# upstreams are the shared stack, so it reads the real deal envelopes. Every path below — seed,
+# resolved config, gate, register read, audit read — is UNGATED (no ProtectedAction), so the result
+# cannot depend on ActorDirectory's cold-start posture with config unreachable; a role-gated write
+# here would measure the RBAC posture instead of the code under test.
+#
+# ref_mix is the discriminating deal: three facilities, one with NO template at all. The fail-soft
+# code would answer 200 with zero rows and stamp CP_NO_TEMPLATE for all THREE.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def private_call(base, method, path, body=None, actor="credit.ops"):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, (json.loads(txt) if txt else None)
+        except Exception:
+            return e.code, {"raw": txt}
+    except Exception as e:
+        return 0, {"raw": str(e)}
+
+
+def shared_snapshot(reference):
+    """The SHARED stack's register + CP trail for a deal — the online control."""
+    rows_now = register(reference)
+    st_t, trail_now = call("GET", f"/decision/api/audit/subject?type=Application&id={reference}")
+    cp_trail = [e for e in (trail_now or []) if str(e.get("eventType", "")).startswith("CP_")]
+    per_fac = {}
+    for r_ in rows_now:
+        per_fac[r_.get("facilityRef")] = per_fac.get(r_.get("facilityRef"), 0) + 1
+    return {"rows": len(rows_now), "perFacility": per_fac,
+            "events": sorted((str(e.get("eventType") or ""),
+                              str((e.get("detail") or {}).get("facilityRef") or ""))
+                             for e in cp_trail)}
+
+
+shared_before = shared_snapshot(ref_mix)
+st, shared_gate_none = call("GET", f"/decision/api/cps/gate/{ref_mix}/{fac_mix_none}")
+check("online control: on the shared stack (config reachable) ref_mix carries its seeded register "
+      "and the template-less facility still reads CP_NO_TEMPLATE_FOR_FACILITY_TYPE",
+      shared_before["rows"] > 0
+      and blocker_codes(shared_gate_none) == ["CP_NO_TEMPLATE_FOR_FACILITY_TYPE"],
+      f"{shared_before} {blocker_codes(shared_gate_none)}")
+
+jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+check("the decision-service jar is built (the private instance runs THIS build)",
+      os.path.exists(jar), jar)
+if os.path.exists(jar):
+    svc_port, dead_port = _free_port(), _free_port()
+    scratch = tempfile.mkdtemp(prefix="helix-cp-outage-")
+    env = dict(os.environ, SERVER_PORT=str(svc_port), HELIX_DATA_DIR=scratch,
+               CONFIG_SERVICE_URL=f"http://127.0.0.1:{dead_port}")
+    log_path = os.path.join(scratch, "decision.log")
+    log = open(log_path, "w")
+    proc = subprocess.Popen(["java", "-jar", jar], env=env, stdout=log, stderr=subprocess.STDOUT,
+                            cwd=scratch)
+    base = f"http://127.0.0.1:{svc_port}"
+    try:
+        up = False
+        deadline = time.time() + 150
+        while time.time() < deadline and proc.poll() is None:
+            try:
+                with urllib.request.urlopen(base + "/actuator/health", timeout=3) as r:
+                    if r.status == 200:
+                        up = True
+                        break
+            except Exception:
+                time.sleep(1.5)
+        check("the private decision-service (config-service unreachable) came up on its free port",
+              up, f"see {log_path}")
+        if up:
+            st, p_seed = private_call(base, "POST", f"/api/cps/{ref_mix}/seed")
+            check("seeding during a config-service outage is 502 BAD_GATEWAY naming config-service — "
+                  "not a 200 that seeded nothing",
+                  st == 502 and "config-service" in msg(p_seed), f"{st} {p_seed}")
+            st, prows = private_call(base, "GET", f"/api/cps/{ref_mix}")
+            check("...and NOTHING was seeded: the register is empty",
+                  st == 200 and prows == [], f"{st} {prows}")
+            st, ptrail = private_call(base, "GET", f"/api/audit/subject?type=Application&id={ref_mix}")
+            pcp = [e for e in (ptrail or []) if str(e.get("eventType", "")).startswith("CP_")]
+            check("...and NO CP_NO_TEMPLATE (nor any CP event) was stamped — the trail makes no claim "
+                  "about a configuration nobody read; the fail-soft code stamped one per facility",
+                  st == 200 and isinstance(ptrail, list)
+                  and not [e for e in pcp if e.get("eventType") == "CP_NO_TEMPLATE"] and not pcp,
+                  f"{st} {[(e.get('eventType'), (e.get('detail') or {}).get('facilityRef')) for e in pcp]}")
+
+            st, pcfg = private_call(base, "GET", f"/api/cps/{ref_mix}/config?facilityRef={fac_mix}")
+            check("the resolved-configuration read is a 502 naming config-service too — never "
+                  "resolution NONE, which would say no template exists",
+                  st == 502 and "config-service" in msg(pcfg), f"{st} {pcfg}")
+
+            outage_codes = {}
+            for fref in (fac_mix, fac_mix_struct, fac_mix_none):
+                st, pg = private_call(base, "GET", f"/api/cps/gate/{ref_mix}/{fref}")
+                outage_codes[fref] = (st, (pg or {}).get("canDrawdown"), blocker_codes(pg))
+            check("the gate over every empty register is still BLOCKED (canDrawdown false) and gives "
+                  "its own reason CONFIG_UNAVAILABLE — including the facility that truly has no "
+                  "template, because during an outage nobody can know that",
+                  all(v[0] == 200 and v[1] is False and v[2] == ["CONFIG_UNAVAILABLE"]
+                      for v in outage_codes.values()), str(outage_codes))
+            check("...and CONFIG_UNAVAILABLE is distinct from the three reasons section 7d asserted",
+                  "CONFIG_UNAVAILABLE" not in all_three and len(set(all_three)) == 3,
+                  f"{all_three}")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except Exception:
+            proc.kill()
+        log.close()
+        shutil.rmtree(scratch, ignore_errors=True)
+
+shared_after = shared_snapshot(ref_mix)
+check("online control: the shared stack's register and CP trail for ref_mix are UNCHANGED by the "
+      "outage branch — same row count per facility, same CP events",
+      shared_after == shared_before, f"{shared_before} -> {shared_after}")
+st, shared_cfg = call("GET", f"/decision/api/cps/{ref_mix}/config?facilityRef={fac_mix}")
+check("...and with config reachable the resolved-configuration read still answers 200 with the "
+      "mixed template, so the 502 above is the outage and not the endpoint",
+      st == 200 and (shared_cfg or {}).get("resolvedRecordKey") == MIXED_TYPE,
+      f"{st} {json.dumps(shared_cfg)[:200]}")
 
 # ============================================================ 11. closing invariant
 print("\n== 11. CLOSING INVARIANT — configuring a register never produces a figure ==")
