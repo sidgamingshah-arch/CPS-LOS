@@ -541,9 +541,9 @@ export function GovSplit({
 export type Col<T> = {
   key: string;
   header: string;
-  /** Cell renderer; defaults to String(row[key]). */
+  /** Cell renderer; defaults to the scalar as text, or ValueView compact for an object / array. */
   render?: (row: T) => React.ReactNode;
-  /** Sort/filter/CSV basis; defaults to row[key]. */
+  /** Sort/filter/CSV basis; defaults to row[key] (an object / array flattened by plainText). */
   value?: (row: T) => string | number;
   /** Sortable header (default true). */
   sortable?: boolean;
@@ -552,6 +552,8 @@ export type Col<T> = {
   /** Included in CSV export (default true). */
   csv?: boolean;
   width?: string;
+  /** Header tooltip (e.g. the raw field key behind a humanised header). */
+  title?: string;
   /** Cell/header alignment; "right" reuses the numeric (tabular) column style. */
   align?: "left" | "right" | "center";
   /**
@@ -706,9 +708,7 @@ function DataTableInner<T>({
 
   const basis = useCallback((col: Col<T>, row: T): string | number => {
     if (col.value) return col.value(row);
-    const v = (row as any)[col.key];
-    if (v == null) return "";
-    return typeof v === "number" ? v : String(v);
+    return defaultBasis((row as any)[col.key]);
   }, []);
   const basisStr = useCallback((col: Col<T>, row: T) => String(basis(col, row)), [basis]);
 
@@ -774,11 +774,7 @@ function DataTableInner<T>({
     // lets `initialSort` seed on an id/timestamp that isn't rendered as a column.
     const valueOf = col
       ? (row: T) => basis(col, row)
-      : (row: T): string | number => {
-          const v = (row as any)[sortKey];
-          if (v == null) return "";
-          return typeof v === "number" ? v : String(v);
-        };
+      : (row: T): string | number => defaultBasis((row as any)[sortKey]);
     const dir = sort.dir === "asc" ? 1 : -1;
     return [...filtered].sort((a, b) => {
       const av = valueOf(a), bv = valueOf(b);
@@ -934,7 +930,7 @@ function DataTableInner<T>({
                         ? (sort!.dir === "asc" ? "ascending" : "descending")
                         : "none";
                     return (
-                      <th key={c.key} scope="col" aria-sort={ariaSort}
+                      <th key={c.key} scope="col" aria-sort={ariaSort} title={c.title}
                         className={alignCls(c)} style={c.width ? { width: c.width } : undefined}>
                         {sortable ? (
                           <button className={`dt-sort${active ? " active" : ""}`}
@@ -976,7 +972,7 @@ function DataTableInner<T>({
                         if (!cellEditable) {
                           return (
                             <td key={c.key} className={alignCls(c)}>
-                              {c.render ? c.render(row) : String((row as any)[c.key] ?? "")}
+                              {c.render ? c.render(row) : defaultCell((row as any)[c.key])}
                             </td>
                           );
                         }
@@ -1005,7 +1001,7 @@ function DataTableInner<T>({
                               <span className="dt-edit-trigger" role="button" tabIndex={0}
                                 aria-label={`Edit ${c.header || c.key}`} title="Click to edit"
                                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(row, c, k); } }}>
-                                {c.render ? c.render(row) : String((row as any)[c.key] ?? "")}
+                                {c.render ? c.render(row) : defaultCell((row as any)[c.key])}
                                 <span className="dt-edit-pencil" aria-hidden="true">✎</span>
                               </span>
                             )}
@@ -2688,6 +2684,321 @@ export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.Reac
       ))}
     </div>
   );
+}
+
+/* ---------------------------------------------------------------- human value rendering (contract §8A)
+   No raw JSON on screen: a structured value (object, array, a serialised JSON string, a flat Java
+   Map/List toString) is rendered for a human — humanised labels, formatted scalars, chips for lists,
+   a small table for lists of objects, an indented key/value list for objects. JSON.stringify is
+   never used here; plainText() is the one flattening for sort / filter / CSV / tooltips. */
+
+const ACRONYMS: Record<string, string> = {
+  pd: "PD", pds: "PDs", lgd: "LGD", ead: "EAD", fx: "FX", ccf: "CCF", raroc: "RAROC", rwa: "RWA", ecl: "ECL",
+  doa: "DoA", id: "ID", ids: "IDs", cif: "CIF", kyc: "KYC", cdd: "CDD", ubo: "UBO", ubos: "UBOs", pan: "PAN",
+  din: "DIN", gst: "GST", sha256: "SHA-256", sha256s: "SHA-256s", ltv: "LTV", dscr: "DSCR", icr: "ICR",
+  ebitda: "EBITDA", mer: "MER", cad: "CAD", cap: "CAP", ews: "EWS", erm: "ERM", gl: "GL", cpr: "CPR",
+  inr: "INR", usd: "USD", aed: "AED", sla: "SLA", tat: "TAT", sod: "SoD", ai: "AI", api: "API", url: "URL",
+  urls: "URLs", json: "JSON", aicam: "AI CAM", llm: "LLM", csv: "CSV", pdf: "PDF", rm: "RM",
+  // comparison / unit suffixes common in policy payloads ("exposureGte" → "Exposure ≥", "rwPct" → "Rw %")
+  gte: "≥", lte: "≤", pct: "%",
+};
+
+/**
+ * A field key → sentence-case words for a label: camelCase, snake_case, SCREAMING_CASE, kebab-case and
+ * dotted paths ("thresholds.warn" → "Thresholds · Warn"), with the platform's acronyms kept
+ * ("exposureAfterCcf" → "Exposure after CCF", "packageSha256s" → "Package SHA-256s",
+ * "EBITDA_MARGIN" → "EBITDA margin"). Keys that are DATA codes rather than field names stay as written:
+ * a short all-caps code or grade ("AAA", "BBB+"), a hyphen/slash code ("IN-RBI", "USD/INR"), a tenor ("1Y").
+ */
+export function humanizeKey(key: string): string {
+  if (key == null) return "";
+  const s = String(key).trim();
+  if (!s) return "";
+  if (/^[A-Z]{1,3}[+-]?$/.test(s) || /^[A-Z0-9]+([-/][A-Z0-9]+)+$/.test(s)) return s;
+  if (/^\d+[A-Za-z]{1,2}$/.test(s)) return s.toUpperCase();
+  if (s.includes(".") && !/\s/.test(s)) return s.split(".").filter(Boolean).map(humanizeKey).join(" · ");
+  const words = s
+    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((w) => {
+      const lw = w.toLowerCase();
+      if (ACRONYMS[lw]) return ACRONYMS[lw];
+      if (/^[A-Z]+\d+[A-Z]*$/.test(w) && w.length <= 8) return w;        // FY2025, P1, Q3 stay codes
+      const m = /^([a-z]{3,})(\d+)$/i.exec(w);                             // stage2 → stage 2
+      return m ? `${m[1].toLowerCase()} ${m[2]}` : lw;
+    });
+  const out = words.join(" ");
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+const HEX_ID_RE = /^[0-9a-f]{24,}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+/** A hash (≥ 24 hex chars) or a UUID — shown short, with the full value in a title. */
+export function isOpaqueId(v: unknown): v is string {
+  return typeof v === "string" && (HEX_ID_RE.test(v) || UUID_RE.test(v));
+}
+/** "b1225e04fca6…" → "b1225e…ef90" (first 6 · last 4). */
+export function shortId(v: string): string {
+  return v.length <= 12 ? v : `${v.slice(0, 6)}…${v.slice(-4)}`;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  v != null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+const isScalarValue = (v: unknown) => v == null || typeof v !== "object" || v instanceof Date;
+
+/**
+ * A string that is itself a serialised structure → that structure: JSON text ('{"a":1}', '[…]'), a FLAT
+ * Java Map toString ("{a=1, b=2}") or a Java List toString ("[A, B]"). Anything else is returned as is.
+ */
+function coerceStructured(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const s = v.trim();
+  if (s.length < 2 || s === "[object Object]") return v;
+  const first = s[0], last = s[s.length - 1];
+  if ((first === "{" && last === "}") || (first === "[" && last === "]")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch { /* not JSON — try the Java toString shapes */ }
+    if (first === "{") {
+      const inner = s.slice(1, -1).trim();
+      if (!inner) return {};
+      const parts = inner.split(/,\s*/);
+      if (!/[{}]/.test(inner) && parts.every((p) => /^[\w.-]+=/.test(p))) {
+        const o: Record<string, string> = {};
+        for (const p of parts) { const i = p.indexOf("="); o[p.slice(0, i)] = p.slice(i + 1); }
+        return o;
+      }
+    } else if (!/[[\]{}"]/.test(s.slice(1, -1))) {
+      const inner = s.slice(1, -1).trim();
+      return inner ? inner.split(/\s*,\s*/) : [];
+    }
+  }
+  return v;
+}
+const looksStructured = (v: unknown) => typeof v === "string" && coerceStructured(v) !== v;
+
+const NUM_FMT = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 });
+const UNGROUPED_KEY = /(year|^fy|fy$|version|code|number|^no$|rank|pin|zip|port|^id$|Id$|_id$|seq|index|^i$)/i;
+
+/**
+ * One scalar for a human: null / undefined / "" → "—"; booleans Yes / No; finite numbers with locale
+ * grouping (en-IN, ≤ 6 dp, no unit added; a year-like integer or a key naming a year / code / version /
+ * id is not grouped); an ISO date → "12 Mar 2026", an ISO date-time → "12 Mar 2026, 14:05"; a hash or
+ * UUID → "abcd12…ef90"; a serialised structure → its plainText(); any other string verbatim.
+ */
+export function formatScalar(value: unknown, key?: string): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return String(value);
+    if ((key && UNGROUPED_KEY.test(key)) || (Number.isInteger(value) && value >= 1800 && value <= 2200)) return String(value);
+    return NUM_FMT.format(value);
+  }
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return fmt.dateTime(value);
+  if (typeof value === "string") {
+    if (ISO_DATE_RE.test(value)) return fmt.date(value);
+    if (ISO_DATETIME_RE.test(value)) return fmt.dateTime(value);
+    if (isOpaqueId(value)) return shortId(value);
+    const c = coerceStructured(value);
+    return c === value ? value : plainText(c) || "—";
+  }
+  return plainText(value) || "—";
+}
+
+/**
+ * A flattened human string for sort / filter / CSV / tooltips — "Key: value · Key: value", nested
+ * objects in parentheses, arrays joined with ", " (lists of objects with "; "). Never JSON. Empty → "".
+ * `full` keeps scalars exactly as stored (no number grouping, no id shortening) — the sort / filter /
+ * CSV basis; the default is the display form.
+ */
+export function plainText(value: unknown, opts?: { full?: boolean }): string {
+  const full = !!opts?.full;
+  const walk = (raw: unknown, depth: number): string => {
+    const v = coerceStructured(raw);
+    if (v === null || v === undefined || v === "") return "";
+    if (isScalarValue(v)) {
+      if (!full) return formatScalar(v);
+      if (v instanceof Date) return v.toISOString();
+      return String(v);
+    }
+    if (depth > 6) return "…";
+    if (Array.isArray(v)) {
+      const objects = v.some(isPlainObject);
+      return v.map((x) => {
+        const s = walk(x, depth + 1);
+        return isPlainObject(x) && s ? `(${s})` : s;
+      }).filter(Boolean).join(objects ? "; " : ", ");
+    }
+    const pairs = Object.entries(v as Record<string, unknown>)
+      .filter(([, x]) => x !== undefined)
+      .map(([k, x]) => {
+        const s = walk(x, depth + 1);
+        const shown = s === "" ? "—" : isPlainObject(coerceStructured(x)) ? `(${s})` : s;
+        return `${humanizeKey(k)}: ${shown}`;
+      });
+    return pairs.join(depth === 0 ? " · " : ", ");
+  };
+  return walk(value, 0);
+}
+
+function VvScalar({ value, k }: { value: unknown; k?: string }) {
+  if (value === null || value === undefined || value === "") return <span className="muted">—</span>;
+  if (isOpaqueId(value)) return <span className="mono vv-id" title={value}>{shortId(value)}</span>;
+  return <span className="vv-scalar">{formatScalar(value, k)}</span>;
+}
+
+function VvMore({ hidden, open, onToggle }: { hidden: number; open: boolean; onToggle: () => void }) {
+  if (hidden <= 0) return null;
+  return (
+    <span className="vv-more">
+      <Button kind="subtle" size="sm" onClick={onToggle}>{open ? "Show fewer" : `Show ${hidden} more`}</Button>
+    </span>
+  );
+}
+
+function VvArray({ items, depth, maxRows, compact, k }: {
+  items: unknown[]; depth: number; maxRows: number; compact: boolean; k?: string;
+}) {
+  const [all, setAll] = useState(false);
+  if (items.length === 0) return <span className="muted">—</span>;
+  if (items.every(isScalarValue)) {
+    const cap = Math.max(1, maxRows * 3);
+    const shown = all ? items : items.slice(0, cap);
+    return (
+      <span className="vv-chips">
+        {shown.map((x, i) => isOpaqueId(x)
+          ? <span key={i} className="badge neutral vv-chip mono" title={x}>{shortId(x)}</span>
+          : <span key={i} className="badge neutral vv-chip">{formatScalar(coerceStructured(x), k)}</span>)}
+        <VvMore hidden={items.length - cap} open={all} onToggle={() => setAll((a) => !a)} />
+      </span>
+    );
+  }
+  const shown = all ? items : items.slice(0, maxRows);
+  if (items.every(isPlainObject)) {
+    const cols: string[] = [];
+    for (const row of items as Record<string, unknown>[]) for (const c of Object.keys(row)) if (!cols.includes(c)) cols.push(c);
+    return (
+      <div className="vv-table-block">
+        <TableScroll>
+          {/* ui-contract: allow raw-table — ValueView's list-of-objects grid: its columns come from the data, inside TableScroll */}
+          <table className="vv-table">
+            <thead><tr>{cols.map((c) => <th key={c} scope="col" title={c}>{humanizeKey(c)}</th>)}</tr></thead>
+            <tbody>
+              {(shown as Record<string, unknown>[]).map((row, i) => (
+                <tr key={i}>
+                  {cols.map((c) => (
+                    <td key={c} className={typeof row[c] === "number" ? "num" : undefined}>
+                      <ValueView value={row[c]} depth={depth + 1} maxRows={maxRows} compact k={c} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+        <VvMore hidden={items.length - maxRows} open={all} onToggle={() => setAll((a) => !a)} />
+      </div>
+    );
+  }
+  return (
+    <div className="vv-list-block">
+      <ol className="vv-list">
+        {shown.map((x, i) => <li key={i}><ValueView value={x} depth={depth + 1} maxRows={maxRows} compact={compact} k={k} /></li>)}
+      </ol>
+      <VvMore hidden={items.length - maxRows} open={all} onToggle={() => setAll((a) => !a)} />
+    </div>
+  );
+}
+
+function VvObject({ obj, depth, maxRows, compact }: {
+  obj: Record<string, unknown>; depth: number; maxRows: number; compact: boolean;
+}) {
+  const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const entries = Object.entries(obj).filter(([, x]) => x !== undefined);
+  if (entries.length === 0) return <span className="muted">—</span>;
+  if (depth > 3 && !opened) {
+    return (
+      <span className="vv-more">
+        <Button kind="subtle" size="sm" onClick={() => setOpened(true)}>
+          ▸ {entries.length} more field{entries.length === 1 ? "" : "s"}
+        </Button>
+      </span>
+    );
+  }
+  const d = opened ? 0 : depth;
+  const cap = compact ? Math.max(1, maxRows) : Math.max(1, maxRows * 3);
+  const shown = all ? entries : entries.slice(0, cap);
+  if (compact) {
+    return (
+      <span className="vv-inline">
+        {shown.map(([k, x]) => (
+          <span key={k} className="vv-pair">
+            <span className="vv-k">{humanizeKey(k)}</span>{" "}
+            <ValueView value={x} depth={d + 1} maxRows={maxRows} compact k={k} />
+          </span>
+        ))}
+        <VvMore hidden={entries.length - cap} open={all} onToggle={() => setAll((a) => !a)} />
+      </span>
+    );
+  }
+  return (
+    <div className={`vv-kv${d > 0 ? " vv-nested" : ""}`}>
+      {shown.map(([k, raw]) => {
+        const x = coerceStructured(raw);
+        const block = (isPlainObject(x) && Object.keys(x).length > 0)
+          || (Array.isArray(x) && x.length > 0 && !x.every(isScalarValue));
+        return (
+          <React.Fragment key={k}>
+            <div className={`vv-k${block ? " vv-k-block" : ""}`} title={k}>{humanizeKey(k)}</div>
+            <div className={`vv-v${block ? " vv-v-block" : ""}`}><ValueView value={x} depth={d + 1} maxRows={maxRows} k={k} /></div>
+          </React.Fragment>
+        );
+      })}
+      {entries.length > cap && (
+        <div className="vv-v vv-v-block"><VvMore hidden={entries.length - cap} open={all} onToggle={() => setAll((a) => !a)} /></div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Any value, rendered for a human (contract §8A) — the replacement for every JSON dump in a read view.
+ * scalar → formatScalar (a hash / UUID short in mono, full in its title); array of scalars → neutral
+ * chips; array of objects → a compact table (humanised union-of-keys headers, ValueView cells, beyond
+ * `maxRows` a "Show N more"); object → an indented key/value list with humanizeKey labels (a nested
+ * object or table drops under its label); deeper than 3 levels → an "N more fields" disclosure.
+ * `compact` (table cells) renders an object as inline "Key value · Key value" runs. A serialised JSON
+ * string, a flat Java Map toString or a List toString is parsed and rendered the same way.
+ */
+export function ValueView({ value, depth = 0, maxRows = 10, compact = false, k }: {
+  value: unknown; depth?: number; maxRows?: number; compact?: boolean;
+  /** The field key the value sits under (formatting hint: a year / code / id is not digit-grouped). */
+  k?: string;
+}) {
+  const v = coerceStructured(value);
+  if (isScalarValue(v)) return <VvScalar value={v} k={k} />;
+  if (Array.isArray(v)) return <VvArray items={v} depth={depth} maxRows={maxRows} compact={compact} k={k} />;
+  return <VvObject obj={v as Record<string, unknown>} depth={depth} maxRows={maxRows} compact={compact} />;
+}
+
+/** DataTable's default cell: objects, arrays and serialised structures through ValueView compact. */
+function defaultCell(v: unknown): React.ReactNode {
+  if (v != null && (typeof v === "object" || looksStructured(v))) return <ValueView value={v} compact />;
+  return String(v ?? "");
+}
+/** DataTable's default sort / filter / CSV basis: numbers stay numbers, structures flatten via plainText. */
+function defaultBasis(v: unknown): string | number {
+  if (v == null) return "";
+  if (typeof v === "number") return v;
+  if (typeof v === "object" || looksStructured(v)) return plainText(v, { full: true });
+  return String(v);
 }
 
 /** A progress bar (quorum, coverage, confidence). `value` of `max` (default 1). */
