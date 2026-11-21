@@ -68,14 +68,16 @@ public class LimitService {
     private final LimitUpstreamClient upstream;
     private final AuditService audit;
     private final FacilityTypeResolver facilityTypes;
+    private final com.helix.common.rbac.ActorDirectory roles;
 
     public LimitService(LimitNodeRepository nodes, FxService fx, LimitUpstreamClient upstream, AuditService audit,
-                        FacilityTypeResolver facilityTypes) {
+                        FacilityTypeResolver facilityTypes, com.helix.common.rbac.ActorDirectory roles) {
         this.nodes = nodes;
         this.fx = fx;
         this.upstream = upstream;
         this.audit = audit;
         this.facilityTypes = facilityTypes;
+        this.roles = roles;
     }
 
     /**
@@ -448,6 +450,7 @@ public class LimitService {
             throw ApiException.forbiddenAutonomy("'" + actor + "' is a system principal, not a named human — "
                     + "releasing a SANCTIONED limit for utilisation must be a person");
         }
+        requireReleaser(actor);
         List<LimitNode> all = nodesByApplication(applicationRef);
         if (all.isEmpty()) {
             throw ApiException.notFound("No limit tree for " + applicationRef);
@@ -486,6 +489,33 @@ public class LimitService {
                         "skipped", skipped, "decisionId", sanction.id() == null ? "" : sanction.id(),
                         "outcome", sanction.outcome() == null ? "" : sanction.outcome()));
         return new ApplicationStatusResult(applicationRef, STATUS_ACTIVE, affected.size(), all.size(), affected);
+    }
+
+    /**
+     * The roles that may release a SANCTIONED limit: the CAD checker set decision-service's
+     * {@code CadService.limitRelease} already requires ({@code CAD_CHECKER_ROLES}), so the follow-up
+     * that makes CAD limit release call this op carries its own checker straight through. Its natural
+     * home is a {@code ProtectedAction.LIMIT_RELEASE} constant in helix-common; until that lands the
+     * set lives here, as FxRefreshAuthority's does.
+     */
+    public static final Set<String> RELEASE_ROLES = Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN");
+
+    private void requireReleaser(String actor) {
+        Set<String> held = roles.rolesFor(actor);        // FAIL-CLOSED posture: 403 on a directory outage
+        if (held == null) {
+            // Governed FAIL-OPEN posture with no snapshot: still deny. A release lets money move, and is
+            // never granted on an outage whatever the posture.
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' cannot be authorised to release limits — "
+                    + "the ACTOR_ROLE directory is unavailable, and a limit is never released on an outage");
+        }
+        if (held.contains("AI_AGENT")) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds the AI_AGENT role — an AI agent "
+                    + "cannot release a limit for utilisation");
+        }
+        if (held.stream().noneMatch(RELEASE_ROLES::contains)) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not release limits: it needs one of "
+                    + new java.util.TreeSet<>(RELEASE_ROLES) + " (holds " + held + ") — see the ACTOR_ROLE master");
+        }
     }
 
     /** Read-only release posture of a deal's tree: how many nodes await their release, by status. */

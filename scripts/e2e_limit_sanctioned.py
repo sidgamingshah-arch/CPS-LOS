@@ -122,6 +122,9 @@ def per(label, rev, cogs, opex, intexp, ta, ca, cash, cl, std, ltd, nw, cfo):
 
 
 SUFFIX = str(int(time.time()) % 1_000_000)
+# The seeded CAD checker (ACTOR_ROLE CAD_OPS): the release needs one of CAD_OPS / CAD_HEAD /
+# CREDIT_ADMIN, the set CAD limit release already requires.
+RELEASER = "cad.maker"
 
 
 def new_deal(tag, amount=120_000_000, second_ccy="INR", second_amount=20_000_000):
@@ -217,7 +220,7 @@ st, a_rs = call("GET", f"/limits/api/limits/by-application/{A_REF}/release-statu
 check("A: release-status reads 0 nodes requiring release", st == 200 and (a_rs or {}).get("releaseRequiredNodes") == 0
       and (a_rs or {}).get("awaitingRelease") == 0, f"{st} {a_rs}")
 st, a_rel = call("POST", f"/limits/api/limits/by-application/{A_REF}/release", {"reason": "nothing to do"},
-                 actor="credit.ops")
+                 actor=RELEASER)
 check("A: release of a flag-off tree is 409 NOT_SANCTIONED (there is nothing to release)",
       st == 409 and "NOT_SANCTIONED" in json.dumps(a_rel), f"{st} {a_rel}")
 a_line = a_legs[0]["reference"] if a_legs else "?"
@@ -373,28 +376,32 @@ try:
     st, r403 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "sys"},
                     actor="system")
     check("C: the release by a system principal is 403 (a named human releases limits)", st == 403, f"{st} {r403}")
-    check("C: ...and neither refusal moved a node", all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)))
+    st, r403b = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "wrong role"},
+                     actor="credit.ops")
+    check("C: the release by a named human WITHOUT a CAD checker role (credit.ops, CREDIT_OPS) is 403",
+          st == 403 and "CAD_OPS" in json.dumps(r403b), f"{st} {r403b}")
+    check("C: ...and no refusal moved a node", all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)))
 
     st, rel = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "CAD release"},
-                   actor="credit.ops")
+                   actor=RELEASER)
     check("C: a named human releases every SANCTIONED node (affected = total)",
           st == 200 and (rel or {}).get("affectedCount") == len(b_nodes), f"{st} {rel}")
     b_after = nodes_of(B_REF)
     check("C: every node is now ACTIVE, releasedBy = the named releaser, releasedAt stamped",
-          all(n.get("status") == "ACTIVE" and n.get("releasedBy") == "credit.ops" and n.get("releasedAt")
+          all(n.get("status") == "ACTIVE" and n.get("releasedBy") == RELEASER and n.get("releasedAt")
               for n in b_after), str([(n.get("status"), n.get("releasedBy")) for n in b_after]))
     st, b_rs2 = call("GET", f"/limits/api/limits/by-application/{B_REF}/release-status")
     check("C: release-status reads released, 0 awaiting",
           st == 200 and (b_rs2 or {}).get("released") is True and (b_rs2 or {}).get("awaitingRelease") == 0,
           f"{st} {b_rs2}")
     st, root_audit = call("GET", f"/limits/api/audit/subject?type=Application&id={B_REF}")
-    check("C: the release is on the trail as a HUMAN act (LIMIT_SANCTION_RELEASED by credit.ops)",
+    check("C: the release is on the trail as a HUMAN act (LIMIT_SANCTION_RELEASED by the CAD checker)",
           isinstance(root_audit, list) and any(e.get("eventType") == "LIMIT_SANCTION_RELEASED"
-                                               and e.get("actor") == "credit.ops"
+                                               and e.get("actor") == RELEASER
                                                and e.get("actorType") == "HUMAN" for e in root_audit),
           f"{st} {json.dumps(root_audit)[:300]}")
     st, rel2 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "replay"},
-                    actor="credit.ops")
+                    actor=RELEASER)
     check("C: the release replay is idempotent (200, 0 moved)", st == 200 and (rel2 or {}).get("affectedCount") == 0,
           f"{st} {rel2}")
     st, b_ur2 = utilise(B_CIF, b_line, 1_000_000, f"SNCT-B2-{SUFFIX}")
