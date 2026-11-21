@@ -37,6 +37,14 @@ It asserts, through the gateway on :8080:
      SYSTEM DOC_ROUTING_SKIPPED event). The collateral route is the exception asserted in 4: it
      re-reads the document's own text, so a synthetic DocExtraction over a valuation still routes.
 
+  7. LOCKED — on a deal DECIDED APPROVE, confirming a real FACILITY_DOC extraction still succeeds but
+     routes nowhere (routedRef skipped:STRUCTURE_LOCKED, a SYSTEM DOC_ROUTING_SKIPPED naming the
+     decision): the facilities are byte-identical, a direct POST /facilities is 409 STRUCTURE_LOCKED
+     and the envelope total still equals the routed exposure. A valuation still routes to a SUGGESTED
+     collateral extraction (advisory), but the confirm that would materialise it is 409 and leaves it
+     SUGGESTED. And in 3, the routed draft's FACILITY_ADDED is SYSTEM/engine naming the extraction and
+     its reviewer — the reviewer confirmed an extraction, not a facility add.
+
 Assumes the stack is up on the gateway (bash scripts/run-all.sh), like the other suites.
 Registered in run_regression (scripts/run_regression.py) and also runnable standalone
 against the gateway.
@@ -351,6 +359,18 @@ check("...and it names the governed capability, with modelCall false (no SECOND 
 # The real model act -- if one happened -- belongs to the EXTRACTION, and this assertion is what
 # makes the line above a division of labour rather than a disappearance: routing claims no model,
 # because the extraction is where the claim lives.
+# ...and the FACILITY_ADDED the routing causes is the routing's too. It was stamped HUMAN under the
+# reviewer, who confirmed an EXTRACTION and never added a facility: SYSTEM/engine now, with the
+# reviewer and the extraction named in the detail so the human's part is still on the record.
+added_ev = [e for e in fac_aud if e.get("eventType") == "FACILITY_ADDED"
+            and (e.get("detail") or {}).get("facilityReference") == (draft or {}).get("reference")]
+check("the routed draft's FACILITY_ADDED is SYSTEM/'engine', naming the extraction and its reviewer — not a "
+      "HUMAN add under the reviewer's name",
+      len(added_ev) == 1 and added_ev[0].get("actorType") == "SYSTEM" and added_ev[0].get("actor") == "engine"
+      and (added_ev[0].get("detail") or {}).get("routedFromExtraction") == fac_ext["id"]
+      and (added_ev[0].get("detail") or {}).get("extractionConfirmedBy") == "analyst.user",
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in fac_aud
+           if e.get("eventType") == "FACILITY_ADDED"]))
 extract_ev = [e for e in fac_aud if e.get("eventType") == "DOC_EXTRACTED"]
 check("the extraction it routed carries the model-claim instead (that is where it belongs)",
       len(extract_ev) >= 1
@@ -481,6 +501,116 @@ st, an = call("GET", f"/origination/api/applications/{syn_ref}/analysis")
 check("synthetic FINANCIAL_STATEMENT drafted NO spread (grid still empty)",
       st == 200 and (an or {}).get("periods") == [], str(len((an or {}).get("periods") or [])))
 skipped_ok(syn_ref, sdoc["id"], sext["id"], "synthetic FINANCIAL_STATEMENT")
+
+
+# ============================================================ 7. a DECIDED deal takes no structure from a document
+print("\n== 7. LOCKED: on a DECIDED APPROVE deal a confirmed FACILITY_DOC adds no facility, and a collateral "
+      "confirm materialises nothing ==")
+# A confirmed facility document used to add a facility to an APPROVED deal through the ungated facility-add
+# path (an analyst's direct POST did too), taking the deal total far past what the DoA routed and approved.
+# The routing now probes the STRUCTURE lock and skips, as the spread auto-draft does for the financials lock.
+
+
+def per(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
+    def line(v):
+        return {"value": v, "sourceDocument": "DocRouting_financials_FY24.pdf", "sourcePage": "P4",
+                "coordinates": "t1", "confidence": 0.95}
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex), "DEPRECIATION": line(dep),
+        "INTEREST_EXPENSE": line(intexp), "TAX": line(tax), "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca),
+        "CASH": line(cash), "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std),
+        "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+
+lock_ref = make_app(40_000_000)
+must(*call("POST", f"/origination/api/applications/{lock_ref}/spread", {"periods": [
+    per("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
+    per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9,
+        2.5e9, 0.6e9)]}, actor="analyst.user"), "spread the locked deal")
+must(*call("POST", f"/origination/api/applications/{lock_ref}/spread/confirm", actor="credit.officer"),
+     "confirm the locked deal's spread")
+must(*call("POST", f"/risk/api/risk/{lock_ref}/rate", actor="analyst.user"), "rate the locked deal")
+must(*call("POST", f"/risk/api/risk/{lock_ref}/rating/confirm", actor="credit.officer"), "confirm its rating")
+ldec = must(*call("POST", f"/decision/api/decisions/{lock_ref}/route", actor="credit.ops"), "route the locked deal")
+lappr = must(*call("POST", f"/decision/api/decisions/{lock_ref}/decide",
+                   {"outcome": "APPROVE", "role": ldec.get("requiredAuthority"), "rationale": "Within delegation."},
+                   actor="credit.officer"), "approve the locked deal")
+check("7 precondition: the deal is DECIDED APPROVE on a routed exposure of 40,000,000",
+      lappr.get("status") == "DECIDED" and lappr.get("outcome") == "APPROVE"
+      and abs((lappr.get("routedExposure") or 0) - 40_000_000) < 1,
+      str((lappr.get("status"), lappr.get("outcome"), lappr.get("routedExposure"))))
+st, lfac0 = call("GET", f"/origination/api/applications/{lock_ref}/facilities")
+lfac0 = must(st, lfac0, "facilities of the approved deal")
+
+st, ldoc = upload(lock_ref, "late_sanction.txt", FAC_TEXT, declared_type="FACILITY_DOC")
+ldoc = must(st, ldoc, "upload a facility document onto the approved deal")
+lfext = suggested_extraction(ldoc["id"])
+check("7 non-vacuity: the document is a REAL reading (not synthetic) that names an amount — routing would place it",
+      lfext.get("synthetic") is False and "amount" in field_keys(lfext),
+      str({k: lfext.get(k) for k in ("model", "synthetic", "sourceStatus")}))
+st, lconf = call("POST", f"/origination/api/doc-intel/extractions/{lfext['id']}/confirm", actor="analyst.user")
+check("7: the reviewer's confirm still succeeds (200, CONFIRMED) — the lock skips the routing, not the review",
+      st == 200 and (lconf or {}).get("status") == "CONFIRMED", f"{st} {lconf}")
+st, lfac1 = call("GET", f"/origination/api/applications/{lock_ref}/facilities")
+check("7 INVARIANT: the approved deal's facilities are byte-identical (no draft facility routed onto it)",
+      st == 200 and json.dumps(lfac1, sort_keys=True) == json.dumps(lfac0, sort_keys=True),
+      f"{len(lfac0)} -> {len(lfac1 or [])}")
+st, lexts = call("GET", f"/origination/api/doc-intel/documents/{ldoc['id']}/extractions")
+lrow = next((e for e in must(st, lexts, "exts") if e["id"] == lfext["id"]), {})
+check("7: the extraction is routed NONE with routedRef skipped:STRUCTURE_LOCKED",
+      lrow.get("routedTarget") == "NONE" and lrow.get("routedRef") == "skipped:STRUCTURE_LOCKED",
+      str((lrow.get("routedTarget"), lrow.get("routedRef"))))
+st, laud = call("GET", f"/origination/api/audit/subject?type=Application&id={lock_ref}")
+laud = laud if isinstance(laud, list) else []
+lskip = [e for e in laud if e.get("eventType") == "DOC_ROUTING_SKIPPED"
+         and (e.get("detail") or {}).get("extractionId") == lfext["id"]]
+check("7: DOC_ROUTING_SKIPPED is on the trail, SYSTEM/engine, reason STRUCTURE_LOCKED, naming the decision",
+      len(lskip) == 1 and lskip[0].get("actorType") == "SYSTEM" and lskip[0].get("actor") == "engine"
+      and (lskip[0].get("detail") or {}).get("reason") == "STRUCTURE_LOCKED"
+      and f"credit decision #{ldec['id']} " in (lskip[0].get("summary") or ""),
+      str([(e.get("actorType"), (e.get("detail") or {}).get("reason"), e.get("summary")) for e in lskip]))
+check("7: ...and no FACILITY_ROUTED_FROM_DOC / FACILITY_ADDED was stamped for the approved deal after the APPROVE",
+      not any(e.get("eventType") in ("FACILITY_ROUTED_FROM_DOC", "FACILITY_ADDED") for e in laud),
+      str(sorted({e.get("eventType") for e in laud})))
+st, r = call("POST", f"/origination/api/applications/{lock_ref}/facilities",
+             {"facilityType": "WORKING_CAPITAL", "amount": 700_000_000, "currency": "INR", "tenorMonths": 12,
+              "purpose": "direct add onto an approved deal"}, actor="rm.user")
+check("7: a direct POST /facilities on the approved deal is 409 STRUCTURE_LOCKED",
+      st == 409 and "STRUCTURE_LOCKED" in str((r or {}).get("message") if isinstance(r, dict) else r), f"{st} {r}")
+st, lenv = call("GET", f"/origination/api/applications/{lock_ref}/envelope")
+check("7 INVARIANT: the envelope total still equals the decision's routed exposure (40,000,000)",
+      st == 200 and abs((lenv or {}).get("totalProposedAmount", 0) - (lappr.get("routedExposure") or -1)) < 1,
+      f"{(lenv or {}).get('totalProposedAmount')} vs {lappr.get('routedExposure')}")
+
+# A valuation document still routes to a SUGGESTED collateral extraction (advisory, no structure written),
+# but the human confirm that would MATERIALISE the collateral on the approved deal is refused.
+st, lcol0 = call("GET", f"/origination/api/applications/{lock_ref}/collaterals")
+lcol0 = must(st, lcol0, "collaterals of the approved deal")
+st, lvdoc = upload(lock_ref, "late_valuation.txt", VAL_TEXT, declared_type="VALUATION_REPORT")
+lvdoc = must(st, lvdoc, "upload a valuation onto the approved deal")
+lvext = suggested_extraction(lvdoc["id"])
+must(*call("POST", f"/origination/api/doc-intel/extractions/{lvext['id']}/confirm", actor="analyst.user"),
+     "confirm the valuation DocExtraction")
+st, lcx = call("GET", f"/origination/api/collateral-intel/{lock_ref}/extractions")
+lcx = must(st, lcx, "collateral extractions of the approved deal")
+lce = next((c for c in lcx if c.get("status") == "SUGGESTED"), None)
+check("7 non-vacuity: the valuation routed a SUGGESTED collateral extraction (advisory; nothing materialised)",
+      lce is not None and lce.get("linkedCollateralId") is None, str([c.get("status") for c in lcx]))
+if lce is not None:
+    st, r = call("POST", f"/origination/api/collateral-intel/extractions/{lce['id']}/confirm",
+                 {"marketValue": 48_000_000}, actor="collateral.analyst")
+    check("7: confirming that collateral extraction on the approved deal is 409 STRUCTURE_LOCKED",
+          st == 409 and "STRUCTURE_LOCKED" in str((r or {}).get("message") if isinstance(r, dict) else r),
+          f"{st} {r}")
+    st, lcx2 = call("GET", f"/origination/api/collateral-intel/{lock_ref}/extractions")
+    still = next((c for c in (lcx2 or []) if c.get("id") == lce["id"]), {})
+    check("7: ...and the extraction is still SUGGESTED, linked to no collateral (nothing recorded as confirmed)",
+          still.get("status") == "SUGGESTED" and still.get("linkedCollateralId") is None,
+          str((still.get("status"), still.get("linkedCollateralId"))))
+st, lcol1 = call("GET", f"/origination/api/applications/{lock_ref}/collaterals")
+check("7 INVARIANT: the approved deal's collaterals are byte-identical",
+      st == 200 and json.dumps(lcol1, sort_keys=True) == json.dumps(lcol0, sort_keys=True),
+      f"{len(lcol0)} -> {len(lcol1 or [])}")
 
 
 print(f"\n== Doc extraction + routing e2e: {PASS} passed, {FAIL} failed ==")

@@ -470,5 +470,74 @@ st, anD = call("GET", f"/origination/api/applications/{refD}/analysis")
 check("§11 fallback: ...and nothing was drafted (the grid is still empty)",
       st == 200 and (anD or {}).get("periods") == [], str(len((anD or {}).get("periods") or [])))
 
+# ============================================================ 12. lock: a sanction survives re-route + REFER
+print("== 12. Financials lock — an APPROVED deal stays locked after a re-route and a REFER on top of it ==")
+# The lock used to read only the LATEST decision and treat a latest DECIDED REFER as a send-back. A deal
+# already DECIDED APPROVE can be routed again, so route -> APPROVE -> re-route -> REFER put a REFER on
+# top of a standing approval and reopened the financials: the confirmed spread under the approval was
+# replaced and the approved deal reset to SPREADING. The lock now reads the whole decision history.
+refE = new_deal("E", 40_000_000)
+must(*call("POST", f"/origination/api/applications/{refE}/spread", SPREAD_BODY, actor="analyst.one"), "spread E")
+must(*call("POST", f"/origination/api/applications/{refE}/spread/confirm", actor="credit.officer"), "confirm E")
+must(*call("POST", f"/risk/api/risk/{refE}/rate", actor="analyst.user"), "rate E")
+must(*call("POST", f"/risk/api/risk/{refE}/rating/confirm", actor="cro"), "rating confirm E")
+must(*call("POST", f"/risk/api/risk/{refE}/capital", actor="credit.ops"), "capital E")
+must(*call("POST", f"/risk/api/risk/{refE}/pricing", actor="rm.user"), "pricing E")
+decA = must(*call("POST", f"/decision/api/decisions/{refE}/route", actor="credit.ops"), "route E")
+check("§12 precondition: a 40M deal routes to ONE signatory (no committee), so one human can decide it",
+      decA.get("status") == "PENDING_APPROVAL" and decA.get("committeeMode") is False,
+      str({k: decA.get(k) for k in ("status", "requiredAuthority", "committeeMode")}))
+apprA = must(*call("POST", f"/decision/api/decisions/{refE}/decide",
+                   {"outcome": "APPROVE", "role": decA.get("requiredAuthority"), "rationale": "Within delegation."},
+                   actor="credit.officer"), "approve E")
+check("§12: decision #%s is DECIDED APPROVE" % decA.get("id"),
+      apprA.get("status") == "DECIDED" and apprA.get("outcome") == "APPROVE", str(apprA.get("outcome")))
+before12 = snapshot(refE)
+non_vacuous("§12", before12)
+check("§12 precondition: the approved spread is CONFIRMED and its REVENUE is 5e9",
+      before12["spreadConfirmed"] is True
+      and abs((revenue_of(json.loads(before12["analysis"])) or 0) - 5e9) < 1,
+      str((before12["spreadConfirmed"], revenue_of(json.loads(before12["analysis"])))))
+st, b = call("POST", f"/origination/api/applications/{refE}/spread", SPREAD_BODY, actor="analyst.two")
+check("§12 control: straight after the APPROVE, POST /spread is 409 FINANCIALS_LOCKED naming #%s" % decA.get("id"),
+      st == 409 and "FINANCIALS_LOCKED" in msg(b) and "credit decision #%s " % decA.get("id") in msg(b),
+      f"{st} {msg(b)}")
+st, decB = call("POST", f"/decision/api/decisions/{refE}/route", actor="credit.ops")
+if st == 409:
+    # The other half of the same fix: decision-service refusing to re-route over a standing sanction
+    # (a post-sanction change is an amendment). Either half closes the hole; with this one there is no
+    # REFER to stack, and the lock below is asserted on the approval alone.
+    check("§12: re-routing a DECIDED APPROVE is itself refused (409) — no REFER can be stacked on it",
+          True, msg(decB))
+else:
+    decB = must(st, decB, "re-route E over its APPROVE")
+    referB = must(*call("POST", f"/decision/api/decisions/{refE}/decide",
+                        {"outcome": "REFER", "role": decB.get("requiredAuthority"),
+                         "rationale": "Send back for rework."}, actor="credit.officer"), "refer E")
+    st, hist = call("GET", f"/decision/api/decisions/{refE}/history")
+    shape = [(h.get("id"), h.get("status"), h.get("outcome")) for h in (hist or [])]
+    check("§12 non-vacuity: the history is [REFER on top, the APPROVE beneath it] — the shape that reopened the lock",
+          st == 200 and shape[:2] == [(decB.get("id"), "DECIDED", "REFER"), (decA.get("id"), "DECIDED", "APPROVE")]
+          and referB.get("outcome") == "REFER", str(shape))
+st, b = call("GET", f"/decision/api/decisions/{refE}")
+latest_id = (b or {}).get("id")
+refuse_all("§12", refE, None, "credit decision #%s " % decA.get("id"))
+st, b = call("POST", f"/origination/api/applications/{refE}/spread", SPREAD_BODY, actor="analyst.two")
+check("§12: the refusal names the APPROVE (#%s), and says a later decision does not lift it" % decA.get("id"),
+      st == 409 and (latest_id == decA.get("id") or ("(#%s) does not lift it" % latest_id) in msg(b)),
+      f"latest=#{latest_id} {msg(b)}")
+st, b = call("POST", f"/origination/api/applications/{refE}/facilities",
+             {"facilityType": "WORKING_CAPITAL", "amount": 900_000_000, "currency": "INR", "tenorMonths": 12,
+              "purpose": "refused under the standing approval"}, actor="rm.user")
+check("§12: the STRUCTURE of the approved deal is locked by the same history read (POST /facilities 409 "
+      "STRUCTURE_LOCKED naming #%s)" % decA.get("id"),
+      st == 409 and "STRUCTURE_LOCKED" in msg(b) and "credit decision #%s " % decA.get("id") in msg(b),
+      f"{st} {msg(b)}")
+after12 = snapshot(refE)
+same("§12 INVARIANT after every refusal", before12, after12)
+check("§12: REVENUE is still 5e9 and the spread is still CONFIRMED (the approved spread of record stands)",
+      after12["spreadConfirmed"] is True and abs((revenue_of(json.loads(after12["analysis"])) or 0) - 5e9) < 1,
+      str((after12["spreadConfirmed"], revenue_of(json.loads(after12["analysis"])))))
+
 print(f"\nRESULT: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
