@@ -12,7 +12,7 @@ import { exports as feeds, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, GradeBadge, KeyValue, NavLink,
-  Notice, PageHeader, StatusChip, SubjectLink, useAction, useAsync, useFocus,
+  Notice, PageHeader, StatusChip, SubjectLink, ValueView, humanizeKey, plainText, useAction, useAsync, useFocus,
 } from "../ui";
 
 type ExportBatch = {
@@ -75,8 +75,16 @@ const ratio = (v: any) => (v == null ? "—" : fmt.pct(Number(v), 2));
 const cpLink = (ref?: string | null) => (ref ? <SubjectLink type="Counterparty" id={ref} /> : <span className="muted">—</span>);
 const dealLink = (ref?: string | null) => (ref ? <SubjectLink type="Application" id={ref} deal={ref} /> : <span className="muted">—</span>);
 
-/** Per-destination record columns. Unknown destinations get a verbatim column per field. */
-function recordColumns(dest: string, sample: any): Col<any>[] {
+/** Generic columns beyond this many fold into one "Other fields" column (never dropped). */
+const MAX_GENERIC_COLS = 13;
+
+/**
+ * Per-destination record columns. A destination with no layout here (REGULATORY — no record type in
+ * the export contract yet) gets one humanised column per field (the union over the batch's records,
+ * raw key in the header title), values through ValueView compact and the sort / filter / CSV basis
+ * through plainText — never JSON. Fields past MAX_GENERIC_COLS read in a final "Other fields" column.
+ */
+function recordColumns(dest: string, records: any[]): Col<any>[] {
   switch (dest) {
     case "ERM":
       return [
@@ -153,17 +161,41 @@ function recordColumns(dest: string, sample: any): Col<any>[] {
         { key: "status", header: "Status", render: (r) => <StatusChip status={r.status} /> },
         { key: "expiryDate", header: "Expiry", nowrap: true, render: (r) => fmt.date(r.expiryDate), value: (r) => r.expiryDate ?? "" },
       ];
-    default:
-      // A destination this screen has no layout for: every field, verbatim (no formatting).
-      return Object.keys(sample || {}).filter((k) => k !== "__row").slice(0, 14).map((k) => ({
-        key: k, header: k,
-        render: (r: any) => {
-          const v = r[k];
-          if (v == null) return <span className="muted">—</span>;
-          return typeof v === "object" ? JSON.stringify(v) : String(v);
-        },
-        value: (r: any) => (r[k] == null ? "" : typeof r[k] === "number" ? r[k] : String(r[k])),
+    case "SYNDICATION":
+      // Export.SyndicationParticipantLine — one statement line per participating lender.
+      return [
+        { key: "applicationRef", header: "Deal", nowrap: true, render: (r) => dealLink(r.applicationRef) },
+        { key: "name", header: "Lender", render: (r) => <>{r.name || "—"}{r.participantRef && <><br /><small className="muted ref">{r.participantRef}</small></>}</> },
+        { key: "role", header: "Role", render: (r) => <StatusChip status={r.role} /> },
+        { key: "commitment", header: "Commitment", align: "right", nowrap: true, render: (r) => money(r.commitment, r.currency), value: (r) => r.commitment ?? 0 },
+        // sharePct is participation in percentage points (DealParticipant.sharePct).
+        { key: "sharePct", header: "Share", align: "right", render: (r) => (r.sharePct != null ? `${plainNumber(r.sharePct)}%` : "—"), value: (r) => r.sharePct ?? 0 },
+        { key: "fundedToDate", header: "Funded to date", align: "right", nowrap: true, render: (r) => money(r.fundedToDate, r.currency), value: (r) => r.fundedToDate ?? 0 },
+        { key: "undrawn", header: "Undrawn", align: "right", nowrap: true, render: (r) => money(r.undrawn, r.currency), value: (r) => r.undrawn ?? 0 },
+        { key: "totalFees", header: "Fees", align: "right", nowrap: true, render: (r) => money(r.totalFees, r.currency), value: (r) => r.totalFees ?? 0 },
+        { key: "currency", header: "Currency" },
+      ];
+    default: {
+      const keys: string[] = [];
+      for (const r of records) for (const k of Object.keys(r || {})) if (k !== "__row" && !keys.includes(k)) keys.push(k);
+      const shown = keys.length > MAX_GENERIC_COLS + 1 ? keys.slice(0, MAX_GENERIC_COLS) : keys;
+      const rest = keys.slice(shown.length);
+      const cols: Col<any>[] = shown.map((k) => ({
+        key: k, header: humanizeKey(k), title: k,
+        align: records.some((r) => typeof r?.[k] === "number") ? "right" as const : undefined,
+        render: (r: any) => <ValueView value={r[k]} compact k={k} />,
+        value: (r: any) => (typeof r[k] === "number" ? r[k] : plainText(r[k], { full: true })),
       }));
+      if (rest.length > 0) {
+        const others = (r: any) => Object.fromEntries(rest.filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
+        cols.push({
+          key: "__other", header: `Other fields (${rest.length})`, title: rest.join(", "),
+          render: (r: any) => <ValueView value={others(r)} compact />,
+          value: (r: any) => plainText(others(r), { full: true }),
+        });
+      }
+      return cols;
+    }
   }
 }
 
@@ -190,7 +222,7 @@ function BatchDetail({ id }: { id: number }) {
               ]} />
               <DataTable
                 id={`exports-records-${b.destination}`}
-                columns={recordColumns(b.destination, records[0])}
+                columns={recordColumns(b.destination, records)}
                 rows={records}
                 rowKey={(r: any) => String(r.__row)}
                 initialPageSize={25}
