@@ -20,7 +20,7 @@ import {
   Select, StatusChip,
   Unchanged, printDocumentFrame, useAction, useAsync, type Col,
 } from "../ui";
-import { CitationList, normalizeCitations } from "../xai";
+import { ProposalCitations } from "./proposal-citations";
 import { PeerBenchmark } from "../PeerBenchmark";
 
 // The segment-specific section builders — rendered from already-computed figures only (no new math).
@@ -220,7 +220,7 @@ function ProposalBody({ reference, deal }: { reference: string; deal: any }) {
                 <DocumentFrame ref={latestFrame} html={latestDoc.html} title={`Credit proposal v${latestDoc.version}`} maxHeight={460} />
                 <details>
                   <summary className="small">Citations (every figure traces to a platform service)</summary>
-                  <CitationList citations={normalizeCitations(latestDoc.citations || {})} />
+                  <ProposalCitations citations={latestDoc.citations || {}} />
                 </details>
               </div>
             )}
