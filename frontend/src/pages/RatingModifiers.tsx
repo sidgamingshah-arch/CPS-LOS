@@ -221,9 +221,11 @@ function ModifierInputs({ inputs, ccy }: { inputs?: Record<string, any> | null; 
   const isSection = (k: string, v: unknown) => k !== "policy" && isObj(v);
   const head = entries.filter(([k, v]) => !isSection(k, v));
   const sections = entries.filter(([k, v]) => isSection(k, v)) as Array<[string, Record<string, any>]>;
-  // A table, a list of strings or the basis sentence drops under its label, full width (Readout block).
-  const isBlock = (k: string, v: unknown) => k === "basis"
-    || (Array.isArray(v) && v.length > 0 && !CHIP_LIST_KEYS.has(k));
+  // A list of strings or the basis sentence drops under its label, full width (Readout block); a list
+  // of parties is a table, which leaves the grid so it scrolls instead of wrapping letter by letter.
+  const isBlock = (k: string, v: unknown): boolean | "table" =>
+    Array.isArray(v) && v.length > 0 && v.some((x) => x != null && typeof x === "object") ? "table"
+      : k === "basis" || (Array.isArray(v) && v.length > 0 && !CHIP_LIST_KEYS.has(k));
   const items = (pairs: Array<[string, any]>): ReadoutItem[] =>
     pairs.filter(([, v]) => v !== undefined)
       .map(([k, v]): ReadoutItem => [<span title={k}>{inputLabel(k)}</span>, modValue(k, v, ccy), isBlock(k, v)]);

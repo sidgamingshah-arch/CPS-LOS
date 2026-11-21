@@ -158,7 +158,7 @@ function Group({ k, v, ccy }: { k: string; v: unknown; ccy?: string }) {
     const tables = e.filter(([, x]) => isTable(x));
     return (
       <Readout keyPrefix={`rollup-${k}`} items={[...scalars, ...tables].map(([kk, x]): ReadoutItem => [
-        <span title={`${k}.${kk}`}>{label(kk)}</span>, value(kk, x, ccy), isTable(x)])} />
+        <span title={`${k}.${kk}`}>{label(kk)}</span>, value(kk, x, ccy), isTable(x) ? "table" : false])} />
     );
   }
   return <>{value(k, v, ccy)}</>;
