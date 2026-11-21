@@ -26,6 +26,11 @@ What this suite proves:
      publishes question.disposedBy (beside adoptedBy), and a human who only discarded is refused at
      confirm (403) while a third human confirms — on both branches (AUTOSCORING origin online,
      BUILT_IN offline), with the rating JSON byte-identical through the discard and the refusal.
+     The bar is a SET per question that no write shrinks: after a discard, a re-suggest refills the
+     same row, and the human who then ADOPTS the refill is refused at confirm (403, the instance stays
+     DRAFT) though the row also carries the discarder; and when a second human DISCARDS the refill, the
+     FIRST discarder — who then types the machine's own value — is refused too. The view publishes the
+     whole set as question.disposers.
   C. THE LABELLED FALLBACK, PER QUESTION. Unmapped (UNMAPPED), not answered (MODULE_NO_ANSWER, with the
      module's own reason), no document (NO_DOCUMENTS), map switched off (MAPPING_DISABLED), module
      refusing (MODULE_REFUSED, e.g. a map onto an engine-computed ratio), module down
@@ -355,6 +360,100 @@ def discard_binds_the_discarder(tag, origin):
     check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the confirm", rating_json(ref) == r_before, "")
 
 
+REFILL_ADOPTER = OFFICER           # adopts ONLY the refilled k1, after DISCARDER discarded it
+FIRST_DISCARDER = "credit.head"    # discards ONLY k2 first, then types the machine's own value into it
+REFILL_DISCARDER = ANALYST         # discards the refilled k2, adopts the rest, never confirms
+CLEAN_CONFIRMER = "cro"            # disposes of nothing on this deal
+
+
+def actors(qq):
+    return {str(a).lower() for a in (qq.get("disposers") or [])}
+
+
+def resuggest_after_discard_binds_every_disposer(tag):
+    """The disposer != confirmer bar is a SET per question, and a re-suggest never shrinks it.
+
+    k1: DISCARDER discards, /model/suggest refills the same row, REFILL_ADOPTER adopts the refill. The
+    row now carries disposedBy=DISCARDER AND adoptedBy=REFILL_ADOPTER; the bar used to keep one actor
+    per key (the discarder), so the adopter confirmed alone (live on 71fe839: 200 CONFIRMED).
+    k2: FIRST_DISCARDER discards, the refill is discarded by REFILL_DISCARDER (whose stamp used to
+    OVERWRITE the first), then FIRST_DISCARDER types the machine's own value and confirms alone (also
+    200 on 71fe839). Discriminating: each refused actor disposed of exactly one question, so their 403
+    can only come from that question's set. The rating of record is whole-JSON identical throughout."""
+    ref = deal(tag)
+    upload_probe(ref)
+    r_before = rating_json(ref)
+    st, sg = suggest(ref)
+    sg = must(st, sg, f"suggest on {tag}")
+    # as_mgmt is mandatory (a discard there blocks confirm for a non-SoD reason), so the two slots are
+    # scored, weighted, optional questions.
+    cands = [k for k in STANDALONE if k != "as_mgmt" and q(sg, k).get("held") is True]
+    if len(cands) < 2:
+        check(f"[{tag}] two non-mandatory recommendations exist (every optional standalone question is "
+              f"recommended, by Auto-scoring or the built-in fallback)", False,
+              {k: q(sg, k).get("recommendationOrigin") for k in STANDALONE})
+        return
+    k1, k2 = cands[0], cands[1]
+    must(*call("POST", f"/risk/api/risk/{ref}/model/discard",
+               {"questionKeys": [k1], "reason": "u5: first recommendation rejected"}, actor=DISCARDER),
+         f"discard {k1} on {tag}")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/discard",
+               {"questionKeys": [k2], "reason": "u5: first recommendation rejected"}, actor=FIRST_DISCARDER),
+         f"discard {k2} on {tag}")
+    st, sg2 = suggest(ref)
+    sg2 = must(st, sg2, f"re-suggest on {tag}")
+    for k, who in ((k1, DISCARDER), (k2, FIRST_DISCARDER)):
+        check(f"[{tag}] non-vacuity: the re-suggest REFILLED {k} — held again, the row still stamped "
+              f"disposedBy {who}, nobody's adoption",
+              q(sg2, k).get("held") is True and q(sg2, k).get("disposedBy") == who
+              and q(sg2, k).get("adoptedBy") is None and bool(q(sg2, k).get("recommendedValue")), q(sg2, k))
+    machine_value = q(sg2, k2).get("recommendedValue")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/adopt", {"questionKeys": [k1]}, actor=REFILL_ADOPTER),
+         f"{REFILL_ADOPTER} adopts the refilled {k1}")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/discard",
+               {"questionKeys": [k2], "reason": "u5: refill rejected"}, actor=REFILL_DISCARDER),
+         f"{REFILL_DISCARDER} discards the refilled {k2}")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/adopt", {"questionKeys": []}, actor=REFILL_DISCARDER),
+         f"adopt the remaining recommendations on {tag}")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/answer",
+               {"answers": [{"questionKey": k2, "value": machine_value}]}, actor=FIRST_DISCARDER),
+         f"{FIRST_DISCARDER} types the machine's own value '{machine_value}' into {k2}")
+    st, view = call("GET", f"/risk/api/risk/{ref}/model")
+    view = must(st, view, f"render {tag}")
+    r1, r2 = q(view, k1), q(view, k2)
+    check(f"[{tag}] {k1} carries BOTH stamps (adoptedBy {REFILL_ADOPTER}, disposedBy {DISCARDER}) and "
+          f"question.disposers names both",
+          r1.get("adoptedBy") == REFILL_ADOPTER and r1.get("disposedBy") == DISCARDER
+          and actors(r1) == {REFILL_ADOPTER, DISCARDER}, r1)
+    check(f"[{tag}] {k2}: disposedBy is the refill's discarder {REFILL_DISCARDER}, yet question.disposers "
+          f"still names the FIRST discarder {FIRST_DISCARDER}; the answer is theirs and HUMAN",
+          r2.get("disposedBy") == REFILL_DISCARDER and r2.get("adoptedBy") is None
+          and actors(r2) == {FIRST_DISCARDER, REFILL_DISCARDER}
+          and r2.get("answerSource") == "HUMAN" and r2.get("answer") == machine_value, r2)
+    check(f"[{tag}] nothing is outstanding, so every confirm below is decided by SoD alone",
+          not (view.get("outstandingRecommendations") or []) and view.get("compositeHeld") is False,
+          view.get("outstandingRecommendations"))
+    st, b = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=REFILL_ADOPTER)
+    check(f"[{tag}] /confirm by the ADOPTER of the refilled {k1} is 403 (forbiddenAutonomy) naming them "
+          f"and {k1} — though the row also carries the discarder",
+          st == 403 and REFILL_ADOPTER in msg(b) and k1 in msg(b) and "disposed of" in msg(b), f"{st} {msg(b)}")
+    st, after = call("GET", f"/risk/api/risk/{ref}/model")
+    check(f"[{tag}] ...and the instance stays DRAFT, unsigned",
+          st == 200 and (after or {}).get("status") == "DRAFT" and (after or {}).get("confirmedBy") is None,
+          f"{st} {(after or {}).get('status')} {(after or {}).get('confirmedBy')}")
+    st, b = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=FIRST_DISCARDER)
+    check(f"[{tag}] /confirm by the FIRST discarder of {k2}, who typed the machine's value after a second "
+          f"human discarded the refill, is 403 naming them and {k2}",
+          st == 403 and FIRST_DISCARDER in msg(b) and k2 in msg(b) and "disposed of" in msg(b), f"{st} {msg(b)}")
+    check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the refused confirms",
+          rating_json(ref) == r_before, "")
+    st, conf = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=CLEAN_CONFIRMER)
+    check(f"[{tag}] a human who disposed of nothing confirms (200)",
+          st == 200 and (conf or {}).get("status") == "CONFIRMED"
+          and (conf or {}).get("confirmedBy") == CLEAN_CONFIRMER, f"{st} {conf}")
+    check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the confirm", rating_json(ref) == r_before, "")
+
+
 # ============================================================================ 0. status
 print("== 0. Auto-scoring status, fixtures and map governance")
 st, status = call("GET", "/risk/api/risk/autoscoring/status")
@@ -489,6 +588,9 @@ if not UP:
 
     print("\n== OFFLINE b. A DISCARD of a BUILT_IN recommendation binds the discarder (question.disposedBy)")
     discard_binds_the_discarder("OffDisc", "BUILT_IN")
+
+    print("\n== OFFLINE c. Re-suggest after a discard: the bar is a SET per question (question.disposers)")
+    resuggest_after_discard_binds_every_disposer("OffRefill")
 
 # ============================================================================ ONLINE
 else:
@@ -688,6 +790,10 @@ else:
     # ------------------------------------------------------------------ 9b. disposedBy
     print("\n== 9b. A DISCARD of an AUTOSCORING recommendation binds the discarder (question.disposedBy)")
     discard_binds_the_discarder("Delta", "AUTOSCORING")
+
+    # ------------------------------------------------------------------ 9c. the disposer set
+    print("\n== 9c. Re-suggest after a discard: the bar is a SET per question (question.disposers)")
+    resuggest_after_discard_binds_every_disposer("Refill")
 
     # ------------------------------------------------------------------ 10. the trail
     print("\n== 10. The trail: truthful attribution, in CPS and in the module")
