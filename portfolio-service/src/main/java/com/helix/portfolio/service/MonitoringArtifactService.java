@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.query.QueryService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient.ArtifactTypeSpec;
 import com.helix.portfolio.client.MonitoringArtifactMasterClient.Section;
@@ -228,7 +229,7 @@ public class MonitoringArtifactService {
         }
         List<String> vendors = masters.vendorKeys();
         if (!vendors.isEmpty() && !vendors.contains(vendorId)) {
-            throw ApiException.badRequest("Vendor '" + vendorId + "' is not in VENDOR_MASTER " + vendors);
+            throw ApiException.badRequest("Vendor '" + vendorId + "' is not in VENDOR_MASTER (" + HumanText.list(vendors) + ")");
         }
         String q = (question == null || question.isBlank())
                 ? "Please provide the stock-audit report for " + safe(a.getSubjectRef()) + "."
@@ -297,7 +298,7 @@ public class MonitoringArtifactService {
         if (roles == null) return;                     // directory outage — fail open (ActorDirectory logs WARN)
         if (roles.stream().noneMatch(allowed::contains)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not " + what
-                    + " (needs one of " + allowed + ", holds " + roles + ") — see the ACTOR_ROLE master");
+                    + " (needs one of " + HumanText.sorted(allowed) + "; holds " + HumanText.sorted(roles) + ") — see the ACTOR_ROLE master");
         }
     }
 

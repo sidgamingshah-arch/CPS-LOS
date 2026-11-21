@@ -2,6 +2,7 @@ package com.helix.portfolio.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -151,6 +152,6 @@ public class DownstreamFeedClient {
                 service, path, cause.getMessage());
         return new ApiException(HttpStatus.BAD_GATEWAY,
                 "%s unavailable reading %s: %s — export refused rather than shipping a short feed"
-                        .formatted(service, path, cause.getMessage()));
+                        .formatted(service, path, UpstreamErrors.reason(service, cause)));
     }
 }
