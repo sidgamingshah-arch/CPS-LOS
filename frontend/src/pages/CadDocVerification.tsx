@@ -3,7 +3,7 @@ import { cad, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
   AsyncState, Button, DataTable, Field, GateButton, GovFlow, HumanBadge, KeyValue, Modal, NavLink, Notice,
-  Panel, Progress, ProvenanceBadge, RefusalNotice, Select, StatusChip, useAction, useAiCapability, useAsync,
+  Panel, Progress, ProvenanceBadge, RefusalNotice, Select, StatusChip, ValueView, humanizeKey, useAction, useAiCapability, useAsync,
   type Tone,
 } from "../ui";
 
@@ -105,7 +105,8 @@ export function VerificationResult({ v, onDecided }: { v: any; onDecided?: () =>
       )}
       {extracted.length > 0 && (
         <Panel title="Extracted fields">
-          <KeyValue items={extracted.map(([k, val]) => [k.replace(/_/g, " "), String(val ?? "—")])} keyPrefix="xf" />
+          {/* §8A: an extracted value may be a list or a record — ValueView, never String() ([object Object]). */}
+          <KeyValue items={extracted.map(([k, val]) => [<span key={k} title={k}>{humanizeKey(k)}</span>, <ValueView key={k} value={val} k={k} />])} keyPrefix="xf" />
         </Panel>
       )}
       {v.sourceExcerpt && (

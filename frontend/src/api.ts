@@ -46,6 +46,93 @@ function fail(status: number, message: string): never {
   throw err;
 }
 
+/* ---- human error messages (contract §8A: no JSON body and no HTML ever reaches an Error message) ----
+   A failed response's body is usually the services' ApiError JSON ({timestamp, status, error, message,
+   details}); its `message` is the human sentence the refusal classifier reads. But a body can also be a
+   Tomcat / Netty / proxy HTML page (an illegal character in the request target → HTML 400, a gateway
+   timeout → HTML 502 / 504), or plain text. None of that may surface as "Unexpected token '<'…" or as a
+   pasted JSON / HTML body: the message names the HTTP status instead. */
+const MARKUP_RE = /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<\/?(div|p|h1|h2|pre|title|center|hr)[\s>]/i;
+const PLAIN_TEXT_MAX = 300;
+
+/** The body parsed as JSON, or `undefined` when it is not JSON (empty → null). */
+function parseJsonBody(text: string): { json: true; data: any } | { json: false } {
+  if (!text) return { json: true, data: null };
+  try { return { json: true, data: JSON.parse(text) }; } catch { return { json: false }; }
+}
+
+/** "The server returned an unexpected response (HTTP 502 Bad Gateway)". */
+function unexpectedResponse(status: number, statusText?: string): string {
+  return `The server returned an unexpected response (HTTP ${status}${statusText ? ` ${statusText}` : ""})`;
+}
+
+/**
+ * A message that quotes an upstream's raw body ('origination-service unavailable: 409 Conflict:
+ * "{"timestamp":…,"message":"Deal is locked"}"') keeps its own words and the upstream's message only:
+ * '… 409 Conflict: Deal is locked'. An embedded HTML page is cut at its first tag.
+ */
+function stripEmbeddedBody(message: string): string {
+  let m = message;
+  const j = m.search(/[{[]\s*"[^"\n]{1,60}"\s*:/);
+  if (j >= 0) {
+    const inner = /"(?:message|detail|error_description)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(m.slice(j));
+    let quoted = "";
+    if (inner) { try { quoted = JSON.parse(`"${inner[1]}"`); } catch { quoted = inner[1]; } }
+    m = `${m.slice(0, j).replace(/[\s:"'(]+$/, "")}${quoted ? `: ${stripEmbeddedBody(quoted)}` : ""}`;
+  }
+  const h = m.search(MARKUP_RE);
+  if (h >= 0) m = m.slice(0, h).replace(/[\s:"'(]+$/, "");
+  return m.trim();
+}
+
+/** The human sentence a parsed error body states: ApiError.message, else detail / title / error. */
+function messageOfBody(data: any): string | undefined {
+  if (typeof data === "string") return data.trim() || undefined;
+  if (!data || typeof data !== "object") return undefined;
+  for (const k of ["message", "detail", "error_description", "title", "error"]) {
+    const v = data[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+/**
+ * The human message for a failed response: the ApiError's own `message` (what the refusal classifier
+ * reads — unchanged), any raw upstream body it quotes reduced to that body's message; a short plain-text
+ * body as is; an HTML page or any other non-JSON body → "The server returned an unexpected response
+ * (HTTP n …)". An empty body or a JSON body with no message → the status text, else "Request failed
+ * (HTTP n)". Never a JSON body, never HTML.
+ */
+export function errorMessageFrom(status: number, statusText: string | undefined, text: string | null | undefined): string {
+  const t = String(text ?? "").trim();
+  const st = String(statusText ?? "").trim();
+  const parsed = parseJsonBody(t);
+  if (parsed.json) {
+    const m = messageOfBody(parsed.data);
+    const clean = m ? stripEmbeddedBody(m) : "";
+    if (clean) return clean;
+  } else if (!MARKUP_RE.test(t) && t.length <= PLAIN_TEXT_MAX && !/^[<{[]/.test(t)) {
+    const clean = stripEmbeddedBody(t);
+    if (clean) return clean;
+  } else {
+    return unexpectedResponse(status, st);
+  }
+  return st || `Request failed (HTTP ${status})`;
+}
+
+/** Read a response: a failure throws the human message with its status; a 2xx that is not JSON throws
+ *  a friendly message rather than a SyntaxError ("Unexpected token '<'…"). */
+async function readJson<T>(res: Response, onFail?: () => void): Promise<T> {
+  const text = await res.text();
+  if (!res.ok) {
+    onFail?.();
+    fail(res.status, errorMessageFrom(res.status, res.statusText, text));
+  }
+  const parsed = parseJsonBody(text);
+  if (!parsed.json) throw new Error(unexpectedResponse(res.status, res.statusText));
+  return parsed.data as T;
+}
+
 async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -57,13 +144,7 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
-    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
-    fail(res.status, data?.message || res.statusText || "Request failed");
-  }
-  return data as T;
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
 }
 
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
@@ -74,13 +155,7 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
   if (actor) headers["X-Actor"] = actor;
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
-    if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized();
-    fail(res.status, data?.message || res.statusText || "Request failed");
-  }
-  return data as T;
+  return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(); });
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
@@ -93,17 +168,11 @@ async function callAnon<T>(path: string, method: Method, body?: unknown): Promis
     method, headers, credentials: "omit",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) fail(res.status, data?.message || res.statusText || "Request failed");
-  return data as T;
+  return readJson<T>(res);
 }
 async function postFormAnon<T>(path: string, form: FormData): Promise<T> {
   const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit" });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) fail(res.status, data?.message || res.statusText || "Request failed");
-  return data as T;
+  return readJson<T>(res);
 }
 
 // ---- authentication ----
@@ -1991,7 +2060,9 @@ async function fetchText(path: string, actor = ""): Promise<string> {
   if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "GET", headers });
   const text = await res.text();
-  if (!res.ok) throw new Error(text || res.statusText || "Print render failed");
+  // The error body is the ApiError JSON (or a proxy's HTML) — its message, with the status attached so
+  // a caller can tell "no proposal yet" (404) from a refusal (403); never the body itself.
+  if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, text) || "Print render failed");
   return text;
 }
 
@@ -2049,7 +2120,7 @@ export const printing = {
       const headers: Record<string, string> = { "X-Actor": actor };
       if (authToken) headers["Authorization"] = "Bearer " + authToken;
       const res = await fetch(GATEWAY + path, { method: "GET", headers });
-      if (!res.ok) throw new Error((await res.text()) || res.statusText || "Download failed");
+      if (!res.ok) fail(res.status, errorMessageFrom(res.status, res.statusText, await res.text()) || "Download failed");
       const blob = await res.blob();
       const cd = res.headers.get("Content-Disposition") || "";
       const m = /filename="?([^"]+)"?/.exec(cd);
@@ -3079,7 +3150,8 @@ export const finExtract = {
     if (actor) headers["X-Actor"] = actor;
     if (authToken) headers["Authorization"] = "Bearer " + authToken;
     const res = await fetch(`${GATEWAY}/origination/api/applications/${ref}/fin-extract/${id}/pages/${page}`, { headers });
-    if (!res.ok) throw new Error(`Source page ${page} unavailable (${res.status})`);
+    // The module's own reason (ApiError.message) when it states one — never its raw body.
+    if (!res.ok) fail(res.status, `Source page ${page} unavailable — ${errorMessageFrom(res.status, res.statusText, await res.text())}`);
     return URL.createObjectURL(await res.blob());
   },
 };

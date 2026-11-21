@@ -4,10 +4,10 @@ import { useApp } from "../app-context";
 import {
   type AskSpec, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState,
   ErrorState, FallbackBadge, GateButton, GovFlow, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel,
-  RefusalNotice, RequireDeal, SimChip, StatusChip, TableScroll, Tabs, useAction, useAsync,
+  RefusalNotice, RequireDeal, SimChip, StatusChip, TableScroll, Tabs, humanizeKey, useAction, useAsync,
 } from "../ui";
 import FinExtractPanel from "./FinExtractPanel";
-import { useSpreadConfirmCheck, type SpreadVersion } from "./spread-confirm";
+import { useSpreadConfirmCheck, versionStatus, type SpreadVersion } from "./spread-confirm";
 
 /**
  * Financial spreading grid (PRD spreading UI). Rows are taxonomy line items, columns are reporting
@@ -73,6 +73,36 @@ const sourceOf = (c: any) =>
  */
 const FINANCIALS_EDITABLE = new Set(["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
 
+/**
+ * What a spread line measures. Every canonical chart line is money; a FINANCIAL_TEMPLATE may add lines
+ * that are not (fin-mfg's INVENTORY_DAYS "Inventory days" = INVENTORY / COGS * 365, a capacity-utilisation
+ * %, a "(x)" multiple). The template line states only key / label / formula, so the unit is read from
+ * those: days, %, a multiple, else money. Money formatting stays for money lines only — a day count
+ * printed as "₹91" (or "₹0") is a wrong figure on screen.
+ */
+type LineUnit = "money" | "days" | "pct" | "ratio";
+function lineUnit(key: string, label?: string | null, formula?: string | null): LineUnit {
+  const k = String(key || "").toUpperCase();
+  const l = String(label || "").toLowerCase();
+  const f = String(formula || "");
+  if (/_DAYS$/.test(k) || /\bdays\b/.test(l) || /\*\s*36[05]\b/.test(f)) return "days";
+  if (/(_PCT|_PERCENT|_PERCENTAGE)$/.test(k) || /%|\bper ?cent/.test(l)) return "pct";
+  if (/(_RATIO|_TURNOVER|_COVERAGE|_COVER|_MULTIPLE|_TIMES)$/.test(k) || /\(x\)|\bratio\b|\bturnover\b|\bcover(age)?\b|\bmultiple\b/.test(l)
+    || /^\s*[A-Z][A-Z0-9_]*\s*\/\s*[A-Z][A-Z0-9_]*\s*$/.test(f)) return "ratio";
+  return "money";
+}
+const UNIT_LABEL: Record<LineUnit, string> = { money: "", days: "days", pct: "%", ratio: "multiple (x)" };
+const dp1 = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+/** A line's figure in its own unit; money through fmt.money in the shown currency. */
+function formatLine(v: number, unit: LineUnit, ccy: string, formula?: string | null): string {
+  if (v == null || Number.isNaN(v)) return "—";
+  if (unit === "days") return `${dp1(v)} days`;
+  if (unit === "ratio") return `${v.toFixed(2)}x`;
+  // A % line holds percentage points unless its formula is a plain fraction (no × 100) of at most 1.
+  if (unit === "pct") return /100/.test(String(formula || "")) || Math.abs(v) > 1 ? `${dp1(v)}%` : fmt.pct(v, 1);
+  return fmt.money(v, ccy);
+}
+
 export default function Spreading() {
   return (
     <div className="grid">
@@ -114,7 +144,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
 
   // Who entered each spread version (the audit trail's SPREAD_VERSION_RECORDED) and the maker ≠
   // checker pre-check on Confirm — one shared check with the Deal Workspace spread card.
-  const { trail, versions, simulated, block: confirmBlock, rule: confirmRule } = useSpreadConfirmCheck(refId, ctx.actor, periods);
+  const { trail, versions, latest: latestVersion, simulated, block: confirmBlock, rule: confirmRule } = useSpreadConfirmCheck(refId, ctx.actor, periods);
 
   // Row order from the first period; union of any extra keys from later periods.
   const rowKeys: string[] = [];
@@ -122,9 +152,21 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     if (!rowKeys.includes(c.taxonomyKey)) rowKeys.push(c.taxonomyKey);
   }));
   const cellOf = (p: any, key: string) => (p.lines || []).find((c: any) => c.taxonomyKey === key);
+  // Template-declared lines (key → label / formula) — the only lines that may be other than money.
+  const templateLines: Record<string, { label?: string; formula?: string }> = {};
+  for (const l of [...(template.data?.extraInputLines || []), ...(template.data?.extraDerivedLines || [])] as any[]) {
+    if (l?.key) templateLines[String(l.key)] = { label: l.label, formula: l.formula };
+  }
   const labelOf = (key: string) => {
-    for (const p of periods) { const c = cellOf(p, key); if (c) return { label: c.label as string, derived: !!c.derived }; }
-    return { label: key, derived: false };
+    const t = templateLines[key];
+    for (const p of periods) {
+      const c = cellOf(p, key);
+      if (c) {
+        return { label: c.label as string, derived: !!c.derived, formula: t?.formula,
+          unit: lineUnit(key, t?.label ?? c.label, t?.formula) };
+      }
+    }
+    return { label: humanizeKey(key), derived: false, formula: t?.formula, unit: lineUnit(key, t?.label, t?.formula) };
   };
   const reloadAll = () => { analysis.reload(); trail.reload(); };
   const dropDraft = (id: number) => setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
@@ -271,8 +313,21 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                     {x.source === "DOC_INTEL" && <FallbackBadge />}
                   </span>
                 ) },
+                { key: "status", header: "Status", nowrap: true,
+                  render: (x) => {
+                    const st = versionStatus(x, latestVersion, a?.spreadConfirmed);
+                    // Context tone: a confirmation an override has since cleared needs a re-confirm (warn).
+                    return <StatusChip status={st} tone={st === "CONFIRMATION CLEARED" ? "warn" : undefined}
+                      title={st === "CONFIRMATION CLEARED" ? "Confirmed, then a figure changed — the spread needs a fresh confirmation" : undefined} />;
+                  },
+                  value: (x) => versionStatus(x, latestVersion, a?.spreadConfirmed) },
                 { key: "maker", header: "Entered by", render: (x) => <span className="ref">{x.maker}</span> },
                 { key: "at", header: "Recorded", nowrap: true, render: (x) => (x.at ? fmt.dateTime(x.at) : "—"), value: (x) => x.at ?? "" },
+                // The checker of the trail's SPREAD_CONFIRMED for this version — "—" when none is recorded.
+                { key: "confirmedBy", header: "Confirmed by", render: (x) => (x.confirmedBy
+                  ? <span title={x.confirmedAt ? `Confirmed ${fmt.dateTime(x.confirmedAt)}` : undefined}><span className="ref">{x.confirmedBy}</span>
+                      {x.confirmedAt && <small className="muted"> · {fmt.dateTime(x.confirmedAt)}</small>}</span>
+                  : <span className="muted">—</span>), value: (x) => x.confirmedBy ?? "" },
               ] as Col<SpreadVersion>[]} />
           )}
         </Panel>
@@ -354,6 +409,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                         <td>
                           {meta.label}
                           {meta.derived && <small className="muted"> · derived</small>}
+                          {meta.unit !== "money" && <small className="muted"> · {UNIT_LABEL[meta.unit]}</small>}
                           <br /><small className="muted mono">{key}</small>
                         </td>
                         {periods.map((p: any) => {
@@ -366,12 +422,22 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                               <Badge kind={c.materialOverride ? "warn" : "info"}>{c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"}</Badge>
                             </div>
                           );
-                          if (c.derived) return <td key={p.periodId} className="num muted nowrap">{fmt.money(shown, shownCcy)}</td>;
+                          // A non-money line (days, %, a multiple) is never restated or given a currency symbol.
+                          const shownLine = meta.unit === "money" ? shown : c.value;
+                          if (c.derived) {
+                            return (
+                              <td key={p.periodId} className="num muted nowrap"
+                                title={meta.formula ? `${meta.label} = ${meta.formula}` : undefined}>
+                                {formatLine(shownLine, meta.unit, shownCcy, meta.formula)}
+                              </td>
+                            );
+                          }
                           // In presentation view, a restated cell is read-only (edits are always native-currency).
                           if (showPres && p.currency !== presCcy) {
                             return (
-                              <td key={p.periodId} className="num nowrap" title={`native ${fmt.moneyFull(c.value, p.currency || "")}`}>
-                                {fmt.money(shown, shownCcy)}{overrideChip}
+                              <td key={p.periodId} className="num nowrap"
+                                title={meta.unit === "money" ? `native ${fmt.moneyFull(c.value, p.currency || "")}` : undefined}>
+                                {formatLine(shownLine, meta.unit, shownCcy, meta.formula)}{overrideChip}
                               </td>
                             );
                           }
@@ -413,7 +479,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
             <Card title="Trends & benchmark flags" right={<DeterministicBadge />}
               sub={presCcy ? `Cross-period trends computed in ${presCcy} (ratios are currency-agnostic).` : undefined}>
               {a?.trends && Object.keys(a.trends).length > 0
-                ? <KeyValue keyPrefix="trend" items={Object.entries(a.trends).map(([k, v]: [string, any]) => [k, fmt.pct(v)])} />
+                ? <KeyValue keyPrefix="trend" items={Object.entries(a.trends).map(([k, v]: [string, any]) => [<span key={k} title={k}>{humanizeKey(k)}</span>, fmt.pct(v)])} />
                 : <p className="muted small">The engine stated no trends for this spread (one period, or no comparable lines).</p>}
               {(a?.benchmarkFlags || []).length > 0 && (
                 <Notice kind="warn" title="Benchmark flags">{a.benchmarkFlags.join(" · ")}</Notice>
@@ -478,7 +544,7 @@ function RatiosTable({ periods }: { periods: any[] }) {
   periods.forEach((p) => Object.keys(p.ratios || {}).forEach((k) => { if (!ratioKeys.includes(k)) ratioKeys.push(k); }));
   if (ratioKeys.length === 0) return <p className="muted small">The engine stated no ratios for this spread.</p>;
   const cols: Col<string>[] = [
-    { key: "ratio", header: "Ratio", render: (k) => <span className="mono">{k}</span>, value: (k) => k },
+    { key: "ratio", header: "Ratio", render: (k) => <>{humanizeKey(k)}<br /><small className="muted mono">{k}</small></>, value: (k) => humanizeKey(k) },
     ...periods.map((p) => ({
       key: `p-${p.periodId}`, header: String(p.label), align: "right" as const, nowrap: true,
       render: (k: string) => { const v = (p.ratios || {})[k]; return v == null ? "—" : fmt.num(v); },

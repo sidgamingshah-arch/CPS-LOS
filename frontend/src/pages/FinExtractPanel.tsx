@@ -27,6 +27,24 @@ function money(v: number | null | undefined, ccy: string | null): string {
 
 const BASES = [{ code: "STANDALONE", label: "Standalone" }, { code: "CONSOLIDATED", label: "Consolidated" }];
 
+/** A long file name shortened in the middle, keeping its extension: "01_Audited_Financ….pdf". */
+function shortFileName(name: string, max = 26): string {
+  const s = String(name ?? "");
+  if (s.length <= max) return s;
+  const dot = s.lastIndexOf(".");
+  const ext = dot > 0 && s.length - dot <= 6 ? s.slice(dot) : "";
+  return `${s.slice(0, Math.max(4, max - ext.length - 1))}…${ext}`;
+}
+/** The Run picker's option: number · status · the shortened file name (fits the field; status never clipped). */
+function runOptionLabel(r: any): string {
+  const status = String(r?.status ?? "").replace(/_/g, " ");
+  return `#${r?.id} · ${status} · ${shortFileName(r?.fileName ?? "", 22)}`;
+}
+/** The selected run in full, as the field hint: number, file name and the spread version it drafted. */
+function runHint(r: any): string {
+  return `#${r?.id} · ${r?.fileName ?? "—"}${r?.spreadVersionNo != null ? ` · drafted spread v${r.spreadVersionNo}` : ""}`;
+}
+
 export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
   refId: string; onAdopted: () => void;
   /** The host's offline fallback action ("Use built-in extraction (offline fallback)"). */
@@ -192,9 +210,11 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
           <Button disabled={files.length === 0 || !available || !enabled} busy={busy} onClick={send}>Send to FinExtract</Button>
         </div>
         {list.length > 1 && (
-          <Field label="Run">
+          // A compact option (run · status · shortened file name) so the status is never clipped off the
+          // end of a long file name; the selected run's full file name and spread version are the hint.
+          <Field label="Run" hint={run ? runHint(run) : undefined}>
             <Select value={String(run?.id ?? "")} onChange={(v) => { setSelected(Number(v)); setAdoptResult(null); setSource(null); }}
-              options={list.map((r) => ({ code: String(r.id), label: `#${r.id} · ${r.fileName} · ${r.status}` }))} />
+              options={list.map((r) => ({ code: String(r.id), label: runOptionLabel(r) }))} />
           </Field>
         )}
       </div>
