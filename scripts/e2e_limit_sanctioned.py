@@ -23,24 +23,43 @@ Asserted:
        - the release refuses no actor (400) and a system principal (403 forbiddenAutonomy);
        - a named human releases every node to ACTIVE (releasedBy recorded, audit.human);
        - the replay is idempotent (0 moved), then utilisation books normally.
+       - EOD revalues a SANCTIONED foreign-currency node (old code skipped every non-ACTIVE node).
   D. The authoritative grade / PD / pricing of record are byte-identical across the whole run.
+  E. FAIL-CLOSED: a private limit-service (OS-assigned port, empty data dir) whose decision-service
+     is unreachable refuses even an APPROVED deal's build with 502 and persists no node.
 
 Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh).
 """
 import copy
 import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
 GW = "http://localhost:8080"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASS, FAIL = 0, 0
 
 
-def call(method, path, body=None, actor="rm.user", timeout=60):
+def free_port():
+    """An OS-assigned free port (never one of the stack's or the built-in modules' fixed ports)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def call(method, path, body=None, actor="rm.user", timeout=60, base=GW):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(GW + path, data=data, method=method)
+    req = urllib.request.Request(base + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     if actor is not None:
         req.add_header("X-Actor", actor)
@@ -423,6 +442,46 @@ check("D: deal A grade / PD / pricing of record byte-identical across decide + b
       figures_of_record(A_REF) == a_fig_before, f"{a_fig_before} -> {figures_of_record(A_REF)}")
 st, after_restore = call("POST", f"/limits/api/limits/build/{A_REF}", actor="credit.ops")
 check("D: a second build of deal A is still the pre-existing 409 (one tree per deal)", st == 409, f"{st}")
+
+# ============================================================ E. fail-closed decision read
+print("\n== E. FAIL-CLOSED: a build whose decision of record cannot be read is 502, nothing persisted ==")
+# A PRIVATE limit-service on an OS-assigned port over an EMPTY data dir, with DECISION_SERVICE_URL
+# pointed at a port that was bound and released (connection refused: a genuine outage, no backdoor).
+# Origination and config stay real, so the ONLY thing missing is the sanction.
+jar = os.path.join(ROOT, "limit-service", "target", "limit-service.jar")
+if not os.path.exists(jar):
+    print(f"  SKIP  need {jar}; fail-closed section skipped (build the stack to enable)")
+else:
+    iso_port, dead_port = free_port(), free_port()
+    iso_dir = tempfile.mkdtemp(prefix="limit-sanctioned-iso-")
+    env = dict(os.environ, SERVER_PORT=str(iso_port), HELIX_DATA_DIR=iso_dir,
+               DECISION_SERVICE_URL=f"http://127.0.0.1:{dead_port}")
+    proc = subprocess.Popen(["java", "-jar", jar], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        base, up = f"http://127.0.0.1:{iso_port}", False
+        for _ in range(120):
+            try:
+                with urllib.request.urlopen(base + "/actuator/health", timeout=2) as r:
+                    if r.status == 200:
+                        up = True
+                        break
+            except Exception:
+                time.sleep(1)
+        check("E: the private limit-service came up (empty book, decision-service unreachable)", up)
+        if up:
+            st, e_tree = call("POST", f"/api/limits/build/{A_REF}", actor="credit.ops", base=base)
+            check("E: building even an APPROVED deal is 502 when its decision of record cannot be read",
+                  st == 502 and "decision-service" in json.dumps(e_tree), f"{st} {e_tree}")
+            st, e_nodes = call("GET", f"/api/limits/by-application?applicationRef={A_REF}", base=base)
+            check("E: ...and no limit node was persisted by the refused build",
+                  st == 200 and e_nodes == [], f"{st} {e_nodes}")
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=30)
+        except Exception:
+            proc.kill()
+        shutil.rmtree(iso_dir, ignore_errors=True)
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
