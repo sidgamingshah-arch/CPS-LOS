@@ -16,8 +16,9 @@ Proves the Wave-2 perfection module end-to-end:
      releases exactly as before — even with an INCOMPLETE perfection case linked to the deal. And the
      CAD CHECKER gate: a deal origination does not hold opens no case (404, nothing saved); complete and
      limit-release need X-Actor (400), a CAD checker role (403 for compliance.officer) and a checker who
-     complied no item (403, maker-checker); limits are released only under an APPROVED credit decision
-     (409 NO_APPROVED_DECISION); a case carrying a pre-fix FALLBACK key cannot complete (409).
+     made no item resolved — complied it, or raised the waiver that waived it (403, maker-checker, 8c);
+     limits are released only under an APPROVED credit decision (409 NO_APPROVED_DECISION); a case
+     carrying a pre-fix FALLBACK key cannot complete (409); a deviation decision needs X-Actor (400).
   8. The CAD checklist is resolved BY PRODUCT x SECURITY (CadService.resolveChecklist), in two
      dimensions whose documents UNION: the product list '<FT>:*' plus, for each security, '<FT>:<SEC>' >
      '*:<SEC>' > LEGACY. A TERM_LOAN x PROPERTY deal gets TERM_LOAN:PROPERTY (mortgage + title items),
@@ -514,6 +515,26 @@ check("...the basis says why: securitySource NONE, security NONE",
 st, err = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="cad.ops")
 check("an unsecured case does NOT complete with nothing complied -> 409 (the human gate holds)",
       st == 409, f"{st} {err}")
+# MAKER != CHECKER covers a WAIVED item too: its maker is whoever RAISED the deviation that waived it. cad.ops
+# (CAD_OPS) raises the waiver on the last item, so its completion is refused on maker-checker — not on a
+# missing role — and lmo.user (CAD_OPS, who complied and raised nothing on this case) completes it.
+un_items = un["items"]
+for it in un_items[:-1]:
+    call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-UNS"}, actor="cad.officer")
+dv = must(*call("POST", f"/decision/api/cad/items/{un_items[-1]['id']}/deviation",
+                {"type": "WAIVER", "reason": "board resolution to follow"}, actor="cad.ops"), "raise a waiver (cad.ops)")
+must(*call("POST", f"/decision/api/cad/deviations/{dv['id']}/decision", {"approve": True, "comment": "L1"},
+           actor="cad.l1"), "waiver L1")
+must(*call("POST", f"/decision/api/cad/deviations/{dv['id']}/decision", {"approve": True, "comment": "L2"},
+           actor="cad.l2"), "waiver L2")
+st, r = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="cad.ops")
+check("the CAD_OPS holder who RAISED the waiver that resolved an item cannot complete the case (403 maker-checker)",
+      st == 403 and "waived" in str(r), f"{st} {r}")
+st, r = raw_call("POST", f"/decision/api/cad/deviations/{dv['id']}/decision", {"approve": True})
+check("a deviation decision with NO X-Actor is 400 (no default 'cad.checker' principal)", st == 400, f"{st} {r}")
+st, r = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="lmo.user")
+check("...a CAD_OPS checker who made none of its items completes it",
+      st == 200 and (r or {}).get("cadCase", {}).get("status") == "COMPLETED", f"{st} {r}")
 
 print("-- 8d. A facility type with no record falls back to LEGACY, labelled --")
 ref_lg, name_lg = new_deal("LEG", "PROJECT_LOAN", "PROPERTY", 400_000_000)

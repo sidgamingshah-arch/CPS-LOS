@@ -197,7 +197,7 @@ public class CadService {
 
     /** Record key of the product-agnostic base documents every CAD case carries. */
     static final String BASE_KEY = "CAD_BASE";
-    /** The pre-product×security record — kept unchanged; the LEGACY / FALLBACK rule names it EXACTLY. */
+    /** The pre-product×security record — kept unchanged; the LEGACY rule names it EXACTLY. */
     static final String LEGACY_KEY = "CORP_TERM_LOAN_SECURED";
     /** Security token for a facility with no collateral at all (deliberately not "UNSECURED": no 'SECURED' substring). */
     static final String NO_SECURITY = "NONE";
@@ -524,14 +524,20 @@ public class CadService {
     }
 
     /**
-     * MAKER ≠ CHECKER: whoever complied a checklist item (its maker) cannot also complete the case or release
-     * its limits. 403 naming the item.
+     * MAKER ≠ CHECKER: whoever made a checklist item resolved — complied it, or raised the deviation that
+     * waived it — cannot also complete the case or release its limits. 403 naming the item.
      */
-    private static void requireNotAComplier(String actor, List<ChecklistItem> all, String what) {
+    private void requireNotAMaker(String actor, Long caseId, List<ChecklistItem> all, String what) {
         for (ChecklistItem i : all) {
             if ("COMPLIED".equals(i.getStatus()) && i.getUpdatedBy() != null && i.getUpdatedBy().equalsIgnoreCase(actor)) {
                 throw ApiException.forbiddenAutonomy("'" + actor + "' complied checklist item '" + i.getDescription()
                         + "' and cannot also " + what + " (maker-checker)");
+            }
+        }
+        for (Deviation d : deviations.findByCadCaseIdOrderByCreatedAtDesc(caseId)) {
+            if ("APPROVED".equals(d.getStatus()) && d.getRaisedBy() != null && d.getRaisedBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("'" + actor + "' raised the " + d.getType() + " that waived"
+                        + " checklist item #" + d.getChecklistItemId() + " and cannot also " + what + " (maker-checker)");
             }
         }
     }
@@ -563,6 +569,7 @@ public class CadService {
 
     @Transactional
     public Deviation raiseDeviation(Long itemId, RaiseDeviationRequest req, String actor) {
+        requireNamedActor(actor, "raise a CAD deviation");
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
         Deviation d = new Deviation();
         d.setCadCaseId(item.getCadCaseId());
@@ -607,6 +614,7 @@ public class CadService {
 
     @Transactional
     public Deviation decideDeviation(Long devId, boolean approve, String comment, String actor) {
+        requireNamedActor(actor, "decide a CAD deviation");
         Deviation d = deviations.findById(devId).orElseThrow(() -> ApiException.notFound("No deviation: " + devId));
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");
@@ -649,7 +657,7 @@ public class CadService {
         CadCase c = getCase(caseId);
         refuseLabelledFallback(c, "complete");
         List<ChecklistItem> all = items.findByCadCaseIdOrderByIdAsc(caseId);
-        requireNotAComplier(actor, all, "complete the case");
+        requireNotAMaker(actor, caseId, all, "complete the case");
         List<ChecklistItem> unresolved = all.stream()
                 .filter(ChecklistItem::isMandatory)
                 .filter(i -> !RESOLVED.contains(i.getStatus()))
@@ -672,7 +680,7 @@ public class CadService {
         if (!"COMPLETED".equals(c.getStatus())) {
             throw ApiException.conflict("Complete the documentation checklist before limit release");
         }
-        requireNotAComplier(actor, items.findByCadCaseIdOrderByIdAsc(caseId), "release its limits");
+        requireNotAMaker(actor, caseId, items.findByCadCaseIdOrderByIdAsc(caseId), "release its limits");
         // Limits are activated for disbursement only under a SANCTION: the deal's credit decision of
         // record must be DECIDED with APPROVE / CONDITIONAL_APPROVE. A completed checklist is
         // documentation, not a sanction — a never-rated deal used to have its limits released here.

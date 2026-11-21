@@ -63,13 +63,13 @@ public class CadController {
 
     @PostMapping("/items/{itemId}/deviation")
     public Deviation raiseDeviation(@PathVariable Long itemId, @Valid @RequestBody RaiseDeviationRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.raiseDeviation(itemId, req, actor);
     }
 
     @PostMapping("/deviations/{devId}/decision")
     public Deviation decideDeviation(@PathVariable Long devId, @Valid @RequestBody DeviationDecisionRequest req,
-                                     @RequestHeader(value = "X-Actor", defaultValue = "cad.checker") String actor) {
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.decideDeviation(devId, req.approve(), req.comment(), actor);
     }
 
