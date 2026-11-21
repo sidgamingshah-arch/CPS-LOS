@@ -129,7 +129,13 @@ public class ConditionPrecedentService {
         }
         String jurisdiction = env.jurisdiction();
         String counterpartyType = counterpartyType(env);
-        List<MasterRecordDto> cpMasters = upstream.masters("CP_MASTER");
+        // FAIL CLOSED on an unreadable configuration, BEFORE anything is written. The fail-soft
+        // masters() answered [] on any config-service failure, and the loop below then stamped
+        // CP_NO_TEMPLATE ("No CP_MASTER template declares a condition") for every facility of the
+        // deal — a finding about the configuration recorded during an outage of the service that
+        // holds it. An outage is now a 502 naming config-service: nothing seeded, nothing stamped,
+        // and the seed can simply be re-run once the configuration is readable.
+        List<MasterRecordDto> cpMasters = upstream.mastersStrict("CP_MASTER");
         List<ConditionPrecedent> seeded = new ArrayList<>();
         for (FacilityViewDto f : env.facilities() == null ? List.<FacilityViewDto>of() : env.facilities()) {
             List<ConditionPrecedent> existing = repo.findByApplicationReferenceAndFacilityRefOrderByIdAsc(
@@ -272,6 +278,10 @@ public class ConditionPrecedentService {
      * <p>This is the read that lets a reviewer see WHY a register holds what it holds. A register
      * that silently differs from the template a screen displays is the two-answers defect again,
      * one layer up, so the trace is part of the answer rather than a log line.</p>
+     *
+     * <p>An unreadable {@code CP_MASTER} is a {@code 502} naming config-service, never resolution
+     * {@code NONE}: "no template declares a condition for this facility type" is a statement about
+     * the configuration, and during an outage nobody has read the configuration.</p>
      */
     @Transactional(readOnly = true)
     public CpConfigResolution configFor(String applicationReference, String facilityRef) {
@@ -279,6 +289,12 @@ public class ConditionPrecedentService {
         if (env == null) {
             throw ApiException.notFound("No deal envelope for " + applicationReference);
         }
+        return resolve(applicationReference, env, facilityRef, upstream.mastersStrict("CP_MASTER"));
+    }
+
+    /** The resolution itself, over an envelope and a CP_MASTER list the caller has already read. */
+    private CpConfigResolution resolve(String applicationReference, DealEnvelopeDto env,
+                                       String facilityRef, List<MasterRecordDto> cpMasters) {
         FacilityViewDto facility = null;
         for (FacilityViewDto f : env.facilities() == null ? List.<FacilityViewDto>of() : env.facilities()) {
             if (f.reference() != null && f.reference().equals(facilityRef)) facility = f;
@@ -287,8 +303,7 @@ public class ConditionPrecedentService {
             throw ApiException.notFound("No facility " + facilityRef + " on " + applicationReference);
         }
         String counterpartyType = counterpartyType(env);
-        MasterRecordDto pack = pickPack(upstream.masters("CP_MASTER"), facility.facilityType(),
-                env.jurisdiction());
+        MasterRecordDto pack = pickPack(cpMasters, facility.facilityType(), env.jurisdiction());
         if (pack == null) {
             return new CpConfigResolution(facilityRef, facility.facilityType(), counterpartyType,
                     env.jurisdiction(), null, null, "NONE", "EMPTY", 0, 0, List.of());
@@ -760,13 +775,37 @@ public class ConditionPrecedentService {
      * which for two of the three is factually false about the shape in front of it.
      *
      * <p>Resolution needs the deal envelope and the master list, so it is attempted ONLY on the
-     * empty-register path and never on the normal one, and a failure to reach either falls back to
-     * the generic reason rather than turning a gate READ into an upstream error.</p>
+     * empty-register path and never on the normal one, and a failure to reach either never turns a
+     * gate READ into an upstream error. The two failures are NOT treated alike, though. An
+     * unreadable {@code CP_MASTER} is its own fourth reason, {@code CONFIG_UNAVAILABLE}: classifying
+     * "which kind of empty" IS reading the configuration, so during a config-service outage every
+     * one of the three answers above would be a guess — and "no template" is the guess that sends a
+     * desk to author a template that already exists. A failure to read the deal envelope (or to
+     * resolve the facility on it) keeps the generic unseeded reason, as before.</p>
      */
     private CpBlocker emptyRegisterBlocker(String applicationReference, String facilityRef) {
+        DealEnvelopeDto env;
+        try {
+            env = upstream.envelope(applicationReference);
+        } catch (RuntimeException e) {
+            log.warn("CP gate could not read the deal envelope for {}/{} ({}); reporting the generic "
+                    + "unseeded reason", applicationReference, facilityRef, e.toString());
+            return notSeededBlocker();
+        }
+        if (env == null) {
+            return notSeededBlocker();
+        }
+        List<MasterRecordDto> cpMasters;
+        try {
+            cpMasters = upstream.mastersStrict("CP_MASTER");
+        } catch (RuntimeException e) {
+            log.warn("CP gate could not read CP_MASTER for {}/{} ({}); reporting CONFIG_UNAVAILABLE",
+                    applicationReference, facilityRef, e.toString());
+            return configUnavailableBlocker();
+        }
         CpConfigResolution r;
         try {
-            r = configFor(applicationReference, facilityRef);
+            r = resolve(applicationReference, env, facilityRef, cpMasters);
         } catch (RuntimeException e) {
             log.warn("CP gate could not resolve the template for {}/{} ({}); reporting the generic "
                     + "unseeded reason", applicationReference, facilityRef, e.toString());
@@ -798,6 +837,21 @@ public class ConditionPrecedentService {
                     + "and then seed.");
         }
         return notSeededBlocker();
+    }
+
+    /**
+     * The configuration that would say which kind of empty this is could not be read. Drawdown stays
+     * blocked (the register is empty either way); the remedy is to restore config-service and look
+     * again, not to author or seed anything on the strength of an answer nobody read.
+     */
+    private static CpBlocker configUnavailableBlocker() {
+        return new CpBlocker("CONFIG_UNAVAILABLE",
+                "CP configuration unavailable (config-service unreachable)",
+                "This facility's condition-precedent register is empty, and the CP_MASTER "
+                + "configuration that would say why could not be read from config-service, so the "
+                + "pre-disbursement gate cannot be evidenced and the cause cannot be stated. This is "
+                + "not a finding that no template exists: restore config-service, then re-check the "
+                + "gate or seed the register.");
     }
 
     /** The register really has not been seeded, and seeding it really is the remedy. */

@@ -139,7 +139,13 @@ public class UpstreamClient {
         }
     }
 
-    /** Active master records of a type (e.g. CHECKLIST_MASTER) from config-service. */
+    /**
+     * Active master records of a type (e.g. CHECKLIST_MASTER) from config-service. FAIL-SOFT: any
+     * failure logs and answers an empty list, so a caller cannot tell "config-service is down" from
+     * "no record of this type exists". Callers for which that difference changes the outcome — an
+     * empty template list that would be recorded as a finding about the configuration — use
+     * {@link #mastersStrict(String)} instead.
+     */
     public List<MasterRecordDto> masters(String type) {
         try {
             MasterRecordDto[] arr = config.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
@@ -148,6 +154,28 @@ public class UpstreamClient {
             log.warn("config masters {} unavailable ({})", type, e.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * Active master records of a type, FAIL-CLOSED: an unreachable or failing config-service is a
+     * {@code 502 BAD_GATEWAY} naming config-service, never an empty list. An empty list from this
+     * method therefore always means config-service answered and holds no record of the type.
+     *
+     * <p>Why both exist: {@link #masters(String)}'s empty answer during an outage reads, to a caller
+     * that records what it found, as a statement about the configuration. CP seeding did exactly that
+     * — it stamped CP_NO_TEMPLATE ("No CP_MASTER template declares a condition") for every facility
+     * of a deal while config-service was merely down, a false finding in an append-only trail.</p>
+     */
+    public List<MasterRecordDto> mastersStrict(String type) {
+        MasterRecordDto[] arr;
+        try {
+            arr = config.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);
+        } catch (Exception e) {
+            log.warn("config masters {} unavailable ({}) — failing closed", type, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "config-service unavailable for " + type + " masters: " + e.getMessage());
+        }
+        return arr == null ? List.of() : List.of(arr);
     }
 
     /** A single active master record carrying its version (for pinning). */

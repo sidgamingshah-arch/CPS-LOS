@@ -83,6 +83,8 @@ public class AnnexureService {
         a.setSubjectRef(subjectRef == null ? null : subjectRef.trim());
         a.setTitle(title == null || title.isBlank() ? annexureType.trim() : title.trim());
         a.setSections(materialiseSections(spec.sections()));
+        // No entry for any section: an untouched template section's provenance is NOT STATED.
+        a.setSectionProvenance(new LinkedHashMap<>());
         a.setTypeVersion(spec.version());
         a.setAdvisory(true);
         a.setStatus(AnnexureStatus.DRAFT);
@@ -102,6 +104,17 @@ public class AnnexureService {
      * first (and always wins); when {@code aiDraft} is true the governed LLM boundary drafts prose
      * for any still-empty section (advisory, grounded in the deal envelope + authoritative rating,
      * quoting figures verbatim). Only the author may edit; sections lock after submission.
+     *
+     * <p><b>Per-section provenance</b> ({@link Annexure#getSectionProvenance()}) follows what each
+     * section's content actually became on this call, not what the request carried. The screen posts
+     * EVERY section on every save, and again on the draft call, so "the key was in the request" is
+     * not "the author wrote it": stamping on presence would re-attribute an untouched AI-drafted
+     * section to the author on the next whole-form save, putting a model's text under a human's name.
+     * So an entry moves only when the content CHANGES (compared whitespace-normalised): a changed,
+     * non-empty section becomes AUTHOR (over an AI entry too — the author has rewritten it); a section
+     * cleared to empty loses its entry, since there is no longer any text to attribute; an unchanged
+     * section keeps whatever entry it had. A section a model fills becomes AI. The audit stamps below
+     * are unchanged.</p>
      */
     @Transactional
     public Annexure updateSections(String ref, Map<String, Object> sectionUpdates, boolean aiDraft,
@@ -111,12 +124,29 @@ public class AnnexureService {
         if (a.getStatus() != AnnexureStatus.DRAFT) {
             throw ApiException.conflict("Annexure " + ref + " is " + a.getStatus() + " — sections are locked");
         }
-        Map<String, Object> merged = a.getSections() == null
-                ? new LinkedHashMap<>() : new LinkedHashMap<>(a.getSections());
+        Map<String, Object> stored = a.getSections() == null ? Map.of() : a.getSections();
+        Map<String, Object> merged = new LinkedHashMap<>(stored);
+        // Copied, never mutated in place: a NULL column (a pre-V99.5 annexure) reads back as an
+        // immutable empty map from the converter.
+        Map<String, Object> provenance = a.getSectionProvenance() == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(a.getSectionProvenance());
+        String at = Instant.now().toString();
 
         // 1) explicit author edits (human accountable) — always win over any AI draft.
         boolean humanEdited = false;
         if (sectionUpdates != null && !sectionUpdates.isEmpty()) {
+            for (Map.Entry<String, Object> u : sectionUpdates.entrySet()) {
+                String before = normalised(contentOf(stored.get(u.getKey())));
+                String after = normalised(contentOf(u.getValue()));
+                if (before.equals(after)) {
+                    continue;   // re-posted unchanged by a whole-form save — not an edit
+                }
+                if (after.isEmpty()) {
+                    provenance.remove(u.getKey());   // cleared: nothing left to attribute
+                } else {
+                    provenance.put(u.getKey(), authorEntry(actor, at));
+                }
+            }
             merged.putAll(sectionUpdates);
             humanEdited = true;
         }
@@ -124,10 +154,11 @@ public class AnnexureService {
         // 2) optional advisory AI draft for still-empty sections, at the governed LLM boundary.
         List<String> aiSections = new ArrayList<>();
         if (aiDraft) {
-            aiSections = draftEmptySections(a, merged, hint);
+            aiSections = draftEmptySections(a, merged, hint, provenance, at);
         }
 
         a.setSections(merged);
+        a.setSectionProvenance(provenance);
         Annexure saved = repo.save(a);
 
         if (humanEdited) {
@@ -137,8 +168,8 @@ public class AnnexureService {
         if (!aiSections.isEmpty()) {
             // ATTRIBUTION: this stamp stays audit.ai, and that is provable rather than assumed.
             // aiSections is non-empty ONLY if draftEmptySections added a key, which requires
-            // llm.enabled() (it returns immediately otherwise) AND a non-blank llmDraft return, which
-            // is `r.usable() ? r.text().strip() : null`. There is no deterministic fallback that can
+            // llm.enabled() (it returns immediately otherwise) AND a usable, non-blank llmDraft result
+            // (`r.usable() ? r.text().strip() : null`). There is no deterministic fallback that can
             // populate the list, so the event cannot exist unless a model genuinely answered: on the
             // shipped default (provider 'none') no ANNEXURE_AI_DRAFTED event is written at all.
             audit.ai("cam-annexure", "ANNEXURE_AI_DRAFTED", SUBJECT, ref,
@@ -244,9 +275,12 @@ public class AnnexureService {
      * Advisory AI draft of the still-empty sections, at the governed {@link LlmClient} boundary.
      * Grounded in the deal envelope + the authoritative rating; the model quotes figures verbatim
      * and invents nothing. Fail-soft: provider 'none' (default) / any error / no subject leaves the
-     * sections untouched. Returns the keys the model actually drafted (for the audit trail).
+     * sections untouched. Returns the keys the model actually drafted (for the audit trail), and
+     * stamps exactly those keys' provenance AI — the same observation the audit stamp rests on, so
+     * the per-section record and the trail cannot disagree about which sections a model wrote.
      */
-    private List<String> draftEmptySections(Annexure a, Map<String, Object> sections, String hint) {
+    private List<String> draftEmptySections(Annexure a, Map<String, Object> sections, String hint,
+                                            Map<String, Object> provenance, String at) {
         List<String> drafted = new ArrayList<>();
         if (!llm.enabled()) {
             return drafted;   // no external model wired — fail-soft, no upstream grounding calls
@@ -260,19 +294,27 @@ public class AnnexureService {
                 continue;   // never overwrite existing (author) content
             }
             String title = String.valueOf(cell.getOrDefault("title", key));
-            String draft = llmDraft(a.getAnnexureType(), title, grounding, hint, a.getSubjectRef());
+            LlmResult r = llmDraft(a.getAnnexureType(), title, grounding, hint, a.getSubjectRef());
+            String draft = r.usable() ? r.text().strip() : null;
             if (draft == null || draft.isBlank()) {
                 continue;   // fail-soft — leave the section empty for the author
             }
             cell.put("content", draft);
             e.setValue(cell);
             drafted.add(key);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("source", "AI");
+            entry.put("llmDrafted", true);
+            entry.put("by", "ai:cam-annexure");
+            entry.put("model", r.model());
+            entry.put("at", at);
+            provenance.put(key, entry);
         }
         return drafted;
     }
 
-    private String llmDraft(String annexureType, String sectionTitle, String grounding, String hint,
-                            String subjectRef) {
+    private LlmResult llmDraft(String annexureType, String sectionTitle, String grounding, String hint,
+                               String subjectRef) {
         String system = "You are drafting an ADVISORY '" + sectionTitle + "' section of a '" + annexureType
                 + "' annexure to a wholesale-credit appraisal memorandum. Write grounded, professional prose "
                 + "using ONLY the facts provided. Never invent or alter any figure, ratio, grade, PD or amount — "
@@ -284,8 +326,31 @@ public class AnnexureService {
         if (hint != null && !hint.isBlank()) {
             user.append("\nAuthor hint: ").append(hint);
         }
-        LlmResult r = safeComplete(LlmRequest.of("annexure", system, user.toString(), subjectRef));
-        return r.usable() ? r.text().strip() : null;
+        return safeComplete(LlmRequest.of("annexure", system, user.toString(), subjectRef));
+    }
+
+    /** An author-provenance entry for a section whose content the author changed on this call. */
+    private static Map<String, Object> authorEntry(String actor, String at) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("source", "AUTHOR");
+        entry.put("llmDrafted", false);
+        entry.put("by", actor);
+        entry.put("at", at);
+        return entry;
+    }
+
+    /** A section's text, from a {@code {title, content}} cell or a bare string; "" when absent. */
+    private static String contentOf(Object value) {
+        if (value instanceof Map<?, ?> m) {
+            Object c = m.get("content");
+            return c == null ? "" : String.valueOf(c);
+        }
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    /** Whitespace-normalised for the "did the content change" test: trimmed, runs collapsed. */
+    private static String normalised(String s) {
+        return s == null ? "" : s.strip().replaceAll("\\s+", " ");
     }
 
     private LlmResult safeComplete(LlmRequest req) {
