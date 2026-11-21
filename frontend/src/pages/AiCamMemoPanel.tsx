@@ -5,8 +5,9 @@ import { sameActor } from "../authz";
 import {
   Button, Card, DataTable, DegradedNotice, DeterministicBadge, ErrorState, FallbackBadge, GateButton, GovSplit,
   HumanBadge, KeyValue, LoadingState, MarkdownView, ModuleFlow, ModuleStatus, NavLink, Notice, ProvenanceBadge,
-  RefusalNotice, RichText, Select, StatusChip, useAction, useAiCapability, useAsync,
+  RefusalNotice, RichText, Select, StatusChip, shortId, useAction, useAiCapability, useAsync,
 } from "../ui";
+import { CommentarySources } from "./commentary-sources";
 
 /**
  * Draft memo with AI CAM — a CPS module, part of Proposal Commentary, its one host (contract §4.1;
@@ -140,8 +141,8 @@ export default function AiCamMemoPanel({ refId, onChanged }: { refId: string; on
               <div className="row">
                 <StatusChip status={memo.status} />
                 <span className="ref">memo #{memo.id}</span>
-                <span className="muted small">module run {memo.moduleRunId}</span>
-                <span className="muted small">package <span className="ref">{String(memo.packageSha256 || "").slice(0, 12)}</span></span>
+                <span className="muted small">module run <span className="mono" title={String(memo.moduleRunId ?? "")}>{memo.moduleRunId ? shortId(String(memo.moduleRunId)) : "—"}</span></span>
+                <span className="muted small">package <span className="ref" title={String(memo.packageSha256 ?? "")}>{memo.packageSha256 ? shortId(String(memo.packageSha256)) : "—"}</span></span>
                 <span className="muted small">requested by {memo.requestedBy}</span>
                 {memo.packageCurrent === false && <StatusChip status="STALE" label="STALE · FIGURES CHANGED" />}
               </div>
@@ -197,6 +198,8 @@ export default function AiCamMemoPanel({ refId, onChanged }: { refId: string; on
                       <div className="stack">
                         <MarkdownView md={n.narrative} />
                         {n.tablesWithheld > 0 && <span className="muted small">{n.tablesWithheld} table(s) withheld — CPS renders figures from its figures of record.</span>}
+                        {/* The module's own provenance for this section, as one sentence (ids behind Technical detail). */}
+                        {n.sources && Object.keys(n.sources).length > 0 && <CommentarySources sources={n.sources} />}
                         {(n.figureCheck?.flagged || []).length > 0 && (
                           <div>
                             <span className="muted small">Figures not in the CPS figures package (matched = present in the package; attribution not verified):</span>
@@ -207,7 +210,7 @@ export default function AiCamMemoPanel({ refId, onChanged }: { refId: string; on
                         )}
                       </div>
                     }
-                    authLabel={"CPS figures package · " + String(n.packageSha256 || "").slice(0, 12)}
+                    authLabel={"CPS figures package · " + (n.packageSha256 ? shortId(String(n.packageSha256)) : "—")}
                     authBadgeLabel="CPS FIGURES · DETERMINISTIC" unchangedLabel="OF RECORD · UNCHANGED"
                     auth={pkg.error
                       ? <DegradedNotice source="CPS figures package" error={pkg.error}>the figures are not shown</DegradedNotice>

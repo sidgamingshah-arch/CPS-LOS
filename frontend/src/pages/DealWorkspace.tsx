@@ -27,6 +27,9 @@ import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { PerFacilityTable, capitalTraceItems } from "./engine-trace";
+import { ProposalCitations } from "./proposal-citations";
+import { ratioLabel, ratioValue } from "./ratio-format";
 import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
 import { useSpreadConfirmCheck } from "./spread-confirm";
 import {
@@ -61,19 +64,6 @@ const demoPeriods = (currency: string) => ({
  */
 const CAPITAL_EXPLANATION_IS_MODEL_DRAFTED = false;
 
-/** Human label for a camelCase trace key (keeps acronyms like RWA/EAD/CRM intact). */
-function labelizeKey(k: string): string {
-  return k.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()
-    .replace(/^./, (c) => c.toUpperCase());
-}
-function formatTraceValue(v: any): string {
-  if (v === null || v === undefined || v === "") return "—";
-  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : String(v);
-  if (typeof v === "boolean") return v ? "yes" : "no";
-  if (Array.isArray(v)) return v.length ? v.map(formatTraceValue).join(", ") : "—";
-  if (typeof v === "object") return Object.entries(v).map(([k, vv]) => `${k}: ${formatTraceValue(vv)}`).join("  ·  ");
-  return String(v);
-}
 const str = (v: unknown) => String(v ?? "").trim();
 
 /** A read where 404 means "none yet" — resolved as null; every other failure still surfaces. */
@@ -991,12 +981,12 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
               </div>
               <div>
                 <h4>Ratios &amp; trends</h4>
-                <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [k,
-                  k.includes("MARGIN") || k.includes("ROE") || k.includes("RETURN") ? fmt.pct(v as number, 1) : fmt.num(v as number, 2)])} />
+                <KeyValue keyPrefix="ratio" items={Object.entries(latest.ratios || {}).map(([k, v]: any) => [
+                  <span title={k}>{ratioLabel(k)}</span>, <span className="num">{ratioValue(k, v)}</span>])} />
                 {an.trends && Object.keys(an.trends).length > 0 && (
                   <>
                     <h4 className="mt-12">YoY</h4>
-                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [k, fmt.pct(v as number, 1)])} />
+                    <KeyValue keyPrefix="yoy" items={Object.entries(an.trends).map(([k, v]: any) => [<span title={k}>{ratioLabel(k)}</span>, fmt.pct(v as number, 1)])} />
                   </>
                 )}
               </div>
@@ -1142,8 +1132,14 @@ function CapitalCard({ reference, deal, rating, capital, onChange }: { reference
           <div>
             <h4>Computation trace</h4>
             {Object.keys(capital.trace || {}).length === 0 ? <div className="muted">No trace available.</div>
-              : <KeyValue keyPrefix="trace" items={Object.entries(capital.trace || {}).map(([k, v]) => [labelizeKey(k), <span className="mono">{formatTraceValue(v)}</span>])} />}
+              : <KeyValue keyPrefix="trace" items={capitalTraceItems(capital.trace, ccy)} />}
           </div>
+        </div>
+      )}
+      {capital && Array.isArray(capital.trace?.perFacility) && capital.trace.perFacility.length > 0 && (
+        <div className="mt-12">
+          <h4>Per facility</h4>
+          <PerFacilityTable rows={capital.trace.perFacility} ccy={ccy} />
         </div>
       )}
     </Card>
@@ -1527,7 +1523,7 @@ function ProposalCard({ reference, deal }: { reference: string; deal: any }) {
             {Object.keys(x.citations || {}).length > 0 && (
               <div>
                 <div className="small muted">Citations</div>
-                <KeyValue keyPrefix="cite" items={Object.entries(x.citations || {}).map(([k, v]) => [<span className="mono">{k}</span>, String(v)])} />
+                <ProposalCitations citations={x.citations} />
               </div>
             )}
           </div>

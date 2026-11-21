@@ -213,6 +213,7 @@ function SidePane({ row, side }: { row: DiffRow; side: "old" | "new" }) {
         <span className="cmp-pane-title">{row.section}</span>
         <StatusChip status={row.changeType} />
       </div>
+      {/* ui-contract-allow no-raw-json: oldValue / newValue are always document PROSE — a proposal section's markdown body or a clause's text (DocComparisonService.parseProposalSections / parseDocumentSections, String values only) — so the pre keeps its line breaks, never a serialised object */}
       <pre className="cmp-body">{value || <span className="muted">— (absent)</span>}</pre>
     </div>
   );

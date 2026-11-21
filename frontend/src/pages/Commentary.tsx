@@ -16,10 +16,10 @@ import { sameActor, sodReason } from "../authz";
 import {
   Button, Card, EmptyState, ErrorState, FallbackBadge, Field, GateButton, HumanBadge, KeyValue, LoadingState,
   NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, RichText, Select, StatusChip,
-  humanize, useAction, useAiCapability, useAsync,
+  humanize, useAction, useAiCapability, useAsync, useDeal,
 } from "../ui";
 import AiCamMemoPanel from "./AiCamMemoPanel";
-import { CitationList, normalizeCitations } from "../xai";
+import { CommentarySources } from "./commentary-sources";
 
 // ── types ──────────────────────────────────────────────────────────────────
 
@@ -65,6 +65,7 @@ const RULE = "REVIEWER ≠ DRAFTER";
 
 function CommentaryEntry({ entry, onReload }: { entry: ProposalCommentary; onReload: () => void }) {
   const { actor } = useApp();
+  const { deal } = useDeal();
   const { run, busy, refusal, refusalKind } = useAction();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(entry.narrative);
@@ -104,7 +105,7 @@ function CommentaryEntry({ entry, onReload }: { entry: ProposalCommentary; onRel
         <KeyValue items={[["Confidence", fmt.pct(entry.confidence, 0)]]} />
         <details open>
           <summary className="muted small">Sources</summary>
-          <CitationList citations={normalizeCitations(entry.sources)} empty="No sources cited for this draft." />
+          <CommentarySources sources={entry.sources} ccy={deal?.currency ?? undefined} empty="No sources cited for this draft." />
         </details>
 
         {entry.status === "DRAFT" && !editing && (

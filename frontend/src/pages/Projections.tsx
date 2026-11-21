@@ -186,7 +186,8 @@ function BaseTab({ dealRef, deal, viewQ }: { dealRef: string; deal: any; viewQ: 
         {sens && (
           <div className="mt-12">
             <div className="small muted mb-8">
-              <span className="ref">{sens.driver}</span> {fmt.num(sens.baseValue, 3)} → {fmt.num(sens.flexedValue, 3)}
+              <span title={sens.driver}>{(view.drivers ?? []).find((d: any) => d.key === sens.driver)?.label ?? sens.driver}</span>{" "}
+              {fmt.num(sens.baseValue, 3)} → {fmt.num(sens.flexedValue, 3)}
             </div>
             <StatGrid>
               <Stat label="Base final DSCR" value={gridNum(sens.baseFinalDscr)} />

@@ -9,7 +9,7 @@
  * an authority tier by the engine (size + hurdle breach), and decided by one or two OTHER humans
  * (proposer ≠ approver, L1 ≠ L2 — server-enforced; the GateButtons only pre-check it).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { risk, optimiser, config, peers, fmt } from "../api";
 import { useApp } from "../app-context";
 import { authorityLabel, sameActor, sodReason } from "../authz";
@@ -17,8 +17,9 @@ import {
   Badge, Button, Card, Col, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, Field,
   GateButton, GovFlow, GovSplit, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader,
   Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Stat, StatGrid, StatusChip, Unchanged, useAction,
-  useAiCapability, useAsync, useFocus,
+  ValueView, formatScalar, humanizeKey, useAiCapability, useAsync, useFocus,
 } from "../ui";
+import { FtpSentence } from "./engine-trace";
 import { PeerBenchmark } from "../PeerBenchmark";
 
 interface PricingException {
@@ -86,21 +87,43 @@ const PRESET_CONSERVATIVE: OptimiserForm = { targetRaroc: "17", rateCap: "12", f
 const OPTIMISER_OFF = "AI capability pricing-optimiser is switched off — see AI Governance";
 const EXCEPTION_OFF = "AI capability pricing-exception is switched off — see AI Governance";
 
-/** A scenario-breakdown value, formatted by what the key names (rates/PD/LGD as %, money in the deal currency). */
-function breakdownValue(k: string, v: unknown, ccy?: string): string {
-  if (v !== null && typeof v === "object") {
-    const o = v as Record<string, unknown>;
-    if (k === "ftp" && typeof o.ftp === "number") {
-      return `${fmt.pct(o.ftp)} · ${o.source ?? ""}` + (o.behaviourType ? ` · ${o.behaviourType} ${o.behaviouralMonths}m` : "");
-    }
-    return Object.entries(o).map(([kk, vv]) => `${kk}: ${vv}`).join(" · ");
-  }
+/**
+ * The optimiser scenario breakdown (PricingOptimiser.compute), key by key: its label and how to read
+ * the value. In the optimiser `costOfFunds` and `opex` are AMOUNTS (they are subtracted from income),
+ * unlike the pricing engine's cost-of-funds rate.
+ */
+const BREAKDOWN: Record<string, { label: string; kind: "pct" | "money" | "bps" | "text" }> = {
+  pd: { label: "PD", kind: "pct" },
+  lgd: { label: "LGD", kind: "pct" },
+  lgdAfterCollateral: { label: "LGD after collateral", kind: "pct" },
+  ead: { label: "EAD", kind: "money" },
+  expectedLoss: { label: "Expected loss", kind: "money" },
+  capitalCharge: { label: "Capital charge", kind: "money" },
+  costOfFunds: { label: "Cost of funds", kind: "money" },
+  ftp: { label: "FTP", kind: "text" },
+  opex: { label: "Opex", kind: "money" },
+  rate: { label: "Rate", kind: "pct" },
+  feeBps: { label: "Fee", kind: "bps" },
+  feeIncome: { label: "Fee income", kind: "money" },
+  interestIncome: { label: "Interest income", kind: "money" },
+  totalIncome: { label: "Total income", kind: "money" },
+  raroc: { label: "RAROC", kind: "pct" },
+  llmModel: { label: "Narrative drafted by", kind: "text" },
+};
+const breakdownLabel = (k: string) => BREAKDOWN[k]?.label ?? humanizeKey(k);
+
+/** A scenario-breakdown value, formatted by what the key names; an object never reads 'k: [object Object]'. */
+function breakdownValue(k: string, v: unknown, ccy?: string): ReactNode {
+  if (v === null || v === undefined || v === "") return <span className="muted">—</span>;
+  if (k === "ftp") return <FtpSentence ftp={v} />;
+  if (typeof v === "object") return <ValueView value={v} k={k} />;
+  const kind = BREAKDOWN[k]?.kind;
   if (typeof v === "number") {
-    if (["rate", "raroc", "pd", "lgd"].includes(k)) return fmt.pct(v);
-    if (["ead", "expectedLoss", "capitalCharge"].includes(k)) return ccy ? fmt.money(v, ccy) : fmt.num(v, 0);
-    return String(v);
+    if (kind === "pct") return <span className="num">{fmt.pct(v)}</span>;
+    if (kind === "money") return <span className="num" title={fmt.moneyFull(v, ccy ?? "").trim()}>{fmt.money(v, ccy)}</span>;
+    if (kind === "bps") return <span className="num">{formatScalar(v)} bps</span>;
   }
-  return String(v ?? "—");
+  return <span>{formatScalar(v, k)}</span>;
 }
 
 export default function PricingLab() {
@@ -433,7 +456,7 @@ function OptimiserResult({ result, pricing, ccy, detailsOpen, onToggleDetails }:
       <Panel title="Recommended scenario breakdown"
         right={<Button kind="subtle" size="sm" onClick={onToggleDetails}>{detailsOpen ? "Collapse" : "Expand"} details</Button>}>
         {detailsOpen && (breakdown.length > 0
-          ? <KeyValue items={breakdown.map(([k, v]) => [<span className="ref">{k}</span>, <span className="num">{breakdownValue(k, v, ccy)}</span>])} />
+          ? <KeyValue items={breakdown.map(([k, v]): [ReactNode, ReactNode] => [<span title={k}>{breakdownLabel(k)}</span>, breakdownValue(k, v, ccy)])} />
           : <span className="muted small">The optimiser returned no breakdown for this scenario.</span>)}
       </Panel>
     </div>
