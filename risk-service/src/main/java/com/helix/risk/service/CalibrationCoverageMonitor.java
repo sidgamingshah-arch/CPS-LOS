@@ -2,6 +2,7 @@ package com.helix.risk.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.risk.client.RulePackReadClient;
 import com.helix.risk.dto.CalibrationDtos.CalibrationStatus;
 import com.helix.risk.dto.CalibrationDtos.CoverageRow;
@@ -136,7 +137,7 @@ public class CalibrationCoverageMonitor {
         try {
             jurisdictions = packs.jurisdictions();
         } catch (Exception e) {
-            return new CoverageScan("UNVERIFIED", Instant.now(), List.of(), "jurisdictions unreadable: " + e.getMessage());
+            return new CoverageScan("UNVERIFIED", Instant.now(), List.of(), "jurisdictions unreadable: " + UpstreamErrors.reason("config-service", e));
         }
         List<CoverageRow> rows = new ArrayList<>();
         int partial = 0;
@@ -154,7 +155,7 @@ public class CalibrationCoverageMonitor {
                         "RATING_PD_MAP for " + j + " unreadable: " + e.getMessage());
             } catch (Exception e) {
                 return new CoverageScan("UNVERIFIED", Instant.now(), rows,
-                        "RATING_PD_MAP for " + j + " unreadable: " + e.getMessage());
+                        "RATING_PD_MAP for " + j + " unreadable: " + UpstreamErrors.reason("config-service", e));
             }
             RulePackDto d = v.toDto();
             PdCalibrationInspector.Coverage cov = PdCalibrationInspector.coverage(d);

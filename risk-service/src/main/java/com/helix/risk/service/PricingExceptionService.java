@@ -3,6 +3,7 @@ package com.helix.risk.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.ConfigClient;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.dto.CreditInputsDto;
@@ -270,7 +271,7 @@ public class PricingExceptionService {
         if (held < requiredRank) {
             throw ApiException.forbiddenAutonomy(
                     "Actor '" + actor + "' does not hold the '" + required
-                    + "' authority tier required to decide this concession (holds " + heldRoles
+                    + "' authority tier required to decide this concession (holds " + HumanText.sorted(heldRoles)
                     + ") — see the ACTOR_ROLE master");
         }
     }
