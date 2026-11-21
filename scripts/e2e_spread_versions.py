@@ -8,14 +8,48 @@ Proves the SpreadVersion timeline in origination-service:
   - confirm stamps the LATEST version only,
   - rating still succeeds off the untouched live spread (grade parity with a
     non-versioned deal is proven by the untouched main regression).
+
+And the FINANCIALS LOCK (REVIEW-ASSESSMENT 5.3.8), in both directions:
+  - STATUS: a deal PATCHed to PENDING_APPROVAL refuses POST /spread, POST /spread/from-extraction
+    and the cell override with 409 FINANCIALS_LOCKED; every cell, the ratios, the version timeline
+    and GET /risk/api/risk/{ref} (grade, PD, LGD, rate, RAROC) are byte-identical afterwards.
+  - DECISION: a deal ROUTED for approval (credit decision PENDING_APPROVAL) refuses the same three
+    writes with 409 naming the decision, even though its status was never PATCHed — the status
+    alone is not moved past PRICING by anything in the product yet (P0-1a), so this is the half of
+    the lock that engages on a real routed deal. The editable direction is a FRESH deal at PRICING,
+    which spreads 200 (never "PATCH back to PRICING", which would certify the bypass).
+  - SIMULATED: confirmSpread on a spread holding a cell with sourceDocument SIMULATED is 409 ("Demo
+    data cannot become a spread of record"); the non-simulated control confirms 200.
+  - FinExtract: up -> adopting a READY run onto a locked deal is 409 and the run stays READY; down ->
+    a start is 502 naming the Doc Intelligence fallback. Either way the fallback's from-extraction
+    honours the lock and refuses a SYNTHETIC extraction (409 SYNTHETIC_EXTRACTION).
 """
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
+import uuid
+from pathlib import Path
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
+ROOT = Path(__file__).resolve().parents[1]
+FS_PDF = ROOT / "docs" / "demo-case" / "documents" / "01_Audited_Financial_Statements_FY2025.pdf"
+TOKEN = str(int(time.time() * 1000))[-8:]
+
+
+def _send(req, timeout=60):
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, (json.loads(txt) if txt else None)
+        except Exception:
+            return e.code, txt
 
 
 def call(method, path, body=None, actor="test.user", expect=None):
@@ -24,13 +58,34 @@ def call(method, path, body=None, actor="test.user", expect=None):
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     req.add_header("X-Actor", actor)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            txt = r.read().decode()
-            return r.status, (json.loads(txt) if txt else None)
-    except urllib.error.HTTPError as e:
-        txt = e.read().decode()
-        return e.code, (json.loads(txt) if txt else None)
+    return _send(req)
+
+
+def upload(path, name, data, actor, ctype, declared=None):
+    """multipart/form-data POST of real file bytes (+ an optional declaredType part)."""
+    b = "----sv" + uuid.uuid4().hex
+    parts = []
+    if declared:
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="declaredType"\r\n\r\n{declared}\r\n'.encode())
+    parts.append((f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                  f"Content-Type: {ctype}\r\n\r\n").encode() + data + b"\r\n")
+    parts.append(f"--{b}--\r\n".encode())
+    req = urllib.request.Request(GW + path, data=b"".join(parts), method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={b}")
+    req.add_header("X-Actor", actor)
+    return _send(req, timeout=120)
+
+
+def msg(b):
+    return (b or {}).get("message", "") if isinstance(b, dict) else str(b)
+
+
+def must(st, b, what):
+    if st != 200:
+        print(f"  HARD ERROR {what}: HTTP {st} {str(b)[:400]}")
+        print(f"\nRESULT: {PASS} passed, {FAIL + 1} failed")
+        sys.exit(1)
+    return b
 
 
 def check(name, cond, detail=""):
@@ -160,6 +215,260 @@ print("== 7. Rating still succeeds off the untouched live spread ==")
 st, rating = call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
 check("rating produced (200)", st == 200, f"{st} {rating}")
 check("finalGrade non-null", bool(rating and rating.get("finalGrade")), str((rating or {}).get("finalGrade")))
+
+
+# ============================================================ financials lock helpers
+def canon(x):
+    return json.dumps(x, sort_keys=True)
+
+
+def figures(r):
+    """The authoritative figures the invariant names, from GET /risk/api/risk/{ref}."""
+    rt, pr = (r or {}).get("rating") or {}, (r or {}).get("pricing") or {}
+    return {"finalGrade": rt.get("finalGrade"), "pd": rt.get("pd"), "lgd": rt.get("lgd"),
+            "recommendedRate": pr.get("recommendedRate"), "raroc": pr.get("raroc")}
+
+
+def snapshot(r):
+    """Everything a financials write could move: cells + ratios, the version timeline, the deal row
+    and the risk view. GET /risk/api/risk/{ref} is the risk-service summary (there is no /summary)."""
+    st_a, an = call("GET", f"/origination/api/applications/{r}/analysis")
+    st_v, vs = call("GET", f"/origination/api/applications/{r}/spread/versions")
+    st_d, deal = call("GET", f"/origination/api/applications/{r}")
+    st_r, risk = call("GET", f"/risk/api/risk/{r}")
+    return {"status": (st_a, st_v, st_d, st_r), "analysis": canon(an), "versions": canon(vs),
+            "spreadConfirmed": (deal or {}).get("spreadConfirmed"), "appStatus": (deal or {}).get("status"),
+            "risk": canon(risk), "figures": figures(risk)}
+
+
+def non_vacuous(label, snap):
+    f = snap["figures"]
+    check(f"{label}: the invariant has a subject — analysis, versions, deal and GET /risk/api/risk/{{ref}} all 200",
+          snap["status"] == (200, 200, 200, 200), str(snap["status"]))
+    check(f"{label}: ...and the rating AND pricing are non-null (grade, PD, LGD, rate, RAROC all present)",
+          all(v is not None for v in f.values()), str(f))
+
+
+def same(label, before, after):
+    check(f"{label}: every cell + ratio byte-identical (GET /analysis)", before["analysis"] == after["analysis"])
+    check(f"{label}: the spread version timeline is unchanged (no version recorded)",
+          before["versions"] == after["versions"])
+    check(f"{label}: spreadConfirmed and the deal status are unchanged",
+          (before["spreadConfirmed"], before["appStatus"]) == (after["spreadConfirmed"], after["appStatus"]),
+          f"{(before['spreadConfirmed'], before['appStatus'])} -> {(after['spreadConfirmed'], after['appStatus'])}")
+    check(f"{label}: authoritative grade / PD / LGD / rate / RAROC byte-identical",
+          before["figures"] == after["figures"], f"{before['figures']} -> {after['figures']}")
+    check(f"{label}: the whole risk view is byte-identical", before["risk"] == after["risk"])
+
+
+def revenue_cell_id(r):
+    st_a, an = call("GET", f"/origination/api/applications/{r}/analysis")
+    for c in ((an or {}).get("periods") or [{}])[0].get("lines", []):
+        if c.get("taxonomyKey") == "REVENUE" and not c.get("derived"):
+            return c.get("id")
+    return None
+
+
+def new_deal(tag, amount):
+    st, c = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Aurora Lock {tag} {TOKEN} Pvt Ltd", "legalForm": "PRIVATE_LTD",
+        "registrationNo": f"U17110MH2012PTC{tag[:2]}{TOKEN}", "jurisdiction": "IN-RBI",
+        "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN", "listedEntity": False,
+        "regulatedFi": False, "pep": False, "adverseMedia": False, "highRiskJurisdiction": False,
+        "complexOwnership": False}, actor="rm.user")
+    c = must(st, c, f"counterparty {tag}")
+    st, a = call("POST", "/origination/api/applications", {
+        "counterpartyId": c["id"], "counterpartyRef": c["reference"], "counterpartyName": c["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": amount, "currency": "INR", "tenorMonths": 48, "purpose": f"lock e2e {tag}",
+        "collateralType": "PROPERTY", "collateralValue": amount * 1.2, "secured": True}, actor="rm.user")
+    return must(st, a, f"application {tag}")["reference"]
+
+
+SPREAD_BODY = {"periods": [
+    period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
+    period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9, 2.5e9, 0.6e9)]}
+# A REAL statement, uploaded as text: the content parser reads these values off their lines, so the
+# confirmed extraction is a genuine reading (never synthetic) and from-extraction's refusal below is
+# the LOCK, not "no usable extraction".
+FS_TEXT = ("Audited Financial Statements FY2025\n"
+           "Revenue from operations: INR 5,400,000,000\n"
+           "Cost of materials consumed: INR 3,400,000,000\n"
+           "Net worth: INR 2,800,000,000\n").encode()
+
+
+def confirmed_fs_extraction(r, actor_confirm="analyst.two"):
+    """Upload the statement text (auto-extracts), confirm the newest SUGGESTED extraction, return it."""
+    st, d = upload(f"/origination/api/applications/{r}/documents/upload", "Aurora_FY2025_statement.txt",
+                   FS_TEXT, "analyst.user", "text/plain", declared="FINANCIAL_STATEMENT")
+    d = must(st, d, "upload statement text")
+    st, exs = call("GET", f"/origination/api/doc-intel/documents/{d['id']}/extractions")
+    exs = must(st, exs, "extractions")
+    sug = next((e for e in exs if e.get("status") == "SUGGESTED"), None)
+    if sug is None:
+        must(0, exs, "the upload auto-created no SUGGESTED extraction")
+    check("the uploaded statement text auto-extracted a SUGGESTED, text-derived (non-synthetic) extraction",
+          sug is not None and sug.get("synthetic") is False and sug.get("sourceStatus") == "TEXT",
+          str({k: (sug or {}).get(k) for k in ("status", "model", "synthetic", "sourceStatus")}))
+    st, c = call("POST", f"/origination/api/doc-intel/extractions/{sug['id']}/confirm",
+                 {"note": "lock e2e"}, actor=actor_confirm)
+    return must(st, c, "confirm extraction")
+
+
+def refuse_all(label, r, ext_id, expect_text):
+    """The three financials writes: each 409, each naming the lock."""
+    st, b = call("POST", f"/origination/api/applications/{r}/spread", SPREAD_BODY, actor="analyst.two")
+    check(f"{label}: POST /spread is 409 FINANCIALS_LOCKED", st == 409 and "FINANCIALS_LOCKED" in msg(b), f"{st} {msg(b)}")
+    check(f"{label}: ...and the refusal says {expect_text!r}", expect_text in msg(b), msg(b))
+    body = {"extractionId": ext_id} if ext_id else {}
+    st, b = call("POST", f"/origination/api/applications/{r}/spread/from-extraction", body, actor="analyst.two")
+    check(f"{label}: POST /spread/from-extraction is 409 FINANCIALS_LOCKED (checked before the extraction is read)",
+          st == 409 and "FINANCIALS_LOCKED" in msg(b), f"{st} {msg(b)}")
+    cid = revenue_cell_id(r)
+    st, b = call("PATCH", f"/origination/api/applications/spread/cells/{cid}/override",
+                 {"value": 1.0, "reason": "lock probe — must be refused"}, actor="analyst.two")
+    check(f"{label}: PATCH cell override is 409 FINANCIALS_LOCKED (an override clears a confirmed spread too)",
+          cid is not None and st == 409 and "FINANCIALS_LOCKED" in msg(b), f"cell={cid} {st} {msg(b)}")
+
+
+# ============================================================ 8. lock: STATUS direction
+print("== 8. Financials lock — a deal PATCHed to PENDING_APPROVAL refuses every financials write ==")
+must(*call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="cro"), "rating confirm")
+must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), "capital")
+must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), "pricing")
+ext_locked = confirmed_fs_extraction(ref)
+before8 = snapshot(ref)
+non_vacuous("§8", before8)
+check("§8 precondition: the spread is CONFIRMED before the status moves", before8["spreadConfirmed"] is True,
+      str(before8["spreadConfirmed"]))
+must(*call("PATCH", f"/origination/api/applications/{ref}/status", {"status": "PENDING_APPROVAL"},
+           actor="credit.ops"), "status PENDING_APPROVAL")
+before8 = snapshot(ref)      # re-read: the PATCH itself is the only change allowed to show
+check("§8: the deal now reads PENDING_APPROVAL", before8["appStatus"] == "PENDING_APPROVAL", before8["appStatus"])
+refuse_all("§8", ref, ext_locked["id"], "financials are locked past PRICING")
+after8 = snapshot(ref)
+same("§8 INVARIANT after every refusal", before8, after8)
+
+
+# ============================================================ 9. lock: DECISION direction
+print("== 9. Financials lock — a ROUTED deal refuses every financials write; a fresh deal at PRICING spreads ==")
+refB = new_deal("B", 40_000_000)
+must(*call("PATCH", f"/origination/api/applications/{refB}/status", {"status": "PRICING"}, actor="credit.ops"),
+     "status PRICING")
+st, spB = call("POST", f"/origination/api/applications/{refB}/spread", SPREAD_BODY, actor="analyst.one")
+check("§9: a FRESH deal at PRICING spreads 200 — PRICING is inside the editable set", st == 200, f"{st} {msg(spB)}")
+must(*call("POST", f"/origination/api/applications/{refB}/spread/confirm", actor="credit.officer"), "confirm B")
+must(*call("POST", f"/risk/api/risk/{refB}/rate", actor="analyst.user"), "rate B")
+must(*call("POST", f"/risk/api/risk/{refB}/rating/confirm", actor="cro"), "rating confirm B")
+must(*call("POST", f"/risk/api/risk/{refB}/capital", actor="credit.ops"), "capital B")
+must(*call("POST", f"/risk/api/risk/{refB}/pricing", actor="rm.user"), "pricing B")
+before9 = snapshot(refB)
+non_vacuous("§9", before9)
+st, dec = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
+dec = must(st, dec, "route B")
+check("§9: the deal is ROUTED (decision PENDING_APPROVAL) while its status was never PATCHed past PRICING",
+      dec.get("status") == "PENDING_APPROVAL" and before9["appStatus"] in
+      ("DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"), f"{dec.get('status')} {before9['appStatus']}")
+before9 = snapshot(refB)
+refuse_all("§9", refB, None, "credit decision #%s" % dec.get("id"))
+after9 = snapshot(refB)
+same("§9 INVARIANT after every refusal", before9, after9)
+
+
+# ============================================================ 10. SIMULATED confirm refusal
+print("== 10. confirmSpread refuses a spread holding SIMULATED (demo) data; the real control confirms ==")
+refC = new_deal("C", 40_000_000)
+sim = json.loads(json.dumps(SPREAD_BODY))
+sim["periods"][0]["lines"]["REVENUE"] = {"value": 5e9, "sourceDocument": "SIMULATED"}
+st, _ = call("POST", f"/origination/api/applications/{refC}/spread", sim, actor="analyst.one")
+check("§10: a spread holding a SIMULATED line can be POSTed (it is a draft)", st == 200, str(st))
+st, b = call("POST", f"/origination/api/applications/{refC}/spread/confirm", actor="credit.officer")
+check("§10: confirm is 409 — 'Demo data cannot become a spread of record'",
+      st == 409 and "Demo data cannot become a spread of record" in msg(b), f"{st} {msg(b)}")
+st, a = call("GET", f"/origination/api/applications/{refC}")
+check("§10: ...and the deal's spread stays UNCONFIRMED", (a or {}).get("spreadConfirmed") is False,
+      str((a or {}).get("spreadConfirmed")))
+must(*call("POST", f"/origination/api/applications/{refC}/spread", SPREAD_BODY, actor="analyst.one"), "real re-spread C")
+st, b = call("POST", f"/origination/api/applications/{refC}/spread/confirm", actor="credit.officer")
+check("§10 control: the same deal re-spread with real lines confirms 200",
+      st == 200 and (b or {}).get("spreadConfirmed") is True, f"{st} {msg(b)}")
+
+
+# ============================================================ 11. FinExtract + the Doc Intelligence fallback
+print("== 11. FinExtract online/offline on a locked deal; the fallback honours the lock and the synthetic refusal ==")
+st, fx = call("GET", "/origination/api/fin-extract/status")
+fx = must(st, fx, "fin-extract status")
+if fx.get("available"):
+    print("  (FinExtract is up — adoption onto the locked deal must be refused)")
+    st, run = upload(f"/origination/api/applications/{ref}/fin-extract", FS_PDF.name, FS_PDF.read_bytes(),
+                     "analyst.user", "application/pdf")
+    run = must(st, run, "start FinExtract run on the locked deal")
+    for _ in range(90):
+        if run.get("status") != "RUNNING":
+            break
+        time.sleep(2)
+        st, run = call("GET", f"/origination/api/applications/{ref}/fin-extract/{run['id']}", actor="analyst.user")
+        run = must(st, run, "poll run")
+    check("§11 online: the run reached READY (a run is advisory; starting one writes no figure)",
+          run.get("status") == "READY", run.get("status"))
+    if run.get("status") == "READY":
+        before11 = snapshot(ref)
+        st, b = call("POST", f"/origination/api/applications/{ref}/fin-extract/{run['id']}/adopt",
+                     {"basis": "STANDALONE"}, actor="analyst.two")
+        check("§11 online: adopting a READY run onto a deal at PENDING_APPROVAL is 409 FINANCIALS_LOCKED",
+              st == 409 and "FINANCIALS_LOCKED" in msg(b), f"{st} {msg(b)}")
+        st, again = call("GET", f"/origination/api/applications/{ref}/fin-extract/{run['id']}", actor="analyst.user")
+        check("§11 online: ...the refused adoption rolled back whole — the run is still READY, not ADOPTED",
+              (again or {}).get("status") == "READY", (again or {}).get("status"))
+        same("§11 online INVARIANT after the refused adoption", before11, snapshot(ref))
+else:
+    print("  (FinExtract is down — the start must be a 502 naming the fallback)")
+    st, b = upload(f"/origination/api/applications/{ref}/fin-extract", FS_PDF.name, FS_PDF.read_bytes(),
+                   "analyst.user", "application/pdf")
+    check("§11 offline: a start is 502 and names the Doc Intelligence fallback",
+          st == 502 and "fallback" in msg(b).lower(), f"{st} {msg(b)}")
+
+# The fallback (Doc Intelligence) on the LOCKED deal: a genuine text reading is still refused.
+before11f = snapshot(ref)
+ext_fb = confirmed_fs_extraction(ref, actor_confirm="credit.officer")
+st, b = call("POST", f"/origination/api/applications/{ref}/spread/from-extraction",
+             {"extractionId": ext_fb["id"]}, actor="analyst.two")
+check("§11 fallback: from-extraction onto the locked deal is 409 FINANCIALS_LOCKED",
+      st == 409 and "FINANCIALS_LOCKED" in msg(b), f"{st} {msg(b)}")
+st, aud = call("GET", f"/origination/api/audit/subject?type=Application&id={ref}")
+skipped = [e for e in (aud or []) if e.get("eventType") == "SPREAD_AUTODRAFT_SKIPPED"
+           and (e.get("detail") or {}).get("extractionId") == ext_fb["id"]]
+check("§11 fallback: confirming the statement on the locked deal SKIPPED the auto-draft (SYSTEM, reason "
+      "FINANCIALS_LOCKED) instead of failing the confirm",
+      len(skipped) == 1 and skipped[0].get("actorType") == "SYSTEM"
+      and (skipped[0].get("detail") or {}).get("reason") == "FINANCIALS_LOCKED",
+      str([(e.get("actorType"), (e.get("detail") or {}).get("reason")) for e in skipped]))
+same("§11 fallback INVARIANT (locked deal)", before11f, snapshot(ref))
+
+# The fallback on an UNLOCKED deal: a text-less upload is SYNTHETIC and can never seed the grid.
+refD = new_deal("D", 40_000_000)
+st, d = call("POST", f"/origination/api/applications/{refD}/documents",
+             {"fileName": f"AuroraD_{TOKEN}_FY2025_financials.pdf", "declaredType": "FINANCIAL_STATEMENT"},
+             actor="analyst.user")
+d = must(st, d, "text-less upload D")
+st, exs = call("GET", f"/origination/api/doc-intel/documents/{d['id']}/extractions")
+syn = next((e for e in (exs or []) if e.get("status") == "SUGGESTED"), None)
+if syn is None:
+    must(0, exs, "the text-less upload auto-created no SUGGESTED extraction")
+check("§11 fallback: a text-less upload auto-extracts a SYNTHETIC placeholder (model doc-intel-synthetic, "
+      "NO_SOURCE_TEXT, overallConfidence null)",
+      syn.get("synthetic") is True and syn.get("model") == "doc-intel-synthetic"
+      and syn.get("sourceStatus") == "NO_SOURCE_TEXT" and syn.get("overallConfidence") is None,
+      str({k: syn.get(k) for k in ("model", "synthetic", "sourceStatus", "overallConfidence")}))
+must(*call("POST", f"/origination/api/doc-intel/extractions/{syn['id']}/confirm", {"note": "review only"},
+           actor="analyst.user"), "confirm synthetic D")
+st, b = call("POST", f"/origination/api/applications/{refD}/spread/from-extraction",
+             {"extractionId": syn["id"]}, actor="analyst.user")
+check("§11 fallback: from-extraction of the synthetic extraction is 409 SYNTHETIC_EXTRACTION",
+      st == 409 and "SYNTHETIC_EXTRACTION" in msg(b), f"{st} {msg(b)}")
+st, anD = call("GET", f"/origination/api/applications/{refD}/analysis")
+check("§11 fallback: ...and nothing was drafted (the grid is still empty)",
+      st == 200 and (anD or {}).get("periods") == [], str(len((anD or {}).get("periods") or [])))
 
 print(f"\nRESULT: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

@@ -23,7 +23,10 @@ but content-agnostic template values. This suite proves the capture is now REAL:
     confirmed spread (REVENUE cell + confirm flag) are BYTE-IDENTICAL before vs after the whole
     AI extract→confirm run. Extraction never writes a figure.
   * A plain .txt upload extracts (method TEXT). A text-less image upload with the default
-    helix.ocr.provider=none degrades gracefully (method OCR_NONE + a note) — no crash.
+    helix.ocr.provider=none degrades gracefully (method OCR_NONE + a note) — no crash — and its
+    extraction is a SYNTHETIC placeholder (model doc-intel-synthetic, NO_SOURCE_TEXT, every
+    confidence and citation null), never template values at invented confidences.
+  * Every parsed field cites its 1-based sourceLine, with sourcePage null.
 
 Assumes the stack is up on the gateway (bash scripts/run-all.sh), like the other suites.
 """
@@ -314,6 +317,21 @@ eb = fval(ex.get("fields"), "ebitda")
 check("ebitda field VALUE parsed from the text (== 312000000)", eb == 312000000 or eb == 312000000.0, f"ebitda={eb!r}")
 check("reporting_period parsed from the text (FY2025)", fval(ex.get("fields"), "reporting_period") == "FY2025",
       str(fval(ex.get("fields"), "reporting_period")))
+# 5.3.2: the parser cites the 1-based LINE it read each value from — as sourceLine, with sourcePage
+# null (no page breaks are recorded on the extracted text; the line number used to be published as a
+# page). The embedded string is one text run, so all three fields sit on the line of the STORED text
+# that carries it; that line is computed from the persisted extractedText, not assumed.
+_txt_lines = (doc.get("extractedText") or "").split("\n")
+_exp_line = next((i + 1 for i, l in enumerate(_txt_lines) if "1250000000" in l), None)
+_cells = {k: (ex.get("fields") or {}).get(k) or {} for k in ("revenue", "ebitda", "reporting_period")}
+check("each parsed field cites the sourceLine of the stored text it was read from, and claims NO page",
+      _exp_line is not None
+      and all(c.get("sourceLine") == _exp_line and "sourcePage" in c and c.get("sourcePage") is None
+              for c in _cells.values()),
+      f"expected line {_exp_line}: {_cells}")
+check("the PDF-derived extraction is a reading, not a placeholder (synthetic false, sourceStatus TEXT)",
+      ex.get("synthetic") is False and ex.get("sourceStatus") == "TEXT",
+      str({k: ex.get(k) for k in ("synthetic", "sourceStatus")}))
 extraction_id = ex["id"]
 
 
@@ -367,8 +385,18 @@ check("image bytes still stored in the DMS (storedDocId + sha256)",
 # The extraction path over a text-less doc must not crash and must not derive figures from nothing:
 st, ex2 = call("POST", f"/origination/api/doc-intel/documents/{idoc['id']}/extract", actor="doc.intel")
 ex2 = must(st, ex2, "extract text-less")
-check("text-less extraction still SUGGESTED and falls back to the template (no crash)",
-      ex2.get("status") == "SUGGESTED" and ex2.get("model") == "doc-intel-v1", str(ex2.get("model")))
+# 5.3.10: a text-less document no longer "falls back to the template" at invented confidences. It is
+# a SYNTHETIC placeholder: labelled, unscored, uncited — and inert (it can never pre-fill a spread).
+check("text-less extraction is SUGGESTED and SYNTHETIC (model doc-intel-synthetic, NO_SOURCE_TEXT) — no crash",
+      ex2.get("status") == "SUGGESTED" and ex2.get("model") == "doc-intel-synthetic"
+      and ex2.get("synthetic") is True and ex2.get("sourceStatus") == "NO_SOURCE_TEXT",
+      str({k: ex2.get(k) for k in ("status", "model", "synthetic", "sourceStatus")}))
+check("...states NO confidence: overallConfidence null and every field confidence/sourcePage/sourceLine null",
+      ex2.get("overallConfidence", "missing") is None
+      and all(isinstance(c, dict) and c.get("synthetic") is True
+              and all(k in c and c[k] is None for k in ("confidence", "sourcePage", "sourceLine"))
+              for c in (ex2.get("fields") or {}).values()),
+      json.dumps({"overallConfidence": ex2.get("overallConfidence", "missing"), "fields": ex2.get("fields")})[:300])
 
 
 # ============================================================ 6. legacy filename-only path unchanged

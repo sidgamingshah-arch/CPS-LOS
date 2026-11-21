@@ -3,8 +3,13 @@
 Financial extraction AGAINST the FINANCIAL_TEMPLATE master + a larger AI role in the
 extraction → draft flow — e2e (batch4/financials-template).
 
-What this proves (all through the gateway on :8080; this suite binds no ports and is
-NOT registered in run_regression — run it standalone against a rebuilt stack):
+What this proves (all through the gateway on :8080; this suite binds no ports; registered in
+run_regression):
+
+  The statements are uploaded as REAL TEXT through the multipart /documents/upload path, so the
+  extraction is a reading of the document (values off their lines, sourceLine N). A text-less
+  (filename-only) upload is a SYNTHETIC placeholder since 5.3.10: it is never auto-drafted into a
+  spread and routes nowhere (asserted in 2b), so it cannot stand in for a statement here.
 
   1. TEMPLATE-DRIVEN MAPPING — the resolved FINANCIAL_TEMPLATE master now carries the
      extraction-field → canonical-key mapping (payload.extractionMap). The doc-intel →
@@ -31,6 +36,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -52,6 +58,39 @@ def call(method, path, body=None, actor="rm.user"):
             return e.code, json.loads(txt) if txt else None
         except Exception:
             return e.code, txt
+
+
+def upload_text(ref, filename, text, declared="FINANCIAL_STATEMENT", actor="analyst.user"):
+    """multipart/form-data upload of a real plain-text statement (+ declaredType); auto-extracts."""
+    b = "----ft" + uuid.uuid4().hex
+    body = (f'--{b}\r\nContent-Disposition: form-data; name="declaredType"\r\n\r\n{declared}\r\n'
+            f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: text/plain\r\n\r\n").encode() + text.encode() + f"\r\n--{b}--\r\n".encode()
+    req = urllib.request.Request(GW + f"/origination/api/applications/{ref}/documents/upload",
+                                 data=body, method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={b}")
+    req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, json.loads(txt) if txt else None
+        except Exception:
+            return e.code, txt
+
+
+# Line 2 = revenue, line 3 = total debt (no short/long split stated, so the template maps it to
+# LONG_TERM_DEBT), line 4 = net worth.
+STMT_A = ("Audited Financial Statements FY2025\n"
+          "Revenue from operations: INR 1,450,000,000\n"
+          "Total debt: INR 520,000,000\n"
+          "Net worth: INR 900,000,000\n")
+STMT_B = ("Audited Financial Statements FY2025\n"
+          "Revenue from operations: INR 7,700,000,000\n"
+          "Net worth: INR 3,300,000,000\n")
 
 
 def check(name, cond, detail=""):
@@ -180,16 +219,20 @@ check("fresh deal has NO spread yet", an0.get("periods") == [] and an0.get("spre
       f"periods={len(an0.get('periods') or [])}")
 
 # upload ONLY (no manual extract) — the upload must chain classify -> extract
-st, doc = call("POST", f"/origination/api/applications/{ref1}/documents",
-               {"fileName": f"FinTmplA_{TOKEN}_FY2025_financials.pdf", "declaredType": "FINANCIAL_STATEMENT"},
-               actor="analyst.user")
-doc = must(st, doc, "upload FS (deal A)")
+st, doc = upload_text(ref1, f"FinTmplA_{TOKEN}_FY2025_statement.txt", STMT_A)
+doc = must(st, doc, "upload FS text (deal A)")
 ext1 = suggested_fs_extraction(ref1, doc["id"])
 check("upload auto-created a SUGGESTED extraction (classify→extract chained, no manual click)",
       ext1 is not None and ext1.get("status") == "SUGGESTED", str(ext1 and ext1.get("status")))
+check("...a READING of the statement text, not a synthetic placeholder",
+      ext1 is not None and ext1.get("synthetic") is False and ext1.get("sourceStatus") == "TEXT",
+      str({k: (ext1 or {}).get(k) for k in ("model", "synthetic", "sourceStatus")}))
 ex_rev = fval(ext1, "revenue")
 ex_debt = fval(ext1, "total_debt")
-check("auto-extraction carries a numeric revenue figure", isinstance(ex_rev, (int, float)) and ex_rev > 0, f"revenue={ex_rev!r}")
+check("auto-extraction carries the statement's revenue (1,450,000,000, read off line 2)",
+      ex_rev == 1_450_000_000 and ((ext1.get("fields") or {}).get("revenue") or {}).get("sourceLine") == 2,
+      f"revenue={ex_rev!r} cell={(ext1.get('fields') or {}).get('revenue')}")
+check("...and its total debt (520,000,000, line 3)", ex_debt == 520_000_000, f"total_debt={ex_debt!r}")
 
 # confirming the extraction AUTO-drafts the spread
 st, conf1 = call("POST", f"/origination/api/doc-intel/extractions/{ext1['id']}/confirm",
@@ -207,6 +250,9 @@ check("the auto-drafted spread is an UNCONFIRMED DRAFT (spreadConfirmed=false �
 rev_cell = cell(an1, "REVENUE")
 check("the DRAFT REVENUE equals the extracted revenue (figure carried through faithfully)",
       rev_cell is not None and abs(rev_cell["value"] - float(ex_rev)) < 1.0, f"cell={rev_cell} rev={ex_rev}")
+check("...citing source_coordinates 'line 2' with sourcePage null (the text has no pages)",
+      rev_cell is not None and rev_cell.get("sourceCoordinates") == "line 2" and rev_cell.get("sourcePage") is None,
+      f"cell={rev_cell}")
 ltd_cell = cell(an1, "LONG_TERM_DEBT")
 check("extracted total_debt seeded LONG_TERM_DEBT via the template mapping",
       ltd_cell is not None and abs(ltd_cell["value"] - float(ex_debt)) < 1.0, f"cell={ltd_cell} debt={ex_debt}")
@@ -239,6 +285,25 @@ check("the event records the mapping came from the TEMPLATE master (fin-default)
       str([e.get("detail") for e in drafted][:1]))
 
 
+# ============================================================ 2b. a text-less upload never auto-drafts
+print("\n== 2b. A text-less (filename-only) upload is SYNTHETIC: confirming it drafts nothing ==")
+_, ref1b = make_deal("A2", 300_000_000)
+st, docb = call("POST", f"/origination/api/applications/{ref1b}/documents",
+                {"fileName": f"FinTmplA2_{TOKEN}_FY2025_financials.pdf", "declaredType": "FINANCIAL_STATEMENT"},
+                actor="analyst.user")
+docb = must(st, docb, "text-less upload (deal A2)")
+extb = suggested_fs_extraction(ref1b, docb["id"])
+check("the text-less upload auto-extracted a SYNTHETIC placeholder (doc-intel-synthetic, overallConfidence null)",
+      extb is not None and extb.get("synthetic") is True and extb.get("model") == "doc-intel-synthetic"
+      and extb.get("overallConfidence") is None,
+      str({k: (extb or {}).get(k) for k in ("model", "synthetic", "overallConfidence")}))
+must(*call("POST", f"/origination/api/doc-intel/extractions/{extb['id']}/confirm", {"note": "review"},
+           actor="analyst.user"), "confirm synthetic (deal A2)")
+st, anb = call("GET", f"/origination/api/applications/{ref1b}/analysis")
+check("confirming it auto-drafted NOTHING (grid still empty — a placeholder never seeds a figure)",
+      st == 200 and (anb or {}).get("periods") == [], str(len((anb or {}).get("periods") or [])))
+
+
 # ============================================================ 3. re-running from-extraction returns a DRAFT
 print("\n== 3. Re-running from-extraction always returns a DRAFT (never authoritative) ==")
 st, redraft = call("POST", f"/origination/api/applications/{ref1}/spread/from-extraction", {}, actor="analyst.user")
@@ -256,14 +321,16 @@ check("deal B starts with a CONFIRMED spread + rating",
       spread_before and spread_before["spreadConfirmed"] is True and rating_before and rating_before["finalGrade"],
       f"{spread_before} {rating_before}")
 
-# upload a FS doc (auto-extracts) and confirm it — the guard must SKIP the auto-draft
-st, doc2 = call("POST", f"/origination/api/applications/{ref2}/documents",
-                {"fileName": f"FinTmplB_{TOKEN}_FY2025_financials.pdf", "declaredType": "FINANCIAL_STATEMENT"},
-                actor="analyst.user")
-doc2 = must(st, doc2, "upload FS (deal B)")
+# upload a FS statement (auto-extracts) and confirm it — the guard must SKIP the auto-draft. The
+# statement is REAL text, so what is being guarded is a genuine reading, not a placeholder (a
+# placeholder would never auto-draft anyway, and would prove nothing about this guard).
+st, doc2 = upload_text(ref2, f"FinTmplB_{TOKEN}_FY2025_statement.txt", STMT_B)
+doc2 = must(st, doc2, "upload FS text (deal B)")
 ext2 = suggested_fs_extraction(ref2, doc2["id"])
-check("deal B upload also auto-extracted a SUGGESTED row", ext2 is not None and ext2.get("status") == "SUGGESTED",
-      str(ext2 and ext2.get("status")))
+check("deal B upload also auto-extracted a SUGGESTED, text-derived row",
+      ext2 is not None and ext2.get("status") == "SUGGESTED" and ext2.get("synthetic") is False
+      and fval(ext2, "revenue") == 7_700_000_000,
+      str({k: (ext2 or {}).get(k) for k in ("status", "synthetic")}) + f" revenue={fval(ext2 or {}, 'revenue')}")
 st, conf2 = call("POST", f"/origination/api/doc-intel/extractions/{ext2['id']}/confirm", {}, actor="analyst.user")
 conf2 = must(st, conf2, "confirm extraction B")
 check("extraction B confirmed", conf2.get("status") == "CONFIRMED", str(conf2.get("status")))
