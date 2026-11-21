@@ -13,7 +13,24 @@ import { audit } from "../api";
 import { sameActor } from "../authz";
 import { useAsync, type AsyncResult } from "../ui";
 
-export type SpreadVersion = { versionNo: number; source: string; maker: string; at?: string };
+/** One recorded spread version. `confirmedBy` / `confirmedAt` are the latest SPREAD_CONFIRMED of THIS
+ *  version (the checker), undefined when the trail records none — confirmation is a single pointer, so
+ *  a version confirmed and then superseded keeps its checker here while `versionStatus` reads it as
+ *  SUPERSEDED. */
+export type SpreadVersion = { versionNo: number; source: string; maker: string; at?: string; confirmedBy?: string; confirmedAt?: string };
+
+/**
+ * A version's status for a reader, from the trail plus the spread's own `spreadConfirmed` flag (the
+ * authoritative gate — an override after confirmation clears it without a SPREAD_* event on the deal):
+ * the latest version is CONFIRMED only while the gate is set, CONFIRMATION CLEARED when the trail
+ * confirmed it but the gate was since reset, else DRAFT; every older version is SUPERSEDED.
+ */
+export function versionStatus(v: SpreadVersion, latest: SpreadVersion | undefined, spreadConfirmed: boolean | null | undefined):
+  "CONFIRMED" | "CONFIRMATION CLEARED" | "DRAFT" | "SUPERSEDED" {
+  if (!latest || v.versionNo !== latest.versionNo) return "SUPERSEDED";
+  if (spreadConfirmed === true) return "CONFIRMED";
+  return v.confirmedBy ? "CONFIRMATION CLEARED" : "DRAFT";
+}
 
 export const SIMULATED_SOURCE = "SIMULATED";
 
@@ -33,10 +50,28 @@ export type SpreadConfirmCheck = {
 
 export function useSpreadConfirmCheck(refId: string, actor: string | null | undefined, periods: any[] | null | undefined): SpreadConfirmCheck {
   const trail = useAsync<any[]>(() => audit.subject("origination", "Application", refId), [refId]);
-  const versions: SpreadVersion[] = useMemo(() => (trail.data || [])
-    .filter((e: any) => e?.eventType === "SPREAD_VERSION_RECORDED" && e?.detail?.versionNo != null)
-    .map((e: any) => ({ versionNo: Number(e.detail.versionNo), source: String(e.detail.source ?? ""), maker: String(e.actor ?? ""), at: e.occurredAt }))
-    .sort((x: SpreadVersion, y: SpreadVersion) => y.versionNo - x.versionNo), [trail.data]);
+  const versions: SpreadVersion[] = useMemo(() => {
+    const events: any[] = trail.data || [];
+    // The checker of each version: the newest SPREAD_CONFIRMED naming it (detail.checker, else its actor).
+    const confirmed = new Map<number, { by: string; at?: string }>();
+    for (const e of events) {
+      if (e?.eventType !== "SPREAD_CONFIRMED" || e?.detail?.versionNo == null) continue;
+      const n = Number(e.detail.versionNo);
+      const prev = confirmed.get(n);
+      if (!prev || String(e.occurredAt ?? "") >= String(prev.at ?? "")) {
+        confirmed.set(n, { by: String(e.detail.checker ?? e.actor ?? ""), at: e.occurredAt });
+      }
+    }
+    return events
+      .filter((e: any) => e?.eventType === "SPREAD_VERSION_RECORDED" && e?.detail?.versionNo != null)
+      .map((e: any) => {
+        const n = Number(e.detail.versionNo);
+        const c = confirmed.get(n);
+        return { versionNo: n, source: String(e.detail.source ?? ""), maker: String(e.actor ?? ""), at: e.occurredAt,
+          confirmedBy: c?.by || undefined, confirmedAt: c?.at };
+      })
+      .sort((x: SpreadVersion, y: SpreadVersion) => y.versionNo - x.versionNo);
+  }, [trail.data]);
   const latest = versions[0];
   const cells: any[] = (periods || []).flatMap((p: any) => p?.lines || []);
   const simulated = cells.some((c) => c?.sourceDocument === SIMULATED_SOURCE);
