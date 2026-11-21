@@ -2,6 +2,7 @@ package com.helix.counterparty.api;
 
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.Ingestion.Result;
+import com.helix.counterparty.client.ConfigMasterClient;
 import com.helix.counterparty.dto.Dtos.BorrowerProfileData;
 import com.helix.counterparty.dto.Dtos.BorrowerProfileView;
 import com.helix.counterparty.dto.Dtos.CloseRequest;
@@ -52,11 +53,12 @@ public class CounterpartyController {
     private final DocFieldExtractionService docExtraction;
     private final BorrowerProfileService borrowerProfile;
     private final ProfileSuggestionService profileSuggestions;
+    private final ConfigMasterClient configMasters;
 
     public CounterpartyController(CounterpartyService counterparties, UboService ubo, ScreeningService screening,
                                   ScreeningIngestionService screeningIngestion,
                                   DocFieldExtractionService docExtraction, BorrowerProfileService borrowerProfile,
-                                  ProfileSuggestionService profileSuggestions) {
+                                  ProfileSuggestionService profileSuggestions, ConfigMasterClient configMasters) {
         this.counterparties = counterparties;
         this.ubo = ubo;
         this.screening = screening;
@@ -64,6 +66,7 @@ public class CounterpartyController {
         this.docExtraction = docExtraction;
         this.borrowerProfile = borrowerProfile;
         this.profileSuggestions = profileSuggestions;
+        this.configMasters = configMasters;
     }
 
     /** Extended borrower profile (R4-D) — the seven config-governed tabs + completeness rollup. */
@@ -190,11 +193,17 @@ public class CounterpartyController {
 
     // ---- UBO graph ----
 
+    /**
+     * Resolves a declared ownership structure. The UBO threshold is read from the counterparty's
+     * jurisdiction's CDD_TIERS pack HERE, before {@link UboService#resolve} opens its transaction,
+     * so the config round trip never holds the single SQLite connection.
+     */
     @PostMapping("/{id}/ubo")
     public List<UboNode> resolveUbo(@PathVariable Long id, @Valid @RequestBody UboStructureRequest req,
                                     @RequestHeader(value = "X-Actor", defaultValue = "compliance.officer") String actor) {
         Counterparty cp = counterparties.get(id);
-        return ubo.resolve(id, cp.getReference(), req, actor);
+        ConfigMasterClient.UboThreshold threshold = configMasters.uboThreshold(cp.getJurisdiction());
+        return ubo.resolve(id, cp.getReference(), req, actor, threshold);
     }
 
     @GetMapping("/{id}/ubo")
@@ -206,10 +215,16 @@ public class CounterpartyController {
      * Combined UBO read model — nodes AND the persisted ownership edges — so the frontend can
      * render the ownership tree on load. The node-only {@code GET /{id}/ubo} above is preserved
      * unchanged for back-compat. Pure read; no audit stamp (matches the node-only GET).
+     *
+     * <p>Also states the UBO threshold in force for the counterparty's jurisdiction and its source
+     * ({@code CDD_TIERS} or {@code BUILT_IN}), resolved here — outside the read transaction — from
+     * the active CDD_TIERS pack. An unknown counterparty is a 404, as on every other {@code /{id}}
+     * read: there is no jurisdiction to state a threshold for.</p>
      */
     @GetMapping("/{id}/ubo/graph")
     public UboGraph uboGraphDetail(@PathVariable Long id) {
-        return ubo.graphDetail(id);
+        Counterparty cp = counterparties.get(id);
+        return ubo.graphDetail(id, configMasters.uboThreshold(cp.getJurisdiction()));
     }
 
     // ---- screening ----

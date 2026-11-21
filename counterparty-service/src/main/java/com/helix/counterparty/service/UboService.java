@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.counterparty.client.ConfigMasterClient.UboThreshold;
 import com.helix.counterparty.dto.Dtos.UboEdgeView;
 import com.helix.counterparty.dto.Dtos.UboGraph;
 import com.helix.counterparty.dto.Dtos.UboStructureRequest;
@@ -29,12 +30,16 @@ import java.util.Set;
  * summing the product of edge percentages along every path (PRD §1, US-1.1).
  * Persons at/above the UBO threshold are flagged; circular references and
  * low-confidence nodes are surfaced for human review — never silently dropped.
+ *
+ * <p>The threshold is the active CDD_TIERS pack's {@code ubo_threshold_pct} for the
+ * counterparty's jurisdiction ({@link com.helix.counterparty.client.ConfigMasterClient#uboThreshold}),
+ * resolved by the CALLER before the transaction opens — an HTTP read inside a transaction would hold
+ * the single SQLite connection for the whole round trip. When config cannot supply it the built-in
+ * 10% is used, labelled {@code BUILT_IN} on the audit detail and on the graph read model.</p>
  */
 @Service
 public class UboService {
 
-    /** From the active CDD rule pack (rbi_kyc_md_tiers: ubo_threshold_pct = 10%). */
-    private static final double UBO_THRESHOLD = 0.10;
     private static final double REVIEW_CONFIDENCE = 0.80;
 
     private final UboNodeRepository nodes;
@@ -50,7 +55,9 @@ public class UboService {
     }
 
     @Transactional
-    public List<UboNode> resolve(Long counterpartyId, String reference, UboStructureRequest req, String actor) {
+    public List<UboNode> resolve(Long counterpartyId, String reference, UboStructureRequest req, String actor,
+                                 UboThreshold threshold) {
+        final double uboThreshold = threshold.fraction();
         nodes.deleteByCounterpartyId(counterpartyId);
         edges.deleteByCounterpartyId(counterpartyId);
 
@@ -92,7 +99,7 @@ public class UboService {
                     ? effectiveOwnership(n.key(), rootKey, outgoing, hasCycle)
                     : 0.0;
             node.setEffectiveOwnership(effective);
-            boolean isUbo = "PERSON".equalsIgnoreCase(n.type()) && effective >= UBO_THRESHOLD;
+            boolean isUbo = "PERSON".equalsIgnoreCase(n.type()) && effective >= uboThreshold;
             node.setUbo(isUbo);
             // Route to a reviewer when identity confidence is low or the graph has gaps.
             node.setNeedsReview(node.getConfidence() < REVIEW_CONFIDENCE || hasCycle);
@@ -104,13 +111,17 @@ public class UboService {
         }
 
         // Deterministic resolution summary is always the fallback (byte-identical when provider=none).
-        String template = "Resolved %d nodes; %d UBO(s) >= %.0f%%%s".formatted(
-                result.size(), flaggedUbos, UBO_THRESHOLD * 100,
+        // The threshold is quoted as the pack states it (pct), never re-derived from the fraction.
+        String template = "Resolved %d nodes; %d UBO(s) >= %s%%%s".formatted(
+                result.size(), flaggedUbos, pctText(threshold.pct()),
                 hasCycle ? "; CIRCULAR ownership flagged for review" : "");
         String message = template;
 
         Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("uboThreshold", UBO_THRESHOLD);
+        detail.put("uboThreshold", uboThreshold);
+        detail.put("uboThresholdPct", threshold.pct());
+        detail.put("uboThresholdSource", threshold.source());
+        detail.put("jurisdiction", threshold.jurisdiction());
         detail.put("hasCycle", hasCycle);
         detail.put("uboCount", flaggedUbos);
 
@@ -119,7 +130,8 @@ public class UboService {
         // (node/UBO counts, threshold, cycle flag, per-UBO effective ownership). The ownership
         // maths, UBO flags and the graph are authoritative and untouched — only the accompanying
         // explanation text changes. Provider 'none' (default) → the deterministic message.
-        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference);
+        LlmResult r = llmNarrative(result.size(), flaggedUbos, hasCycle, uboFacts, template, reference,
+                threshold.pct());
         // ATTRIBUTION: r.usable() is this run's OWN observation — llmNarrative returns a non-usable
         // result when the provider is not configured, the call failed, or the text came back empty,
         // and the summary then stays the deterministic `template`. Read AFTER the call, never
@@ -147,7 +159,8 @@ public class UboService {
      * when not configured / failed / empty so the caller keeps the deterministic message.
      */
     private LlmResult llmNarrative(int nodeCount, int uboCount, boolean hasCycle,
-                                   List<String> uboFacts, String deterministic, String subjectRef) {
+                                   List<String> uboFacts, String deterministic, String subjectRef,
+                                   double thresholdPct) {
         String system = "You are drafting an ADVISORY, plain-prose explanation that accompanies a resolved "
                 + "beneficial-ownership (UBO) graph in a wholesale-credit KYC workflow. capability=ubo-narrative. "
                 + "In 2-3 sentences, summarise the resolution outcome using ONLY the facts supplied. Reuse the node "
@@ -156,7 +169,7 @@ public class UboService {
                 + "fixed; this narrative is explanatory only and a named human reviews the graph.";
         String user = "Nodes resolved: " + nodeCount
                 + "\nUBOs at/above threshold: " + uboCount
-                + "\nUBO threshold: " + String.format(Locale.UK, "%.0f%%", UBO_THRESHOLD * 100)
+                + "\nUBO threshold: " + pctText(thresholdPct) + "%"
                 + "\nCircular ownership detected: " + hasCycle
                 + "\nPer-UBO effective ownership (nodeKey=pct — do not change): "
                 + (uboFacts.isEmpty() ? "none at/above threshold" : String.join(", ", uboFacts))
@@ -244,11 +257,21 @@ public class UboService {
      * effective-ownership maths are untouched; {@link #graph(Long)} stays as the node-only view.
      */
     @Transactional(readOnly = true)
-    public UboGraph graphDetail(Long counterpartyId) {
+    public UboGraph graphDetail(Long counterpartyId, UboThreshold threshold) {
         List<UboNode> nodeList = nodes.findByCounterpartyId(counterpartyId);
         List<UboEdgeView> edgeList = edges.findByCounterpartyId(counterpartyId).stream()
                 .map(e -> new UboEdgeView(e.getParentKey(), e.getChildKey(), e.getOwnershipPct()))
                 .toList();
-        return new UboGraph(nodeList, edgeList);
+        return new UboGraph(nodeList, edgeList, threshold.fraction(), threshold.pct(), threshold.source(),
+                threshold.jurisdiction());
+    }
+
+    /**
+     * A threshold percentage as text: whole numbers without decimals ("10"), anything else with the
+     * precision the pack stated ("7.5"), so the summary never rounds 7.5% up to "8%". Locale-fixed.
+     */
+    private static String pctText(double pct) {
+        if (pct == Math.rint(pct)) return String.format(Locale.UK, "%.0f", pct);
+        return java.math.BigDecimal.valueOf(pct).stripTrailingZeros().toPlainString();
     }
 }

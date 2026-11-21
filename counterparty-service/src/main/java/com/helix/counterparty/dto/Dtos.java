@@ -117,8 +117,20 @@ public final class Dtos {
      * {@link UboNode}s AND the persisted ownership {@link UboEdgeView}s, so the frontend can
      * render the ownership tree on load. Pure read model — the {@code GET /{id}/ubo} endpoint
      * that returns only the node list is preserved unchanged for back-compat.
+     *
+     * <p>It also states the threshold the {@code ubo} flags are classified against, for the
+     * counterparty's own jurisdiction, so a reader never has to assume it: {@code uboThreshold} is
+     * the FRACTION the maths compares effective ownership with (0.10), {@code uboThresholdPct} the
+     * same value as the CDD pack states it (10.0), {@code uboThresholdSource} {@code CDD_TIERS}
+     * (read from the active CDD_TIERS pack's {@code ubo_threshold_pct}) or {@code BUILT_IN} (config
+     * unreachable or no usable value — 10% applied, and logged), and {@code jurisdiction} the
+     * jurisdiction whose pack was asked. It is the threshold in force NOW: the stored flags were
+     * classified when the structure was last resolved, and the {@code UBO_RESOLVED} audit event
+     * records the threshold and source used then.</p>
      */
-    public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges) {
+    public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges,
+                           double uboThreshold, double uboThresholdPct, String uboThresholdSource,
+                           String jurisdiction) {
     }
 
     /** A persisted directed ownership edge: {@code parentKey} owns {@code childKey} by {@code ownershipPct} (0..1). */
