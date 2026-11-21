@@ -28,8 +28,9 @@ plan, demo blockers, owner questions) and `ALIGNMENT-DECISIONS.md` (decisions of
 | **`20261121T062618`** | **`13791d3`** (refute round) | **146 · 9525 · 0** |
 
 Non-gate runs are kept as the record: `20261120T021525` (6 failed), `20261120T161228` (2),
-`20261121T012945` (1) and `20261121T055912` (4 failed, plus a non-zero exit). Each was fixed by a
-named commit; see the `KNOWN-DEFECTS.md` ledger.
+`20261121T012945` (1) and `20261121T055912` (4 failed, plus a non-zero exit). The first preceded the step-3 gate
+`20261120T023119` (`3b7bedb`, 145 · 8640 · 0). The KNOWN-DEFECTS ledger names the fixing commit for
+each of the other three.
 
 **Not covered by these gates:**
 - Every gate runs `provider: none` (D5).
