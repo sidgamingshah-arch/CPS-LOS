@@ -1708,6 +1708,11 @@ public class CreditProposalService {
         return new String[]{k, v};
     }
 
+    /** A total the envelope could not state (FX_UNAVAILABLE) renders as not stated — never as 0. */
+    private static String money(Double v, String ccy) {
+        return v == null ? "not stated (FX rate unavailable)" : money(v.doubleValue(), ccy);
+    }
+
     private static String money(double v, String ccy) {
         return String.format(Locale.UK, "%,.0f", v) + (ccy == null ? "" : " " + ccy);
     }

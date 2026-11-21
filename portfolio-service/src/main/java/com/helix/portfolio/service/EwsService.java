@@ -62,7 +62,14 @@ public class EwsService {
             if (!cov.active()) {
                 continue;
             }
-            double observed = ratios.getOrDefault(cov.metric(), 0.0);
+            // A metric missing from the latest ratios is NOT TESTABLE: reading it as 0.0 made every '<='
+            // covenant look COMPLIANT and every '>=' covenant look BREACHED. Skip it rather than invent a
+            // figure (the decision-service tracking sweep records the same case as NOT_TESTABLE).
+            Double observedOrNull = ratios.get(cov.metric());
+            if (observedOrNull == null) {
+                continue;
+            }
+            double observed = observedOrNull;
             if (!satisfies(observed, cov.operator(), cov.threshold())) {
                 raised.add(build(exp, "COVENANT_BREACH", mapSeverity(cov.breachSeverity()), "INTERNAL", 0.85,
                         "Covenant %s %s %.2f breached — observed %.2f (source: management accounts)"

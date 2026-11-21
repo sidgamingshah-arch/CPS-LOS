@@ -364,7 +364,8 @@ public class CommentaryService {
                 }
             }
         }
-        sb.append(" totalling ").append(env.currency()).append(" ").append(format(env.totalProposedAmount()))
+        sb.append(" totalling ").append(env.totalProposedAmount() == null ? "an amount not stated (FX rate unavailable)"
+                : env.currency() + " " + format(env.totalProposedAmount()))
                 .append(" over ").append(env.tenorMonths()).append(" months. ");
         if (colCount > 0) {
             double cover = env.totalCollateralCover();

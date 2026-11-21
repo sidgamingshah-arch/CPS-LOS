@@ -144,7 +144,9 @@ public class FacilityAmendmentService {
         DoaExposure.MatrixCurrency mc = exposures.matrixCurrency(doaPack, env.jurisdiction());
         DoaExposure.Fx fx = exposures.fx(applicationReference);
         DoaExposure.DealTotal postAmendment = exposures.dealTotal(applicationReference, env,
-                env.totalProposedAmount(), env.currency(), mc.currency(),
+                // only read when the deal has no facilities, where origination's total is a plain 0 —
+                // FX_UNAVAILABLE (null) needs foreign facilities, which dealTotal converts itself.
+                env.totalProposedAmount() == null ? 0.0 : env.totalProposedAmount(), env.currency(), mc.currency(),
                 amountChange ? Map.of(facilityRef, newAmount) : Map.of(), fx);
         double routedExposure = postAmendment.amount();
         RiskSummaryDto risk = upstream.riskSummaryOrNull(applicationReference);

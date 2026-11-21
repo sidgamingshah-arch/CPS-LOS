@@ -106,14 +106,18 @@ public class UpstreamClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record DealEnvelopeDto(String applicationReference, String counterpartyName, String jurisdiction,
-                                  String segment, double totalProposedAmount, String currency, int tenorMonths,
+                                  String segment, Double totalProposedAmount, String currency, int tenorMonths,
                                   List<FacilityViewDto> facilities, List<CollateralViewDto> collaterals,
                                   double totalCollateralCover, Map<String, Double> latestFinancials,
                                   Map<String, Double> ratios,
                                   /** Multi-period spread financials (latest first) for the MULTI-YEAR trend
                                    *  section. Null/empty when the upstream is older or the spread has no
                                    *  periods — the section degrades gracefully. */
-                                  List<PeriodFinancialsDto> periodFinancials) {
+                                  List<PeriodFinancialsDto> periodFinancials,
+                                  /** How origination computed totalProposedAmount (SINGLE_CURRENCY / FX_CONVERTED /
+                                   *  FX_UNAVAILABLE) and, when it is null, why — the total is never a raw
+                                   *  cross-currency sum and never a fabricated 0. */
+                                  String totalProposedBasis, String totalProposedReason) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

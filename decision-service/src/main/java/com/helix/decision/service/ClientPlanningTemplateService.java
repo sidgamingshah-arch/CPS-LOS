@@ -101,7 +101,10 @@ public class ClientPlanningTemplateService {
             RiskSummaryDto rs = upstream.riskSummaryOrNull(a.reference());
             if (env == null) continue;
             withApp++;
-            exposureByCcy.merge(env.currency(), env.totalProposedAmount(), Double::sum);
+            // An envelope total origination could not state (FX_UNAVAILABLE) is left out of the rollup and
+            // the exposure weights rather than counted as 0.
+            Double envTotal = env.totalProposedAmount();
+            if (envTotal != null) exposureByCcy.merge(env.currency(), envTotal, Double::sum);
             facCount += env.facilities() == null ? 0 : env.facilities().size();
             if (env.facilities() != null) {
                 env.facilities().forEach(f -> facilityTypes.add(f.facilityType()));
@@ -114,10 +117,10 @@ public class ClientPlanningTemplateService {
                 latestFinancials = env.latestFinancials();
                 spreadCurrency = latestSpreadCurrency(env);
             }
-            if (rs != null && rs.rating() != null) {
-                wPdNum += rs.rating().pd() * env.totalProposedAmount();
-                if (rs.pricing() != null) wRarocNum += rs.pricing().raroc() * env.totalProposedAmount();
-                wDen += env.totalProposedAmount();
+            if (rs != null && rs.rating() != null && envTotal != null) {
+                wPdNum += rs.rating().pd() * envTotal;
+                if (rs.pricing() != null) wRarocNum += rs.pricing().raroc() * envTotal;
+                wDen += envTotal;
                 if (latestGrade == null) latestGrade = rs.rating().finalGrade();
             }
         }
