@@ -2698,7 +2698,7 @@ const ACRONYMS: Record<string, string> = {
   din: "DIN", gst: "GST", sha256: "SHA-256", sha256s: "SHA-256s", ltv: "LTV", dscr: "DSCR", icr: "ICR",
   ebitda: "EBITDA", mer: "MER", cad: "CAD", cap: "CAP", ews: "EWS", erm: "ERM", gl: "GL", cpr: "CPR",
   inr: "INR", usd: "USD", aed: "AED", sla: "SLA", tat: "TAT", sod: "SoD", ai: "AI", api: "API", url: "URL",
-  urls: "URLs", json: "JSON", aicam: "AI CAM", llm: "LLM", csv: "CSV", pdf: "PDF", rm: "RM",
+  urls: "URLs", json: "JSON", aicam: "AI CAM", llm: "LLM", csv: "CSV", pdf: "PDF", rm: "RM", cfo: "CFO", fcf: "FCF",
   // comparison / unit suffixes common in policy payloads ("exposureGte" → "Exposure ≥", "rwPct" → "Rw %")
   gte: "≥", lte: "≤", pct: "%",
 };
