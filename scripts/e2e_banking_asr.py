@@ -16,7 +16,8 @@ Asserts:
      metric snapshot before vs after summarising); the summary text is populated.
   4. The parent application's authoritative rating (modelGrade / finalGrade / pd) is
      byte-identical before vs after the advisory run.
-  5. confirm flips DRAFT -> CONFIRMED (records the actor); re-confirm -> 409.
+  5. confirm flips DRAFT -> CONFIRMED (records the actor); re-confirm -> 409; a redraft of the
+     summary of a CONFIRMED review -> 409 ASR_CONFIRMED, nothing written, no audit stamp.
   6. audit: BANKING_ASR_COMPUTED is SYSTEM, BANKING_ASR_CONFIRMED is HUMAN, and
      BANKING_ASR_SUMMARISED is SYSTEM/engine with modelCall=false + the governed
      capability on its detail — under the shipped default (config/llm.yml
@@ -215,6 +216,40 @@ check("metrics still byte-identical after confirm",
       all(cf.get(k) == metrics_before[k] for k in METRIC_KEYS), "metrics moved on confirm")
 st, b = call("POST", f"/origination/api/banking-asr/{asr_ref}/confirm", {}, actor="credit.officer")
 check("re-confirm a CONFIRMED ASR -> 409", st == 409, f"{st} {b}")
+
+# Confirmed suggestions lock: the named human confirmed THIS narrative beside the metrics, so a
+# redraft after the confirm would silently swap the text they signed for while the record still
+# reads CONFIRMED by them. The UI hides Redraft on a CONFIRMED review; the server must refuse it
+# too (409 ASR_CONFIRMED), write nothing, and stamp no second BANKING_ASR_SUMMARISED event. On the
+# old code this call returned 200 and re-persisted the summary.
+st, aud_pre = call("GET", f"/origination/api/audit/subject?type=Application&id={aref}")
+aud_pre = must(st, aud_pre, "audit before redraft attempt")
+summarised_pre = [e for e in aud_pre if e.get("eventType") == "BANKING_ASR_SUMMARISED"]
+# Compared GET-to-GET (both read back from the store), never against the confirm POST's in-memory
+# echo, whose timestamp precision can differ from the persisted value.
+st, before_rd = call("GET", f"/origination/api/banking-asr/{asr_ref}")
+before_rd = must(st, before_rd, "ASR before redraft attempt")
+st, rd = call("POST", f"/origination/api/banking-asr/{asr_ref}/summary", actor="analyst.user")
+check("redraft the summary of a CONFIRMED ASR -> 409 (the confirmed review is locked)",
+      st == 409, f"{st} {rd}")
+check("...and the refusal names the lock (ASR_CONFIRMED)",
+      st == 409 and "ASR_CONFIRMED" in json.dumps(rd), f"{st} {rd}")
+st, after_rd = call("GET", f"/origination/api/banking-asr/{asr_ref}")
+after_rd = must(st, after_rd, "ASR after refused redraft")
+check("the confirmed summary, model, status and confirmer are byte-identical after the refused redraft",
+      before_rd.get("status") == "CONFIRMED" and bool(before_rd.get("advisorySummary"))
+      and all(after_rd.get(k) == before_rd.get(k) for k in
+              ("advisorySummary", "summaryModel", "status", "confirmedBy", "confirmedAt"))
+      and all(after_rd.get(k) == metrics_before[k] for k in METRIC_KEYS),
+      str({k: (before_rd.get(k), after_rd.get(k)) for k in ("advisorySummary", "summaryModel", "status",
+                                                             "confirmedBy", "confirmedAt")
+           if after_rd.get(k) != before_rd.get(k)}))
+st, aud_post = call("GET", f"/origination/api/audit/subject?type=Application&id={aref}")
+aud_post = must(st, aud_post, "audit after redraft attempt")
+summarised_post = [e for e in aud_post if e.get("eventType") == "BANKING_ASR_SUMMARISED"]
+check("the refused redraft stamped no BANKING_ASR_SUMMARISED event",
+      len(summarised_pre) >= 1 and len(summarised_post) == len(summarised_pre),
+      f"{len(summarised_pre)} -> {len(summarised_post)}")
 
 
 print("\n== 6. audit provenance (SYSTEM compute, SYSTEM/engine advisory summary, HUMAN confirm) ==")

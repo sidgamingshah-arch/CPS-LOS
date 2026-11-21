@@ -180,6 +180,13 @@ public class BankingAsrService {
     @Transactional
     public BankingAsr summary(String asrRef, String actor) {
         BankingAsr a = get(asrRef);
+        // A CONFIRMED review is locked: the named human confirmed THIS narrative alongside the
+        // metrics, so a redraft would silently replace the text they signed for while the record
+        // still reads CONFIRMED by them. Refused before any model call, persistence or audit stamp.
+        if (a.getStatus() == Status.CONFIRMED) {
+            throw ApiException.conflict(("ASR_CONFIRMED: banking ASR %s was confirmed by %s; its advisory "
+                    + "summary is locked and cannot be redrafted").formatted(a.getAsrRef(), a.getConfirmedBy()));
+        }
 
         String deterministic = templateSummary(a);
         String text = deterministic;
