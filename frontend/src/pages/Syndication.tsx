@@ -80,7 +80,7 @@ function SyndicationBody({ refId, deal }: { refId: string; deal: any }) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return feed;
-  }, { success: (f: any) => `Participant feed downloaded — ${f?.recordCount ?? 0} line(s) for ${f?.destination ?? "the participants"}` });
+  }, { success: (f: any) => { const n = Number(f?.recordCount ?? 0); return `Participant feed downloaded (JSON) — ${n} lender line${n === 1 ? "" : "s"}`; } });
 
   if (book.loading && !b) return <LoadingState label="Loading the syndicate book" />;
   if (book.error && !b) return <ErrorState what="the syndicate book" error={book.error} status={book.errorStatus} onRetry={book.reload} />;
@@ -114,7 +114,7 @@ function SyndicationBody({ refId, deal }: { refId: string; deal: any }) {
         right={<DeterministicBadge label="DETERMINISTIC · COMPUTED" />}>
         <div className="row">
           <Button busy={busy} onClick={allocate}>Allocate drawdown</Button>
-          <Button kind="ghost" busy={busy} onClick={downloadFeed}>Download participant feed</Button>
+          <Button kind="ghost" busy={busy} onClick={downloadFeed}>Download participant feed (JSON)</Button>
           <NavLink to="structuring" kind="chip">Deal Structuring →</NavLink>
           <NavLink to="syndicationim" kind="chip">Syndication IM →</NavLink>
           <NavLink to="exports" kind="chip">Downstream Exports →</NavLink>
