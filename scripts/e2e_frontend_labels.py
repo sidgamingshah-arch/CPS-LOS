@@ -734,6 +734,100 @@ check("the contract states the policy, its one exception and the guards",
 check("a blocked GateButton names the action its reason blocks (row layout fix)",
       "data-action={action || undefined}" in ui, "GateButton lost data-action")
 
+print("\n== 4c. no raw JSON on the deal pages: engine traces, citations, sources, rollups (contract §8A) ==")
+# The deal-pages half of §8A. Each pair pins a dump that WAS on screen (the old expression must be
+# gone) and the human rendering that replaced it (the new component must be wired), so neither
+# reverting the page nor deleting the panel passes. Read outside FILES: these helpers carry no
+# governance badge, and section 5's anti-vacuity checks are about the attribution corpus.
+DP = {rel: read(rel) for rel in (
+    "pages/RarocCase.tsx", "pages/DealWorkspace.tsx", "pages/CreditProposal.tsx", "pages/RatingModifiers.tsx",
+    "pages/CompanyRating.tsx", "pages/PricingLab.tsx", "pages/Commentary.tsx", "pages/AiCamMemoPanel.tsx",
+    "pages/RiskLab.tsx", "pages/Committee.tsx", "pages/DocCompare.tsx", "pages/AuditLog.tsx", "CopilotPanel.tsx",
+    "pages/engine-trace.tsx", "pages/proposal-citations.tsx", "pages/commentary-sources.tsx",
+    "pages/obligor-rollup.tsx", "pages/ratio-format.tsx", "pages/readable-prose.ts")}
+check("RAROC case: the engine trace is two labelled panels, not a JSON.stringify <pre>",
+      "JSON.stringify({ capitalTrace" not in DP["pages/RarocCase.tsx"]
+      and '<Panel title="Capital computation"' in DP["pages/RarocCase.tsx"]
+      and '<Panel title="Pricing build-up"' in DP["pages/RarocCase.tsx"],
+      "RarocCase still dumps capitalTrace / pricingBreakdown as JSON")
+check("Deal Workspace capital trace: per-facility table + labelled rows, formatTraceValue gone",
+      "formatTraceValue" not in DP["pages/DealWorkspace.tsx"]
+      and "<PerFacilityTable rows={capital.trace.perFacility}" in DP["pages/DealWorkspace.tsx"]
+      and "capitalTraceItems(capital.trace, ccy)" in DP["pages/DealWorkspace.tsx"],
+      "the capital trace still flattens objects into a 'k: v · k: v' string")
+check("the shared engine trace reads packs as chips, FTP as a sentence, facilities as a table — never JSON",
+      all(n in DP["pages/engine-trace.tsx"] for n in ('"ECRA pack"', '"Capital pack"', "export function FtpSentence(",
+                                                     'header: "Applied RW %"', 'header: "Facility ref"'))
+      and "JSON.stringify(" not in DP["pages/engine-trace.tsx"],
+      "engine-trace.tsx lost a readout or stringifies")
+check("Deal Workspace proposal citations no longer String(v) an object ([object Object])",
+      '[<span className="mono">{k}</span>, String(v)]' not in DP["pages/DealWorkspace.tsx"]
+      and "<ProposalCitations citations={x.citations} />" in DP["pages/DealWorkspace.tsx"],
+      "DealWorkspace still renders citations with String(v)")
+check("Credit Proposal citations go through the shared proposal renderer (endpoint → human label)",
+      "normalizeCitations(latestDoc.citations" not in DP["pages/CreditProposal.tsx"]
+      and "<ProposalCitations citations=" in DP["pages/CreditProposal.tsx"]
+      and 'rating: "Rating of record"' in DP["pages/proposal-citations.tsx"]
+      and "<span title={value}>" in DP["pages/proposal-citations.tsx"],
+      "Credit Proposal citations still show the raw endpoint string / nested object")
+check("Rating Modifiers: the inputs panel no longer JSON.stringify's a nested input",
+      'typeof v === "object" ? JSON.stringify(v)' not in DP["pages/RatingModifiers.tsx"]
+      and "<ModifierInputs inputs={openRow.inputs}" in DP["pages/RatingModifiers.tsx"]
+      and "function PolicyChip(" in DP["pages/RatingModifiers.tsx"]
+      and "function PartyTable(" in DP["pages/RatingModifiers.tsx"],
+      "the modifier inputs are still a JSON dump")
+check("Company Rating: the obligor rollup is labelled sections, not dotted raw keys (that also dropped nested values)",
+      "flat.push({ k: `${k}.${k2}`" not in DP["pages/CompanyRating.tsx"]
+      and "<ObligorRollup rollup={r.obligorRollup}" in DP["pages/CompanyRating.tsx"]
+      and 'borrowerProfile: "Borrower profile"' in DP["pages/obligor-rollup.tsx"],
+      "CompanyRating still flattens the rollup into dotted camelCase keys")
+check("Pricing Lab: the optimiser breakdown has a label map and never prints 'k: [object Object]'",
+      "`${kk}: ${vv}`" not in DP["pages/PricingLab.tsx"]
+      and 'lgdAfterCollateral: { label: "LGD after collateral"' in DP["pages/PricingLab.tsx"]
+      and '<span className="ref">{k}</span>, <span className="num">{breakdownValue' not in DP["pages/PricingLab.tsx"],
+      "PricingLab breakdown still shows raw keys / [object Object]")
+check("Commentary sources: structured provenance (ratios table, AI CAM sentence), not a citation dump",
+      "normalizeCitations(entry.sources)" not in DP["pages/Commentary.tsx"]
+      and "<CommentarySources sources={entry.sources}" in DP["pages/Commentary.tsx"]
+      and "Drafted by AI CAM" in DP["pages/commentary-sources.tsx"]
+      and "Technical detail" in DP["pages/commentary-sources.tsx"]
+      and "<RatioTable" in DP["pages/commentary-sources.tsx"],
+      "commentary sources still render as 'rawKey: value' / UUID dumps")
+check("ratios read with their label and unit (x / %), the server's FiguresPackageService.ratioUnit rule",
+      'EBITDA_MARGIN: "EBITDA margin"' in DP["pages/ratio-format.tsx"]
+      and 'k.endsWith("_MARGIN") || k.startsWith("RETURN_ON_")' in DP["pages/ratio-format.tsx"]
+      and "ratioLabel(k)" in DP["pages/DealWorkspace.tsx"],
+      "ratio labels / units missing")
+check("AI CAM memo panel: the module run id and package hash are short ids, not a raw UUID",
+      "module run {memo.moduleRunId}" not in DP["pages/AiCamMemoPanel.tsx"]
+      and "shortId(String(memo.moduleRunId))" in DP["pages/AiCamMemoPanel.tsx"],
+      "the AI CAM memo still prints the raw module run UUID")
+check("Risk Lab: held questions are named by label, and the Answer column keeps a usable width",
+      '{heldKeys.join(" · ")}' not in DP["pages/RiskLab.tsx"]
+      and "questionLabel(k)" in DP["pages/RiskLab.tsx"]
+      and "<col width={220} />" in DP["pages/RiskLab.tsx"],
+      "Risk Lab still lists raw question keys / squeezes the Answer select")
+check("Committee: votes read the engine's castAt and list their conditions (List<String>)",
+      'a.conditions || "—"' not in DP["pages/Committee.tsx"]
+      and "render: (a) => fmt.dateTime(a.recordedAt)" not in DP["pages/Committee.tsx"]
+      and "(a as any).castAt" in DP["pages/Committee.tsx"]
+      and "<VoteConditions a={a} />" in DP["pages/Committee.tsx"],
+      "the committee gate still reads recordedAt / runs the conditions together")
+check("Doc Compare: the side-by-side <pre> states why it is prose (allow with a reason)",
+      "ui-contract-allow no-raw-json: oldValue / newValue are always document PROSE" in DP["pages/DocCompare.tsx"],
+      "DocCompare's <pre> carries no reasoned allow")
+check("Audit Trail summary and the Credit Intel answer unwrap a pre-fix Java List / Map toString",
+      "readableProse(e.summary)" in DP["pages/AuditLog.tsx"]
+      and "readableProse(ans.answer)" in DP["CopilotPanel.tsx"]
+      and "const TO_LIST" in DP["pages/readable-prose.ts"] and "const JAVA_MAP" in DP["pages/readable-prose.ts"],
+      "append-only audit rows still show '[RM, COMPLIANCE]' / '{STAGE_1=…}'")
+check("none of the deal-pages renderers stringifies a value for display",
+      all("JSON.stringify(" not in DP[rel] for rel in (
+          "pages/engine-trace.tsx", "pages/proposal-citations.tsx", "pages/commentary-sources.tsx",
+          "pages/obligor-rollup.tsx", "pages/ratio-format.tsx", "pages/readable-prose.ts",
+          "pages/RatingModifiers.tsx", "pages/RarocCase.tsx")),
+      "a deal-pages renderer calls JSON.stringify")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -792,7 +886,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 172   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 188   # §8A deal pages +16 (section 4c) on 172; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160
