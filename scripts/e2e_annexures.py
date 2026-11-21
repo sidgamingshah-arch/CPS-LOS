@@ -367,8 +367,12 @@ check("an author who clears a section to empty leaves no entry for it — there 
 
 st, risk7 = call("GET", f"/risk/api/risk/{REF}")
 risk7 = must(st, risk7, "risk summary after the provenance section")
-check("non-vacuous: the subject deal's risk summary carries a rating and a pricing of record",
-      bool(risk7.get("rating")) and bool(risk7.get("pricing")), str(risk7)[:160])
+# Non-vacuous on what this subject actually has: rated_deal() rates and confirms the deal but never
+# prices it, so the summary's pricing is legitimately empty — the invariant below is still a real
+# comparison as long as a rating of record (grade + PD) is present in both snapshots.
+_r7 = risk7.get("rating") or {}
+check("non-vacuous: the subject deal's risk summary carries a rating of record (grade + PD)",
+      bool(_r7.get("finalGrade") or _r7.get("grade")) and _r7.get("pd") is not None, str(risk7)[:160])
 check("INVARIANT: the authoritative rating / pricing is byte-identical after every provenance step",
       json.dumps(risk7, sort_keys=True) == RISK_SNAP, "risk summary mutated")
 
