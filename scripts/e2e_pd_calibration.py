@@ -508,9 +508,9 @@ AI_AGENT = f"ai.agent.pdcal{TOKEN}"
 st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
                {"recordKey": AI_AGENT, "payload": {"displayName": f"PD calibration AI agent {TOKEN}",
                                                    "roles": ["AI_AGENT", "POLICY_APPROVER", "MODEL_RISK"]}},
-               actor="pdcal.master.maker")
+               actor="config.admin")   # ACTOR_ROLE needs an ACCESS_ADMIN maker AND checker
 rec = must(st, rec, "submit the AI_AGENT ACTOR_ROLE record")
-must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="pdcal.master.checker"),
+must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
      "approve the AI_AGENT ACTOR_ROLE record")
 st, b = sign(D1, "policy", AI_AGENT)
 refused("B5b an AI_AGENT holder cannot sign, even holding POLICY_APPROVER (403)", st, b, 403, "AI_AGENT")
