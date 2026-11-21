@@ -516,7 +516,7 @@ else:
               json.dumps([e.get("detail") for e in so])[:600])
 
         FxStub.down = True
-        h0 = len(history(J["legacy"], base=ISO)) + len(history("IN-RBI", base=ISO))
+        h0 = sum(len(history(j, base=ISO)) for j in (J["legacy"], J["clean"], "IN-RBI"))
         st, b = iso("POST", "/api/rulepacks", {"jurisdiction": J["clean"], "type": "DOA_MATRIX", "payload": clean},
                     actor=MAKER)
         check("E6 FX table down: a DOA_MATRIX draft is a 502 naming limit-service's FX table, nothing written",
@@ -525,7 +525,7 @@ else:
         check("E7 FX table down: a DOA_MATRIX sign-off is a 502, nothing signed",
               st == 502 and "FX table" in msg(b) and signed("legacy") == (None, None, False), f"{st} {msg(b)}")
         check("E7 nothing was drafted while the FX table was down",
-              len(history(J["legacy"], base=ISO)) + len(history("IN-RBI", base=ISO)) == h0, "")
+              sum(len(history(j, base=ISO)) for j in (J["legacy"], J["clean"], "IN-RBI")) == h0, "")
         st, b = iso("POST", "/api/rulepacks", {"jurisdiction": J["clean"], "type": "SCORECARD",
                                                "payload": {"weights": {}}}, actor=MAKER)
         check("E8 FX table down affects DOA_MATRIX only: another pack type still drafts", st == 200, f"{st} {msg(b)}")
