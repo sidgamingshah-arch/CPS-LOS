@@ -1172,6 +1172,14 @@ public class DecisionService {
         int required = Authorities.rank(requiredAuthority);
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return requiredAuthority;   // directory outage — fail open (ActorDirectory logs WARN)
+        // P0-3c: credit authority is a PERSON's. A SERVICE principal (system.* / engine.* or a declared
+        // service) or an AI_AGENT holder is refused whatever authority roles it also carries.
+        com.helix.common.actor.PrincipalKind kind = roles.principalKind(actor);
+        if (kind != null && !kind.isHuman()) {
+            throw ApiException.forbiddenAutonomy("Credit authority is a named human's: '" + actor + "' is a"
+                    + " non-human principal (" + kind + " — ACTOR_ROLE principal kind / AI_AGENT role / system name rule), so it"
+                    + " cannot decide a credit decision whatever roles it holds " + actorRoles);
+        }
         return actorRoles.stream()
                 .filter(r -> Authorities.rank(r) >= required)
                 .max(Comparator.comparingInt(Authorities::rank))

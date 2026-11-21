@@ -616,6 +616,24 @@ def run_doa_total_section():
           str((b.get("doaPackCode"), b.get("doaPackVersion"), pk["code"], pk["version"])))
     check("(b) a bounded tier keeps its 'amount <= N' rule text (readers parse it)",
           str(b.get("ruleApplied")).startswith("amount <= "), repr(b.get("ruleApplied")))
+    # P0-3c: credit authority is a PERSON's. An AI_AGENT holder that ALSO holds CREDIT_OFFICER (rank enough for
+    # this deal) is refused; before principalKind it was typed HUMAN by its roles alone and would have decided.
+    ai_decider = f"ai.decider.{int(time.time() * 1000)}"
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": ai_decider, "payload": {"displayName": "AI decider probe",
+                                                         "roles": ["AI_AGENT", "CREDIT_OFFICER"]}},
+                   actor="config.admin")
+    rec = must(st, rec, "(b) submit the AI_AGENT + CREDIT_OFFICER ACTOR_ROLE record")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         "(b) approve the AI_AGENT + CREDIT_OFFICER ACTOR_ROLE record")
+    call("POST", "/decision/api/governance/rbac/cache/invalidate")
+    st, aid = call("POST", f"/decision/api/decisions/{bref}/decide",
+                   {"outcome": "APPROVE", "role": "CREDIT_OFFICER", "rationale": "AI decider probe"}, actor=ai_decider)
+    st2, still = call("GET", f"/decision/api/decisions/{bref}")
+    check("(b) P0-3c: an AI_AGENT holder cannot decide even holding CREDIT_OFFICER (403 naming AI_AGENT); the"
+          " decision stays PENDING_APPROVAL",
+          st == 403 and "AI_AGENT" in json.dumps(aid or {}) and st2 == 200
+          and (still or {}).get("status") == "PENDING_APPROVAL", f"{st} {aid} / {st2} {(still or {}).get('status')}")
     bd = decide_as_routed(bref, b, "single-signatory control")
     check("(b) one named signatory decides it; no committee round exists",
           bd["status"] == "DECIDED" and bd["decidedBy"] == "credit.officer" and bd.get("committeeMode") is False,

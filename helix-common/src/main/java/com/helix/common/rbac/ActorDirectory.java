@@ -107,6 +107,39 @@ public class ActorDirectory {
     }
 
     /**
+     * WHAT KIND OF PRINCIPAL this actor is (P0-3c) — see {@link com.helix.common.actor.PrincipalKind} for
+     * the resolution order: the system-principal NAME rule first (no directory read), then the ACTOR_ROLE
+     * record's declared {@code payload.principalKind}, then the {@code AI_AGENT} role (the stricter
+     * non-human reading wins over a declared HUMAN), else HUMAN. An actor absent from a healthy directory
+     * is a HUMAN with no roles (every role gate still refuses it). A directory OUTAGE follows the governed
+     * posture exactly as {@link #rolesFor} does: fail-closed throws 403, fail-open returns {@code null}
+     * (unknown — a caller must not read that as HUMAN).
+     */
+    public com.helix.common.actor.PrincipalKind principalKind(String actor) {
+        com.helix.common.actor.PrincipalKind byName = com.helix.common.actor.PrincipalKind.byName(actor);
+        if (byName != null) return byName;
+        Set<String> roles = rolesFor(actor);   // throws under fail-closed on an outage
+        if (roles == null) return null;        // fail-open outage: unknown
+        com.helix.common.actor.PrincipalKind declared = null;
+        List<Map<String, Object>> recs = records();
+        if (recs != null) {
+            for (Map<String, Object> r : recs) {
+                if (!actor.equals(r.get("recordKey"))) continue;
+                if (r.get("payload") instanceof Map<?, ?> p) {
+                    com.helix.common.actor.PrincipalKind k = com.helix.common.actor.PrincipalKind.parse(p.get("principalKind"));
+                    if (k != null) declared = k;
+                }
+            }
+        }
+        if (declared == com.helix.common.actor.PrincipalKind.SERVICE) return declared;
+        if (declared == com.helix.common.actor.PrincipalKind.AI_AGENT
+                || roles.contains(com.helix.common.actor.PrincipalKind.AI_AGENT_ROLE)) {
+            return com.helix.common.actor.PrincipalKind.AI_AGENT;
+        }
+        return com.helix.common.actor.PrincipalKind.HUMAN;
+    }
+
+    /**
      * Hard gate at the head of a role-protected transition. 403 when the actor
      * holds none of the action's allowed roles.
      */

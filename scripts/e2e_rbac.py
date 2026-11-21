@@ -159,5 +159,47 @@ st, body = call("POST", f"/decision/api/disbursement/{d1['id']}/reverse",
                 {"reason": "intern tries reversal"}, actor="intern.user")
 check("granted CREDIT_OPS still cannot reverse (needs TREASURY_OPS)", st == 403, f"{st} {body}")
 
+print("\n== 7. P0-3c principal kind: HUMAN / SERVICE / AI_AGENT resolved by the directory ==")
+import time as _time
+import urllib.parse as _up
+_tok = str(int(_time.time() * 1000))[-9:]
+
+
+def _kind(actor):
+    s, b = call("GET", f"/decision/api/governance/rbac/principal?actor={_up.quote(actor)}")
+    return s, (b or {})
+
+
+for _sys in ("system.seed", "engine", "engine.eod", "SYSTEM.Feed"):
+    st, k = _kind(_sys)
+    check(f"P0-3c: '{_sys}' is a SERVICE principal by the NAME rule (no directory read)",
+          st == 200 and k.get("principalKind") == "SERVICE" and k.get("human") is False
+          and str(k.get("rule", "")).startswith("NAME"), f"{st} {k}")
+st, k = _kind("rm.user")
+check("P0-3c: rm.user (an ordinary ACTOR_ROLE holder) is HUMAN, with its roles",
+      st == 200 and k.get("principalKind") == "HUMAN" and k.get("human") is True and "RM" in (k.get("roles") or []),
+      f"{st} {k}")
+_ai, _svc, _mixed = f"ai.kind{_tok}", f"feed.kind{_tok}", f"mixed.kind{_tok}"
+for _key, _payload in ((_ai, {"displayName": "Kind probe AI", "roles": ["AI_AGENT"]}),
+                       (_svc, {"displayName": "Kind probe feed", "roles": ["CREDIT_OPS"], "principalKind": "SERVICE"}),
+                       (_mixed, {"displayName": "Kind probe mixed", "roles": ["AI_AGENT", "CREDIT_OPS"],
+                                 "principalKind": "HUMAN"})):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": _key, "jurisdiction": None, "payload": _payload}, actor="config.admin")
+    rec = must(st, rec, f"propose ACTOR_ROLE {_key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve ACTOR_ROLE {_key}")
+call("POST", "/decision/api/governance/rbac/cache/invalidate")
+st, k = _kind(_ai)
+check("P0-3c: an AI_AGENT role holder is an AI_AGENT principal, not HUMAN",
+      st == 200 and k.get("principalKind") == "AI_AGENT" and k.get("human") is False, f"{st} {k}")
+st, k = _kind(_svc)
+check("P0-3c: a record DECLARING principalKind SERVICE is SERVICE although its name is not system.*",
+      st == 200 and k.get("principalKind") == "SERVICE" and k.get("human") is False
+      and k.get("rule") == "ACTOR_ROLE directory", f"{st} {k}")
+st, k = _kind(_mixed)
+check("P0-3c: a declared HUMAN does not override a held AI_AGENT role (the stricter, non-human reading wins)",
+      st == 200 and k.get("principalKind") == "AI_AGENT", f"{st} {k}")
+
 print(f"\n== RBAC e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

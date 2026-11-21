@@ -126,14 +126,13 @@ public final class ActorIdentity {
      * dotted child of either ({@code system.*} / {@code engine.*}), compared case-insensitively on
      * the canonical form. This is the platform's existing name rule (workflow-service's
      * {@code ActorTypeResolver.isSystemPrincipal}), lifted here so a second copy cannot drift; that
-     * resolver should delegate to this method when it next changes (open item, P0-3c). It is a NAME
-     * rule only: a full principal kind (HUMAN / SERVICE / AI_AGENT) does not exist yet.
+     * resolver should delegate to this method when it next changes (open item, P0-3c). It is the NAME
+     * step of the principal kind and delegates to it ({@link PrincipalKind#byName} is SERVICE); the full
+     * kind, which also reads the ACTOR_ROLE directory (declared kind, AI_AGENT role), is
+     * {@code ActorDirectory#principalKind}.
      */
     public static boolean isSystemPrincipal(String actor) {
-        if (isAbsent(actor)) return true;
-        String a = canonicalise(actor).toLowerCase(java.util.Locale.ROOT);
-        return a.equals("system") || a.equals("engine")
-                || a.startsWith("system.") || a.startsWith("engine.");
+        return PrincipalKind.byName(actor) == PrincipalKind.SERVICE;
     }
 
     /**
