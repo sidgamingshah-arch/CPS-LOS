@@ -117,6 +117,11 @@ FILES = {
         "pages/CalibrationPreview.tsx",
         # module step 4: AI CAM writes the memo narrative around CPS's figures of record
         "pages/AiCamMemoPanel.tsx",
+        # U6 (REVIEW-ASSESSMENT 0A): the shell's DEMO ENVIRONMENT banner, My Workspace's false
+        # FIELD_ACCESS copy and Disbursement's silent first-facility pick.
+        "App.tsx",
+        "pages/RoleDashboard.tsx",
+        "pages/Disbursement.tsx",
     )
 }
 
@@ -260,6 +265,23 @@ BANNED += [
      "calibration preview does not use GovSplit, whose left pane is a hard-coded AiBadge"),
 ]
 
+# (f) U6 (REVIEW-ASSESSMENT 0A demo hotfix) — false copy and figures the screens rendered as fact.
+BANNED += [
+    # P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get.
+    ("pages/RoleDashboard.tsx", "the server enforces it",
+     "My Workspace no longer claims the server enforces FIELD_ACCESS"),
+    # P0-1 (hide until P0-1b): every engine instance sits at its first stage with a running SLA
+    # clock, because no domain act drives the engine — the badge reported a breach on every deal.
+    ("pages/DealWorkspace.tsx", 'label="SLA BREACHED"',
+     "the Deal Workspace lifecycle card no longer shows the engine's SLA BREACHED badge"),
+    # U3 publishes overallConfidence null for a synthetic extraction: `|| 0` turned it into 0 %.
+    ("pages/DealWorkspace.tsx", "overallConfidence || 0",
+     "an absent extraction confidence is no longer rendered as a measured 0 %"),
+    # personaFor collapsed demo.user and every unmatched role set to the ADMIN lane.
+    ("pages/RoleDashboard.tsx", "personaFor(",
+     "My Workspace no longer collapses an identity to one persona"),
+]
+
 for rel, needle, name in BANNED:
     check(name, needle not in FILES[rel], f"{rel} still contains {needle!r}")
 
@@ -331,10 +353,15 @@ REQUIRED = [
      "group identification FLOW lane follows the suggestion too, not only the chip"),
     ("pages/Groups.tsx", "modelDrafted={latestProposal.data ? latestProposal.data.llmDrafted : undefined}",
      "combined-proposal flow lane follows the proposal on file"),
-    # Cpt: the persisted column now branches, so the screen can read it — in BOTH directions.
-    ("pages/Cpt.tsx", 'modelDrafted={t ? t.generatedBy === "ai:cpt-generator" : undefined}',
+    # Cpt: the persisted column now branches, so the screen can read it — in ALL THREE states: the
+    # V99.5 backfill writes "unstated:cpt-generator" on a legacy row whose audit stamp cannot say,
+    # and that must render PROVENANCE NOT STATED, never DETERMINISTIC (U4/U6).
+    ("pages/Cpt.tsx",
+     'const cptDrafted = (g?: string | null) => g === "ai:cpt-generator" ? true : g === "engine:cpt-generator" ? false : undefined;',
+     "CPT maps generatedBy to AI / DETERMINISTIC / NOT STATED (unstated:cpt-generator)"),
+    ("pages/Cpt.tsx", "modelDrafted={t ? cptDrafted(t.generatedBy) : undefined}",
      "CPT generate flow lane follows the template's persisted generatedBy"),
-    ("pages/Cpt.tsx", 'modelDrafted={t.generatedBy === "ai:cpt-generator"}',
+    ("pages/Cpt.tsx", "modelDrafted={cptDrafted(t.generatedBy)}",
      "the Full-CPT card chip follows the same persisted column it renders"),
     # DocVersions: the honest third state, because a committed snapshot does not carry the clause
     # bodies and must not infer provenance from a source document that has moved on.
@@ -383,8 +410,76 @@ REQUIRED += [
     ("pages/DealWorkspace.tsx", "<CalibrationChip rating={rating}",
      "the deal header / rating card names the calibration the rating is pinned to"),
 ]
+# U6 (REVIEW-ASSESSMENT 0A) — each removal above is paired with the honest state that replaced it,
+# and each field a backend unit of this round publishes is consumed where the screen states it.
+REQUIRED += [
+    ("App.tsx", "DEMO ENVIRONMENT",
+     "the shell mounts the DEMO ENVIRONMENT banner"),
+    ("App.tsx", 'role="status"',
+     "the banner is a status region (announced, not dismissable)"),
+    ("App.tsx", 'sec === "oidc" || sec === "ldap"',
+     "the banner hides only under a real identity provider (securityMode), never on `enforced`"),
+    ("pages/RoleDashboard.tsx", "server enforcement is not yet wired",
+     "My Workspace says FIELD_ACCESS is configuration only"),
+    ("pages/RoleDashboard.tsx", "personasFor(actor, roles)",
+     "My Workspace lanes are the union of the held roles' lanes"),
+    ("pages/RoleDashboard.tsx", "DEMO SUPER-USER",
+     "the demo super-user is badged as such, not rendered as an ADMIN lane"),
+    ("pages/DealWorkspace.tsx", "Workflow Tracker (engine view)",
+     "the lifecycle card keeps a neutral link to the engine view"),
+    ("pages/DealWorkspace.tsx", "not yet driven by domain events",
+     "...and says why the engine stage and SLA are not shown"),
+    ("pages/DealWorkspace.tsx", 'e.overallConfidence == null ? "—"',
+     "an absent extraction confidence reads '—'"),
+    ("pages/Disbursement.tsx", "Facility ${i + 1} — ",
+     "the facility pick is labelled 'Facility <ordinal> — <type> · <amount ccy>'"),
+    ("pages/Committee.tsx", "LEGACY_SINGLE_SIGNATORY",
+     "a committee-tier decision routed before decisionMode existed reads LEGACY single signatory"),
+    ("pages/Committee.tsx", "not recorded (routed before this field existed)",
+     "an absent routing-evidence field says it was not recorded"),
+    ("pages/Committee.tsx", "decided by one signatory",
+     "a non-committee decision shows the pack tier label as decided by one signatory, never a committee"),
+    ("pages/Committee.tsx", "fmt.money(d.routedExposure, d.currency)",
+     "the routed exposure is quoted in the decision's currency"),
+    ("pages/DecisionCockpit.tsx", "<RoutingRecord d={decA.data} />",
+     "the Decision Cockpit carries the same routing record"),
+    ("pages/DocIntel.tsx", "doc-intel-synthetic",
+     "Document Intelligence recognises the synthetic extraction model"),
+    ("pages/DocIntel.tsx", "sourceLine",
+     "an extracted field states the source line it was read from"),
+    ("pages/DocIntel.tsx", 'label="NO SOURCE TEXT"',
+     "a no-source-text extraction is chipped NO SOURCE TEXT"),
+    ("pages/DocIntel.tsx", "SYNTHETIC: not read from any document",
+     "...and labelled SYNTHETIC, not read from any document"),
+    ("pages/DocIntel.tsx", "ex.overallConfidence == null ? \"—\"",
+     "an absent overall confidence reads '—'"),
+    ("pages/Spreading.tsx", "sourceCoordinates",
+     "a spread cell without a page states its source coordinates"),
+    ("pages/Spreading.tsx", "Financials locked",
+     "past PRICING the spreading screen shows the financials lock (pre-check)"),
+    ("pages/RiskLab.tsx", "q.disposedBy",
+     "the ADOPTER != CONFIRMER pre-check counts whoever discarded a recommendation"),
+    ("pages/Counterparties.tsx", "uboThreshold",
+     "the UBO graph states the threshold its flags were classified against"),
+    ("pages/Counterparties.tsx", "threshold not stated",
+     "...or says the threshold is not stated"),
+    ("pages/Annexures.tsx", "sectionProvenance",
+     "annexure sections read their persisted provenance"),
+    ("pages/Annexures.tsx", '<HumanBadge label="AUTHOR" />',
+     "an author-written section is badged AUTHOR"),
+]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
+
+# U6 (P1-CTX-b): Disbursement may auto-select a facility ONLY when the deal has exactly one. Every
+# line that sets the first facility must carry the length === 1 guard, and the line must exist (a
+# deleted auto-select would pass a pure "not in" check vacuously while the single-facility deal lost
+# its convenience).
+_first_pick = [ln for ln in FILES["pages/Disbursement.tsx"].splitlines()
+               if "setFacilityRef(facilities[0].reference)" in ln]
+check("Disbursement never auto-selects the first of several facilities (length === 1 guard)",
+      len(_first_pick) >= 1 and all("facilities.length === 1" in ln for ln in _first_pick),
+      f"unguarded first-facility pick: {_first_pick!r}")
 
 # The human gate is the product's actual promise and must survive every relabel above.
 HUMAN_HALVES = ['human="HUMAN APPLIES"', 'human="HUMAN CONFIRMS"', 'human="RM CONFIRMS"',
@@ -572,7 +667,8 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 107   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94
+MIN_ASSERTIONS = 160   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+                       # 28 required incl. the CPT helper, 1 Disbursement guard) on 127
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")

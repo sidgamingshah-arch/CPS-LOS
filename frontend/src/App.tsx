@@ -11,7 +11,7 @@ import {
 import { SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta } from "./screens";
 import {
   Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, trapDialog, type ToastMsg,
+  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
@@ -190,6 +190,36 @@ const PALETTE_SCREENS = SCREENS.filter((s) => s.nav).map((s) => ({ section: s.gr
  * the URL so the current Portal's own parser finds it either way.
  */
 const PortalScreen = Portal as unknown as React.ComponentType<{ external?: boolean; token?: string }>;
+
+/**
+ * DEMO ENVIRONMENT banner (REVIEW-ASSESSMENT P0-2a/b/g, demo slice). Non-dismissable, role=status.
+ * Hidden ONLY when the gateway reports a real identity provider (securityMode oidc / ldap): under
+ * those the gateway runs its resource-server branch and ignores helix.auth.mode, so `enforced` is
+ * not the signal (it reads false on a genuine SSO deployment). Shown while the read is in flight and
+ * when it fails — the banner never disappears on an error. The gateway mode is quoted as reported.
+ */
+function DemoBanner() {
+  const q = useAsync(() => auth.mode(), []);
+  const sec = String(q.data?.securityMode ?? "").toLowerCase();
+  if (sec === "oidc" || sec === "ldap") return null;
+  const mode = q.data?.mode ? String(q.data.mode).toUpperCase() : null;
+  const modeText = q.error
+    ? "Gateway auth mode could not be read"
+    : !q.data ? "Gateway auth mode: reading…"
+      : mode === "PERMISSIVE" ? "Gateway auth mode PERMISSIVE: requests without a token are accepted"
+        : mode ? `Gateway auth mode ${mode}${q.data.enforced ? ": every request needs a token" : ""}` : "Gateway auth mode not stated";
+  return (
+    <div className="demo-banner" role="status" aria-live="polite" data-gateway-mode={mode ?? (q.error ? "unreadable" : "unknown")}
+      title={`DEMO ENVIRONMENT — security mode: ${sec || "not stated"}. This deployment is not a production environment.`}>
+      <b className="demo-banner-tag">DEMO<span className="demo-banner-tag-tail"> ENVIRONMENT</span></b>
+      <span className="demo-banner-text">
+        <span className="demo-banner-sep" aria-hidden="true">·</span> Fictional data
+        <span className="demo-banner-sep" aria-hidden="true">·</span> Demo logins (shared demo password)
+        <span className="demo-banner-sep" aria-hidden="true">·</span> {modeText}
+      </span>
+    </div>
+  );
+}
 
 /* ---- tiny localStorage helpers (best-effort; never throw) ---- */
 const lsGet = (k: string, fallback: string) => {
@@ -832,7 +862,12 @@ function InternalApp() {
               </div>
             </div>
           </header>
-          <GovernanceStrip />
+          {/* The demo banner sits above the governance strip; on a phone both share one row (styles.css
+              .shell-strips) so the ≤ 120 px chrome budget holds. */}
+          <div className="shell-strips">
+            <DemoBanner />
+            <GovernanceStrip />
+          </div>
           <div className="content" data-view={view}>
             {renderView()}
           </div>

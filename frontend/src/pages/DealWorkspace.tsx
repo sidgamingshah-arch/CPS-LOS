@@ -319,7 +319,6 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
   nextStep?: string; nextAction?: { label: string; anchor: string };
 }) {
   const inst = wf.data?.instance;
-  const stage = inst ? (wf.data?.stages || []).find((s) => s.stageKey === inst.currentStageKey) : undefined;
   // Only the modules this user can open (NavLink renders nothing for the rest), and no group heading
   // left standing over an empty row — a role-scoped user otherwise saw bare LIMITS / REPORT labels.
   const app = useApp();
@@ -328,18 +327,16 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
     .filter((g) => g.items.length > 0), [app.aiEnabled, app.workspace]);
   return (
     <Card title="Lifecycle">
-      {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the lifecycle stage is not shown</DegradedNotice>}
-      {inst && (
-        <div className="ws-workflow-strip">
-          <span className="wsw-label">Workflow</span>
-          <b className="mono">{inst.currentStageKey || inst.status}</b>
-          {stage && <span className="wsw-stage">{stage.label}</span>}
-          {stage && <StatusChip status={stage.status} />}
-          {stage?.slaBreached ? <StatusChip status="BREACHED" label="SLA BREACHED" />
-            : stage?.slaDueAt ? <span className="wsw-sla">SLA due {fmt.dateTime(stage.slaDueAt)}</span> : null}
-          <NavLink to="workflowtracker" deal={reference} kind="chip" opts={inst.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker</NavLink>
-        </div>
-      )}
+      {wf.error && <DegradedNotice source="Workflow engine" error={wf.error}>the engine view link opens without a stage</DegradedNotice>}
+      {/* P0-1 ("hide until P0-1b"): no domain act drives the workflow engine yet, so every instance
+          sits at its first stage and its SLA clock runs regardless of the deal. The raw engine stage,
+          its status chip and the SLA badge are therefore NOT shown here — only a neutral link to the
+          engine's own view. The pill steps below are computed from the deal's own records. */}
+      <div className="ws-workflow-strip">
+        <NavLink to="workflowtracker" deal={reference} kind="chip"
+          opts={inst?.currentStageKey ? { focus: `stage:${inst.currentStageKey}` } : undefined}>Workflow Tracker (engine view)</NavLink>
+        <span className="wsw-note">The workflow engine is not yet driven by domain events, so its stage and SLA are not shown on the case file.</span>
+      </div>
       <div className="pill-steps">
         {steps.map((s) => (
           <span key={s.k} className={`step ${s.done ? "done" : ""}${nextStep === s.k ? " active" : ""}`}>{s.done ? "✓ " : ""}{s.k}</span>
@@ -667,7 +664,15 @@ function CollateralIntelBlock({ reference, deal, cols, revals, onChange }: {
           : <ProvenanceBadge modelDrafted={provenanceFromActor(e.extractedBy)} engineLabel="PARSED · DETERMINISTIC" />}
       </span>) },
     { key: "fields", header: "Fields", align: "right", value: (e) => Object.keys(e.fields || {}).length,
-      render: (e) => <span>{Object.keys(e.fields || {}).length} <span className="small muted">conf {fmt.pct(e.overallConfidence || 0, 0)}</span></span> },
+      // An absent confidence is "—", never a 0 % that reads as a measured result; a synthetic
+      // placeholder (no source text) says so.
+      render: (e) => (
+        <span>{Object.keys(e.fields || {}).length}{" "}
+          <span className="small muted">conf {e.overallConfidence == null ? "—" : fmt.pct(e.overallConfidence, 0)}</span>
+          {(e.model === "doc-intel-synthetic" || e.sourceStatus === "NO_SOURCE_TEXT") && (
+            <> <SimChip label="SYNTHETIC" title="SYNTHETIC: not read from any document" /></>
+          )}
+        </span>) },
     { key: "missing", header: "Missing", render: (e) => ((e.missingMandatory || []).length === 0
       ? <StatusChip status="COMPLETED" label="COMPLETE" />
       : <StatusChip status="WARN" label={`${(e.missingMandatory || []).length} MISSING`} />) },

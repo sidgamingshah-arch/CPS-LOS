@@ -48,6 +48,14 @@ import {
 /** The governed capability behind CPT generation (AiCapability.CPT — the server enforces it). */
 const CAPABILITY = CAPABILITY_CONTROLS["cpt.generate"];
 
+/**
+ * The persisted generatedBy → provenance flag, in all three states: "ai:cpt-generator" → a model
+ * drafted the narrative; "engine:cpt-generator" → deterministic; anything else — notably
+ * "unstated:cpt-generator", which the V99.5 backfill writes on a legacy row whose audit stamp cannot
+ * say — → undefined, so the chip renders PROVENANCE NOT STATED rather than guessing a lane.
+ */
+const cptDrafted = (g?: string | null) => g === "ai:cpt-generator" ? true : g === "engine:cpt-generator" ? false : undefined;
+
 export default function Cpt() {
   return (
     <div className="grid">
@@ -133,7 +141,7 @@ function CptBody({ cpRef, cp }: { cpRef: string; cp: any }) {
              the same llmDrafted the CPT_GENERATED stamp and the artefact's own provenance bullet
              use), so the lane can follow the template on file; with none yet, nothing has been
              drafted and the deterministic default stands. */
-          modelDrafted={t ? t.generatedBy === "ai:cpt-generator" : undefined}
+          modelDrafted={t ? cptDrafted(t.generatedBy) : undefined}
           aiLabel="AI DRAFTS NARRATIVE"
           note="deterministic rollup + heuristic wallet sizing; a configured model adds only a prose narrative" />}>
         <div className="form-grid">
@@ -223,7 +231,7 @@ function CptBody({ cpRef, cp }: { cpRef: string; cp: any }) {
             <Card title="Full CPT"
               sub={`Generated ${fmt.dateTime(t.generatedAt)} · ${t.generatedBy}`}
               right={<div className="row gap-6">
-                <ProvenanceBadge modelDrafted={t.generatedBy === "ai:cpt-generator"}
+                <ProvenanceBadge modelDrafted={cptDrafted(t.generatedBy)}
                   aiLabel="AI NARRATIVE · advisory" engineLabel="DETERMINISTIC · advisory" />
                 <Button kind="ghost" size="sm" onClick={() => printDocumentFrame(frame.current)}>Print</Button>
               </div>}>
@@ -346,10 +354,11 @@ function WalletCard({ t, linkDeal, dealsFilter }: { t: any; linkDeal?: string; d
   const ws = t.walletSizing ?? {};
   const scenarios = (ws.scenarios ?? []) as any[];
   const indic = ws.indicativeWallet;
-  // The API states no currency for wallet sizing (it backs revenue out of the latest spread), so
-  // amounts are quoted as returned, unit-scaled, with no symbol — never an implied INR.
-  // Backend follow-up: carry the spread currency on walletSizing.
-  const amt = (v: any) => (v == null ? "—" : fmt.money(Number(v), ""));
+  // walletSizing.currency is the spread currency the revenue was backed out of, when the API states
+  // it. Absent (a service that predates it, or no spread), amounts are quoted as returned,
+  // unit-scaled, with no symbol — never an implied INR.
+  const wsCcy: string = typeof ws.currency === "string" && ws.currency.trim() ? ws.currency.trim() : "";
+  const amt = (v: any) => (v == null ? "—" : fmt.money(Number(v), wsCcy));
   const cols: Col<any>[] = [
     { key: "label", header: "Scenario", render: (s) => <b>{String(s.label ?? "").replace(/_/g, " ")}</b> },
     { key: "deltaPct", header: "Δ%", align: "right", value: (s) => Number(s.deltaPct ?? 0), render: (s) => fmt.pct(s.deltaPct) },
@@ -363,7 +372,7 @@ function WalletCard({ t, linkDeal, dealsFilter }: { t: any; linkDeal?: string; d
   const horizon = ws.horizonYears ?? 3;
   return (
     <Card title="Wallet sizing (3 scenarios, heuristic)"
-      sub={`Base revenue ${amt(ws.baseRevenue)} · MOST_LIKELY trend ${ws.trendFactor == null ? "—" : fmt.pct(ws.trendFactor)} · ${horizon}-year horizon · currency not stated by the API`}
+      sub={`Base revenue ${amt(ws.baseRevenue)} · MOST_LIKELY trend ${ws.trendFactor == null ? "—" : fmt.pct(ws.trendFactor)} · ${horizon}-year horizon · ${wsCcy ? `currency ${wsCcy}` : "currency not stated by the API"}`}
       right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
       {scenarios.length === 0 || ws.baseRevenue == null ? (
         <Notice kind="warn" title="No spread on file">

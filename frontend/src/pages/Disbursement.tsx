@@ -34,6 +34,11 @@ function Status({ status, label }: { status?: string | null; label?: string }) {
 }
 
 const money = (v: any, ccy?: string | null) => fmt.money(v == null ? (v as any) : Number(v), ccy ?? undefined);
+/** Banker label for a facility pick: "Facility <ordinal> — <type> · <amount ccy>" (the reference rides in the code). */
+const facilityOptions = (facilities: any[]) => facilities.map((f: any, i: number) => ({
+  code: String(f.reference),
+  label: `Facility ${i + 1} — ${f.facilityType ? humanize(f.facilityType) : "type not stated"} · ${money(f.amount, f.currency)}`,
+}));
 const positive = (v: string | boolean) => (Number(v) > 0 ? null : "Enter a positive amount");
 const nonNegativeInt = (v: string | boolean) =>
   String(v).trim() === "" || (Number.isInteger(Number(v)) && Number(v) >= 0) ? null : "Enter a whole number of days";
@@ -60,7 +65,9 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
   const [facilityRef, setFacilityRef] = useState("");
   const [missing, setMissing] = useState<string | null>(null);
 
-  // {focus facility:<ref>} wins; otherwise the first facility (the facility list is the deal's own).
+  // {focus facility:<ref>} wins; otherwise a deal with exactly ONE facility opens on it. With several,
+  // nothing is pre-selected (P1-CTX-b): the conditions and drawdowns belong to the facility a human
+  // picks, never silently to whichever the list returned first.
   useEffect(() => {
     if (!facs.data) return;
     if (focusFacility) {
@@ -68,10 +75,11 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
       onFocusUsed();
       return;
     }
-    if (!facilityRef && facilities.length > 0) setFacilityRef(facilities[0].reference);
+    if (!facilityRef && facilities.length === 1) setFacilityRef(facilities[0].reference);
   }, [facs.data, facilities, focusFacility, facilityRef, onFocusUsed]);
 
   const facility = facilities.find((f) => f.reference === facilityRef) ?? null;
+  const options = facilityOptions(facilities);
 
   return (
     <AsyncState q={facs} what="facilities" isEmpty={(d) => (d ?? []).length === 0}
@@ -81,7 +89,17 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
           {missing && <Notice kind="warn">Record {missing} not found on {reference}.</Notice>}
           {facility
             ? <FacilityWorkspace key={facility.reference} reference={reference} facility={facility} facilities={facilities} onFacility={setFacilityRef} />
-            : <Card><EmptyState glyph="◯" title="Choose a facility" sub="Pick the facility whose conditions and drawdowns you want to work on." /></Card>}
+            : (
+              <Card>
+                <EmptyState glyph="◯" title="Choose a facility"
+                  sub={`${reference} has ${facilities.length} facilities. Pick the facility whose conditions and drawdowns you want to work on.`}
+                  action={
+                    <Field label="Facility" required>
+                      <Select value={facilityRef} onChange={setFacilityRef} options={options} placeholder="Choose a facility…" ariaLabel="Facility" />
+                    </Field>
+                  } />
+              </Card>
+            )}
         </>
       )}
     </AsyncState>
@@ -149,8 +167,7 @@ function GateCard({ reference, facility, facilities, onFacility, gate, register,
       }>
       <div className="form-grid">
         <Field label="Facility" required>
-          <Select value={facility.reference} onChange={onFacility}
-            options={facilities.map((f: any) => ({ code: String(f.reference), label: `${f.reference} · ${f.facilityType} · ${fmt.money(f.amount, f.currency)}` }))} />
+          <Select value={facility.reference} onChange={onFacility} options={facilityOptions(facilities)} ariaLabel="Facility" />
         </Field>
       </div>
       <AsyncState q={gate} what="the drawdown gate">
