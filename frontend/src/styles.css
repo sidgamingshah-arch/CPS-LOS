@@ -2510,6 +2510,19 @@ button.btn.subtle:disabled, button.btn.subtle:disabled:hover { background: var(-
 button.btn.danger:disabled, button.btn.danger:disabled:hover { background: var(--down); border-color: var(--down); }
 .gate-btn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
 .gate-reason { font-size: 11.5px; color: var(--warn); font-weight: 600; line-height: 1.35; white-space: normal; max-width: 360px; }
+/* A blocked GateButton inside a button row: the column box (button over reason) used to be
+   vertically centred in the row, so its button sat higher than its neighbours and its reason
+   wrapped into a 360 px column between them. In a row the gate's box dissolves: the button is an
+   ordinary row item (tops line up), and the reason drops to its own full-width line beneath the
+   row, named after the action it blocks — at 1460 and at 390 alike. */
+.row > .gate-btn.blocked, .btnrow > .gate-btn.blocked { display: contents; }
+.row > .gate-btn.blocked > .gate-reason, .btnrow > .gate-btn.blocked > .gate-reason {
+  order: 1; flex: 1 0 100%; max-width: none; margin-top: -4px;
+}
+.row > .gate-btn.blocked > .gate-reason[data-action]::before,
+.btnrow > .gate-btn.blocked > .gate-reason[data-action]::before { content: attr(data-action) " — "; font-weight: 700; }
+/* Every button on the row's first line now shares one box model, so their tops line up; the
+   row's own centring then only ever aligns a chip / link with a button of the same line. */
 
 /* ---- stat tiles + grid (§8.2) ---- */
 .stat-grid, .statgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }

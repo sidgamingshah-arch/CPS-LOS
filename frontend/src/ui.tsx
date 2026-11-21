@@ -3311,12 +3311,17 @@ export function useAction(): {
  * An action button with a client-side SoD / precondition pre-check (contract §7.4). Disabled when
  * !allowed, with the reason as VISIBLE text (.gate-reason), not only a tooltip. The server stays
  * authoritative — a GateButton never grants anything.
+ *
+ * Inside a button row (.row / .btnrow) the blocked gate's box dissolves (display: contents) so its
+ * button lines up with its neighbours, and the reason takes its own full-width line beneath the row,
+ * prefixed with the action it blocks (data-action) — it never wedges a narrow column between buttons.
  */
 export function GateButton({ allowed, reason, ...rest }: ButtonProps & { allowed: boolean; reason?: string | null }) {
+  const action = typeof rest.children === "string" ? rest.children : rest.ariaLabel;
   return (
     <span className={`gate-btn${allowed ? "" : " blocked"}`}>
       <Button {...rest} disabled={!allowed || rest.disabled} title={!allowed && reason ? reason : rest.title} />
-      {!allowed && reason && <span className="gate-reason">{reason}</span>}
+      {!allowed && reason && <span className="gate-reason" data-action={action || undefined}>{reason}</span>}
     </span>
   );
 }
