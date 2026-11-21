@@ -12,6 +12,7 @@ import {
   DataTable, GradeBadge, KeyValue, StatusChip, SubjectLink, ValueView, formatScalar, humanize, humanizeKey, type Col,
 } from "../ui";
 import { RatioTable } from "./ratio-format";
+import { Readout, type ReadoutItem } from "./readout";
 
 const GROUP_LABEL: Record<string, string> = {
   borrowerProfile: "Borrower profile", limitsAndUtilisation: "Limits & utilisation",
@@ -38,7 +39,7 @@ const CHIPS = new Set(["status", "stage", "severity"]);
 
 /** Financial-statement line labels the canonical chart uses (FiguresPackageService.LABELS + the cash-flow lines). */
 const FIN_LABEL: Record<string, string> = {
-  COGS: "COGS", PAT: "PAT", PBT: "PBT", EBIT: "EBIT", EBITDA: "EBITDA", CFO: "Cash flow from operations",
+  COGS: "COGS", TAX: "Tax", PAT: "PAT", PBT: "PBT", EBIT: "EBIT", EBITDA: "EBITDA", CFO: "Cash flow from operations",
   CFO_INDIRECT: "CFO (indirect method)", CFI: "Cash flow from investing", CFF: "Cash flow from financing",
   CAPEX: "Capex", WC_CHANGE: "Working-capital change", CF_UNEXPLAINED: "Cash flow unexplained",
   CURRENT_PORTION_LTD: "Current portion of long-term debt", LONG_TERM_DEBT: "Long-term debt",
@@ -150,8 +151,15 @@ function Group({ k, v, ccy }: { k: string; v: unknown; ccy?: string }) {
   if (v && typeof v === "object" && !Array.isArray(v)) {
     const e = Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined);
     if (!e.length) return <span className="muted">Nothing reported.</span>;
-    return <KeyValue keyPrefix={`rollup-${k}`} items={e.map(([kk, x]): [ReactNode, ReactNode] => [
-      <span title={`${k}.${kk}`}>{label(kk)}</span>, value(kk, x, ccy)])} />;
+    // A list of records (the recent EWS signals) is a full-width table under the scalars, never
+    // squeezed into the key/value list's value column.
+    const isTable = (x: unknown) => Array.isArray(x) && x.length > 0 && x.some((r) => r != null && typeof r === "object");
+    const scalars = e.filter(([, x]) => !isTable(x));
+    const tables = e.filter(([, x]) => isTable(x));
+    return (
+      <Readout keyPrefix={`rollup-${k}`} items={[...scalars, ...tables].map(([kk, x]): ReadoutItem => [
+        <span title={`${k}.${kk}`}>{label(kk)}</span>, value(kk, x, ccy), isTable(x)])} />
+    );
   }
   return <>{value(k, v, ccy)}</>;
 }

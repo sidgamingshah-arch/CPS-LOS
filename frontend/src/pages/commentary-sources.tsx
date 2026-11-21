@@ -10,7 +10,8 @@
  */
 import type { ReactNode } from "react";
 import { fmt } from "../api";
-import { GradeBadge, KeyValue, ValueView, formatScalar, humanize, humanizeKey, isOpaqueId, shortId } from "../ui";
+import { GradeBadge, ValueView, formatScalar, humanize, humanizeKey, isOpaqueId, shortId } from "../ui";
+import { Readout } from "./readout";
 import { RatioTable } from "./ratio-format";
 
 const isObj = (v: unknown): v is Record<string, any> => v != null && typeof v === "object" && !Array.isArray(v);
@@ -99,7 +100,7 @@ function ModuleDetail({ s }: { s: Record<string, any> }) {
       ? <ValueView value={Object.fromEntries(Object.entries(s.moduleRecord).map(([k, v]) => [k === "drafted_offline" ? "draftedOffline" : k, v]))} compact />
       : s.moduleRecord === "MISSING" ? "missing" : <ValueView value={s.moduleRecord} />]);
   }
-  return <KeyValue keyPrefix="aicam-src" items={items} />;
+  return <Readout keyPrefix="aicam-src" items={items} />;
 }
 
 /** A commentary entry's sources, rendered for a reviewer. */
@@ -134,7 +135,7 @@ export function CommentarySources({ sources, ccy, empty }: { sources: unknown; c
         </div>
       )}
       {rest.length > 0 && (
-        <KeyValue keyPrefix="src" items={rest.map(([k, v]): [ReactNode, ReactNode] => [<span title={k}>{LABEL[k] ?? humanizeKey(k)}</span>, value(k, v, ccy)])} />
+        <Readout keyPrefix="src" items={rest.map(([k, v]): [ReactNode, ReactNode] => [<span title={k}>{LABEL[k] ?? humanizeKey(k)}</span>, value(k, v, ccy)])} />
       )}
       {"ratios" in s && (
         <div>

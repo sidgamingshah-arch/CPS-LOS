@@ -17,10 +17,11 @@ import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
   Button, Card, DataTable, DeterministicBadge, EmptyState, EntityPicker, ErrorState, Field, GateButton, GovSplit,
-  GradeBadge, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal,
+  GradeBadge, HumanBadge, LoadingState, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal,
   Select, StatusChip, SubjectLink, ValueView, formatScalar, humanize, humanizeKey, useAction, useAsync, useDeal, useDeals,
   type Col,
 } from "../ui";
+import { Readout, type ReadoutItem } from "./readout";
 
 // ui-contract: allow raw-vocab — the modifier kinds are the RatingModifierKind enum, not a CODE_VALUE domain
 const KINDS = [
@@ -220,16 +221,20 @@ function ModifierInputs({ inputs, ccy }: { inputs?: Record<string, any> | null; 
   const isSection = (k: string, v: unknown) => k !== "policy" && isObj(v);
   const head = entries.filter(([k, v]) => !isSection(k, v));
   const sections = entries.filter(([k, v]) => isSection(k, v)) as Array<[string, Record<string, any>]>;
-  const items = (pairs: Array<[string, any]>): Array<[ReactNode, ReactNode]> =>
-    pairs.filter(([, v]) => v !== undefined).map(([k, v]) => [<span title={k}>{inputLabel(k)}</span>, modValue(k, v, ccy)]);
+  // A table, a list of strings or the basis sentence drops under its label, full width (Readout block).
+  const isBlock = (k: string, v: unknown) => k === "basis"
+    || (Array.isArray(v) && v.length > 0 && !CHIP_LIST_KEYS.has(k));
+  const items = (pairs: Array<[string, any]>): ReadoutItem[] =>
+    pairs.filter(([, v]) => v !== undefined)
+      .map(([k, v]): ReadoutItem => [<span title={k}>{inputLabel(k)}</span>, modValue(k, v, ccy), isBlock(k, v)]);
   return (
     <>
-      <KeyValue keyPrefix="mod-in" items={items(head)} />
+      <Readout keyPrefix="mod-in" items={items(head)} />
       {sections.map(([k, v]) => (
         <div key={k} className="mt-12">
           <h5 title={k}>{inputLabel(k)}</h5>
           {k === "creditPolicy" && <div className="small">{creditPolicySentence(v)}</div>}
-          <KeyValue keyPrefix={`mod-${k}`} items={items(Object.entries(v))} />
+          <Readout keyPrefix={`mod-${k}`} items={items(Object.entries(v))} />
         </div>
       ))}
     </>
