@@ -508,8 +508,8 @@ New questions raised by the rounds (not in the list above):
   packs should state their currency explicitly.
 - **REFER and the financials lock.** A DECIDED REFER with nothing binding beneath it reopens the
   financials for rework. The U3 note says one early return locks it, if you want REFER locked.
-- **`hurdle_grade`.** RulePackSeeder's comment says the router honours it; no router reads it.
-  Implement it or drop the claim.
+- **`hurdle_grade`.** RulePackSeeder's comment says the router honours it. `DoaRouter` does not
+  read it; `DecisionService` only publishes it on the DoA view. Implement it or drop the claim.
 - **Committee identities in the suites.** `credit.officer.bot` is typed HUMAN and fills committee
   quorums in six suites and the one-obligor demo (refute minor 3). This is tied to P0-3c
   `principalKind`.

@@ -461,7 +461,8 @@ what the pin needs.
 * `PATCH /applications/{ref}/status` is still an unguarded administrative write (P0-1a).
 * A DECIDED REFER does not lock the financials. This is by design, pending the rework path.
 * `DecisionService.initiate` holds the SQLite connection across its HTTP reads.
-* `hurdle_grade` is claimed in RulePackSeeder's comment but read by no router.
+* `hurdle_grade` is claimed in RulePackSeeder's comment, but `DoaRouter` never reads it.
+  `DecisionService` only publishes it on the DoA view.
 * P0-3b, the committee gates for ICR / notings / collections / amendments, is not built.
   Amendments refuse committee class with 409 `COMMITTEE_CLASS_AMENDMENT`.
 * The v2 DOA packs and DOA pack validation are not built.
