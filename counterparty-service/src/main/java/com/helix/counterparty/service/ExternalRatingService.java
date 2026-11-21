@@ -1,6 +1,7 @@
 package com.helix.counterparty.service;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.counterparty.client.ExternalRatingConfigClient;
 import com.helix.counterparty.client.ExternalRatingConfigClient.MasterRecordDto;
 import com.helix.counterparty.client.ExternalRatingConfigClient.RulePackDto;
@@ -394,7 +395,7 @@ public class ExternalRatingService {
             }
             case SELECT_AGENCY_PRIORITY -> {
                 if (!agencyPriority.isEmpty()) {
-                    notes.add("selection HIGHEST_PRIORITY_AGENCY — policy agency order " + agencyPriority);
+                    notes.add("selection HIGHEST_PRIORITY_AGENCY — policy agency order " + HumanText.list(agencyPriority));
                     return pool.stream()
                             .min(Comparator.<Candidate>comparingInt(c -> {
                                 int i = agencyPriority.indexOf(

@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditEventRepository;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.entity.CounterpartyLifecycleEvent;
 import com.helix.counterparty.entity.DealRerateFlag;
@@ -326,7 +327,7 @@ public class CounterpartyLifecycleStore {
         // admin who added another status to RELEND_POLICY.reopenableLifecycleStatuses.
         if (reopenableStatuses.stream().noneMatch(s -> s != null && s.equalsIgnoreCase(from))) {
             throw ApiException.conflict("Counterparty " + cp.getReference() + " is " + nz(from)
-                    + " — relending applies only to " + reopenableStatuses);
+                    + " — relending applies only to " + HumanText.list(reopenableStatuses));
         }
         // recordType is NOT promoted here: credit initiation (prospect -> obligor, maker-checker) is
         // the only path to OBLIGOR, and relending must not become a second one.
