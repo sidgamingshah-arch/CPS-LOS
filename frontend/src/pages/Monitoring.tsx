@@ -5,7 +5,7 @@ import { sodReason } from "../authz";
 import {
   type AsyncResult, AsyncState, Badge, Button, Card, type Col, DataTable, EmptyState, ErrorState, GateButton, HumanBadge, NavLink,
   Notice, PageHeader, RefusalNotice, RequireDeal, Stat, StatGrid, StatusChip, SubjectLink, Tabs, useAction, useAsync,
-  useCanOpen, useDeals, useFocus,
+  useCanOpen, useDeals, useFocus, formatScalar, humanizeKey,
 } from "../ui";
 
 /**
@@ -16,6 +16,28 @@ import {
  */
 
 const CLOSED = new Set(["CLEARED", "WAIVED"]);
+
+const items = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+/**
+ * The sweep's result (MerService.sweep → {markedOverdue, markedEscalated}) as a sentence:
+ * "Register swept: 3 items marked overdue, 1 escalated". Any other count the server adds reads with a
+ * humanised label, never as a raw key dump.
+ */
+function sweepSentence(r: any): string {
+  if (!r || typeof r !== "object") return "Register swept";
+  const parts: string[] = [];
+  const overdue = Number(r.markedOverdue);
+  const escalated = Number(r.markedEscalated);
+  if (Number.isFinite(overdue)) parts.push(`${items(overdue)} marked overdue`);
+  if (Number.isFinite(escalated)) parts.push(`${Number.isFinite(overdue) ? escalated : items(escalated)} escalated`);
+  for (const [k, v] of Object.entries(r)) {
+    if (k === "markedOverdue" || k === "markedEscalated" || v == null || typeof v === "object") continue;
+    parts.push(`${humanizeKey(k).toLowerCase()} ${formatScalar(v, k)}`);
+  }
+  if (parts.length === 0) return "Register swept";
+  if (overdue === 0 && escalated === 0 && parts.length === 2) return "Register swept: nothing was overdue or due for escalation";
+  return `Register swept: ${parts.join(", ")}`;
+}
 
 export default function Monitoring() {
   const ctx = useApp();
@@ -32,7 +54,8 @@ export default function Monitoring() {
       body: "Sends a reminder to the owner of every open item due in the next 30 days, across the whole book.",
       confirmLabel: "Send reminders",
     },
-    success: (r: any) => `Reminders dispatched${r?.sent != null ? ` · ${r.sent}` : ""}`,
+    // MerController answers {remindersSent: n} (the old read of r.sent never matched it, so no count showed).
+    success: (r: any) => { const n = r?.remindersSent ?? r?.sent; return n != null ? `Reminders dispatched: ${Number(n)} reminder${Number(n) === 1 ? "" : "s"} sent` : "Reminders dispatched"; },
   });
   const sweep = () => act.run(() => mer.sweep(ctx.actor), {
     confirm: {
@@ -40,7 +63,7 @@ export default function Monitoring() {
       body: "Ages every past-due item in the book to OVERDUE, and escalates items overdue past their escalation window.",
       confirmLabel: "Run sweep",
     },
-    success: (r: any) => `Register swept${r && typeof r === "object" ? ` · ${Object.entries(r).map(([k, v]) => `${k} ${v}`).join(" · ")}` : ""}`,
+    success: (r: any) => sweepSentence(r),
     reload: reloadAll,
   });
 
