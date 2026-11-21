@@ -12,6 +12,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
@@ -81,9 +82,19 @@ public class DocExtraction {
     private String classifiedType;
     private String detectedLanguage;     // ISO-ish: en | ar | hi | …
     private String model;                // doc-intel-ocr-v1 | doc-intel-synthetic | <LLM model id>
-    /** Stored sentinel {@link #CONFIDENCE_ABSENT} when unscored; read it through the JSON getter. */
+    /**
+     * The stored overall confidence — column {@code overall_confidence} (V1 baseline, {@code float NOT
+     * NULL}), {@link #CONFIDENCE_ABSENT} when unscored. The Java field is NOT named
+     * {@code overallConfidence} on purpose: the published JSON property of that name is
+     * {@link #getOverallConfidence()} (null when unscored or synthetic), and keeping the raw value
+     * under its own, wholly ignored property means no Jackson accessor-merging rule can let the
+     * sentinel (or the field's ignoral) leak into the published one.
+     */
+    @Column(name = "overall_confidence")
     @JsonIgnore
-    private double overallConfidence;
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private double storedOverallConfidence;
 
     @Column(nullable = false, length = 16)
     private String status;               // SUGGESTED | CONFIRMED | REJECTED
@@ -164,15 +175,15 @@ public class DocExtraction {
         return resolvedSourceStatus;
     }
 
-    /**
-     * The RAW stored column, sentinel included — for Java callers only. Written out by hand (rather
-     * than left to Lombok) so it can carry {@code @JsonIgnore}: the published property of the same
-     * name is {@link #getStatedOverallConfidence()}, and two un-ignored getters for one property
-     * would be a Jackson conflict.
-     */
+    /** Stores the overall confidence; pass {@link #CONFIDENCE_ABSENT} when none is stated. */
+    public void setOverallConfidence(double overallConfidence) {
+        this.storedOverallConfidence = overallConfidence;
+    }
+
+    /** The RAW stored column, sentinel included — for Java callers; never published. */
     @JsonIgnore
-    public double getOverallConfidence() {
-        return overallConfidence;
+    public double storedOverallConfidence() {
+        return storedOverallConfidence;
     }
 
     /**
@@ -181,7 +192,7 @@ public class DocExtraction {
      * per-deal template values nobody read off a document, so it is not published as a measurement.
      */
     @JsonProperty("overallConfidence")
-    public Double getStatedOverallConfidence() {
-        return overallConfidence < 0 || isSynthetic() ? null : overallConfidence;
+    public Double getOverallConfidence() {
+        return storedOverallConfidence < 0 || isSynthetic() ? null : storedOverallConfidence;
     }
 }
