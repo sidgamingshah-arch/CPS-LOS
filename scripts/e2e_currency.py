@@ -398,7 +398,7 @@ must(*add_facility(ref_em, 2_000_000, "USD"), "add USD facility")
 st, env_m = call("GET", f"/origination/api/applications/{ref_em}/envelope")
 env_m = must(st, env_m, "mixed-currency envelope")
 usd_inr = rates.get("USD", 0) / (rates.get("INR") or 1.0)
-expected_m = round(250_000_000 + 2_000_000 * usd_inr, 2)
+expected_m = round(250_000_000 + round(2_000_000 * usd_inr, 2), 2)   # per-facility 2 dp, as routing rounds
 check("mixed deal: total converts the USD facility at limit-service FX into INR (not 252,000,000)",
       env_m.get("totalProposedBasis") == "FX_CONVERTED" and env_m.get("totalProposedAmount") is not None
       and abs(env_m["totalProposedAmount"] - expected_m) < 0.011 and env_m["totalProposedAmount"] != 252_000_000,

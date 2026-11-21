@@ -3084,8 +3084,9 @@ public class OriginationService {
      * deal currency. A facility with no currency is taken in the deal's own currency, as it is created.
      * <ul>
      *   <li>every facility in the deal currency → {@code SINGLE_CURRENCY}, the plain sum (no FX read);</li>
-     *   <li>otherwise each foreign amount × the limit-service cross-rate into the deal currency (one read
-     *       of the rate table) → {@code FX_CONVERTED}, rounded to 2 dp, with the rates used;</li>
+     *   <li>otherwise each foreign facility amount × the limit-service cross-rate into the deal currency
+     *       (one read of the rate table), rounded to 2 dp per facility as DoaExposure rounds the routed
+     *       exposure → {@code FX_CONVERTED}, with the rates used;</li>
      *   <li>any rate unknown (or the table unreachable, or the deal has no currency) → {@code FX_UNAVAILABLE}:
      *       the amount is {@code null} and {@code reason} names what is missing.</li>
      * </ul>
@@ -3112,20 +3113,24 @@ public class OriginationService {
         com.helix.origination.client.FxRatesClient.FxView view = fx.fxView();
         Map<String, Double> rates = new LinkedHashMap<>();
         List<String> missing = new ArrayList<>();
-        double total = 0.0;
-        for (Map.Entry<String, Double> e : byCcy.entrySet()) {
-            String c = e.getKey();
-            if (c.equals(deal)) {
-                total += e.getValue();
-                continue;
-            }
+        for (String c : byCcy.keySet()) {
+            if (c.equals(deal)) continue;
             Double rate = crossRate(view, c, deal);
-            if (rate == null) {
-                missing.add(c);
-                continue;
+            if (rate == null) missing.add(c);
+            else rates.put(c, rate);
+        }
+        // Converted per FACILITY and rounded to 2 dp per line, exactly as decision-service's DoaExposure
+        // converts the same facilities for routing — so the envelope total and the routed exposure of a
+        // mixed deal are one figure, not two roundings of it.
+        double total = 0.0;
+        for (ProposedFacility f : fac) {
+            String c = f.getCurrency() == null || f.getCurrency().isBlank()
+                    ? deal : f.getCurrency().trim().toUpperCase(Locale.ROOT);
+            if (c.equals(deal)) {
+                total += f.getAmount();
+            } else if (rates.containsKey(c)) {
+                total += Math.round(f.getAmount() * rates.get(c) * 100.0) / 100.0;
             }
-            rates.put(c, rate);
-            total += e.getValue() * rate;
         }
         if (!missing.isEmpty()) {
             return new ProposedTotal(null, byCcy, TOTAL_FX_UNAVAILABLE,
