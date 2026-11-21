@@ -582,6 +582,31 @@ public class DocIntelligenceService {
                 detail);
     }
 
+    /**
+     * Marks a confirmed facility document routed NONE because the deal's STRUCTURE is locked (a routed
+     * or decided credit decision, a status past PRICING, or a lock that cannot be verified), with the
+     * reason in {@code routedRef}, and records the skip as a SYSTEM event — the confirm itself already
+     * carries the human's review. No facility is added: the DoA tier was chosen on the structure as it
+     * stands, and a document cannot widen it underneath the decision any more than an analyst can.
+     */
+    private void skipFacilityRouting(DocExtraction ext, String reason, String why, Double amount) {
+        log.info("Facility routing for confirmed extraction #{} on {} skipped ({}): {}",
+                ext.getId(), ext.getApplicationReference(), reason, why);
+        markRouted(ext.getId(), "NONE", "skipped:" + reason);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("extractionId", ext.getId());
+        detail.put("classifiedType", ext.getClassifiedType());
+        detail.put("reason", reason);
+        detail.put("draftAmount", amount);   // what the draft would have carried (extracted, else the headline)
+        detail.put("advisory", true);
+        detail.put("capability", "document-intelligence");
+        detail.put("modelCall", false);
+        audit.engine("DOC_ROUTING_SKIPPED", "Application", ext.getApplicationReference(),
+                "Confirmed extraction #%d (%s) not routed to a draft facility: %s"
+                        .formatted(ext.getId(), ext.getClassifiedType(), why),
+                detail);
+    }
+
     /** FINANCIAL_STATEMENT → DRAFT spread (delegates to the existing auto-draft; only fills an empty grid). */
     private void routeSpread(DocExtraction ext, String actor) {
         String ref = ext.getApplicationReference();
@@ -639,6 +664,16 @@ public class DocIntelligenceService {
             markRouted(ext.getId(), "NONE", null);   // nothing safe to place
             return;
         }
+        // STRUCTURE LOCK: a routed or decided deal takes no new facility — not from an analyst and not
+        // from a document. Skipped (fail-soft, as the spread auto-draft is) rather than failing the
+        // confirm the human already made; the trail says why no draft facility appeared. An unreadable
+        // decision-service is a skip too (fail-closed), never an add on an unverified lock.
+        String lock = origination.structureLockReason(ref);
+        if (lock != null) {
+            skipFacilityRouting(ext, lock.startsWith("LOCK_UNVERIFIABLE") ? "LOCK_UNVERIFIABLE" : "STRUCTURE_LOCKED",
+                    lock, amount);
+            return;
+        }
         String facilityType = normaliseFacilityType(strField(f, "facilityType"), app);
         String currency = firstNonBlank(strField(f, "currency"), app.getCurrency(), "INR");
         Integer tenor = intField(f, "tenorMonths");
@@ -649,11 +684,13 @@ public class DocIntelligenceService {
                 "Drafted from confirmed extraction #" + ext.getId());
         Double rate = numField(f, "indicativeRate");
         AddFacilityRequest req = new AddFacilityRequest(facilityType, amount, currency, tenor, purpose, rate);
-        com.helix.origination.entity.ProposedFacility created = origination.addFacility(ref, req, actor);
-        // AI provenance: addFacility stamps only the human FACILITY_ADDED, so the AI-derived draft
-        // would otherwise carry no advisory trace. Record an advisory AI event tying the confirmed
-        // extraction (documentId / extractionId) to the new facility. The human FACILITY_ADDED stamp
-        // is left untouched — this is additive advisory provenance, not a figure of record.
+        // The SAME lock and write as the analyst's facility-add, attributed truthfully: the reviewer
+        // confirmed the EXTRACTION; the facility is created by this routing, so FACILITY_ADDED is stamped
+        // SYSTEM/engine (reviewer named in the detail), not a HUMAN add under the reviewer's name.
+        com.helix.origination.entity.ProposedFacility created =
+                origination.addFacilityRoutedFromDocument(ref, req, ext.getId(), actor);
+        // Provenance: tie the confirmed extraction (documentId / extractionId) to the new facility.
+        // Additive provenance, not a figure of record.
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("advisory", true);
         detail.put("documentId", ext.getDocumentId());

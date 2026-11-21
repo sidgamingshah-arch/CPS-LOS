@@ -75,7 +75,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
@@ -130,7 +129,9 @@ public class OriginationService {
      * during the pre-sanction structuring phase. Once the proposal is submitted for approval or
      * sanctioned, the structure of record is frozen and any change must go through the governed
      * post-sanction amendment path ({@link #applyAmendment}) — so edits are rejected past these
-     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds.)
+     * statuses with a 409. (PENDING_APPROVAL and everything after is out of bounds.) This is only the
+     * STATUS half: nothing in the product moves a deal's status past PRICING, so the half that engages
+     * on a real routed / decided deal is the decision read in {@link #assertStructureLockOpen}.
      */
     private static final Set<String> STRUCTURE_EDITABLE_STATUSES = Set.of(
             ApplicationStatus.DRAFT.name(), ApplicationStatus.INTAKE.name(),
@@ -611,55 +612,122 @@ public class OriginationService {
     }
 
     /**
-     * Why decision-service's record forbids rewriting this deal's financials, or {@code null} when it
-     * does not. FAIL-CLOSED: when decision-service cannot be read, the lock cannot be verified and the
-     * read throws 502 rather than letting a write through on an unknown state.
+     * The credit decision that locks this deal — its financials AND its structure — or {@code null}
+     * when none does. FAIL-CLOSED: when decision-service cannot be read, the lock cannot be verified
+     * and the read throws 502 rather than letting a write through on an unknown state.
      *
-     * <p>Locks: a decision PENDING_APPROVAL (routed — the approver is looking at THESE figures) and a
-     * DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE, plus any status or outcome this reader does not
-     * recognise. Does NOT lock: no decision at all (decision-service's own 404), and a DECIDED REFER —
-     * today's stand-in for a send-back, which the adopted plan maps to RETURNED, the status that
-     * rejoins the editable set (REVIEW-ASSESSMENT P0-1a, (h) 3 "a returned deal needs a rework path").
+     * <p>It reads the WHOLE history ({@code GET /api/decisions/{ref}/history}, newest first), not the
+     * latest row. Reading only the latest let a sanction be talked out of existence: decision-service
+     * re-routes a deal that is already DECIDED APPROVE, so re-route + REFER put a DECIDED REFER on top
+     * and the lock read "send-back — editable" over an approval that still stood underneath it. The
+     * approved spread could then be replaced and the approved structure rewritten.
+     *
+     * <p>Locks:
+     * <ul>
+     *   <li>the LATEST decision PENDING_APPROVAL — routed, the approver is looking at THESE figures and
+     *       THIS structure;</li>
+     *   <li>a DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE ANYWHERE in the history. A sanction (or a
+     *       decline) of record is not lifted by a later route or REFER; nothing in decision-service
+     *       withdraws or supersedes one today, so none is skipped. A post-sanction change goes through
+     *       the governed amendment path ({@link #applyAmendment}), not a re-route;</li>
+     *   <li>any row whose status, or any DECIDED row whose outcome, this reader does not recognise.</li>
+     * </ul>
+     * Does NOT lock: an empty history (nothing routed); a DECIDED REFER with no binding decision beneath
+     * it — today's stand-in for a send-back, which the adopted plan maps to RETURNED, the status that
+     * rejoins the editable set (REVIEW-ASSESSMENT P0-1a, (h) 3 "a returned deal needs a rework path");
+     * and a PENDING_APPROVAL row that is NOT the latest. {@code decide} acts on the latest row only, so
+     * a re-route has orphaned the older one: nobody can decide it, and locking on it would leave a
+     * referred deal locked with no way to rework it.
      *
      * <p>Must be called OUTSIDE the write transaction (see {@link #tx}).
      */
-    private String decisionLockReason(String reference) {
-        Map<?, ?> d;
+    private LockingDecision lockingDecision(String reference, String what) {
+        List<?> rows;
         try {
-            d = decisionService.get().uri("/api/decisions/{ref}", reference).retrieve().body(Map.class);
-        } catch (HttpClientErrorException.NotFound nf) {
-            // Only decision-service's OWN "nothing routed" 404 means "no decision". A 404 from anything
-            // else at that address (a mis-pointed base URL) is an unverifiable lock, not an open one.
-            String body = nf.getResponseBodyAsString();
-            if (body != null && body.contains("No decision")) {
-                return null;
-            }
-            throw lockUnverifiable(reference, "HTTP 404 without decision-service's no-decision body");
+            rows = decisionService.get().uri("/api/decisions/{ref}/history", reference).retrieve().body(List.class);
         } catch (Exception e) {
-            throw lockUnverifiable(reference, e.getMessage());
+            // Including a 404: the history endpoint answers an un-routed deal with an EMPTY list, so a
+            // 404 at that address is a mis-pointed base URL — an unverifiable lock, not an open one.
+            throw lockUnverifiable(reference, what, e.getMessage());
         }
-        if (d == null) {
-            throw lockUnverifiable(reference, "empty response");
+        if (rows == null) {
+            throw lockUnverifiable(reference, what, "empty response");
         }
-        String status = d.get("status") == null ? null : String.valueOf(d.get("status"));
-        String outcome = d.get("outcome") == null ? null : String.valueOf(d.get("outcome"));
-        if ("DECIDED".equals(status) && "REFER".equalsIgnoreCase(outcome)) {
-            return null;
+        Object latestId = null;
+        for (int i = 0; i < rows.size(); i++) {
+            if (!(rows.get(i) instanceof Map<?, ?> d)) {
+                throw lockUnverifiable(reference, what, "decision history row " + i + " is not an object");
+            }
+            Object id = d.get("id");
+            if (i == 0) {
+                latestId = id;
+            }
+            String status = d.get("status") == null ? null : String.valueOf(d.get("status"));
+            String outcome = d.get("outcome") == null ? null : String.valueOf(d.get("outcome"));
+            LockingDecision row = new LockingDecision(id, status, outcome, d.get("routedExposure"), latestId);
+            if ("PENDING_APPROVAL".equals(status)) {
+                if (i == 0) {
+                    return row;
+                }
+                continue;   // orphaned beneath a re-route: decide() can no longer reach it
+            }
+            if (!"DECIDED".equals(status)) {
+                return row;   // a status this reader does not know: fail closed
+            }
+            String o = outcome == null ? "" : outcome.toUpperCase(Locale.ROOT);
+            if ("REFER".equals(o)) {
+                continue;     // a send-back: look beneath it for a sanction it cannot lift
+            }
+            return row;       // APPROVE / CONDITIONAL_APPROVE / DECLINE, or an outcome not known: locks
         }
-        return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s%s) — financials are locked once a "
-                + "deal is routed for approval: the approver is deciding on the spread of record, and it "
-                + "cannot be replaced, overridden or re-drafted underneath that decision.")
-                .formatted(reference, d.get("id"), status,
-                        outcome == null || "null".equals(outcome) ? "" : ", " + outcome);
+        return null;
     }
 
-    private static ApiException lockUnverifiable(String reference, String why) {
-        log.warn("Financials lock for {} cannot be verified — decision-service unreadable ({}); refusing "
-                + "the write (fail-closed)", reference, why);
+    /** One row of decision-service's history that locks the deal, and the id of the latest row. */
+    private record LockingDecision(Object id, String status, String outcome, Object routedExposure,
+                                   Object latestId) {
+        String label() {
+            return status + (outcome == null || "null".equals(outcome) ? "" : ", " + outcome);
+        }
+
+        /** Names the later row that does NOT lift this one, when the locking row is not the latest. */
+        String supersededNote() {
+            return latestId == null || String.valueOf(latestId).equals(String.valueOf(id)) ? ""
+                    : " A later decision (#" + latestId + ") does not lift it — a sanction of record is changed "
+                    + "through the approved amendment path, not by a re-route and send-back.";
+        }
+    }
+
+    private static String financialsLockMessage(String reference, LockingDecision d) {
+        return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s) — financials are locked once a "
+                + "deal is routed for approval: the approver is deciding on the spread of record, and it "
+                + "cannot be replaced, overridden or re-drafted underneath that decision.%s")
+                .formatted(reference, d.id(), d.label(), d.supersededNote());
+    }
+
+    private static String structureLockMessage(String reference, LockingDecision d) {
+        return ("STRUCTURE_LOCKED: deal %s has credit decision #%s (%s, routed exposure %s) — the facility / "
+                + "collateral / sublimit structure is locked once a deal is routed for approval: the DoA tier "
+                + "was chosen on this structure, so it cannot be added to, edited or removed underneath that "
+                + "decision. Before sanction a change goes back through a send-back (REFER) and a re-route; "
+                + "after sanction, through the approved amendment path.%s")
+                .formatted(reference, d.id(), d.label(),
+                        d.routedExposure() == null ? "not recorded" : d.routedExposure(), d.supersededNote());
+    }
+
+    private static ApiException lockUnverifiable(String reference, String what, String why) {
+        log.warn("The {} lock for {} cannot be verified — decision-service unreadable ({}); refusing the "
+                + "write (fail-closed)", what, reference, why);
         return new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
                 ("decision-service is unreachable, so whether deal %s is routed or decided cannot be "
-                + "established — the financials write is refused rather than allowed on an unverified "
-                + "lock (%s)").formatted(reference, why));
+                + "established — the %s write is refused rather than allowed on an unverified "
+                + "lock (%s)").formatted(reference, what, why));
+    }
+
+    /** Why decision-service's record forbids rewriting this deal's financials, or {@code null}. */
+    private String decisionLockReason(String reference) {
+        LockingDecision d = lockingDecision(reference, "financials");
+        return d == null ? null : financialsLockMessage(reference, d);
     }
 
     /** 409 when decision-service records a locking decision; 502 when it cannot be read. */
@@ -2480,9 +2548,83 @@ public class OriginationService {
         return assertStructureEditable(app);
     }
 
-    @Transactional
+    // ---------------------------------------------------- structure lock (decision half)
+
+    /**
+     * The pre-transaction half of the STRUCTURE lock, for every write that adds to, edits or removes
+     * a deal's facilities, collaterals or sublimits: the cheap status check first (so a status-frozen
+     * deal is a 409 even while decision-service is down), then the decision-service read — 409
+     * {@code STRUCTURE_LOCKED} when a credit decision is routed or decided (see {@link #lockingDecision}),
+     * 502 when that cannot be verified.
+     *
+     * <p>The status half alone never engaged on a real deal: nothing in the product moves a deal's
+     * status past PRICING (decision route/decide do not write origination), so a deal routed to one
+     * signatory on 40M took a 900M facility while PENDING and another 500M after the APPROVE, and the
+     * limit tree was built on 1.44bn against a routed exposure of 40M. The tier the matrix chose has to
+     * bind the structure that gets sanctioned and booked, so the structure is frozen on the same
+     * decision record the financials lock reads.
+     *
+     * <p>The status is checked AGAIN inside each write transaction, so a PATCH racing in between cannot
+     * slip past. Must be called OUTSIDE the write transaction (see {@link #tx}).
+     */
+    void assertStructureLockOpen(String reference) {
+        LoanApplication app = applications.findByReference(reference)
+                .orElseThrow(() -> ApiException.notFound("No application: " + reference));
+        assertStructureEditable(app);
+        LockingDecision d = lockingDecision(reference, "structure");
+        if (d != null) {
+            throw ApiException.conflict(structureLockMessage(reference, d));
+        }
+    }
+
+    /** {@link #assertStructureLockOpen} for a write addressed by its application id. */
+    private void assertStructureLockOpen(Long applicationId) {
+        LoanApplication app = applications.findById(applicationId)
+                .orElseThrow(() -> ApiException.notFound("No application: " + applicationId));
+        assertStructureLockOpen(app.getReference());
+    }
+
+    /**
+     * The structure lock as a PROBE, for a fail-soft caller that must skip rather than fail (the
+     * confirm-time document routing): the reason the deal's structure may not be changed now, or
+     * {@code null} when it may. An unreadable decision-service is reported as a reason prefixed
+     * {@code LOCK_UNVERIFIABLE} (fail-closed), never as "editable". Call it outside any transaction.
+     */
+    public String structureLockReason(String reference) {
+        try {
+            assertStructureLockOpen(reference);
+            return null;
+        } catch (ApiException e) {
+            return e.getStatus() == org.springframework.http.HttpStatus.BAD_GATEWAY
+                    ? "LOCK_UNVERIFIABLE: " + e.getMessage() : e.getMessage();
+        }
+    }
+
+    /**
+     * Adds a proposed facility. Refused with 409 once the structure is locked (status past PRICING, or
+     * a routed / decided credit decision) and with 502 when the decision-side lock cannot be verified.
+     */
     public ProposedFacility addFacility(String reference, AddFacilityRequest req, String actor) {
-        LoanApplication app = get(reference);
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addFacilityUnderLock(reference, req, actor, null));
+    }
+
+    /**
+     * The facility a CONFIRMED facility document routes to ({@code DocIntelligenceService.routeFacility}).
+     * Same lock and same write as {@link #addFacility}; only the attribution differs. The reviewer
+     * confirmed the EXTRACTION — the facility is created by the routing, so FACILITY_ADDED is stamped
+     * SYSTEM/engine with the reviewer and the extraction named in the detail, never as a HUMAN add the
+     * reviewer did not make.
+     */
+    ProposedFacility addFacilityRoutedFromDocument(String reference, AddFacilityRequest req, Long extractionId,
+                                                   String reviewer) {
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addFacilityUnderLock(reference, req, reviewer, extractionId));
+    }
+
+    private ProposedFacility addFacilityUnderLock(String reference, AddFacilityRequest req, String actor,
+                                                  Long routedFromExtraction) {
+        LoanApplication app = assertStructureEditable(get(reference));
         List<ProposedFacility> existing = facilities.findByApplicationIdOrderByOrdinalAsc(app.getId());
         ProposedFacility f = new ProposedFacility();
         f.setApplicationId(app.getId());
@@ -2496,10 +2638,23 @@ public class OriginationService {
         f.setPurpose(req.purpose());
         f.setIndicativeRate(req.indicativeRate());
         ProposedFacility saved = facilities.save(f);
-        audit.human(actor, "FACILITY_ADDED", "Application", reference,
-                "Added %s facility %.0f %s, tenor %dm".formatted(req.facilityType(), req.amount(),
-                        req.currency(), req.tenorMonths()),
-                Map.of("facilityType", req.facilityType(), "amount", req.amount()));
+        String summary = "Added %s facility %.0f %s, tenor %dm".formatted(req.facilityType(), req.amount(),
+                req.currency(), req.tenorMonths());
+        if (routedFromExtraction == null) {
+            audit.human(actor, "FACILITY_ADDED", "Application", reference, summary,
+                    Map.of("facilityType", req.facilityType(), "amount", req.amount()));
+        } else {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("facilityType", req.facilityType());
+            detail.put("amount", req.amount());
+            detail.put("facilityReference", saved.getReference());
+            detail.put("routedFromExtraction", routedFromExtraction);
+            detail.put("extractionConfirmedBy", actor == null ? "" : actor);
+            audit.engine("FACILITY_ADDED", "Application", reference,
+                    summary + " — routed from confirmed extraction #" + routedFromExtraction
+                            + " (the extraction was confirmed by " + actor + "; the facility was created by the routing)",
+                    detail);
+        }
         return saved;
     }
 
@@ -2547,11 +2702,21 @@ public class OriginationService {
      * benchmark code + spread + reset frequency. The actual rate at each reset is
      * resolved at schedule-time against the BENCHMARK master, so a benchmark move
      * (EBLR/SOFR update) flows through to the next period automatically.
+     * <p>The rate terms are terms of the facility the approver saw, so this honours the structure lock
+     * ({@link #assertStructureLockOpen}): 409 once the deal is routed or decided, 502 when unverifiable.
      */
-    @Transactional
     public ProposedFacility setRateType(String reference, String facilityRef, String rateType,
                                         String benchmarkCode, Double spreadBps,
                                         Integer resetFrequencyMonths, String actor) {
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> setRateTypeUnderLock(reference, facilityRef, rateType, benchmarkCode, spreadBps,
+                resetFrequencyMonths, actor));
+    }
+
+    private ProposedFacility setRateTypeUnderLock(String reference, String facilityRef, String rateType,
+                                                  String benchmarkCode, Double spreadBps,
+                                                  Integer resetFrequencyMonths, String actor) {
+        assertStructureEditable(get(reference));
         ProposedFacility f = facilities.findByApplicationIdOrderByOrdinalAsc(get(reference).getId()).stream()
                 .filter(x -> facilityRef.equals(x.getReference())).findFirst()
                 .orElseThrow(() -> ApiException.notFound("No facility " + facilityRef + " on " + reference));
@@ -2584,8 +2749,19 @@ public class OriginationService {
         return saved;
     }
 
-    @Transactional
+    /** Removes a non-primary facility. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeFacility(Long facilityId, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        tx.executeWithoutResult(s -> removeFacilityUnderLock(facilityId, actor));
+    }
+
+    /** The owning application of a facility — a short read OUTSIDE any write transaction. */
+    private Long facilityApplicationId(Long facilityId) {
+        return facilities.findById(facilityId)
+                .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId)).getApplicationId();
+    }
+
+    private void removeFacilityUnderLock(Long facilityId, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
@@ -2603,9 +2779,15 @@ public class OriginationService {
      * application's headline request); post-sanction changes route through {@link #applyAmendment}.
      * A downward amount change may not fall below what the sublimits already allocate (counting each
      * interchangeable group once at its shared cap), so the structuring cap invariant is preserved.
+     * Honours the structure lock ({@link #assertStructureLockOpen}): an amount raised under a routed
+     * decision would otherwise sanction more than the tier the matrix chose.
      */
-    @Transactional
     public ProposedFacility updateFacility(Long facilityId, UpdateFacilityRequest req, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        return tx.execute(s -> updateFacilityUnderLock(facilityId, req, actor));
+    }
+
+    private ProposedFacility updateFacilityUnderLock(Long facilityId, UpdateFacilityRequest req, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
@@ -2641,9 +2823,27 @@ public class OriginationService {
 
     // ----------------------------------------------------------- collaterals
 
-    @Transactional
+    /**
+     * Adds a deal-scoped collateral. Collateral cover feeds capital (CRM), LTV and the security the
+     * approver sanctioned, so this honours the structure lock ({@link #assertStructureLockOpen}).
+     */
     public Collateral addCollateral(String reference, AddCollateralRequest req, String actor) {
-        LoanApplication app = get(reference);
+        assertStructureLockOpen(reference);
+        return tx.execute(s -> addCollateralUnderLock(reference, req, actor));
+    }
+
+    /**
+     * For a caller in this package that ran {@link #assertStructureLockOpen} itself BEFORE opening its
+     * own write transaction (the collateral-intelligence confirm), so the decision read is not made
+     * while that transaction holds the pool's one connection. The status half is re-checked here,
+     * inside the caller's transaction.
+     */
+    Collateral addCollateralAfterLockCheck(String reference, AddCollateralRequest req, String actor) {
+        return tx.execute(s -> addCollateralUnderLock(reference, req, actor));
+    }
+
+    private Collateral addCollateralUnderLock(String reference, AddCollateralRequest req, String actor) {
+        LoanApplication app = assertStructureEditable(get(reference));
         Collateral c = new Collateral();
         c.setApplicationId(app.getId());
         c.setFacilityId(req.facilityId());
@@ -2693,9 +2893,24 @@ public class OriginationService {
      * this path — a market-value change must route through the collateral-intel revalue → human
      * apply gate ({@code CollateralIntelligenceService.revalue/review}), which is where the LTV
      * assessment and accountability audit are stamped.
+     * <p>A DEAL-scoped collateral honours the structure lock ({@link #assertStructureLockOpen}); an
+     * obligor-level holding belongs to no deal and is governed by the collateral-journey paths.
      */
-    @Transactional
     public Collateral updateCollateral(Long collateralId, UpdateCollateralRequest req, String actor) {
+        assertCollateralLockOpen(collateralId);
+        return tx.execute(s -> updateCollateralUnderLock(collateralId, req, actor));
+    }
+
+    /** The structure lock for a collateral write: its deal's lock, or none for an obligor-level holding. */
+    private void assertCollateralLockOpen(Long collateralId) {
+        Long applicationId = collaterals.findById(collateralId)
+                .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId)).getApplicationId();
+        if (applicationId != null) {
+            assertStructureLockOpen(applicationId);
+        }
+    }
+
+    private Collateral updateCollateralUnderLock(Long collateralId, UpdateCollateralRequest req, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
         assertCollateralStructureEditable(c);
@@ -2761,9 +2976,16 @@ public class OriginationService {
         }
     }
 
-    /** Delete a collateral (pre-sanction only) — parity with facility / sublimit delete. */
-    @Transactional
+    /**
+     * Delete a collateral (pre-sanction only) — parity with facility / sublimit delete. A deal-scoped
+     * collateral honours the structure lock ({@link #assertStructureLockOpen}).
+     */
     public void removeCollateral(Long collateralId, String actor) {
+        assertCollateralLockOpen(collateralId);
+        tx.executeWithoutResult(s -> removeCollateralUnderLock(collateralId, actor));
+    }
+
+    private void removeCollateralUnderLock(Long collateralId, String actor) {
         Collateral c = collaterals.findById(collateralId)
                 .orElseThrow(() -> ApiException.notFound("No collateral: " + collateralId));
         if (c.getApplicationId() == null) {
@@ -2848,12 +3070,18 @@ public class OriginationService {
      * (fungible) group counted ONCE at its shared cap (see {@link #effectiveSublimitAllocation});
      * members of a fungible pool share one cap, so summing them would double-count the same headroom.
      */
-    @Transactional
     public Sublimit addSublimit(Long facilityId, AddSublimitRequest req, String actor) {
+        assertStructureLockOpen(facilityApplicationId(facilityId));
+        return tx.execute(s -> addSublimitUnderLock(facilityId, req, actor));
+    }
+
+    private Sublimit addSublimitUnderLock(Long facilityId, AddSublimitRequest req, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
-        // NB: ADD stays permissive at any status (legacy behaviour — the lifecycle can still bolt on a
-        // sublimit post-sanction). Only in-place EDITS and DELETES are pre-sanction-gated below.
+        // The ADD is gated like every other structure write. It used to stay permissive at any status so
+        // the lifecycle could "bolt on a sublimit post-sanction" — a carve-out the limit tree is built
+        // from, added under a decision that never saw it. A post-sanction change is an amendment.
+        assertStructureEditable(f.getApplicationId());
         if (req.currency() != null && !req.currency().equalsIgnoreCase(f.getCurrency())) {
             // We could support multi-currency sublimits in future; flag rather than allow silent drift.
             throw ApiException.badRequest("Sublimit currency must match the parent facility (" + f.getCurrency() + ")");
@@ -2920,8 +3148,22 @@ public class OriginationService {
         return sublimits.findByFacilityIdOrderByOrdinalAsc(facilityId);
     }
 
-    @Transactional
+    /** Removes a sublimit. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeSublimit(Long id, String actor) {
+        assertStructureLockOpen(sublimitApplicationId(id));
+        tx.executeWithoutResult(s -> removeSublimitUnderLock(id, actor));
+    }
+
+    /** The owning application of a sublimit (via its facility) — a short read OUTSIDE any write tx. */
+    private Long sublimitApplicationId(Long sublimitId) {
+        Sublimit s = sublimits.findById(sublimitId)
+                .orElseThrow(() -> ApiException.notFound("No sublimit: " + sublimitId));
+        return facilities.findById(s.getFacilityId())
+                .orElseThrow(() -> ApiException.notFound("No facility for sublimit " + sublimitId))
+                .getApplicationId();
+    }
+
+    private void removeSublimitUnderLock(Long id, String actor) {
         Sublimit s = sublimits.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No sublimit: " + id));
         ProposedFacility f = facilities.findById(s.getFacilityId())
@@ -2936,10 +3178,15 @@ public class OriginationService {
      * Edit a sublimit in place (pre-sanction only). Partial update — only non-null fields are applied.
      * After the edit the parent facility cap is re-checked with each interchangeable group counted
      * ONCE at its shared cap (fungible members are not summed). Pass a blank {@code interchangeableGroup}
-     * to convert a fungible sublimit back to a hard-cap sublimit.
+     * to convert a fungible sublimit back to a hard-cap sublimit. Honours the structure lock
+     * ({@link #assertStructureLockOpen}).
      */
-    @Transactional
     public Sublimit updateSublimit(Long id, UpdateSublimitRequest req, String actor) {
+        assertStructureLockOpen(sublimitApplicationId(id));
+        return tx.execute(s -> updateSublimitUnderLock(id, req, actor));
+    }
+
+    private Sublimit updateSublimitUnderLock(Long id, UpdateSublimitRequest req, String actor) {
         Sublimit s = sublimits.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No sublimit: " + id));
         ProposedFacility f = facilities.findById(s.getFacilityId())

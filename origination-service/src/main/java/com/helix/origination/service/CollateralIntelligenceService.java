@@ -107,6 +107,11 @@ public class CollateralIntelligenceService {
     private final com.helix.common.governance.AiGovernanceClient governance;
     /** Governed LLM SPI (default {@code none} → deterministic fallback everywhere). */
     private final LlmClient llm;
+    /**
+     * Programmatic transaction for {@link #confirm}: its structure-lock read (decision-service) must run
+     * BEFORE the write transaction opens, so the round trip never holds the pool's one SQLite connection.
+     */
+    private final org.springframework.transaction.support.TransactionTemplate tx;
 
     public CollateralIntelligenceService(CollateralExtractionRepository extractions,
                                          CollateralRevaluationRepository revaluations,
@@ -119,7 +124,9 @@ public class CollateralIntelligenceService {
                                          AuditService audit,
                                          OriginationMasterClient masters,
                                          com.helix.common.governance.AiGovernanceClient governance,
-                                         LlmClient llm) {
+                                         LlmClient llm,
+                                         org.springframework.transaction.PlatformTransactionManager txm) {
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(txm);
         this.extractions = extractions;
         this.revaluations = revaluations;
         this.collaterals = collaterals;
@@ -277,8 +284,24 @@ public class CollateralIntelligenceService {
         return extractions.findByApplicationReferenceOrderByIdDesc(reference);
     }
 
-    @Transactional
+    /**
+     * Confirms a SUGGESTED extraction, materialising a real {@link Collateral} on the deal. That is a
+     * change to the deal's collateral of record, so it honours the STRUCTURE lock: 409 once a credit
+     * decision is routed or decided (or the status is past PRICING), 502 when the lock cannot be
+     * verified — and the extraction stays SUGGESTED, so nothing is recorded as confirmed that did not
+     * land. The lock is read before the write transaction opens; the status half is re-checked inside.
+     */
     public Collateral confirm(Long id, ConfirmCollateralExtractionRequest edits, String actor) {
+        CollateralExtraction probe = extractions.findById(id)
+                .orElseThrow(() -> ApiException.notFound("No extraction: " + id));
+        if (!"SUGGESTED".equals(probe.getStatus())) {
+            throw ApiException.conflict("Extraction already " + probe.getStatus());
+        }
+        origination.assertStructureLockOpen(probe.getApplicationReference());
+        return tx.execute(s -> confirmUnderLock(id, edits, actor));
+    }
+
+    private Collateral confirmUnderLock(Long id, ConfirmCollateralExtractionRequest edits, String actor) {
         CollateralExtraction e = extractions.findById(id)
                 .orElseThrow(() -> ApiException.notFound("No extraction: " + id));
         if (!"SUGGESTED".equals(e.getStatus())) {
@@ -312,7 +335,7 @@ public class CollateralIntelligenceService {
         AddCollateralRequest req = new AddCollateralRequest(
                 e.getCollateralType(), description, marketValue, valuationDate, valuationSource,
                 haircut, owner, location, perfectionStatus, facilityId);
-        Collateral created = origination.addCollateral(e.getApplicationReference(), req, actor);
+        Collateral created = origination.addCollateralAfterLockCheck(e.getApplicationReference(), req, actor);
 
         e.setStatus("CONFIRMED");
         e.setLinkedCollateralId(created.getId());
