@@ -44,10 +44,20 @@ function SuggestedAction({ text }: { text: string }) {
 }
 
 /**
+ * The answer's OWN provenance flag (copilot-service CopilotAnswer.llmDrafted: true only when a
+ * configured model's rewrite was substituted on that call). A response without the boolean — an
+ * older copilot-service — stays undefined, so the badge reads PROVENANCE NOT STATED, never a guess.
+ */
+export function answerDrafted(a: any): boolean | undefined {
+  return typeof a?.llmDrafted === "boolean" ? a.llmDrafted : undefined;
+}
+
+/**
  * Credit Intel, the panel form (the dedicated screen and the Deal Workspace embed). Scope follows
- * the active deal through "This deal | Whole book" — there is no free-text reference box. Every
- * answer carries PROVENANCE NOT STATED: the copilot response exposes no llmDrafted flag
- * (copilot-service Dtos.java CopilotAnswer), so the panel does not guess.
+ * the active deal through "This deal | Whole book" — there is no free-text reference box. Each
+ * answer's chip and the flow's left half follow that answer's own llmDrafted flag (answerDrafted):
+ * DETERMINISTIC for the grounded composition, AI only when a model actually rephrased it, and
+ * PROVENANCE NOT STATED before any answer or when the API states no flag.
  */
 export default function CopilotPanel({ reference, compact }: { reference?: string; compact?: boolean }) {
   const { actor, notify, ref: activeRef } = useApp();
@@ -57,6 +67,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
   const [ans, setAns] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const scopedRef = scope === "deal" ? dealRef : undefined;
+  const drafted = answerDrafted(ans);
 
   const ask = async (question?: string) => {
     const text = question ?? q;
@@ -70,8 +81,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
 
   return (
     <div className="stack copilot-panel">
-      {/* ui-contract: allow govflow-lane — the copilot answer exposes no provenance flag; NOT STATED is the honest left half */}
-      <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
+      <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} modelDrafted={drafted} note="grounded · non-binding" />
       {!reference && (
         <Tabs active={scope} onChange={(k) => setScope(k as "deal" | "book")}
           tabs={[
@@ -96,7 +106,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
       {ans && (
         <Panel className={ans.refused ? "copilot-answer refused" : "copilot-answer"}
           title={<span className="btnrow">
-            <ProvenanceBadge modelDrafted={undefined} />
+            <ProvenanceBadge modelDrafted={drafted} aiLabel="AI-REPHRASED · advisory" engineLabel="DETERMINISTIC · grounded" />
             {ans.intent && <Badge kind="info">{ans.intent}</Badge>}
             {ans.role && <Badge kind="info">role: {ans.role}</Badge>}
             {ans.refused ? <Badge kind="bad">refused</Badge>

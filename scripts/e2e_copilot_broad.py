@@ -21,6 +21,10 @@ broadening did NOT weaken any governance invariant:
   D. KNOWLEDGE — a definitional/help question is answered (not refused) for any role,
      including GUEST, without pretending to be grounded in book data.
 
+  G. PROVENANCE — every answer carries a boolean llmDrafted (the answer text's own provenance,
+     which the Credit Intel UI badges from): false on refusals and ungrounded replies always, and
+     false on grounded answers whenever no model is configured.
+
 It talks to the gateway (:8080) and needs the full stack running. It seeds NO data — the
 book-wide handlers are grounded even on an empty book (an empty list is still a retrieved,
 cited fact), so the grounded/citation assertions hold regardless of what's booked.
@@ -71,11 +75,18 @@ def must(st, b, label, status=200):
     return b
 
 
+# Every 200 answer this suite received, kept for section G (the answer's own provenance flag).
+ANSWERS = []
+
+
 def ask(question, actor="cro", reference=None):
     body = {"question": question}
     if reference:
         body["reference"] = reference
-    return call("POST", "/copilot/api/copilot/ask", body, actor=actor)
+    st, a = call("POST", "/copilot/api/copilot/ask", body, actor=actor)
+    if st == 200 and isinstance(a, dict):
+        ANSWERS.append(a)
+    return st, a
 
 
 NEED_REF = "name a deal reference"
@@ -245,6 +256,41 @@ else:
     #    suite does not name explicitly.
     ai = [(e.get("eventType"), e.get("actor")) for e in trail if e.get("actorType") == "AI"]
     check("NO copilot audit event is attributed to AI on a no-model run", not ai, str(sorted(set(ai))))
+
+
+print("\n== G. Every answer states its own provenance (llmDrafted), the flag the UI badges from ==")
+# CopilotAnswer.llmDrafted is the answer text's own provenance: true only when a configured model's
+# rewrite was substituted on THAT call, false for the deterministic grounded answer and for every
+# refusal / out-of-scope / help reply (each returns before any model is reachable). The Credit Intel
+# panel and dock render ProvenanceBadge from it, so a MISSING key must fail here — a `not True` test
+# would pass the old response, which carried no flag and left every answer PROVENANCE NOT STATED.
+grounded_answers = [a for a in ANSWERS if a.get("grounded") is True and a.get("refused") is False]
+refusals = [a for a in ANSWERS if a.get("refused") is True]
+check("sections A-D produced both grounded answers and refusals to read the flag from",
+      len(grounded_answers) >= 10 and len(refusals) >= 4,
+      f"grounded={len(grounded_answers)} refused={len(refusals)}")
+check("EVERY answer carries a boolean llmDrafted (never absent, never null)",
+      len(ANSWERS) >= 14 and all(isinstance(a.get("llmDrafted"), bool) for a in ANSWERS),
+      str(sorted({repr(a.get("llmDrafted")) for a in ANSWERS})))
+check("every refusal / out-of-scope reply is llmDrafted=false (no model is reachable from a refusal)",
+      len(refusals) >= 4 and all(a.get("llmDrafted") is False for a in refusals),
+      str([(a.get("intent"), a.get("llmDrafted")) for a in refusals if a.get("llmDrafted") is not False]))
+check("every ungrounded (help / no-data) answer is llmDrafted=false (the rewrite only touches grounded facts)",
+      all(a.get("llmDrafted") is False for a in ANSWERS if a.get("grounded") is not True),
+      str([(a.get("intent"), a.get("llmDrafted")) for a in ANSWERS
+           if a.get("grounded") is not True and a.get("llmDrafted") is not False]))
+if MODEL_CONFIGURED:
+    print("  INFO  a model is configured for this run — grounded answers may legitimately be llmDrafted=true")
+else:
+    check("on a no-model run every grounded answer is llmDrafted=false (deterministic, so the UI says so)",
+          len(grounded_answers) >= 10 and all(a.get("llmDrafted") is False for a in grounded_answers),
+          str([(a.get("intent"), a.get("llmDrafted")) for a in grounded_answers
+               if a.get("llmDrafted") is not False]))
+    # The flag and the trail are one observation: a no-model run stamps every answered ask SYSTEM
+    # (section F) and reports llmDrafted=false on every answer — neither may claim a model alone.
+    check("no answer claims llmDrafted=true while the trail records no model call",
+          not any(a.get("llmDrafted") is True for a in ANSWERS),
+          str([a.get("intent") for a in ANSWERS if a.get("llmDrafted") is True]))
 
 
 print(f"\n== Copilot broad e2e: {PASS} passed, {FAIL} failed ==")
