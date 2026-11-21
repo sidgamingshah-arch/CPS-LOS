@@ -575,7 +575,18 @@ public class CadService {
         }
         // The CAD maker lane (soft gate, see ProtectedAction.CAD_ITEM_UPDATE): a positively-recognised actor
         // whose roles are ALL outside it (RM, ANALYST, COMPLIANCE, a sanctioning authority) is a 403.
-        roles.requireRecognised(actor, com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE);
+        // Same rule as ActorDirectory.requireRecognised, with a CAD-specific refusal (its shared message speaks
+        // of origination). Outage: fail-closed is rolesFor's 403; fail-open (null) and an unroled actor pass.
+        java.util.Set<String> held = roles.rolesFor(actor);
+        if (held != null && !held.isEmpty()) {
+            java.util.Set<String> permitted = roles.allowedRolesFor(com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE);
+            if (held.stream().noneMatch(permitted::contains)) {
+                throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds only roles outside the CAD maker"
+                        + " lane and may not perform " + com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE.key()
+                        + " (needs one of " + permitted + ", has " + held + ") — see the ACTOR_ROLE + ACTION_ROLE"
+                        + " masters");
+            }
+        }
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
         if ("WAIVED".equals(item.getStatus())) {
             throw ApiException.conflict("Checklist item #" + itemId + " was WAIVED through an approved deviation —"
