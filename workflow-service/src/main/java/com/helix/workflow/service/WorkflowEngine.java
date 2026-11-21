@@ -5,6 +5,7 @@ import com.helix.common.model.Enums;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.workflow.client.DefinitionClient;
 import com.helix.workflow.client.SpreadMakerClient;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
@@ -2064,7 +2065,7 @@ public class WorkflowEngine {
             return o == Enums.DecisionOutcome.APPROVE || o == Enums.DecisionOutcome.CONDITIONAL_APPROVE;
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest("Unknown approval outcome: " + outcome
-                    + " (expected one of " + java.util.Arrays.toString(Enums.DecisionOutcome.values()) + ")");
+                    + " (expected one of " + HumanText.list(java.util.Arrays.asList(Enums.DecisionOutcome.values())) + ")");
         }
     }
 

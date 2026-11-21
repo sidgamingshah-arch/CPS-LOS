@@ -1,6 +1,7 @@
 package com.helix.workflow.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -101,7 +102,7 @@ public class SpreadMakerClient {
         } catch (Exception e) {
             log.warn("origination-service could not list the spread versions of {} ({})", reference, e.getMessage());
             throw new Unverifiable("origination-service could not list the spread versions of " + reference
-                    + " (" + e.getMessage() + ")");
+                    + " (" + UpstreamErrors.reason("origination-service", e) + ")");
         }
         if (versions == null || !versions.isArray()) {
             throw new Unverifiable("origination-service returned no spread-version list for " + reference);
@@ -123,7 +124,7 @@ public class SpreadMakerClient {
         } catch (Exception e) {
             log.warn("origination-service could not read the spread analysis of {} ({})", reference, e.getMessage());
             throw new Unverifiable("origination-service could not read the spread of " + reference
-                    + " to find its override authors (" + e.getMessage() + ")");
+                    + " to find its override authors (" + UpstreamErrors.reason("origination-service", e) + ")");
         }
         if (analysis == null || !analysis.path("periods").isArray()) {
             throw new Unverifiable("origination-service returned no spread periods for " + reference);

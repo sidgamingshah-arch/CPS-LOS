@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.money.Money;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.limit.client.LimitUpstreamClient;
 import com.helix.limit.client.LimitUpstreamClient.CreditInputsDto;
 import com.helix.limit.client.LimitUpstreamClient.FacilityDto;
@@ -514,7 +515,7 @@ public class LimitService {
         }
         if (held.stream().noneMatch(RELEASE_ROLES::contains)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not release limits: it needs one of "
-                    + new java.util.TreeSet<>(RELEASE_ROLES) + " (holds " + held + ") — see the ACTOR_ROLE master");
+                    + HumanText.sorted(RELEASE_ROLES) + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE master");
         }
     }
 

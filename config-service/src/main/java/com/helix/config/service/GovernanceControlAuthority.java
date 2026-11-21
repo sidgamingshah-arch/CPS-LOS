@@ -3,6 +3,7 @@ package com.helix.config.service;
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.security.AuthContext;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.repo.MasterRecordRepository;
 import org.springframework.stereotype.Component;
@@ -159,7 +160,7 @@ public class GovernanceControlAuthority {
         if (why != null) {
             throw ApiException.conflict(type + "/" + record.getRecordKey() + " v" + record.getVersion()
                     + " cannot be approved: " + why + ". " + type + " is a governance-control master — its "
-                    + "maker must be a named human holding " + MAKER_ROLES + " (see the ACTOR_ROLE master). "
+                    + "maker must be a named human holding one of " + HumanText.sorted(MAKER_ROLES) + " (see the ACTOR_ROLE master). "
                     + "Reject it and resubmit it under a governed maker.");
         }
     }
@@ -184,14 +185,14 @@ public class GovernanceControlAuthority {
         if (roles.stream().anyMatch(permitted::contains)) return;
         throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not " + side + " a " + type + " change: "
                 + type + " is a governance-control master (it decides who may act), so its maker and checker "
-                + "must each hold one of " + permitted + " (has " + roles + ") — see the ACTOR_ROLE master. "
+                + "must each hold one of " + HumanText.sorted(permitted) + " (has " + HumanText.sorted(roles) + ") — see the ACTOR_ROLE master. "
                 + "These role sets are fixed in config-service; an ACTION_ROLE override does not widen them");
     }
 
     private void requireNotSubject(String type, String recordKey, String actor, String verb) {
         if (isSubject(type, recordKey, actor)) {
             throw ApiException.forbiddenAutonomy("'" + actor + "' may not " + verb + " a change to their OWN "
-                    + "ACTOR_ROLE record — a role grant needs two OTHER holders of " + CHECKER_ROLES
+                    + "ACTOR_ROLE record — a role grant needs two OTHER holders of one of " + HumanText.sorted(CHECKER_ROLES)
                     + " (segregation of duties)");
         }
     }
