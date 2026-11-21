@@ -48,7 +48,9 @@ every advanced artifact below is layered onto *these exact refs*, never throwawa
 Log in with the persona a given screen expects. Handy ones: **rm.user** (relationship manager),
 **analyst.user** (credit analyst), **credit.officer** / **credit.committee** / **cro** (approvers),
 **portfolio.manager** (monitoring), **demo.user** (sees everything). Use **demo.user** if you
-want a single persona that can reach every screen.
+want a single persona that can reach every screen: it is badged **DEMO SUPER-USER**, and its My
+Workspace shows the lanes of the roles it holds. Every screen carries the **DEMO ENVIRONMENT**
+banner (fictional data, demo logins, the gateway's auth mode as reported).
 
 ---
 
@@ -92,11 +94,15 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 ### 3. Intelligent Document Capture
 
 - **Screen:** *Originate → Doc Intelligence*.
-- **Click:** Select **Showcase-1** (or -2/-3). Show the AI **extraction** with suggested fields
-  and per-field **confidence**, then the **AI EXTRACTS → HUMAN CONFIRMS** flow badge.
-- **Client sees:** The GenAI document-intelligence surface pre-populated with a **SUGGESTED**
+- **Click:** Select **Showcase-1** (or -2/-3). Show the **extraction** with suggested fields, per-field
+  **confidence** and the page or line each was read from, then the flow badge: **PARSER EXTRACTS →
+  HUMAN CONFIRMS** on the shipped no-model default, **MODEL-ENHANCED EXTRACTION** when a provider
+  answered that run.
+- **Client sees:** The document-intelligence surface pre-populated with a **SUGGESTED**
   extraction from an uploaded financial statement — advisory, confidence-scored, and **gated on a
-  human confirm** before anything is trusted. It never auto-writes a figure.
+  human confirm** before anything is trusted. It never auto-writes a figure. A document with no
+  text yields a **SYNTHETIC** placeholder marked **NO SOURCE TEXT** (no values, no confidence), which
+  drafts no spread.
 - **Backed by:** a document + **doc-intel extraction** seeded on 2–3 showcase deals.
 
 ### 4. Integration Hub
@@ -175,7 +181,10 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
   MER, Monitoring Artifacts, Escrow, Exceptions).
 - **Click:** Walk the approver's world:
   - *Deals* / *Committee Room* — the **DECISIONED** cohort shows a mix of APPROVE / CONDITIONAL /
-    REFER / DECLINE outcomes with named-human decisions.
+    REFER / DECLINE outcomes with named-human decisions. A committee tier takes **two distinct
+    members** (the router cannot vote), and the routing record names the decision mode, the DoA
+    pack and rule, and the routed exposure (a decision routed before that record existed says
+    *not recorded*).
   - *Risk Notes*, *CAM Annexures*, *Notings* — governed records driven to **APPROVED** on each
     showcase obligor (DRAFT → SUBMITTED → REVIEWED → APPROVED, SoD at each gate).
   - *Supply-Chain Finance* — an approved anchor programme with eligible/ineligible spokes.
@@ -207,23 +216,30 @@ Each capability below gives the **screen path** (left-nav *Section → Item*), *
 
 ## Suggested 5-minute happy path
 
+The order follows the lifecycle, as in `DEMO-MANUAL.md` §3: onboard the borrower, run its due
+diligence, open the application, then extract and spread its documents.
+
 1. **Portfolio Dashboard** — "here's a real book" (cap. 10).
 2. **Counterparties → Showcase-1 → Auto Data Fetch** — onboarding + bureau/CRM pull (cap. 1, 4-in).
-3. **Financial Spreading** + **Banking ASR** — provenance + deterministic ratios (cap. 5).
-4. **Doc Intelligence** — AI extracts → human confirms (cap. 3).
-5. **Risk Lab** — the AI-ADVISORY ↔ AUTHORITATIVE-UNCHANGED split (cap. 8). *This is the money shot.*
-6. **AI Commentary → Credit Proposal** — GenAI writes the prose, not the numbers (cap. 7).
-7. **My Workspace** (as rm.user) → **Workflow Tracker** — tasks + delegation (cap. 2).
-8. **Committee Room / CAD / Disbursement / Monitoring** — the approver cockpit (cap. 9).
-9. **Downstream Exports** — ERM / Finance-GL / CPR / CRILC feeds (cap. 4-out).
-10. **Audit Trail** (filter AI vs HUMAN vs SYSTEM) — the governance proof (cap. 6).
+3. **Counterparties → KYC / screening**, then **Borrower Groups** — due diligence and the group
+   suggestion a human tags (cap. 1).
+4. **Deals → Showcase-1's application** (Deal Workspace) — the deal the documents attach to.
+5. **Doc Intelligence** (and FinExtract on Financial Spreading) — the extraction a human confirms (cap. 3).
+6. **Financial Spreading** + **Banking ASR** — provenance + deterministic ratios (cap. 5).
+7. **Risk Lab** — the AI-ADVISORY ↔ AUTHORITATIVE-UNCHANGED split (cap. 8). *This is the money shot.*
+8. **AI Commentary → Credit Proposal** — GenAI writes the prose, not the numbers (cap. 7).
+9. **My Workspace** (as rm.user) → **Workflow Tracker** — tasks + delegation (cap. 2). The engine
+   view is not yet driven by domain events, so the Deal Workspace shows no engine stage or SLA.
+10. **Committee Room / CAD / Disbursement / Monitoring** — the approver cockpit (cap. 9).
+11. **Downstream Exports** — ERM / Finance-GL / CPR / CRILC feeds (cap. 4-out).
+12. **Audit Trail** (filter AI vs HUMAN vs SYSTEM) — the governance proof (cap. 6).
 
 ## Talking points that always land
 - On **Risk Lab**: *"The AI has an opinion. It is not allowed to change the grade. Watch the
   `● UNCHANGED` tag — the e2e suite asserts this figure is byte-identical before and after the AI
   runs."*
-- On any **suggest → confirm** screen: *"AI drafts, a named human confirms, and only then does it
-  lock. Segregation of duties is enforced server-side — the drafter cannot confirm their own work."*
+- On any **suggest → confirm** screen: *"The engine or a model drafts — the badge says which — a
+  named human confirms, and only then does it lock. Segregation of duties is enforced server-side — the drafter cannot confirm their own work."*
 - On **Master Data / Rule Packs**: *"A new jurisdiction or a new routing rule is overlay data, not
   a code change. Everything you see routing, checking and computing is config we can edit live."*
 - On **Audit Trail**: *"Every row has an actor and an actorType. Filter to AI and you can see
