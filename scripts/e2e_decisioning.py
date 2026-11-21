@@ -606,6 +606,8 @@ def run_doa_total_section():
                   for f in blines)
           and bb.get("fxSource") is None and bb.get("currency") == "INR" and bb.get("dealCurrency") == "INR",
           str({"routedExposure": b.get("routedExposure"), "amount": b.get("amount"), "basis": bb}))
+    check("(b) a single-currency deal pins no FX snapshot (no conversion took place)",
+          "fxSnapshot" not in bb, str(bb.get("fxSnapshot")))
     check("(b) no routing evidence lists a facility as not counted while routing below it",
           not any(f.get("counted") is False and float(f.get("amount") or 0) > float(b.get("routedExposure") or 0)
                   for f in blines), json.dumps(blines))
@@ -706,6 +708,23 @@ def run_doa_total_section():
           cb.get("fxSource") == FX_SOURCE and cb.get("basis") == BASIS_SUM and cb.get("currency") == "INR"
           and len(inr_lines) == 1 and inr_lines[0].get("fxRate") == 1.0 and inr_lines[0].get("convertedAmount") == inr_amt,
           str({k: cb.get(k) for k in ("fxSource", "basis", "currency")}))
+    # THE FX SNAPSHOT IS PINNED (refute round, decision half): the decision names WHICH table version and which
+    # governed rate per leg it was routed at — fxSource alone said only where the rates came from.
+    st, fxview = call("GET", "/limits/api/limits/eod/fx")
+    fxview = must(st, fxview, "(c) limit-service FX view after the route")
+    pin = cb.get("fxSnapshot") or {}
+    legs = pin.get("legs") or {}
+    prov = fxview.get("provenance") or {}
+    check("(c) routingBasis.fxSnapshot pins limit-service's snapshotVersion, its base and BOTH conversion legs"
+          " (USD and INR), each with the rate, method and version the FX view's provenance carries",
+          pin.get("snapshotVersion") == fxview.get("snapshotVersion") and pin.get("base") == fxview.get("base")
+          and pin.get("source") == FX_SOURCE and set(legs) == {"USD", "INR"}
+          and all(legs[c].get("rate") == float(fxview["rates"][c]) and legs[c].get("method") == prov[c]["method"]
+                  and legs[c].get("version") == prov[c]["version"] for c in ("USD", "INR")),
+          str({"pin": pin, "snapshotVersion": fxview.get("snapshotVersion")}))
+    check("(c) every pinned leg is a governed rate: SEED or an authorised write (IN_BAND_REFRESH / MAKER_CHECKER)",
+          bool(legs) and all(l.get("method") in ("SEED", "IN_BAND_REFRESH", "MAKER_CHECKER") for l in legs.values()),
+          str({c: l.get("method") for c, l in legs.items()}))
     check("(c) routedExposure is the INR facility plus the converted USD facility",
           abs(float(c.get("routedExposure") or 0) - (inr_amt + want_usd)) < 0.005,
           str((c.get("routedExposure"), inr_amt + want_usd)))

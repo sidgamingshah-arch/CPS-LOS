@@ -49,13 +49,16 @@ public class DecisionService {
     private final ApprovalGateClient gates;
     /** The exposure a DoA matrix is evaluated on: matrix currency, facilities of record, FX at limit-service. */
     private final DoaExposure exposures;
+    /** Pins (and governs) the FX snapshot a cross-currency routing converted at. */
+    private final RoutingFxPin fxPin;
 
     public DecisionService(CreditDecisionRepository decisions, UpstreamClient upstream,
                            DoaRouter router, ActorDirectory roles, AuditService audit,
                            ConditionPrecedentService conditionsPrecedent, CommitteeVoteRepository votes,
                            NotificationService notifications, CoiService coi,
-                           ApprovalGateClient gates, DoaExposure exposures) {
+                           ApprovalGateClient gates, DoaExposure exposures, RoutingFxPin fxPin) {
         this.exposures = exposures;
+        this.fxPin = fxPin;
         this.decisions = decisions;
         this.upstream = upstream;
         this.router = router;
@@ -263,11 +266,24 @@ public class DecisionService {
         UpstreamClient.DealEnvelopeDto env = upstream.envelope(reference);
         DoaExposure.DealTotal own = exposures.dealTotal(reference, env, inputs.requestedAmount(), dealCcy,
                 matrixCcy, Map.of(), fx);
-        ObligorAggregate agg = obligorAggregate(reference, inputs.counterpartyRef(), matrixCcy, fx);
+        // Every currency that took part in a conversion (both legs), for the FX snapshot pin below.
+        Set<String> fxLegs = new java.util.TreeSet<>();
+        collectFxLegs(own.facilities(), matrixCcy, fxLegs);
+        ObligorAggregate agg = obligorAggregate(reference, inputs.counterpartyRef(), matrixCcy, fx, fxLegs);
         double routed = DoaExposure.round2(own.amount() + agg.otherLiveExposure());
         Double dealCcyFigure = dealCcy == null ? null
                 : dealCcy.equals(matrixCcy) ? own.amount()
                 : DoaExposure.round2(own.amount() * fx.rate(matrixCcy, dealCcy, "(deal-currency figure)"));
+        if (dealCcy != null && !dealCcy.equals(matrixCcy)) {
+            fxLegs.add(dealCcy);
+            fxLegs.add(matrixCcy);
+        }
+        // THE FX SNAPSHOT OF RECORD: which table version, and which governed rate per leg, the matrix was
+        // evaluated at — refused (409) on a rate that is not SEED or an authorised write, or on a table that
+        // moved between the quote and the pin. Only when FX was actually used: a single-currency deal's basis
+        // is unchanged.
+        Map<String, Object> fxSnapshot = fx.used() && !fxLegs.isEmpty()
+                ? fxPin.pin(reference, fxLegs, matrixCcy, own.facilities()) : null;
 
         Map<String, Object> basis = new LinkedHashMap<>();
         basis.put("currency", matrixCcy);
@@ -278,6 +294,7 @@ public class DecisionService {
         basis.put("facilityCount", own.facilityCount());
         basis.put("basis", own.basis());
         basis.put("fxSource", fx.used() ? FX_SOURCE : null);
+        if (fxSnapshot != null) basis.put("fxSnapshot", fxSnapshot);
         basis.put("note", (own.facilityCount() == 0
                 ? "The application lists no proposed facility: its requested amount, converted into " + matrixCcy + "."
                 : "Sum of the main-line proposed facilities at their current amounts, converted into " + matrixCcy
@@ -307,8 +324,20 @@ public class DecisionService {
      * envelope, read strictly), converted into the matrix currency. An application never routed, declined,
      * referred or withdrawn is listed with the reason it is not counted. The list read is strict (502).
      */
+    /** Adds both legs of every facility line converted into {@code matrixCcy} (a same-currency line adds none). */
+    private static void collectFxLegs(List<Map<String, Object>> lines, String matrixCcy, Set<String> legs) {
+        if (lines == null) return;
+        for (Map<String, Object> line : lines) {
+            String ccy = line.get("currency") instanceof String s ? DoaExposure.norm(s) : null;
+            if (ccy != null && !ccy.equals(matrixCcy)) {
+                legs.add(ccy);
+                legs.add(matrixCcy);
+            }
+        }
+    }
+
     private ObligorAggregate obligorAggregate(String reference, String counterpartyRef, String matrixCcy,
-                                              DoaExposure.Fx fx) {
+                                              DoaExposure.Fx fx, Set<String> fxLegs) {
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("counterpartyRef", counterpartyRef);
         ev.put("currency", matrixCcy);
@@ -346,6 +375,7 @@ public class DecisionService {
                 String ccy = app.currency() != null ? app.currency() : d.getCurrency();
                 DoaExposure.DealTotal t = exposures.dealTotal(app.reference(), upstream.envelope(app.reference()),
                         requested, DoaExposure.norm(ccy), matrixCcy, Map.of(), fx);
+                collectFxLegs(t.facilities(), matrixCcy, fxLegs);
                 m.put("exposure", t.amount());
                 m.put("basis", t.basis());
                 m.put("counted", true);
