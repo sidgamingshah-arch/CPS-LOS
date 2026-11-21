@@ -141,7 +141,7 @@ export default function RoleDashboard() {
           )}
           {lanes.length === 0
             ? <Badge kind="info">No workspace lane</Badge>
-            : lanes.map((l) => <Badge key={l} kind="info">{personaLabel(l)}</Badge>)}
+            : lanes.map((l) => <Badge key={`lane-${l}`} kind="info">{personaLabel(l)}</Badge>)}
           {/* A see-all identity holds a dozen roles: the first two show, the rest sit behind a count. */}
           {(roles ?? []).slice(0, 2).map((r) => <Badge key={r} kind="info">{r.replace(/_/g, " ")}</Badge>)}
           {(roles ?? []).length > 2 && (
