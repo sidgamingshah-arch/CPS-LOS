@@ -712,7 +712,9 @@ public class OriginationService {
                 + "decision. Before sanction a change goes back through a send-back (REFER) and a re-route; "
                 + "after sanction, through the approved amendment path.%s")
                 .formatted(reference, d.id(), d.label(),
-                        d.routedExposure() == null ? "not recorded" : d.routedExposure(), d.supersededNote());
+                        d.routedExposure() instanceof Number n ? String.format(Locale.ROOT, "%.0f", n.doubleValue())
+                                : d.routedExposure() == null ? "not recorded" : String.valueOf(d.routedExposure()),
+                        d.supersededNote());
     }
 
     private static ApiException lockUnverifiable(String reference, String what, String why) {
