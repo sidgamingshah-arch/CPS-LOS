@@ -57,7 +57,7 @@ public class DatasetRegistry {
     public DatasetSpec require(String key) {
         DatasetSpec s = specs.get(key);
         if (s == null) {
-            throw ApiException.badRequest("Unknown dataset '" + key + "' — allowed: " + keys());
+            throw ApiException.badRequest("Unknown dataset '" + key + "' — allowed: " + String.join(", ", keys()));
         }
         return s;
     }

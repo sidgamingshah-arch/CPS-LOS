@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.helix.common.web.ApiException;
 import com.helix.risk.dto.CreditInputsDto;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,7 +58,7 @@ public class OriginationClient {
                     + " in origination-service");
         } catch (Exception e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
-                    "origination-service unavailable: " + e.getMessage());
+                    "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -107,7 +108,7 @@ public class OriginationClient {
             throw ApiException.notFound("No application " + applicationReference + " in origination-service");
         } catch (Exception e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
-                    "origination-service unavailable: " + e.getMessage());
+                    "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -136,7 +137,7 @@ public class OriginationClient {
             return java.util.List.of();
         } catch (Exception e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
-                    "origination-service unavailable for counterparty " + counterpartyRef + ": " + e.getMessage());
+                    "origination-service unavailable for counterparty " + counterpartyRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -167,7 +168,7 @@ public class OriginationClient {
         } catch (Exception e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
                     "origination-service unavailable for the documents of " + applicationReference + ": "
-                            + e.getMessage());
+                            + UpstreamErrors.reason(e));
         }
     }
 

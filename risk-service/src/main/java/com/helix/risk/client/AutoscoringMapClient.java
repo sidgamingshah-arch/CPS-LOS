@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.risk.model.AutoscoringAnswers.QuestionMap;
 import org.slf4j.Logger;
@@ -74,7 +75,7 @@ public class AutoscoringMapClient {
             log.warn("config-service AUTOSCORING_MAP/{} unavailable ({}); mapped questions fall back to the "
                     + "built-in heuristic", modelKey, e.getMessage());
             return Lookup.unavailable("config-service did not answer for AUTOSCORING_MAP/" + modelKey
-                    + ": " + e.getMessage());
+                    + ": " + UpstreamErrors.reason(e));
         }
     }
 

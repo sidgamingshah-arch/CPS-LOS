@@ -3,6 +3,7 @@ package com.helix.decision.client;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -129,7 +130,8 @@ public class AiCamClient {
             HttpStatus status = code >= 500 || code == 401 || code == 403
                     ? HttpStatus.BAD_GATEWAY : HttpStatus.valueOf(code);
             String prefix = code == 401 || code == 403 ? "AI CAM refused CPS's identity to " : "AI CAM refused to ";
-            throw new ApiException(status, prefix + what + " (" + code + "): " + e.getResponseBodyAsString());
+            // The module's own message and code, never its raw body (logged at WARN by UpstreamErrors).
+            throw new ApiException(status, prefix + what + " " + UpstreamErrors.refusal("AI CAM", e).suffix());
         } catch (Exception e) {
             throw unreachable(what, e);
         }
@@ -138,7 +140,7 @@ public class AiCamClient {
                     : json.readValue(raw, new TypeReference<Map<String, Object>>() { });
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "AI CAM returned an unreadable answer to '"
-                    + what + "': " + e.getMessage());
+                    + what + "': " + UpstreamErrors.reason("AI CAM", e));
         }
     }
 

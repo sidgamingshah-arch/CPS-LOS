@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
@@ -186,7 +187,7 @@ public class UpstreamClient {
         } catch (Exception e) {
             log.warn("config masters {} unavailable ({}) — failing closed", type, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "config-service unavailable for " + type + " masters: " + e.getMessage());
+                    "config-service unavailable for " + type + " masters: " + UpstreamErrors.reason(e));
         }
         return arr == null ? List.of() : List.of(arr);
     }
@@ -275,7 +276,7 @@ public class UpstreamClient {
         } catch (Exception e) {
             log.warn("config-service unavailable for DOA_MATRIX/{} — failing closed ({})", jurisdiction, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for the DOA_MATRIX of '"
-                    + jurisdiction + "': " + e.getMessage() + " — not routed under a fallback matrix");
+                    + jurisdiction + "': " + UpstreamErrors.reason(e) + " — not routed under a fallback matrix");
         }
         if (pack == null || pack.payload() == null) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
@@ -310,7 +311,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -319,7 +320,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/envelope", reference)
                     .retrieve().body(DealEnvelopeDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -333,7 +334,7 @@ public class UpstreamClient {
         } catch (HttpClientErrorException.NotFound e) {
             throw ApiException.notFound("No application " + reference);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -343,7 +344,7 @@ public class UpstreamClient {
             return risk.get().uri("/api/risk/{ref}", reference)
                     .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -353,7 +354,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/spread/versions", reference)
                     .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -361,7 +362,7 @@ public class UpstreamClient {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -419,15 +420,16 @@ public class UpstreamClient {
             // something further down threw. Surface it.
             log.warn("syndication allocate FAILED for {} draw {} — agency desk must re-trigger ({})",
                     reference, drawdownRef, e.getMessage());
+            String why = UpstreamErrors.reason("origination-service", e);
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("drawdownRef", drawdownRef);
             details.put("amount", amount);
             details.put("currency", currency == null ? "" : currency);
-            details.put("error", e.getMessage());
+            details.put("error", why);
             try {
                 audit.engine("SYNDICATION_ALLOCATION_SKIPPED", "Application", reference,
                         "Syndication allocation failed on release of " + drawdownRef
-                                + " — agency desk must re-trigger /allocate (" + e.getMessage() + ")",
+                                + " — agency desk must re-trigger /allocate (" + why + ")",
                         details);
             } catch (Exception auditErr) {
                 log.warn("could not stamp SYNDICATION_ALLOCATION_SKIPPED audit ({})", auditErr.getMessage());
@@ -453,13 +455,14 @@ public class UpstreamClient {
         } catch (Exception e) {
             log.warn("syndication reverse FAILED for {} draw {} — agency desk must re-trigger ({})",
                     reference, drawdownRef, e.getMessage());
+            String why = UpstreamErrors.reason("origination-service", e);
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("drawdownRef", drawdownRef);
-            details.put("error", e.getMessage());
+            details.put("error", why);
             try {
                 audit.engine("SYNDICATION_REVERSAL_SKIPPED", "Application", reference,
                         "Syndication allocation reversal failed for " + drawdownRef
-                                + " — agency desk must re-trigger (" + e.getMessage() + ")",
+                                + " — agency desk must re-trigger (" + why + ")",
                         details);
             } catch (Exception auditErr) {
                 log.warn("could not stamp SYNDICATION_REVERSAL_SKIPPED audit ({})", auditErr.getMessage());
@@ -485,7 +488,7 @@ public class UpstreamClient {
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "origination-service could not apply the amendment: " + e.getMessage());
+                    "origination-service could not apply the amendment: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -520,7 +523,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for group " + groupReference + ": " + e.getMessage());
+                    "counterparty-service unavailable for group " + groupReference + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -546,7 +549,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service group exposure unavailable: " + e.getMessage());
+                    "counterparty-service group exposure unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -563,7 +566,7 @@ public class UpstreamClient {
             // can't be mistaken for a real "no applications" answer.
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "origination-service unavailable for applications-by-counterparty "
-                            + counterpartyRef + ": " + e.getMessage());
+                            + counterpartyRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -597,7 +600,7 @@ public class UpstreamClient {
             return arr == null ? List.of() : List.of(arr);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "origination-service unavailable for the application index: " + e.getMessage());
+                    "origination-service unavailable for the application index: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -617,7 +620,7 @@ public class UpstreamClient {
             throw ApiException.notFound("No counterparty: " + reference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for " + reference + ": " + e.getMessage());
+                    "counterparty-service unavailable for " + reference + ": " + UpstreamErrors.reason(e));
         }
     }
 

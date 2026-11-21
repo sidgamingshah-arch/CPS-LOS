@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -93,7 +94,7 @@ public class CounterpartyGroupClient {
         } catch (Exception e) {
             log.warn("counterparty-service lookup failed for id={} ({})", id, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for counterparty " + id + ": " + e.getMessage());
+                    "counterparty-service unavailable for counterparty " + id + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -111,7 +112,7 @@ public class CounterpartyGroupClient {
         } catch (Exception e) {
             log.warn("counterparty-service group exposure failed for groupId={} ({})", groupId, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service unavailable for group " + groupId + ": " + e.getMessage());
+                    "counterparty-service unavailable for group " + groupId + ": " + UpstreamErrors.reason(e));
         }
     }
 }

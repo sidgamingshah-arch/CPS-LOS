@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
@@ -184,7 +185,7 @@ public class AutoscoringClient {
                     : json.readValue(raw, new TypeReference<Map<String, Object>>() { });
         } catch (Exception e) {
             throw new ModuleRefused(502, "unreadable", "Auto-scoring returned an unreadable answer: "
-                    + clip(e.getMessage()) + " " + FALLBACK_HINT);
+                    + clip(UpstreamErrors.reason(e)) + " " + FALLBACK_HINT);
         }
     }
 

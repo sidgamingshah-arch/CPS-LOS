@@ -1,6 +1,7 @@
 package com.helix.config.client;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -59,13 +60,15 @@ public class RiskPreviewClient {
             return body == null ? "" : body;
         } catch (RestClientResponseException e) {
             int code = e.getStatusCode().value();
-            String body = e.getResponseBodyAsString();
             if (code == 404) {
+                UpstreamErrors.Refusal r = UpstreamErrors.refusal("risk-service", e);
                 throw ApiException.conflict("risk-service has no Calibration Impact Preview for " + packCode
-                        + " v" + version + ": " + body);
+                        + " v" + version + (r.message() == null ? "" : ": " + r.message()));
             }
             if (code < 500) {
-                throw ApiException.conflict("risk-service refused the preview (" + code + "): " + body);
+                // risk-service's own message and code, never its raw body (logged at WARN by UpstreamErrors).
+                throw ApiException.conflict("risk-service refused the preview "
+                        + UpstreamErrors.refusal("risk-service", e).suffix());
             }
             throw unreachable(packCode, version, e);
         } catch (Exception e) {

@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -92,7 +93,7 @@ public class IcrUpstreamClient {
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "origination-service unavailable for the FI_ICR deal population — refusing to run a "
-                    + "country ICR review that would silently report 0 tagged FIs: " + e.getMessage());
+                    + "country ICR review that would silently report 0 tagged FIs: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -116,7 +117,7 @@ public class IcrUpstreamClient {
             return Read.absent("No country limit is set up in limit-service for " + country);
         } catch (Exception e) {
             log.warn("limit-service country view unavailable for {} ({})", country, e.getMessage());
-            return Read.degraded("limit-service unavailable for the " + country + " country limit: " + e.getMessage());
+            return Read.degraded("limit-service unavailable for the " + country + " country limit: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -142,7 +143,7 @@ public class IcrUpstreamClient {
             return Read.absent("No limit tree has been built for " + applicationRef);
         } catch (Exception e) {
             log.warn("limit-service by-application unavailable for {} ({})", applicationRef, e.getMessage());
-            return Read.degraded("limit-service unavailable for the line of " + applicationRef + ": " + e.getMessage());
+            return Read.degraded("limit-service unavailable for the line of " + applicationRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -167,7 +168,7 @@ public class IcrUpstreamClient {
         } catch (Exception e) {
             log.warn("origination deal header unavailable for {} ({})", applicationRef, e.getMessage());
             return Read.degraded("origination-service unavailable for the status of "
-                    + applicationRef + ": " + e.getMessage());
+                    + applicationRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -198,7 +199,7 @@ public class IcrUpstreamClient {
             return Read.absent("No rating of record exists for " + applicationRef);
         } catch (Exception e) {
             log.warn("risk-service summary unavailable for {} ({})", applicationRef, e.getMessage());
-            return Read.degraded("risk-service unavailable for the rating of " + applicationRef + ": " + e.getMessage());
+            return Read.degraded("risk-service unavailable for the rating of " + applicationRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
@@ -218,7 +219,7 @@ public class IcrUpstreamClient {
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
             throw ApiException.conflict("limit-service could not extend line node " + nodeId
-                    + " to " + expiryDate + ": " + e.getMessage());
+                    + " to " + expiryDate + ": " + UpstreamErrors.reason(e));
         }
     }
 }

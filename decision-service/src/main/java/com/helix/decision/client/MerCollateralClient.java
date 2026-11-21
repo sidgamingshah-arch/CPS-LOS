@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,7 +55,7 @@ public class MerCollateralClient {
         } catch (Exception e) {
             log.warn("origination collateral-journey unavailable for holding {} ({})", collateralId, e.getMessage());
             return new InsuranceCover(Outcome.UNAVAILABLE, null, null,
-                    "origination-service unavailable: " + e.getMessage());
+                    "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
         if (v == null || v.insuranceExpiry() == null || v.insuranceExpiry().isBlank()) {
             return new InsuranceCover(Outcome.NOT_CAPTURED, null, v == null ? null : v.insurancePolicyRef(),
