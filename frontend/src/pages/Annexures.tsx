@@ -19,9 +19,11 @@ import type { Col } from "../ui";
  * then the workflow routes DRAFT → SUBMITTED → REVIEWED → APPROVED (or → REJECTED) with
  * maker-checker SoD (reviewer / approver ≠ author). It NEVER moves the deal's grade / PD / spread.
  *
- * Provenance: the server does not persist which sections a model drafted, so a section shows
- * AI-DRAFTED only for a draft this session observed; every other filled section is PROVENANCE NOT
- * STATED (backend follow-up: persist per-section provenance).
+ * Provenance: each section's badge follows the annexure's persisted `sectionProvenance[key]`
+ * ({source: AI | AUTHOR, llmDrafted, by, at}): AI → AI-DRAFTED, AUTHOR → the author wrote it. With
+ * no persisted entry (an untouched section, an annexure written before the column existed, or a
+ * service that predates it) a section shows AI-DRAFTED only for a draft this session observed, and
+ * every other filled section is PROVENANCE NOT STATED.
  */
 
 type Annexure = {
@@ -30,6 +32,15 @@ type Annexure = {
   sections?: Record<string, any>; typeVersion?: number; advisory?: boolean;
   reviewNotes?: string; rejectReason?: string; approvedBy?: string; rejectedBy?: string;
   updatedAt?: string; createdAt?: string;
+  /** Who wrote each section's current content (decision V99.5); null / absent = not recorded. */
+  sectionProvenance?: Record<string, { source?: string; llmDrafted?: boolean; by?: string; at?: string; model?: string } | null> | null;
+};
+
+/** The persisted source of one section's content: "AI", "AUTHOR", or null when none is recorded. */
+const sectionSource = (a: Annexure, k: string): "AI" | "AUTHOR" | null => {
+  const p = (a.sectionProvenance ?? {})[k];
+  const s = p && typeof p === "object" ? String(p.source ?? "").toUpperCase() : "";
+  return s === "AI" || s === "AUTHOR" ? s : null;
 };
 
 const CAPABILITY = "commentary"; // CAPABILITY_CONTROLS "annexures.draft"
@@ -212,12 +223,17 @@ function AnnexureDetail({ annexureRef, typeName, onClose, onChanged }: {
         {Object.entries(a.sections || {}).map(([k, cell]: [string, any]) => {
           const label = cell && typeof cell === "object" ? cell.title : k;
           const hasText = !!(edits[k] ?? "").trim();
+          const src = sectionSource(a, k);
+          const by = (a.sectionProvenance ?? {})[k]?.by;
           return (
             <div key={k} className="anx-section">
               <div className="anx-sec-label">
                 <span className="lbl">{label}</span>
-                {/* ui-contract: allow ai-badge-needs-reason — observed this session: the server fills an empty section only when a model returned text (no deterministic fallback on this path); otherwise NOT STATED */}
-                {aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" /> : hasText ? <ProvenanceBadge modelDrafted={undefined} /> : null}
+                {/* The persisted sectionProvenance wins; without it, the session-observed draft path. */}
+                {src === "AI" ? <ProvenanceBadge modelDrafted={src === "AI"} aiLabel="AI-DRAFTED" />
+                  : src === "AUTHOR" ? <span title={by ? `Written by ${by}` : "Written by the author"}><HumanBadge label="AUTHOR" /></span>
+                  /* ui-contract: allow ai-badge-needs-reason — observed this session: the server fills an empty section only when a model returned text (no deterministic fallback on this path); otherwise NOT STATED */
+                  : aiDrafted.has(k) ? <ProvenanceBadge modelDrafted aiLabel="AI-DRAFTED" /> : hasText ? <ProvenanceBadge modelDrafted={undefined} /> : null}
               </div>
               <RichText rows={4} disabled={!canEdit} value={edits[k] ?? ""} ariaLabel={label}
                 onChange={(v) => setEdits((e) => ({ ...e, [k]: v }))}

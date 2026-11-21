@@ -1119,9 +1119,10 @@ function ModelCard({ refValue, grade, model }: {
   const heldKeys: string[] = v.outstandingRecommendations || v.heldQuestions || [];
   const allQuestions: any[] = (v.sections || []).flatMap((s: any) => s.questions || []);
   // ADOPTER ≠ CONFIRMER, scoped as the server scopes it (ModelEngine.confirm): only a question that is
-  // VISIBLE and SCORED with a positive weight — the set that can reach the composite. The server also
-  // counts whoever DISCARDED a recommendation and answered in its place; the view does not expose
-  // that (disposedBy), so this pre-check sees adopters only and the server stays authoritative.
+  // VISIBLE and SCORED with a positive weight — the set that can reach the composite. The set counts
+  // whoever ADOPTED a recommendation and whoever DISCARDED one and answered in its place
+  // (q.disposedBy). A view from a service that predates disposedBy simply contributes adopters only;
+  // the server stays authoritative either way.
   const questionScored = (q: any) => {
     const t = String(q?.type ?? "").toUpperCase();
     return (t === "DROPDOWN" && (!!q.optionsFromMaster || (q.options || []).length > 0))
@@ -1129,7 +1130,8 @@ function ModelCard({ refValue, grade, model }: {
   };
   const adopters = new Set(allQuestions
     .filter((q: any) => q.visible !== false && Number(q.weight) > 0 && questionScored(q))
-    .map((q: any) => String(q.adoptedBy ?? "").trim().toLowerCase()).filter(Boolean));
+    .flatMap((q: any) => [q.adoptedBy, q.disposedBy])
+    .map((who: any) => String(who ?? "").trim().toLowerCase()).filter(Boolean));
   const iAdopted = !!actor && adopters.has(actor.trim().toLowerCase());
 
   // The latest Auto-scoring run on this instance (null when no Auto-scoring map was ever in play).
@@ -1172,7 +1174,7 @@ function ModelCard({ refValue, grade, model }: {
   const confirmReason = heldKeys.length > 0
     ? `A named human must adopt or discard ${heldKeys.length} recommendation(s) first`
     : !v.valid ? "Unmet constraints — see below"
-    : iAdopted ? `You (${actor}) adopted a recommendation on a scored question of this model — a different person must confirm the answers (SoD · ADOPTER ≠ CONFIRMER)`
+    : iAdopted ? `You (${actor}) adopted or discarded a recommendation on a scored question of this model — a different person must confirm the answers (SoD · ADOPTER ≠ CONFIRMER)`
     : v.status === "CONFIRMED" ? "The model answers are already confirmed"
     : null;
 

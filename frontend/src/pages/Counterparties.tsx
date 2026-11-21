@@ -345,7 +345,20 @@ function ProfileMeter({ completeness }: { completeness: any }) {
    rule pack, so the browser never derives a classification of its own). No AI, no
    mutation — this renders exactly what the deterministic roll-up returned.
    ============================================================================ */
-function UboGraphView({ nodes, edges }: { nodes: any[]; edges: any[] }) {
+type UboThresholdView = { fraction?: number | null; pct?: number | null; source?: string | null; jurisdiction?: string | null };
+
+/** "UBO threshold 10% · CDD_TIERS pack (IN-RBI)", or "threshold not stated" when the API states none. */
+function uboThresholdText(t?: UboThresholdView): string {
+  const pct = typeof t?.pct === "number" ? t.pct : typeof t?.fraction === "number" ? t.fraction * 100 : null;
+  if (pct == null || !Number.isFinite(pct)) return "UBO threshold not stated by the API";
+  const src = t?.source === "CDD_TIERS" ? "CDD_TIERS pack"
+    : t?.source === "BUILT_IN" ? "BUILT-IN default (the CDD pack was unreachable or stated no usable value)"
+      : t?.source ? t.source : "source not stated";
+  const pctText = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(2).replace(/0+$/, "");
+  return `UBO threshold ${pctText}% · ${src}${t?.jurisdiction ? ` (${t.jurisdiction})` : ""}`;
+}
+
+function UboGraphView({ nodes, edges, threshold }: { nodes: any[]; edges: any[]; threshold?: UboThresholdView }) {
   if (!nodes || nodes.length === 0) return null;
 
   const byKey = new Map<string, any>(nodes.map((n) => [n.nodeKey, n]));
@@ -395,6 +408,9 @@ function UboGraphView({ nodes, edges }: { nodes: any[]; edges: any[] }) {
   };
 
   return (
+    <>
+    {/* The threshold the server classified the UBO flags against, as the API states it. */}
+    <div className="small muted mb-8" data-ubo-threshold={threshold?.source ?? "not-stated"}>{uboThresholdText(threshold)}</div>
     <div className="scroll-x" role="img" aria-label="Ownership graph: deterministic effective-ownership roll-up">
       <div className="ubo-graph" style={{ position: "relative", width, height, minWidth: width }}>
         <svg width={width} height={height} className="ubo-graph-svg" aria-hidden="true">
@@ -444,6 +460,7 @@ function UboGraphView({ nodes, edges }: { nodes: any[]; edges: any[] }) {
         })}
       </div>
     </div>
+    </>
   );
 }
 
@@ -1065,7 +1082,12 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const cp = useAsync<any>(() => counterparty.get(id), [id]);
   const hits = useAsync<any[]>(() => counterparty.screening(id), [id]);
   // Combined UBO read model (nodes AND edges) so the deterministic ownership tree renders on load.
-  const graph = useAsync<{ nodes: any[]; edges: any[] }>(() => counterparty.uboGraph(id), [id]);
+  // The graph also states the UBO threshold its flags are classified against (counterparty V109.x):
+  // optional, so a service that predates it renders "threshold not stated".
+  const graph = useAsync<{
+    nodes: any[]; edges: any[];
+    uboThreshold?: number | null; uboThresholdPct?: number | null; uboThresholdSource?: string | null; jurisdiction?: string | null;
+  }>(() => counterparty.uboGraph(id), [id]);
   const owners = useAsync<any[]>(() => initiation.ownership(id), [id]);
   const groupsQ = useAsync<any[]>(() => initiation.listGroups(), []);
   const rmDir = useRmDirectory();
@@ -1663,7 +1685,10 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                       empty={{ glyph: "◔", title: "No resolved ownership graph yet", sub: "Declare the ownership structure below and click “Resolve UBO graph” to compute effective ownership deterministically." }}>
                       {() => (
                         <>
-                          <UboGraphView nodes={graphNodes} edges={graphEdges} />
+                          <UboGraphView nodes={graphNodes} edges={graphEdges} threshold={{
+                            fraction: graph.data?.uboThreshold, pct: graph.data?.uboThresholdPct,
+                            source: graph.data?.uboThresholdSource, jurisdiction: graph.data?.jurisdiction,
+                          }} />
                           <div className="prov-chips ubo-legend mt-8">
                             <span className="ubo-tag t-root">ROOT</span>
                             <span className="ubo-tag t-entity">ENTITY</span>
