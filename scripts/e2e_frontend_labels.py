@@ -734,6 +734,70 @@ check("the contract states the policy, its one exception and the guards",
 check("a blocked GateButton names the action its reason blocks (row layout fix)",
       "data-action={action || undefined}" in ui, "GateButton lost data-action")
 
+print("\n== 4c. no raw JSON in the config editors: a form by default, readouts, redacted CSV (§8A) ==")
+# The config-screens half of §8A: every Form ↔ raw editor opens in a FORM (a no-schema master type
+# gets one inferred from its records; a structured "json" field is a map / table editor), the raw
+# textarea survives only behind a non-default "Advanced · raw JSON" tab inside data-raw-json-editor,
+# rule packs / approval rules / templates read as readouts, and the Masters CSV basis is redacted.
+# Each needle fails on the pre-unit source.
+masters_src = read("pages/Masters.tsx")
+rulepacks_src = read("pages/RulePacks.tsx")
+approval_src = read("pages/ApprovalRules.tsx")
+formula_src = read("pages/FormulaBuilder.tsx")
+model_src = read("pages/ModelBuilder.tsx")
+cpm_src = read("pages/CpMasterEditor.tsx")
+cve_src = read("config-value-editor.tsx")
+cvm_src = read("config-value-model.ts")
+readouts_src = read("config-readouts.tsx")
+pe = region(cfg_src, "/* ============================== PayloadEditor", "/* ================================ JsonDiff") or ""
+check("PayloadEditor opens on the Form tab for every type (no schema ⇒ the inferred form, not raw JSON)",
+      'useState<"form" | "raw">("form")' in pe and '(schema ? "form" : "raw")' not in pe
+      and "<InferredForm" in pe and "NO SCHEMA · RAW JSON" not in cfg_src,
+      "PayloadEditor still defaults a no-schema type to raw JSON")
+check("the inferred editing model round-trips (encode / decode, shapeOf) and never stringifies",
+      all(f"export function {n}(" in cvm_src for n in ("encode", "decode", "shapeOf", "template"))
+      and "JSON.stringify(" not in cvm_src,
+      "config-value-model.ts missing or stringifies")
+check("a schema 'json' field is a structured editor, not a JSON textarea",
+      "encodeJsonField(f, v)" in cfg_src and "<JsonValueField" in cfg_src
+      and "JSON.stringify(v, null, 2)" not in cfg_src and "(JSON)\"" not in cfg_src and "Invalid JSON\" }" not in cfg_src,
+      "config-forms still encodes json fields as JSON text / labels them (JSON)")
+check("the json-field hints are plain language (no example JSON)",
+      'e.g. {"' not in cfg_src and "'{\"" not in cfg_src and "{} matches all" not in cfg_src,
+      "a MASTER_SCHEMAS hint still shows example JSON")
+check("the raw textarea lives only inside data-raw-json-editor, behind 'Advanced · raw JSON'",
+      "data-raw-json-editor={editorId}" in cve_src and 'ADVANCED = "Advanced · raw JSON"' in cve_src
+      and all('label: "Raw JSON"' not in src for src in (cfg_src, rulepacks_src, formula_src, model_src, cpm_src))
+      and all("data-raw-json-editor" in src for src in (rulepacks_src, formula_src, model_src))
+      and "<RawJsonEditor" in cpm_src,
+      "a Raw JSON tab is still labelled the old way or sits outside data-raw-json-editor")
+check("the Masters records CSV / filter basis is the REDACTED payload in plain text, not JSON",
+      "plainText(redactSecrets(r.payload ?? {}), { full: true })" in masters_src
+      and "value: (r) => JSON.stringify(r.payload" not in masters_src,
+      "Masters.tsx still exports JSON.stringify(r.payload) — unredacted")
+check("the Masters propose diff is redacted on both sides",
+      "<JsonDiff before={redactSecrets(activeMatch.payload)} after={redactSecrets(payload)} />" in masters_src,
+      "the propose-form diff shows an unredacted payload")
+check("rule packs read as per-type readouts (PD ladder, risk weights, DoA tiers) and propose in the inferred form",
+      "<PackReadout type={sel} payload={pack.payload} />" in rulepacks_src and "<PayloadView" not in rulepacks_src
+      and all(n in readouts_src for n in ("function PdMapReadout(", "function CapitalSaReadout(", "function DoaReadout(", "CalibrationProvenance"))
+      and "shape={shape}" in rulepacks_src,
+      "RulePacks still shows PayloadView / proposes without a shape")
+check("Approval Rules: no JSON for an unknown condition and no <pre> payload preview",
+      "JSON.stringify(" not in approval_src and "<pre" not in approval_src and "<RuleSentenceList" in approval_src,
+      "ApprovalRules.tsx still stringifies a condition / pretty-prints the payload")
+check("selectors are labelled chips, not 'k=v' text (Formula Builder, Model Builder)",
+      "<SelectorChips" in formula_src and "<SelectorChips" in model_src
+      and "`${k}=${v}`" not in formula_src and "`${k}=${v}`" not in model_src,
+      "a selector still renders as jurisdiction=IN, sector=…")
+check("a NEW financial template is reviewed as a line table, not a full-payload dump",
+      "<TemplateLinesReadout" in formula_src and "The full payload:" not in formula_src,
+      "FormulaBuilder still shows 'The full payload' for a new template")
+check("Model Builder's component diff never stringifies an object value",
+      "typeof v === \"object\" ? JSON.stringify(v)" not in model_src and "plainText(v, { full: true })" in model_src
+      and "const payloadJson" not in model_src,
+      "flattenModel still JSON.stringify's a component value")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -792,10 +856,10 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 172   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 184   # 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
-                       # lint, sweep, contract, GateButton) on 160
+                       # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
 check(f"the suite actually RAN its label assertions (>= {MIN_ASSERTIONS}, not an emptied needle list)",
       PASS + FAIL >= MIN_ASSERTIONS,
       f"only {PASS + FAIL} assertions executed — the needle lists are empty or truncated")
