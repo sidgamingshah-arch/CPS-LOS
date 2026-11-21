@@ -363,6 +363,16 @@ check("non-vacuity: the figures of record are readable (200, rating + pricing pr
 st, dec = call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
 check("routed for approval", st == 200, f"{st} {dec}")
 required = dec["requiredAuthority"]
+# (i)#17 REAL QUEUE ITEMS: a routed decision is real work on approval.queue (it used to create no WorkItem,
+# so My Workspace showed an empty approval inbox beside pending decisions).
+st, _dtasks = call("GET", f"/workflow/api/tasks/subject?type=CreditDecision&ref={ref}")
+_dq = [t for t in (_dtasks or []) if t.get("taskType") == "CREDIT_DECISION_APPROVAL"
+       and t.get("dedupeKey") == f"DEC:{dec.get('id')}"]
+check("(i)#17: routing created ONE CREDIT_DECISION_APPROVAL item on approval.queue for this decision, open",
+      st == 200 and len(_dq) == 1 and _dq[0].get("queueKey") == "approval.queue"
+      and _dq[0].get("status") not in ("COMPLETED", "WITHDRAWN", "CANCELLED")
+      and (_dq[0].get("payload") or {}).get("requiredAuthority") == required,
+      f"{st} {_dtasks}")
 check("required authority resolved", required in ("RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE"), required)
 # Stage-4 committee ladder: the routed decision now names its committee tier + composition (additive).
 check("routed decision names its Stage-4 committee tier", bool(dec.get("committeeLabel")), dec.get("committeeLabel"))
@@ -838,6 +848,11 @@ st, cad = call("POST", "/decision/api/cad/cases",
 items = cad["items"] if cad else []
 check("CAD case opened with checklist from master", st == 200 and len(items) >= 3, f"{st} {len(items)}")
 case_id = cad["cadCase"]["id"]
+st, _ctasks = call("GET", f"/workflow/api/tasks/subject?type=CadCase&ref={ref}")
+_cq = [t for t in (_ctasks or []) if t.get("taskType") == "CAD_DOCUMENTATION" and t.get("dedupeKey") == f"CAD:{case_id}"]
+check("(i)#17: opening the CAD case created ONE CAD_DOCUMENTATION item on cad.queue, open",
+      st == 200 and len(_cq) == 1 and _cq[0].get("queueKey") == "cad.queue"
+      and _cq[0].get("status") not in ("COMPLETED", "WITHDRAWN", "CANCELLED"), f"{st} {_ctasks}")
 # 5.9-b: a direct item update may never WAIVE — a waiver is the two-level deviation flow's outcome. This
 # used to be a 200 from ANY named actor, which waived a mandatory document in one call.
 st, selfwaive = call("POST", f"/decision/api/cad/items/{items[0]['id']}", {"status": "WAIVED", "docRef": "-"},
@@ -877,6 +892,10 @@ st, notrole = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor=
 check("completion needs a CAD checker role — cad.officer (no CAD_OPS) is 403", st == 403, f"{st} {notrole}")
 st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
 check("CAD checklist completed (all complied/waived)", st == 200 and comp["cadCase"]["status"] == "COMPLETED", f"{st}")
+st, _ctasks2 = call("GET", f"/workflow/api/tasks/subject?type=CadCase&ref={ref}")
+_cq2 = [t for t in (_ctasks2 or []) if t.get("dedupeKey") == f"CAD:{case_id}"]
+check("(i)#17: completing the CAD case closed its cad.queue item (COMPLETED)",
+      st == 200 and len(_cq2) == 1 and _cq2[0].get("status") == "COMPLETED", f"{st} {_ctasks2}")
 st, badrel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
                   {"processingFeeAmortised": False, "lienMarked": False, "cashMarginCaptured": False}, actor="cad.maker")
 check("incomplete limit-release checklist rejected (400)", badrel is not None and st == 400, f"{st}")

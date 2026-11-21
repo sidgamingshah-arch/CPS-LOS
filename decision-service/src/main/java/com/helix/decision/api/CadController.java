@@ -33,16 +33,25 @@ public class CadController {
 
     private final CadService cad;
     private final CadDocAiService docAi;
+    /** Mirrors case open / complete into cad.queue — after the service's transaction, fail-soft. */
+    private final com.helix.decision.service.DecisionQueueMirror queue;
 
-    public CadController(CadService cad, CadDocAiService docAi) {
+    public CadController(CadService cad, CadDocAiService docAi, com.helix.decision.service.DecisionQueueMirror queue) {
         this.cad = cad;
         this.docAi = docAi;
+        this.queue = queue;
     }
 
     @PostMapping("/cases")
     public CadCaseView initiate(@Valid @RequestBody InitiateCadRequest req,
                                 @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return cad.initiate(req, actor);
+        CadCaseView v = cad.initiate(req, actor);
+        // The case is persisted (CadService.initiate's short transaction has committed): now the queue item.
+        if (v != null && v.cadCase() instanceof CadCase c) {
+            queue.onCadOpened(c.getId(), c.getApplicationRef(), c.getChecklistKey(),
+                    v.items() == null ? 0 : v.items().size(), actor);
+        }
+        return v;
     }
 
     @GetMapping("/cases")
@@ -76,7 +85,9 @@ public class CadController {
     @PostMapping("/cases/{id}/complete")
     public CadCaseView complete(@PathVariable Long id,
                                 @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return cad.complete(id, actor);
+        CadCaseView v = cad.complete(id, actor);
+        queue.onCadCompleted(id, actor);
+        return v;
     }
 
     @PostMapping("/cases/{id}/limit-release")

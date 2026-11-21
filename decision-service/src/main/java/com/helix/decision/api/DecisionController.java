@@ -34,9 +34,13 @@ public class DecisionController {
     private final CreditProposalService proposals;
     private final DocGenService docGen;
     private final com.helix.decision.service.AiCamMemoService aiCam;
+    /** Mirrors route / decide into approval.queue — after the service's transaction, fail-soft. */
+    private final com.helix.decision.service.DecisionQueueMirror queue;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
-                             DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam) {
+                             DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam,
+                             com.helix.decision.service.DecisionQueueMirror queue) {
+        this.queue = queue;
         this.decisions = decisions;
         this.covenants = covenants;
         this.proposals = proposals;
@@ -47,13 +51,18 @@ public class DecisionController {
     @PostMapping("/{reference}/route")
     public CreditDecision route(@PathVariable String reference,
                                 @RequestHeader(value = "X-Actor", defaultValue = "credit.ops") String actor) {
-        return decisions.initiate(reference, actor);
+        CreditDecision routed = decisions.initiate(reference, actor);
+        // initiate's transaction has committed by now: the approval-queue item is created outside it.
+        queue.onRouted(routed, actor);
+        return routed;
     }
 
     @PostMapping("/{reference}/decide")
     public CreditDecision decide(@PathVariable String reference, @Valid @RequestBody DecisionRequest req,
                                  @RequestHeader(value = "X-Actor", defaultValue = "credit.officer") String actor) {
-        return decisions.decide(reference, req, actor);
+        CreditDecision decided = decisions.decide(reference, req, actor);
+        queue.onDecided(decided, actor);
+        return decided;
     }
 
     /** Book-wide queue of decisions awaiting approval (literal path; matched ahead of /{reference}). */
