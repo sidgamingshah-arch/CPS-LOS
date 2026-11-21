@@ -11,14 +11,15 @@
  * The GovSplit frame therefore pairs the policy-computed grade of record with the model grade the
  * model itself produced, tagged UNCHANGED — the visual proof of the e2e's byte-identical assertion.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ratingModifiers, fmt, type RatingModifierRow, type RatingModifierWithdrawal } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
   Button, Card, DataTable, DeterministicBadge, EmptyState, EntityPicker, ErrorState, Field, GateButton, GovSplit,
   GradeBadge, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal,
-  Select, StatusChip, useAction, useAsync, useDeal, useDeals, type Col,
+  Select, StatusChip, SubjectLink, ValueView, formatScalar, humanize, humanizeKey, useAction, useAsync, useDeal, useDeals,
+  type Col,
 } from "../ui";
 
 // ui-contract: allow raw-vocab — the modifier kinds are the RatingModifierKind enum, not a CODE_VALUE domain
@@ -72,6 +73,167 @@ const supersedeHint = (m: RatingModifierRow) =>
   m.status === "SUPERSEDED"
     ? m.supersededReason || "A later override set the grade of record absolutely."
     : null;
+
+/* ------------------------------------------------------------------ modifier inputs (contract §8A)
+   The inputs a modifier was computed from, read for a human: grades as grade badges, PD / coverage as
+   %, money in the deal currency, notches in words, the policy record as one chip, the guarantors as a
+   table, the credit-policy reason as a sentence. A key this list does not know is shown under its
+   humanised key through ValueView — never JSON, and no field is dropped. */
+
+const GRADE_KEYS = new Set(["gradeOfRecord", "modelGrade", "gradeAfter", "anchorGrade", "minParentGrade", "finalGrade"]);
+const RATIO_KEYS = new Set(["pdBefore", "pd", "coverageRatio"]);
+const MONEY_KEYS = new Set(["weightedCover", "exposureBase", "obligationAmount", "ead"]);
+const SIGNED_NOTCH_KEYS = new Set(["requestedNotches", "grantedNotches"]);
+const NOTCH_COUNT_KEYS = new Set([
+  "supportNotches", "coverageNotches", "publicSectorNotches", "policyNotches", "maxUpliftNotches", "maxDowngradeNotches",
+  "maxTotalUpliftNotches", "maxTotalNotchesFromModelGrade", "kindAlreadyApplied", "upliftAlreadyApplied",
+  "currentDistanceFromModelGrade",
+]);
+const CODE_KEYS = new Set(["segment", "method", "rounding", "structureType", "direction", "liabilityType", "role", "sector"]);
+const CHIP_LIST_KEYS = new Set(["creditedParties", "catalogue", "sovereignPatterns"]);
+
+const INPUT_LABEL: Record<string, string> = {
+  kind: "Kind", gradeOfRecord: "Grade of record (before)", gradeAfter: "Grade after", modelGrade: "Model grade",
+  pdBefore: "PD before", segment: "Segment", jurisdiction: "Jurisdiction", policy: "Policy record", basis: "Basis",
+  creditedParties: "Credited parties", guaranteeSupport: "Guarantee support", governmentSupport: "Government support",
+  parent: "Parent rating of record", parentSupport: "Parent support", creditPolicy: "Credit policy", caps: "Caps applied",
+  matchedThreshold: "Matched threshold", thresholds: "Coverage thresholds", weightedCover: "Weighted cover",
+  coverageRatio: "Coverage of exposure", exposureBase: "Exposure base", liabilityWeights: "Liability weights",
+  guarantors: "Guarantors", sovereignGuarantors: "Sovereign guarantors", sovereignPatterns: "Sovereign name patterns",
+  matchedSovereignPatterns: "Matched sovereign patterns", coverageMeasurable: "Coverage measurable",
+  coverageNotches: "Coverage notches", publicSector: "Public sector", publicSectorNotches: "Public-sector notches",
+  sector: "Sector", pd: "Parent PD", ratingConfirmed: "Parent rating confirmed", ead: "Parent EAD",
+  finalGrade: "Parent grade of record", applicationReference: "Parent deal", supportNotches: "Support notches",
+  anchorGrade: "Anchor grade", method: "Method", rounding: "Rounding", structureType: "Structure type",
+  groupReference: "Group", minParentGrade: "Minimum parent grade", direction: "Direction", label: "Reason",
+  reasonCode: "Reason code", policyNotches: "Policy notches", catalogue: "Reason catalogue",
+  maxUpliftNotches: "Per-kind uplift cap", maxDowngradeNotches: "Per-kind downgrade cap",
+  kindAlreadyApplied: "Already applied (this kind)", maxTotalUpliftNotches: "Cumulative uplift cap",
+  upliftAlreadyApplied: "Uplift already applied", maxTotalNotchesFromModelGrade: "Max distance from the model grade",
+  currentDistanceFromModelGrade: "Current distance from the model grade",
+  allowCrossInvestmentGrade: "Uplift may cross investment grade", requestedNotches: "Computed (requested)",
+  grantedNotches: "Granted", capReasons: "Cap reasons",
+};
+const inputLabel = (k: string) => INPUT_LABEL[k] ?? humanizeKey(k);
+const notchCount = (n: unknown) => {
+  const v = Number(n);
+  return Number.isFinite(v) ? `${v} notch${Math.abs(v) === 1 ? "" : "es"}` : formatScalar(n);
+};
+
+/** The policy record that bounded the modifier: "RATING_MODIFIER_POLICY · IN-RBI · v1 (default)". */
+function PolicyChip({ policy }: { policy: Record<string, any> }) {
+  const known = new Set(["masterType", "jurisdiction", "version", "recordKey"]);
+  const rest = Object.fromEntries(Object.entries(policy).filter(([k, v]) => !known.has(k) && v != null && v !== ""));
+  const text = [
+    policy.masterType || "RATING_MODIFIER_POLICY",
+    policy.jurisdiction || "default line",
+    policy.version != null ? `v${policy.version}` : "",
+  ].filter(Boolean).join(" · ") + (policy.recordKey ? ` (${policy.recordKey})` : "");
+  return (
+    <span className="row gap-6">
+      <span className="badge neutral mono" title={text}>{text}</span>
+      {Object.keys(rest).length > 0 && <ValueView value={rest} compact />}
+    </span>
+  );
+}
+
+/** A list of guarantor / party objects as a small table (columns from the data, humanised). */
+function PartyTable({ id, rows, ccy }: { id: string; rows: any[]; ccy?: string }) {
+  const order = ["name", "externalRef", "role", "liabilityType", "sharePct", "obligationAmount", "partyKey"];
+  const rank = (k: string) => (order.indexOf(k) < 0 ? 99 : order.indexOf(k));
+  const keys: string[] = [];
+  for (const r of rows) for (const k of Object.keys(r ?? {})) if (!keys.includes(k)) keys.push(k);
+  keys.sort((a, b) => rank(a) - rank(b));
+  const header: Record<string, string> = {
+    name: "Name", externalRef: "Reference", role: "Role", liabilityType: "Liability", sharePct: "Share",
+    obligationAmount: "Obligation", partyKey: "Party key",
+  };
+  const data = rows.map((r, i) => ({ ...(r ?? {}), __i: i }));
+  const cols: Col<any>[] = keys.map((k) => ({
+    key: k, header: header[k] ?? humanizeKey(k), title: k,
+    align: k === "sharePct" || k === "obligationAmount" ? "right" : undefined,
+    // sharePct is a percentage (0-100) already; 0 means "no share stated" (the obligation amount counts)
+    render: (r: any) => (k === "sharePct"
+      ? <span className="num">{Number(r.sharePct) > 0 ? `${formatScalar(Number(r.sharePct))}%` : "—"}</span>
+      : modValue(k, r[k], ccy)),
+  }));
+  return <DataTable minimal id={id} columns={cols} rows={data} rowKey={(r) => String(r.partyKey ?? r.externalRef ?? r.__i)} />;
+}
+
+/** One input value, formatted by what its key names. */
+function modValue(k: string, v: any, ccy?: string): ReactNode {
+  if (v === null || v === undefined || v === "") return <span className="muted">—</span>;
+  if (k === "kind") return <span>{KINDS.find((x) => x.code === v)?.label ?? humanize(String(v))} <small className="muted mono">{String(v)}</small></span>;
+  if (k === "policy" && typeof v === "object" && !Array.isArray(v)) return <PolicyChip policy={v} />;
+  if (GRADE_KEYS.has(k) && typeof v === "string") return <GradeBadge grade={v} />;
+  if (RATIO_KEYS.has(k) && typeof v === "number") return <span className="num">{fmt.pct(v, 2)}</span>;
+  if (MONEY_KEYS.has(k) && typeof v === "number") return <span className="num" title={fmt.moneyFull(v, ccy ?? "").trim()}>{fmt.money(v, ccy)}</span>;
+  if (SIGNED_NOTCH_KEYS.has(k) && typeof v === "number") return <span className="num">{notch(v)} <span className="muted">({movement(v)})</span></span>;
+  if (NOTCH_COUNT_KEYS.has(k) && typeof v === "number") return <span className="num">{notchCount(v)}</span>;
+  if (CODE_KEYS.has(k) && typeof v === "string") return <span title={v}>{/^[A-Z][A-Z_]*$/.test(v) ? humanize(v) : v}</span>;
+  if (k === "applicationReference" && typeof v === "string") return <SubjectLink type="Application" id={v} deal={v} />;
+  if (k === "liabilityWeights" && typeof v === "object" && !Array.isArray(v)) {
+    return (
+      <span className="chip-row">
+        {Object.entries(v).map(([lt, w]) => (
+          <span key={lt} className="badge neutral" title={lt}>{humanize(lt)} · {typeof w === "number" ? fmt.pct(w, 0) : formatScalar(w)}</span>
+        ))}
+      </span>
+    );
+  }
+  if (k === "matchedSovereignPatterns" && typeof v === "object" && !Array.isArray(v)) {
+    return (
+      <span className="chip-row">
+        {Object.entries(v).map(([party, pat]) => (
+          <span key={party} className="badge neutral"><span className="mono">{party}</span> → {formatScalar(pat)}</span>
+        ))}
+      </span>
+    );
+  }
+  if ((k === "guarantors" || k === "sovereignGuarantors") && Array.isArray(v)) {
+    return v.length ? <PartyTable id={`rating-modifier-${k}`} rows={v} ccy={ccy} /> : <span className="muted">none</span>;
+  }
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) {
+    if (v.length === 0) return <span className="muted">none</span>;
+    if (CHIP_LIST_KEYS.has(k)) return <ValueView value={v} k={k} />;
+    return <ul className="small">{v.map((x, i) => <li key={i}>{formatScalar(x)}</li>)}</ul>;
+  }
+  return <ValueView value={v} k={k} />;
+}
+
+/** The credit-policy reason as one sentence: "Downgrade 2 notches — Group contagion … (GROUP_CONTAGION)." */
+function creditPolicySentence(cp: Record<string, any>): string {
+  const dir = cp.direction ? humanize(String(cp.direction)) : "Adjust";
+  const n = cp.policyNotches != null ? ` ${notchCount(cp.policyNotches)}` : "";
+  const why = cp.label ? ` — ${cp.label}` : "";
+  const code = cp.reasonCode ? ` (${cp.reasonCode})` : "";
+  return `${dir}${n}${why}${code}.`;
+}
+
+const isObj = (v: unknown): v is Record<string, any> => v != null && typeof v === "object" && !Array.isArray(v);
+
+function ModifierInputs({ inputs, ccy }: { inputs?: Record<string, any> | null; ccy?: string }) {
+  const entries = Object.entries(inputs ?? {}).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return <span className="muted">No inputs were recorded on this row.</span>;
+  // the policy record is one chip in the summary; every other nested object is its own labelled section
+  const isSection = (k: string, v: unknown) => k !== "policy" && isObj(v);
+  const head = entries.filter(([k, v]) => !isSection(k, v));
+  const sections = entries.filter(([k, v]) => isSection(k, v)) as Array<[string, Record<string, any>]>;
+  const items = (pairs: Array<[string, any]>): Array<[ReactNode, ReactNode]> =>
+    pairs.filter(([, v]) => v !== undefined).map(([k, v]) => [<span title={k}>{inputLabel(k)}</span>, modValue(k, v, ccy)]);
+  return (
+    <>
+      <KeyValue keyPrefix="mod-in" items={items(head)} />
+      {sections.map(([k, v]) => (
+        <div key={k} className="mt-12">
+          <h5 title={k}>{inputLabel(k)}</h5>
+          {k === "creditPolicy" && <div className="small">{creditPolicySentence(v)}</div>}
+          <KeyValue keyPrefix={`mod-${k}`} items={items(Object.entries(v))} />
+        </div>
+      ))}
+    </>
+  );
+}
 
 export default function RatingModifiers() {
   return (
@@ -367,10 +529,7 @@ function ModifierBoard({ reference: ref }: { reference: string }) {
                 </div>
               )}
               <div className="mt-8">
-                <KeyValue items={Object.entries(openRow.inputs ?? {}).map(([k, v]) => [
-                  <span className="mono" key={k}>{k}</span>,
-                  <span className="mono">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span>,
-                ])} />
+                <ModifierInputs inputs={openRow.inputs} ccy={ccy} />
               </div>
             </Panel>
           </div>
