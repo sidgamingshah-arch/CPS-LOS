@@ -562,13 +562,15 @@ ref2 = fresh_deal_with_pricing("BLK")
 call("POST", "/workflow/api/workflow/instances",
      {"applicationReference": ref2, "jurisdiction": "IN-RBI",
       "segment": "MID_CORPORATE"}, actor="rm.user")
+# cad.maker (CAD_OPS), not "cad.ops": block / unblock are WORKFLOW_ADVANCE-gated (§13), and the
+# ACTOR_ROLE master seeds no "cad.ops" — it resolved to an EMPTY role set and is now refused.
 st, blk = call("POST", f"/workflow/api/workflow/instances/{ref2}/stages/KYC_CDD/block",
-               {"reason": "Awaiting UBO docs"}, actor="cad.ops")
+               {"reason": "Awaiting UBO docs"}, actor="cad.maker")
 check("block sets status=BLOCKED with reason",
       st == 200 and blk["status"] == "BLOCKED" and blk["blockedReason"] == "Awaiting UBO docs",
       f"{st} {blk.get('status')}")
 st, unblk = call("POST", f"/workflow/api/workflow/instances/{ref2}/stages/KYC_CDD/unblock",
-                 None, actor="cad.ops")
+                 None, actor="cad.maker")
 check("unblock clears BLOCKED status",
       st == 200 and unblk["status"] in ("PENDING", "IN_PROGRESS"),
       f"{st} {unblk.get('status')}")
@@ -728,11 +730,11 @@ check("the block stamp agrees with that row instead of naming 'system' as a huma
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in bev]))
 # Control arm: a named human unblocking is still a named-human act.
 st, unb = call("POST", f"/workflow/api/workflow/instances/{BREF}/stages/KYC_CDD/unblock",
-               None, actor="cad.ops")
+               None, actor="cad.maker")
 must(st, unb, "unblock as a named human")
 uev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_STAGE_UNBLOCKED"]
 check("a named human's unblock is still stamped HUMAN and names them",
-      len(uev) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "cad.ops" for e in uev),
+      len(uev) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "cad.maker" for e in uev),
       str([(e.get("actor"), e.get("actorType")) for e in uev]))
 # send-back wrote actorType "HUMAN" onto the row unconditionally — for a system principal too.
 st, sb = call("POST", f"/workflow/api/workflow/instances/{BREF}/send-back",
@@ -759,6 +761,91 @@ check("a system principal's withdraw is stamped SYSTEM/engine, not as a human",
       and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
               and e["detail"].get("principal") == "system.ops-sweep" for e in wev),
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in wev]))
+
+
+print("== 13. block / unblock / send-back / withdraw are WORKFLOW_ADVANCE acts — and a terminal lifecycle stays terminal ==")
+# §4b gates advance() and record(). The four paths here moved the same deal and asked NOBODY: a
+# COMPLIANCE-only officer or a name the directory does not hold — each 403 on advance, naming
+# workflow-advance — could withdraw the deal (200, stamped HUMAN), block its approval gate, and send a
+# WITHDRAWN lifecycle back, which set it ACTIVE again at the target stage (a resurrection). They also
+# never asked the directory, so an outage changed nothing for them. §12 above pins the deliberate
+# boundary in the other direction: a system.* principal is governed by autonomy, not by a human role,
+# and still blocks / sends back / withdraws (200) — so these refusals are the ROLE gate, not dead routes.
+LREF = f"WF-LIFEGATE-{SUF}"
+materialise(LREF)
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/advance",
+           {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user"), "advance INTAKE on the lifecycle-gate instance")
+lk = stage_of(LREF, "KYC_CDD")
+check("non-vacuity: the instance is ACTIVE at KYC_CDD (IN_PROGRESS) with INTAKE behind it, so a"
+      " send-back to INTAKE is a legal target and only the role gate can refuse it",
+      lk["status"] == "IN_PROGRESS" and stage_of(LREF, "INTAKE")["status"] == "COMPLETE",
+      f"{lk.get('status')} {stage_of(LREF, 'INTAKE').get('status')}")
+UNROLED = f"nobody.unroled.{SUF}"
+for who, why in (("compliance.officer", "second line of defence (COMPLIANCE)"),
+                 (UNROLED, "absent from a healthy ACTOR_ROLE directory")):
+    for verb, path, body in (
+            ("withdraw", f"/workflow/api/workflow/instances/{LREF}/withdraw", {"note": "end it"}),
+            ("send-back", f"/workflow/api/workflow/instances/{LREF}/send-back",
+             {"toStageKey": "INTAKE", "note": "rewind it"}),
+            ("block", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/block", {"reason": "pause it"})):
+        st, err = call("POST", path, body, actor=who)
+        check(f"{who} cannot {verb} a deal — {why} -> 403 naming workflow-advance",
+              st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+# unblock: a WORKFLOW_ADVANCE holder blocks first, so the refused unblocks have something to act on.
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/block",
+           {"reason": "awaiting UBO docs"}, actor="credit.ops"), "block KYC_CDD as a WORKFLOW_ADVANCE holder")
+for who in ("compliance.officer", UNROLED):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None, actor=who)
+    check(f"{who} cannot unblock the stage -> 403 naming workflow-advance",
+          st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None)
+check("a blank X-Actor cannot unblock either -> 403 (a blank principal is not an identity)",
+      st == 403, f"{st} {err}")
+check("...KYC_CDD is still BLOCKED by the holder's reason — no refused unblock moved it",
+      stage_of(LREF, "KYC_CDD")["status"] == "BLOCKED"
+      and stage_of(LREF, "KYC_CDD").get("blockedReason") == "awaiting UBO docs",
+      f"{stage_of(LREF, 'KYC_CDD').get('status')} {stage_of(LREF, 'KYC_CDD').get('blockedReason')}")
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None, actor="credit.ops"),
+     "unblock KYC_CDD as a WORKFLOW_ADVANCE holder")
+lv = must(*call("GET", f"/workflow/api/workflow/instances/{LREF}"), "view the lifecycle-gate instance")
+check("every refusal left the lifecycle untouched: ACTIVE, cursor KYC_CDD, KYC_CDD IN_PROGRESS",
+      lv["instance"]["status"] == "ACTIVE" and lv["instance"]["currentStageKey"] == "KYC_CDD"
+      and stage_of(LREF, "KYC_CDD")["status"] == "IN_PROGRESS",
+      f"{lv['instance'].get('status')} {lv['instance'].get('currentStageKey')} {stage_of(LREF, 'KYC_CDD').get('status')}")
+refused_actors = {"compliance.officer", UNROLED}
+check("no refused act reached the transition rows (only the holder's BLOCKED / UNBLOCKED did)",
+      not [t for t in lv["transitions"] if t.get("actor") in refused_actors]
+      and [t["actor"] for t in lv["transitions"] if t["kind"] in ("BLOCKED", "UNBLOCKED")] == ["credit.ops", "credit.ops"],
+      str([(t.get("kind"), t.get("actor")) for t in lv["transitions"]]))
+check("...nor the append-only audit trail",
+      not [e for e in wf_audit(LREF) if e.get("actor") in refused_actors
+           or (e.get("detail") or {}).get("principal") in refused_actors],
+      str([(e.get("eventType"), e.get("actor")) for e in wf_audit(LREF)]))
+# BOTH DIRECTIONS: the same withdraw, by a principal the directory permits, ends the deal.
+st, lwd = call("POST", f"/workflow/api/workflow/instances/{LREF}/withdraw",
+               {"note": "deal pulled"}, actor="credit.ops")
+lwd = must(st, lwd, "withdraw as a WORKFLOW_ADVANCE holder")
+check("a WORKFLOW_ADVANCE holder withdraws the deal the two refused principals could not (200, WITHDRAWN)",
+      lwd["status"] == "WITHDRAWN", f"{lwd.get('status')}")
+# THE RESURRECTION. A send-back on a terminal instance used to set it ACTIVE again at the target.
+# The actor is a WORKFLOW_ADVANCE holder, so only the instance-status guard can refuse this.
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/send-back",
+               {"toStageKey": "INTAKE", "note": "bring it back"}, actor="credit.ops")
+check("send-back on a WITHDRAWN instance -> 409 (was: 200, status ACTIVE, cursor at the target)",
+      st == 409 and "WITHDRAWN" in str(err), f"{st} {err}")
+# record() is the twin door: recording the cursor stage of a withdrawn deal walked its stages on and,
+# at the last one, set the instance COMPLETED — a withdrawal rewritten as a completion.
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/record",
+               {"note": "assert it happened"}, actor="rm.user")
+check("record() on a WITHDRAWN instance -> 409 (a terminal lifecycle is not written to)",
+      st == 409 and "WITHDRAWN" in str(err), f"{st} {err}")
+lv2 = must(*call("GET", f"/workflow/api/workflow/instances/{LREF}"), "view after the refused resurrection")
+check("...the instance is still WITHDRAWN at KYC_CDD, KYC_CDD not completed, and no SENT_BACK row exists",
+      lv2["instance"]["status"] == "WITHDRAWN" and lv2["instance"]["currentStageKey"] == "KYC_CDD"
+      and stage_of(LREF, "KYC_CDD")["status"] != "COMPLETE"
+      and not [t for t in lv2["transitions"] if t["kind"] == "SENT_BACK"],
+      f"{lv2['instance'].get('status')} {lv2['instance'].get('currentStageKey')} "
+      f"{[t.get('kind') for t in lv2['transitions']]}")
 
 
 print(f"\n== workflow engine e2e: {PASS} passed, {FAIL} failed ==")

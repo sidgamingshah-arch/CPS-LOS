@@ -484,16 +484,23 @@ public class WorkflowEngine {
      * and {@link #advanceCursorAfterComplete} re-checks the join as a backstop for any future
      * caller.</p>
      *
+     * <p><b>The lifecycle-moving paths that close no stage carry the same HUMAN gate.</b>
+     * {@link #block} / {@link #unblock}, {@link #sendBack} and {@link #withdraw} each call
+     * {@link #requireRole} with {@code WORKFLOW_ADVANCE} (they have no routed-owner door: pausing,
+     * rewinding or ending a deal is routing it, whoever owns a stage of it). They used to ask nobody,
+     * so a COMPLIANCE-only officer or a name the directory does not hold — 403 on advance — could
+     * end, rewind, resurrect or pause the same deal with a 200, and during a directory outage too.</p>
+     *
      * <p><b>The residue, stated rather than hidden:</b> a human the directory would deny can still
      * act by presenting a {@code system.*} principal — but doing so costs it the HUMAN type, so it can
      * close no {@code humanGate} or {@code autonomy=D} stage by any path above, and the trail records
      * SYSTEM rather than that person's name. What such a principal CAN still do is close ordinary
      * stages, block / unblock a stage, convene an approval gate (which arms a committee, it does not
-     * decide one), send a lifecycle back (which RE-ARMS every stage after the target — a gate is
-     * reopened, never closed) and withdraw an instance (which ends it without completing any stage).
-     * On the shipped {@code helix.security.mode=none} profile {@code X-Actor} is unauthenticated
-     * anyway (see {@link ActorTypeResolver}'s "Failure directions"); this gate narrows who may act, it
-     * does not invent a credential for that header.</p>
+     * decide one), send an ACTIVE lifecycle back (which RE-ARMS every stage after the target — a gate
+     * is reopened, never closed; a terminal instance is refused) and withdraw an instance (which ends
+     * it without completing any stage). On the shipped {@code helix.security.mode=none} profile
+     * {@code X-Actor} is unauthenticated anyway (see {@link ActorTypeResolver}'s "Failure
+     * directions"); this gate narrows who may act, it does not invent a credential for that header.</p>
      *
      * <p><b>{@link #record} carries this gate too.</b> The case once made for leaving it open was a
      * domain service asserting "stage X happened" after its OWN gate ran, as whoever performed that
@@ -553,8 +560,9 @@ public class WorkflowEngine {
 
     /**
      * The directory gate every HUMAN-moving path of this engine shares ({@link #advance},
-     * {@link #record}, {@link #openApprovalGate}, {@link #recordApproval}). AI / SYSTEM principals are
-     * governed by humanGate + autonomy (see {@link #requireMayAdvance}'s javadoc).
+     * {@link #record}, {@link #openApprovalGate}, {@link #recordApproval}, {@link #block},
+     * {@link #unblock}, {@link #sendBack}, {@link #withdraw}). AI / SYSTEM principals are governed by
+     * humanGate + autonomy (see {@link #requireMayAdvance}'s javadoc).
      *
      * <p>One refetch, and only for a principal the cached snapshot holds NO record for: the snapshot
      * has a TTL, so a principal authored seconds ago is absent from it rather than denied by it.
@@ -605,6 +613,14 @@ public class WorkflowEngine {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy(
                     "A named actor (X-Actor header) is required to record a workflow stage");
+        }
+        if (!"ACTIVE".equals(wf.getStatus())) {
+            // advance() has always refused a non-ACTIVE instance; record() did not, so recording the
+            // cursor stage of a WITHDRAWN deal walked its stages on and — at the last one — set the
+            // instance COMPLETED, turning a withdrawal into a completion; it also marked a SKIPPED
+            // stage of a COMPLETED instance COMPLETE. A terminal lifecycle is not written to.
+            throw ApiException.conflict("Workflow is " + wf.getStatus()
+                    + " — a stage can only be recorded on an ACTIVE instance");
         }
         String actorType = actorTypes.derive(actor);
         if (stage.isHumanGate() && !"HUMAN".equals(actorType)) {
@@ -1055,12 +1071,26 @@ public class WorkflowEngine {
 
     // =============================================================== block / unblock
 
+    /**
+     * Pause a stage. Role-gated by {@link ProtectedAction#WORKFLOW_ADVANCE} for a HUMAN principal,
+     * exactly like {@link #advance}: blocking the cursor stage stops the deal as surely as refusing to
+     * advance it, and blocking an approval gate stops the committee voting. It used to ask nobody —
+     * a COMPLIANCE-only officer, or a name the directory does not hold, who is 403 on advance, could
+     * block a deal's approval gate, and (asking no directory) could do so during an outage. A named
+     * actor is required too; a blank X-Actor derives SYSTEM, which no lifecycle-moving path accepts
+     * as an identity.
+     */
     @Transactional
     public WorkflowStageState block(String applicationReference, String stageKey,
                                      String reason, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to block a workflow stage");
+        }
         WorkflowInstance wf = require(applicationReference);
         WorkflowStageState s = stages.findByInstanceIdAndStageKey(wf.getId(), stageKey)
                 .orElseThrow(() -> ApiException.badRequest("Stage '" + stageKey + "' not on this workflow"));
+        String blockedByType = actorTypes.derive(actor);
+        requireRole(blockedByType, actor, ProtectedAction.WORKFLOW_ADVANCE, stageKey);
         if ("COMPLETE".equals(s.getStatus()) || "SKIPPED".equals(s.getStatus())) {
             throw ApiException.conflict("Cannot block a " + s.getStatus() + " stage");
         }
@@ -1073,7 +1103,6 @@ public class WorkflowEngine {
         tx.setToStageKey(stageKey);
         tx.setKind("BLOCKED");
         tx.setActor(actor);
-        String blockedByType = actorTypes.derive(actor);
         tx.setActorType(blockedByType);
         tx.setNote(reason);
         transitions.save(tx);
@@ -1084,11 +1113,17 @@ public class WorkflowEngine {
         return s;
     }
 
+    /** Resume a BLOCKED stage. The same named-actor + {@code WORKFLOW_ADVANCE} gate as {@link #block}. */
     @Transactional
     public WorkflowStageState unblock(String applicationReference, String stageKey, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to unblock a workflow stage");
+        }
         WorkflowInstance wf = require(applicationReference);
         WorkflowStageState s = stages.findByInstanceIdAndStageKey(wf.getId(), stageKey)
                 .orElseThrow(() -> ApiException.badRequest("Stage '" + stageKey + "' not on this workflow"));
+        String unblockedByType = actorTypes.derive(actor);
+        requireRole(unblockedByType, actor, ProtectedAction.WORKFLOW_ADVANCE, stageKey);
         if (!"BLOCKED".equals(s.getStatus())) {
             throw ApiException.conflict("Stage is not BLOCKED");
         }
@@ -1106,7 +1141,6 @@ public class WorkflowEngine {
         tx.setToStageKey(stageKey);
         tx.setKind("UNBLOCKED");
         tx.setActor(actor);
-        String unblockedByType = actorTypes.derive(actor);
         tx.setActorType(unblockedByType);
         transitions.save(tx);
         stampActed(unblockedByType, actor, "WORKFLOW_STAGE_UNBLOCKED", applicationReference,
@@ -1122,6 +1156,14 @@ public class WorkflowEngine {
      * (so any downstream {@code humanGate} must be re-satisfied). History is never
      * deleted — a SENT_BACK transition row is appended and the earlier transitions
      * remain. Backward-compatible: existing packs never call this path.
+     *
+     * <p><b>Who, and on what.</b> Role-gated by {@link ProtectedAction#WORKFLOW_ADVANCE} for a HUMAN
+     * principal, like {@link #advance}: rewinding a deal re-opens every stage after the target and
+     * voids an approval round, which is routing the deal. And only an ACTIVE instance can be sent
+     * back (409 otherwise). This used to set the instance ACTIVE unconditionally, so a send-back was
+     * also a RESURRECTION: a WITHDRAWN (or COMPLETED, or LAPSED) lifecycle — terminal by its own
+     * contract — came back to life at the target stage, on the say-so of a principal the directory
+     * would refuse an advance.</p>
      */
     @Transactional
     public WorkflowInstance sendBack(String applicationReference, String toStageKey, String note, String actor) {
@@ -1132,6 +1174,12 @@ public class WorkflowEngine {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to send a workflow back");
         }
         WorkflowInstance wf = require(applicationReference);
+        String sentBackByType = actorTypes.derive(actor);
+        requireRole(sentBackByType, actor, ProtectedAction.WORKFLOW_ADVANCE, toStageKey);
+        if (!"ACTIVE".equals(wf.getStatus())) {
+            throw ApiException.conflict("Workflow is " + wf.getStatus()
+                    + " — only an ACTIVE instance can be sent back (a terminal lifecycle is not re-opened)");
+        }
         List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
         WorkflowStageState target = null;
         for (WorkflowStageState s : all) {
@@ -1185,8 +1233,8 @@ public class WorkflowEngine {
                 stages.save(s);
             }
         }
-        wf.setStatus("ACTIVE");
-        wf.setCompletedAt(null);
+        // The instance is ACTIVE (checked above), so its status is left alone: the old unconditional
+        // setStatus("ACTIVE") / setCompletedAt(null) here is what re-opened terminal lifecycles.
         wf.setCurrentStageKey(toStageKey);
         instances.save(wf);
 
@@ -1198,8 +1246,7 @@ public class WorkflowEngine {
         tx.setActor(actor);
         // Was hard-coded "HUMAN" (with a matching audit.human) for whoever held X-Actor — true for
         // the named humans that drive rework, false for a system principal, and asserted either
-        // way. Derived, like every other actorType in this engine.
-        String sentBackByType = actorTypes.derive(actor);
+        // way. Derived (above, before the role gate), like every other actorType in this engine.
         tx.setActorType(sentBackByType);
         tx.setNote(note);
         transitions.save(tx);
@@ -1215,6 +1262,11 @@ public class WorkflowEngine {
      * ADDITIVE, append-only: withdraw (cancel) an in-flight instance. Terminal; the
      * transition history is preserved. Backward-compatible: existing packs never
      * call this path.
+     *
+     * <p>Role-gated by {@link ProtectedAction#WORKFLOW_ADVANCE} for a HUMAN principal. Ending a deal
+     * is at least as consequential as moving it one stage, and it used to need nothing but a non-blank
+     * X-Actor: a name the directory does not hold at all — refused an advance with a 403 naming
+     * workflow-advance — could withdraw the same deal with a 200, stamped HUMAN.</p>
      */
     @Transactional
     public WorkflowInstance withdraw(String applicationReference, String note, String actor) {
@@ -1222,6 +1274,8 @@ public class WorkflowEngine {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a workflow");
         }
         WorkflowInstance wf = require(applicationReference);
+        String withdrawnByType = actorTypes.derive(actor);
+        requireRole(withdrawnByType, actor, ProtectedAction.WORKFLOW_ADVANCE, wf.getCurrentStageKey());
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus() + " — only an ACTIVE instance can be withdrawn");
         }
@@ -1235,7 +1289,6 @@ public class WorkflowEngine {
         tx.setToStageKey(null);
         tx.setKind("WITHDRAWN");
         tx.setActor(actor);
-        String withdrawnByType = actorTypes.derive(actor);
         tx.setActorType(withdrawnByType);
         tx.setNote(note);
         transitions.save(tx);
