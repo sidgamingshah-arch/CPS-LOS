@@ -551,11 +551,38 @@ public class CadService {
         }
     }
 
+    /**
+     * The statuses a direct item update may write. WAIVED is deliberately absent — a waiver is the outcome of
+     * the two-level deviation flow ({@link #raiseDeviation} → L1 → L2, raiser ≠ approver, L1 ≠ L2), and
+     * accepting it here let ANY named actor waive a mandatory document in one call. DEVIATION is absent too:
+     * it is the state {@link #raiseDeviation} puts an item in, alongside the Deviation record explaining it.
+     */
+    static final java.util.Set<String> DIRECT_ITEM_STATUSES = java.util.Set.of("PENDING", "COMPLIED");
+
     @Transactional
     public ChecklistItem updateItem(Long itemId, String status, String docRef, String comment, String actor) {
         requireNamedActor(actor, "update a CAD checklist item");
+        String target = status == null ? "" : status.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("WAIVED".equals(target)) {
+            throw ApiException.forbiddenAutonomy("A CAD checklist item cannot be set to WAIVED directly — a waiver"
+                    + " goes through the two-level deviation flow (POST /api/cad/items/" + itemId + "/deviation,"
+                    + " then an L1 and a different L2 approver, neither of them the raiser)");
+        }
+        if (!DIRECT_ITEM_STATUSES.contains(target)) {
+            throw ApiException.badRequest("Checklist item status '" + status + "' is not one a direct update may"
+                    + " write (allowed: " + new java.util.TreeSet<>(DIRECT_ITEM_STATUSES) + "; a deviation or a"
+                    + " waiver goes through POST /api/cad/items/" + itemId + "/deviation)");
+        }
+        // The CAD maker lane (soft gate, see ProtectedAction.CAD_ITEM_UPDATE): a positively-recognised actor
+        // whose roles are ALL outside it (RM, ANALYST, COMPLIANCE, a sanctioning authority) is a 403.
+        roles.requireRecognised(actor, com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE);
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
-        item.setStatus(status.toUpperCase());
+        if ("WAIVED".equals(item.getStatus())) {
+            throw ApiException.conflict("Checklist item #" + itemId + " was WAIVED through an approved deviation —"
+                    + " a direct update cannot re-open or overwrite a two-level waiver");
+        }
+        status = target;
+        item.setStatus(target);
         item.setDocRef(docRef);
         item.setComment(comment);
         item.setUpdatedBy(actor);

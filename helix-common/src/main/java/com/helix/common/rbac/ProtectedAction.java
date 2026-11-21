@@ -94,7 +94,17 @@ public enum ProtectedAction {
      */
     RULEPACK_SIGNOFF_POLICY("rulepack-signoff-policy", Set.of("POLICY_APPROVER")),
     /** The MODEL-RISK key of the dual-control signatures on a rule-pack version; see {@link #RULEPACK_SIGNOFF_POLICY}. */
-    RULEPACK_SIGNOFF_MODEL_RISK("rulepack-signoff-model-risk", Set.of("MODEL_RISK"));
+    RULEPACK_SIGNOFF_MODEL_RISK("rulepack-signoff-model-risk", Set.of("MODEL_RISK")),
+    /**
+     * Comply (or re-open) a CAD checklist item — decision-service {@code CadService.updateItem}: the
+     * credit-administration MAKER lane. Enforced as a SOFT gate ({@link ActorDirectory#requireRecognised}):
+     * an actor the directory positively recognises with roles ALL outside this set (an RM, an analyst,
+     * compliance, a sanctioning officer or committee) is refused 403; an unroled CAD operator is not,
+     * because the shipped ACTOR_ROLE seed gives the operators who comply items no CAD role yet.
+     * Hardening it to {@link ActorDirectory#require} needs that seed first. WAIVED is never a value this
+     * action may write: a waiver is the two-level deviation flow's outcome, never a direct status edit.
+     */
+    CAD_ITEM_UPDATE("cad-item-update", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "CREDIT_OPS"));
 
     private final String key;
     private final Set<String> allowedRoles;

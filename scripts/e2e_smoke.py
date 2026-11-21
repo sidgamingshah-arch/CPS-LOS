@@ -838,6 +838,21 @@ st, cad = call("POST", "/decision/api/cad/cases",
 items = cad["items"] if cad else []
 check("CAD case opened with checklist from master", st == 200 and len(items) >= 3, f"{st} {len(items)}")
 case_id = cad["cadCase"]["id"]
+# 5.9-b: a direct item update may never WAIVE — a waiver is the two-level deviation flow's outcome. This
+# used to be a 200 from ANY named actor, which waived a mandatory document in one call.
+st, selfwaive = call("POST", f"/decision/api/cad/items/{items[0]['id']}", {"status": "WAIVED", "docRef": "-"},
+                     actor="cad.officer")
+check("5.9-b: a direct update to WAIVED is refused 403 (waivers go through the 2-level deviation flow)",
+      st == 403 and "deviation" in json.dumps(selfwaive or {}).lower(), f"{st} {selfwaive}")
+st, recut = call("GET", f"/decision/api/cad/cases/{case_id}")
+check("5.9-b: the refused waiver left the item PENDING",
+      st == 200 and next(i for i in recut["items"] if i["id"] == items[0]["id"])["status"] == "PENDING",
+      f"{st} {recut and [i['status'] for i in recut.get('items', [])]}")
+# CAD_ITEM_UPDATE: an actor the directory recognises only as a front-line RM is not the CAD maker lane.
+st, rmcomply = call("POST", f"/decision/api/cad/items/{items[0]['id']}", {"status": "COMPLIED", "docRef": "DMS-1"},
+                    actor="rm.user")
+check("5.9-b: an RM-only actor cannot comply a CAD item (403 naming cad-item-update)",
+      st == 403 and "cad-item-update" in json.dumps(rmcomply or {}), f"{st} {rmcomply}")
 # comply all but the last item; the last goes to deviation/waiver
 for it in items[:-1]:
     call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-1"}, actor="cad.officer")
@@ -855,6 +870,8 @@ st, samel = call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {
 check("L2 must differ from L1 (403)", st == 403, f"{st}")
 st, l2 = call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {"approve": True, "comment": "ok L2"}, actor="cad.l2")
 check("L2 approves -> deviation approved (item waived)", st == 200 and l2["status"] == "APPROVED", f"{st}")
+st, reopen = call("POST", f"/decision/api/cad/items/{last['id']}", {"status": "PENDING"}, actor="cad.officer")
+check("5.9-b: a two-level waiver cannot be overwritten by a direct item update (409)", st == 409, f"{st} {reopen}")
 # complete + limit release — the CAD CHECKER's acts: a CAD_OPS holder (cad.maker) who complied no item.
 st, notrole = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer")
 check("completion needs a CAD checker role — cad.officer (no CAD_OPS) is 403", st == 403, f"{st} {notrole}")
