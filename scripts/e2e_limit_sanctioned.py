@@ -1,0 +1,384 @@
+"""
+P0-1d — the limit-tree build guard, SANCTIONED nodes and the named-human release (limit-service).
+
+    POST /limits/api/limits/build/{ref}                          (guarded)
+    POST /limits/api/limits/by-application/{ref}/release         SANCTIONED -> ACTIVE (named human)
+    GET  /limits/api/limits/by-application/{ref}/release-status  read model
+
+Asserted:
+
+  A. FLAG OFF (every seeded pack — the key `release_required_for_utilisation` is absent):
+     an APPROVED deal builds exactly as before — every node ACTIVE, the release columns NULL,
+     utilisation books at once — and the release op has nothing to release (409 NOT_SANCTIONED).
+     A deal with NO decision at all still builds (the legacy path the other suites use), labelled
+     NONE_ROUTED on the trail.
+  B. THE GUARD (unconditional): a deal whose decision of record is routed but undecided
+     (PENDING_APPROVAL) or DECLINED is refused 409 NO_APPROVED_DECISION and no tree is created.
+  C. FLAG ON (a transient EXPOSURE_LIMITS revision for IN-RBI carrying
+     release_required_for_utilisation=true, dual-signed, and restored in `finally`):
+       - a deal with no decision is refused (the flag implies the decision requirement);
+       - an APPROVED deal builds with EVERY node SANCTIONED and release_required = true;
+       - utilisation of a SANCTIONED line is 409 SANCTIONED_NOT_RELEASED, and no ledger row;
+       - an unfreeze is not a release: per-node unfreeze is 409, an application unfreeze moves 0;
+       - the release refuses no actor (400) and a system principal (403 forbiddenAutonomy);
+       - a named human releases every node to ACTIVE (releasedBy recorded, audit.human);
+       - the replay is idempotent (0 moved), then utilisation books normally.
+  D. The authoritative grade / PD / pricing of record are byte-identical across the whole run.
+
+Runs against the gateway (:8080) like the other suites (bash scripts/run-all.sh).
+"""
+import copy
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+GW = "http://localhost:8080"
+PASS, FAIL = 0, 0
+
+
+def call(method, path, body=None, actor="rm.user", timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(GW + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if actor is not None:
+        req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, (json.loads(txt) if txt else None)
+        except Exception:
+            return e.code, {"raw": txt}
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def must(st, b, label, status=200):
+    if st != status:
+        print(f"  ERROR {label}: HTTP {st} {b}")
+        sys.exit(1)
+    return b
+
+
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, router, quorum):
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide_routed(ref, body, single_actor):
+    st, d = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    if st != 200 or not isinstance(d, dict) or not d.get("committeeMode"):
+        return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=single_actor)
+    out = d
+    for m in committee_members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        if st != 200 or (isinstance(out, dict) and out.get("status") == "DECIDED"):
+            break
+    return st, out
+
+
+def line(v):
+    return {"value": v, "sourceDocument": "sanctioned.pdf", "sourcePage": "P1", "coordinates": "x",
+            "confidence": 0.95}
+
+
+def per(label, rev, cogs, opex, intexp, ta, ca, cash, cl, std, ltd, nw, cfo):
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex),
+        "DEPRECIATION": line(rev * 0.04), "INTEREST_EXPENSE": line(intexp), "TAX": line(rev * 0.025),
+        "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca), "CASH": line(cash),
+        "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std), "LONG_TERM_DEBT": line(ltd),
+        "CURRENT_PORTION_LTD": line(std * 0.4), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+
+SUFFIX = str(int(time.time()) % 1_000_000)
+
+
+def new_deal(tag, amount=120_000_000):
+    """A rated, priced deal with one extra facility (a two-leg tree). Returns (ref, cif)."""
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Sanctioned {tag} Ltd {SUFFIX}", "legalForm": "PUBLIC_LTD",
+        "registrationNo": f"SNCT{tag}{SUFFIX}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+        "sector": "MANUFACTURING", "country": "IN", "listedEntity": True, "regulatedFi": False,
+        "pep": False, "adverseMedia": False, "highRiskJurisdiction": False,
+        "complexOwnership": False}, actor="rm.user")
+    cp = must(st, cp, f"counterparty {tag}")
+    st, app = call("POST", "/origination/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "WORKING_CAPITAL",
+        "requestedAmount": amount, "currency": "INR", "tenorMonths": 36, "purpose": "WC",
+        "collateralType": "PROPERTY", "collateralValue": amount, "secured": True}, actor="rm.user")
+    ref = must(st, app, f"application {tag}")["reference"]
+    must(*call("POST", f"/origination/api/applications/{ref}/facilities",
+               {"facilityType": "TERM_LOAN", "amount": 20_000_000, "currency": "INR",
+                "tenorMonths": 48, "purpose": "capex"}, actor="rm.user"), f"second facility {tag}")
+    must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
+        per("FY2024", 4.0e9, 2.4e9, 0.65e9, 0.10e9, 5.0e9, 2.2e9, 0.6e9, 1.2e9, 0.40e9, 0.9e9, 2.5e9, 0.75e9),
+        per("FY2023", 3.6e9, 2.2e9, 0.62e9, 0.11e9, 4.6e9, 2.0e9, 0.5e9, 1.2e9, 0.42e9, 0.95e9, 2.2e9, 0.68e9),
+    ]}, actor="analyst.user"), f"spread {tag}")
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"),
+         f"spread confirm {tag}")
+    must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {tag}")
+    call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
+    must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital {tag}")
+    must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), f"pricing {tag}")
+    return ref, cp["reference"]
+
+
+def route(ref):
+    return must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), f"route {ref}")
+
+
+def decide(ref, outcome):
+    d = route(ref)
+    st, out = decide_routed(ref, {"outcome": outcome, "role": d["requiredAuthority"],
+                                  "rationale": f"P0-1d fixture: {outcome}"}, "cro")
+    return st, out
+
+
+def nodes_of(ref):
+    st, ns = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
+    return ns if st == 200 and isinstance(ns, list) else []
+
+
+def figures_of_record(ref):
+    """The authoritative figures a limit build or release must never move."""
+    st, s = call("GET", f"/risk/api/risk/{ref}")
+    s = s if st == 200 and isinstance(s, dict) else {}
+    # The rating and pricing records of record, whole — any moved field shows up here.
+    return json.dumps({"rating": s.get("rating"), "pricing": s.get("pricing")}, sort_keys=True)
+
+
+def utilise(cif, line_id, amount, txn):
+    return call("POST", "/limits/api/limits/utilise",
+                {"cif": cif, "productProcessor": "FINACLE",
+                 "actions": [{"lineId": line_id, "action": "UTILISE", "amount": amount, "currency": "INR",
+                              "transactionRef": txn}]}, actor="product.processor")
+
+
+# ============================================================ A. flag off — byte-identical build
+print("== A. Flag OFF (no pack carries release_required_for_utilisation): build exactly as before ==")
+A_REF, A_CIF = new_deal("A")
+a_fig_before = figures_of_record(A_REF)
+st, a_dec = decide(A_REF, "APPROVE")
+check("A: deal APPROVED by the routed authority", st == 200 and (a_dec or {}).get("status") == "DECIDED",
+      f"{st} {a_dec}")
+st, a_tree = call("POST", f"/limits/api/limits/build/{A_REF}", actor="credit.ops")
+check("A: build of an APPROVED deal succeeds", st == 200 and len((a_tree or {}).get("nodes") or []) >= 3,
+      f"{st} {a_tree}")
+a_nodes = nodes_of(A_REF)
+check("A: every node is ACTIVE (flag off: never SANCTIONED)",
+      len(a_nodes) >= 3 and all(n.get("status") == "ACTIVE" for n in a_nodes),
+      str([n.get("status") for n in a_nodes]))
+check("A: the release columns stay NULL on a flag-off tree (releaseRequired / releasedBy / releasedAt)",
+      all(n.get("releaseRequired") is None and n.get("releasedBy") is None and n.get("releasedAt") is None
+          for n in a_nodes), json.dumps([{k: n.get(k) for k in ("releaseRequired", "releasedBy")} for n in a_nodes]))
+a_root = next((n for n in a_nodes if n.get("level") == 0), {})
+a_legs = [n for n in a_nodes if n.get("level") == 1]
+check("A: the tree shape is unchanged — root cap = Σ facility legs (base), two facility legs",
+      len(a_legs) == 2 and abs(float(a_root.get("baseAmount") or 0)
+                               - sum(float(n.get("baseAmount") or 0) for n in a_legs)) < 0.01,
+      f"root={a_root.get('baseAmount')} legs={[n.get('baseAmount') for n in a_legs]}")
+st, a_rs = call("GET", f"/limits/api/limits/by-application/{A_REF}/release-status")
+check("A: release-status reads 0 nodes requiring release", st == 200 and (a_rs or {}).get("releaseRequiredNodes") == 0
+      and (a_rs or {}).get("awaitingRelease") == 0, f"{st} {a_rs}")
+st, a_rel = call("POST", f"/limits/api/limits/by-application/{A_REF}/release", {"reason": "nothing to do"},
+                 actor="credit.ops")
+check("A: release of a flag-off tree is 409 NOT_SANCTIONED (there is nothing to release)",
+      st == 409 and "NOT_SANCTIONED" in json.dumps(a_rel), f"{st} {a_rel}")
+a_line = a_legs[0]["reference"] if a_legs else "?"
+st, a_ur = utilise(A_CIF, a_line, 1_000_000, f"SNCT-A-{SUFFIX}")
+check("A: utilisation books at once on a flag-off line (no release step)",
+      st == 200 and (a_ur or {}).get("success") is True, f"{st} {a_ur}")
+
+N_REF, _ = new_deal("N")
+st, n_tree = call("POST", f"/limits/api/limits/build/{N_REF}", actor="credit.ops")
+check("A: a deal with NO decision at all still builds with the flag off (the legacy path)",
+      st == 200 and all(n.get("status") == "ACTIVE" for n in nodes_of(N_REF)), f"{st} {n_tree}")
+n_root = next((n for n in nodes_of(N_REF) if n.get("level") == 0), {})
+st, n_audit = call("GET", f"/limits/api/audit/subject?type=Limit&id={n_root.get('reference', '')}")
+n_events = n_audit if isinstance(n_audit, list) else []
+check("A: ...and the trail says so (LIMIT_TREE_BUILT decisionBasis = NONE_ROUTED)",
+      any(e.get("eventType") == "LIMIT_TREE_BUILT" and "NONE_ROUTED" in json.dumps(e) for e in n_events),
+      f"{st} {json.dumps(n_events)[:300]}")
+a_root_ref = a_root.get("reference", "")
+st, a_audit = call("GET", f"/limits/api/audit/subject?type=Limit&id={a_root_ref}")
+check("A: the APPROVED build's trail cites the decision of record (decisionBasis = credit decision # DECIDED)",
+      isinstance(a_audit, list) and any(e.get("eventType") == "LIMIT_TREE_BUILT"
+                                        and "DECIDED APPROVE" in json.dumps(e.get("detail")) for e in a_audit),
+      f"{st} {json.dumps(a_audit)[:300]}")
+
+# ============================================================ B. the guard — unconditional
+print("\n== B. The approving-decision guard: routed-but-undecided and DECLINED deals are refused ==")
+P_REF, _ = new_deal("P")
+p_dec = route(P_REF)
+check("B: the probe deal is routed and still PENDING_APPROVAL", p_dec.get("status") == "PENDING_APPROVAL",
+      str(p_dec.get("status")))
+st, p_tree = call("POST", f"/limits/api/limits/build/{P_REF}", actor="credit.ops")
+check("B: build of an UNDECIDED (pending) deal is 409 NO_APPROVED_DECISION",
+      st == 409 and "NO_APPROVED_DECISION" in json.dumps(p_tree), f"{st} {p_tree}")
+check("B: ...and no limit node was created for it", nodes_of(P_REF) == [], str(nodes_of(P_REF)))
+
+D_REF, _ = new_deal("D")
+st, d_dec = decide(D_REF, "DECLINE")
+check("B: the second probe deal is DECIDED DECLINE",
+      st == 200 and (d_dec or {}).get("status") == "DECIDED" and (d_dec or {}).get("outcome") == "DECLINE",
+      f"{st} {d_dec}")
+st, d_tree = call("POST", f"/limits/api/limits/build/{D_REF}", actor="credit.ops")
+check("B: build of a DECLINED deal is 409 NO_APPROVED_DECISION",
+      st == 409 and "NO_APPROVED_DECISION" in json.dumps(d_tree), f"{st} {d_tree}")
+check("B: ...and no limit node was created for it", nodes_of(D_REF) == [], str(nodes_of(D_REF)))
+
+# ============================================================ C. flag on — SANCTIONED + release
+print("\n== C. Flag ON (transient EXPOSURE_LIMITS revision): SANCTIONED nodes, utilisation 409 until release ==")
+st, cur = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=EXPOSURE_LIMITS")
+cur = must(st, cur, "current EXPOSURE_LIMITS pack")
+ORIGINAL = copy.deepcopy(cur["payload"])
+PACK_CODE = cur["code"]
+
+
+def author_exposure_pack(payload, label):
+    st, draft = call("POST", "/config/api/rulepacks",
+                     {"jurisdiction": "IN-RBI", "type": "EXPOSURE_LIMITS", "code": PACK_CODE, "payload": payload},
+                     actor="pack.author.alice")
+    if st != 200:
+        return st, draft
+    did = draft["id"]
+    call("POST", f"/config/api/rulepacks/{did}/signoff?control=policy", actor="policy.betty")
+    return call("POST", f"/config/api/rulepacks/{did}/signoff?control=model-risk", actor="modelrisk.carol")
+
+
+try:
+    flagged = copy.deepcopy(ORIGINAL)
+    flagged["release_required_for_utilisation"] = True
+    st, signed = author_exposure_pack(flagged, "flag on")
+    must(st, signed, "author + dual-sign EXPOSURE_LIMITS with release_required_for_utilisation=true")
+    st, now_pack = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=EXPOSURE_LIMITS")
+    check("C: the active IN-RBI EXPOSURE_LIMITS pack now carries release_required_for_utilisation=true",
+          st == 200 and (now_pack or {}).get("payload", {}).get("release_required_for_utilisation") is True,
+          f"{st} {(now_pack or {}).get('version')}")
+    check("C: ...and every exposure-norm figure in it is byte-identical to the original",
+          all((now_pack or {}).get("payload", {}).get(k) == v for k, v in ORIGINAL.items()))
+
+    N2_REF, _ = new_deal("N2")
+    st, n2 = call("POST", f"/limits/api/limits/build/{N2_REF}", actor="credit.ops")
+    check("C: with the flag on, a deal with NO decision is refused (409 NO_APPROVED_DECISION)",
+          st == 409 and "NO_APPROVED_DECISION" in json.dumps(n2), f"{st} {n2}")
+
+    B_REF, B_CIF = new_deal("B")
+    b_fig_before = figures_of_record(B_REF)
+    st, b_dec = decide(B_REF, "APPROVE")
+    check("C: deal B APPROVED", st == 200 and (b_dec or {}).get("status") == "DECIDED", f"{st} {b_dec}")
+    st, b_tree = call("POST", f"/limits/api/limits/build/{B_REF}", actor="credit.ops")
+    check("C: build of the APPROVED deal succeeds", st == 200, f"{st} {b_tree}")
+    b_nodes = nodes_of(B_REF)
+    check("C: EVERY node is SANCTIONED with releaseRequired = true (none ACTIVE before the release)",
+          len(b_nodes) >= 3 and all(n.get("status") == "SANCTIONED" and n.get("releaseRequired") is True
+                                    for n in b_nodes),
+          str([(n.get("status"), n.get("releaseRequired")) for n in b_nodes]))
+    st, b_rs = call("GET", f"/limits/api/limits/by-application/{B_REF}/release-status")
+    check("C: release-status: every node awaits its release",
+          st == 200 and (b_rs or {}).get("awaitingRelease") == len(b_nodes) and (b_rs or {}).get("released") is False,
+          f"{st} {b_rs}")
+
+    b_legs = [n for n in b_nodes if n.get("level") == 1]
+    b_line = b_legs[0]["reference"] if b_legs else "?"
+    st, ledger_before = call("GET", f"/limits/api/limits/{B_CIF}/ledger")
+    st, b_ur = utilise(B_CIF, b_line, 1_000_000, f"SNCT-B1-{SUFFIX}")
+    check("C: utilisation of a SANCTIONED line is 409 SANCTIONED_NOT_RELEASED",
+          st == 409 and "SANCTIONED_NOT_RELEASED" in json.dumps(b_ur), f"{st} {b_ur}")
+    st, ledger_after = call("GET", f"/limits/api/limits/{B_CIF}/ledger")
+    check("C: ...and no ledger row was booked against it",
+          len(ledger_after or []) == len(ledger_before or []), f"{len(ledger_before or [])} -> {len(ledger_after or [])}")
+
+    b_leg_id = b_legs[0]["id"] if b_legs else 0
+    st, uf = call("POST", f"/limits/api/limits/{b_leg_id}/unfreeze", actor="credit.ops")
+    check("C: a per-node unfreeze of a SANCTIONED node is 409 (an unfreeze is not a release)",
+          st == 409 and "SANCTIONED_NOT_RELEASED" in json.dumps(uf), f"{st} {uf}")
+    st, auf = call("POST", f"/limits/api/limits/by-application/{B_REF}/unfreeze", {"reason": "probe"},
+                   actor="credit.ops")
+    check("C: an application unfreeze moves 0 SANCTIONED nodes",
+          st == 200 and (auf or {}).get("affectedCount") == 0
+          and all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)), f"{st} {auf}")
+
+    st, r400 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "anon"}, actor=None)
+    check("C: the release without an X-Actor is 400", st == 400, f"{st} {r400}")
+    st, r403 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "sys"},
+                    actor="system")
+    check("C: the release by a system principal is 403 (a named human releases limits)", st == 403, f"{st} {r403}")
+    check("C: ...and neither refusal moved a node", all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)))
+
+    st, rel = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "CAD release"},
+                   actor="credit.ops")
+    check("C: a named human releases every SANCTIONED node (affected = total)",
+          st == 200 and (rel or {}).get("affectedCount") == len(b_nodes), f"{st} {rel}")
+    b_after = nodes_of(B_REF)
+    check("C: every node is now ACTIVE, releasedBy = the named releaser, releasedAt stamped",
+          all(n.get("status") == "ACTIVE" and n.get("releasedBy") == "credit.ops" and n.get("releasedAt")
+              for n in b_after), str([(n.get("status"), n.get("releasedBy")) for n in b_after]))
+    st, b_rs2 = call("GET", f"/limits/api/limits/by-application/{B_REF}/release-status")
+    check("C: release-status reads released, 0 awaiting",
+          st == 200 and (b_rs2 or {}).get("released") is True and (b_rs2 or {}).get("awaitingRelease") == 0,
+          f"{st} {b_rs2}")
+    st, root_audit = call("GET", f"/limits/api/audit/subject?type=Application&id={B_REF}")
+    check("C: the release is on the trail as a HUMAN act (LIMIT_SANCTION_RELEASED by credit.ops)",
+          isinstance(root_audit, list) and any(e.get("eventType") == "LIMIT_SANCTION_RELEASED"
+                                               and e.get("actor") == "credit.ops"
+                                               and e.get("actorType") == "HUMAN" for e in root_audit),
+          f"{st} {json.dumps(root_audit)[:300]}")
+    st, rel2 = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "replay"},
+                    actor="credit.ops")
+    check("C: the release replay is idempotent (200, 0 moved)", st == 200 and (rel2 or {}).get("affectedCount") == 0,
+          f"{st} {rel2}")
+    st, b_ur2 = utilise(B_CIF, b_line, 1_000_000, f"SNCT-B2-{SUFFIX}")
+    check("C: after the release, utilisation books normally",
+          st == 200 and (b_ur2 or {}).get("success") is True, f"{st} {b_ur2}")
+    check("D: deal B grade / PD / pricing of record byte-identical across build + release + utilise",
+          figures_of_record(B_REF) == b_fig_before, f"{b_fig_before} -> {figures_of_record(B_REF)}")
+finally:
+    st, restored = author_exposure_pack(ORIGINAL, "restore")
+    if st != 200:
+        print(f"  WARN  could not restore the original EXPOSURE_LIMITS pack ({st} {restored})")
+    st, back = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=EXPOSURE_LIMITS")
+    check("C: the transient flag is gone — the active pack no longer carries release_required_for_utilisation",
+          st == 200 and not (back or {}).get("payload", {}).get("release_required_for_utilisation"),
+          f"{st} {(back or {}).get('version')}")
+
+print("\n== D. Closing invariants ==")
+check("D: deal A grade / PD / pricing of record byte-identical across decide + build + utilise",
+      figures_of_record(A_REF) == a_fig_before, f"{a_fig_before} -> {figures_of_record(A_REF)}")
+st, after_restore = call("POST", f"/limits/api/limits/build/{A_REF}", actor="credit.ops")
+check("D: a second build of deal A is still the pre-existing 409 (one tree per deal)", st == 409, f"{st}")
+
+print(f"\n{PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)
