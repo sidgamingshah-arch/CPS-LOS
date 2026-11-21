@@ -74,6 +74,16 @@ def must(st, b, label, status=200):
     return b
 
 
+def items_snapshot(case_id):
+    """Every checklist item's authoritative fields, serialised canonically, so an advisory run
+    (verify) or the human gate on its finding (accept / reject) can be proven to leave the
+    whole checklist BYTE-IDENTICAL — not merely the one item the finding names."""
+    st, view = call("GET", f"/decision/api/cad/cases/{case_id}")
+    view = must(st, view, "cad view")
+    rows = [dict(it) for it in view["items"]]   # every field, updatedAt included: no write at all
+    return json.dumps(sorted(rows, key=lambda r: r["id"]), sort_keys=True)
+
+
 def item_status(case_id, item_id):
     st, view = call("GET", f"/decision/api/cad/cases/{case_id}")
     view = must(st, view, "cad view")
@@ -120,6 +130,9 @@ prop_item = next((i for i in items if "mortgage" in i["description"].lower()
                   or "deed" in i["description"].lower()), items[-1])
 sig_item_id = sig_item["id"]
 prop_item_id = prop_item["id"]
+
+# The authoritative checklist BEFORE any AI run — compared byte-for-byte in section D.
+CHECKLIST_BEFORE_AI = items_snapshot(case_id)
 
 # ============================================================ B. signature verification (advisory)
 print("\n== B. Signature verification — advisory finding, item status unchanged ==")
@@ -208,6 +221,25 @@ check("missing mandatory fields -> advisory verdict INCOMPLETE + missingFields l
 
 # ============================================================ D. human gate (accept / reject)
 print("\n== D. Human gate — accept the finding; the human (not the AI) complies the item ==")
+# MAKER != CHECKER: cad.officer raised both findings, so cad.officer can neither accept nor reject
+# them — in any letter case. On the old code both of these were 200 and the finding was decided by
+# the very actor who chose the document text it was computed from.
+st, self_acc = call("POST", f"/decision/api/cad/doc-verifications/{prop['id']}/accept",
+                    {"note": "self-accept"}, actor="cad.officer")
+check("the actor who RAISED the AI verification cannot accept it (403 forbiddenAutonomy)",
+      st == 403, f"{st} {self_acc}")
+st, self_rej = call("POST", f"/decision/api/cad/doc-verifications/{sig['id']}/reject",
+                    {"note": "self-reject"}, actor="CAD.OFFICER")
+check("the raiser cannot reject it either, whatever the letter case (403)", st == 403, f"{st} {self_rej}")
+st, still = call("GET", f"/decision/api/cad/doc-verifications/{prop['id']}")
+still = must(st, still, "finding after refused self-decide")
+check("a refused self-decide leaves the finding DRAFT with no reviewer recorded",
+      still["status"] == "DRAFT" and not still.get("reviewedBy"), f"{still.get('status')} {still.get('reviewedBy')}")
+st, aud0 = call("GET", f"/decision/api/audit/subject?type=CadItem&id={prop_item_id}")
+aud0 = must(st, aud0, "audit after refused self-decide")
+check("a refused self-decide writes no ACCEPTED/REJECTED event",
+      not any(e.get("eventType") in ("CAD_DOC_VERIFICATION_ACCEPTED", "CAD_DOC_VERIFICATION_REJECTED")
+              for e in aud0), str([e.get("eventType") for e in aud0]))
 st, acc = call("POST", f"/decision/api/cad/doc-verifications/{prop['id']}/accept",
                {"note": "Title fields verified against DMS scan"}, actor="cad.checker")
 acc = must(st, acc, "accept finding")
@@ -215,6 +247,15 @@ check("human accept transitions DRAFT -> ACCEPTED (records the human actor)",
       acc["status"] == "ACCEPTED" and acc["reviewedBy"] == "cad.checker", str(acc.get("status")))
 check("checklist item STILL PENDING after the human accept (accept is not a comply)",
       item_status(case_id, prop_item_id) == "PENDING")
+check("ADVISORY INVARIANT: the whole CAD checklist is BYTE-IDENTICAL after three AI verifications, "
+      "two refused self-decides and the human accept (no item field moved outside the CAD workflow)",
+      items_snapshot(case_id) == CHECKLIST_BEFORE_AI, "checklist drifted under the advisory path")
+st, acc_ev = call("GET", f"/decision/api/audit/subject?type=CadItem&id={prop_item_id}")
+acc_ev = [e for e in must(st, acc_ev, "audit after accept") if e.get("eventType") == "CAD_DOC_VERIFICATION_ACCEPTED"]
+check("the accept event records who raised the finding and that the item stayed PENDING",
+      any((e.get("detail") or {}).get("raisedBy") == "cad.officer"
+          and (e.get("detail") or {}).get("checklistItemStatus") == "PENDING" for e in acc_ev),
+      str([e.get("detail") for e in acc_ev]))
 
 st, aud = call("GET", f"/decision/api/audit/subject?type=CadItem&id={prop_item_id}")
 aud = must(st, aud, "audit for prop item")

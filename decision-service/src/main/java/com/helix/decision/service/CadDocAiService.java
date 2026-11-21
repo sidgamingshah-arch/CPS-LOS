@@ -288,6 +288,22 @@ public class CadDocAiService {
         if (!"DRAFT".equals(v.getStatus())) {
             throw ApiException.conflict("Doc verification already " + v.getStatus());
         }
+        // MAKER != CHECKER. The human who raised the AI verification (its X-Actor, createdBy)
+        // chose the document text and the claimed signatory the finding was computed from, so
+        // the same person cannot also be the one who accepts or rejects that finding. Checked
+        // before any write: a refused decide leaves the finding DRAFT and the trail untouched.
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required to decide a doc verification");
+        }
+        if (actor.equalsIgnoreCase(v.getCreatedBy())) {
+            throw ApiException.forbiddenAutonomy(
+                    "The actor who raised doc verification " + verificationId
+                            + " cannot also accept or reject it (segregation of duties)");
+        }
+        // The checklist item is read only to PROVE, on the trail, that this gate did not move it:
+        // accepting a finding is not a comply. The item status changes only through the CAD
+        // workflow (CadService.updateItem) by a named human.
+        String itemStatus = items.findById(v.getChecklistItemId()).map(ChecklistItem::getStatus).orElse(null);
         v.setStatus(accept ? "ACCEPTED" : "REJECTED");
         v.setReviewedBy(actor);
         v.setReviewedAt(Instant.now());
@@ -299,7 +315,8 @@ public class CadDocAiService {
                         accept ? "Accepted" : "Rejected", v.getVerificationType(), v.getVerdict(),
                         v.getChecklistItemId()),
                 Map.of("verificationId", verificationId, "verdict", String.valueOf(v.getVerdict()),
-                        "accepted", accept));
+                        "accepted", accept, "raisedBy", String.valueOf(v.getCreatedBy()),
+                        "checklistItemStatus", String.valueOf(itemStatus)));
         return saved;
     }
 
