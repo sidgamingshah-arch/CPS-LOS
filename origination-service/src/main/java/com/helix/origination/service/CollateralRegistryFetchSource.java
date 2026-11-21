@@ -3,6 +3,7 @@ package com.helix.origination.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.origination.dto.IngestDtos.RawRegistryCharge;
 import com.helix.origination.dto.IngestDtos.RawRegistrySearch;
 import org.slf4j.Logger;
@@ -119,7 +120,7 @@ public class CollateralRegistryFetchSource {
             // as "no charges found" would be a false all-clear on the bank's security ranking.
             log.warn("Collateral-registry live search failed for {} ({})", asset, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Collateral-registry live search failed for " + asset + ": " + e.getMessage()
+                    "Collateral-registry live search failed for " + asset + ": " + UpstreamErrors.reason("collateral registry", e)
                             + " — this asset is NOT searched; it must not be read as searched clean");
         }
     }

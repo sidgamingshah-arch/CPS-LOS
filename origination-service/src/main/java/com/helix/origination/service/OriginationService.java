@@ -62,6 +62,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -648,7 +649,7 @@ public class OriginationService {
         } catch (Exception e) {
             // Including a 404: the history endpoint answers an un-routed deal with an EMPTY list, so a
             // 404 at that address is a mis-pointed base URL — an unverifiable lock, not an open one.
-            throw lockUnverifiable(reference, what, e.getMessage());
+            throw lockUnverifiable(reference, what, UpstreamErrors.reason("decision-service", e));
         }
         if (rows == null) {
             throw lockUnverifiable(reference, what, "empty response");
