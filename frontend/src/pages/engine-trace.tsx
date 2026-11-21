@@ -27,11 +27,19 @@ export function Money({ v, ccy }: { v: unknown; ccy?: string }) {
   return <span className="num" title={fmt.moneyFull(n, ccy ?? "").trim()}>{fmt.money(n, ccy)}</span>;
 }
 
-/** A labelled rule-pack chip: "ECRA pack · rbi_ecra_2026 v1". */
+/**
+ * A labelled rule-pack chip: "ECRA pack · rbi_ecra_2026 v1". The label is the chip; the pack code
+ * beside it is plain mono text, so a long code wraps on a phone instead of being cut by the chip's
+ * nowrap ellipsis.
+ */
 export function PackChip({ label, pack }: { label: string; pack: unknown }) {
   const code = String(pack ?? "").trim();
   if (!code) return null;
-  return <span className="badge neutral" title={`${label}: ${code}`}>{label} · <span className="mono">{code}</span></span>;
+  return (
+    <span title={`${label}: ${code}`}>
+      <span className="badge neutral">{label}</span> <span className="mono">· {code}</span>
+    </span>
+  );
 }
 
 const PACK_LABEL: Record<string, string> = {
@@ -112,9 +120,9 @@ export function traceLabel(k: string): string {
   return KEYS[k]?.label ?? humanizeKey(k);
 }
 
-/** One trace value, formatted by what its key names. Unknown keys / shapes → ValueView. */
-export function traceValue(k: string, v: unknown, ccy?: string): ReactNode {
-  const kind = KEYS[k]?.kind;
+/** One trace value, formatted by what its key names (or by an explicit kind). Unknown keys / shapes → ValueView. */
+export function traceValue(k: string, v: unknown, ccy?: string, as?: Kind): ReactNode {
+  const kind = as ?? KEYS[k]?.kind;
   if (v === null || v === undefined || v === "") return <span className="muted">—</span>;
   if (kind === "packs") return <RulePackChips packs={v} />;
   if (typeof v === "object") return <ValueView value={v} k={k} />;
@@ -127,7 +135,7 @@ export function traceValue(k: string, v: unknown, ccy?: string): ReactNode {
     case "count": return <span className="num">{formatScalar(v, k)}</span>;
     case "months": return <span className="num">{formatScalar(Number(v))} months</span>;
     case "bps": return <span className="num">{formatScalar(Number(v))} bps</span>;
-    case "pack": return <PackChip label={KEYS[k].label} pack={v} />;
+    case "pack": return <PackChip label={KEYS[k]?.label ?? humanizeKey(k)} pack={v} />;
     default: return <ValueView value={v} k={k} />;
   }
 }
@@ -167,7 +175,7 @@ export function PerFacilityTable({ rows, ccy }: { rows: unknown; ccy?: string })
       render: (r) => {
         if (c.key === "facilityReference") return <span className="ref">{String(r.facilityReference ?? "—")}</span>;
         if (c.key === "securedPortion") return <>{money(r.securedPortion)} <span className="muted">/</span> {money(r.unsecuredPortion)}</>;
-        return traceValue(c.key, r[c.key], ccy);
+        return traceValue(c.key, r[c.key], ccy, c.kind);
       },
     })),
     ...extra.map((k): Col<FacilityTraceRow> => ({
@@ -211,6 +219,10 @@ const FTP_SENTENCE_KEYS = new Set([
   "behaviourType", "baseCurveRate", "liquidityPremiumBpsPerYear", "liquidityPremium", "ftp", "reason",
 ]);
 
+/** FtpService's `source` → words ("FTP_CURVE" → "the FTP curve master"). */
+const FTP_SOURCE: Record<string, string> = { FTP_CURVE: "the FTP curve master", FLAT_FALLBACK: "the flat fallback rate" };
+const ftpSource = (src: string) => FTP_SOURCE[src] ?? humanizeKey(src);
+
 /**
  * The FtpService breakdown as one sentence:
  * "7.70% = 7.60% base rate on the INR curve (INR) + 0.10% liquidity premium (2 bps a year over 60
@@ -229,7 +241,7 @@ export function FtpSentence({ ftp }: { ftp: unknown }) {
   let sentence: string;
   if (source === "FLAT_FALLBACK" || f.baseCurveRate == null) {
     sentence = `${ratioPct(f.ftp)} flat transfer price${s("reason") ? ` — ${s("reason")}` : ""}`
-      + `${source ? ` · source ${humanize(source)}` : ""}.`;
+      + `${source ? ` · source ${ftpSource(source)}` : ""}.`;
   } else {
     const curve = [s("curveKey") && `the ${s("curveKey")} curve`, s("curveJurisdiction") && `(${s("curveJurisdiction")})`]
       .filter(Boolean).join(" ");
@@ -246,7 +258,7 @@ export function FtpSentence({ ftp }: { ftp: unknown }) {
     ].filter(Boolean).join("; ");
     sentence = `${ratioPct(f.ftp)} = ${ratioPct(f.baseCurveRate)} base rate${curve ? ` on ${curve}` : ""}`
       + ` + ${ratioPct(f.liquidityPremium)} liquidity premium${tenor || context ? ` (${[tenor, context].filter(Boolean).join("; ")})` : ""}`
-      + `${source ? ` · source ${humanize(source)}` : ""}.`;
+      + `${source ? ` · source ${ftpSource(source)}` : ""}.`;
   }
   return (
     <span>

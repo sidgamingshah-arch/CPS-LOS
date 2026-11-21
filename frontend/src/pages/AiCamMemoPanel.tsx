@@ -7,6 +7,7 @@ import {
   HumanBadge, KeyValue, LoadingState, MarkdownView, ModuleFlow, ModuleStatus, NavLink, Notice, ProvenanceBadge,
   RefusalNotice, RichText, Select, StatusChip, shortId, useAction, useAiCapability, useAsync,
 } from "../ui";
+import { CommentarySources } from "./commentary-sources";
 
 /**
  * Draft memo with AI CAM — a CPS module, part of Proposal Commentary, its one host (contract §4.1;
@@ -197,6 +198,8 @@ export default function AiCamMemoPanel({ refId, onChanged }: { refId: string; on
                       <div className="stack">
                         <MarkdownView md={n.narrative} />
                         {n.tablesWithheld > 0 && <span className="muted small">{n.tablesWithheld} table(s) withheld — CPS renders figures from its figures of record.</span>}
+                        {/* The module's own provenance for this section, as one sentence (ids behind Technical detail). */}
+                        {n.sources && Object.keys(n.sources).length > 0 && <CommentarySources sources={n.sources} />}
                         {(n.figureCheck?.flagged || []).length > 0 && (
                           <div>
                             <span className="muted small">Figures not in the CPS figures package (matched = present in the package; attribution not verified):</span>

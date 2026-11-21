@@ -196,7 +196,8 @@ function modValue(k: string, v: any, ccy?: string): ReactNode {
   if (Array.isArray(v) && v.every((x) => typeof x !== "object")) {
     if (v.length === 0) return <span className="muted">none</span>;
     if (CHIP_LIST_KEYS.has(k)) return <ValueView value={v} k={k} />;
-    return <ul className="small">{v.map((x, i) => <li key={i}>{formatScalar(x)}</li>)}</ul>;
+    // one line per item (a list, never run together); no bullets in the right-aligned value column
+    return <div className="small">{v.map((x, i) => <div key={i}>{formatScalar(x)}</div>)}</div>;
   }
   return <ValueView value={v} k={k} />;
 }
