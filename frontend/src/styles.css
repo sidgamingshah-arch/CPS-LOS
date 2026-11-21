@@ -2906,6 +2906,8 @@ button.topsearch {
 .vv-inline .vv-inline::before { content: "("; color: var(--muted); }
 .vv-inline .vv-inline::after { content: ")"; color: var(--muted); }
 .vv-table-block, .vv-list-block { min-width: 0; max-width: 100%; }
+/* hug the table; no edge-shadow covers (they are painted in --canvas, and a ValueView often sits on a tinted panel) */
+.vv-table-block > .table-scroll { display: inline-block; max-width: 100%; vertical-align: top; background: none; }
 .table-scroll > table.vv-table, table.vv-table { width: auto; min-width: 0; font-size: 12px; }
 .vv-table th { padding: 5px 8px; font-size: 10.5px; }
 .vv-table td { padding: 5px 8px; vertical-align: top; }

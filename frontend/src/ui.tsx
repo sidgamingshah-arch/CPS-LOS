@@ -2724,7 +2724,7 @@ export function humanizeKey(key: string): string {
     .filter(Boolean)
     .map((w) => {
       const lw = w.toLowerCase();
-      if (ACRONYMS[lw]) return ACRONYMS[lw];
+      if (Object.prototype.hasOwnProperty.call(ACRONYMS, lw)) return ACRONYMS[lw];   // never "constructor" → a function
       if (/^[A-Z]+\d+[A-Z]*$/.test(w) && w.length <= 8) return w;        // FY2025, P1, Q3 stay codes
       const m = /^([a-z]{3,})(\d+)$/i.exec(w);                             // stage2 → stage 2
       return m ? `${m[1].toLowerCase()} ${m[2]}` : lw;
