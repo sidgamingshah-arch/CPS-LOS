@@ -15,6 +15,8 @@
  *     {/* ui-contract: allow <rule> — <reason> *\/}
  * <rule> is the rule id, the id without its "no-" prefix, or a listed alias (optional-read →
  * no-swallowed-read). A reason is mandatory: an allow comment without one is itself a violation.
+ * The colon form `// ui-contract-allow <rule>: <reason>` (as §8A writes it for no-raw-json) is
+ * equivalent.
  *
  * In --strict mode an owned file also fails when its inline-style count rises above
  * scripts/inline-style-baseline.json (critic correction 30). The checks are regex-based over the
@@ -298,6 +300,7 @@ const RULES = {
   "header-actions": "at most two default-kind Buttons in the PageHeader actions slot (§1.6)",
   "allow-needs-reason": "an allow comment must state its reason after a dash",
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
+  "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
 };
 const ALIASES = { "optional-read": "no-swallowed-read", "ai-badge": "ai-badge-needs-reason", "inline-color": "no-inline-colour" };
 const canonRule = (r) => (RULES[r] ? r : RULES[`no-${r}`] ? `no-${r}` : ALIASES[r] ?? r);
@@ -320,6 +323,13 @@ function lintFile(abs) {
       for (const r of m[1].split(",").map((x) => canonRule(x.trim()))) {
         for (const L of [i + 1, i + 2]) { if (!allows.has(L)) allows.set(L, new Set()); allows.get(L).add(r); }
       }
+    }
+    // The colon form, as the §8A contract writes it: `// ui-contract-allow no-raw-json: <reason>`.
+    for (const m of ln.matchAll(/ui-contract-allow\s+([\w-]+)\s*(?::\s*(.*?))?\s*(\*\/\}?|$)/g)) {
+      const reason = (m[2] || "").replace(/\*\/\}?\s*$/, "").trim();
+      if (!reason) found.push({ line: i + 1, rule: "allow-needs-reason", msg: RULES["allow-needs-reason"] });
+      const r = canonRule(m[1].trim());
+      for (const L of [i + 1, i + 2]) { if (!allows.has(L)) allows.set(L, new Set()); allows.get(L).add(r); }
     }
   });
   const add = (idx, rule, extra = "") => {
@@ -458,6 +468,54 @@ function lintFile(abs) {
         if (primaries > 2) add(h.index, "header-actions", `${primaries} default-kind buttons`);
       }
     }
+  }
+
+  // ---- no raw JSON on screen (§8A; ts + tsx). JSON.stringify( is a violation unless its line, or the
+  // line above, is plainly NOT a read view: a request body / header, browser storage, a Blob / download,
+  // a hook dependency or a cache key (an identifier ending in Key, or inside a [deps] array), a deep
+  // clone JSON.parse(JSON.stringify(…)), a deep-equality comparison, or a raw-JSON editor's own state
+  // (a set*Raw*( setter / a [raw…, setRaw…] = useState initialiser). Anything else needs
+  // `// ui-contract-allow no-raw-json: <reason>` (or the usual `ui-contract: allow raw-json — <reason>`).
+  const codeLines = code.split("\n");
+  const JSON_OK = [
+    /\bbody\s*[:=]/, /\bheaders\s*[:=]/, /\bsetRequestHeader\b/, /\bfetch\s*\(/, /\bcall\s*[<(]/, /["'`]Content-Type["'`]/i, /\.send\s*\(/, /\bpostMessage\s*\(/,
+    /\b(localStorage|sessionStorage)\b/, /\.setItem\s*\(/, /\bls[A-Z]\w*\s*\(/,
+    /\bnew\s+Blob\b/, /\bdownload\w*/i, /application\/json/, /\bcreateObjectURL\b/,
+    /\b\w*Key\s*[:=]\s*JSON\.stringify/, /\b(key|deps)\s*[:=]\s*JSON\.stringify/,
+    /\[[^\]]*JSON\.stringify\([^\]]*\]\s*\)/, /^\s*\[[^\]]*JSON\.stringify\([^\]]*\]\s*,?\s*\)?;?\s*$/,
+    /\buse(Effect|LayoutEffect|Memo|Callback|Async)\s*\(/,
+    /JSON\.parse\s*\(\s*JSON\.stringify/,
+    /JSON\.stringify\(.*[!=]==|[!=]==\s*JSON\.stringify/,
+    /\bset\w*Raw\w*\s*\(/, /\[\s*\w*[rR]aw\w*\s*,\s*set\w+\s*\]\s*=\s*useState/,
+  ];
+  each(/\bJSON\.stringify\s*\(/g, (m) => {
+    const L = lineOf(starts, m.index);
+    if ([codeLines[L - 1] || "", codeLines[L - 2] || ""].some((ln) => JSON_OK.some((re) => re.test(ln)))) return;
+    add(m.index, "no-raw-json", "JSON.stringify(");
+  });
+  if (isTsx) {
+    // A <pre> whose children are anything but literal text or a plain string variable known to hold
+    // prose (draft, body, commentary, excerpt, narrative, preview … / x.preview.join("\n")) is a dump.
+    const PROSE = /^(text|draft|body|content|commentary|narrative|summary|message|note|notes|prose|markdown|md|excerpt|rewritten|translated|translation|letter|memo|comment|rationale|description|log|logs|output|transcript|preview|snippet|quote|paragraph|template)$|(Text|Draft|Body|Content|Commentary|Narrative|Summary|Message|Note|Notes|Excerpt|Letter|Memo|Comment|Rationale|Description|Log|Transcript|Preview|Snippet|Quote|Markdown)$/;
+    const PROSE_EXPR = /^([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*)(?:\.join\(\s*(?:"[^"]*"|'[^']*')\s*\))?(?:\s*(?:\?\?|\|\|)\s*(?:"[^"]*"|'[^']*'|``))?$/;
+    each(/<pre\b/g, (m) => {
+      const tag = openingTag(code, m.index);
+      if (tag.endsWith("/>")) return;
+      const from = m.index + tag.length;
+      const close = code.indexOf("</pre>", from);
+      const kids = code.slice(from, close < 0 ? from : close);
+      for (let i = 0; i < kids.length; i++) {
+        if (kids[i] !== "{") continue;
+        let depth = 1, j = i + 1;
+        while (j < kids.length && depth > 0) { if (kids[j] === "{") depth++; else if (kids[j] === "}") depth--; j++; }
+        const expr = kids.slice(i + 1, j - 1).trim();
+        i = j - 1;
+        if (!expr || /JSON\.stringify/.test(expr)) continue;   // empty / comment, or already reported above
+        const pm = PROSE_EXPR.exec(expr);
+        const last = pm ? pm[1].split(/\??\./).pop() : null;
+        if (!last || !PROSE.test(last)) { add(m.index, "no-raw-json", `<pre> child {${expr.slice(0, 50)}} is not a prose string`); return; }
+      }
+    });
   }
 
   // ---- reads, actors, payloads, refs (ts + tsx)
