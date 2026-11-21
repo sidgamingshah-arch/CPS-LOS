@@ -22,7 +22,10 @@ What this suite proves:
      AUTOSCORING, HELD (no score, composite withheld), with its citations (quote verified, a verbatim span
      of the document CPS sent, naming that document) frozen in a hashed run snapshot; /confirm is refused
      (403) while any is outstanding; adopting one scores it and the adopter is refused at confirm (403,
-     SoD); a second human confirms.
+     SoD); a second human confirms. DISCARDING one binds the discarder the same way: the model view
+     publishes question.disposedBy (beside adoptedBy), and a human who only discarded is refused at
+     confirm (403) while a third human confirms — on both branches (AUTOSCORING origin online,
+     BUILT_IN offline), with the rating JSON byte-identical through the discard and the refusal.
   C. THE LABELLED FALLBACK, PER QUESTION. Unmapped (UNMAPPED), not answered (MODULE_NO_ANSWER, with the
      module's own reason), no document (NO_DOCUMENTS), map switched off (MAPPING_DISABLED), module
      refusing (MODULE_REFUSED, e.g. a map onto an engine-computed ratio), module down
@@ -290,6 +293,68 @@ def builtin_row_ok(row, code):
             and row.get("recommendationModelCalled") is False and row.get("autoscoring") is None)
 
 
+DISCARDER = "analyst.user"   # disposes of ONE recommendation by DISCARD only, and adopts nothing
+
+
+def discard_binds_the_discarder(tag, origin):
+    """The model view publishes question.disposedBy, and a DISCARD binds its actor at confirm.
+
+    Discriminating on purpose: the discarder adopts NOTHING, so a 403 for them can only come from
+    the disposedBy stamp (an adoption-only rule would let them confirm). A second human adopts the
+    rest, and a third — neither adopter nor discarder — confirms. The rating of record is compared
+    as whole JSON before the discard, after it, after the refused confirm and after the confirm."""
+    ref = deal(tag)
+    upload_probe(ref)
+    r_before = rating_json(ref)
+    st, sg = suggest(ref)
+    sg = must(st, sg, f"suggest on {tag}")
+    # as_mgmt is mandatory: discarding it would leave the model unconfirmable for a reason that has
+    # nothing to do with SoD, so the discarded slot is a scored, weighted, optional question.
+    cands = [k for k in STANDALONE if k != "as_mgmt" and q(sg, k).get("recommendationOrigin") == origin
+             and q(sg, k).get("held") is True]
+    if not cands:
+        check(f"[{tag}] a non-mandatory {origin} recommendation exists to discard "
+              f"(ONLINE-LIVE may answer none; the fixture always answers as_customers)",
+              not FIXTURE and origin == "AUTOSCORING",
+              {k: q(sg, k).get("recommendationOrigin") for k in STANDALONE})
+        return
+    k = cands[0]
+    check(f"[{tag}] non-vacuity: {k} holds a HELD {origin} recommendation, nobody has disposed of it",
+          q(sg, k).get("held") is True and q(sg, k).get("recommendationOrigin") == origin
+          and q(sg, k).get("disposedBy") is None and q(sg, k).get("adoptedBy") is None, q(sg, k))
+    st, dv = call("POST", f"/risk/api/risk/{ref}/model/discard",
+                  {"questionKeys": [k], "reason": f"u5: {origin} recommendation rejected"}, actor=DISCARDER)
+    dv = must(st, dv, f"discard {k} on {tag}")
+    row = q(dv, k)
+    check(f"[{tag}] the discard response names the discarder on the question: disposedBy == {DISCARDER}",
+          row.get("disposedBy") == DISCARDER and row.get("adoptedBy") is None
+          and row.get("held") is False and row.get("answer") in (None, ""), row)
+    check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the discard", rating_json(ref) == r_before, "")
+    must(*call("POST", f"/risk/api/risk/{ref}/model/adopt", {"questionKeys": []}, actor=ANALYST),
+         f"adopt the remaining recommendations on {tag}")
+    st, view = call("GET", f"/risk/api/risk/{ref}/model")
+    view = must(st, view, f"render {tag} after disposal")
+    check(f"[{tag}] GET /model (persisted) publishes question.disposedBy == {DISCARDER} on {k}",
+          q(view, k).get("disposedBy") == DISCARDER and q(view, k).get("adoptedBy") is None, q(view, k))
+    check(f"[{tag}] ...and it reads the ROW, not a constant: as_mgmt carries adoptedBy {ANALYST}, "
+          f"disposedBy null",
+          q(view, "as_mgmt").get("adoptedBy") == ANALYST and q(view, "as_mgmt").get("disposedBy") is None,
+          q(view, "as_mgmt"))
+    check(f"[{tag}] nothing is outstanding, so the confirm below is decided by SoD alone",
+          not (view.get("outstandingRecommendations") or []) and view.get("compositeHeld") is False,
+          view.get("outstandingRecommendations"))
+    st, b = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=DISCARDER)
+    check(f"[{tag}] /confirm by the DISCARDER is 403 (disposer != confirmer), naming them and {k}",
+          st == 403 and DISCARDER in msg(b) and k in msg(b) and "disposed of" in msg(b), f"{st} {msg(b)}")
+    check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the refused confirm",
+          rating_json(ref) == r_before, "")
+    st, conf = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=OFFICER)
+    check(f"[{tag}] a different human confirms (200)",
+          st == 200 and (conf or {}).get("status") == "CONFIRMED" and (conf or {}).get("confirmedBy") == OFFICER,
+          f"{st} {conf}")
+    check(f"[{tag}] ADVISORY INVARIANT: rating byte-identical after the confirm", rating_json(ref) == r_before, "")
+
+
 # ============================================================================ 0. status
 print("== 0. Auto-scoring status, fixtures and map governance")
 st, status = call("GET", "/risk/api/risk/autoscoring/status")
@@ -421,6 +486,9 @@ if not UP:
     st, conf = call("POST", f"/risk/api/risk/{ref}/model/confirm", actor=OFFICER)
     check("...and a second human confirms", st == 200 and (conf or {}).get("status") == "CONFIRMED", f"{st} {conf}")
     check("rating byte-identical after the confirm", rating_json(ref) == r0, "")
+
+    print("\n== OFFLINE b. A DISCARD of a BUILT_IN recommendation binds the discarder (question.disposedBy)")
+    discard_binds_the_discarder("OffDisc", "BUILT_IN")
 
 # ============================================================================ ONLINE
 else:
@@ -616,6 +684,10 @@ else:
           and (r9.get("scoreBreakdown") or {}).get("gradeSource") == "SCORECARD",
           f"{r0.get('finalGrade')}/{r0.get('pd')} -> {r9.get('finalGrade')}/{r9.get('pd')} "
           f"{(r9.get('scoreBreakdown') or {}).get('gradeSource')}")
+
+    # ------------------------------------------------------------------ 9b. disposedBy
+    print("\n== 9b. A DISCARD of an AUTOSCORING recommendation binds the discarder (question.disposedBy)")
+    discard_binds_the_discarder("Delta", "AUTOSCORING")
 
     # ------------------------------------------------------------------ 10. the trail
     print("\n== 10. The trail: truthful attribution, in CPS and in the module")
