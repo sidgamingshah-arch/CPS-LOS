@@ -21,6 +21,14 @@ Proves (with the security assertions explicit):
   4. SECURITY: a token for thread A cannot read/respond to thread B (no IDOR); invalid / withdrawn /
      resolved token -> denied with NO thread data leaked in the body;
   5. the internal /api/queries lane and the legacy single-use external-response path are UNCHANGED.
+  6. THROUGH AN ENFORCED GATEWAY (U5): a second private process — the gateway-service jar on another
+     OS-assigned port, HELIX_AUTH_MODE=ENFORCED, routing /counterparty/** to the private service and
+     every other route to a dead port — proves /auth/mode reports enforced; token-less portal GET and
+     POST pass the gateway (a bogus token gets the portal's own 403/404, never 401; a minted token
+     gets 200, the document upload included); a client X-Actor (and a forged bearer) on a portal call
+     is stripped — the recorded actor is the external party; a token-less NON-portal write is still
+     401; and dot-segment / escaped / path-parameter traversal out of the portal prefix is refused
+     and creates nothing.
 """
 import base64
 import hashlib
@@ -136,8 +144,12 @@ data_dir.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, SERVER_PORT=str(PORT), HELIX_DATA_DIR=str(data_dir),
            # point config-service at a dead port so cross-service reads fail-soft fast (never used)
            CONFIG_SERVICE_URL="http://127.0.0.1:1", WORKFLOW_SERVICE_URL="http://127.0.0.1:1")
-proc = subprocess.Popen(["java", "-jar", str(jar)], env=env,
+# TEST-ONLY OVERRIDE: with config dead the ACTOR_ROLE directory never loads, and a fail-closed cold
+# start would refuse this suite's internal raise/cancel/resolve writes with RBAC_POSTURE_DENY before
+# the portal under test is reached. Pinned explicitly so the suite tests the portal, not the posture.
+proc = subprocess.Popen(["java", "-Dhelix.rbac.fail-closed-default=false", "-jar", str(jar)], env=env,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+gw_proc = None
 
 try:
     up = False
@@ -333,14 +345,162 @@ try:
     st, err = call("GET", f"/api/portal/{token_e}", actor=None, raw=True)
     check("a token spent on the legacy single-use path is denied by the portal too", st in (403, 404), f"HTTP {st}")
 
+    # ============================================================ 6. through an ENFORCED gateway
+    print("== 6. through a private ENFORCED gateway: the portal passes token-less, nothing else does")
+    gw_jar = ROOT / "gateway-service" / "target" / "gateway-service.jar"
+    check("gateway-service jar is built (the private ENFORCED gateway needs it)", gw_jar.exists(), str(gw_jar))
+    if gw_jar.exists():
+        GW_PORT = _free_port()
+        GWB = f"http://127.0.0.1:{GW_PORT}"
+        dead = "http://127.0.0.1:1"
+        # Every route but /counterparty/** points at a dead port, so this gateway can never reach the
+        # shared stack, whatever a request below asks for.
+        gw_env = dict(os.environ, SERVER_PORT=str(GW_PORT), HELIX_AUTH_MODE="ENFORCED",
+                      COUNTERPARTY_SERVICE_URL=BASE,
+                      CONFIG_SERVICE_URL=dead, ORIGINATION_SERVICE_URL=dead, RISK_SERVICE_URL=dead,
+                      DECISION_SERVICE_URL=dead, PORTFOLIO_SERVICE_URL=dead, COPILOT_SERVICE_URL=dead,
+                      LIMIT_SERVICE_URL=dead, WORKFLOW_SERVICE_URL=dead, FINEXTRACT_SERVICE_URL=dead,
+                      AICAM_SERVICE_URL=dead, AUTOSCORING_SERVICE_URL=dead)
+        gw_env.pop("HELIX_SECURITY_MODE", None)   # the HMAC branch, not the oidc/ldap resource server
+        gw_proc = subprocess.Popen(["java", "-jar", str(gw_jar)], env=gw_env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gw_up = False
+        for _ in range(90):
+            try:
+                with urllib.request.urlopen(f"{GWB}/actuator/health", timeout=2) as r:
+                    if r.status == 200:
+                        gw_up = True
+                        break
+            except Exception:
+                time.sleep(1)
+        check("private gateway came up on its own OS-assigned port", gw_up, "health never green")
+        if gw_up:
+            def gw(method, path, body=None, actor=None, bearer=None, raw=False):
+                data = json.dumps(body).encode() if body is not None else None
+                req = urllib.request.Request(GWB + path, data=data, method=method)
+                req.add_header("Content-Type", "application/json")
+                if actor is not None:
+                    req.add_header("X-Actor", actor)
+                if bearer is not None:
+                    req.add_header("Authorization", "Bearer " + bearer)
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        txt = r.read().decode()
+                        return r.status, (txt if raw else (json.loads(txt) if txt else None))
+                except urllib.error.HTTPError as e:
+                    txt = e.read().decode()
+                    if raw:
+                        return e.code, txt
+                    try:
+                        return e.code, json.loads(txt) if txt else None
+                    except Exception:
+                        return e.code, txt
+
+            def created_named(name):
+                st_, rows = call("GET", "/api/counterparties")
+                return [c for c in (rows if st_ == 200 and isinstance(rows, list) else [])
+                        if c.get("legalName") == name]
+
+            st, mode = gw("GET", "/auth/mode")
+            check("GET /auth/mode reports ENFORCED (enforced: true) on the private gateway",
+                  st == 200 and (mode or {}).get("enforced") is True and (mode or {}).get("mode") == "ENFORCED",
+                  f"{st} {mode}")
+            ref_g, token_g = raise_external("EXTERNAL_CUSTOMER", "Gateway portal RFI",
+                                            "Please upload the sanction acceptance.", f"APP-G-{NONCE}")
+            st, gctx = gw("GET", f"/counterparty/api/portal/{token_g}")
+            check("token-less portal GET passes the ENFORCED gateway (200, this thread)",
+                  st == 200 and (gctx or {}).get("reference") == ref_g, f"{st} {gctx}")
+            bogus = "not-a-real-token-gggggggggggggggggggggggg"
+            st, b = gw("GET", f"/counterparty/api/portal/{bogus}", raw=True)
+            check("a bogus token GET reaches the portal and gets ITS answer (403/404/410), never 401",
+                  st in (403, 404, 410), f"HTTP {st} {str(b)[:200]}")
+            st, b = gw("POST", f"/counterparty/api/portal/{bogus}/respond", {"message": "hi"}, raw=True)
+            check("a bogus token POST reaches the portal and gets ITS answer (403/404/410), never 401",
+                  st in (403, 404, 410), f"HTTP {st} {str(b)[:200]}")
+            st, gr = gw("POST", f"/counterparty/api/portal/{token_g}/respond",
+                        {"message": "Sanction acceptance attached."})
+            check("a minted token's token-less POST /respond passes the gateway (200, RESPONDED)",
+                  st == 200 and (gr or {}).get("status") == "RESPONDED", f"{st} {gr}")
+            # Multipart, token-less, through the gateway.
+            raw_g = b"gateway portal upload " + NONCE.encode()
+            boundary = "----helixGwPortalBoundary9x"
+            body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"accept.pdf\"\r\n"
+                    f"Content-Type: application/pdf\r\n\r\n").encode() + raw_g + f"\r\n--{boundary}--\r\n".encode()
+            ureq = urllib.request.Request(f"{GWB}/counterparty/api/portal/{token_g}/documents", data=body,
+                                          method="POST")
+            ureq.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+            try:
+                with urllib.request.urlopen(ureq, timeout=30) as r:
+                    ust, uup = r.status, json.loads(r.read().decode() or "null")
+            except urllib.error.HTTPError as e:
+                ust, uup = e.code, e.read().decode()
+            check("a token-less portal document upload passes the gateway (200, sha matches)",
+                  ust == 200 and isinstance(uup, dict)
+                  and uup.get("sha256") == hashlib.sha256(raw_g).hexdigest(), f"{ust} {uup}")
+
+            # A client identity on a portal call is STRIPPED: an internal X-Actor and a forged bearer
+            # (which on any other path is an immediate 401) — the portal answers, and the trail
+            # records the external party, never the asserted internal user.
+            forged_actor = "credit.head"
+            st, fr = gw("POST", f"/counterparty/api/portal/{token_g}/respond",
+                        {"message": "second note with a forged identity"}, actor=forged_actor,
+                        bearer="forged.not.a.token")
+            check("a forged bearer on a portal call is stripped, not verified (200, never 401)",
+                  st == 200, f"{st} {fr}")
+            st, aud = call("GET", f"/api/audit/subject?type=QueryThread&id={ref_g}")
+            resp_evs = [e for e in (aud if st == 200 and isinstance(aud, list) else [])
+                        if e.get("eventType") == "PORTAL_RESPONSE_RECEIVED"]
+            check("a client X-Actor on a portal call is NOT the recorded actor (the external party is)",
+                  len(resp_evs) >= 2 and all(e.get("actor") != forged_actor for e in resp_evs)
+                  and all(e.get("actorType") == "EXTERNAL" for e in resp_evs),
+                  str([(e.get("actor"), e.get("actorType")) for e in resp_evs]))
+            st, qg = call("GET", f"/api/queries/{ref_g}")
+            msgs = ((qg or {}).get("messages") or []) if st == 200 else []
+            check("...and no thread message is authored by the asserted internal user",
+                  msgs and all(m.get("author") != forged_actor for m in msgs if m.get("inbound") is True)
+                  and sum(1 for m in msgs if m.get("inbound") is True) >= 2,
+                  str([(m.get("author"), m.get("authorType")) for m in msgs]))
+
+            # Every OTHER token-less write is still 401.
+            nm = f"Gateway Tokenless {NONCE} Ltd"
+            cp_req = {"legalName": nm, "legalForm": "PRIVATE_LTD", "registrationNo": f"GWT{NONCE}",
+                      "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING",
+                      "country": "IN", "listedEntity": False, "regulatedFi": False, "pep": False,
+                      "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False}
+            st, b = gw("POST", "/counterparty/api/counterparties", cp_req, actor="rm.user", raw=True)
+            check("a token-less NON-portal write is still 401 under ENFORCED", st == 401, f"HTTP {st} {b[:200]}")
+            st, b = gw("POST", f"/counterparty/api/queries", {"channel": "INTERNAL"}, actor="rm.user", raw=True)
+            check("...including a write on the same service's other helix-common surface (/api/queries)",
+                  st == 401, f"HTTP {st} {b[:200]}")
+            # Traversal OUT of the portal prefix: refused, never forwarded token-less.
+            for label, path in (("../", "/counterparty/api/portal/../../api/counterparties"),
+                                ("..;/", "/counterparty/api/portal/..;/..;/api/counterparties"),
+                                ("%2e%2e/", "/counterparty/api/portal/%2e%2e/%2e%2e/api/counterparties")):
+                tn = f"Gateway Traversal {label} {NONCE} Ltd"
+                st, b = gw("POST", path, dict(cp_req, legalName=tn, registrationNo=f"GWX{NONCE}"),
+                           actor="rm.user", raw=True)
+                check(f"a token-less POST traversing out of the portal ({label}) is refused (400/401/404)",
+                      st in (400, 401, 404), f"HTTP {st} {str(b)[:200]}")
+                check(f"...and it created nothing ({label})", created_named(tn) == [], str(created_named(tn)))
+            check("...and the plain token-less write above created nothing either", created_named(nm) == [],
+                  str(created_named(nm)))
+            # The traversal check is not 'refuse everything under the prefix': the same token-scoped
+            # read still passes after them.
+            st, again = gw("GET", f"/counterparty/api/portal/{token_g}")
+            check("the legitimate portal read still passes after the refused traversals",
+                  st == 200 and (again or {}).get("reference") == ref_g, f"{st}")
+
 except SystemExit:
     raise
 finally:
-    proc.send_signal(signal.SIGTERM)
-    try:
-        proc.wait(timeout=20)
-    except Exception:
-        proc.kill()
+    for pr in (gw_proc, proc):
+        if pr is None:
+            continue
+        pr.send_signal(signal.SIGTERM)
+        try:
+            pr.wait(timeout=20)
+        except Exception:
+            pr.kill()
 
 print(f"\ncustomer-portal e2e: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

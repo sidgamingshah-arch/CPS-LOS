@@ -616,12 +616,15 @@ public class ProjectionDepthService {
                 "Group membership is read from Counterparty.groupId / CounterpartyGroup — the same source "
                         + "decision-service's group decisioning and portfolio-service's roll-up read. "
                         + "risk-service stores no parent field.",
-                "Money lines are summed; a line whose formula references ANOTHER line — in any of the "
-                        + "grammar's three reference forms, <LINE>, prev_<LINE> or base_<LINE> — is "
-                        + "RE-DERIVED from the consolidated grid, because summing a ratio is meaningless "
-                        + "(three members at DSCR 1.5 are not DSCR 4.5). So is a line that references no "
-                        + "line at all, which would otherwise sum a driver-valued margin three times. "
-                        + "Which is which is read from each formula's own identifier set.",
+                "A line is SUMMED across members when its declared seed — seedFrom, else its own key — "
+                        + "is a canonical-chart line, every one of which is a quantity of money: the "
+                        + "aggregate of a money line IS the sum of the members' own values, whatever the "
+                        + "formula (a MAX floor, a cap, a tax computed per entity — no group relief is "
+                        + "performed). Every other line declares no money nature and is RE-DERIVED once on "
+                        + "the consolidated grid with the template's own formula, because summing a ratio "
+                        + "is meaningless (three members at DSCR 1.5 are not DSCR 4.5). Which is which is "
+                        + "read from each line's declared seed, never from a hand-maintained list and never "
+                        + "from the shape of its formula.",
                 "Base-year values are the members' reported actuals, summed as reported.",
                 "Projected years apply ONE driver set — driverBasis names whose — because the "
                         + "re-derived lines must be evaluated against a single set of assumptions; a "
@@ -726,23 +729,38 @@ public class ProjectionDepthService {
             }
         }
 
-        // ---- (3) the money / ratio split, read from each formula's own identifier set.
-        Set<String> lineKeys = new LinkedHashSet<>();
-        for (Line l : t.lines()) lineKeys.add(l.key());
+        // ---- (3) the money / ratio split, read from each line's declared SEED (see summable).
         Set<String> rederived = new LinkedHashSet<>();
         List<String> summed = new ArrayList<>();
         for (Line l : t.lines()) {
             FormulaEvaluator.Analysis a = FormulaEvaluator.analyse(l.formula());
             if (!a.ok()) {
-                // The identifier set is only complete for a formula that parses. Guessing the split
-                // would be guessing whether to sum a ratio, so refuse and name the line.
+                // Kept in force. A re-derived line is evaluated on the aggregate, and the base-year
+                // check below reads which bases a formula consumes from its identifier set — which is
+                // only complete for a formula that parses. Guessing either would be guessing whether a
+                // ratio is summed, so refuse and name the line.
                 throw ApiException.conflict(("Projection template '%s' line '%s' does not parse (%s), so "
-                        + "whether it is a money line or a derived ratio cannot be read from its own "
-                        + "identifiers — a consolidation cannot guess that")
+                        + "it can be neither evaluated on the consolidated grid nor checked for the bases "
+                        + "it reads — a consolidation cannot guess that")
                         .formatted(t.templateKey(), l.key(), a.error()));
             }
-            if (summable(l, a.identifiers(), lineKeys)) summed.add(l.key());
+            if (summable(l)) summed.add(l.key());
             else rederived.add(l.key());
+        }
+        if (!rederived.isEmpty() && memberGrids.size() > 1) {
+            // THE KNOWN LIMIT, SAID WHERE THE FIGURE IS READ. A line with no declared money nature is
+            // evaluated once on the aggregate. For a ratio that is the only right answer; for a line
+            // linear in the summed lines it equals the member sum anyway; for an UNDECLARED money
+            // line with a non-linear formula (a MAX floor on a fee) it is NOT the member sum, and
+            // nothing in the grammar lets this method tell that line from a ratio. So every such
+            // line is named here, with the one-field remedy, rather than left for a reader to
+            // discover by adding up the members' screens.
+            notes.add("Evaluated ONCE on the consolidated grid, not summed: " + rederived + ". None of "
+                    + "these declares a canonical money seed. That is the right answer for a ratio, and "
+                    + "it equals the member sum for any line linear in the summed lines; for a MONEY line "
+                    + "with a non-linear formula (MAX/MIN/IF/ROUND — a floor or a cap) it is NOT the sum "
+                    + "of the members' own values. If one of these is money, declare its seedFrom as the "
+                    + "canonical money line it is, and it will be summed.");
         }
 
         // Summed as REPORTED, not rounded. ProjectionService.compute seeds prev from the raw base
@@ -765,8 +783,8 @@ public class ProjectionDepthService {
             Set<String> consumed = new LinkedHashSet<>();
             for (Line l : t.lines()) {
                 for (String id : FormulaEvaluator.analyse(l.formula()).identifiers()) {
-                    if (id.startsWith("prev_")) consumed.add(id.substring(5));
-                    else if (id.startsWith("base_")) consumed.add(id.substring(5));
+                    if (id.startsWith(PREV_PREFIX)) consumed.add(id.substring(PREV_PREFIX.length()));
+                    else if (id.startsWith(BASE_PREFIX)) consumed.add(id.substring(BASE_PREFIX.length()));
                 }
             }
             for (Line l : t.lines()) {
@@ -866,86 +884,62 @@ public class ProjectionDepthService {
     private static final String BASE_PREFIX = "base_";
 
     /**
-     * The LINE a formula identifier refers to, whichever of the grammar's three inter-line forms it
-     * was authored in: {@code <LINE>} (this projected year), {@code prev_<LINE>} (the prior
-     * projected year) and {@code base_<LINE>} (the base-year actual). Returns null for an
-     * identifier that names no line at all — a driver key, or a prefixed name with no matching
-     * line.
+     * Whether a line is SUMMED across members: exactly when its declared SEED — {@code seedFrom},
+     * else its own key ({@link #seedOf}) — is a canonical-chart line. Every canonical line is a
+     * quantity of money, so the seed is the line's declaration of NATURE, and nature is the only
+     * thing that decides how a figure aggregates.
      *
-     * <p>{@link FormulaEvaluator#analyse} collects identifiers as RAW tokens, so {@code prev_CFO}
-     * arrives here spelled {@code prev_CFO} and matches no bare line key. Intersecting the raw set
-     * with the bare keys therefore read only ONE of the three forms the grammar defines — and
-     * config-service's own authoring gate actively steers authors into one of the two it missed
-     * ("move it above, or reference 'prev_&lt;ref&gt;' for the prior year",
-     * {@code TemplateFormulaValidator}). A governed template that declares DSCR before CFO is told
-     * to write {@code prev_CFO / prev_DEBT_SERVICE}, which then read as referencing no line, was
-     * classified a money line, and was SUMMED across members: three members at DSCR 1.5
-     * consolidating to 4.5, the precise arithmetic this split exists to forbid.</p>
+     * <h4>Why the seed and not the formula</h4>
+     * <p>For an extensive (money) line, the aggregate of the per-entity values IS the group figure —
+     * by definition of an un-eliminated aggregation, whatever the formula looks like. Re-deriving a
+     * money line on the aggregate is right only when the formula happens to be linear in what it
+     * reads. This method used to decide by shape instead ("references another line, in any of the
+     * three reference forms, therefore re-derive"), which was correct for ratios and WRONG for every
+     * non-linear money formula, in the non-conservative direction:</p>
+     * <ul>
+     *   <li>{@code INTEREST = MAX(prev_DEBT * interest_rate, min_interest)} seeded from
+     *       {@code INTEREST_EXPENSE}. Members at prev_DEBT 10 / 5 / 2.5, rate 0.09, floor 1.0: each
+     *       member pays its floor or more, so the group pays 1.0 + 1.0 + 1.0 = 3.0. Re-derived on the
+     *       aggregate it is MAX(1.575, 1.0) = 1.575 — interest understated, debt service understated,
+     *       DSCR OVERSTATED. Now SUMMED.</li>
+     *   <li>{@code TAX = (EBITDA - INTEREST) * tax_rate} (key {@code TAX}, a canonical line). Each
+     *       entity pays its own tax; re-deriving it on the aggregate is group relief, which
+     *       {@link #CONSOLIDATION_BASIS} says this aggregation does not perform. SUMMED.</li>
+     *   <li>{@code REVENUE = prev_REVENUE * (1 + revenue_growth)} — a self-recurrence seeded from a
+     *       canonical line. SUMMED, as it always was.</li>
+     * </ul>
+     *
+     * <h4>What is re-derived</h4>
+     * <p>Every line whose seed is NOT canonical: it has no declared money nature, and the only safe
+     * aggregation for an undeclared figure is to evaluate it once on the consolidated grid, because
+     * summing a ratio is a credit-consequential fabrication (three members at DSCR 1.5 are not
+     * DSCR 4.5). That covers each shape a ratio can be authored in — {@code DSCR = CFO / DEBT_SERVICE},
+     * {@code LAGGED_DSCR = prev_CFO / prev_DEBT_SERVICE} (the form config's authoring gate
+     * recommends), {@code MARGIN = base_EBITDA / base_REVENUE}, a driver-valued
+     * {@code EBITDA_MARGIN = ebitda_margin}, and a self-referencing ratio
+     * ({@code DSCR = prev_DSCR * 1.02}, or {@code CAPACITY_UTIL_PCT = prev_CAPACITY_UTIL_PCT} seeded
+     * from an intensive spread cell) that a shape test could never tell from a money recurrence.</p>
+     *
+     * <h4>The limit, which is disclosed rather than hidden</h4>
+     * <p>An UNDECLARED money line with a non-linear formula — a fee with a floor authored without a
+     * {@code seedFrom} — is still evaluated once on the aggregate, and that is not its member sum.
+     * The grammar gives this method nothing that tells such a line from a ratio, so it does not
+     * guess: {@code consolidated} names every re-derived line in {@code methodologyNotes}, with the
+     * remedy (declare the canonical money seed).</p>
+     *
+     * <p>A literal-only or driver-only line follows its seed like every other: {@code CAPEX = 5000000}
+     * is a per-entity money amount and sums to N times it, exactly as the members' own grids say;
+     * {@code FEES_PCT = 0.01} is undeclared and is reported once.</p>
      */
-    private static String referencedLine(String identifier, Set<String> lineKeys) {
-        if (identifier == null) return null;
-        if (lineKeys.contains(identifier)) return identifier;
-        for (String prefix : List.of(PREV_PREFIX, BASE_PREFIX)) {
-            if (identifier.startsWith(prefix)) {
-                String bare = identifier.substring(prefix.length());
-                if (lineKeys.contains(bare)) return bare;
-            }
-        }
-        return null;
+    private static boolean summable(Line l) {
+        return CanonicalChart.isCanonicalLine(seedOf(l));
     }
 
     /**
-     * Whether a line may be SUMMED across members, read from its own formula.
-     *
-     * <p>A line is summable only when it is EXTENSIVE — a quantity of money that genuinely adds up
-     * across entities. The test, over the formula's identifiers normalised through
-     * {@link #referencedLine}: it must reference at least one line, and every line it references
-     * must be ITSELF.</p>
-     *
-     * <ul>
-     *   <li>{@code REVENUE = prev_REVENUE * (1 + revenue_growth)} — a self-recurrence scaled by
-     *       drivers. Extensive: SUMMED.</li>
-     *   <li>{@code INTEREST = prev_DEBT * interest_rate} — references ANOTHER line, so its
-     *       consolidated value is re-derived from the consolidated debt rather than added up. With
-     *       one driver set that is the same number; with a formula that is not linear in that other
-     *       line it is not, and re-deriving is the answer that stays right.</li>
-     *   <li>{@code DSCR = CFO / DEBT_SERVICE}, {@code LAGGED_DSCR = prev_CFO / prev_DEBT_SERVICE},
-     *       {@code MARGIN = base_EBITDA / base_REVENUE} — all RE-DERIVED, in every reference form.
-     *       The middle one is the blocker this rule was rewritten for.</li>
-     *   <li>{@code EBITDA_MARGIN = ebitda_margin} — references NO line. An intensive figure lifted
-     *       straight from a driver would have summed to three times the margin, so a line with no
-     *       line reference at all is re-derived too (re-derivation reproduces the driver).</li>
-     * </ul>
-     *
-     * <p>A literal-only line ({@code FEES = 5000000}) lands in the same branch and is re-derived,
-     * i.e. reported once rather than once per member. That is a deliberate choice between two
-     * unknowables: a flat per-entity money constant and an intensive constant are the same formula,
-     * and an understated money line is a conservative error where an inflated ratio is a
-     * credit-consequential fabrication.</p>
-     *
-     * <p><b>The nature IS declared — by the seed.</b> A self-recurrence alone cannot tell money
-     * from a self-referencing ratio ({@code DSCR = prev_DSCR * 1.02}, or
-     * {@code CAPACITY_UTIL_PCT = prev_CAPACITY_UTIL_PCT} seeded from the shipped fin-mfg cell, would
-     * sum to N times the figure). An earlier note here said separating them needed a nature field
-     * the grammar lacks; that was false — a line's {@code seedFrom} (falling back to its key) names
-     * the spread line it starts from, and every canonical-chart line is a quantity of money. So a
-     * self-recurrence is summed only when its seed is a canonical line; otherwise it is re-derived.</p>
+     * The spread line a template line starts from: its {@code seedFrom}, else its own key. Read by
+     * BOTH halves of the consolidation — the year-loop split ({@link #summable}) and the base-year
+     * aggregation — so the base year and the projected years can never classify one line two ways.
      */
-    private static boolean summable(Line l, Set<String> identifiers, Set<String> lineKeys) {
-        if (!CanonicalChart.isCanonicalLine(seedOf(l))) {
-            return false;   // no declared money nature -> never summed
-        }
-        boolean referencesALine = false;
-        for (String id : identifiers) {
-            String ref = referencedLine(id, lineKeys);
-            if (ref == null) continue;
-            referencesALine = true;
-            if (!ref.equals(l.key())) return false;   // references another line -> re-derive
-        }
-        return referencesALine;
-    }
-
-    /** The spread line a template line starts from: its {@code seedFrom}, else its own key. */
     private static String seedOf(Line l) {
         return l.seedFrom() == null || l.seedFrom().isBlank() ? l.key() : l.seedFrom();
     }

@@ -26,11 +26,15 @@ R2-A (projections depth) additionally proves:
     base grid exactly; deltas apply to the analyst's EFFECTIVE drivers; the debt
     path is identical across scenarios because amortisation/tax are not flexed.
   * GROUP CONSOLIDATION — named UN_ELIMINATED_AGGREGATION with
-    intercompanyEliminated false; money lines summed and ratio lines RE-DERIVED,
-    with the split read from each formula's identifiers in ALL THREE of the
-    grammar's reference forms (<LINE>, prev_<LINE>, base_<LINE>) — a ratio
-    authored over prev_ lines must not be summed; the FULL partition is pinned,
-    not a membership test; a solo consolidation reproduces the solo grid
+    intercompanyEliminated false; a line is SUMMED iff its declared seed
+    (seedFrom, else its key) is a canonical-chart money line, whatever its
+    formula — a MAX-floored interest line is the members' own interest added up
+    (11e, the discriminating fixture where member sum != re-derived-on-
+    aggregate); every other line is RE-DERIVED once on the consolidated grid
+    and NAMED in methodologyNotes — a ratio in any of the grammar's three
+    reference forms (<LINE>, prev_<LINE>, base_<LINE>) is never summed; the
+    FULL partition is pinned, not a membership test; a solo consolidation
+    reproduces the solo grid
     byte-for-byte; an obligor with no financials, or with an UNCONFIRMED spread,
     is REFUSED rather than returned as an empty or draft-built grid labelled
     CONSOLIDATED (and a real foreign-currency sibling is still excluded, so every
@@ -780,12 +784,28 @@ check("the ratio is RE-DERIVED from the consolidated grid with the template's ow
 # in this section too, because the shipped template's lines are linear in the summed inputs and all
 # three fixture members are uniform scalings of one base. Pinning the full partition of proj-corp-v1
 # is what a hand-maintained ratio list cannot reproduce.
-check("the money/ratio split is the FULL partition of the template's lines, read from the formulas",
-      set(cons["summedLines"]) == {"REVENUE", "DEBT"}
-      and set(cons["rederivedLines"]) == {"EBITDA", "INTEREST", "TAX", "PAT", "CAPEX", "CFO",
-                                          "DEBT_SERVICE", "DSCR"},
+#
+# REBASED for the seed rule (MAJORS U4). A line is summed iff its declared seed — seedFrom, else its
+# key — is a canonical-chart money line. proj-corp-v1's EBITDA/TAX/PAT/CAPEX/CFO/DEBT_SERVICE all
+# key or seed onto canonical lines, so they are now SUMMED (each entity's own tax, its own debt
+# service — no group relief). INTEREST declares no seed and its key is not canonical, so it is
+# re-derived; its formula is linear in DEBT, so that equals the member sum (asserted below). DSCR is
+# a ratio and stays re-derived. Section 11e is the fixture where the two rules give different numbers.
+check("the money/ratio split is the FULL partition of the template's lines, read from the seeds",
+      set(cons["summedLines"]) == {"REVENUE", "EBITDA", "DEBT", "TAX", "PAT", "CAPEX", "CFO",
+                                   "DEBT_SERVICE"}
+      and set(cons["rederivedLines"]) == {"INTEREST", "DSCR"},
       f"summed={sorted(cons.get('summedLines') or [])} "
       f"rederived={sorted(cons.get('rederivedLines') or [])}")
+sum_int = sum(g[0]["values"]["INTEREST"] for g in member_grids)
+check("the undeclared INTEREST line is re-derived, and being linear in DEBT it equals the member sum",
+      sum_int > 0 and abs(y1["INTEREST"] - sum_int) < 1.0,
+      f"consolidated {y1.get('INTEREST')} vs member sum {sum_int}")
+rederived_note = [n for n in cons["methodologyNotes"] if n.startswith("Evaluated ONCE")]
+check("every re-derived line is NAMED in methodologyNotes with the one-field remedy (seedFrom)",
+      len(rederived_note) == 1 and "INTEREST" in rederived_note[0] and "DSCR" in rederived_note[0]
+      and "seedFrom" in rederived_note[0],
+      str(rederived_note))
 check("every template line is classified exactly once (no line falls through either list)",
       len(cons["summedLines"]) + len(cons["rederivedLines"]) == 10
       and not (set(cons["summedLines"]) & set(cons["rederivedLines"])),
@@ -866,10 +886,13 @@ check("a ratio authored over prev_ lines is classified RE-DERIVED",
       and "LAGGED_DSCR" not in lag_cons["summedLines"],
       f"summed={sorted(lag_cons.get('summedLines') or [])} "
       f"rederived={sorted(lag_cons.get('rederivedLines') or [])}")
-check("the whole partition is read from the formulas in ALL THREE reference forms",
-      set(lag_cons["summedLines"]) == {"REVENUE", "DEBT"}
+# REBASED for the seed rule: EBITDA (seedFrom EBITDA) and DEBT_SERVICE (a canonical key) are money
+# and SUM; the three ratio shapes and DSCR declare no canonical seed, whatever reference form they
+# are written in, and are re-derived.
+check("the whole partition is read from the seeds, and no ratio form sums",
+      set(lag_cons["summedLines"]) == {"REVENUE", "EBITDA", "DEBT", "DEBT_SERVICE"}
       and set(lag_cons["rederivedLines"]) == {"LAGGED_DSCR", "BASE_MARGIN", "MARGIN_ASSUMED",
-                                              "EBITDA", "DEBT_SERVICE", "DSCR"},
+                                              "DSCR"},
       f"summed={sorted(lag_cons.get('summedLines') or [])} "
       f"rederived={sorted(lag_cons.get('rederivedLines') or [])}")
 
@@ -917,10 +940,10 @@ check("a line whose value IS a driver is RE-DERIVED, not summed to three times t
               - sum(g[0]["values"]["MARGIN_ASSUMED"] for g in lag_member_grids)) > 0.1,
       f"consolidated {lag_y1.get('MARGIN_ASSUMED')} vs member {lag_assumed}")
 
-# THE OTHER DIRECTION. Normalising the prefixes must not turn every line into a re-derived one: the
-# money lines still SUM, and a bare same-year ratio is still re-derived as it always was.
+# THE OTHER DIRECTION. Re-deriving every ratio form must not turn every line into a re-derived one:
+# the money lines still SUM, and a bare same-year ratio is still re-derived as it always was.
 lag_rev_summed = sum(g[0]["values"]["REVENUE"] for g in lag_member_grids)
-check("money lines still SUM after the prefix normalisation (it is not 're-derive everything')",
+check("money lines still SUM beside the re-derived ratios (it is not 're-derive everything')",
       abs(lag_y1["REVENUE"] - lag_rev_summed) < 1.0,
       f"{lag_y1.get('REVENUE')} vs {lag_rev_summed}")
 lag_y1_ds = lag_y1.get("DEBT_SERVICE") or 0.0
@@ -1048,6 +1071,170 @@ check("the consolidated money line is the members' bases projected on the APPLIE
 check("and it is NOT the sum of the members' own grids — the difference the disclosure is about",
       drv_own_sum > 0 and abs(drv_y1["REVENUE"] - drv_own_sum) > 1.0,
       f"consolidated {drv_y1.get('REVENUE')} vs sum of member grids {drv_own_sum}")
+
+
+print("\n== 11e. MAJORS U4: a money line SUMS by its declared seed, whatever its formula ==")
+# THE DISCRIMINATING FIXTURE THE SUMMING BRANCH NEVER HAD. Every fixture above is a uniform scaling
+# of one base with formulas linear in what they read, so "sum the members" and "re-derive on the
+# aggregate" are the same number and no assertion could tell the rules apart. Here they differ:
+#
+#   INTEREST        = MAX(prev_DEBT * interest_rate, min_interest), seedFrom INTEREST_EXPENSE
+#                     member debt 1.7e9 / 0.85e9 / 0.425e9, rate 0.09, floor 1.0e8
+#                     -> members pay 153e6 + 100e6 + 100e6 = 353e6 (the floor binds for two)
+#                     -> re-derived on the aggregate: MAX(2.975e9 * 0.09, 1e8) = 267.75e6
+#                     The old shape rule re-derived it (it references another line): interest
+#                     understated by 85e6, debt service understated, DSCR OVERSTATED.
+#   ARRANGEMENT_FEE = MAX(prev_DEBT * fee_rate, fee_floor), NO seedFrom, non-canonical key
+#                     -> undeclared, so re-derived (29.75e6, not the member sum 37e6) and NAMED in
+#                     methodologyNotes with the remedy — the disclosed limit of the grammar.
+#   DEBT_SERVICE    = INTEREST + prev_DEBT * amortisation_pct (canonical key) -> summed
+#   DSCR            = EBITDA / DEBT_SERVICE -> a ratio, re-derived, never summed.
+FLR_SECTOR = f"PRJFLR{STAMP}"
+flr_key = f"proj-flr-{STAMP}"
+FLR_RATE, FLR_FLOOR, FEE_RATE, FEE_FLOOR, AMORT = 0.09, 1.0e8, 0.01, 1.0e7, 0.15
+author_master("PROJECTION_TEMPLATE", flr_key, {
+    "templateKey": flr_key, "displayName": f"11e floored-interest template {flr_key}",
+    "selector": {"sector": FLR_SECTOR}, "horizonYears": 3,
+    "drivers": [
+        {"key": "revenue_growth", "label": "Growth", "defaultValue": 0.08},
+        {"key": "ebitda_margin", "label": "EBITDA margin", "defaultValue": 0.18},
+        {"key": "amortisation_pct", "label": "Amortisation", "defaultValue": AMORT},
+        {"key": "interest_rate", "label": "Interest rate", "defaultValue": FLR_RATE},
+        {"key": "min_interest", "label": "Minimum interest (floor)", "defaultValue": FLR_FLOOR},
+        {"key": "fee_rate", "label": "Arrangement fee rate", "defaultValue": FEE_RATE},
+        {"key": "fee_floor", "label": "Arrangement fee floor", "defaultValue": FEE_FLOOR},
+    ],
+    "lines": [
+        {"key": "REVENUE", "label": "Revenue", "formula": "prev_REVENUE * (1 + revenue_growth)",
+         "seedFrom": "REVENUE"},
+        {"key": "EBITDA", "label": "EBITDA", "formula": "REVENUE * ebitda_margin",
+         "seedFrom": "EBITDA"},
+        {"key": "DEBT", "label": "Debt", "formula": "prev_DEBT * (1 - amortisation_pct)",
+         "seedFrom": "TOTAL_DEBT"},
+        {"key": "INTEREST", "label": "Interest (floored)",
+         "formula": "MAX(prev_DEBT * interest_rate, min_interest)", "seedFrom": "INTEREST_EXPENSE"},
+        {"key": "ARRANGEMENT_FEE", "label": "Arrangement fee (floored, undeclared)",
+         "formula": "MAX(prev_DEBT * fee_rate, fee_floor)"},
+        {"key": "DEBT_SERVICE", "label": "Debt service",
+         "formula": "INTEREST + prev_DEBT * amortisation_pct"},
+        {"key": "DSCR", "label": "DSCR", "formula": "EBITDA / DEBT_SERVICE"},
+    ],
+}, "floored-interest template")
+st, flr_grp = call("POST", "/counterparty/api/initiation/groups",
+                   {"name": f"Projection Group FLR {STAMP}", "groupRmId": "rm.group",
+                    "country": "IN", "multiCountry": False}, actor="rm.user")
+flr_grp = must(st, flr_grp, "group FLR")
+flr_sub_cp, flr_sub = group_member("FLRS", flr_grp["id"], revenue_factor=1.0, sector=FLR_SECTOR,
+                                   rate=True)
+flr_s1_cp, flr_s1 = group_member("FLRA", flr_grp["id"], revenue_factor=0.5, sector=FLR_SECTOR)
+flr_s2_cp, flr_s2 = group_member("FLRB", flr_grp["id"], revenue_factor=0.25, sector=FLR_SECTOR)
+# The subject is rated (group_member rate=True), then capital and pricing are run, so the invariant
+# below compares a real grade, PD, LGD, rate and RAROC — not two nulls.
+# Not must(): a failure here is reported by the non-vacuity check below rather than aborting the
+# sections after this one.
+st_cap, _ = call("POST", f"/risk/api/risk/{flr_sub}/capital", actor="credit.ops")
+st_prc, _ = call("POST", f"/risk/api/risk/{flr_sub}/pricing", actor="rm.user")
+
+
+def risk_of_record(ref):
+    """The authoritative rating and pricing of record, read from GET /risk/api/risk/{ref} (the
+    summary endpoint — there is no /summary sub-path). Returns (status, rating, pricing)."""
+    st_, body = call("GET", f"/risk/api/risk/{ref}")
+    body = body if isinstance(body, dict) else {}
+    return st_, body.get("rating"), body.get("pricing")
+
+
+st_b, rat_b, pr_b = risk_of_record(flr_sub)
+check("non-vacuity: the subject has a rating AND a pricing of record before the consolidation",
+      st_b == 200 and rat_b is not None and pr_b is not None
+      and rat_b.get("finalGrade") is not None and pr_b.get("recommendedRate") is not None,
+      f"HTTP {st_b} rating={bool(rat_b)} pricing={bool(pr_b)} (capital {st_cap}, pricing {st_prc})")
+st, flr = call("GET", f"/risk/api/risk/{flr_sub}/projection/consolidated")
+flr = must(st, flr, "consolidated over the floored-interest template")
+check("the per-run floored template resolved and all three members are included",
+      flr["templateKey"] == flr_key and flr["includedCount"] == 3,
+      f"{flr.get('templateKey')} inc={flr.get('includedCount')}")
+check("the partition: canonical-seeded lines SUM (INTEREST included); the undeclared fee and the "
+      "ratio are re-derived",
+      set(flr["summedLines"]) == {"REVENUE", "EBITDA", "DEBT", "INTEREST", "DEBT_SERVICE"}
+      and set(flr["rederivedLines"]) == {"ARRANGEMENT_FEE", "DSCR"},
+      f"summed={sorted(flr.get('summedLines') or [])} "
+      f"rederived={sorted(flr.get('rederivedLines') or [])}")
+
+flr_grids = []
+for mref in (flr_sub, flr_s1, flr_s2):
+    st, mv = call("GET", f"/risk/api/risk/{mref}/projection")
+    flr_grids.append(must(st, mv, f"member projection {mref}")["years"])
+fy1 = flr["years"][0]["values"]
+cons_base_debt = flr["baseYear"].get("DEBT") or 0.0
+int_member_sum = sum(g[0]["values"]["INTEREST"] for g in flr_grids)
+int_rederived = max(cons_base_debt * FLR_RATE, FLR_FLOOR)
+# Non-vacuity: the floor really binds for some members and not others, so the two candidate answers
+# are far apart. Without this the assertion below could pass on a fixture where they coincide.
+floored = [g[0]["values"]["INTEREST"] for g in flr_grids]
+check("non-vacuity: the floor binds for two members and not the third, so member sum != re-derived",
+      cons_base_debt > 0
+      and floored[0] > FLR_FLOOR + 1.0
+      and sum(1 for v in floored if abs(v - FLR_FLOOR) < 1.0) == 2
+      and abs(int_member_sum - int_rederived) > 1e7,
+      f"members={floored} sum={int_member_sum} re-derived-on-aggregate={int_rederived}")
+check("THE FIX: the floored money line is the SUM of the members' own interest",
+      abs(fy1["INTEREST"] - int_member_sum) < 1.0,
+      f"consolidated {fy1.get('INTEREST')} vs member sum {int_member_sum}")
+check("...and NOT the aggregate re-derivation the shape rule produced (understated interest)",
+      abs(fy1["INTEREST"] - int_rederived) > 1e7,
+      f"consolidated {fy1.get('INTEREST')} vs re-derived {int_rederived}")
+ds_member_sum = sum(g[0]["values"]["DEBT_SERVICE"] for g in flr_grids)
+check("debt service is the members' own debt service added up (it carries the floored interest)",
+      abs(fy1["DEBT_SERVICE"] - ds_member_sum) < 1.0,
+      f"consolidated {fy1.get('DEBT_SERVICE')} vs member sum {ds_member_sum}")
+# Every projected year, not only year 1: the summed branch must hold through the recurrence.
+check("the floored line is the member sum in EVERY projected year",
+      all(abs(flr["years"][i]["values"]["INTEREST"]
+              - sum(g[i]["values"]["INTEREST"] for g in flr_grids)) < 1.0
+          for i in range(len(flr["years"]))),
+      str([y["values"].get("INTEREST") for y in flr["years"]]))
+
+fee_member_sum = sum(g[0]["values"]["ARRANGEMENT_FEE"] for g in flr_grids)
+fee_rederived = max(cons_base_debt * FEE_RATE, FEE_FLOOR)
+check("an UNDECLARED money line is re-derived on the aggregate (the disclosed limit), not summed",
+      abs(fy1["ARRANGEMENT_FEE"] - fee_rederived) < 1.0
+      and abs(fy1["ARRANGEMENT_FEE"] - fee_member_sum) > 1e6,
+      f"consolidated {fy1.get('ARRANGEMENT_FEE')} vs re-derived {fee_rederived} "
+      f"vs member sum {fee_member_sum}")
+flr_note = [n for n in flr["methodologyNotes"] if n.startswith("Evaluated ONCE")]
+check("...and it is NAMED in methodologyNotes, with the remedy (declare seedFrom), the summed "
+      "INTEREST is not",
+      len(flr_note) == 1 and "ARRANGEMENT_FEE" in flr_note[0] and "seedFrom" in flr_note[0]
+      and "INTEREST" not in flr_note[0],
+      str(flr_note))
+
+flr_dscr_sum = sum(g[0]["values"]["DSCR"] for g in flr_grids)
+fy1_ds = fy1.get("DEBT_SERVICE") or 0.0
+check("a RATIO is still re-derived (DSCR not summed): EBITDA / DEBT_SERVICE on the consolidated grid",
+      fy1_ds > 0
+      and abs(fy1["DSCR"] - fy1["EBITDA"] / fy1_ds) < 0.02
+      and abs(fy1["DSCR"] - flr_dscr_sum) > 0.5,
+      f"DSCR {fy1.get('DSCR')} vs {fy1.get('EBITDA')}/{fy1_ds} vs summed {flr_dscr_sum}")
+
+# ADVISORY INVARIANT: the consolidation writes no authoritative figure. Read from the summary of
+# record, compared whole (rating and pricing JSON) and field by field.
+st_a, rat_a, pr_a = risk_of_record(flr_sub)
+check("ADVISORY INVARIANT: the subject's rating of record is byte-identical after the consolidation",
+      st_a == 200 and rat_a is not None
+      and json.dumps(rat_a, sort_keys=True) == json.dumps(rat_b, sort_keys=True)
+      and all(rat_a.get(k) == rat_b.get(k) for k in ("finalGrade", "pd", "lgd")),
+      f"{(rat_b or {}).get('finalGrade')}/{(rat_b or {}).get('pd')} -> "
+      f"{(rat_a or {}).get('finalGrade')}/{(rat_a or {}).get('pd')}")
+check("ADVISORY INVARIANT: the subject's pricing of record is byte-identical after the consolidation",
+      st_a == 200 and pr_a is not None
+      and json.dumps(pr_a, sort_keys=True) == json.dumps(pr_b, sort_keys=True)
+      and all(pr_a.get(k) == pr_b.get(k) for k in ("recommendedRate", "raroc")),
+      f"{(pr_b or {}).get('recommendedRate')}/{(pr_b or {}).get('raroc')} -> "
+      f"{(pr_a or {}).get('recommendedRate')}/{(pr_a or {}).get('raroc')}")
+check("the consolidation reports the subject's grade of record as its authoritativeGrade",
+      flr["authoritativeGrade"] == (rat_b or {}).get("finalGrade") and flr["advisory"] is True,
+      f"{flr.get('authoritativeGrade')} vs {(rat_b or {}).get('finalGrade')}")
 
 
 print("\n== 12. A SOLO consolidation reproduces the solo grid byte-for-byte ==")

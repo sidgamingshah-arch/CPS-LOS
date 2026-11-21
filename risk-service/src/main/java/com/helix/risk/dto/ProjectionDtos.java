@@ -164,12 +164,15 @@ public class ProjectionDtos {
      * let a reader assume a true consolidation they are not getting.</p>
      *
      * <p>{@code status} is {@code SOLO} (the obligor is tagged to no group — a fact, not a
-     * failure), {@code CONSOLIDATED}, or one of the refusals. Money lines are SUMMED; lines whose
-     * formula references another line are RE-DERIVED from the consolidated grid, because summing a
-     * ratio is meaningless (three members at DSCR 1.5 do not consolidate to 4.5). Which is which is
-     * read from each formula's own identifier set, not from a hand-maintained list that would drift
-     * away from the template — and from ALL THREE of the grammar's inter-line reference forms
-     * ({@code <LINE>}, {@code prev_<LINE>}, {@code base_<LINE>}), not just the bare one.</p>
+     * failure), {@code CONSOLIDATED}, or one of the refusals. {@code summedLines} are the lines whose
+     * declared seed ({@code seedFrom}, else the key) is a canonical-chart MONEY line: their
+     * consolidated value is the sum of the members' own grids, whatever the formula — a MAX floor on
+     * one member's interest is still that member's interest. {@code rederivedLines} declare no money
+     * seed and are evaluated ONCE on the consolidated grid, because summing a ratio is meaningless
+     * (three members at DSCR 1.5 do not consolidate to 4.5). Which is which is read from each line's
+     * declared seed, not from a hand-maintained list and not from the shape of its formula; the
+     * re-derived lines are also named in {@code methodologyNotes}, because an undeclared money line
+     * with a non-linear formula evaluated on the aggregate is not its member sum.</p>
      *
      * <p>{@code driverBasis} names the ONE driver set the projected years were computed on. A
      * consolidation cannot re-derive a ratio from three different driver sets, so it applies one

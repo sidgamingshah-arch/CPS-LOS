@@ -1,0 +1,48 @@
+# FinExtract as a built-in CPS module — the compose twin of modules/finextract/cps-run.sh.
+#
+# Build context is the REPO ROOT (docker-compose.yml: context '.'), so the module is copied from
+# modules/finextract/ exactly as cps-run.sh runs it from that folder. Building needs the package
+# index once; running needs no network.
+#
+# Mirrors cps-run.sh:
+#   * ensure_venv: the module and its CORE dependencies only (`pip install -e .`). Native PDFs are
+#     read from their text layer with PyMuPDF, the LLM and OCR are the offline stubs config.toml
+#     names; the heavy docling / paddleocr extras are NOT installed (the module's own Dockerfile,
+#     which bakes Docling in, is a different, standalone deployable);
+#   * cmd_start: CPS_EMBEDDED=1 (trust the X-Actor CPS's gateway sets), the SQLite database and the
+#     object store under the module's data directory, HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE so
+#     nothing downloads a model at run time, and `uvicorn app.main:app` from the module folder.
+#   The one difference is the bind address: 0.0.0.0 inside the container (cps-run.sh binds
+#   127.0.0.1), because the CPS services reach it over the compose network. docker-compose.yml
+#   publishes NO port for it — CPS's gateway (/finextract/**) is the way in, as on loopback.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /opt/finextract
+# The whole module, as cps-run.sh sees it (app/, config.toml — read from the module root by
+# app/config.py — pyproject.toml and the README it names). .dockerignore keeps the venv, caches,
+# local databases and this machine's config.local.toml / .env out.
+COPY modules/finextract/ ./
+RUN python -m pip install --quiet --upgrade pip \
+ && python -m pip install --quiet -e . \
+ && python -c 'import app, fastapi, uvicorn, fitz, sqlalchemy'
+
+ENV CPS_EMBEDDED=1 \
+    CPS_FINEXTRACT_PORT=8091 \
+    FINEX_DATABASE_URL=sqlite:////data/finextract.db \
+    FINEX_OBJECT_STORE_ROOT=/data/object_store \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
+VOLUME /data
+EXPOSE 8091
+
+# cps-run.sh health: GET /health answers {"status":"ok","module":"finextract"}. No proxy for a
+# loopback probe.
+HEALTHCHECK --interval=15s --timeout=6s --start-period=90s --retries=5 \
+  CMD ["python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); b=json.load(o.open('http://127.0.0.1:%s/health' % os.environ.get('CPS_FINEXTRACT_PORT','8091'), timeout=5)); sys.exit(0 if b.get('status')=='ok' and b.get('module')=='finextract' else 1)"]
+
+# CPS_EMBEDDED is forced on, whatever the environment says: it is what makes this a CPS module.
+CMD ["/bin/sh", "-c", "set -eu; export CPS_EMBEDDED=1; mkdir -p \"$FINEX_OBJECT_STORE_ROOT\"; echo \"finextract: 0.0.0.0:${CPS_FINEXTRACT_PORT} db=$FINEX_DATABASE_URL\"; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${CPS_FINEXTRACT_PORT}\""]

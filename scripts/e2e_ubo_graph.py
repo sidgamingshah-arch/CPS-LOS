@@ -16,22 +16,47 @@ This suite proves the new combined read model WITHOUT breaking back-compat:
      exactly what was POSTed.
   C. BACK-COMPAT — the pre-existing `GET /{id}/ubo` still returns the plain node list
      (a JSON array, not the combined object) unchanged.
+  E. THE THRESHOLD COMES FROM THE CDD PACK (U5). The graph states uboThreshold (a fraction),
+     uboThresholdPct, uboThresholdSource and jurisdiction; for IN-RBI and AE-CBUAE it is the active
+     CDD_TIERS pack's ubo_threshold_pct / 100 (0.10, source CDD_TIERS), read from the pack itself, not
+     assumed. The classification is unchanged at the boundary: a person at exactly 10.0% is a UBO, one
+     at 9.9% is not. The UBO_RESOLVED event records the threshold and its source; the counterparty's
+     CDD tier is unchanged by the resolve.
+  F. OFFLINE (optional): a PRIVATE counterparty-service on an OS-assigned free port with a dead
+     CONFIG_SERVICE_URL reports source BUILT_IN (10%), and classifies the same boundary identically.
+     Skipped, said so, when the counterparty-service jar has not been built.
 
 Assumes the stack is already running behind the gateway on :8080 (the coordinator starts it).
 Registered in run_regression; also runnable standalone:  python3 scripts/e2e_ubo_graph.py
 """
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 GW = "http://localhost:8080"
+ROOT = Path(__file__).resolve().parents[1]
 PASS, FAIL = 0, 0
+STAMP = str(int(time.time() * 1000))[-8:]
 
 
-def call(method, path, body=None, actor="rm.user"):
+def _free_port():
+    """An OS-assigned free port. 8080-8093 and 8101-8110 belong to the stack and the built-in modules,
+    so a private service never binds a fixed port."""
+    import socket as _s
+    with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
+
+
+def call(method, path, body=None, actor="rm.user", base=GW):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(GW + path, data=data, method=method)
+    req = urllib.request.Request(base + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     req.add_header("X-Actor", actor)
     try:
@@ -145,6 +170,140 @@ check("the deterministic UBO facts the event reports match the resolved graph (u
       len(ubo_ev) >= 1 and (ubo_ev[0].get("detail") or {}).get("uboCount") == 1
       and (ubo_ev[0].get("detail") or {}).get("hasCycle") is False,
       str((ubo_ev[0].get("detail") if ubo_ev else {})))
+
+# ------------------------------------------------------------------ E. threshold from the CDD pack
+print("\n== E. The UBO threshold is the active CDD_TIERS pack's ubo_threshold_pct, per jurisdiction")
+
+
+def cp_body(name, jurisdiction, country, complex_ownership=True):
+    return {"legalName": name, "legalForm": "PRIVATE_LTD", "registrationNo": f"UBOT{STAMP}{country}",
+            "jurisdiction": jurisdiction, "segment": "MID_CORPORATE", "sector": "MANUFACTURING",
+            "country": country, "listedEntity": False, "regulatedFi": False, "pep": False,
+            "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": complex_ownership}
+
+
+# The boundary: two natural persons owning the ROOT directly, one at EXACTLY 10.0% and one at 9.9%,
+# plus a holding entity for the rest. ">=" at the threshold is the rule; the 9.9% person must not be
+# swept in by a rounding of the threshold, and the 10.0% one must not be lost to one.
+BOUNDARY = {
+    "nodes": [
+        {"key": "ROOT", "name": "Boundary Ltd", "type": "ROOT", "country": "IN", "confidence": 1.0},
+        {"key": "HOLD", "name": "Boundary Holdings", "type": "ENTITY", "country": "IN", "confidence": 1.0},
+        {"key": "P100", "name": "A. Exactly-Ten", "type": "PERSON", "country": "IN", "confidence": 1.0},
+        {"key": "P099", "name": "B. Just-Under", "type": "PERSON", "country": "IN", "confidence": 1.0}],
+    "edges": [
+        {"parent": "HOLD", "child": "ROOT", "ownershipPct": 0.801},
+        {"parent": "P100", "child": "ROOT", "ownershipPct": 0.10},
+        {"parent": "P099", "child": "ROOT", "ownershipPct": 0.099}]}
+
+
+def boundary_case(label, jurisdiction, country, base=GW):
+    """Create a counterparty, resolve BOUNDARY, return (cp, created_tier, nodes, graph, tier_after)."""
+    st, c = call("POST", "/counterparty/api/counterparties" if base == GW else "/api/counterparties",
+                 cp_body(f"UboThreshold {label} {STAMP} Ltd", jurisdiction, country), actor="rm.user",
+                 base=base)
+    c = must(st, c, f"create {label} counterparty")
+    prefix = "/counterparty/api/counterparties" if base == GW else "/api/counterparties"
+    st, ns = call("POST", f"{prefix}/{c['id']}/ubo", BOUNDARY, actor="compliance.officer", base=base)
+    ns = must(st, ns, f"resolve {label} boundary structure")
+    st, g = call("GET", f"{prefix}/{c['id']}/ubo/graph", base=base)
+    g = must(st, g, f"get {label} ubo/graph")
+    st, after = call("GET", f"{prefix}/{c['id']}", base=base)
+    after = must(st, after, f"get {label} counterparty after resolve")
+    return c, c.get("cddTier"), ns, g, after.get("cddTier")
+
+
+for jur, ctry in (("IN-RBI", "IN"), ("AE-CBUAE", "AE")):
+    st, pack = call("GET", f"/config/api/rulepacks?jurisdiction={jur}&type=CDD_TIERS")
+    pack = must(st, pack, f"active CDD_TIERS pack for {jur}")
+    pack_pct = (pack.get("payload") or {}).get("ubo_threshold_pct")
+    check(f"[{jur}] non-vacuity: the active CDD_TIERS pack states ubo_threshold_pct (seeded 10.0)",
+          isinstance(pack_pct, (int, float)) and abs(pack_pct - 10.0) < 1e-12, str(pack_pct))
+    c, tier_created, ns, g, tier_after = boundary_case(jur, jur, ctry)
+    check(f"[{jur}] graph.uboThreshold == 0.10 (the pack's {pack_pct} / 100), source CDD_TIERS",
+          abs(g.get("uboThreshold", -1) - 0.10) < 1e-12 and g.get("uboThresholdSource") == "CDD_TIERS"
+          and isinstance(pack_pct, (int, float)) and abs(g.get("uboThreshold", -1) - pack_pct / 100.0) < 1e-12,
+          {k: g.get(k) for k in ("uboThreshold", "uboThresholdPct", "uboThresholdSource", "jurisdiction")})
+    check(f"[{jur}] graph.uboThresholdPct is the pack's own figure and graph.jurisdiction names the pack asked",
+          g.get("uboThresholdPct") == pack_pct and g.get("jurisdiction") == jur,
+          f"{g.get('uboThresholdPct')} / {g.get('jurisdiction')}")
+    by_key = {n.get("nodeKey"): n for n in ns}
+    check(f"[{jur}] a person at EXACTLY 10.0% is flagged UBO (>= the threshold)",
+          by_key.get("P100", {}).get("ubo") is True
+          and abs(by_key.get("P100", {}).get("effectiveOwnership", 0) - 0.10) < 1e-12, str(by_key.get("P100")))
+    check(f"[{jur}] a person at 9.9% is NOT flagged UBO (classification unchanged)",
+          by_key.get("P099", {}).get("ubo") is False
+          and abs(by_key.get("P099", {}).get("effectiveOwnership", 0) - 0.099) < 1e-12, str(by_key.get("P099")))
+    check(f"[{jur}] the graph's stored flags agree with the resolver's",
+          {n.get("nodeKey"): n.get("ubo") for n in g.get("nodes") or []}
+          == {n.get("nodeKey"): n.get("ubo") for n in ns}, "")
+    check(f"[{jur}] the CDD tier is unchanged by the resolve (complex ownership -> ENHANCED, before and after)",
+          tier_created == "ENHANCED" and tier_after == tier_created, f"{tier_created} -> {tier_after}")
+    st, aud = call("GET", f"/counterparty/api/audit/subject?type=Counterparty&id={c['reference']}")
+    ev = [e for e in (aud if st == 200 and isinstance(aud, list) else []) if e.get("eventType") == "UBO_RESOLVED"]
+    d = (ev[-1].get("detail") or {}) if ev else {}
+    check(f"[{jur}] UBO_RESOLVED records the threshold it classified against and its source",
+          len(ev) == 1 and abs(d.get("uboThreshold", -1) - 0.10) < 1e-12
+          and d.get("uboThresholdSource") == "CDD_TIERS" and d.get("jurisdiction") == jur
+          and d.get("uboCount") == 1,
+          str(d))
+    check(f"[{jur}] the deterministic summary quotes the pack's threshold verbatim (10%)",
+          len(ev) == 1 and ">= 10%" in str(ev[-1].get("summary") or ev[-1].get("message") or ""),
+          str(ev[-1] if ev else None)[:300])
+
+# ------------------------------------------------------------------ F. offline: BUILT_IN
+print("\n== F. OFFLINE (optional): config unreachable -> the built-in 10%, labelled BUILT_IN")
+jar = ROOT / "counterparty-service" / "target" / "counterparty-service.jar"
+if not jar.exists():
+    print(f"  SKIP  offline branch: no counterparty-service jar at {jar} (build the reactor to run it)")
+else:
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    data_dir = ROOT / "data" / f"ubo-offline-e2e-{port}"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=str(data_dir),
+               CONFIG_SERVICE_URL="http://127.0.0.1:1", WORKFLOW_SERVICE_URL="http://127.0.0.1:1",
+               ORIGINATION_SERVICE_URL="http://127.0.0.1:1")
+    # TEST-ONLY OVERRIDE: with config dead the actor directory never loads, and a fail-closed cold
+    # start would refuse these (ungated in intent) writes with RBAC_POSTURE_DENY before the code under
+    # test runs. Pinned explicitly so this branch tests the UBO threshold, not the RBAC posture.
+    proc = subprocess.Popen(["java", "-Dhelix.rbac.fail-closed-default=false", "-jar", str(jar)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        up = False
+        for _ in range(120):
+            try:
+                with urllib.request.urlopen(f"{base}/actuator/health", timeout=2) as r:
+                    if r.status == 200:
+                        up = True
+                        break
+            except Exception:
+                time.sleep(1)
+        check("private counterparty-service came up on an OS-assigned port (config dead)", up, "health never green")
+        if up:
+            c, tier_created, ns, g, tier_after = boundary_case("OFFLINE", "IN-RBI", "IN", base=base)
+            check("[offline] graph.uboThreshold == 0.10 labelled BUILT_IN (config unreachable)",
+                  abs(g.get("uboThreshold", -1) - 0.10) < 1e-12 and g.get("uboThresholdPct") == 10.0
+                  and g.get("uboThresholdSource") == "BUILT_IN" and g.get("jurisdiction") == "IN-RBI",
+                  {k: g.get(k) for k in ("uboThreshold", "uboThresholdPct", "uboThresholdSource", "jurisdiction")})
+            by_key = {n.get("nodeKey"): n for n in ns}
+            check("[offline] the boundary classifies identically (10.0% UBO, 9.9% not)",
+                  by_key.get("P100", {}).get("ubo") is True and by_key.get("P099", {}).get("ubo") is False,
+                  f"{by_key.get('P100')} {by_key.get('P099')}")
+            st, aud = call("GET", f"/api/audit/subject?type=Counterparty&id={c['reference']}", base=base)
+            ev = [e for e in (aud if st == 200 and isinstance(aud, list) else [])
+                  if e.get("eventType") == "UBO_RESOLVED"]
+            check("[offline] UBO_RESOLVED says the threshold was the BUILT_IN fallback",
+                  len(ev) == 1 and (ev[0].get("detail") or {}).get("uboThresholdSource") == "BUILT_IN",
+                  str(ev[0].get("detail") if ev else None))
+            check("[offline] the CDD tier is unchanged by the resolve", tier_after == tier_created,
+                  f"{tier_created} -> {tier_after}")
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=20)
+        except Exception:
+            proc.kill()
 
 print(f"\n== UBO combined graph e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)
