@@ -24,6 +24,7 @@ services:
   config-service:
     build: { <<: *service-build, args: { SERVICE: config-service } }
     environment:
+      LIMIT_SERVICE_URL: http://limit-service:8088
       SERVER_PORT: "8081"
       # risk-service's read-only Calibration Impact Preview, recorded before a model-risk sign-off of a
       # RATING_PD_MAP. Lazy client, no `depends_on` (risk-service reads THIS service).
@@ -61,6 +62,7 @@ services:
   origination-service:
     build: { <<: *service-build, args: { SERVICE: origination-service } }
     environment:
+      DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8083"
       # Every upstream this service's application.yml declares. Without them the container resolved
       # each one to localhost inside its OWN network namespace — unreachable — so the governed packs
@@ -151,6 +153,7 @@ services:
   limit-service:
     build: { <<: *service-build, args: { SERVICE: limit-service } }
     environment:
+      DECISION_SERVICE_URL: http://decision-service:8085
       SERVER_PORT: "8088"
       CONFIG_SERVICE_URL: http://config-service:8081
       ORIGINATION_SERVICE_URL: http://origination-service:8083
@@ -161,6 +164,7 @@ services:
   workflow-service:
     build: { <<: *service-build, args: { SERVICE: workflow-service } }
     environment:
+      ORIGINATION_SERVICE_URL: http://origination-service:8083
       SERVER_PORT: "8089"
       CONFIG_SERVICE_URL: http://config-service:8081
     ports: ["8089:8089"]
