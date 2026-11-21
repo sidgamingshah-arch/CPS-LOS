@@ -26,7 +26,7 @@ import { useCodes } from "../code-values";
 import {
   Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, Field, GateButton, GovFlow, KeyValue,
   MultiFileInput, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, RefusalNotice, RequireDeal, Select, SimChip,
-  StatusChip, useAction, useAiCapability, useAsync, useFocus,
+  StatusChip, ValueView, humanizeKey, plainText, useAction, useAiCapability, useAsync, useFocus,
   type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
 
@@ -333,8 +333,11 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
   });
 
   const fieldCols: Col<[string, FieldEntry]>[] = [
-    { key: "field", header: "Field", render: ([k]) => <span className="mono">{k}</span>, value: ([k]) => k },
-    { key: "value", header: "Value", render: ([, f]) => String(f.value), value: ([, f]) => String(f.value) },
+    // A humanised label ("Key persons"), the stored key in its title; the value through ValueView — a list
+    // of names reads as chips, a list of person records (keyPersons) as a small table, never [object Object].
+    { key: "field", header: "Field", render: ([k]) => <span title={k}>{humanizeKey(k)}</span>, value: ([k]) => humanizeKey(k) },
+    { key: "value", header: "Value", render: ([k, f]) => <ValueView value={f.value} k={k} maxRows={8} />,
+      value: ([, f]) => plainText(f.value, { full: true }) },
     // null = nothing was measured: "—", never a 0 % that reads as a low score.
     { key: "confidence", header: "Confidence", align: "right", render: ([, f]) => (f.confidence == null ? "—" : fmt.pct(f.confidence, 0)),
       value: ([, f]) => f.confidence ?? -1 },

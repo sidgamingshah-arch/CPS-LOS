@@ -6,7 +6,7 @@ import {
   ErrorState, Field, GateButton, GovFlow, HumanBadge, humanize, InfoDot, KeyValue, Modal, MultiFileInput,
   LoadingState, type MultiFileStatus, NavLink, Notice, PageHeader, Panel, Progress, ProvenanceBadge, QuickCreate, RefusalNotice,
   reloadCounterparties, RequireCounterparty, Select, SimChip, SourceBadge, StatusChip, TableScroll, Tabs, Unchanged,
-  useAction, useAsync, useCounterparty, useDeals, useFocus,
+  useAction, useAsync, useCounterparty, useDeals, useFocus, ValueView, formatScalar, humanizeKey, plainText,
 } from "../ui";
 import { useCodes } from "../code-values";
 import { sameActor, sodReason } from "../authz";
@@ -599,7 +599,7 @@ function CreateForm({ onClose, onDone }: {
           const chips: { k: string; label: string; v: string }[] = [];
           const push = (k: string, label: string) => {
             const v = extractField(detected, k);
-            if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+            if (v != null && v !== "") chips.push({ k, label, v: suggestionText(v, k) });
           };
           push("pan", "PAN"); push("lei", "LEI"); push("tan", "TAN");
           push("incorporationDate", "incorporated");
@@ -608,7 +608,7 @@ function CreateForm({ onClose, onDone }: {
           push("website", "website"); push("email", "email"); push("phone", "phone");
           push("natureOfBusiness", "business");
           const auditor = extractField(detected, "statutoryAuditorName") ?? extractField(detected, "statutoryAuditor");
-          if (auditor) chips.push({ k: "auditor", label: "auditor", v: String(auditor) });
+          if (auditor) chips.push({ k: "auditor", label: "auditor", v: suggestionText(auditor, "auditor") });
           if (dirs.length) chips.push({ k: "directors", label: "directors", v: dirs.map((d) => d.name).join(", ") });
           if (chips.length === 0) return null;
           return (
@@ -929,6 +929,17 @@ function RationaleCell({ hit, onSaved }: { hit: any; onSaved: () => void }) {
 // ATTRIBUTION: produced by counterparty-service's ProfileSuggestionService, which injects NO
 // LlmClient and stamps audit.engine — it cannot call a model under ANY configuration; the fields
 // arrive already extracted and are only re-keyed onto borrower-profile field names.
+/** The borrower profile's own label for a profile field key (PROFILE_POLICY_FIELDS), else its humanised key. */
+const PROFILE_FIELD_LABELS: Record<string, string> = Object.fromEntries(
+  Object.values(PROFILE_POLICY_FIELDS).flat().map((f) => [f.key, f.label.replace(/\s*\(table\)\s*$/i, "")]),
+);
+const profileFieldLabel = (k: string) => PROFILE_FIELD_LABELS[k] ?? humanizeKey(k);
+/** A value that needs a block (an object, or a list holding objects) rather than an inline chip. */
+const isStructuredValue = (v: unknown) =>
+  v != null && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x != null && typeof x === "object"));
+/** A chip's text: a scalar through formatScalar, a list of scalars joined ", " (plainText) — never JSON. */
+const suggestionText = (v: unknown, k: string) => (Array.isArray(v) ? plainText(v) || "—" : formatScalar(v, k));
+
 function ProfileSuggestions({ reference, onAccept }: { reference: string; onAccept: (s: any) => Promise<void> }) {
   const { actor } = useApp();
   const { run, busy } = useAction();
@@ -970,20 +981,35 @@ function ProfileSuggestions({ reference, onAccept }: { reference: string; onAcce
                       <Button size="sm" busy={busy} onClick={() => accept(s)}>Accept</Button>
                       <Button kind="subtle" size="sm" busy={busy} onClick={() => dismiss(s)}>Dismiss…</Button>
                     </span>}>
+                    {/* §8A: a scalar (or a list of names) reads as a labelled chip; a structured value — keyPersons
+                        [{personType, name, designation, din, …}] — as a small table under its label. Every field
+                        shown, the profile's own label first, the stored key in a title; never [object Object]. */}
                     <div className="prov-chips">
                       {cells.length === 0
                         ? <span className="muted">No fields.</span>
-                        : cells.map(([k, cell]) => {
-                            const v = String(cellValue(cell) ?? "");
+                        : cells.filter(([, cell]) => !isStructuredValue(cellValue(cell))).map(([k, cell]) => {
+                            const v = suggestionText(cellValue(cell), k);
                             const conf = cellConf(cell);
                             return (
-                              <span key={k} className="prov-chip" title={v}>
-                                {k}: {v.length > 40 ? v.slice(0, 40) + "..." : v}
+                              <span key={k} className="prov-chip" title={`${profileFieldLabel(k)} (${k}): ${v}`}>
+                                {profileFieldLabel(k)}: {v.length > 40 ? v.slice(0, 40) + "…" : v}
                                 {conf != null && <span className="small muted"> {Math.round(conf * 100)}%</span>}
                               </span>
                             );
                           })}
                     </div>
+                    {cells.filter(([, cell]) => isStructuredValue(cellValue(cell))).map(([k, cell]) => {
+                      const conf = cellConf(cell);
+                      return (
+                        <div key={k} className="stack mt-8" data-suggestion-field={k}>
+                          <span className="small" title={k}>
+                            <strong>{profileFieldLabel(k)}</strong>
+                            {conf != null && <span className="muted"> · {Math.round(conf * 100)}% confidence</span>}
+                          </span>
+                          <ValueView value={cellValue(cell)} k={k} maxRows={8} />
+                        </div>
+                      );
+                    })}
                   </Panel>
                 );
               })}
@@ -1846,7 +1872,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                       const chips: { k: string; label: string; v: string }[] = [];
                       const push = (k: string, label: string) => {
                         const v = extractField(profileDetected, k);
-                        if (v != null && v !== "") chips.push({ k, label, v: String(v) });
+                        if (v != null && v !== "") chips.push({ k, label, v: suggestionText(v, k) });
                       };
                       push("pan", "PAN"); push("lei", "LEI");
                       if (chips.length === 0) return null;
