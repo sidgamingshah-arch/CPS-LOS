@@ -39,8 +39,8 @@ import java.util.TreeSet;
  *       {@code ProtectedAction.FX_RATE_REFRESH} constant in helix-common; until that lands, the key
  *       {@link #ACTION_KEY} and the role set live here.)</li>
  * </ul>
- * The size of a move is governed separately by {@link FxService}'s single-refresh band; a move outside
- * it needs maker-checker.
+ * The size of a move is governed separately by {@link FxService}'s day band (cumulative over the UTC day);
+ * a move outside it needs maker-checker, whose two legs must each be a named human ({@link #requireHuman}).
  */
 @Component
 public class FxRefreshAuthority {

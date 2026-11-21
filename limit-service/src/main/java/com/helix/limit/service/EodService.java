@@ -14,13 +14,19 @@ import com.helix.limit.repo.LimitNodeRepository;
 import com.helix.limit.repo.ReconciliationVarianceRepository;
 import com.helix.limit.repo.RevaluationEntryRepository;
 import com.helix.limit.repo.UtilisationRepository;
+import com.helix.common.actor.ActorIdentity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * End-of-day batch for limit management (PRD limit EOD jobs):
@@ -48,35 +54,176 @@ public class EodService {
     private final RevaluationEntryRepository revaluations;
     private final ReconciliationVarianceRepository variances;
     private final FxService fx;
+    private final FxRefreshAuthority fxAuthority;
     private final AuditService audit;
 
     public EodService(LimitNodeRepository nodes, UtilisationRepository utilisations,
                       EodBatchRunRepository runs, RevaluationEntryRepository revaluations,
-                      ReconciliationVarianceRepository variances, FxService fx, AuditService audit) {
+                      ReconciliationVarianceRepository variances, FxService fx,
+                      FxRefreshAuthority fxAuthority, AuditService audit) {
         this.nodes = nodes;
         this.utilisations = utilisations;
         this.runs = runs;
         this.revaluations = revaluations;
         this.variances = variances;
         this.fx = fx;
+        this.fxAuthority = fxAuthority;
         this.audit = audit;
     }
 
+    /**
+     * A direct FX refresh. The FX table decides which DoA tier a cross-currency deal reaches (decision-service
+     * converts the deal total at it), so the write is governed: the actor must hold a permitted role
+     * ({@link FxRefreshAuthority}, 403 otherwise; an AI agent never), and the move must sit inside the
+     * day band ({@link FxService#refreshInBand}, 409 {@code FX_OUT_OF_BAND} otherwise — a larger move is
+     * the maker-checker path, {@link #proposeFx} / {@link #approveFx}).
+     */
     @Transactional
     public Map<String, Object> refreshFx(String currency, double rate, String actor) {
-        double prev = fx.refreshRate(currency, rate, actor);
-        audit.human(actor, "FX_RATE_REFRESHED", "Fx", currency.toUpperCase(),
-                "%s: %.4f -> %.4f".formatted(currency.toUpperCase(), prev, rate),
-                Map.of("previous", prev, "current", rate));
-        return Map.of("currency", currency.toUpperCase(), "previous", prev, "current", rate,
-                "refreshedBy", actor, "refreshedAt", fx.lastRefreshedAt().toString());
+        Set<String> roles = fxAuthority.require(actor);
+        FxService.Change c = fx.refreshInBand(currency, rate, actor, roles);
+        revertOnRollback(c);
+        double prev = c.before().rate();
+        Map<String, Object> detail = rateDetail(c, roles);
+        String summary = "%s: %.4f -> %.4f (in band %s, by %s)".formatted(c.currency(), prev, rate,
+                fx.bandText(), c.after().refreshedBy());
+        if (ActorIdentity.isSystemPrincipal(actor)) {
+            // A feed principal is not a named human; the trail must not say HUMAN for it.
+            detail.put("feedPrincipal", c.after().refreshedBy());
+            audit.engine("FX_RATE_REFRESHED", "Fx", c.currency(), summary, detail);
+        } else {
+            audit.human(actor, "FX_RATE_REFRESHED", "Fx", c.currency(), summary, detail);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("currency", c.currency());
+        out.put("previous", prev);
+        out.put("current", rate);
+        out.put("refreshedBy", c.after().refreshedBy());
+        out.put("refreshedAt", c.after().refreshedAt().toString());
+        out.put("roles", c.after().roles());
+        out.put("method", c.after().method().name());
+        out.put("snapshotVersion", c.snapshotVersion());
+        out.put("dailyBand", fx.dailyBand());
+        return out;
+    }
+
+    /** Maker leg of an FX move outside the day band (or of a currency's first rate). A named human only. */
+    @Transactional
+    public Map<String, Object> proposeFx(String currency, double rate, String reason, String actor) {
+        Set<String> roles = fxAuthority.requireHuman(actor, "maker");
+        FxService.Change c = fx.propose(currency, rate, reason, actor, roles);
+        revertOnRollback(c);
+        FxService.Proposal p = c.proposalAfter();
+        audit.human(actor, "FX_RATE_MOVE_PROPOSED", "Fx", p.currency(),
+                "%s: %s -> %s proposed (%s) — awaiting a second authorised person".formatted(
+                        p.currency(), p.rateAtProposal(), p.proposedRate(), p.id()),
+                proposalDetail(p));
+        return p.toMap();
+    }
+
+    /** Checker leg: applies a PENDING proposal. A named human who is not the maker. */
+    @Transactional
+    public Map<String, Object> approveFx(String proposalId, String note, String actor) {
+        Set<String> roles = fxAuthority.requireHuman(actor, "checker");
+        FxService.Change c = fx.approve(proposalId, actor, roles, note);
+        revertOnRollback(c);
+        FxService.Proposal p = c.proposalAfter();
+        Map<String, Object> detail = rateDetail(c, roles);
+        detail.putAll(proposalDetail(p));
+        audit.human(actor, "FX_RATE_MOVE_APPROVED", "Fx", p.currency(),
+                "%s: %s -> %s approved (%s, proposed by %s)".formatted(p.currency(),
+                        c.before() == null ? "none" : c.before().rate(), p.proposedRate(), p.id(), p.proposedBy()),
+                detail);
+        Map<String, Object> out = new LinkedHashMap<>(p.toMap());
+        out.put("current", c.after().rate());
+        out.put("snapshotVersion", c.snapshotVersion());
+        return out;
+    }
+
+    /** Closes a PENDING proposal without moving the rate (WITHDRAWN when the maker closes it). */
+    @Transactional
+    public Map<String, Object> rejectFx(String proposalId, String note, String actor) {
+        fxAuthority.requireHuman(actor, "reviewer");
+        FxService.Change c = fx.reject(proposalId, actor, note);
+        revertOnRollback(c);
+        FxService.Proposal p = c.proposalAfter();
+        audit.human(actor, "FX_RATE_MOVE_" + p.status(), "Fx", p.currency(),
+                "%s: proposal %s %s — rate unchanged".formatted(p.currency(), p.id(),
+                        p.status().toLowerCase(java.util.Locale.ROOT)),
+                proposalDetail(p));
+        return p.toMap();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> fxProposals() {
+        return fx.proposalList();
     }
 
     @Transactional(readOnly = true)
     public Map<String, Object> fxView() {
-        return Map.of("base", FxService.BASE, "rates", fx.currentRates(),
-                "lastRefreshedAt", fx.lastRefreshedAt().toString(),
-                "lastRefreshedBy", fx.lastRefreshedBy());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("base", FxService.BASE);
+        out.put("rates", fx.currentRates());
+        out.put("lastRefreshedAt", fx.lastRefreshedAt().toString());
+        out.put("lastRefreshedBy", fx.lastRefreshedBy());
+        // The version a consumer (decision-service routing, origination restatement) can pin: it moves on
+        // every change, and each rate's provenance names the version it was written at.
+        out.put("snapshotVersion", fx.snapshotVersion());
+        out.put("provenance", fx.provenance());
+        out.put("pendingProposals", fx.pendingCount());
+        Map<String, Object> policy = new LinkedHashMap<>();
+        policy.put("action", FxRefreshAuthority.ACTION_KEY);
+        policy.put("permittedRoles", new TreeSet<>(FxRefreshAuthority.PERMITTED_ROLES));
+        policy.put("refused", List.of("an actor with no ACTOR_ROLE record or no permitted role (403)",
+                "an " + FxRefreshAuthority.AI_AGENT_ROLE + " holder, whatever else it holds (403)",
+                "any write while the ACTOR_ROLE directory is unavailable (403)"));
+        policy.put("dailyBand", fx.dailyBand());
+        policy.put("bandBasis", "a direct refresh moves a rate at most " + fx.bandText()
+                + " from its day anchor (the rate in force at the first write of the UTC day)");
+        policy.put("outOfBand", "maker-checker: POST /api/limits/eod/fx/proposals, then"
+                + " POST /api/limits/eod/fx/proposals/{id}/approve by a second named person");
+        out.put("policy", policy);
+        return out;
+    }
+
+    private Map<String, Object> rateDetail(FxService.Change c, Set<String> roles) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("previous", c.before() == null ? null : c.before().rate());
+        d.put("current", c.after().rate());
+        d.put("method", c.after().method().name());
+        d.put("roles", List.copyOf(new TreeSet<>(roles)));
+        d.put("dailyBand", fx.dailyBand());
+        d.put("snapshotVersion", c.snapshotVersion());
+        d.put("action", FxRefreshAuthority.ACTION_KEY);
+        return d;
+    }
+
+    private static Map<String, Object> proposalDetail(FxService.Proposal p) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("proposalId", p.id());
+        d.put("proposedRate", p.proposedRate());
+        d.put("rateAtProposal", p.rateAtProposal());
+        d.put("basedOnVersion", p.basedOnVersion());
+        d.put("movePct", p.movePct());
+        d.put("reason", p.reason());
+        d.put("proposedBy", p.proposedBy());
+        d.put("status", p.status());
+        d.put("decidedBy", p.decidedBy());
+        return d;
+    }
+
+    /**
+     * The FX table is in memory and the audit row is in the transaction: if the transaction does not
+     * commit, undo the in-memory change, so the table never holds a rate the trail does not explain.
+     */
+    private void revertOnRollback(FxService.Change c) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) fx.revert(c);
+            }
+        });
     }
 
     @Transactional
