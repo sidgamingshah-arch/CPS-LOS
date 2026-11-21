@@ -509,6 +509,20 @@ REQUIRED += [
      "the UBO resolution-narrative chip follows the narrative's own flag"),
     ("pages/Counterparties.tsx", "{graph.data.narrative}",
      "the UBO resolution narrative itself is rendered beside its chip"),
+    # E-provenance-followups (item 4): the Deal Workspace states the envelope's proposed total as the
+    # server states it — in the deal currency, its basis read from the API, NOT STATED with the
+    # server's reason when a rate is unknown, and the native per-currency totals beside it. It never
+    # adds facility amounts across currencies itself (e2e_currency §13 pins the API side).
+    ("pages/DealWorkspace.tsx", "const basis: string | undefined = e.totalProposedBasis;",
+     "the Deal Workspace reads the proposed total's basis from the envelope"),
+    ("pages/DealWorkspace.tsx", 'Proposed total <b>not stated</b>',
+     "an unknown FX rate renders the proposed total as NOT STATED, never a figure"),
+    ("pages/DealWorkspace.tsx", "e.totalProposedReason",
+     "...with the server's own reason"),
+    ("pages/DealWorkspace.tsx", "e.proposedByCurrency",
+     "the native per-currency totals are shown beside the total"),
+    ("pages/DealWorkspace.tsx", "Proposed total basis not stated by the API",
+     "an envelope without a basis says so instead of presenting a total"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")

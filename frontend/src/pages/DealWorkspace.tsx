@@ -365,10 +365,55 @@ function LifecycleCard({ reference, counterpartyRef, wf, steps, nextStep, nextAc
 
 /* ------------------------------------------------------------------ facilities */
 
+/**
+ * The deal's proposed total exactly as the origination envelope states it (DealEnvelope
+ * totalProposedAmount + totalProposedBasis): in the DEAL currency, converted at limit-service FX when
+ * the facilities are in more than one currency, and NOT STATED (with the server's reason) when a rate
+ * is unknown. The native per-currency totals are always shown, so a reader never sees a raw
+ * cross-currency sum. An envelope that states no basis (an older origination-service) renders the
+ * per-currency totals only and says the basis is not stated.
+ */
+function ProposedTotalLine({ env }: { env: AsyncResult<any | null> }) {
+  if (env.loading && !env.data) return null;
+  if (env.error) return <div className="small muted mt-8">Proposed total unavailable — {env.error}</div>;
+  const e = env.data;
+  if (!e) return null;
+  const by: [string, number][] = Object.entries((e.proposedByCurrency ?? {}) as Record<string, number>);
+  const perCcy = by.length > 1
+    ? <span className="muted"> · per currency: {by.map(([c, a]) => fmt.money(a, c)).join(" · ")}</span>
+    : null;
+  const rates = Object.entries((e.totalProposedFxRates ?? {}) as Record<string, number>);
+  const basis: string | undefined = e.totalProposedBasis;
+  if (basis === "SINGLE_CURRENCY") {
+    return <div className="small mt-8" data-total-basis={basis}>Proposed total <b className="num">{fmt.money(e.totalProposedAmount, e.currency)}</b></div>;
+  }
+  if (basis === "FX_CONVERTED") {
+    return (
+      <div className="small mt-8" data-total-basis={basis}>
+        Proposed total <b className="num">{fmt.money(e.totalProposedAmount, e.currency)}</b>
+        <span className="muted"> · converted into {e.currency} at limit-service FX
+          {rates.length > 0 && <> ({rates.map(([c, r]) => `${c}→${e.currency} ${r}`).join(", ")})</>}</span>
+        {perCcy}
+      </div>
+    );
+  }
+  if (basis === "FX_UNAVAILABLE") {
+    return (
+      <div className="small mt-8" data-total-basis={basis}>
+        Proposed total <b>not stated</b><span className="muted"> — {e.totalProposedReason ?? "a conversion rate is unknown"}</span>
+        {perCcy}
+      </div>
+    );
+  }
+  return <div className="small muted mt-8" data-total-basis="not-stated">Proposed total basis not stated by the API{perCcy}</div>;
+}
+
 function FacilitiesCard({ reference, deal, q, editable, onChange }: {
   reference: string; deal: any; q: AsyncResult<any[]>; editable: boolean; onChange: () => void;
 }) {
   const [adding, setAdding] = useState(false);
+  // Re-read whenever the facility list reloads, so the total follows an add / edit / removal.
+  const env = useMaybe<any>(() => origination.envelope(reference), [reference, q.data]);
   return (
     <Card title="Facilities proposed · sublimits · interchangeability"
       sub="Each facility may carry sublimits with optional interchangeability groups; sublimits in one group share a combined cap. The cap is enforced server-side."
@@ -377,6 +422,7 @@ function FacilitiesCard({ reference, deal, q, editable, onChange }: {
         empty={{ title: "No facilities recorded", sub: editable ? "Add the facilities this deal proposes." : undefined }}>
         {(rows) => <div className="stack">{rows.map((f) => <FacilityPanel key={f.id} f={f} editable={editable} onChange={onChange} />)}</div>}
       </AsyncState>
+      <ProposedTotalLine env={env} />
       {!editable && <div className="small muted mt-8">Past sanction the structure changes only through a DoA-routed amendment on <NavLink to="structuring" deal={reference}>Deal Structuring</NavLink>.</div>}
       {adding && <FacilityModal reference={reference} currency={deal.currency} onClose={() => setAdding(false)} onDone={() => { setAdding(false); onChange(); }} />}
     </Card>
