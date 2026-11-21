@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -23,6 +24,7 @@ public class LimitUpstreamClient {
 
     private final RestClient origination;
     private final RestClient config;
+    private final RestClient decision;
 
     /**
      * Both clients carry EXPLICIT connect and read timeouts.
@@ -38,11 +40,14 @@ public class LimitUpstreamClient {
      */
     public LimitUpstreamClient(@Value("${helix.origination-service.base-url}") String originationUrl,
                                @Value("${helix.config-service.base-url}") String configUrl,
+                               @Value("${helix.decision-service.base-url:http://localhost:8085}") String decisionUrl,
                                @Value("${helix.limit.upstream.connect-timeout-ms:3000}") int connectTimeoutMs,
                                @Value("${helix.limit.upstream.read-timeout-ms:5000}") int readTimeoutMs) {
         this.origination = RestClient.builder().baseUrl(originationUrl)
                 .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
         this.config = RestClient.builder().baseUrl(configUrl)
+                .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
+        this.decision = RestClient.builder().baseUrl(decisionUrl)
                 .requestFactory(timeouts(connectTimeoutMs, readTimeoutMs)).build();
     }
 
@@ -198,6 +203,114 @@ public class LimitUpstreamClient {
             return FacilityMaster.unavailable();
         }
         return new FacilityMaster(classification, revolvingType, true);
+    }
+
+    /**
+     * The deal's credit decision of record as decision-service holds it ({@code GET
+     * /api/decisions/{ref}}, the LATEST decision for the application). Read-only.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record DecisionOfRecord(Long id, String applicationReference, String status, String outcome,
+                                   String decidedBy, String requiredAuthority) {
+
+        /** DECIDED with APPROVE / CONDITIONAL_APPROVE — the same test CadService.limitRelease applies. */
+        public boolean approving() {
+            return "DECIDED".equals(status)
+                    && ("APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome));
+        }
+
+        public String describe() {
+            return "credit decision #" + id + " " + status
+                    + (outcome == null || outcome.isBlank() ? "" : " " + outcome);
+        }
+    }
+
+    /**
+     * The decision of record for {@code reference}, or {@code null} when decision-service answers
+     * 404 (no decision has ever been routed for the deal).
+     *
+     * <p><b>FAIL-CLOSED.</b> Any other failure (decision-service down, a timeout, a 5xx, an
+     * unparseable body) is a 502: a limit tree is what lets money move, and it is never built on a
+     * sanction nobody could read back.</p>
+     */
+    public DecisionOfRecord decisionOfRecord(String reference) {
+        DecisionOfRecord d;
+        try {
+            d = decision.get().uri("/api/decisions/{r}", reference).retrieve().body(DecisionOfRecord.class);
+        } catch (HttpClientErrorException.NotFound nf) {
+            return null;
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "decision-service unavailable: " + e.getMessage()
+                    + " — a limit tree is not built on a sanction that cannot be read");
+        }
+        if (d == null || d.status() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "decision-service returned no parseable decision of "
+                    + "record for " + reference + " — a limit tree is not built on a sanction that cannot be read");
+        }
+        return d;
+    }
+
+    /**
+     * The limit-lifecycle switches for one jurisdiction, read from the governed packs.
+     *
+     * @param releaseRequired  {@code release_required_for_utilisation}: build SANCTIONED nodes that
+     *                         cannot be utilised until a named human releases them
+     * @param decisionRequired {@code approved_decision_required_for_build}: refuse a build when NO
+     *                         credit decision has ever been routed for the deal. Implied by
+     *                         {@code releaseRequired} (a SANCTIONED node with no sanction is incoherent)
+     * @param source           which pack(s) switched a key on, e.g. {@code EXPOSURE_LIMITS:code@v3},
+     *                         or {@code DEFAULT} when no pack carries either key
+     */
+    public record LimitLifecyclePolicy(boolean releaseRequired, boolean decisionRequired, String source) {
+
+        public static final String RELEASE_KEY = "release_required_for_utilisation";
+        public static final String DECISION_KEY = "approved_decision_required_for_build";
+    }
+
+    /**
+     * Reads {@link LimitLifecyclePolicy} from the jurisdiction's {@code DOA_MATRIX} pack and its
+     * {@code EXPOSURE_LIMITS} pack (limit-service's own pack). A key is honoured at the top level of
+     * either payload or inside a {@code limits} block; {@code true} in either pack switches it on.
+     * Both keys are ABSENT from every seeded pack, so the default answer is {@code false/false} and a
+     * build is byte-identical to the behaviour before these switches existed.
+     *
+     * <p>A pack that does not exist (404) is "not configured", not an outage. Any other failure is a
+     * 502: whether a new line may be used before its release is never guessed.</p>
+     */
+    public LimitLifecyclePolicy lifecyclePolicy(String jurisdiction) {
+        if (jurisdiction == null || jurisdiction.isBlank()) {
+            return new LimitLifecyclePolicy(false, false, "DEFAULT");
+        }
+        boolean release = false;
+        boolean decisionReq = false;
+        List<String> sources = new java.util.ArrayList<>();
+        for (String type : List.of("DOA_MATRIX", "EXPOSURE_LIMITS")) {
+            Map<?, ?> pack;
+            try {
+                pack = config.get().uri(uri -> uri.path("/api/rulepacks")
+                                .queryParam("jurisdiction", jurisdiction).queryParam("type", type).build())
+                        .retrieve().body(Map.class);
+            } catch (HttpClientErrorException.NotFound nf) {
+                continue;
+            } catch (Exception e) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable reading " + type + "/"
+                        + jurisdiction + " for the limit-release policy: " + e.getMessage());
+            }
+            if (pack == null || !(pack.get("payload") instanceof Map<?, ?> payload)) continue;
+            boolean r = flag(payload, LimitLifecyclePolicy.RELEASE_KEY);
+            boolean d = flag(payload, LimitLifecyclePolicy.DECISION_KEY);
+            if (r || d) sources.add(type + ":" + pack.get("code") + "@v" + pack.get("version"));
+            release |= r;
+            decisionReq |= d;
+        }
+        return new LimitLifecyclePolicy(release, release || decisionReq,
+                sources.isEmpty() ? "DEFAULT" : String.join(",", sources));
+    }
+
+    private static boolean flag(Map<?, ?> payload, String key) {
+        Object v = payload.get(key);
+        if (v == null && payload.get("limits") instanceof Map<?, ?> limits) v = limits.get(key);
+        return Boolean.TRUE.equals(v) || "true".equalsIgnoreCase(String.valueOf(v));
     }
 
     /** Exposure-norm percentages + capital base from the active rule pack (with fallback). */

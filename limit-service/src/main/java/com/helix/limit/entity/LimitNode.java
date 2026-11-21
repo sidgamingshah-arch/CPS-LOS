@@ -90,7 +90,28 @@ public class LimitNode {
     private String interchangeableGroup;
 
     @Column(nullable = false, length = 20)
-    private String status = "ACTIVE"; // ACTIVE | FROZEN | CLOSED
+    private String status = "ACTIVE"; // SANCTIONED | ACTIVE | FROZEN | CLOSED
+
+    /**
+     * True when this node was built SANCTIONED because the governed pack key
+     * {@code release_required_for_utilisation} was on: it cannot be utilised until a named human
+     * releases it (SANCTIONED -> ACTIVE). NULL on every node built without the key (created ACTIVE,
+     * no release needed) and on every node that predates the key. An unfreeze of a node that still
+     * needs its release returns it to SANCTIONED, never to ACTIVE — a freeze is not a release.
+     */
+    private Boolean releaseRequired;
+
+    /** The named human who released this node SANCTIONED -> ACTIVE; NULL until released. */
+    @Column(length = 120)
+    private String releasedBy;
+
+    /** When the node was released; NULL until released. */
+    private Instant releasedAt;
+
+    /** Whether this node still awaits its release (built SANCTIONED and never released). */
+    public boolean awaitingRelease() {
+        return Boolean.TRUE.equals(releaseRequired) && releasedAt == null;
+    }
 
     // ---- balances (BigDecimal: scale-2 ledger, no double accumulation drift) ----
     @Column(precision = 22, scale = 2)

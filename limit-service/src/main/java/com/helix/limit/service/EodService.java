@@ -247,7 +247,12 @@ public class EodService {
         double netDelta = 0.0;
         int revalued = 0;
         for (LimitNode n : all) {
-            if (!"ACTIVE".equalsIgnoreCase(n.getStatus())) continue;
+            // ACTIVE and SANCTIONED both revalue (P0-1d): a sanctioned-but-not-yet-released foreign
+            // currency line is still a sanctioned amount in base, and must not go stale between the
+            // sanction and the release. Only ACTIVE existed before, and no node is SANCTIONED unless
+            // release_required_for_utilisation was on at build, so this is byte-identical with it off.
+            if (!"ACTIVE".equalsIgnoreCase(n.getStatus())
+                    && !LimitService.STATUS_SANCTIONED.equalsIgnoreCase(n.getStatus())) continue;
             if (FxService.BASE.equalsIgnoreCase(n.getCurrency())) continue;
             double rate = fx.rate(n.getCurrency());
             double newBase = fx.toBase(Money.asDouble(n.getSanctionedAmount()), n.getCurrency());

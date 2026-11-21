@@ -63,3 +63,7 @@ helix:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
   origination-service:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
+  # READ-ONLY: a limit-tree build re-reads the deal's credit decision of record
+  # (GET /api/decisions/{ref}) and fails closed with 502 when it cannot.
+  decision-service:
+    base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
