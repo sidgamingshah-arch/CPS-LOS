@@ -6,6 +6,7 @@ import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.workflow.client.DefinitionClient;
+import com.helix.workflow.client.SpreadMakerClient;
 import com.helix.workflow.dto.WorkflowDefinitionDto;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkflowApproval;
@@ -21,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The engine: materialise stage states from the pack, advance/record transitions
@@ -100,6 +103,14 @@ public class WorkflowEngine {
     private final WorkItemService workItems;
 
     /**
+     * Who made an application's spread (origination-service, read-only). Consulted ONLY when a
+     * stage's routed owner — not a {@code WORKFLOW_ADVANCE} holder — would close {@code SPREAD_CONFIRM},
+     * so that the door admitting the analyst to "a second human confirmed the spread" never admits
+     * the human who made it. See {@link #requireRoutedOwnerIsNotMaker}.
+     */
+    private final SpreadMakerClient spreadMakers;
+
+    /**
      * Per-item short transaction for the auto-movement sweep. Default REQUIRED propagation (NOT
      * REQUIRES_NEW): the sweep orchestrator is non-transactional, so each call opens its own
      * fresh transaction and commits before the next — the single-connection SQLite pool never
@@ -121,6 +132,7 @@ public class WorkflowEngine {
                           AuditService audit, ActorTypeResolver actorTypes,
                           @Autowired(required = false) ActorDirectory directory,
                           @Autowired(required = false) WorkItemService workItems,
+                          SpreadMakerClient spreadMakers,
                           PlatformTransactionManager txManager,
                           @Value("${helix.workflow.auto-movement.enabled:true}") boolean autoMovementEnabled) {
         this.instances = instances;
@@ -132,6 +144,7 @@ public class WorkflowEngine {
         this.actorTypes = actorTypes;
         this.directory = directory;
         this.workItems = workItems;
+        this.spreadMakers = spreadMakers;
         this.txTemplate = new TransactionTemplate(txManager);
         this.autoMovementEnabled = autoMovementEnabled;
     }
@@ -319,9 +332,10 @@ public class WorkflowEngine {
         // do not help: a second-line human IS a human.
         String routedQueue = requireMayAdvance(actorType, actor, target);
         // Admitted as the stage's ROUTED OWNER, not as a WORKFLOW_ADVANCE holder — so admitted on
-        // THIS stage alone. Advancing it from here would also retire the stages before it, which are
-        // not this principal's to close; it may complete its own stage once the lifecycle reaches it
-        // (or record() it, which skips nothing).
+        // THIS stage alone, and only while the lifecycle is AT it (IN_PROGRESS, the cursor). A PENDING
+        // target would be closed out of order; advancing it would also retire the stages before it,
+        // which are not this principal's to close.
+        requireRoutedOwnerOnLiveStage(routedQueue, actor, wf, target, all, "advance");
         requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, targetStageKey, carried,
                 "advancing it now would also skip");
         // The parallel-group twin of the carry rule: a satisfied ANY/QUORUM join RETIRES the group's
@@ -341,6 +355,8 @@ public class WorkflowEngine {
                 "left open for good by completing the lifecycle at " + targetStageKey);
         requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, targetStageKey, stranded,
                 "completing it would end the lifecycle and leave open for good");
+        // ...and a routed owner never confirms what it made itself (the one remote read, so last).
+        requireRoutedOwnerIsNotMaker(routedQueue, actor, applicationReference, target);
 
         // Carry: any PENDING stage *strictly before* target is marked SKIPPED (only legal when no humanGate sat in between, which we checked).
         Instant now = Instant.now();
@@ -454,7 +470,13 @@ public class WorkflowEngine {
      *       principal must also be a record the directory holds — a name only a pool lists is not
      *       admitted. The pool is a maker-checker master; de-roling a person without removing them
      *       from the pools that name them leaves them that queue's routed owner, exactly as it
-     *       already leaves them able to claim its tasks.</li>
+     *       already leaves them able to claim its tasks.
+     *       <br>Two further limits, both enforced by the callers before anything is mutated: the door
+     *       opens only while the stage is the lifecycle's IN_PROGRESS cursor on an ACTIVE instance
+     *       ({@link #requireRoutedOwnerOnLiveStage} — no out-of-order {@link #record}, no advance of a
+     *       PENDING stage), and on a {@code humanGate} stage never for the MAKER of what the gate
+     *       checks ({@link #requireRoutedOwnerIsNotMaker} — the analyst who entered the spread is not
+     *       "a second human" confirming it).</li>
      * </ul>
      * <p>{@link #openApprovalGate} is NOT given the routed-owner door: convening a committee is the
      * router's act, so it stays {@code WORKFLOW_ADVANCE} alone.</p>
@@ -559,6 +581,127 @@ public class WorkflowEngine {
     }
 
     /**
+     * The routed-owner door admits a principal to close its stage WHEN THE LIFECYCLE REACHES IT: the
+     * instance is ACTIVE, the stage is IN_PROGRESS, and it is the cursor (or a co-entered sibling in
+     * the cursor's parallel group, which is the lifecycle's current position just as much). Anything
+     * else — a PENDING stage, a BLOCKED one, a stage behind or ahead of the cursor — would be closed
+     * out of order, and ordering is the router's call, the {@code WORKFLOW_ADVANCE} act. 403 before
+     * anything is mutated. A no-op for a principal admitted by {@code WORKFLOW_ADVANCE}
+     * ({@code routedQueue == null}), whose {@link #record} keeps its out-of-order latitude.
+     *
+     * <p>Why it matters beyond tidiness: {@link #record} skips the ordering guard and only applied
+     * the routed-owner limits when the recorded stage WAS the cursor, so the analyst could record
+     * {@code SPREAD_CONFIRM} COMPLETE with the cursor at INTAKE and no spread in existence; the
+     * lifecycle then walked from SPREADING straight to RATING, the gate never entered.</p>
+     */
+    private static void requireRoutedOwnerOnLiveStage(String routedQueue, String actor, WorkflowInstance wf,
+                                                      WorkflowStageState stage, List<WorkflowStageState> all,
+                                                      String verb) {
+        if (routedQueue == null || isLiveStage(wf, stage, all)) return;
+        String cursor = wf.getCurrentStageKey();
+        throw ApiException.forbiddenAutonomy("'" + actor + "' is the routed owner of " + stage.getStageKey()
+                + " (queue " + routedQueue + ") and may " + verb + " it only while the lifecycle is AT it — "
+                + stage.getStageKey() + " is " + stage.getStatus()
+                + ("ACTIVE".equals(wf.getStatus()) ? "" : " on a " + wf.getStatus() + " instance")
+                + " and the lifecycle is at " + (cursor == null ? "(none)" : cursor)
+                + "; closing a stage out of order is routing the deal (needs workflow-advance)");
+    }
+
+    /** The stage IS the lifecycle's current position: ACTIVE instance, IN_PROGRESS, cursor or its co-entered sibling. */
+    private static boolean isLiveStage(WorkflowInstance wf, WorkflowStageState stage, List<WorkflowStageState> all) {
+        if (!"ACTIVE".equals(wf.getStatus()) || !"IN_PROGRESS".equals(stage.getStatus())) return false;
+        String cursor = wf.getCurrentStageKey();
+        if (cursor == null) return false;
+        if (cursor.equals(stage.getStageKey())) return true;
+        if (stage.getParallelGroup() == null) return false;
+        for (WorkflowStageState s : all) {
+            if (cursor.equals(s.getStageKey())) return stage.getParallelGroup().equals(s.getParallelGroup());
+        }
+        return false;
+    }
+
+    /** The human-gated stage whose subject — the application's spread — the engine can check the maker of. */
+    static final String SPREAD_CONFIRM_STAGE = "SPREAD_CONFIRM";
+
+    /**
+     * A routed owner never closes a {@code humanGate} stage as the MAKER of what that gate checks.
+     *
+     * <p>A {@code humanGate} is a named-human check, and the routed-owner door was opened for one:
+     * both seeded packs route {@code SPREAD_CONFIRM} ("Analyst confirms canonical spread") to
+     * {@code analyst.queue}. But that queue's member, {@code analyst.user}, is also the platform's
+     * default spread MAKER — so the door let the person who entered the figures close the gate whose
+     * meaning is "a second human confirmed them", while origination's own confirm refused the very
+     * same act (403 "maker must differ from checker") and left the spread unconfirmed. The trail then
+     * recorded a confirmation by the maker.</p>
+     *
+     * <ul>
+     *   <li><b>{@code SPREAD_CONFIRM}</b> — the makers are read from origination-service
+     *       ({@link SpreadMakerClient}): the latest spread version's author (for a FinExtract
+     *       version, its adopter) and every cell-override author, the same principals origination's
+     *       confirm refuses. A maker is 403. No application / no spread version is 409 (nothing to
+     *       confirm). A version that records no author is 403 (a second human cannot be shown).
+     *       Origination unable to answer is 502: whether this principal made the spread is unknown,
+     *       so it is not admitted on an assumption.</li>
+     *   <li><b>Any other {@code humanGate} stage</b> — the engine has no domain read that names who
+     *       made what the gate checks, so the routed-owner door does not open on it (403). None of
+     *       the seeded pools needs it there (each such queue's members hold a {@code WORKFLOW_ADVANCE}
+     *       role); a pack wanting a non-advance role to close one routes it through a stage the engine
+     *       can maker-check, or grants the role.</li>
+     *   <li>A stage without {@code humanGate} is not a second-human check, so nothing to verify.</li>
+     * </ul>
+     *
+     * <p>Scope, stated: this governs the routed-owner door only. A {@code WORKFLOW_ADVANCE} holder
+     * closing {@code SPREAD_CONFIRM} is not maker-checked here; the release of the figures to rating
+     * is origination's own confirm, which applies maker != checker to everyone. Called after every
+     * local check, because it is the one remote read on the path.</p>
+     */
+    private void requireRoutedOwnerIsNotMaker(String routedQueue, String actor, String applicationReference,
+                                              WorkflowStageState stage) {
+        if (routedQueue == null || !stage.isHumanGate()) return;
+        String key = stage.getStageKey();
+        if (!SPREAD_CONFIRM_STAGE.equals(key)) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is the routed owner of " + key + " (queue "
+                    + routedQueue + "), a human-gated stage, but the engine cannot establish that it did not"
+                    + " make what " + key + " checks — so the routed-owner door does not open on it"
+                    + " (needs workflow-advance)");
+        }
+        if (spreadMakers == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Cannot establish who made the spread of "
+                    + applicationReference + " (no origination reader is wired), so its routed owner '" + actor
+                    + "' is not admitted to " + key + " as a second human; a workflow-advance holder may close it");
+        }
+        Optional<SpreadMakerClient.SpreadMakers> found;
+        try {
+            found = spreadMakers.makersOf(applicationReference);
+        } catch (SpreadMakerClient.Unverifiable e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Cannot establish who made the spread of "
+                    + applicationReference + " (" + e.getMessage() + "), so its routed owner '" + actor
+                    + "' is not admitted to " + key + " as a second human — retry when origination-service"
+                    + " answers, or have a workflow-advance holder close it");
+        }
+        if (found.isEmpty()) {
+            throw ApiException.conflict("Nothing to confirm: origination-service holds no spread for "
+                    + applicationReference + ", so its routed owner '" + actor + "' cannot close " + key
+                    + " (a second human confirming the spread) — post the spread first");
+        }
+        SpreadMakerClient.SpreadMakers m = found.get();
+        if (m.latestMaker() == null) {
+            throw ApiException.forbiddenAutonomy("Spread version " + m.latestVersionNo() + " of "
+                    + applicationReference + " records nobody as its author, so a confirmation of it by '"
+                    + actor + "' (routed owner of " + key + ") cannot be shown to come from a second human");
+        }
+        if (m.isMaker(actor)) {
+            String act = m.isOverrideAuthorOnly(actor) ? "overrode a figure on"
+                    : "FINEXTRACT".equalsIgnoreCase(m.latestSource()) ? "adopted the FinExtract batch that drafted"
+                    : "entered";
+            throw ApiException.forbiddenAutonomy("'" + actor + "' " + act + " spread version "
+                    + m.latestVersionNo() + " of " + applicationReference + " and is the routed owner of " + key
+                    + " (queue " + routedQueue + ") — that door admits a second human to confirm a spread"
+                    + " somebody ELSE made; maker must differ from checker");
+        }
+    }
+
+    /**
      * The directory gate every HUMAN-moving path of this engine shares ({@link #advance},
      * {@link #record}, {@link #openApprovalGate}, {@link #recordApproval}, {@link #block},
      * {@link #unblock}, {@link #sendBack}, {@link #withdraw}). AI / SYSTEM principals are governed by
@@ -639,6 +782,13 @@ public class WorkflowEngine {
         // asserting their own already-gated acts; WorkflowClient.record has no such caller.
         // A stage's ROUTED OWNER (its queue's pool) is admitted on that stage — see requireMayAdvance.
         String routedQueue = requireMayAdvance(actorType, actor, stage);
+        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+        // record() skips the ORDERING check — for a WORKFLOW_ADVANCE holder. The routed owner is not
+        // one: it was admitted to close ITS stage when the lifecycle reaches it, so it may record that
+        // stage only while it is the IN_PROGRESS cursor. Without this, analyst.user recorded
+        // SPREAD_CONFIRM COMPLETE with the cursor still at INTAKE and no spread in existence — and the
+        // lifecycle later walked past the gate without ever entering it.
+        requireRoutedOwnerOnLiveStage(routedQueue, actor, wf, stage, all, "record");
         // TWIN of the advance() guard: record() is the lower-bar strangler path, but "lower bar"
         // means it skips the ORDERING check, not the quorum. A domain service asserting
         // "the approval happened" must not close a committee that has not voted.
@@ -646,7 +796,6 @@ public class WorkflowEngine {
         // Recording the CURSOR stage moves the lifecycle through advanceCursorAfterComplete, whose
         // satisfied join retires the group's open siblings — the same door advance() checks.
         boolean movesCursor = stageKey.equals(wf.getCurrentStageKey());
-        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
         if (movesCursor) {
             List<WorkflowStageState> joinRetires = joinWouldRetire(all, stage);
             requireNonHumanMayClose(joinRetires, actorType,
@@ -661,6 +810,7 @@ public class WorkflowEngine {
             requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, stageKey, stranded,
                     "recording it would end the lifecycle and leave open for good");
         }
+        requireRoutedOwnerIsNotMaker(routedQueue, actor, applicationReference, stage);
         Instant now = Instant.now();
         if (stage.getEnteredAt() == null) {
             stage.setEnteredAt(now);
