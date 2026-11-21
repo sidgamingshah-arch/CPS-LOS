@@ -2898,7 +2898,13 @@ button.topsearch {
 .vv-table td { padding: 5px 8px; vertical-align: top; }
 .vv-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .vv-panel { padding: 10px 12px; border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); background: var(--surface-soft); }
+/* Inside a table cell a value keeps its longest word whole (break-word does not shrink the cell's
+   min-content the way anywhere does), and an opened payload claims a readable width — the table
+   wrapper scrolls instead of squeezing the panel into a one-word column. */
+td .vv-scalar, td .vv-kv > .vv-k, td .vv-kv > .vv-v, td .vv-pair { overflow-wrap: break-word; }
+td .vv-panel { min-width: min(420px, 80vw); }
 @media (max-width: 640px) {
   .vv-kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .vv-kv > .vv-k { font-weight: 600; margin-top: 4px; }
 }
+.vv-diff-after { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

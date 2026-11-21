@@ -2782,12 +2782,12 @@ function coerceStructured(v: unknown): unknown {
 }
 const looksStructured = (v: unknown) => typeof v === "string" && coerceStructured(v) !== v;
 
-const NUM_FMT = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 });
+const NUM_FMT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
 const UNGROUPED_KEY = /(year|^fy|fy$|version|code|number|^no$|rank|pin|zip|port|^id$|Id$|_id$|seq|index|^i$)/i;
 
 /**
  * One scalar for a human: null / undefined / "" → "—"; booleans Yes / No; finite numbers with locale
- * grouping (en-IN, ≤ 6 dp, no unit added; a year-like integer or a key naming a year / code / version /
+ * grouping (en-US — no currency is known here, ≤ 6 dp, no unit added; a year-like integer or a key naming a year / code / version /
  * id is not grouped); an ISO date → "12 Mar 2026", an ISO date-time → "12 Mar 2026, 14:05"; a hash or
  * UUID → "abcd12…ef90"; a serialised structure → its plainText(); any other string verbatim.
  */
