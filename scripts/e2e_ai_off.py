@@ -235,7 +235,8 @@ check("CAD case opened with checklist", st == 200 and len(items) >= 1, f"{st}")
 case_id = cad["cadCase"]["id"]
 for it in items:
     call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-AIOFF"}, actor="cad.officer")
-st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer")
+# Completion is the CAD CHECKER's act (CAD_OPS, never whoever complied an item): cad.maker holds CAD_OPS.
+st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
 check("CAD case completed", st == 200 and comp["cadCase"]["status"] == "COMPLETED", f"{st}")
 
 print("\n-- 12. Exposure booked to the portfolio --")

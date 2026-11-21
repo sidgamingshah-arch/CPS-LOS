@@ -41,7 +41,7 @@ public class CadController {
 
     @PostMapping("/cases")
     public CadCaseView initiate(@Valid @RequestBody InitiateCadRequest req,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.initiate(req, actor);
     }
 
@@ -57,7 +57,7 @@ public class CadController {
 
     @PostMapping("/items/{itemId}")
     public ChecklistItem updateItem(@PathVariable Long itemId, @Valid @RequestBody UpdateItemRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.updateItem(itemId, req.status(), req.docRef(), req.comment(), actor);
     }
 
@@ -75,13 +75,13 @@ public class CadController {
 
     @PostMapping("/cases/{id}/complete")
     public CadCaseView complete(@PathVariable Long id,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.complete(id, actor);
     }
 
     @PostMapping("/cases/{id}/limit-release")
     public CadCaseView limitRelease(@PathVariable Long id, @Valid @RequestBody LimitReleaseRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.limitRelease(id, req, actor);
     }
 

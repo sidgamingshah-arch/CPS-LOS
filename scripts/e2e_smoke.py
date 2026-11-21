@@ -807,14 +807,16 @@ st, samel = call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {
 check("L2 must differ from L1 (403)", st == 403, f"{st}")
 st, l2 = call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {"approve": True, "comment": "ok L2"}, actor="cad.l2")
 check("L2 approves -> deviation approved (item waived)", st == 200 and l2["status"] == "APPROVED", f"{st}")
-# complete + limit release
-st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer")
+# complete + limit release — the CAD CHECKER's acts: a CAD_OPS holder (cad.maker) who complied no item.
+st, notrole = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer")
+check("completion needs a CAD checker role — cad.officer (no CAD_OPS) is 403", st == 403, f"{st} {notrole}")
+st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
 check("CAD checklist completed (all complied/waived)", st == 200 and comp["cadCase"]["status"] == "COMPLETED", f"{st}")
 st, badrel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
-                  {"processingFeeAmortised": False, "lienMarked": False, "cashMarginCaptured": False}, actor="cad.officer")
+                  {"processingFeeAmortised": False, "lienMarked": False, "cashMarginCaptured": False}, actor="cad.maker")
 check("incomplete limit-release checklist rejected (400)", badrel is not None and st == 400, f"{st}")
 st, rel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
-               {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"}, actor="cad.officer")
+               {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"}, actor="cad.maker")
 check("limit release triggers feed to limit mgmt", st == 200 and rel["cadCase"]["status"] == "LIMIT_RELEASED", f"{st}")
 
 print("== 29. Covenant tracking workflow (schedule · state machine · waiver) ==")
@@ -915,7 +917,23 @@ st, fzblk = call("POST", "/limits/api/limits/utilise",
                                "amount": 1000, "currency": "INR", "transactionRef": "FZ-BLK"}]},
                  actor="product.processor")
 check("frozen deal blocks drawdown even with override", not fzblk["results"][0]["success"], f"{fzblk}")
-# Release side (G5): CAD limit-release must ACTUALLY unfreeze the deal's nodes via limit-service
+# Release side (G5): CAD limit-release must ACTUALLY unfreeze the deal's nodes via limit-service.
+# Limits are released only under an APPROVED credit decision, so the probe deal is sanctioned first
+# (spread -> confirm -> rate -> confirm -> route -> decide); none of that touches its limit nodes.
+call("POST", f"/origination/api/applications/{fzref}/spread", {"periods": [
+    period("FY2024", "IND_AS", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 0.2e9, 2.8e9, 0.7e9),
+    period("FY2023", "IND_AS", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 0.2e9, 2.5e9, 0.6e9)]},
+    actor="analyst.user")
+call("POST", f"/origination/api/applications/{fzref}/spread/confirm", actor="credit.officer")
+call("POST", f"/risk/api/risk/{fzref}/rate", actor="analyst.user")
+call("POST", f"/risk/api/risk/{fzref}/rating/confirm", actor="credit.officer")
+st, fzdecr = call("POST", f"/decision/api/decisions/{fzref}/route", actor="credit.ops")
+check("freeze-probe deal routed to an individual tier", st == 200 and fzdecr.get("committeeMode") is False, f"{st} {fzdecr}")
+st, fzdecd = call("POST", f"/decision/api/decisions/{fzref}/decide",
+                  {"outcome": "APPROVE", "role": (fzdecr or {}).get("requiredAuthority"), "rationale": "freeze probe"},
+                  actor="credit.officer")
+check("freeze-probe deal APPROVED (a limit release needs a sanction)",
+      st == 200 and (fzdecd or {}).get("status") == "DECIDED", f"{st} {fzdecd}")
 st, fzcad = call("POST", "/decision/api/cad/cases",
                  {"applicationRef": fzref, "counterpartyName": fzcp["legalName"], "cpType": "NEW"}, actor="cad.officer")
 fz_items = fzcad["items"] if fzcad else []
@@ -923,10 +941,10 @@ check("freeze-probe CAD case opened", st == 200 and len(fz_items) >= 1, f"{st}")
 fz_case_id = fzcad["cadCase"]["id"]
 for it in fz_items:
     call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-FZ"}, actor="cad.officer")
-st, fzcomp = call("POST", f"/decision/api/cad/cases/{fz_case_id}/complete", actor="cad.officer")
+st, fzcomp = call("POST", f"/decision/api/cad/cases/{fz_case_id}/complete", actor="cad.maker")
 check("freeze-probe CAD completed", st == 200 and fzcomp["cadCase"]["status"] == "COMPLETED", f"{st}")
 st, fzrel = call("POST", f"/decision/api/cad/cases/{fz_case_id}/limit-release",
-                 {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True}, actor="cad.officer")
+                 {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True}, actor="cad.maker")
 check("freeze-probe CAD limit-release succeeded", st == 200 and fzrel["cadCase"]["status"] == "LIMIT_RELEASED", f"{st}")
 st, fz_final = call("GET", f"/limits/api/limits/by-application?applicationRef={fzref}")
 check("CAD limit-release RELEASED the frozen nodes back to ACTIVE (limit-service)",
