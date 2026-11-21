@@ -260,9 +260,15 @@ print("== 8. Level 2 — system currency: limit ledger reconciles to base ==")
 # live, refreshable source of truth that Level 1 also consumed above.
 st, before = call("GET", "/limits/api/limits/eod/fx")
 prev_aed = before["rates"].get("AED")
+# The table is shared with DoA routing, so only an ACTOR_ROLE TREASURY_OPS / MARKET_DATA holder writes it:
+# 'eod.batch' (no ACTOR_ROLE record) used to be accepted here and is now refused.
+st, deny_fx = call("POST", "/limits/api/limits/eod/fx/refresh",
+                   {"currency": "AED", "rate": prev_aed}, actor="eod.batch")
+check("FX refresh by an actor with no ACTOR_ROLE record (eod.batch) is refused 403",
+      st == 403 and "fx-rate-refresh" in str((deny_fx or {}).get("message", "")), f"{st} {deny_fx}")
 st, ref_fx = call("POST", "/limits/api/limits/eod/fx/refresh",
-                  {"currency": "AED", "rate": prev_aed}, actor="eod.batch")
-check("FX refresh accepted (idempotent re-post of the same rate)",
+                  {"currency": "AED", "rate": prev_aed}, actor="treasury.ops")
+check("FX refresh accepted (idempotent re-post of the same rate, by TREASURY_OPS)",
       st == 200, f"{st} {ref_fx}")
 st, after = call("GET", "/limits/api/limits/eod/fx")
 check("AED rate readable after refresh (system-currency table live)",
