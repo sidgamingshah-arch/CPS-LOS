@@ -121,8 +121,8 @@ export function dominantKind(entries: JEntry[], fallback: ValueKind = "str"): Va
 /**
  * A value → its editing node. `shape` (merged from sibling records) fills in what the value alone
  * cannot say: the column set of an empty list of objects, the item kind of an empty list, the type of
- * a null. `withShapeKeys` adds the shape's keys a record lacks as EMPTY entries (stored only if filled)
- * — on a record or a fieldset, never on a key-value map, whose keys are data.
+ * a null. At the payload ROOT the shape's keys a record lacks are added as EMPTY entries (stored only if
+ * filled) — never on a nested object, which may be a map whose keys are data.
  */
 export function encode(v: unknown, shape?: unknown, depth = 0, cell = false): JNode {
   if (v === undefined) return template(shape, depth, cell);
@@ -153,8 +153,9 @@ export function encode(v: unknown, shape?: unknown, depth = 0, cell = false): JN
     const entries: JEntry[] = Object.keys(v).map((k) => ({ id: nextId(), k, n: encode(v[k], sh?.[k], depth + 1, cell) }));
     const flat = isFlat(entries);
     if (cell && !flat) return { t: "fixed", v };
-    // A record / fieldset (not a map) gains the keys its siblings carry, as empty entries.
-    if (sh && (!flat || depth === 0)) {
+    // The RECORD (the payload root) gains the fields its sibling records carry, as empty entries. A nested
+    // object may be a map whose keys are data (facility types, question keys), so it never does.
+    if (sh && depth === 0) {
       for (const k of Object.keys(sh)) {
         if (k in v) continue;
         const n = template(sh[k], depth + 1, cell);
