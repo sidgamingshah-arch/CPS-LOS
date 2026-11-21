@@ -170,6 +170,25 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   must resolve its PD through `PinnedPdPackResolver` (the rating's own pack code + version), never
   `activePack` — activating a new RATING_PD_MAP must not move an existing rating. A deal moves to a
   new calibration only by a fresh `POST /rate`, which pins the then-active pack.
+- **Credit-decision routing is on the deal total, and committee-class authority is a real committee.**
+  `DecisionService.initiate` routes on the sum of main-line facilities (sublimits / interchangeable
+  groups count once, inside their parent), each converted to the deal currency at limit-service FX — an
+  unknown rate is a 409 before anything is saved; a single-facility deal routes byte-identically on its
+  requested amount. The decision records `routedExposure`, `routingBasis`, the DOA pack code + version,
+  `ruleApplied` and `decisionMode` (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
+  `DoaRouter` lifts every committee-class authority to committee mode with quorum = max(2, declared,
+  committee_default_quorum) for credit decisions; other `route()` callers are unchanged (deferred P0-3b).
+- **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
+  and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
+  **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before
+  SoD). A document with no extractable text yields a synthetic `NO_SOURCE_TEXT` extraction that cannot
+  populate a spread — never fabricated figures or confidence.
+- **RBAC posture defaults to FAIL-CLOSED** (`helix.rbac.fail-closed-default:true` in helix-common
+  `ActorDirectory`): when the directory is unreachable, a protected action is refused. Suites that need the
+  old posture must set it explicitly; the simulated-outage switch is test-only.
+- **The CAD checklist resolves by product × security** (CHECKLIST_MASTER keyed per facility product and
+  the securities attached), reported as basis `PRODUCT_SECURITY` / `MIXED` / `LEGACY`. The seeded lists are
+  illustrative (`illustrative:true`) until the bank's CAD policy supplies the real ones.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.
@@ -245,6 +264,17 @@ When adding a new screen, reuse these primitives from `frontend/src/ui.tsx`:
   suggest/confirm screens (Doc Intelligence / Doc Generation / AI Commentary).
 - `gov-banner` (CSS class) — a dark hero banner with the one-line governance message
   for a screen (used at the top of Risk Lab and Pricing Lab). Use sparingly — one per page.
+
+**The UI contract (`docs/UI-CONTRACT.md`) is binding for every screen** and is enforced, not just
+documented: `node frontend/scripts/ui-contract-lint.mjs --strict <files>` (no raw tables / native dialogs
+/ AI tints on non-AI output / literal provenance flags without an `allow` reason), and
+`frontend/e2e/ui_contract_sweep.mjs` + `frontend/e2e/ui_chains.mjs` + `frontend/e2e/browser_smoke.mjs`
+against a running Vite. Every routed screen renders one `PageHeader` (lanes, deal / counterparty context
+bar); statuses go through `StatusChip` / `statusTone`; human gates are `GateButton`s that show the SoD
+reason before the click; confirmations use `useAction` / `useConfirm` (never `window.confirm`); an
+output's provenance comes from the object's own flag via `ProvenanceBadge` / `GovFlow` / `GovSplit`
+(`modelDrafted` true / false), and with no flag the honest third state is **PROVENANCE NOT STATED**.
+Screens and navigation come from the registry in `frontend/src/screens.ts`.
 
 The CSS variables are scoped under `:root` in `frontend/src/styles.css`: `--ai`, `--ai-soft`,
 `--human`, `--human-soft`, `--det`, `--det-soft`. Stick to those tokens so the language stays
