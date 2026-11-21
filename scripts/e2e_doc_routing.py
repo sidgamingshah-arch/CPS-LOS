@@ -31,6 +31,12 @@ It asserts, through the gateway on :8080:
   5. CLASSIFIER — a valuation document with NO declared type classifies from its CONTENT as
      VALUATION_REPORT (classifyByText understands the new collateral kinds).
 
+  6. SYNTHETIC — a text-less (filename-only) KYC / FACILITY_DOC / FINANCIAL_STATEMENT extraction is
+     a placeholder (doc-intel-synthetic): it can be confirmed, but routing skips every figure target
+     (no profile suggestion, no draft facility, no draft spread; routedRef skipped:SYNTHETIC, a
+     SYSTEM DOC_ROUTING_SKIPPED event). The collateral route is the exception asserted in 4: it
+     re-reads the document's own text, so a synthetic DocExtraction over a valuation still routes.
+
 Assumes the stack is up on the gateway (bash scripts/run-all.sh), like the other suites.
 Registered in run_regression (scripts/run_regression.py) and also runnable standalone
 against the gateway.
@@ -367,6 +373,14 @@ doc = must(st, doc, "upload valuation")
 check("valuation document classified VALUATION_REPORT", doc.get("classifiedType") == "VALUATION_REPORT",
       str(doc.get("classifiedType")))
 val_ext = suggested_extraction(doc["id"])
+# The doc-intel parser recognises no field in a valuation report (its keys are the collateral
+# extractor's business), so this DocExtraction is a SYNTHETIC placeholder over TEXT. Synthetic rows
+# are routed nowhere — EXCEPT here: the collateral route never reads these placeholder fields, it
+# re-extracts from the uploaded document's own text through CollateralIntelligenceService.
+check("valuation DocExtraction is synthetic over TEXT (nothing the doc-intel parser recognises)",
+      val_ext.get("synthetic") is True and val_ext.get("sourceStatus") == "TEXT"
+      and val_ext.get("model") == "doc-intel-synthetic",
+      str({k: val_ext.get(k) for k in ("model", "synthetic", "sourceStatus")}))
 st, conf = call("POST", f"/origination/api/doc-intel/extractions/{val_ext['id']}/confirm", actor="analyst.user")
 must(st, conf, "confirm valuation extraction")
 
@@ -400,6 +414,73 @@ st, doc = upload(cls_ref, "document.txt", VAL_TEXT)   # no declaredType, generic
 doc = must(st, doc, "upload undeclared valuation")
 check("classifyByText types the collateral document as VALUATION_REPORT from its content",
       doc.get("classifiedType") == "VALUATION_REPORT", str(doc.get("classifiedType")))
+
+
+# ============================================================ 6. SYNTHETIC extractions route nowhere
+print("\n== 6. SYNTHETIC (text-less) extractions: confirm records review, routing skips every figure target ==")
+
+
+def json_upload(ref, filename, declared):
+    st, d = call("POST", f"/origination/api/applications/{ref}/documents",
+                 {"fileName": filename, "declaredType": declared}, actor="analyst.user")
+    return must(st, d, f"text-less upload {declared}")
+
+
+def skipped_ok(ref, doc_id, ext_id, label):
+    st, exts = call("GET", f"/origination/api/doc-intel/documents/{doc_id}/extractions")
+    row = next((e for e in must(st, exts, "exts") if e["id"] == ext_id), {})
+    check(f"{label}: routedTarget NONE, routedRef skipped:SYNTHETIC",
+          row.get("routedTarget") == "NONE" and row.get("routedRef") == "skipped:SYNTHETIC",
+          str((row.get("routedTarget"), row.get("routedRef"))))
+    st, aud = call("GET", f"/origination/api/audit/subject?type=Application&id={ref}")
+    ev = [e for e in (aud or []) if e.get("eventType") == "DOC_ROUTING_SKIPPED"
+          and (e.get("detail") or {}).get("extractionId") == ext_id]
+    check(f"{label}: DOC_ROUTING_SKIPPED is on the trail, SYSTEM/engine, reason SYNTHETIC, modelCall false",
+          len(ev) == 1 and ev[0].get("actorType") == "SYSTEM" and ev[0].get("actor") == "engine"
+          and (ev[0].get("detail") or {}).get("reason") == "SYNTHETIC"
+          and (ev[0].get("detail") or {}).get("modelCall") is False,
+          str([(e.get("actorType"), e.get("detail")) for e in ev]))
+
+
+# KYC: a hash-built CIN and a sample address must never reach the counterparty as "extracted".
+syn_ref = make_app()
+st, sugs0 = call("GET", f"/counterparty/api/counterparties/by-reference/{CP_REF}/profile/suggestions")
+n0 = len(must(st, sugs0, "suggestions before synthetic KYC"))
+kdoc = json_upload(syn_ref, "kyc_scan.pdf", "KYC_ID")
+kext = suggested_extraction(kdoc["id"])
+check("text-less KYC upload is a SYNTHETIC placeholder (doc-intel-synthetic, NO_SOURCE_TEXT)",
+      kext.get("synthetic") is True and kext.get("model") == "doc-intel-synthetic"
+      and kext.get("sourceStatus") == "NO_SOURCE_TEXT",
+      str({k: kext.get(k) for k in ("model", "synthetic", "sourceStatus")}))
+st, kc = call("POST", f"/origination/api/doc-intel/extractions/{kext['id']}/confirm", actor="analyst.user")
+check("a synthetic extraction can still be CONFIRMED (the confirm records review)",
+      st == 200 and (kc or {}).get("status") == "CONFIRMED", f"{st} {kc}")
+st, sugs1 = call("GET", f"/counterparty/api/counterparties/by-reference/{CP_REF}/profile/suggestions")
+check("synthetic KYC routed NO profile-prefill suggestion (count unchanged)",
+      len(must(st, sugs1, "suggestions after synthetic KYC")) == n0, f"{n0} -> {len(sugs1 or [])}")
+skipped_ok(syn_ref, kdoc["id"], kext["id"], "synthetic KYC")
+
+# FACILITY_DOC: no draft facility from placeholder amounts.
+st, f0 = call("GET", f"/origination/api/applications/{syn_ref}/facilities")
+nf0 = len(must(st, f0, "facilities before synthetic facility doc"))
+fdoc = json_upload(syn_ref, "sanction_scan.pdf", "FACILITY_DOC")
+fext = suggested_extraction(fdoc["id"])
+must(*call("POST", f"/origination/api/doc-intel/extractions/{fext['id']}/confirm", actor="analyst.user"),
+     "confirm synthetic facility doc")
+st, f1 = call("GET", f"/origination/api/applications/{syn_ref}/facilities")
+check("synthetic FACILITY_DOC drafted NO facility (count unchanged)",
+      len(must(st, f1, "facilities after")) == nf0, f"{nf0} -> {len(f1 or [])}")
+skipped_ok(syn_ref, fdoc["id"], fext["id"], "synthetic FACILITY_DOC")
+
+# FINANCIAL_STATEMENT: no DRAFT spread from placeholder figures.
+sdoc = json_upload(syn_ref, "statement_scan.pdf", "FINANCIAL_STATEMENT")
+sext = suggested_extraction(sdoc["id"])
+must(*call("POST", f"/origination/api/doc-intel/extractions/{sext['id']}/confirm", actor="analyst.user"),
+     "confirm synthetic FS")
+st, an = call("GET", f"/origination/api/applications/{syn_ref}/analysis")
+check("synthetic FINANCIAL_STATEMENT drafted NO spread (grid still empty)",
+      st == 200 and (an or {}).get("periods") == [], str(len((an or {}).get("periods") or [])))
+skipped_ok(syn_ref, sdoc["id"], sext["id"], "synthetic FINANCIAL_STATEMENT")
 
 
 print(f"\n== Doc extraction + routing e2e: {PASS} passed, {FAIL} failed ==")
