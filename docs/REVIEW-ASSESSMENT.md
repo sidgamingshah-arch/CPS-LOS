@@ -62,7 +62,7 @@ The reviewer named the three P0s as blockers. We add the figure-path and data de
 | P1-UNIT-a (slice) | The same screen shows '₹339.1 Cr' and '3.39 Bn'. | `fmt.money(v,"")` selects the international scale. | Pass the deal currency at the 24 DealWorkspace, Cockpit and Spreading call sites. | S |
 | P1-LBL-a/b/c | A deterministic scorecard wears an "EXPLAINABLE AI" chip. The RAG band is engine-computed (SYSTEM audit) under an "AI · ADVISORY" head. The approver is not shown. | `ExplainCard` and `GovSplit` hard-code `AiBadge`. | Add `origin`/`modelDrafted` props driven by API flags. New banner copy. A "GRADE OF RECORD · APPROVED by X" chip, shipped together with the persona seed. | S |
 | CAP-PROPERTY | Kestrel: PROPERTY collateral of 2.25bn gives RWA 75M (5% of exposure); without CRM it would be 750M. Price understated by about 81bps. Book-wide about ₹3,418 Cr RWA suppressed. | One haircut map treats every type as eligible financial collateral. An unmapped type is recognised at 0.5. | CAPITAL_SA v2 adds a `crm_eligible_collateral` list (CASH, GOVT_SECURITIES, main-index EQUITY). The single-facility path reads the collateral register (5.6-2). One governed dual-signed recalibration with a regression rebase. | M |
-| 5.5-3(a) *(moved in by (i) #4)* | `DecisionService.initiate` routes on `inputs.requestedAmount()`, the primary facility only. A multi-facility deal can route below its tier. | The router is given one facility's amount. | Route on the sum of main-line facilities in base currency at cited FX. Sublimits and interchangeable groups count once, at their cap. e2e: primary under a threshold and total over it routes up; single-facility routing is byte-identical. | S |
+| 5.5-3(a) *(moved in by (i) #4)* · **DONE** (`da23b8a`, `10f1bdf`; see status below) | `DecisionService.initiate` routes on `inputs.requestedAmount()`, the primary facility only. A multi-facility deal can route below its tier. | The router is given one facility's amount. | Route on the sum of main-line facilities in base currency at cited FX. Sublimits and interchangeable groups count once, at their cap. e2e: primary under a threshold and total over it routes up; single-facility routing is byte-identical. | S |
 | 5.9-b slice *(moved in by (i) #16)* | The CAD limit-release form posts every attestation as `true` with 'all set'; Comply writes docRef 'DMS-1'; `CadService.updateItem` accepts WAIVED from anyone. | Demo convenience left in the human gate. | Explicit per-attestation checkboxes and a comment, no defaults. Document ids are picked from the deal's stored documents. `updateItem` gets a ProtectedAction and refuses WAIVED (waivers go through the deviation flow). | S |
 | Covenant / MER dates *(moved in by (i) #15)* | A missing ratio is tested as 0.0, so a `<=` covenant shows COMPLIANT. MER insurance due is now+1y, not the policy expiry. | Defaults stand in for missing data. | Missing ratio → NOT_TESTABLE. Test only schedules that are due. MER insurance due = `insuranceExpiry`. Audit covenant deactivation. | S |
 | Real queue items *(moved in by (i) #17)* | credit.officer's inbox is empty despite 3 pending CREDIT_OFFICER decisions. | `DecisionService.initiate` creates no WorkItem. | `TaskClient.createTask` on route (approval queue by authority) and on CAD open; complete it on decide / CAD complete. | S |
@@ -73,6 +73,33 @@ The reviewer named the three P0s as blockers. We add the figure-path and data de
 | 3-AI (beat) | The DEMO-MANUAL closing beat ("switch a capability off") hides Risk Lab and Pricing Lab, which host the human override and the concession decision. | The AI off-switch hides whole screens. | Pull the beat from the script now. The proper fix (`isAiActionEnabled`) lands in Phase 1. | S |
 
 The demo runs on named personas: rm.user, analyst.user, credit.officer, committee members, cro. If demo.user is kept at all, it is badged DEMO SUPER-USER.
+
+### Status of the demo blockers at `4b66b6a`
+
+This was added after the UI redesign, the demo-truth round (U1-U6) and the refute round. Gates:
+`regression-reports/20261120T162544` (146 · 8730 · 0), `20261121T014120` (146 · 9261 · 0) and
+`20261121T062618` (146 · 9525 · 0). The table above is kept as written.
+
+| Ref | Status | Evidence |
+|---|---|---|
+| **5.5-3(a)** DoA on the deal total | **DONE** | U1 `da23b8a`: routing on the sum of main-line facilities; sublimits and interchangeable groups count once; FX from limit-service; decision `V99.1` records `routedExposure`, `routingBasis`, the DOA pack + version, `ruleApplied` and `decisionMode`. The refute round `10f1bdf` made it hold: conversion into the DOA_MATRIX currency (pack `currency`, else the jurisdiction default, else the FX base), not the deal's headline currency; every facility at its CURRENT amount, so a single facility no longer routes on the stale `requestedAmount`; plus the obligor's other live decisions; strict DOA read (409 `NO_GOVERNED_DOA` / 502). The structure lock `6308e4b` stops a facility being added or enlarged after routing. Pinned by `e2e_decisioning` §0, §0b, §0f-0i, `e2e_smoke` §8 and `e2e_deal_edit`. |
+| P0-3a | **DONE (code invariant)**; v2 packs and pack validation remain | `da23b8a`: `DoaRouter` lifts committee-class authority to committee mode with quorum = max(2, declared, `committee_default_quorum`), router excluded. `10f1bdf`: `decide()` refuses a legacy committee-class single-signatory row (409); a committee-class amendment is 409 until P0-3b. `e2e_smoke` §8 tests both directions. **Open:** an individual tier declared `committee:true` can still resolve to quorum 1 (refute minor 2). |
+| P0-3d | **DONE (slice)** | decision `V99.1` (nullable). Committee Room and Decision Cockpit show the routing record, with LEGACY_SINGLE_SIGNATORY for NULL rows (`845cc77`). The voter is `ctx.actor` (UI redesign). `proposalVersion` is not built ((i) #10). |
+| P0-2a/b/g | **DONE** for the chip, banner and copy; the live-record flip is an operator act | Posture chip out of the triad (UI redesign). DEMO ENVIRONMENT banner and FIELD_ACCESS copy (`d7d0e52`). Fail-closed is the seeded and cold-start default (`dc8a14f`; CLAUDE.md "RBAC posture defaults to FAIL-CLOSED"). Governance-control masters need a named ACCESS_ADMIN maker and checker (`8b33aa9`). **Open:** the banner hides under a gateway-reported `oidc` / `ldap` (refute minor 12) and does not show on Login or the portal. |
+| P1-CTX-a/b | **DONE** | CAD opens on the deal; Disbursement lists sanctioned deals (UI redesign); an explicit facility pick when there are several (`845cc77`). |
+| P1-CTX-c (slice) | **DONE** | context write-back and a separate filter channel (UI redesign, `app-context.tsx`). |
+| P1-WS-a/b | **DONE for a**; b open | lanes from held roles and the DEMO SUPER-USER badge (`d7d0e52`). **Open:** `ROLE_LANES` has no CREDIT_HEAD entry (refute minor 9). P1-WS-b queue wiring is not built. |
+| P1-UNIT-a (slice) | **DONE** | currency passed at the DealWorkspace / Cockpit / Spreading call sites (UI redesign). |
+| P1-LBL-a/b | **DONE**; P1-LBL-c open | ExplainCard / GovSplit take `modelDrafted`; the default is PROVENANCE NOT STATED (UI redesign). The "GRADE OF RECORD · APPROVED by X" chip is not built. |
+| 5.3.8 | **DONE** | `0a5481b`: financials locked past PRICING or on a routed / decided decision. `6308e4b`: the lock reads the whole decision history. Sample buttons only in demo builds (UI redesign). |
+| 5.3.10 / 5.3.2 | **DONE** | `9f28df2`: synthetic `NO_SOURCE_TEXT` extraction, no model call without text, `sourceLine` beside `sourcePage`. `3352114`: honest synthetic provenance in the seed and the 100-obligor book. **Open:** a legacy `doc-intel-v1` row's stored field confidences still render (refute minor 10). |
+| 3-AI (beat) | **DONE** | `88ef20b`: the beat is pulled from DEMO-MANUAL. `isAiActionEnabled` (Phase 1) is not built. |
+| 5.1-G / 5.2-A | **DONE in part** | `5083ecb`: run_case onboarding is idempotent on the kit's CIN; due-diligence step added; demo docs reordered (`88ef20b`). **Open:** the kit README's "Expected engine outputs" table was not re-measured after the routing change. Regenerate it with `docs/demo-case/run_case.py`. |
+| 5.9-b slice | **UI half DONE**; backend half in part | Attestations carry no defaults (UI redesign). `611afed` added the CAD checker gate on complete and limit-release (a CAD role, maker ≠ checker, release only under an approving decision). **Open:** `CadService.updateItem` checks only for a named X-Actor. It has no role gate, and it accepts any status, WAIVED included, from anyone named (checked in the code at `4b66b6a`). |
+| P0-1, P0-1d/e, P0-1f | **OPEN** | The tracker strip and SLA badge are hidden (`845cc77`). The lifecycle endpoint, the SANCTIONED nodes, the re-seed in real order and the workflow packs are not built. `PATCH /applications/{ref}/status` is still unguarded. |
+| P0-3c | **OPEN** | No `principalKind`. `credit.officer.bot` still holds committee roles and fills suite quorums (refute minor 3). |
+| CAP-PROPERTY | **OPEN** | owner decision (h) 2. |
+| Covenant / MER dates, Real queue items, 5.3.4 seed | **OPEN** | not taken in these rounds. |
 
 ## (d) Every review point
 
@@ -372,6 +399,30 @@ Update e2e_r10_a to expect the pinned pack. e2e_model_of_record_gate stays green
 | 3 Functional depth | The banker's substance | 3a request and initiation (5.1, 4A.3-5, S3-NAV-3; origination V106.x, counterparty V109, workflow V2). 3b DD and groups (5.2). 3c FinExtract seam and spreading (5.3.1-8). 3d proposal and sanction primitive (S3-L2 + 5.8-d in one decision V99.x with round pinning; P1-CTX-d; 5.8-a/b/c/e; 5.4; 5.4.9). 3e facilities, security, pricing (5.5, 5.6 after MAJORS U6, 5.7). 3f post-sanction and monitoring (5.9-a/b after MAJORS U7, 5.10). | MODULES FinExtract (adopt-run), AI CAM (narrative slots, case_type, input contract), Auto-scoring answers; MAJORS U5/U6/U7, projection, CPT. | XL |
 | 4 Pre-pilot hardening | Close the remaining authority gaps | P0-3b other DoA flows on the gate. P0-3e minutes. P0-2d phase 3 (440 handlers). 5.9-c product operations. Reports datasets. | MAJORS. | XL |
 
+**0A status at `4b66b6a`.** Each item of the 0A row, in order:
+
+| 0A item | Status | Evidence |
+|---|---|---|
+| Posture chip out of the triad | DONE | UI redesign (`PostureChip.tsx` is a neutral badge in the identity cluster). |
+| DEMO ENVIRONMENT banner | DONE | `d7d0e52`. Internal shell only. It hides under a gateway-reported `oidc` / `ldap` (refute minor 12). |
+| False copy | DONE | 'HUMAN SIGNS' removed (UI redesign). FIELD_ACCESS copy now says the screens do not apply it yet (`d7d0e52`). |
+| Governed fail-closed flip | DONE as the default | `dc8a14f`: seed and cold-start property. Changing a live stack's existing GOVERNANCE_POSTURE record is an operator act. That record now needs ACCESS_ADMIN maker and checker (`8b33aa9`). |
+| ExplainCard / GovSplit origin props, banner copy | DONE | UI redesign. |
+| Currency pass | DONE | UI redesign. |
+| Hide tracker strip and SLA badge | DONE | `845cc77`. |
+| Financials lock, hidden sample buttons | DONE | `0a5481b`, `6308e4b`; sample buttons only when `VITE_HELIX_DEMO=true`. |
+| NO_SOURCE_TEXT, null sample/seed provenance | DONE | `9f28df2`, `3352114`. Legacy `doc-intel-v1` field confidences are still stored and rendered (refute minor 10). |
+| CAD and Disbursement context | DONE | UI redesign; explicit facility pick `845cc77`. |
+| Context write-back, filter channel | DONE | UI redesign. |
+| demo.user lanes | DONE | `d7d0e52`. CREDIT_HEAD has no lane (refute minor 9). |
+| Kestrel cleanup and README | DONE in part | A read-only check found one Kestrel obligor on the live stack. Idempotent onboarding is `5083ecb`. The README's expected-outputs table is not re-measured. |
+| Reorder demo docs | DONE in part | `88ef20b`. `demo-script.md`'s deep-dive table and the pitch viewer still put Spreading before Doc Intelligence until the 0B re-shoot. |
+| Pull the AI-off beat | DONE | `88ef20b`. |
+| CAD checklist by product × security | DONE | `f86d1b4`, `611afed` (union of the product and per-security lists; every collateral accounted for). The seeded lists are `illustrative:true`. |
+
+0B items delivered early: 5.5-3(a) (above), the P0-3a code invariant, the P0-3d slice (decision `V99.1`), and the CAD checker gate.
+The rest of 0B is open; see the demo-blocker status table in (c).
+
 Ordering rules:
 - Sanctioned-state work (5.8-d, 5.9, 5.10) waits for the post-merge integration gate. Round pinning itself already landed in ba4cdd7 (decision V98.60).
 - `record()` wiring waits for U1.
@@ -428,6 +479,40 @@ Ordering rules:
 21. After activation: no retroactive movement (recommended), or an audited re-rating and ECL sweep?
 22. Validator rules: D = 1.0 always? Signers distinct from Auto-scoring's author and publisher? Impact preview mandatory before model-risk sign-off? Recommended yes to all three.
 
+
+### (h) at `4b66b6a`: what the code does today, pending your decision
+
+None of these was decided by the owner in these rounds. The "built today" column is what the code
+does at `4b66b6a`. It is a default you can overturn. Items 12-22 are recorded with their basis in
+`docs/ALIGNMENT-DECISIONS.md` (step 3b, "Owner decisions … what was taken, pending your
+confirmation").
+
+| # | Built today (default, not an owner decision) | Still needs you |
+|---|---|---|
+| 1 | No re-seed. Legacy rows are labelled instead: LEGACY_SINGLE_SIGNATORY when `decision_mode` is NULL, and `unstated:cpt-generator` from the `V99.5` backfill. | Re-seed or migrate. |
+| 2 | CAP-PROPERTY not shipped. Property and receivables collateral still get CRM on the secured portion. | Ship it, and the eligible list. |
+| 3 | Code floor only: committee-class authority (CREDIT_COMMITTEE, BOARD_COMMITTEE) is a committee with quorum max(2, declared, `committee_default_quorum`), router excluded. The RM_HEAD and CREDIT_OFFICER tiers stay single-signatory although the seeded pack labels them committees; the UI shows "decided by one signatory". No chair emergency sanction. | Quorum, chair, composition, rosters, and whether those two tiers are committees. |
+| 4 | `release_required_for_utilisation` and the perfection-before-release gate are not switched on. CAD limit-release does now require a DECIDED APPROVE / CONDITIONAL_APPROVE and a CAD-role checker (`611afed`). | Switch on, and when. |
+| 5 | Neither PROPOSED nor AGGREGATE_RELATIONSHIP as specified. Routing is the deal's main-line total plus the same counterparty's other live decisions (PENDING_APPROVAL or approved, application not WITHDRAWN / DECLINED) at their current envelopes (`10f1bdf`, refute RF-M3), converted into the DOA_MATRIX currency. Group members and booked exposure without a live decision are not counted. | The basis. |
+| 6 | Qualitative factors reach the grade of record only through the opt-in model-of-record path, where each Auto-scoring answer is adopted per question by a named human. The default scorecard is unchanged. | In or out for this programme. |
+| 7 | demo.user kept, badged DEMO SUPER-USER (`d7d0e52`). It is the second BOARD_COMMITTEE voter in the Kestrel kit. | Keep, or personas only. |
+| 8 | Risk Lab and Pricing Lab are not renamed. The UI redesign renamed Document Intelligence, Doc Versions, Book MIS and TAT · Operations Reports, and added Proposal Commentary to the nav. Pitch assets are not re-shot. | Timing of the two renames against the re-shoot. |
+| 9 | Fail-closed on a directory outage is the default (`dc8a14f`). Production default-deny (P0-2c/d, deployment profile) is not built. | Accept the phased round. |
+| 10 | DD-document routing stays in CPS at counterparty level (status quo). | Stay or move to FinExtract. |
+| 11 | Not supplied. The CAD checklist lists are seeded `illustrative:true`. | The FDD and the BRD. |
+| 12-22 | As recorded in ALIGNMENT-DECISIONS. 16 (remap through the pinned pack) is implemented: risk `V109.15` and `PinnedPdPackResolver`. 22 (impact preview before model-risk sign-off) is enforced for every inactive RATING_PD_MAP. | Confirmation of each default. |
+
+New questions raised by the rounds (not in the list above):
+- **DOA_MATRIX currency.** The thresholds carried no currency. The code now reads the pack's
+  `currency`, then the jurisdiction default, then the FX base. Confirm that rule, and whether the
+  packs should state their currency explicitly.
+- **REFER and the financials lock.** A DECIDED REFER with nothing binding beneath it reopens the
+  financials for rework. The U3 note says one early return locks it, if you want REFER locked.
+- **`hurdle_grade`.** RulePackSeeder's comment says the router honours it. `DoaRouter` does not
+  read it; `DecisionService` only publishes it on the DoA view. Implement it or drop the claim.
+- **Committee identities in the suites.** `credit.officer.bot` is typed HUMAN and fills committee
+  quorums in six suites and the one-obligor demo (refute minor 3). This is tied to P0-3c
+  `principalKind`.
 
 ## (i) Corrections from the completeness check
 These override sections (c) to (h) where they conflict. Each correction keeps the governance invariants in (e).

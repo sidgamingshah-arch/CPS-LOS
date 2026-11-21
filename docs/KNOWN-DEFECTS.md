@@ -7,6 +7,13 @@ full price — this repository has already paid that twice.
 
 Ordered by consequence, not by effort.
 
+> **Status at `4b66b6a` (2026-11-21).** D1, D2, D4, D6, D7, D8 and D9 are closed. D3 is closed in
+> part. **D5 is open**, and so are the D7 and D3 residues. Three rounds landed after this file was
+> last updated (`46f90d3`, 2026-11-20): the UI redesign, the demo-truth round (U1-U6) and the refute
+> round. Their closures and what they left open are in
+> [Ledger since the last update](#ledger-since-the-last-update-46f90d3--4b66b6a) below. The original
+> text of every entry is kept.
+
 ---
 
 ## D1 — `audit.ai` stamped where, on the shipped default configuration, no model is called
@@ -187,9 +194,19 @@ What it needs: a CI lane setting `HELIX_LLM_PROVIDER` to a recorded-cassette cli
 themselves, and the existing advisory-invariant assertions re-run under it. The assertions do not
 need rewriting; they need a second configuration to run in.
 
+**Still open at `4b66b6a`.** One thing has moved: `0203208` added the third branch, configured but
+failing, to `e2e_llm` for every published `llmDrafted` flag and CPT `generatedBy`. That suite still
+runs against a mock provider. No recorded-provider lane exists. `scripts/` has no cassette client,
+and no suite in `scripts/run_regression.py` sets a recorded provider. So the 146-suite gates below
+still exercise only the `provider: none` fallback of every advisory path.
+
 ## D6 — the CLAUDE.md recipe for checking a deployed `helix-common` silently returns nothing
 
-**Severity: low, but it misleads in the worst direction.** CLAUDE.md documents
+**Severity: low, but it misleads in the worst direction. CLOSED** — CLAUDE.md's "Build · run · test"
+section now extracts the class to a file and runs `javap` on that file, with a comment that says why.
+There is no e2e for a documentation recipe; the closure is the CLAUDE.md text itself.
+
+CLAUDE.md documented
 
     unzip -p <svc>/target/<svc>.jar BOOT-INF/lib/helix-common-0.1.0.jar > /tmp/hc.jar
     unzip -p /tmp/hc.jar com/helix/common/<pkg>/<Class>.class | javap -p /dev/stdin | grep <method>
@@ -264,6 +281,8 @@ each of which sits on a path only the engine takes.
   still carries the per-document claim. Publishing it properly means persisting
   `GeneratedDocument.isModelAuthored()` onto the version at commit time — a column, a migration and
   a backfill decision for versions committed before it existed.
+  **Still open at `4b66b6a`:** no `DocumentVersion` field records model authorship (checked:
+  `grep -rn modelAuthored` over decision-service's `DocumentVersion*` classes finds nothing).
 
 ---
 
@@ -301,6 +320,14 @@ named-actor + backwards-target checks. They are not "advance" and have no `Prote
 own; giving them one means two new enum constants, their ACTION_ROLE seed records, and a decision
 about whether a send-back is the sending stage's authority or the receiving one's.
 
+**Residue CLOSED** by `1c05f59` (refute round). It did not add two new constants. `block`, `unblock`,
+`sendBack` and `withdraw` now require `WORKFLOW_ADVANCE` for a HUMAN principal, and `block` /
+`unblock` need a named X-Actor. `sendBack` refuses a non-ACTIVE instance (409) and no longer rewrites
+the status to ACTIVE. `record()` refuses a non-ACTIVE instance (409). `e2e_workflow` §13 asserts this
+in both directions. SYSTEM and AI principals on these four paths are still governed by `autonomy`
+only. That is the documented boundary, and §12 pins it. So the open question above (whose authority
+a send-back is) is answered by default, not by a separate ProtectedAction.
+
 ---
 
 ## D9 — `WorkflowClient.record(..)` took an `actorType` that could only make it fail silently
@@ -311,6 +338,151 @@ this client swallows-and-logs every failure. So the single thing the parameter c
 turn a successful stage record into an invisible no-op for a future caller that sent a disagreeing
 type. Dropped. The controller still ACCEPTS `actorType` for backward compatibility with any
 out-of-tree caller, and still cross-checks and discards it.
+
+---
+
+## Ledger since the last update (`46f90d3` → `4b66b6a`)
+
+Three rounds landed between this file's last edit and `4b66b6a`. Each has a gate report under
+`regression-reports/`. The failed runs between gates are kept there as the record, and each is listed
+with the commit that fixed it.
+
+| Round | Gate report | At | Suites · assertions · failures | Failed runs before the gate, and their fix |
+|---|---|---|---|---|
+| UI redesign | `20261120T162544` | `cf4f47b` | 146 · 8730 · 0 | `20261120T161228` at `26adac1`: 2 failures in `e2e_pd_calibration` (K1/K2 asserted a component name). Fixed by `cf4f47b`. |
+| Demo truth (U1-U6) | `20261121T014120` | `1a408f3` | 146 · 9261 · 0 | `20261121T012945` at `eaab1f9`: 1 failure in `e2e_annexures` §7. Fixed by `d57f446`. |
+| Refute round | `20261121T062618` | `13791d3` | 146 · 9525 · 0 | `20261121T055912` at `d0e4d9d`: 4 failures in `e2e_smoke`, and `e2e_collections` exited non-zero. Fixed by `13791d3` (fixture sizes and maker roles; no product change). |
+
+### UI redesign — closed
+
+The plan is `docs/UI-REDESIGN-PLAN.md`; its critic corrections override the plan where they conflict.
+The binding contract is `docs/UI-CONTRACT.md`. The contract is enforced by
+`frontend/scripts/ui-contract-lint.mjs --strict`, `frontend/e2e/ui_contract_sweep.mjs`, `ui_chains.mjs`,
+`browser_smoke.mjs` and the static `e2e_frontend_labels` suite. The work:
+
+* Foundation: `4d7efb9` (screen registry, hash routing, contract primitives), `46f90d3` (lint, sweep,
+  fixtures, smoke), then `74d52cb`, `e02ddfa`, `4d86b45`, `84b19e2`, `f82f166`, `e7fef58`, `69be290`
+  and `86b84e8`.
+* Page units: merged between `5df46de` and `537a5e8`.
+* Fix units for the round's verification findings: `909bf37`, `4fab847`, `fc40e19` (deal / risk);
+  `e25a81e`, `fe215dc`, `64eff0c`, `ab31915`, `c203f54` (foundation); `06d011a`, `b62b7e4`,
+  `3ff88cb` (pages). The cross-file change requests are in `9914391` and `26adac1`. The verification
+  sweeps that found them are `fcb732a` and `0efc603`. Client Planning moved onto the contract shell
+  in `1935549`.
+
+The round plan counts the verification findings as 68. The per-finding list was not committed to the
+repository, so this file cites the fixing commits and the gate instead of restating each finding.
+
+What the redesign changed that a reader of the older docs would trip over:
+* The nav is built from `frontend/src/screens.ts`, in 11 groups.
+* Five screens were renamed: Document Intelligence, Doc Versions, Book MIS, TAT · Operations Reports,
+  and Proposal Commentary, which is now a nav entry.
+* The Customer Portal moved off the nav to the external `#/portal?token=` route.
+* GovFlow, GovSplit and ExplainCard default to **PROVENANCE NOT STATED** instead of AI.
+
+### Demo-truth round (U1-U6) — closed
+
+| Unit | Closed | Commits | Migration |
+|---|---|---|---|
+| U1 DoA / committee | DoA on the deal total. Committee-class authority is a committee with quorum ≥ 2 and the router excluded. Routing evidence is recorded. | `da23b8a`, `3352114`, `6835a5c`, `ccab24d`, `ec781d9`, `5083ecb`, `fc4ebb8`, `743ddae` | decision `V99.1` (six nullable columns) |
+| U2 posture / CAD / workflow | Fail-closed RBAC by default. The CAD checklist resolves by product × security. No non-HUMAN principal closes a gated or autonomy=D stage by any path. The routed-owner door was added. | `dc8a14f`, `f86d1b4`, `073f007`, `18fa1c6`, `233092e` | none (touches helix-common) |
+| U3 origination truth | Financials locked past PRICING or on a routed / decided decision. A SIMULATED spread is refused at confirm. A document with no text gets a synthetic `NO_SOURCE_TEXT` extraction. Citations carry `sourceLine`. | `0a5481b`, `9f28df2`, `7ca5f66`, `d7d0c39`, `00f7f3a`, `d7a8538`, `dd55d7a`, `0203208`, `e05698f`, `2daa82a` | none |
+| U4 decision provenance | CPT wallet currency. `generated_by` backfilled from the trail. Annexure per-section provenance. A CP_MASTER outage is a 502, never "no template". | `bb5381c`, `df23cb3`, `f86e203`, `c484b2e` | decision `V99.5` (nullable column + derived UPDATE) |
+| U5 risk / UBO / gateway / compose | The model view publishes `disposedBy`. Projection consolidation sums by the declared money seed. The UBO threshold comes from CDD_TIERS. The customer portal is exempt from the token-less-write rule. The three modules ship in compose. | `40ded79`, `08ba1f0`, `467a6e7`, `eaf50bc`, `5802bbc`, `48bab83`, `b33aaf6`, `415c15f` | none |
+| U6 frontend / demo docs | DEMO ENVIRONMENT banner. FIELD_ACCESS copy made true. My Workspace lanes from held roles. Tracker strip hidden. Explicit facility pick. Routing record on Committee Room and Cockpit. Synthetic extraction states shown. `disposedBy`, CPT and annexure provenance consumed. | `d7d0e52`, `845cc77`, `c843194`, `3dfcbe8`, `88ef20b`, `8a6da53`, `afba2db` | none |
+
+Then `1a408f3` recorded these rules in CLAUDE.md, and `71fe839` integrated the UI.
+
+The same round closed four ROUND-5-VERIFICATION majors:
+* the SYSTEM / AI close of an autonomy=D stage (`073f007`);
+* the CPT rows written `ai:cpt-generator` unconditionally (`V99.5` backfill, `bb5381c`);
+* the flags asserted on two of three branches (`0203208`);
+* the summing branch with no discriminating fixture (`08ba1f0`, §11e).
+
+### Refute round — closed
+
+Four read-only verifiers re-read the demo-truth slice at `71fe839` and tried to refute it. They
+reported 33 findings: 3 blockers, 16 majors and 14 minors. Six fix units closed **19, which is every
+blocker and every major**. Each fix unit reports an e2e assertion that fails on the old code; the refute gate ran them green. The 14 minors and one deferred half
+are listed under *Still open*. The findings record is the workflow's output and was not committed;
+`docs/ROUND-5-VERIFICATION.md` § *Refute round* restates each finding with its fix.
+
+| Service | Fixed | Commits |
+|---|---|---|
+| origination | 1 blocker, 2 majors: the structure lock on a routed / decided decision; the lock reads the whole decision history; doc-intel facility routing respects the lock | `6308e4b`, `971b928`, `b03c10c`, `8edb115`, `087b6b5` |
+| decision | 2 blockers, 9 majors: routing in the matrix currency; SIMULATED / unconfirmed spread at route; current facility amount; amendment FX + committee-class 409; obligor aggregate; legacy committee-class row refused at decide; strict DOA read; the four CAD fixes | `10f1bdf`, `611afed` |
+| limit | 1 major: FX table writes role-gated, day-banded, maker-checker beyond the band | `900f844`, `8d551f0` |
+| config | 1 major: governance-control masters need a named ACCESS_ADMIN maker and checker | `8b33aa9` |
+| workflow | 2 majors: block / unblock / send-back / withdraw gated; the routed-owner door only on the live cursor and never for the spread's maker | `1c05f59`, `2a6bf4a` |
+| risk | 1 major: the disposer ≠ confirmer bar is a set per question (risk `V109.16`, nullable) | `7673438`, `bdbb7ba` |
+
+### Still open at `4b66b6a`
+
+**From this file:** D5 (no recorded-provider lane), the D3 residue (a template cannot declare its
+zero-denominator convention), and the D7 residue (no model-authorship field on `DocumentVersion`).
+
+**Refute-round minors (14), not taken by any fix unit:**
+
+1. `decide()` on the single-signatory path never checks the actor kind. An authority off the
+   `Authorities` ladder (rank −1) is satisfiable by any role, AI_AGENT included. There is no
+   validator for DOA_MATRIX authority values.
+2. `DoaRouter.route()` lets an individual tier declared `committee:true` resolve to quorum 1.
+3. The committee-aware fixtures fill quorums with `credit.officer.bot`, which is typed HUMAN. These
+   are `e2e_100_obligors`, `e2e_decisioning`, `e2e_doc_office`, `e2e_docpdf`, `e2e_reporting` and
+   `demo_one_obligor`.
+4. The CAD basis is misreported for an unknown product whose security hits a wildcard. A security
+   with no security-specific record falls to the LEGACY mortgage list. `611afed` changed the
+   resolution; this file does not claim the basis report is now right.
+5. In a real cold-start outage, the governed GOVERNANCE_POSTURE record never decides: the
+   deployment property does. `WorkflowEngine.requireRole` calls `directory.invalidate()` for an
+   empty-role actor, which drops the stale snapshot.
+6. The SIMULATED marker match uses `trim()`, so a trailing U+00A0 or U+200B escapes it, in the
+   server and the frontend alike.
+7. `producerLabel` / `skipRouting` say "(no source text)" for a synthetic extraction whose document
+   had text the parser could not read.
+8. FinExtract adoption calls `spread()` inside its own transaction. The decision-service lock read
+   then runs with the single SQLite connection held.
+9. `ROLE_LANES` has no CREDIT_HEAD entry, so `credit.head` gets no lane while concessions, notings
+   and re-rates route to CREDIT_HEAD.
+10. `DocIntel.tsx` renders a legacy `doc-intel-v1` extraction's invented field values and
+    confidences beneath the synthetic notice.
+11. `AuthGlobalFilter.isOpen` still opens any path with an `/actuator/` segment. For example,
+    `POST /config/api/masters/actuator/bulk` persists PENDING masters under a forged X-Actor.
+12. The DEMO ENVIRONMENT banner hides when the gateway reports `oidc` / `ldap`. The gateway's own
+    property sets that value, and no IdP needs to be configured.
+13. The UBO graph states the threshold in force now. The stored flags were classified at the last
+    resolve.
+14. Under compose, FinExtract binds 0.0.0.0 with `CPS_EMBEDDED=1` and trusts X-Actor / X-CPS-Roles
+    from any container on the network.
+
+**Deferred half of a fixed major:** decision-service does not refuse a route on an unauthorised or
+out-of-band FX rate. It also does not pin the FX snapshot (version / refreshedAt / provenance) into
+`routingBasis`. limit-service now only holds governed rates (`900f844`), and the FX view publishes
+what the pin needs.
+
+**Known gaps the demo-truth units recorded, still true at `4b66b6a`:**
+* `PATCH /applications/{ref}/status` is still an unguarded administrative write (P0-1a).
+* A DECIDED REFER does not lock the financials. This is by design, pending the rework path.
+* `DecisionService.initiate` holds the SQLite connection across its HTTP reads.
+* `hurdle_grade` is claimed in RulePackSeeder's comment, but `DoaRouter` never reads it.
+  `DecisionService` only publishes it on the DoA view.
+* P0-3b, the committee gates for ICR / notings / collections / amendments, is not built.
+  Amendments refuse committee class with 409 `COMMITTEE_CLASS_AMENDMENT`.
+* The v2 DOA packs and DOA pack validation are not built.
+
+**Majors still open from `ROUND-5-VERIFICATION.md`:**
+* For a gated decision, `/votes` and the gate follow the stage's current entry.
+* An in-flight pre-change committee decision can lose its local votes on the first vote after deploy.
+* The convergence branch ignores the caller's requested outcome.
+* Money lines in `prev_` form are re-derived on the aggregate. U5 disclosed this in
+  `methodologyNotes`; it is not fixed.
+
+Whether `ba4cdd7` ("a committee is pinned to the round that decides it", committed after that
+file's gate) closes the first two is not re-verified here.
+
+**Migrations over populated rows:** decision `V99.1` / `V99.5` and risk `V109.16` landed after the
+last recorded harness run (`03e5e99`, at `595db3e`). `e2e_cpt_backfill_migration.py` exists for
+`V99.5`. No harness result for any of the three is committed under `regression-reports/`.
 
 ---
 

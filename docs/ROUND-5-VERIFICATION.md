@@ -94,3 +94,95 @@ verified empty through the API after startup. Migration harnesses against the po
 the same commit: flyway 39/0 · rebuild 34/0 · upgrade 20/0 · r10l-revolving 16/0. (Earlier gate at
 `faad619`: 141 · 8048 · 0.) Report `20261119T051709` is a labelled MIXED RUN (scripts edited
 mid-run) and is not a gate.
+
+---
+
+# Refute round — adversarial verification of the demo-truth slice (U1-U6)
+
+Four read-only verifiers re-read the merged demo-truth round at `71fe839`. Each was told to refute
+its slice, using live requests against the running stack on `refute-` counterparties only:
+DoA / committee, posture / CAD / workflow, origination / decision truth, and risk / gateway /
+frontend. They returned **33 findings: 3 blockers, 16 majors and 14 minors.** Six fix units, one per
+service, closed **all 3 blockers and all 16 majors (19 fixes)**. Each fix unit reports an assertion that
+fails on the old code. This file did not re-run any suite against the old code; the gate below ran
+them green on the new code. The 14 minors and one deferred half of a major are open, listed in
+`docs/KNOWN-DEFECTS.md` → *Still open at `4b66b6a`*. The findings record is the workflow's output and
+is not committed; the dispositions below are checked against the commit messages and the suites each commit touches.
+
+Verdicts:
+
+| Slice | Verdict |
+|---|---|
+| doa-committee | **Refuted**: 2 blockers, 6 majors, 3 minors. |
+| posture-cad-workflow | **Refuted in part**: 7 majors, 2 minors. The fail-closed default held on every `require()` path. |
+| origination-decision-truth | **Refuted**: 1 blocker, 2 majors, 3 minors. The annexure section provenance, the CPT `generatedBy` backfill and the CP_MASTER outage fail-close held. |
+| risk-gateway-frontend | **Refuted on one gate**: 1 major, 6 minors. |
+
+## Blockers (3, all fixed)
+
+| # | Finding | Fix | Pinned by |
+|---|---|---|---|
+| RF-B1 | After routing, and even after approval, a deal's facility structure could change, with no re-route. Live example: routed 40M to RM_HEAD, then +900M while pending, approved by one RM_HEAD, then +500M; the limit build sanctioned 1.44bn. | `6308e4b`: every facility / collateral / sublimit add, edit and remove runs the structure lock. That is the status half, then the decision-service read: 409 `STRUCTURE_LOCKED`, or 502 when it cannot be verified. | `e2e_deal_edit`, `e2e_doc_routing`, `e2e_spread_versions` (`971b928`) |
+| RF-B2 | `routedExposure` was converted into the deal's own headline currency, then compared with DOA_MATRIX thresholds that are in the jurisdiction's currency. | `10f1bdf`: `DoaExposure` converts every facility into the DOA_MATRIX currency. That is the pack's `currency`, else the jurisdiction default, else the FX base. | `e2e_decisioning` §0b/0f-0i |
+| RF-B3 | A SIMULATED or unconfirmed re-spread could be routed and approved on a leftover rating. | `10f1bdf`: `initiate` refuses 409 `SPREAD_NOT_CONFIRMED`, and 409 `RATING_STALE` when a spread version postdates the rating of record. | `e2e_spread_versions` §12 |
+
+## Majors (16, all fixed)
+
+| # | Finding | Fix |
+|---|---|---|
+| RF-M1 | A single-facility deal routed on the never-updated `requestedAmount`. | `10f1bdf`: every facility of record counts at its current amount. `e2e_smoke` §8 now asserts basis `SUM_OF_MAIN_LINE_FACILITIES` (`13791d3`). |
+| RF-M2 | Amendments summed raw cross-currency amounts, and a committee-class amendment passed on one signature. | `10f1bdf`: the amendment routes on the FX-converted post-amendment total. A committee-class amendment is 409 `COMMITTEE_CLASS_AMENDMENT` until P0-3b. `e2e_amendment` §7, §9. |
+| RF-M3 | DoA ignored the obligor's other live exposure (six 45M siblings each routed to RM_HEAD). | `10f1bdf`: routing adds the obligor's other PENDING_APPROVAL / approved decisions at their current envelopes. The evidence goes in `routingBasis`. |
+| RF-M4 | `decide()` accepted one signature on a legacy committee-class row with `committee_mode = 0`. | `10f1bdf`: such a row is refused with 409. |
+| RF-M5 | `doaMatrix()` swallowed config-service's 404 into a non-conservative built-in fallback. | `10f1bdf`: `doaMatrixStrict` returns 409 `NO_GOVERNED_DOA` on a 404 and 502 on any other failure. The lenient fallback is now the minimum per tier across the seeded packs, and is marked. |
+| RF-M6 | Any X-Actor could write the FX table that decides the DoA tier of a cross-currency deal. | `900f844`: the writer must be named and hold TREASURY_OPS / MARKET_DATA. A move is day-banded (default 10%); beyond the band it goes through maker-checker. Every rate carries provenance. `e2e_smoke` §34, `e2e_currency` §8 (`8d551f0`). |
+| RF-M7 | The routed-owner door let the spread's maker close SPREAD_CONFIRM, and close it out of order. | `2a6bf4a`: the door opens only on the live cursor stage, never for the maker of what the gate checks, read from origination. `e2e_workflow` §4b(e), (e4)-(e6). |
+| RF-M8 | A `<FT>:*` product list displaced the security documents. | `611afed`: the product list and the per-security list are unioned. |
+| RF-M9 | Deal-level and orphaned collateral vanished from the CAD checklist. | `611afed`: deal-level collateral applies to every facility. Orphaned collateral is applied and its reason recorded. |
+| RF-M10 | Labelled fallbacks opened real CAD cases that completed and released limits. | `611afed`: an origination 404 is a 404; an outage is a 502; CHECKLIST_MASTER is read strictly; a pre-fix FALLBACK / CONFIG_UNAVAILABLE case cannot complete or release (409). |
+| RF-M11 | CAD item update, complete and limit-release had no RBAC, no maker-checker, no sanction check, and a default X-Actor. | `611afed`: named X-Actor; a CAD role through the fail-closed directory; maker ≠ checker; release only under a DECIDED APPROVE / CONDITIONAL_APPROVE (409 `NO_APPROVED_DECISION`). `e2e_perfection` 7, 8c, 8e-8i. |
+| RF-M12 | `withdraw`, `sendBack`, `block` and `unblock` had no role gate, and `sendBack` re-activated a WITHDRAWN or COMPLETED instance. | `1c05f59`: they are WORKFLOW_ADVANCE acts for a HUMAN; a terminal lifecycle stays terminal. `e2e_workflow` §13. |
+| RF-M13 | GOVERNANCE_POSTURE, ACTOR_ROLE, ACTION_ROLE and ASSIGNMENT_POOL could be changed with no role, and a missing X-Actor defaulted to `master.maker` / `master.checker`. | `8b33aa9`: the maker and the checker must each be a named ACCESS_ADMIN human. There are no X-Actor defaults, and nobody grants themselves a role. `e2e_governance_posture` §1b. |
+| RF-M14 | The financials lock read only the latest decision, so re-route + REFER reopened an approved deal. | `6308e4b`: the lock reads `GET /api/decisions/{ref}/history`. |
+| RF-M15 | A confirmed FACILITY_DOC extraction added a facility to a decided deal, stamped as a HUMAN add. | `6308e4b`: routing probes the lock and skips with `DOC_ROUTING_SKIPPED` (SYSTEM). A routed add is stamped SYSTEM/engine. |
+| RF-M16 | The adopter-or-discarder ≠ confirmer bar could be passed: one map per question kept only the last stamp. | `7673438`: the bar is a set per question; a replaced stamp is kept in `prior_disposers` (risk `V109.16`, nullable). `e2e_autoscoring_answers` (`bdbb7ba`). |
+
+## Minors (14, open)
+
+None was taken by a fix unit. Each is listed with its location in `docs/KNOWN-DEFECTS.md` → *Still
+open at `4b66b6a`* (items 1-14). The deferred half of RF-M6 is open too: decision-service does not
+refuse a route on an unauthorised or out-of-band FX rate, and does not pin the FX snapshot into
+`routingBasis`.
+
+## Earlier majors in this file, closed since
+
+The fixes landed in the demo-truth round and the refute round:
+
+- **KD — SYSTEM / AI could close an autonomy=D stage** → `073f007` (`e2e_workflow_engine` §7k,
+  `e2e_auto_movement`).
+- **KD — the routed owner was refused on its own humanGate stage** → the routed-owner door,
+  `073f007`. The refute round then narrowed it (`2a6bf4a`).
+- **KD — CPT rows persisted `ai:cpt-generator` unconditionally** → decision `V99.5` derives
+  `generated_by` from each row's own `CPT_GENERATED` event (`bb5381c`). Harness:
+  `e2e_cpt_backfill_migration.py` (`c484b2e`).
+- **KD — flags asserted on two of three branches** → `0203208` (`e2e_llm`, configured-but-failing
+  branch).
+- **A — the summing branch had no discriminating fixture** → `08ba1f0` (`e2e_projection` §11e).
+- **C — no alias-form candidate; the vote citation gave rationale to one voter** → `ec781d9`
+  (`e2e_rationale_precedent`).
+
+Still open from this file: the three R3 majors (gate / votes tied to the stage's current entry;
+in-flight legacy votes; the convergence branch ignoring the requested outcome) and A's non-linear
+`prev_` money lines. U5 disclosed the last one in `methodologyNotes`. `ba4cdd7` (a committee is
+pinned to the round that decides it) landed after this file's gate. Whether it closes the first two
+R3 majors is not re-verified here.
+
+## Gate
+
+| Run | At | Suites · assertions · failures | Status |
+|---|---|---|---|
+| `20261121T055912` | `d0e4d9d` (all fix units merged) | 146 · 9507 passed · 4 failed | Not a gate. `e2e_smoke` had 4 failures and `e2e_collections` exited non-zero. Kept as the record (`45e77fc`). |
+| `20261121T062618` | `13791d3` | **146 · 9525 · 0** | **Gate.** `13791d3` reconciled three suites with the new rules (smoke §8 counted-facility basis, §34 governed maker for the AI_AGENT fixture, collections tranche sized to headroom, the USD UI fixture resized to an individual tier). No product code changed. |
+
+The report is committed by `4b66b6a`. No migration-harness run over populated rows is recorded for
+decision `V99.1` / `V99.5` or risk `V109.16` (the last recorded run is `03e5e99`, at `595db3e`).
