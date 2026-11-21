@@ -172,7 +172,10 @@ check("case flips to RESTRUCTURED", cR["status"] == "RESTRUCTURED", str(cR))
 print("\n== 5. Write-off: DoA-routed on the write-off amount, limit ledger releases ==")
 # Open a fresh case to run write-off — restructured cases are terminal for new actions.
 st, d2 = call("POST", f"/decision/api/disbursement/{ref}/request",
-              {"facilityRef": fref, "amount": 90_000_000, "currency": "INR",
+              # 30M: the facility is 250M and drawdown headroom counts GROSS drawdowns (200M so far),
+              # so 50M is the room left — 30M here plus §6's 20M cure tranche fills it exactly; the
+              # write-off below needs only a larger outstanding.
+              {"facilityRef": fref, "amount": 30_000_000, "currency": "INR",
                "purpose": "tranche 2"}, actor="credit.ops")
 d2 = must(st, d2, "request d2")
 call("POST", f"/decision/api/disbursement/{d2['id']}/authorize", {}, actor="credit.officer")

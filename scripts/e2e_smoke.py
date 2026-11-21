@@ -462,10 +462,15 @@ st, sdec = call("POST", f"/decision/api/decisions/{sref}/route", actor="credit.o
 check("a 40M deal routes to an INDIVIDUAL tier (RM_HEAD / CREDIT_OFFICER)",
       st == 200 and sdec.get("requiredAuthority") in ("RM_HEAD", "CREDIT_OFFICER"), f"{st} {sdec}")
 # (The main deal now routes on its two-facility total, so the single-facility basis is pinned here.)
-check("a single-facility deal routes on its requested amount (REQUESTED_AMOUNT_SINGLE_FACILITY)",
+# Since the refute round a single facility is counted at its CURRENT amount (the facility of record, not
+# the never-updated requestedAmount); on an unamended deal the two coincide, so 40M still routes.
+_srb = sdec.get("routingBasis") or {}
+_sl = _srb.get("facilities") or []
+check("a single-facility deal routes on its one facility of record, counted (SUM_OF_MAIN_LINE_FACILITIES)",
       sdec.get("routedExposure") == sdec.get("amount") == 40_000_000
-      and (sdec.get("routingBasis") or {}).get("basis") == "REQUESTED_AMOUNT_SINGLE_FACILITY",
-      str((sdec.get("routedExposure"), sdec.get("amount"), (sdec.get("routingBasis") or {}).get("basis"))))
+      and _srb.get("basis") == "SUM_OF_MAIN_LINE_FACILITIES"
+      and len(_sl) == 1 and _sl[0].get("counted") is True,
+      str((sdec.get("routedExposure"), sdec.get("amount"), _srb.get("basis"), _sl)))
 check("an individual tier stays single-signatory: committeeMode false, quorum 1, no gate",
       sdec.get("committeeMode") is False and sdec.get("quorumRequired") == 1
       and sdec.get("decisionMode") == "SINGLE_SIGNATORY" and sdec.get("approvalGateStageKey") is None,
@@ -1181,10 +1186,10 @@ FX_AI = f"ai.agent.fx.{int(__import__('time').time() * 1000)}"
 st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
                {"recordKey": FX_AI, "payload": {"displayName": "FX AI agent (smoke)",
                                                 "roles": ["AI_AGENT", "TREASURY_OPS"]}},
-               actor="fx.role.maker")
+               actor="config.admin")
 check("an AI_AGENT + TREASURY_OPS principal is submitted to ACTOR_ROLE", st == 200 and rec and "id" in rec, f"{st} {rec}")
 if st == 200 and rec and "id" in rec:
-    st, _ = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="fx.role.checker")
+    st, _ = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
     check("  ... and approved by a second actor", st == 200, f"{st}")
 call("POST", "/limits/api/governance/rbac/cache/invalidate", actor="system")
 st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 87.15}, actor=FX_AI)

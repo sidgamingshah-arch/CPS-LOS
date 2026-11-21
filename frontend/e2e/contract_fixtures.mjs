@@ -146,7 +146,9 @@ if (!reuse) {
     const app = await must("deal", gw("POST", "/origination/api/applications", {
       counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName,
       jurisdiction: "IN-RBI", segment: "MID_CORPORATE", facilityType: "TERM_LOAN",
-      requestedAmount: 40_000_000, currency: "USD", tenorMonths: 60, purpose: "UI contract fixture (USD)",
+      // USD 2M (~INR 166M at the seeded rate): routing converts into the IN-RBI matrix currency, and a larger
+      // deal lands in a committee-class tier that one approver cannot decide.
+      requestedAmount: 2_000_000, currency: "USD", tenorMonths: 60, purpose: "UI contract fixture (USD)",
       collateralType: "PROPERTY", collateralValue: 40_000_000, secured: true }, "rm.user"));
     const ref = app.reference;
     await must("spread", gw("POST", `/origination/api/applications/${ref}/spread`, SPREAD("USD"), "analyst.user"));
@@ -187,7 +189,7 @@ if (!reuse) {
       }
     }
     const d = await must("drawdown", gw("POST", `/decision/api/disbursement/${ref}/request`,
-      { facilityRef: fref, amount: 20_000_000, currency: "USD", purpose: "UI contract fixture tranche" }, "credit.ops"));
+      { facilityRef: fref, amount: 1_000_000, currency: "USD", purpose: "UI contract fixture tranche" }, "credit.ops"));
     await must("authorize", gw("POST", `/decision/api/disbursement/${d.id}/authorize`, {}, "credit.officer"));
     await must("release", gw("POST", `/decision/api/disbursement/${d.id}/release`, undefined, "treasury.ops"));
     const cs = await must("open case", gw("POST", `/decision/api/collections/${ref}/open`,
