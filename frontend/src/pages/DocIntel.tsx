@@ -30,7 +30,12 @@ import {
   type AsyncResult, type Col, type MultiFileStatus, type SelectOption,
 } from "../ui";
 
-type FieldEntry = { value: unknown; confidence: number; sourcePage: number };
+/** One extracted field. confidence / sourcePage are null when nothing was measured or cited (a
+ *  synthetic placeholder, or a line parsed from text that records no page); sourceLine is the 1-based
+ *  line of the extracted text the value was read from, when stated. */
+type FieldEntry = { value: unknown; confidence: number | null; sourcePage: number | null; sourceLine?: number | null; synthetic?: boolean };
+/** The model tag of an extraction that is a placeholder, not a reading of the document (5.3.10). */
+const SYNTHETIC_MODEL = "doc-intel-synthetic";
 type DocExtraction = {
   id: number;
   documentId: number;
@@ -38,7 +43,12 @@ type DocExtraction = {
   classifiedType: string;
   detectedLanguage: string;
   model: string;
-  overallConfidence: number;
+  /** null when no confidence was stated (a synthetic placeholder). */
+  overallConfidence: number | null;
+  /** Derived from the persisted model by the server; absent on a service that predates it. */
+  synthetic?: boolean;
+  /** NO_SOURCE_TEXT | TEXT, or null when the source document can no longer be read / not stated. */
+  sourceStatus?: string | null;
   status: "SUGGESTED" | "CONFIRMED" | "REJECTED";
   fields: Record<string, FieldEntry>;
   reviewedBy?: string;
@@ -98,6 +108,28 @@ function CaptureChip({ method }: { method?: string }) {
   if (method === "OCR_NONE") return <StatusChip status="WARNING" label="NO EMBEDDED TEXT" />;
   if (method.startsWith("OCR_")) return <Badge kind="info">OCR</Badge>;
   return <Badge kind="info">{method}</Badge>;
+}
+
+/** A placeholder rather than a reading: the persisted model says so (or the server's derived flag). */
+const isSynthetic = (ex: DocExtraction) => ex.model === SYNTHETIC_MODEL || ex.synthetic === true;
+const SYNTHETIC_REASON = "SYNTHETIC: not read from any document — a spread cannot be populated from it";
+
+/** The honest source state of a synthetic extraction: NO SOURCE TEXT, or text that yielded no field. */
+function SyntheticChips({ ex }: { ex: DocExtraction }) {
+  if (!isSynthetic(ex)) return null;
+  return (
+    <span className="row gap-6">
+      {ex.sourceStatus === "NO_SOURCE_TEXT"
+        // tone override: a document with no source text is a warning about the input, not a workflow status
+        ? <StatusChip status="NO_SOURCE_TEXT" label="NO SOURCE TEXT" tone="warn" />
+        : ex.sourceStatus === "TEXT"
+          // tone override: text was present but no recognisable field was found in it
+          ? <StatusChip status="TEXT_UNPARSED" label="TEXT · NO FIELD RECOGNISED" tone="warn" />
+          : null}
+      <SimChip label="SYNTHETIC: not read from any document"
+        title="A placeholder recording the fields this document type is expected to hold — no value was read from the document, and it carries no confidence." />
+    </span>
+  );
 }
 
 /** The run's own AI flag: APPLIED → model-enhanced; UNAVAILABLE / DISABLED → parser only. */
@@ -259,7 +291,7 @@ function useCodesOptions(): SelectOption[] {
 /* ------------------------------------------------------------------ extraction */
 
 function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: string; deal: any; doc: any; onDocChange: () => void }) {
-  const { actor } = useApp();
+  const { actor, nav } = useApp();
   const act = useAction();
   const aiOn = useAiCapability("doc-intel");
   const extractions = useAsync<DocExtraction[]>(() => docIntel.extractions(Number(doc.id)) as Promise<DocExtraction[]>, [doc.id]);
@@ -271,20 +303,25 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
   const isStatement = doc.classifiedType === "FINANCIAL_STATEMENT" || doc.declaredType === "FINANCIAL_STATEMENT";
 
   const extract = () => act.run(() => docIntel.extract(Number(doc.id), actor) as Promise<DocExtraction>, {
-    success: "Extraction complete — review the suggestion below",
+    success: (r) => (r && isSynthetic(r)
+      ? "Nothing was read from this document — a SYNTHETIC placeholder was recorded (no values, no confidence)"
+      : "Extraction complete — review the suggestion below"),
     onDone: (r) => setLastRun({ id: Number(r?.id), status: r?.aiStatus, note: r?.aiNote }),
     reload: extractions.reload,
   });
   const confirm = (ex: DocExtraction) => act.run((v) => docIntel.confirm(ex.id, { note: str(v?.note) || undefined }, actor), {
     confirm: {
       title: `Confirm extraction #${ex.id}`,
-      body: ex.classifiedType === "FINANCIAL_STATEMENT"
-        ? "Records your name on the extraction and drafts an UNCONFIRMED spread from it. The figures still need the confirm-spread gate before they can feed rating or capital."
-        : "Records your name on the extraction. Any draft it routes to waits behind its own human gate.",
+      body: isSynthetic(ex)
+        ? "Records your review of a SYNTHETIC placeholder. Nothing was read from the document, so no spread is drafted and nothing is routed from it."
+        : ex.classifiedType === "FINANCIAL_STATEMENT"
+          ? "Records your name on the extraction and drafts an UNCONFIRMED spread from it. The figures still need the confirm-spread gate before they can feed rating or capital."
+          : "Records your name on the extraction. Any draft it routes to waits behind its own human gate.",
       confirmLabel: "Confirm",
       fields: [{ name: "note", label: "Note", kind: "textarea" }],
     },
-    success: ex.classifiedType === "FINANCIAL_STATEMENT" ? "Extraction confirmed — an unconfirmed spread was drafted" : "Extraction confirmed",
+    success: isSynthetic(ex) ? "Review recorded — a synthetic placeholder drafts nothing"
+      : ex.classifiedType === "FINANCIAL_STATEMENT" ? "Extraction confirmed — an unconfirmed spread was drafted" : "Extraction confirmed",
     reload: () => { extractions.reload(); onDocChange(); },
   });
   const reject = (ex: DocExtraction) => act.run((v) => docIntel.reject(ex.id, { reason: str(v?.reason) }, actor), {
@@ -298,8 +335,11 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
   const fieldCols: Col<[string, FieldEntry]>[] = [
     { key: "field", header: "Field", render: ([k]) => <span className="mono">{k}</span>, value: ([k]) => k },
     { key: "value", header: "Value", render: ([, f]) => String(f.value), value: ([, f]) => String(f.value) },
-    { key: "confidence", header: "Confidence", align: "right", render: ([, f]) => fmt.pct(f.confidence, 0), value: ([, f]) => f.confidence },
-    { key: "page", header: "Page", align: "right", render: ([, f]) => String(f.sourcePage ?? "—"), value: ([, f]) => f.sourcePage },
+    // null = nothing was measured: "—", never a 0 % that reads as a low score.
+    { key: "confidence", header: "Confidence", align: "right", render: ([, f]) => (f.confidence == null ? "—" : fmt.pct(f.confidence, 0)),
+      value: ([, f]) => f.confidence ?? -1 },
+    { key: "page", header: "Source", align: "right", value: ([, f]) => f.sourcePage ?? f.sourceLine ?? -1,
+      render: ([, f]) => (f.sourcePage != null ? `page ${f.sourcePage}` : f.sourceLine != null ? `line ${f.sourceLine}` : "—") },
   ];
   const latestFlag = lastRun ? ranModel(lastRun.status) : undefined;
 
@@ -347,10 +387,20 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
           <Panel key={ex.id} title={`Extraction #${ex.id}`}
             right={<span className="row gap-6">
               <StatusChip status={ex.status} />
-              <ProvenanceBadge modelDrafted={lastRun && lastRun.id === ex.id ? latestFlag : undefined}
-                aiLabel="MODEL-ENHANCED" engineLabel="PARSER · DETERMINISTIC" />
+              {isSynthetic(ex)
+                ? <SyntheticChips ex={ex} />
+                : <ProvenanceBadge modelDrafted={lastRun && lastRun.id === ex.id ? latestFlag : undefined}
+                    aiLabel="MODEL-ENHANCED" engineLabel="PARSER · DETERMINISTIC" />}
             </span>}>
             <KeyValue keyPrefix={`ex-${ex.id}`} items={exFacts(ex)} />
+            {isSynthetic(ex) && (
+              <Notice kind="warn" title="Synthetic placeholder — nothing was read from the document">
+                {ex.sourceStatus === "NO_SOURCE_TEXT"
+                  ? "The document carries no source text, so the extractor recorded the fields this document type is expected to hold, with no values read and no confidence. "
+                  : "No recognisable field was found, so the extractor recorded the fields this document type is expected to hold, with no values read and no confidence. "}
+                It drafts no spread and routes nothing. Upload the file with its text, or enter the figures by hand.
+              </Notice>
+            )}
             {Object.keys(ex.fields ?? {}).length > 0 && (
               <div className="mt-8">
                 <DataTable id={`docintel-fields-${ex.id}`} minimal columns={fieldCols} rows={Object.entries(ex.fields)} rowKey={([k]) => k} />
@@ -363,7 +413,16 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
                 <span className="small muted">Confirming records your name in the audit trail; the figures still need the confirm-spread gate.</span>
               </div>
             )}
-            {ex.status === "CONFIRMED" && <RoutedLink ex={ex} reference={reference} deal={deal} />}
+            {ex.status === "CONFIRMED" && !isSynthetic(ex) && <RoutedLink ex={ex} reference={reference} deal={deal} />}
+            {ex.classifiedType === "FINANCIAL_STATEMENT" && ex.status !== "REJECTED" && (
+              // Populate spread: the built-in fallback on Financial Spreading maps a CONFIRMED extraction
+              // into a DRAFT spread. A synthetic placeholder cannot feed it (the server refuses it too).
+              <div className="row mt-8">
+                <GateButton kind="ghost" size="sm" allowed={!isSynthetic(ex) && ex.status === "CONFIRMED"}
+                  reason={isSynthetic(ex) ? SYNTHETIC_REASON : ex.status !== "CONFIRMED" ? "Confirm the extraction first — only a confirmed extraction can populate a spread" : null}
+                  onClick={() => nav("spreading", reference)}>Populate spread on Financial Spreading →</GateButton>
+              </div>
+            )}
           </Panel>
         ))}
       </div>
@@ -376,7 +435,8 @@ function exFacts(ex: DocExtraction): Array<[ReactNode, ReactNode]> {
   const items: Array<[ReactNode, ReactNode]> = [
     ["Classified as", <span className="mono">{ex.classifiedType}</span>],
     ["Language", <span className="mono">{ex.detectedLanguage}</span>],
-    ["Overall confidence", fmt.pct(ex.overallConfidence, 0)],
+    ["Overall confidence", ex.overallConfidence == null ? "—" : fmt.pct(ex.overallConfidence, 0)],
+    ...(ex.sourceStatus ? [["Source text", ex.sourceStatus === "NO_SOURCE_TEXT" ? "none — no source text on the document" : "present"] as [ReactNode, ReactNode]] : []),
     ["Engine", <span className="mono">{ex.model}</span>],
   ];
   if (ex.reviewedBy) {

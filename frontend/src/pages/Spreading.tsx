@@ -61,6 +61,18 @@ const VERSION_SOURCE: Record<string, string> = {
 /** Sentinel: the server refused an override without a reason (a material override). */
 const NEED_REASON = { needReason: true } as const;
 
+/** Where a cell's figure came from: document · page, or document · coordinates when no page is stated. */
+const sourceOf = (c: any) =>
+  `${c.sourceDocument || "—"}${c.sourcePage ? ` · ${c.sourcePage}` : c.sourceCoordinates ? ` · ${c.sourceCoordinates}` : ""}`;
+
+/**
+ * Statuses at which origination still admits a financials edit (OriginationService
+ * STRUCTURE_EDITABLE_STATUSES). Past PRICING the spread of record is locked (5.3.8). This is a
+ * PRE-CHECK only: the server stays authoritative (it also locks a deal that has a routed decision),
+ * and its 409 renders as the refusal below.
+ */
+const FINANCIALS_EDITABLE = new Set(["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
+
 export default function Spreading() {
   return (
     <div className="grid">
@@ -95,6 +107,10 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
   const periods: any[] = a?.periods || [];
   const presCcy: string | null = a?.presentationCurrency || null;
   const showPres = ccyView === "presentation" && !!presCcy;
+  const dealStatus = String(deal?.status ?? "").toUpperCase();
+  const lockReason = dealStatus && !FINANCIALS_EDITABLE.has(dealStatus)
+    ? `Financials are locked: ${refId} is ${dealStatus.replace(/_/g, " ")}, past PRICING. The spread that rating, capital and pricing were computed from cannot be replaced, overridden or re-drafted.`
+    : null;
 
   // Who entered each spread version (the audit trail's SPREAD_VERSION_RECORDED) and the maker ≠
   // checker pre-check on Confirm — one shared check with the Deal Workspace spread card.
@@ -124,7 +140,7 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
         ["Line", `${cell.label} · ${period.label}`],
         ["Stored figure", fmt.moneyFull(cell.value, ccy)],
         ["New figure", fmt.moneyFull(v, ccy)],
-        ["Source", `${cell.sourceDocument || "—"}${cell.sourcePage ? ` · ${cell.sourcePage}` : ""}`],
+        ["Source", sourceOf(cell)],
       ]} />
     );
     const spec: AskSpec = {
@@ -198,11 +214,16 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
           {a?.financialTemplate && a.financialTemplate !== "(none)" && <Badge kind="info">CHART · {a.financialTemplate}</Badge>}
           {periods.length > 0 && <StatusChip status={a?.spreadConfirmed ? "CONFIRMED" : "DRAFT"} />}
         </span>}>
+        {lockReason && (
+          <Notice kind="warn" title="Financials locked">
+            {lockReason} This screen only pre-checks the lock; the server enforces it.
+          </Notice>
+        )}
         <div className="row">
-          <Button kind="ghost" busy={busy} onClick={runFallback}>Use built-in extraction (offline fallback)</Button>
+          <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} busy={busy} onClick={runFallback}>Use built-in extraction (offline fallback)</GateButton>
           {DEMO && periods.length === 0 && (
             <span className="row gap-6">
-              <Button kind="ghost" busy={busy} onClick={loadSample}>Load sample financials</Button>
+              <GateButton kind="ghost" allowed={!lockReason} reason={lockReason} busy={busy} onClick={loadSample}>Load sample financials</GateButton>
               <SimChip label="DEMO DATA" />
             </span>
           )}
@@ -362,7 +383,8 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                                 <input className="dt-edit-input right" inputMode="decimal"
                                   aria-label={`${meta.label} ${p.label}`}
                                   value={drafts[c.id] ?? Math.round(c.value).toLocaleString("en-US")}
-                                  title={`${c.sourceDocument || "—"}${c.sourcePage ? " · " + c.sourcePage : ""}`}
+                                  readOnly={!!lockReason}
+                                  title={lockReason ? `${sourceOf(c)} — ${lockReason}` : sourceOf(c)}
                                   onChange={(e) => { const val = e.target.value; setDrafts((d) => ({ ...d, [c.id]: val })); }}
                                   onKeyDown={(e) => {
                                     // preventDefault: the Enter must not fall through to the override
