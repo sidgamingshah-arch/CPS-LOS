@@ -170,6 +170,7 @@ public class EodService {
         // every change, and each rate's provenance names the version it was written at.
         out.put("snapshotVersion", fx.snapshotVersion());
         out.put("provenance", fx.provenance());
+        out.put("dayBands", fx.dayBands());
         out.put("pendingProposals", fx.pendingCount());
         Map<String, Object> policy = new LinkedHashMap<>();
         policy.put("action", FxRefreshAuthority.ACTION_KEY);

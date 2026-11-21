@@ -1083,13 +1083,144 @@ check("first EOD run completes", st == 200 and "id" in run0, f"{st}")
 check("clean run produces no revaluations", run0["revaluedCount"] == 0, f"{run0.get('revaluedCount')}")
 check("clean run produces no variances on freshly built book", run0["varianceCount"] == 0, f"{run0.get('varianceCount')}")
 
-# Refresh the USD rate +5% to simulate today's market move.
-st, fxr = call("POST", "/limits/api/limits/eod/fx/refresh", {"currency": "USD", "rate": 87.15}, actor="market.data")
-check("USD rate refreshed", st == 200 and abs(fxr["current"] - 87.15) < 0.01, f"{st}")
+# The FX table is a ROUTING input: decision-service converts a cross-currency deal total at it to pick the
+# DoA tier. So the write path is governed — role-gated (TREASURY_OPS / MARKET_DATA in ACTOR_ROLE; never an
+# AI agent), day-banded, and maker-checker beyond the band. Before the gate, ANY X-Actor (the endpoint even
+# defaulted to 'market.data', which has no ACTOR_ROLE record) could set e.g. USD=0.0001 just before routing.
+FX_REFRESH = "/limits/api/limits/eod/fx/refresh"
+FX_PROPOSALS = "/limits/api/limits/eod/fx/proposals"
+
+
+def _msg(body):
+    return str((body or {}).get("message", "")) if isinstance(body, dict) else str(body)
+
+
+usd_before = fxv["rates"]["USD"]
+check("FX view carries a pinnable snapshotVersion + per-rate provenance + the write policy",
+      isinstance(fxv.get("snapshotVersion"), int) and "USD" in (fxv.get("provenance") or {})
+      and (fxv.get("policy") or {}).get("action") == "fx-rate-refresh"
+      and "TREASURY_OPS" in ((fxv.get("policy") or {}).get("permittedRoles") or []), str(fxv.get("policy")))
+for who, why in (("market.data", "the endpoint's old default actor, no ACTOR_ROLE record"),
+                 ("refute-nobody", "an unregistered principal"),
+                 ("rm.user", "an RM — known to the directory, wrong role")):
+    st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 0.0001}, actor=who)
+    check(f"FX refresh by {who} ({why}) is refused 403", st == 403, f"{st} {b}")
+    check(f"  the 403 for {who} names the action and the permitted roles",
+          "fx-rate-refresh" in _msg(b) and "TREASURY_OPS" in _msg(b), _msg(b))
+st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 87.15}, actor="")
+check("FX refresh with no X-Actor is refused 400 (no default writer any more)", st == 400, f"{st} {b}")
+
+FX_AI = f"ai.agent.fx.{int(__import__('time').time() * 1000)}"
+st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+               {"recordKey": FX_AI, "payload": {"displayName": "FX AI agent (smoke)",
+                                                "roles": ["AI_AGENT", "TREASURY_OPS"]}},
+               actor="fx.role.maker")
+check("an AI_AGENT + TREASURY_OPS principal is submitted to ACTOR_ROLE", st == 200 and rec and "id" in rec, f"{st} {rec}")
+if st == 200 and rec and "id" in rec:
+    st, _ = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="fx.role.checker")
+    check("  ... and approved by a second actor", st == 200, f"{st}")
+call("POST", "/limits/api/governance/rbac/cache/invalidate", actor="system")
+st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 87.15}, actor=FX_AI)
+check("an AI_AGENT holder cannot refresh FX even holding TREASURY_OPS (403 naming AI_AGENT)",
+      st == 403 and "AI_AGENT" in _msg(b), f"{st} {_msg(b)}")
+
+st, fxn = call("GET", "/limits/api/limits/eod/fx")
+check("every refused write left the USD rate exactly where it was",
+      st == 200 and fxn["rates"]["USD"] == usd_before, f"{fxn['rates'].get('USD')} vs {usd_before}")
+
+# Refresh the USD rate to 87.15 (~ +5% on the seed) — today's market move, by a TREASURY_OPS holder.
+st, fxr = call("POST", FX_REFRESH, {"currency": "USD", "rate": 87.15}, actor="treasury.ops")
+check("USD rate refreshed by treasury.ops (TREASURY_OPS), inside the day band",
+      st == 200 and abs(fxr["current"] - 87.15) < 0.01 and fxr.get("method") == "IN_BAND_REFRESH", f"{st} {fxr}")
+check("  the refresh is stamped with its writer's roles and moves the snapshot version",
+      st == 200 and "TREASURY_OPS" in (fxr.get("roles") or [])
+      and fxr.get("snapshotVersion", 0) > fxv["snapshotVersion"], str(fxr))
+st, fxp = call("GET", "/limits/api/limits/eod/fx")
+usd_prov = (fxp.get("provenance") or {}).get("USD") or {}
+check("  USD provenance names treasury.ops, the method and the version it was written at",
+      usd_prov.get("refreshedBy") == "treasury.ops" and usd_prov.get("method") == "IN_BAND_REFRESH"
+      and usd_prov.get("version") == fxr.get("snapshotVersion"), str(usd_prov))
+st, fx_aud = call("GET", "/limits/api/audit/subject?type=Fx&id=USD")
+fx_last = (fx_aud or [{}])[0] if isinstance(fx_aud, list) and fx_aud else {}
+check("  FX_RATE_REFRESHED is on the trail as HUMAN treasury.ops",
+      isinstance(fx_aud, list) and any(a.get("eventType") == "FX_RATE_REFRESHED" and a.get("actor") == "treasury.ops"
+                                    and a.get("actorType") == "HUMAN" for a in fx_aud), str(fx_last))
 
 # Negative: a non-positive rate must be rejected.
-st, badr = call("POST", "/limits/api/limits/eod/fx/refresh", {"currency": "USD", "rate": -1}, actor="market.data")
+st, badr = call("POST", FX_REFRESH, {"currency": "USD", "rate": -1}, actor="treasury.ops")
 check("non-positive FX rate rejected (400)", badr is not None and st == 400, f"{st}")
+
+# Even an authorised writer cannot move a rate outside the day band in one direct refresh: USD=0.0001
+# would have converted a large USD line on an INR deal to almost nothing and landed it on one signatory.
+st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 0.0001}, actor="treasury.ops")
+check("an out-of-band USD refresh by treasury.ops is refused 409 FX_OUT_OF_BAND naming the maker-checker path",
+      st == 409 and "FX_OUT_OF_BAND" in _msg(b) and "/fx/proposals" in _msg(b), f"{st} {_msg(b)}")
+# The band is measured from the DAY ANCHOR, not the previous refresh: two -7% steps are each inside a 10%
+# band of the rate before them, but the second lands ~-13.5% from the anchor and is refused.
+st, fxb = call("GET", "/limits/api/limits/eod/fx")
+usd_band = (fxb.get("dayBands") or {}).get("USD") or {}
+usd_anchor = usd_band.get("anchorRate")
+check("the FX view shows USD's day anchor and band", isinstance(usd_anchor, (int, float)) and usd_anchor > 0
+      and usd_band.get("low") < usd_anchor < usd_band.get("high"), str(usd_band))
+step1 = round(usd_anchor * 0.93, 4)
+step2 = round(step1 * 0.93, 4)
+st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": step1}, actor="treasury.ops")
+st2, b2 = call("POST", FX_REFRESH, {"currency": "USD", "rate": step2}, actor="treasury.ops")
+check("the band is cumulative over the day: a second -7% step cannot walk USD past it (200 then 409)",
+      st == 200 and st2 == 409 and "FX_OUT_OF_BAND" in _msg(b2), f"{st} {st2} {_msg(b2)}")
+st, b = call("POST", FX_REFRESH, {"currency": "USD", "rate": 87.15}, actor="treasury.ops")
+check("USD walked back to 87.15 inside the band", st == 200, f"{st} {_msg(b)}")
+st, fxn = call("GET", "/limits/api/limits/eod/fx")
+check("USD stands at 87.15 after the refused moves", fxn["rates"]["USD"] == 87.15, str(fxn["rates"].get("USD")))
+
+# A move beyond the band is a maker-checker change. GBP is used because no other suite touches it.
+gbp0 = fxn["rates"]["GBP"]
+gbp_up = round(gbp0 * 1.15, 4)
+st, fx_pa = call("POST", FX_PROPOSALS, {"currency": "GBP", "rate": gbp_up, "reason": "smoke: GBP repricing"},
+              actor="treasury.ops")
+check("treasury.ops proposes an out-of-band GBP move (PENDING, based on the rate in force)",
+      st == 200 and fx_pa.get("status") == "PENDING" and fx_pa.get("rateAtProposal") == gbp0, f"{st} {fx_pa}")
+st, fx_pb = call("POST", FX_PROPOSALS, {"currency": "GBP", "rate": round(gbp0 * 1.2, 4), "reason": "smoke: rival"},
+              actor="treasury.ops")
+check("a rival GBP proposal on the same rate is recorded too", st == 200 and fx_pb.get("status") == "PENDING", f"{st}")
+st, b = call("POST", FX_PROPOSALS, {"currency": "GBP", "rate": gbp_up, "reason": "x"}, actor="refute-nobody")
+check("an unregistered principal cannot propose an FX move (403)", st == 403, f"{st}")
+st, b = call("POST", f"{FX_PROPOSALS}/{fx_pa['id']}/approve", {}, actor="treasury.ops")
+check("the maker cannot approve their own FX move (403 SoD)", st == 403 and "Segregation" in _msg(b), f"{st} {_msg(b)}")
+st, b = call("POST", f"{FX_PROPOSALS}/{fx_pa['id']}/approve", {}, actor="rm.user")
+check("an RM cannot approve an FX move (403 role)", st == 403 and "fx-rate-refresh" in _msg(b), f"{st} {_msg(b)}")
+st, b = call("POST", f"{FX_PROPOSALS}/{fx_pa['id']}/approve", {}, actor=FX_AI)
+check("an AI agent cannot approve an FX move (403)", st == 403 and "AI_AGENT" in _msg(b), f"{st} {_msg(b)}")
+st, fxn = call("GET", "/limits/api/limits/eod/fx")
+check("GBP is unmoved while the proposal is pending", fxn["rates"]["GBP"] == gbp0 and fxn["pendingProposals"] >= 2,
+      f"{fxn['rates'].get('GBP')} pending={fxn.get('pendingProposals')}")
+st, fx_ap = call("POST", f"{FX_PROPOSALS}/{fx_pa['id']}/approve", {"note": "checked vs screen"}, actor="ops.checker")
+check("a second TREASURY_OPS person (ops.checker) approves: GBP moves, provenance MAKER_CHECKER",
+      st == 200 and fx_ap.get("status") == "APPROVED" and fx_ap.get("current") == gbp_up, f"{st} {fx_ap}")
+st, fxn = call("GET", "/limits/api/limits/eod/fx")
+gbp_prov = (fxn.get("provenance") or {}).get("GBP") or {}
+check("  GBP provenance: maker treasury.ops, checker ops.checker, the proposal id",
+      fxn["rates"]["GBP"] == gbp_up and gbp_prov.get("method") == "MAKER_CHECKER"
+      and gbp_prov.get("refreshedBy") == "treasury.ops" and gbp_prov.get("approvedBy") == "ops.checker"
+      and gbp_prov.get("proposalId") == fx_pa["id"], str(gbp_prov))
+st, b = call("POST", f"{FX_PROPOSALS}/{fx_pb['id']}/approve", {}, actor="ops.checker")
+check("the rival proposal is now stale — its base rate moved — and is refused 409 FX_PROPOSAL_STALE",
+      st == 409 and "FX_PROPOSAL_STALE" in _msg(b), f"{st} {_msg(b)}")
+st, fx_rj = call("POST", f"{FX_PROPOSALS}/{fx_pb['id']}/reject", {"note": "superseded"}, actor="ops.checker")
+check("the stale proposal is rejected without moving GBP", st == 200 and fx_rj.get("status") == "REJECTED", f"{st} {fx_rj}")
+st, b = call("POST", f"{FX_PROPOSALS}/{fx_pa['id']}/approve", {}, actor="finance.ops")
+check("an APPROVED proposal cannot be applied twice (409)", st == 409, f"{st}")
+# Restore GBP: also out of band from the new anchor, so also maker-checker.
+st, fx_pr = call("POST", FX_PROPOSALS, {"currency": "GBP", "rate": gbp0, "reason": "smoke: restore"}, actor="treasury.ops")
+st2, fx_rr = call("POST", f"{FX_PROPOSALS}/{(fx_pr or {}).get('id')}/approve", {}, actor="ops.checker")
+st, fxn = call("GET", "/limits/api/limits/eod/fx")
+check("GBP restored through a second maker-checker move", st2 == 200 and fxn["rates"]["GBP"] == gbp0,
+      f"{st2} {fxn['rates'].get('GBP')}")
+st, fx_aud = call("GET", "/limits/api/audit/subject?type=Fx&id=GBP")
+gbp_ev = {(a.get("eventType"), a.get("actor"), a.get("actorType")) for a in (fx_aud or [])} if isinstance(fx_aud, list) else set()
+check("the GBP trail holds PROPOSED (treasury.ops), APPROVED (ops.checker) and REJECTED, all HUMAN",
+      ("FX_RATE_MOVE_PROPOSED", "treasury.ops", "HUMAN") in gbp_ev and ("FX_RATE_MOVE_APPROVED", "ops.checker", "HUMAN") in gbp_ev
+      and ("FX_RATE_MOVE_REJECTED", "ops.checker", "HUMAN") in gbp_ev, str(sorted(gbp_ev))[:400])
 
 # Re-run EOD; USD-priced nodes must revalue and produce a positive delta.
 st, run1 = call("POST", "/limits/api/limits/eod/run", actor="eod.batch")

@@ -283,6 +283,24 @@ public class FxService {
         return out;
     }
 
+    /**
+     * Today's band per currency: the anchor (the rate in force at the first write of the UTC day, or the
+     * rate in force now when nothing has been written today) and the range a direct refresh may set.
+     */
+    public synchronized Map<String, Object> dayBands() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        entries.values().stream().sorted(Comparator.comparing(RateEntry::currency)).forEach(e -> {
+            Anchor a = todaysAnchor(e.currency(), e);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("anchorDay", a.day().toString());
+            m.put("anchorRate", a.rate());
+            m.put("low", a.rate() * (1.0 - dailyBand));
+            m.put("high", a.rate() * (1.0 + dailyBand));
+            out.put(e.currency(), m);
+        });
+        return out;
+    }
+
     /** Proposals, newest first. */
     public synchronized List<Map<String, Object>> proposalList() {
         List<Proposal> all = new ArrayList<>(proposals.values());
