@@ -284,7 +284,10 @@ public final class Dtos {
     /** Full deal envelope used by credit proposal generation (decision-service). */
     public record DealEnvelope(
             String applicationReference, String counterpartyName, String jurisdiction, String segment,
-            double totalProposedAmount, String currency, int tenorMonths,
+            /** The main-line facilities' total IN THE DEAL CURRENCY ({@code currency}). Never a raw
+             *  cross-currency sum: {@code null} when {@code totalProposedBasis} is FX_UNAVAILABLE (see
+             *  {@code totalProposedReason}); {@code proposedByCurrency} always holds the native totals. */
+            Double totalProposedAmount, String currency, int tenorMonths,
             List<FacilityView> facilities, List<CollateralView> collaterals, double totalCollateralCover,
             Map<String, Double> latestFinancials, Map<String, Double> ratios,
             /** Multi-period spread financials (latest first), so a CAM can render a MULTI-YEAR trend
@@ -303,7 +306,16 @@ public final class Dtos {
              *  ×2.0 for the ratios" — instead of printing a reported revenue beside a ratio it
              *  cannot be divided into. Each {@link PeriodFinancials} row carries the same pair, so
              *  a multi-year table can label every column. */
-            Integer latestPeriodMonths, Double latestAnnualisationFactor) {
+            Integer latestPeriodMonths, Double latestAnnualisationFactor,
+            /** Facility totals per facility currency, native amounts (the deal currency included). */
+            Map<String, Double> proposedByCurrency,
+            /** SINGLE_CURRENCY (plain sum) · FX_CONVERTED (limit-service FX into the deal currency) ·
+             *  FX_UNAVAILABLE (a rate is unknown — the total is null). */
+            String totalProposedBasis,
+            /** Why the total is not stated (FX_UNAVAILABLE only); null otherwise. */
+            String totalProposedReason,
+            /** The cross-rates used, foreign currency → deal currency (FX_CONVERTED / partial). */
+            Map<String, Double> totalProposedFxRates) {
     }
 
     /**

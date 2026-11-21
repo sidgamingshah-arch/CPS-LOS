@@ -3013,7 +3013,12 @@ public class OriginationService {
         List<ProposedFacility> fac = facilities.findByApplicationIdOrderByOrdinalAsc(app.getId());
         List<Collateral> cols = collaterals.findByApplicationId(app.getId());
 
-        double totalProposed = fac.stream().mapToDouble(ProposedFacility::getAmount).sum();
+        // The proposed total in the DEAL currency. Facility amounts used to be summed raw across
+        // currencies (USD 2M counted as INR 2M). A single-currency deal is byte-identical (plain sum, no
+        // FX read); a mixed deal is converted at limit-service FX, and an unknown rate makes the total
+        // null with a reason instead of a figure — never an assumed 1.0. Per-currency totals are always
+        // published so a reader can see the native amounts the total came from.
+        ProposedTotal pt = proposedTotal(fac, app.getCurrency());
         double totalCover = cols.stream().mapToDouble(Collateral::effectiveValue).sum();
 
         List<FacilityView> facViews = fac.stream().map(this::toFacilityView).toList();
@@ -3059,9 +3064,88 @@ public class OriginationService {
         Map<String, Double> ratios = ci.ratios();
 
         return new DealEnvelope(reference, app.getCounterpartyName(), app.getJurisdiction(), app.getSegment(),
-                totalProposed, app.getCurrency(), app.getTenorMonths(),
+                pt.amount(), app.getCurrency(), app.getTenorMonths(),
                 facViews, colViews, totalCover, latest, ratios, periodFin,
-                ci.latestPeriodMonths(), ci.latestAnnualisationFactor());
+                ci.latestPeriodMonths(), ci.latestAnnualisationFactor(),
+                pt.byCurrency(), pt.basis(), pt.reason(), pt.fxRates());
+    }
+
+    /** The envelope's proposed total: the amount in the deal currency (null when it cannot be stated). */
+    record ProposedTotal(Double amount, Map<String, Double> byCurrency, String basis, String reason,
+                         Map<String, Double> fxRates) {
+    }
+
+    static final String TOTAL_SINGLE_CURRENCY = "SINGLE_CURRENCY";
+    static final String TOTAL_FX_CONVERTED = "FX_CONVERTED";
+    static final String TOTAL_FX_UNAVAILABLE = "FX_UNAVAILABLE";
+
+    /**
+     * Sums the main-line facilities (sublimits are a separate entity and never in this list) in the
+     * deal currency. A facility with no currency is taken in the deal's own currency, as it is created.
+     * <ul>
+     *   <li>every facility in the deal currency → {@code SINGLE_CURRENCY}, the plain sum (no FX read);</li>
+     *   <li>otherwise each foreign amount × the limit-service cross-rate into the deal currency (one read
+     *       of the rate table) → {@code FX_CONVERTED}, rounded to 2 dp, with the rates used;</li>
+     *   <li>any rate unknown (or the table unreachable, or the deal has no currency) → {@code FX_UNAVAILABLE}:
+     *       the amount is {@code null} and {@code reason} names what is missing.</li>
+     * </ul>
+     */
+    ProposedTotal proposedTotal(List<ProposedFacility> fac, String dealCurrency) {
+        String deal = dealCurrency == null || dealCurrency.isBlank() ? null : dealCurrency.trim().toUpperCase(Locale.ROOT);
+        Map<String, Double> byCcy = new LinkedHashMap<>();
+        for (ProposedFacility f : fac) {
+            String c = f.getCurrency() == null || f.getCurrency().isBlank()
+                    ? deal : f.getCurrency().trim().toUpperCase(Locale.ROOT);
+            byCcy.merge(c == null ? "UNSTATED" : c, f.getAmount(), Double::sum);
+        }
+        // One currency throughout (or none at all, on both sides) is a plain sum — byte-identical to before.
+        boolean single = byCcy.size() <= 1 && (deal == null || byCcy.isEmpty() || byCcy.containsKey(deal));
+        if (single) {
+            double sum = fac.stream().mapToDouble(ProposedFacility::getAmount).sum();
+            return new ProposedTotal(sum, byCcy, TOTAL_SINGLE_CURRENCY, null, Map.of());
+        }
+        if (deal == null) {
+            return new ProposedTotal(null, byCcy, TOTAL_FX_UNAVAILABLE,
+                    "the application carries no currency, so its facilities in " + byCcy.keySet()
+                            + " cannot be totalled into one", Map.of());
+        }
+        com.helix.origination.client.FxRatesClient.FxView view = fx.fxView();
+        Map<String, Double> rates = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        double total = 0.0;
+        for (Map.Entry<String, Double> e : byCcy.entrySet()) {
+            String c = e.getKey();
+            if (c.equals(deal)) {
+                total += e.getValue();
+                continue;
+            }
+            Double rate = crossRate(view, c, deal);
+            if (rate == null) {
+                missing.add(c);
+                continue;
+            }
+            rates.put(c, rate);
+            total += e.getValue() * rate;
+        }
+        if (!missing.isEmpty()) {
+            return new ProposedTotal(null, byCcy, TOTAL_FX_UNAVAILABLE,
+                    (view == null ? "the limit-service FX table is unreachable" : "limit-service FX states no rate")
+                            + " for " + String.join(", ", missing) + " → " + deal
+                            + ", so the proposed total is not stated rather than summed across currencies",
+                    rates);
+        }
+        return new ProposedTotal(Math.round(total * 100.0) / 100.0, byCcy, TOTAL_FX_CONVERTED, null, rates);
+    }
+
+    /** from → to through the INR-base table; null when either leg is unknown or the table is absent. */
+    private static Double crossRate(com.helix.origination.client.FxRatesClient.FxView view, String from, String to) {
+        if (from.equals(to)) return 1.0;
+        if (view == null || view.rates() == null) return null;
+        String base = view.base() == null ? null : view.base().toUpperCase(Locale.ROOT);
+        Double rFrom = from.equals(base) ? Double.valueOf(1.0) : view.rates().get(from);
+        Double rTo = to.equals(base) ? Double.valueOf(1.0) : view.rates().get(to);
+        if (rFrom == null || rTo == null || rTo == 0.0) return null;
+        return rFrom / rTo;
     }
 
     // ----------------------------------------------------- sublimits (multi)
