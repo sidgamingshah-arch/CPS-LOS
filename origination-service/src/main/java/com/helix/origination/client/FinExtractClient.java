@@ -3,6 +3,7 @@ package com.helix.origination.client;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -111,7 +112,9 @@ public class FinExtractClient {
                 .retrieve().body(String.class));
         Object run = body.get("run_id");
         if (run == null) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "FinExtract started no run: " + body);
+            log.warn("FinExtract started no run; its answer carried no run_id: {}", body);
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "FinExtract started no run: its answer carried no run id");
         }
         return String.valueOf(run);
     }
@@ -131,7 +134,8 @@ public class FinExtractClient {
                     .retrieve().body(byte[].class);
         } catch (RestClientResponseException e) {
             throw new ApiException(HttpStatus.valueOf(e.getStatusCode().value()),
-                    "FinExtract could not render page " + (pageIndex + 1) + ": " + e.getResponseBodyAsString());
+                    "FinExtract could not render page " + (pageIndex + 1) + " "
+                            + UpstreamErrors.refusal("FinExtract", e).suffix());
         } catch (Exception e) {
             throw unreachable("render the source page", e);
         }
@@ -146,8 +150,9 @@ public class FinExtractClient {
             // or a 404 is the module's own verdict), with its message, so the analyst sees why.
             int code = e.getStatusCode().value();
             HttpStatus status = code >= 500 ? HttpStatus.BAD_GATEWAY : HttpStatus.valueOf(code);
-            throw new ApiException(status, "FinExtract refused to " + what + " (" + code + "): "
-                    + e.getResponseBodyAsString());
+            // The module's own message and code, never its raw body (logged at WARN by UpstreamErrors).
+            throw new ApiException(status, "FinExtract refused to " + what + " "
+                    + UpstreamErrors.refusal("FinExtract", e).suffix());
         } catch (Exception e) {
             throw unreachable(what, e);
         }
@@ -156,7 +161,7 @@ public class FinExtractClient {
                     : json.readValue(raw, new TypeReference<Map<String, Object>>() { });
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "FinExtract returned an unreadable answer to '"
-                    + what + "': " + e.getMessage());
+                    + what + "': " + UpstreamErrors.reason("FinExtract", e));
         }
     }
 

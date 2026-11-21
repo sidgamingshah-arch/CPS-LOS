@@ -337,8 +337,44 @@ public class CopilotService {
         }
         if (book == null) return Composed.of("Couldn't retrieve portfolio provisioning.", false, List.of());
         return Composed.of("Book provision %s across %s exposures; staging: %s.".formatted(
-                money(dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")), sub(book, "byStage")),
-                true, List.of(new Citation("portfolio-service", "/api/portfolio/summary", "totalReportedProvision,byStage")));
+                money(dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
+                stagingSentence(sub(book, "byStage"), sub(book, "provisionByStage"))),
+                true, List.of(new Citation("portfolio-service", "/api/portfolio/summary",
+                        "totalReportedProvision,byStage,provisionByStage")));
+    }
+
+    /**
+     * The book's staging for a human reader: {@code "Stage 1 141 exposures, ₹83.66 Cr · Stage 2 9 exposures,
+     * ₹9.66 Cr · Stage 3 6 exposures, ₹157.33 Cr"}. {@code byStage} is the portfolio summary's exposure COUNT
+     * per stage and {@code provisionByStage} its reported provision per stage; both are quoted verbatim. The
+     * answer used to hand the count map itself to the formatter, which printed Java's
+     * {@code {STAGE_1=141, ...}}. A stage present in only one of the two maps is still shown.
+     */
+    private String stagingSentence(Map<String, Object> countByStage, Map<String, Object> provisionByStage) {
+        java.util.LinkedHashSet<String> stages = new java.util.LinkedHashSet<>();
+        if (countByStage != null) stages.addAll(countByStage.keySet());
+        if (provisionByStage != null) stages.addAll(provisionByStage.keySet());
+        if (stages.isEmpty()) return "—";
+        List<String> parts = new ArrayList<>();
+        for (String stage : stages) {
+            StringBuilder p = new StringBuilder(stageLabel(stage));
+            Object n = countByStage == null ? null : countByStage.get(stage);
+            if (n instanceof Number c) {
+                p.append(' ').append(num(c.doubleValue())).append(c.doubleValue() == 1 ? " exposure" : " exposures");
+            }
+            Object v = provisionByStage == null ? null : provisionByStage.get(stage);
+            if (v instanceof Number amt) {
+                p.append(n instanceof Number ? ", " : " ").append(money(amt.doubleValue()));
+            }
+            parts.add(p.toString());
+        }
+        return String.join(" · ", parts);
+    }
+
+    /** {@code STAGE_1} → {@code Stage 1}; any other stage code is humanised the same way. */
+    private static String stageLabel(String code) {
+        String t = String.valueOf(code).replace('_', ' ').trim().toLowerCase(Locale.ROOT);
+        return t.isEmpty() ? "—" : Character.toUpperCase(t.charAt(0)) + t.substring(1);
     }
 
     private Composed ews(String ref) {

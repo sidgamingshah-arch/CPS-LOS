@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -169,7 +170,7 @@ public class PortfolioReadClient {
         } catch (Exception e) {
             log.warn("portfolio-service {} unavailable ({})", what, e.getMessage());
             return Read.unavailable("portfolio-service could not be read for the " + what + ": "
-                    + e.getMessage());
+                    + UpstreamErrors.reason(e));
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.helix.common.web.ApiException;
 import com.helix.risk.dto.CalibrationDtos.RulePackView;
 import org.slf4j.Logger;
@@ -89,7 +90,8 @@ public class RulePackReadClient {
                             .queryParam("code", code).queryParam("version", version).build())
                     .retrieve().body(RulePackView.class));
         } catch (HttpClientErrorException.Conflict e) {
-            throw ApiException.conflict("config-service: " + e.getResponseBodyAsString());
+            UpstreamErrors.Refusal r = UpstreamErrors.refusal("config-service", e);
+            throw ApiException.conflict("config-service: " + (r.message() != null ? r.message() : r.text()));
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().is4xxClientError()) {
                 return Optional.empty();
@@ -129,6 +131,6 @@ public class RulePackReadClient {
     private static ApiException unreachable(String what, Exception e) {
         log.warn("config-service read failed for {}: {}", what, e.toString());
         return new ApiException(HttpStatus.BAD_GATEWAY,
-                "config-service unreachable: could not read " + what + " (" + e.getMessage() + ")");
+                "config-service unreachable: could not read " + what + " (" + UpstreamErrors.reason(e) + ")");
     }
 }

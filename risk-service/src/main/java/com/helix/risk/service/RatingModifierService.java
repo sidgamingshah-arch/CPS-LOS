@@ -101,7 +101,7 @@ public class RatingModifierService {
     public RatingModifier propose(String reference, ProposeRequest req, String actor) {
         String kind = req.kind() == null ? "" : req.kind().trim().toUpperCase(Locale.ROOT);
         if (!RatingModifier.KINDS.contains(kind)) {
-            throw ApiException.badRequest("kind must be one of " + RatingModifier.KINDS);
+            throw ApiException.badRequest("kind must be one of " + String.join(", ", RatingModifier.KINDS));
         }
         Rating rating = currentRating(reference);
         CreditInputsDto in = origination.creditInputs(reference);

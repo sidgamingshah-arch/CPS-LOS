@@ -824,7 +824,7 @@ public class ModelEngine {
         if (!undefined.isEmpty()) {
             audit.human(actor, "MODEL_RECOMMENDATION_SKIPPED", "Application", reference,
                     ("%d recommendation(s) on %s were left outstanding because the model no longer "
-                            + "defines them [%s] — discard them to clear the confirm gate")
+                            + "defines them (%s) — discard them to clear the confirm gate")
                             .formatted(undefined.size(), wf.getModelKey(), String.join(", ", undefined)),
                     Map.of("modelKey", wf.getModelKey(), "questionKeys", undefined,
                             "instanceId", wf.getId()));
@@ -946,7 +946,7 @@ public class ModelEngine {
         d.put("instanceId", wf.getId());
         putOrigins(d, wf, keys);
         audit.human(actor, "MODEL_RECOMMENDATION_DISCARDED", "Application", reference,
-                "Discarded %d model recommendation(s) on %s [%s]: %s — no answer written"
+                "Discarded %d model recommendation(s) on %s (%s): %s — no answer written"
                         .formatted(keys.size(), wf.getModelKey(), String.join(", ", keys), reason), d);
     }
 
@@ -970,7 +970,7 @@ public class ModelEngine {
         putOrigins(d, wf, keys);
         if (overridden != null && !overridden.isEmpty()) d.put("overridden", overridden);
         audit.human(actor, "MODEL_RECOMMENDATION_ADOPTED", "Application", reference,
-                "%s %s %d model recommendation(s) on %s [%s] — now HUMAN-owned and scorable%s"
+                "%s %s %d model recommendation(s) on %s (%s) — now HUMAN-owned and scorable%s"
                         .formatted(actor, how, keys.size(), wf.getModelKey(), String.join(", ", keys),
                                 overridden == null || overridden.isEmpty() ? ""
                                         : "; " + overridden.size() + " answered with a different value than "

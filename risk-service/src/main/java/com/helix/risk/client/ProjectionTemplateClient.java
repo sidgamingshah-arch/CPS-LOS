@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -85,7 +86,7 @@ public class ProjectionTemplateClient {
             throw e;
         } catch (Exception e) {
             log.warn("PROJECTION_TEMPLATE resolve failed for {}/{}/{} ({})", jurisdiction, sector, segment, e.getMessage());
-            throw ApiException.conflict("No projection template available: " + e.getMessage());
+            throw ApiException.conflict("No projection template available: " + UpstreamErrors.reason(e));
         }
     }
 

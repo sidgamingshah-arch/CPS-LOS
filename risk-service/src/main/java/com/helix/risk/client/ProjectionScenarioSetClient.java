@@ -1,5 +1,6 @@
 package com.helix.risk.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.risk.client.ProjectionTemplateClient.Scenario;
@@ -87,7 +88,7 @@ public class ProjectionScenarioSetClient {
                     jurisdiction, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "config-service could not be read for " + TYPE + "/" + templateKey
-                            + " — scenarios are refused rather than defaulted: " + e.getMessage());
+                            + " — scenarios are refused rather than defaulted: " + UpstreamErrors.reason(e));
         }
     }
 }

@@ -77,7 +77,7 @@ public class RatingModifierEngine {
 
     public Outcome compute(String kind, Context ctx) {
         if (!RatingModifier.KINDS.contains(kind)) {
-            throw ApiException.badRequest("kind must be one of " + RatingModifier.KINDS);
+            throw ApiException.badRequest("kind must be one of " + String.join(", ", RatingModifier.KINDS));
         }
         String before = normaliseGrade(ctx.gradeOfRecord());
         if (before == null) {
@@ -147,7 +147,7 @@ public class RatingModifierEngine {
                     && (allowed.isEmpty() || allowed.stream().anyMatch(a -> a.equalsIgnoreCase(st)));
             if (!ok) {
                 throw ApiException.conflict("Policy requires a group/joint deal structure for "
-                        + "PARENT_SUPPORT (allowed: " + (allowed.isEmpty() ? "any structure" : allowed)
+                        + "PARENT_SUPPORT (allowed: " + (allowed.isEmpty() ? "any structure" : String.join(", ", allowed))
                         + "); this deal's structure is " + (st == null ? "not set" : st));
             }
         }
@@ -397,13 +397,13 @@ public class RatingModifierEngine {
         List<String> codes = reasons.stream().map(r -> str(r.get("code"), "")).filter(c -> !c.isBlank()).toList();
         String wanted = ctx.creditPolicyReasonCode();
         if (wanted == null || wanted.isBlank()) {
-            throw ApiException.badRequest("CREDIT_POLICY requires reasonCode — one of " + codes);
+            throw ApiException.badRequest("CREDIT_POLICY requires reasonCode — one of " + String.join(", ", codes));
         }
         Map<String, Object> reason = reasons.stream()
                 .filter(r -> wanted.equalsIgnoreCase(str(r.get("code"), "")))
                 .findFirst()
                 .orElseThrow(() -> ApiException.badRequest("reasonCode '" + wanted
-                        + "' is not in the CREDIT_POLICY catalogue — allowed: " + codes));
+                        + "' is not in the CREDIT_POLICY catalogue — allowed: " + String.join(", ", codes)));
         String direction = str(reason.get("direction"), "DOWNGRADE").toUpperCase(Locale.ROOT);
         int magnitude = Math.abs((int) num(reason.get("notches"), 0));
         int signed = "UPGRADE".equals(direction) ? -magnitude : magnitude;

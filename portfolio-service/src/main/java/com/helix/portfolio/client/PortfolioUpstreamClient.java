@@ -1,5 +1,6 @@
 package com.helix.portfolio.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -68,7 +69,7 @@ public class PortfolioUpstreamClient {
             return raw == null ? List.of() : (List<Map<String, Object>>) raw;
         } catch (Exception e) {
             log.warn("upstream {} {} unavailable ({})", svc, uri, e.getMessage());
-            throw new IllegalStateException(svc + " unavailable: " + e.getMessage(), e);
+            throw new IllegalStateException(svc + " unavailable: " + UpstreamErrors.reason(e), e);
         }
     }
 
@@ -183,7 +184,7 @@ public class PortfolioUpstreamClient {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -191,7 +192,7 @@ public class PortfolioUpstreamClient {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -262,7 +263,7 @@ public class PortfolioUpstreamClient {
             throw ApiException.notFound("No group: " + groupReference);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "counterparty-service group exposure unavailable: " + e.getMessage());
+                    "counterparty-service group exposure unavailable: " + UpstreamErrors.reason(e));
         }
     }
 

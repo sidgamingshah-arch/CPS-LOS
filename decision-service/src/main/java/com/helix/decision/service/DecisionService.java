@@ -879,7 +879,8 @@ public class DecisionService {
                             + " conditions were not applied)%s").formatted(
                             finalOutcome, gate.approvals(), gate.quorum(), actor,
                             sanction.approvalsWithoutLocalRecord().isEmpty() ? ""
-                                    : "; approval(s) " + sanction.approvalsWithoutLocalRecord()
+                                    : "; approval(s) " + sanction.approvalsWithoutLocalRecord().stream()
+                                            .map(id -> "#" + id).collect(java.util.stream.Collectors.joining(", "))
                                     + " have no local record, so any structured conditions of sanction they"
                                     + " carried were not recorded and must be added to the CP register"),
                     detail);

@@ -1,5 +1,6 @@
 package com.helix.limit.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -81,7 +82,7 @@ public class LimitUpstreamClient {
                     .retrieve().body(FacilityDto[].class);
             return arr == null ? List.of() : List.of(arr);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -90,7 +91,7 @@ public class LimitUpstreamClient {
             return origination.get().uri("/api/applications/{r}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
         }
     }
 
@@ -240,7 +241,7 @@ public class LimitUpstreamClient {
         } catch (HttpClientErrorException.NotFound nf) {
             return null;
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "decision-service unavailable: " + e.getMessage()
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "decision-service unavailable: " + UpstreamErrors.reason(e)
                     + " — a limit tree is not built on a sanction that cannot be read");
         }
         if (d == null || d.status() == null) {
@@ -294,7 +295,7 @@ public class LimitUpstreamClient {
                 continue;
             } catch (Exception e) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable reading " + type + "/"
-                        + jurisdiction + " for the limit-release policy: " + e.getMessage());
+                        + jurisdiction + " for the limit-release policy: " + UpstreamErrors.reason(e));
             }
             if (pack == null || !(pack.get("payload") instanceof Map<?, ?> payload)) continue;
             boolean r = flag(payload, LimitLifecyclePolicy.RELEASE_KEY);

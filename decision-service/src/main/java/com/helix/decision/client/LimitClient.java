@@ -1,5 +1,6 @@
 package com.helix.decision.client;
 
+import com.helix.common.web.UpstreamErrors;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -79,7 +80,7 @@ public class LimitClient {
             log.warn("limit-service unavailable for {} {}/{} ({})", action, cif, lineId, e.getMessage());
             return new UtilisationResponseDto(cif, false, List.of(
                     new ActionResultDto(lineId, action, false,
-                            "limit-service unavailable: " + e.getMessage(), 0, 0)));
+                            "limit-service unavailable: " + UpstreamErrors.reason(e), 0, 0)));
         }
     }
 
@@ -166,7 +167,7 @@ public class LimitClient {
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
             throw com.helix.common.web.ApiException.conflict(
-                    "limit-service could not re-sync facility " + facilityRef + ": " + e.getMessage());
+                    "limit-service could not re-sync facility " + facilityRef + ": " + UpstreamErrors.reason(e));
         }
     }
 
