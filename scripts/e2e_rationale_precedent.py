@@ -89,6 +89,8 @@ candidate side of the vocabulary match), and a committee peer whose BOTH voters 
 quotes each vote with a citation naming ITS OWN workflow-service workflow_approvals#<id>.
 """
 import copy
+
+from doa_governed import COMMITTEE_CLASS, governed, routing_keys  # DoaMatrixValidator's form (P0-3a)
 import json
 import sys
 import time
@@ -516,7 +518,7 @@ CMTE2_RATIONALE = {
     VOTER_2: "Second member: the escrowed promoter infusion covers the construction overrun case.",
 }
 try:
-    _committee_payload = copy.deepcopy(DOA_ORIGINAL)
+    _committee_payload = governed(DOA_ORIGINAL)
     for _lv in _committee_payload.get("levels") or []:
         if str(_lv.get("authority")) in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"):
             _lv["committee"] = True
@@ -540,7 +542,10 @@ try:
     record_decision(CMTE2_PEER, CMTE2_RATIONALE[VOTER_2], actor=VOTER_2, role="CREDIT_COMMITTEE",
                     single_vote=True)
 finally:
-    author_doa(DOA_ORIGINAL, "restore seeded DOA_MATRIX", fatal=False)
+    # Since P0-3a a v1-shaped DOA_MATRIX cannot be authored (400), so the seeded pack is restored in the
+    # validator's form: same tiers, the committee-class tiers declaring the quorum 2 the credit-decision
+    # invariant already enforces, the jurisdiction-default currency routing already converts into.
+    author_doa(governed(DOA_ORIGINAL), "restore seeded DOA_MATRIX", fatal=False)
 
 print(f"  fixtures ready: subject {SUBJECT}, {len(MATCHES)} comparable, "
       f"{len(set(CONTROL.values()))} control deal(s), thin subject {THIN_SUBJECT}, "
@@ -1039,13 +1044,15 @@ doa_now = must(st, doa_now, "DOA_MATRIX after restore")
 # Guarded on the LEVEL COUNT, not written as a bare "nothing is flagged": a zero that would also be
 # zero if the pack had no levels at all (or the key were renamed) proves nothing about the restore.
 doa_levels = doa_now["payload"].get("levels") or []
-check("precondition: the seeded DOA_MATRIX is restored -- no committee tier is left flagged",
+check("precondition: the seeded DOA_MATRIX is restored -- same tiers, and no tier flagged beyond the"
+      " committee-class ones the validator requires (quorum 2, what credit routing already enforces)",
       len(doa_levels) >= 4
-      and not [lv for lv in doa_levels if lv.get("committee")]
-      and {str(lv.get("authority")) for lv in doa_levels}
-      == {str(lv.get("authority")) for lv in (DOA_ORIGINAL.get("levels") or [])},
+      and not [lv for lv in doa_levels if lv.get("committee") and str(lv.get("authority")) not in COMMITTEE_CLASS]
+      and all(lv.get("quorum") == 2 for lv in doa_levels if lv.get("committee"))
+      and routing_keys(doa_now["payload"]) == routing_keys(DOA_ORIGINAL)
+      and doa_now["payload"] == governed(DOA_ORIGINAL),
       f"levels={len(doa_levels)} flagged="
-      f"{[lv.get('authority') for lv in doa_levels if lv.get('committee')]}")
+      f"{[(lv.get('authority'), lv.get('quorum')) for lv in doa_levels if lv.get('committee')]}")
 
 st, cmte_row = call("GET", f"/decision/api/decisions/{CMTE_PEER}")
 cmte_row = must(st, cmte_row, "committee decision row")

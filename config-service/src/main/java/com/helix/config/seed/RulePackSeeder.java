@@ -103,6 +103,8 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("rbi_lgd_foundation", "LGD_MAP", "IN-RBI", lgdMap());
         pack("ind_as_109_sicr_v2", "PROVISIONING", "IN-RBI", provisioningIn());
         pack("rbi_doa_matrix", "DOA_MATRIX", "IN-RBI", doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d));
+        draftPack("rbi_doa_matrix_v2", "DOA_MATRIX", "IN-RBI",
+                governedDoaMatrix(doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d), "INR"));
         pack("rbi_group_grade", "GROUP_GRADE", "IN-RBI", groupGrade());
         pack("rbi_kyc_md_tiers", "CDD_TIERS", "IN-RBI", cddTiers());
         pack("rbi_large_exposure_framework", "EXPOSURE_LIMITS", "IN-RBI", exposureLimits(0.15, 0.25));
@@ -127,6 +129,8 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
         pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
         pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
+        draftPack("cbuae_doa_matrix_v2", "DOA_MATRIX", "AE-CBUAE",
+                governedDoaMatrix(doaMatrix(20_000_000d, 100_000_000d, 500_000_000d), "AED"));
         pack("cbuae_group_grade", "GROUP_GRADE", "AE-CBUAE", groupGrade());
         pack("cbuae_aml_tiers", "CDD_TIERS", "AE-CBUAE", cddTiers());
         pack("cbuae_large_exposure", "EXPOSURE_LIMITS", "AE-CBUAE", exposureLimits(0.25, 0.25));
@@ -485,6 +489,66 @@ public class RulePackSeeder implements CommandLineRunner {
         );
     }
 
+    /**
+     * The v1 matrix made to pass {@code DoaMatrixValidator} (P0-3a), TRUTHFULLY and with the same thresholds:
+     * the v1 seed fails it on three counts — no declared currency, and committee-class tiers
+     * (CREDIT_COMMITTEE, BOARD_COMMITTEE) that declare no committee and no quorum, so every flow the
+     * code invariant does not reach routed them to one signatory. This version:
+     * <ul>
+     *   <li>declares {@code currency} — the jurisdiction default decision-service already converts into
+     *       ({@code helix.decision.doa.jurisdiction-currency}), so the routed exposure is unchanged;</li>
+     *   <li>declares committee + quorum 2 on the committee-class tiers — the quorum the credit-decision
+     *       invariant already enforces ({@code max(2, declared, committee_default_quorum)}), so credit routing
+     *       is unchanged too; it is the OTHER flows (ICR, notings, write-offs) that start reading a committee;</li>
+     *   <li>relabels the two individual tiers, which are single signatories, not committees;</li>
+     *   <li>keeps {@code hurdle_grade} for the governance view but no longer claims routing applies it.</li>
+     * </ul>
+     * <p>Shipped as an UNSIGNED, INACTIVE draft on every install (fresh or live) — never activated by a
+     * restart: the active v1 keeps routing byte-identically until two named humans sign this. Everything
+     * the bank must confirm is listed under {@code illustrative}.</p>
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> governedDoaMatrix(Map<String, Object> v1, String currency) {
+        Map<String, Object> p = new LinkedHashMap<>(v1);
+        p.put("currency", currency);
+        p.put("committee_default_quorum", 2);
+        List<Map<String, Object>> levels = new java.util.ArrayList<>();
+        for (Map<String, Object> lv : (List<Map<String, Object>>) v1.get("levels")) {
+            Map<String, Object> l = new LinkedHashMap<>(lv);
+            switch (String.valueOf(l.get("authority"))) {
+                case "RM_HEAD" -> {
+                    l.put("committee", false);
+                    l.put("committee_label", "Regional/Zonal Office — individual sanctioning authority");
+                    l.put("composition", "Single signatory (DGM/GM) — smaller wholesale limits, renewals");
+                }
+                case "CREDIT_OFFICER" -> {
+                    l.put("committee", false);
+                    l.put("committee_label", "Circle / FGM-level — individual sanctioning authority");
+                    l.put("composition", "Single signatory (GM/CGM) — mid-corporate range");
+                }
+                case "CREDIT_COMMITTEE", "BOARD_COMMITTEE" -> {
+                    l.put("committee", true);
+                    l.put("quorum", 2);
+                }
+                default -> { }
+            }
+            levels.add(l);
+        }
+        p.put("levels", levels);
+        p.put("hurdle_grade_routing", "NOT_APPLIED — shown in the governance view only; DoA routing does not "
+                + "escalate on it (implement it or drop it: an open owner decision)");
+        p.put("illustrative", map(
+                "illustrative", true,
+                "bankMustConfirm", List.of(
+                        "the tier thresholds (" + currency + ") — copied unchanged from v1",
+                        "the matrix currency (" + currency + ", the jurisdiction default routing already uses)",
+                        "the committee quorums (2 — the minimum the credit-decision invariant already enforces)",
+                        "the individual-tier labels and compositions",
+                        "whether hurdle_grade should escalate routing"),
+                "source", "P0-3a: v1 seed made to pass DoaMatrixValidator; thresholds unchanged"));
+        return p;
+    }
+
     private Map<String, Object> cddTiers() {
         return map(
                 "default_tier", "STANDARD",
@@ -723,6 +787,48 @@ public class RulePackSeeder implements CommandLineRunner {
             // built-in fallback packs. Log loudly, leave the pack absent, carry on.
             log.error("Could not seed shipped rule pack {} ({}/{}) — leaving it absent",
                     code, jurisdiction, type, e);
+        }
+    }
+
+    /**
+     * Ships a pack as an UNSIGNED, INACTIVE DRAFT on every install — fresh or live — absent-only by code:
+     * version = the line's max + 1, drafted against the line's current active head (stale guard), authored
+     * by 'seed' (so any two eligible humans can sign it). A restart never activates it; only the governed
+     * dual sign-off does. Used for a corrected version of a shipped pack whose active row must keep
+     * behaving exactly as it does until the bank signs the correction.
+     */
+    private void draftPack(String code, String type, String jurisdiction, Map<String, Object> payload) {
+        try {
+            List<RulePack> line = rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(jurisdiction, type);
+            if (line.stream().anyMatch(existing -> code.equals(existing.getCode()))) {
+                return;   // already delivered — leave it exactly as it is (signed, superseded or still a draft)
+            }
+            if (line.isEmpty()) {
+                log.warn("Not seeding draft {} ({}/{}): the line has no pack to correct", code, jurisdiction, type);
+                return;
+            }
+            RulePack p = new RulePack();
+            p.setCode(code);
+            p.setType(type);
+            p.setJurisdiction(jurisdiction);
+            p.setVersion(line.stream().mapToInt(RulePack::getVersion).max().orElse(0) + 1);
+            p.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+            p.setActive(false);
+            p.setPayload(payload);
+            p.setCreatedBy("seed");
+            p.setBasedOnVersion(line.stream().filter(RulePack::isActive).mapToInt(RulePack::getVersion).max().orElse(0));
+            RulePack saved = rulePacks.save(p);
+            audit.engine("RULEPACK_SEEDED", "RulePack", String.valueOf(saved.getId()),
+                    "Seeded shipped pack %s (%s/%s) v%d as an UNSIGNED DRAFT (a corrected version; the active pack "
+                            .formatted(code, jurisdiction, type, saved.getVersion())
+                            + "is unchanged until two named humans sign this)",
+                    Map.of("code", code, "type", type, "jurisdiction", jurisdiction,
+                            "version", saved.getVersion(), "active", false,
+                            "basedOnVersion", saved.getBasedOnVersion(),
+                            "effectiveFrom", String.valueOf(saved.getEffectiveFrom()),
+                            "awaitingDualSignOff", true));
+        } catch (RuntimeException e) {
+            log.error("Could not seed shipped draft {} ({}/{}) — leaving it absent", code, jurisdiction, type, e);
         }
     }
 

@@ -38,16 +38,18 @@ public class ConfigService {
     private final PdCalibrationValidator validator;
     private final RulePackSignoffAuthority authority;
     private final IngestionGuard ingestionGuard;
+    private final DoaMatrixValidator doaValidator;
 
     public ConfigService(JurisdictionProfileRepository profiles, RulePackRepository rulePacks, AuditService audit,
                          PdCalibrationValidator validator, RulePackSignoffAuthority authority,
-                         IngestionGuard ingestionGuard) {
+                         IngestionGuard ingestionGuard, DoaMatrixValidator doaValidator) {
         this.profiles = profiles;
         this.rulePacks = rulePacks;
         this.audit = audit;
         this.validator = validator;
         this.authority = authority;
         this.ingestionGuard = ingestionGuard;
+        this.doaValidator = doaValidator;
     }
 
     @Transactional(readOnly = true)
@@ -121,6 +123,17 @@ public class ConfigService {
 
     // ================================================================== authoring (maker)
 
+    /** The maker identity checks of {@link #createDraft}, runnable before any outbound read. */
+    public void requireNamedMaker(String author) {
+        if (ActorIdentity.isAbsent(author)) throw ApiException.badRequest("X-Actor (a named human) is required");
+        authority.principalRefusal(author).ifPresent(m -> { throw ApiException.forbiddenAutonomy(m); });
+    }
+
+    /** {@link DoaMatrixValidator#problems} — exposed for the dry-run and status reads. */
+    public List<String> doaMatrixProblems(Map<String, Object> payload, java.util.Set<String> fxQuotable) {
+        return doaValidator.problems(payload, fxQuotable);
+    }
+
     @Transactional
     public RulePack createDraft(String jurisdiction, String type, String code,
                                 Map<String, Object> payload, LocalDate effectiveFrom, String author) {
@@ -153,6 +166,18 @@ public class ConfigService {
     public RulePack createDraft(String jurisdiction, String type, String code,
                                 Map<String, Object> payload, LocalDate effectiveFrom, String author,
                                 String rationale, Boolean moduleAvailable) {
+        return createDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, moduleAvailable, null);
+    }
+
+    /**
+     * As above; {@code fxQuotable} is, for a DOA_MATRIX, the currencies limit-service's FX table quotes —
+     * read by the caller OUTSIDE this transaction. A DOA_MATRIX draft must pass {@link DoaMatrixValidator}
+     * (400 listing every problem); with {@code fxQuotable} null its currency is checked for ISO shape only.
+     */
+    @Transactional
+    public RulePack createDraft(String jurisdiction, String type, String code,
+                                Map<String, Object> payload, LocalDate effectiveFrom, String author,
+                                String rationale, Boolean moduleAvailable, java.util.Set<String> fxQuotable) {
         if (ActorIdentity.isAbsent(author)) throw ApiException.badRequest("X-Actor (a named human) is required");
         authority.principalRefusal(author).ifPresent(m -> { throw ApiException.forbiddenAutonomy(m); });
         if (jurisdiction == null || jurisdiction.isBlank()) throw ApiException.badRequest("jurisdiction is required");
@@ -174,6 +199,16 @@ public class ConfigService {
             // fallback path, so the trail says so and records whether the module was up.
             extra.put("calibrationSource", "HAND_AUTHORED");
             if (moduleAvailable != null) extra.put("moduleAvailable", moduleAvailable);
+        }
+        if (DoaMatrixValidator.isDoaMatrix(type)) {
+            List<String> problems = doaValidator.problems(payload, fxQuotable);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("DOA_MATRIX draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("doaMatrixValidated", true);
+            extra.put("matrixCurrency", DoaMatrixValidator.declaredCurrency(payload));
+            extra.put("fxQuotableVerified", fxQuotable != null);
         }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
@@ -459,6 +494,17 @@ public class ConfigService {
     @Transactional(readOnly = true)
     public List<Refusal> signoffRefusals(RulePack pack, Control c, String actor, Canonical.PdCalibration refetched,
                                          boolean verifySource) {
+        return signoffRefusals(pack, c, actor, refetched, verifySource, null);
+    }
+
+    /**
+     * As above; for an inactive DOA_MATRIX, {@link DoaMatrixValidator} is re-run (409) with
+     * {@code fxQuotable} — the FX table as read by the caller outside the transaction, or null for the
+     * read-only readiness view (ISO shape only).
+     */
+    @Transactional(readOnly = true)
+    public List<Refusal> signoffRefusals(RulePack pack, Control c, String actor, Canonical.PdCalibration refetched,
+                                         boolean verifySource, java.util.Set<String> fxQuotable) {
         List<Refusal> out = identityRefusals(pack, c, actor);
         if (!out.isEmpty() && out.get(0).status() == 400) return out;
         if (pack.isActive()) return out;
@@ -477,6 +523,13 @@ public class ConfigService {
             if (!problems.isEmpty()) {
                 out.add(new Refusal(409, "RATING_PD_MAP sign-off refused — the draft no longer passes "
                         + "PdCalibrationValidator — " + String.join("; ", problems)));
+            }
+        }
+        if (DoaMatrixValidator.isDoaMatrix(pack.getType())) {
+            List<String> problems = doaValidator.problems(pack.getPayload(), fxQuotable);
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "DOA_MATRIX sign-off refused — the draft does not pass DoaMatrixValidator — "
+                        + "%d problem(s): %s".formatted(problems.size(), String.join("; ", problems))));
             }
         }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null
@@ -548,9 +601,16 @@ public class ConfigService {
      */
     @Transactional
     public RulePack signOff(Long id, String control, String actor, Canonical.PdCalibration refetched) {
+        return signOff(id, control, actor, refetched, null);
+    }
+
+    /** As above, with the FX currencies a DOA_MATRIX's currency is verified against (read outside). */
+    @Transactional
+    public RulePack signOff(Long id, String control, String actor, Canonical.PdCalibration refetched,
+                            java.util.Set<String> fxQuotable) {
         RulePack pack = getPack(id);
         Control c = Control.parse(control);
-        List<Refusal> refusals = signoffRefusals(pack, c, actor, refetched, true);
+        List<Refusal> refusals = signoffRefusals(pack, c, actor, refetched, true, fxQuotable);
         if (!refusals.isEmpty()) throw refusals.get(0).toException();
 
         Instant now = Instant.now();
@@ -580,6 +640,11 @@ public class ConfigService {
             }
         } else if (PdCalibrationValidator.isPdMap(pack.getType())) {
             detail.put("calibrationSource", "HAND_AUTHORED");
+        }
+        if (DoaMatrixValidator.isDoaMatrix(pack.getType()) && !wasActive) {
+            detail.put("doaMatrixValidated", true);
+            detail.put("matrixCurrency", DoaMatrixValidator.declaredCurrency(pack.getPayload()));
+            detail.put("fxQuotableVerified", fxQuotable != null);
         }
         if (c == Control.MODEL_RISK && pack.getPreviewSha256() != null && !wasActive) {
             detail.put("previewSha256", pack.getPreviewSha256());
@@ -705,7 +770,13 @@ public class ConfigService {
         int head = headVersion(pack.getJurisdiction(), pack.getType());
         Optional<String> stale = pack.isActive() ? Optional.empty() : staleReason(pack);
         boolean pdMap = PdCalibrationValidator.isPdMap(pack.getType());
-        List<String> problems = pdMap && !pack.isActive() ? validator.ladderProblems(pack.getPayload()) : List.of();
+        List<String> problems = new ArrayList<>(pdMap && !pack.isActive()
+                ? validator.ladderProblems(pack.getPayload()) : List.of());
+        // A DOA_MATRIX draft's problems, without the FX read (readiness makes no outbound call: the
+        // currency's quotability is re-verified at sign-off).
+        if (DoaMatrixValidator.isDoaMatrix(pack.getType()) && !pack.isActive()) {
+            problems.addAll(doaValidator.problems(pack.getPayload(), null));
+        }
         String who = ActorIdentity.isAbsent(actor) ? null : actor;
         return new SignoffReadiness(pack.getId(), pack.getCode(), pack.getType(), pack.getJurisdiction(),
                 pack.getVersion(), pack.isActive(), pack.isFullySignedOff(), pack.getBasedOnVersion(), head,
