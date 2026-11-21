@@ -27,6 +27,7 @@ import {
   Tabs, useAction, useAsync, useCanOpen, useDeals, useFocus,
 } from "../ui";
 import type { Col, EntityPickerItem, SelectOption } from "../ui";
+import { CapitalTraceView, PricingBreakdownView } from "./engine-trace";
 
 /*
  * GOVERNED VOCABULARIES come from their masters, never from a literal in this file.
@@ -830,9 +831,14 @@ export default function RarocCase() {
             </Button>
           </div>
           {showTrace && (
-            <pre className="trace mt-8">
-{JSON.stringify({ capitalTrace: selected.capitalTrace, pricingBreakdown: selected.pricingBreakdown }, null, 2)}
-            </pre>
+            <div className="grid cols-2 mt-8">
+              <Panel title="Capital computation" right={<DeterministicBadge label="CAPITAL ENGINE" />}>
+                <CapitalTraceView trace={selected.capitalTrace as Record<string, unknown> | null} ccy={ccy} />
+              </Panel>
+              <Panel title="Pricing build-up" right={<DeterministicBadge label="PRICING ENGINE" />}>
+                <PricingBreakdownView breakdown={selected.pricingBreakdown as Record<string, unknown> | null} ccy={ccy} />
+              </Panel>
+            </div>
           )}
         </Card>
       )}
