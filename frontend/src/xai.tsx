@@ -20,7 +20,9 @@
  */
 
 import React from "react";
-import { Badge, DeterministicBadge, ProvenanceBadge } from "./ui";
+import {
+  Badge, DeterministicBadge, ProvenanceBadge, formatScalar, humanizeKey, isOpaqueId, plainText, shortId,
+} from "./ui";
 
 // ── normalized explanation model ─────────────────────────────────────────────
 
@@ -44,6 +46,8 @@ export interface XaiFactor {
 /** One source citation. */
 export interface XaiCitation {
   source: string;
+  /** `source` is a humanised field label (a map key), not a document reference — rendered without mono. */
+  labelled?: boolean;
   /** Page / section locator, e.g. "P12" or "§4.2". */
   locator?: string;
   detail?: React.ReactNode;
@@ -110,12 +114,45 @@ export function ConfidenceMeter({ value, note, compact }: {
 const CITE_SRC_KEYS = ["source", "sourceDocument", "document", "doc", "ref", "reference", "label", "name", "title", "key"];
 const CITE_LOC_KEYS = ["locator", "sourcePage", "page", "section", "clause", "coordinates", "cell", "line"];
 
+/** The first SCALAR value among `keys` (an object under "source" is never stringified). */
 function pick(obj: Record<string, unknown>, keys: string[]): string | undefined {
   for (const k of keys) {
     const v = obj[k];
-    if (v != null && v !== "") return String(v);
+    if (v != null && v !== "" && typeof v !== "object") return formatScalar(v, k);
   }
   return undefined;
+}
+
+/** A detail string; when the display form shortened a hash / id, the full value rides in a title. */
+function detailNode(v: unknown): React.ReactNode | undefined {
+  const shown = plainText(v);
+  if (!shown) return undefined;
+  const full = plainText(v, { full: true });
+  return full !== shown ? <span title={full}>{shown}</span> : shown;
+}
+
+/** Keys naming a list of record ids / hashes / references: "narrativeIds", "packageSha256s", "memberRefs". */
+const ID_LIST_KEY = /^(.+?)(Ids|IDs|_ids|Sha256s|_sha256s|Hashes|_hashes|Refs|_refs)$/;
+
+/**
+ * An object made only of id / hash lists reads as a sentence:
+ * {narrativeIds: [19], memoIds: [1], packageSha256s: ["b1225e…"]} → "Narrative 19 · Memo 1 · Package b1225e…ef90".
+ * null when any key is not such a list (the caller then renders the generic labelled detail).
+ */
+function idListSentence(o: Record<string, unknown>): { shown: string; full: string } | null {
+  const entries = Object.entries(o).filter(([, v]) => v != null && v !== "");
+  if (!entries.length) return null;
+  const shown: string[] = [], full: string[] = [];
+  for (const [k, v] of entries) {
+    const m = ID_LIST_KEY.exec(k);
+    if (!m) return null;
+    const items = (Array.isArray(v) ? v : [v]).filter((x) => x != null && x !== "");
+    if (!items.every((x) => typeof x !== "object")) return null;
+    const label = humanizeKey(m[1]);
+    shown.push(`${label} ${items.map((x) => (isOpaqueId(x) ? shortId(x) : formatScalar(x, "id"))).join(", ")}`);
+    full.push(`${label} ${items.map((x) => String(x)).join(", ")}`);
+  }
+  return { shown: shown.join(" · "), full: full.join(" · ") };
 }
 
 /**
@@ -123,39 +160,46 @@ function pick(obj: Record<string, unknown>, keys: string[]): string | undefined 
  *   - an array of strings,
  *   - an array of citation-ish objects ({source, page, …}),
  *   - a map of { key → string } or { key → object }.
+ * Never JSON: a map key is a field name, so it is humanised ("aicamNarrative" → "AI CAM narrative");
+ * leftover nested values become readable detail via plainText (ids joined, hashes shortened with the
+ * full value in a title, keys humanised); an object of id / hash lists reads as a sentence.
  * Never throws; returns [] for empty / unusable input so callers can fall back cleanly.
  */
 export function normalizeCitations(sources: unknown): XaiCitation[] {
   if (sources == null) return [];
   const out: XaiCitation[] = [];
   const fromObject = (key: string | null, v: unknown) => {
-    if (v == null) return;
-    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-      out.push(key != null ? { source: key, detail: String(v) } : { source: String(v) });
+    if (v == null || v === "") return;
+    const label = key != null ? humanizeKey(key) : undefined;
+    if (typeof v !== "object") {
+      out.push(label != null
+        ? { source: label, labelled: true, detail: detailNode(v) }
+        : { source: formatScalar(v) });
       return;
     }
     if (Array.isArray(v)) {
-      out.push({ source: key ?? "", detail: v.map((x) => String(x)).join(", ") });
+      out.push({ source: label ?? "Sources", labelled: true, detail: detailNode(v) });
       return;
     }
-    if (typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      const src = pick(o, CITE_SRC_KEYS) ?? key ?? "source";
-      const loc = pick(o, CITE_LOC_KEYS);
-      // Anything left over becomes a compact detail line.
-      const used = new Set([...CITE_SRC_KEYS, ...CITE_LOC_KEYS]);
-      const rest = Object.entries(o)
-        .filter(([k, val]) => !used.has(k) && val != null && val !== "")
-        .map(([k, val]) => `${k}: ${typeof val === "object" ? JSON.stringify(val) : String(val)}`);
-      out.push({ source: src, locator: loc, detail: rest.length ? rest.join(" · ") : undefined });
-    }
+    const o = v as Record<string, unknown>;
+    const picked = pick(o, CITE_SRC_KEYS);
+    const loc = pick(o, CITE_LOC_KEYS);
+    const used = new Set([...CITE_SRC_KEYS, ...CITE_LOC_KEYS]);
+    const rest = Object.fromEntries(Object.entries(o).filter(([k, val]) => !used.has(k) && val != null && val !== ""));
+    const ids = idListSentence(rest);
+    const detail = ids
+      ? (ids.full !== ids.shown ? <span title={ids.full}>{ids.shown}</span> : ids.shown)
+      : detailNode(rest);
+    out.push(picked != null
+      ? { source: picked, locator: loc, detail }
+      : { source: label ?? "Source", labelled: true, locator: loc, detail });
   };
   if (Array.isArray(sources)) {
     for (const item of sources) fromObject(null, item);
   } else if (typeof sources === "object") {
     for (const [k, v] of Object.entries(sources as Record<string, unknown>)) fromObject(k, v);
   } else {
-    out.push({ source: String(sources) });
+    out.push({ source: formatScalar(sources) });
   }
   return out;
 }
@@ -171,9 +215,9 @@ export function CitationList({ citations, empty }: {
       {citations.map((c, i) => (
         <li key={i} className="xai-cite">
           <span className="xai-cite-doc" aria-hidden="true">▪</span>
-          <span className="xai-cite-src mono">{c.source || "—"}</span>
+          <span className={`xai-cite-src${c.labelled ? "" : " mono"}`}>{c.source || "—"}</span>
           {c.locator && <span className="xai-cite-loc">{c.locator}</span>}
-          {c.detail && <span className="xai-cite-detail">{c.detail}</span>}
+          {c.detail != null && c.detail !== "" && <span className="xai-cite-detail">{c.detail}</span>}
         </li>
       ))}
     </ul>
