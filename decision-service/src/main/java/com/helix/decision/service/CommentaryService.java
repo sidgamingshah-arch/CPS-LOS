@@ -5,6 +5,7 @@ import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CollateralViewDto;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -64,7 +65,7 @@ public class CommentaryService {
     public ProposalCommentary draftFallback(String reference, String section, String hint, String actor,
                                             String fallbackReason) {
         if (section == null || !SECTIONS.contains(section.toLowerCase())) {
-            throw ApiException.badRequest("section must be one of " + SECTIONS);
+            throw ApiException.badRequest("section must be one of " + HumanText.list(SECTIONS));
         }
         String s = section.toLowerCase();
         DealEnvelopeDto env = upstream.envelope(reference);
@@ -136,7 +137,7 @@ public class CommentaryService {
     @Transactional
     public ProposalCommentary draft(String reference, String section, String hint, String actor) {
         if (section == null || !SECTIONS.contains(section.toLowerCase())) {
-            throw ApiException.badRequest("section must be one of " + SECTIONS);
+            throw ApiException.badRequest("section must be one of " + HumanText.list(SECTIONS));
         }
         String s = section.toLowerCase();
         DealEnvelopeDto env = upstream.envelope(reference);

@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.query.QueryService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.MasterVersionDto;
 import com.helix.decision.dto.PerfectionDtos.CaseView;
@@ -276,7 +277,7 @@ public class PerfectionService {
         boolean holds = owner != null && actorRoles.stream().anyMatch(r -> r.equalsIgnoreCase(owner));
         if (!holds) {
             throw ApiException.forbiddenAutonomy("Step '" + step.getStepKey() + "' is owned by role "
-                    + owner + " — actor '" + actor + "' holds " + actorRoles
+                    + owner + " — actor '" + actor + "' holds " + HumanText.sorted(actorRoles)
                     + " (insufficient); the request-body role '" + declaredRole
                     + "' is not trusted — see the ACTOR_ROLE master");
         }

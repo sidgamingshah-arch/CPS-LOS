@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.MasterRecordDto;
 import com.helix.decision.client.UpstreamClient.RulePackDto;
@@ -307,7 +308,7 @@ public class NotingService {
         if (!ok) {
             throw ApiException.forbiddenAutonomy(
                     "This noting requires " + required + " authority — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient); the request-body role is not trusted");
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient); the request-body role is not trusted");
         }
     }
 
@@ -321,8 +322,8 @@ public class NotingService {
         }
         if (actorRoles.stream().noneMatch(CAD_AUTHORITY_ROLES::contains)) {
             throw ApiException.forbiddenAutonomy(
-                    "CAD authorisation requires one of " + CAD_AUTHORITY_ROLES + " — actor '" + actor
-                    + "' holds " + actorRoles);
+                    "CAD authorisation requires one of " + HumanText.sorted(CAD_AUTHORITY_ROLES) + " — actor '" + actor
+                    + "' holds " + HumanText.sorted(actorRoles));
         }
     }
 

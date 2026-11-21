@@ -2,6 +2,7 @@ package com.helix.decision.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -183,8 +184,10 @@ public class ApprovalGateClient {
         } catch (HttpStatusCodeException e) {
             HttpStatus status = HttpStatus.resolve(e.getStatusCode().value());
             if (status != null && status.is4xxClientError()) {
+                // The engine's own message (its SoD / authority wording passes through), never its body.
+                UpstreamErrors.Refusal r = UpstreamErrors.refusal("workflow-service", e);
                 throw new ApiException(status, "Workflow engine refused to " + what + ": "
-                        + extractMessage(e.getResponseBodyAsString()));
+                        + (r.message() != null ? r.message() : r.text()));
             }
             log.warn("workflow engine error while trying to {} ({})", what, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
@@ -196,24 +199,8 @@ public class ApprovalGateClient {
             log.warn("workflow engine unreachable while trying to {} ({})", what, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "Workflow engine unreachable — could not " + what + "; the committee's state lives"
-                    + " in the engine, so the action was NOT recorded (" + e.getMessage() + ")");
+                    + " in the engine, so the action was NOT recorded (" + UpstreamErrors.reason("workflow-service", e) + ")");
         }
     }
 
-    /** Pull the {@code message} out of the platform's standard error body; fall back to the raw text. */
-    private static String extractMessage(String body) {
-        if (body == null || body.isBlank()) return "(no detail)";
-        int i = body.indexOf("\"message\"");
-        if (i < 0) return body.length() > 400 ? body.substring(0, 400) : body;
-        int open = body.indexOf('"', i + 9);
-        if (open < 0) return body;
-        StringBuilder sb = new StringBuilder();
-        for (int j = open + 1; j < body.length(); j++) {
-            char c = body.charAt(j);
-            if (c == '\\' && j + 1 < body.length()) { sb.append(body.charAt(++j)); continue; }
-            if (c == '"') break;
-            sb.append(c);
-        }
-        return sb.length() == 0 ? body : sb.toString();
-    }
 }

@@ -2,6 +2,8 @@ package com.helix.decision.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -66,7 +68,7 @@ public class RoutingFxPin {
             log.warn("limit-service /eod/fx unavailable while pinning the routing FX snapshot for {} ({})",
                     reference, e.getMessage());
             throw ApiException.conflict("Cannot route " + reference + ": limit-service's FX view could not be read"
-                    + " to pin the snapshot the exposure was converted at (" + e.getMessage() + ")");
+                    + " to pin the snapshot the exposure was converted at (" + UpstreamErrors.reason("limit-service", e) + ")");
         }
         if (view == null || view.path("rates").isMissingNode() || !view.path("snapshotVersion").canConvertToLong()) {
             throw ApiException.conflict("Cannot route " + reference + ": limit-service's FX view carries no"
@@ -82,7 +84,7 @@ public class RoutingFxPin {
                 throw ApiException.conflict("FX_RATE_UNGOVERNED: cannot route " + reference + " — limit-service's "
                         + ccy + " rate " + (method == null ? "carries no provenance" : "was written by method " + method)
                         + "; a deal is routed only on a rate that is the SEED or an authorised write"
-                        + " (" + new TreeSet<>(AUTHORISED_METHODS) + ")");
+                        + " (" + HumanText.sorted(AUTHORISED_METHODS) + ")");
             }
             Map<String, Object> leg = new LinkedHashMap<>();
             leg.put("rate", rates.path(ccy).isNumber() ? rates.path(ccy).asDouble() : null);
@@ -118,7 +120,7 @@ public class RoutingFxPin {
         pin.put("lastRefreshedAt", text(view, "lastRefreshedAt"));
         pin.put("lastRefreshedBy", text(view, "lastRefreshedBy"));
         pin.put("legs", pinnedLegs);
-        pin.put("rule", "every conversion leg is SEED or an authorised write " + new TreeSet<>(AUTHORISED_METHODS)
+        pin.put("rule", "every conversion leg is SEED or an authorised write (" + HumanText.sorted(AUTHORISED_METHODS) + ")"
                 + "; the cited facility rates equal this snapshot's");
         return pin;
     }
