@@ -6,6 +6,7 @@ import {
 } from "../ui";
 import { subjectTypeLabel } from "../screens";
 import { AUDIT_SERVICES, storedSubjectType } from "./platform-services";
+import { readableProse } from "./readable-prose";
 
 // Every service that includes helix-common auto-exposes /api/audit + /api/audit/subject.
 const ALL = "all";
@@ -109,7 +110,9 @@ export default function AuditLog() {
         : <span className="muted">—</span>),
       value: (e) => `${e.subjectType ?? ""} ${e.subjectId ?? ""}`,
     },
-    { key: "summary", header: "Summary", value: (e) => e.summary ?? "" },
+    // Rows are append-only: one written before a service stopped embedding a Java List / Map toString
+    // still carries it, so the summary is shown through readableProse (same text, collections unwrapped).
+    { key: "summary", header: "Summary", value: (e) => readableProse(e.summary), render: (e) => readableProse(e.summary) },
   ];
 
   const where = svc === ALL ? `all ${AUDIT_SERVICES.length} services` : svc;

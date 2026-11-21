@@ -5,6 +5,7 @@ import { SCREENS } from "./screens";
 import {
   Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SubjectLink, Tabs,
 } from "./ui";
+import { readableProse } from "./pages/readable-prose";
 
 const EXAMPLES = [
   // deal-scoped (pick "This deal" with an active deal, or leave the scope on the whole book)
@@ -112,7 +113,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
             {ans.refused ? <Badge kind="bad">refused</Badge>
               : ans.grounded ? <Badge kind="ok">grounded</Badge> : <Badge kind="warn">no data</Badge>}
           </span>}>
-          <div className="copilot-answer-text">{ans.answer}</div>
+          <div className="copilot-answer-text">{readableProse(ans.answer)}</div>
           {ans.refusalReason && <Notice kind="gate">{ans.refusalReason}</Notice>}
           {ans.suggestedAction && <SuggestedAction text={ans.suggestedAction} />}
           {ans.citations?.length > 0 && (
