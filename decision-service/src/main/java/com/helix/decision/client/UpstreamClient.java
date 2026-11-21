@@ -46,15 +46,24 @@ public class UpstreamClient {
     public record RulePackDto(String code, int version, Map<String, Object> payload) {
     }
 
+    /**
+     * Origination's credit inputs. {@code spreadConfirmed} is origination's own flag (true only while the
+     * latest spread version is maker-checker confirmed — a re-spread clears it, and a spread holding a
+     * SIMULATED cell can never set it); {@code Boolean} so an upstream that omits it reads as NOT
+     * confirmed rather than as a default {@code false} indistinguishable from a real answer.
+     * {@code counterpartyRef} identifies the obligor for the DoA obligor aggregate.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CreditInputsDto(String applicationReference, String counterpartyName, String jurisdiction,
                                   String segment, String facilityType, double requestedAmount, String currency,
-                                  int tenorMonths, Map<String, Double> ratios) {
+                                  int tenorMonths, Map<String, Double> ratios, Boolean spreadConfirmed,
+                                  String counterpartyRef) {
     }
 
+    /** {@code createdAt} is when the rating was computed (ISO-8601), compared with the spread chain. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record RatingDto(String finalGrade, String modelGrade, double pd, boolean overridden,
-                            boolean escalated, boolean confirmed) {
+                            boolean escalated, boolean confirmed, String createdAt) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -216,6 +225,14 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * The effective DOA_MATRIX for a jurisdiction, LENIENT: any failure answers the built-in
+     * {@link #fallbackDoa() conservative fallback}. Kept for the callers that read the matrix for
+     * something other than a credit decision or a facility amendment (the ICR country review, notings,
+     * collections write-offs, the read-only ladder view, the perfection switch). Credit-decision
+     * routing and amendments use {@link #doaMatrixStrict}: a missing pack is a governance gap, not an
+     * outage, and neither may be decided under a matrix nobody signed.
+     */
     public RulePackDto doaMatrix(String jurisdiction) {
         try {
             return config.get().uri(uri -> uri.path("/api/rulepacks")
@@ -223,9 +240,44 @@ public class UpstreamClient {
                             .queryParam("type", "DOA_MATRIX").build())
                     .retrieve().body(RulePackDto.class);
         } catch (Exception e) {
-            log.warn("config-service unreachable for DOA_MATRIX/{}; using fallback ({})", jurisdiction, e.getMessage());
+            log.warn("config-service unreachable for DOA_MATRIX/{}; using the conservative FALLBACK ({})",
+                    jurisdiction, e.getMessage());
             return fallbackDoa();
         }
+    }
+
+    /**
+     * The effective DOA_MATRIX for a jurisdiction, STRICT — for credit-decision routing and facility
+     * amendments, the two places a deal's sanctioned exposure is set.
+     * <ul>
+     *   <li>config-service's 404 ("No effective DOA_MATRIX rule pack for X") is a <b>409</b>: the
+     *       jurisdiction has no governed delegated-authority matrix, so nothing can be routed under it.
+     *       It used to be swallowed into the built-in fallback, which carried IN-RBI's thresholds — up to
+     *       2.5x looser than AE-CBUAE's — and routed the deal as if a pack existed.</li>
+     *   <li>any other failure (unreachable, 5xx, empty body) is a <b>502</b> naming config-service.</li>
+     * </ul>
+     */
+    public RulePackDto doaMatrixStrict(String jurisdiction) {
+        RulePackDto pack;
+        try {
+            pack = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction)
+                            .queryParam("type", "DOA_MATRIX").build())
+                    .retrieve().body(RulePackDto.class);
+        } catch (HttpClientErrorException.NotFound nf) {
+            throw ApiException.conflict("NO_GOVERNED_DOA: no effective DOA_MATRIX rule pack for jurisdiction '"
+                    + jurisdiction + "' — there is no governed delegated-authority matrix to route under, so"
+                    + " nothing is routed (author and dual-sign one in config-service)");
+        } catch (Exception e) {
+            log.warn("config-service unavailable for DOA_MATRIX/{} — failing closed ({})", jurisdiction, e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for the DOA_MATRIX of '"
+                    + jurisdiction + "': " + e.getMessage() + " — not routed under a fallback matrix");
+        }
+        if (pack == null || pack.payload() == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "config-service returned no DOA_MATRIX payload for '" + jurisdiction + "' — not routed");
+        }
+        return pack;
     }
 
     /** GROUP_GRADE method + params for a jurisdiction (D10). Fallback == the seeded default,
@@ -453,7 +505,7 @@ public class UpstreamClient {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LoanApplicationRefDto(String reference, String counterpartyRef,
                                         String counterpartyName, String status,
-                                        String createdAt) {
+                                        String createdAt, Double requestedAmount, String currency) {
     }
 
     public CounterpartyGroupDto groupByReference(String groupReference) {
@@ -646,15 +698,26 @@ public class UpstreamClient {
         return auditFor(counterparty, type, id);
     }
 
+    /**
+     * The outage fallback of the LENIENT {@link #doaMatrix} (never of {@link #doaMatrixStrict}). It must be
+     * at least as conservative as EVERY seeded pack, tier by tier: it used to carry IN-RBI's thresholds
+     * (50M / 250M / 1bn), so during a config outage an AE-CBUAE matter of 200M — a committee under its
+     * own pack (20M / 100M / 500M) — routed to one credit officer. The thresholds are now the MINIMUM per
+     * tier across the seeded packs, and the payload says it is a fallback ({@code fallback: true}), so a
+     * consumer can label what it routed under.
+     */
     private RulePackDto fallbackDoa() {
         Map<String, Object> payload = Map.of(
                 "levels", List.of(
-                        Map.of("max_amount", 50_000_000d, "min_grade", "BBB", "authority", "RM_HEAD"),
-                        Map.of("max_amount", 250_000_000d, "min_grade", "BB", "authority", "CREDIT_OFFICER"),
-                        Map.of("max_amount", 1_000_000_000d, "min_grade", "B", "authority", "CREDIT_COMMITTEE"),
+                        Map.of("max_amount", 20_000_000d, "min_grade", "BBB", "authority", "RM_HEAD"),
+                        Map.of("max_amount", 100_000_000d, "min_grade", "BB", "authority", "CREDIT_OFFICER"),
+                        Map.of("max_amount", 500_000_000d, "min_grade", "B", "authority", "CREDIT_COMMITTEE"),
                         Map.of("max_amount", Double.MAX_VALUE, "min_grade", "D", "authority", "BOARD_COMMITTEE")),
                 "deviation_escalates_one_level", true,
-                "below_hurdle_requires_escalation", true);
+                "below_hurdle_requires_escalation", true,
+                "fallback", true,
+                "note", "FALLBACK: config-service unreachable — the minimum threshold per tier across the seeded"
+                        + " DOA_MATRIX packs; not a governed pack");
         return new RulePackDto("fallback_doa_matrix", 0, payload);
     }
 }

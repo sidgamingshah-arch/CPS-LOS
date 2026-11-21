@@ -122,25 +122,32 @@ def wf_stages(ref):
     return {x["stageKey"]: x for x in v["stages"]}, v["instance"]
 
 
-def rated_deal(suffix, amount, extra_facilities=(), priced=False):
+def new_counterparty(suffix, jurisdiction="IN-RBI"):
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Decisioning {suffix} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"DEC{suffix}",
+        "jurisdiction": jurisdiction, "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+        "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
+        "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    return must(st, cp, "cp")
+
+
+def rated_deal(suffix, amount, extra_facilities=(), priced=False, currency="INR", jurisdiction="IN-RBI",
+               counterparty=None):
     """cp -> app [-> extra facilities] -> spread -> confirm -> rate -> rating/confirm [-> capital -> pricing];
     returns (ref, facility_ref of the primary).
 
     `extra_facilities` is a list of (facilityType, amount, currency) added as further MAIN-LINE proposed
     facilities before the deal is rated. `priced=True` makes the deal UNSECURED (so its RWA, and with it
     the RAROC of record, is non-zero and the route carries no below-hurdle deviation) and runs capital +
-    pricing, so the figures of record include a recommended rate and a RAROC to hold constant."""
-    st, cp = call("POST", "/counterparty/api/counterparties", {
-        "legalName": f"Decisioning {suffix} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"DEC{suffix}",
-        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
-        "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
-        "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
-    cp = must(st, cp, "cp")
+    pricing, so the figures of record include a recommended rate and a RAROC to hold constant.
+    `currency` is the application's headline currency (the primary facility's); `counterparty` reuses an
+    existing obligor (a fresh one per deal otherwise)."""
+    cp = counterparty if counterparty is not None else new_counterparty(suffix, jurisdiction)
     secured = not priced
     st, app = call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
-        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
-        "requestedAmount": amount, "currency": "INR", "tenorMonths": 60, "purpose": "Capex",
+        "jurisdiction": jurisdiction, "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": amount, "currency": currency, "tenorMonths": 60, "purpose": "Capex",
         "collateralType": "PROPERTY" if secured else None, "collateralValue": amount * 1.5 if secured else 0,
         "secured": secured}, actor="rm.user")
     ref = must(st, app, "app")["reference"]
@@ -174,7 +181,6 @@ AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3,
 COMMITTEE_CLASS = {"CREDIT_COMMITTEE", "BOARD_COMMITTEE"}
 FX_SOURCE = "limit-service /api/limits/eod/fx"
 BASIS_SUM = "SUM_OF_MAIN_LINE_FACILITIES"
-BASIS_SINGLE = "REQUESTED_AMOUNT_SINGLE_FACILITY"
 
 
 def grade_index(g):
@@ -373,6 +379,11 @@ LEGACY_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route"
 LEGACY_ZERO_REF, _ = rated_deal("CMTZ", officer_amount)
 LEGACY_ZERO_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_ZERO_REF}/route", actor="credit.ops"),
                           "route the zero-vote pre-engine fixture (single-signatory tier, no gate)")
+# 3h's fixture: a committee-class decision routed as a SINGLE SIGNATORY before the committee-class invariant
+# (committee_mode = 0, decision_mode NULL) — planted from a single-signatory route, like 3g's.
+LEGACY_SINGLE_REF, _ = rated_deal("CMTS", officer_amount)
+LEGACY_SINGLE_ROUTED = must(*call("POST", f"/decision/api/decisions/{LEGACY_SINGLE_REF}/route", actor="credit.ops"),
+                            "route the legacy single-signatory fixture (no gate)")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DECISION_DB = os.path.join(os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data"), "decision.db")
 
@@ -388,6 +399,163 @@ def author_doa(payload, label):
          f"policy sign-off of {label}")
     must(*call("POST", f"/config/api/rulepacks/{did}/signoff?control=model-risk", actor="modelrisk.carol"),
          f"model-risk sign-off of {label}")
+
+
+def run_matrix_currency_and_aggregate(payload, pk, l1, l2, l3):
+    """(f) the matrix currency, (g) the facility of record, (h) the obligor aggregate, (i) no governed pack —
+    each on the SEEDED IN-RBI pack, each an assertion the pre-fix routing failed."""
+    # ---- (f) the matrix is evaluated in ITS currency, never the deal's headline currency ----
+    print("\n== 0f. DoA in the MATRIX's currency: a USD headline cannot push an exposure down the tiers ==")
+    fx = fx_rates()
+    usd_inr = fx.get("USD", 0.0) / (fx.get("INR") or 1.0)
+    usd_amt = 5_000_000
+    inr_leg = 800_000_000
+    usd_in_inr = round(usd_amt * usd_inr, 2)
+    total_inr = usd_in_inr + inr_leg
+    want_src = "PACK" if (payload.get("currency") or payload.get("matrix_currency")) else "JURISDICTION_DEFAULT"
+    check("(f) non-vacuity: USD 5M + INR 800M is past l3 in INR, yet its figure IN USD sits inside the RM_HEAD"
+          " band — the gap a deal-currency comparison opened",
+          usd_inr > 1 and total_inr > l3 and total_inr / usd_inr <= l1, str((usd_inr, total_inr, l1, l3)))
+    uref, _ = rated_deal("MCU", usd_amt, extra_facilities=[("WORKING_CAPITAL", inr_leg, "INR")], currency="USD")
+    tref, _ = rated_deal("MCI", usd_in_inr, extra_facilities=[("WORKING_CAPITAL", inr_leg, "INR")])
+    st, u = call("POST", f"/decision/api/decisions/{uref}/route", actor="credit.ops")
+    u = must(st, u, "(f) route the USD-headline deal")
+    st, t = call("POST", f"/decision/api/decisions/{tref}/route", actor="credit.ops")
+    t = must(st, t, "(f) route its INR-headline twin")
+    ub = u.get("routingBasis") or {}
+    uexp = expected_routing(payload, total_inr, u.get("finalGrade"), bool(u.get("deviations")))
+    check("(f) the USD-headline deal routes on the INR total to " + str(uexp[0]) + " (BOARD_COMMITTEE on IN-RBI) as"
+          " a committee of quorum >= 2 — not RM_HEAD on its USD figure",
+          u["requiredAuthority"] == uexp[0] == "BOARD_COMMITTEE" and u["committeeMode"] is True
+          and u["quorumRequired"] >= 2 and u.get("decisionMode") == "COMMITTEE",
+          str({k: u.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "routedExposure")}))
+    check("(f) routingBasis is in the matrix currency (INR, source " + want_src + ") with the deal currency"
+          " (USD) and the deal-currency figure recorded separately",
+          ub.get("currency") == "INR" and ub.get("matrixCurrency") == "INR"
+          and ub.get("matrixCurrencySource") == want_src and ub.get("dealCurrency") == "USD"
+          and abs(float(u.get("routedExposure") or 0) - total_inr) < 0.01
+          and abs(float(ub.get("dealExposureInDealCurrency") or 0) - total_inr / usd_inr) < 1.0
+          and ub.get("fxSource") == FX_SOURCE,
+          str({k: ub.get(k) for k in ("currency", "matrixCurrency", "matrixCurrencySource", "dealCurrency",
+                                      "dealExposureInDealCurrency", "fxSource")}))
+    ulines = ub.get("facilities") or []
+    check("(f) the USD facility is converted INTO INR at rate(USD)/rate(INR) and cited; the INR leg at 1.0",
+          any(f.get("currency") == "USD" and abs(float(f.get("fxRate") or 0) - usd_inr) < 1e-9
+              and f.get("convertedAmount") == usd_in_inr for f in ulines)
+          and any(f.get("currency") == "INR" and f.get("fxRate") == 1.0 and f.get("convertedAmount") == inr_leg
+                  for f in ulines), json.dumps(ulines))
+    check("(f) ...the SAME tier, committee mode and quorum as its INR-headline twin (INR 415M + INR 800M)",
+          u["requiredAuthority"] == t["requiredAuthority"] and u["committeeMode"] == t["committeeMode"]
+          and u["quorumRequired"] == t["quorumRequired"]
+          and abs(float(u.get("routedExposure") or 0) - float(t.get("routedExposure") or 0)) < 0.01,
+          str((u["requiredAuthority"], t["requiredAuthority"], u.get("routedExposure"), t.get("routedExposure"))))
+    st, rr = call("POST", f"/decision/api/decisions/{uref}/decide",
+                  {"outcome": "APPROVE", "role": "RM_HEAD", "rationale": "one signature on a committee deal"},
+                  actor="rm.head")
+    check("(f) rm.head can no longer decide it alone (rank refusal 403); it stays PENDING_APPROVAL",
+          st == 403 and decision_status(uref) == "PENDING_APPROVAL", f"{st} {rr}")
+    decide_as_routed(uref, u, "matrix-currency committee")
+    decide_as_routed(tref, t, "matrix-currency twin")
+
+    # ---- (g) a single facility routes on its CURRENT amount (the facility of record) ----
+    print("\n== 0g. A single facility routes on its current amount, not the never-updated requestedAmount ==")
+    small = round(l1 * 0.8)      # 40M on IN-RBI: RM_HEAD on its own
+    grown = round(l2 * 0.96)     # 240M: inside the CREDIT_OFFICER band
+    gref, gfac = rated_deal("SFA", small)
+    must(*call("POST", f"/limits/api/limits/build/{gref}", actor="credit.ops"), "(g) limit tree")
+    am = must(*call("POST", f"/decision/api/amendments/{gref}/propose",
+                    {"facilityRef": gfac, "newAmount": grown, "reason": "pre-sanction re-sizing"}, actor="rm.user"),
+              "(g) propose the pre-sanction increase")
+    must(*call("POST", f"/decision/api/amendments/{am['id']}/approve", {"comment": "re-sized"},
+               actor="credit.officer"), "(g) approve the increase at its individual tier")
+    st, gfacs = call("GET", f"/origination/api/applications/{gref}/facilities")
+    gfacs = must(st, gfacs, "(g) facilities")
+    st, gapp = call("GET", f"/origination/api/applications/{gref}")
+    gapp = must(st, gapp, "(g) application")
+    check("(g) non-vacuity: ONE facility, now at its amended amount, while requestedAmount is still the original",
+          len(gfacs) == 1 and gfacs[0]["amount"] == grown and gapp.get("requestedAmount") == small,
+          str(([f.get("amount") for f in gfacs], gapp.get("requestedAmount"))))
+    st, g = call("POST", f"/decision/api/decisions/{gref}/route", actor="credit.ops")
+    g = must(st, g, "(g) route the amended single-facility deal")
+    gexp = expected_routing(payload, grown, g.get("finalGrade"), bool(g.get("deviations")))
+    small_exp = expected_routing(payload, small, g.get("finalGrade"), bool(g.get("deviations")))
+    glines = (g.get("routingBasis") or {}).get("facilities") or []
+    check("(g) routedExposure is the facility's CURRENT amount (240M), routed to its tier — not the requested 40M's",
+          g.get("routedExposure") == grown and g["requiredAuthority"] == gexp[0]
+          and AUTH_RANK[gexp[0]] > AUTH_RANK.get(small_exp[0], 0) and g.get("amount") == small,
+          str((g.get("routedExposure"), g["requiredAuthority"], gexp[0], small_exp[0], g.get("amount"))))
+    check("(g) the facility is cited and COUNTED at that amount; no line is 'not counted' while routing below it",
+          [f.get("reference") for f in glines] == [gfac]
+          and glines[0].get("counted") is True and glines[0].get("amount") == grown
+          and not any(f.get("counted") is False and float(f.get("amount") or 0) > float(g.get("routedExposure") or 0)
+                      for f in glines), json.dumps(glines))
+    decide_as_routed(gref, g, "re-sized single facility")
+
+    # ---- (h) the OBLIGOR's aggregate: one exposure split across sibling applications ----
+    print("\n== 0h. DoA on the obligor's aggregate: sibling applications on one counterparty are summed ==")
+    piece = round(l1 * 0.9)              # 45M on IN-RBI: the RM_HEAD band on its own
+    n = int(l2 // piece) + 1             # 6: n x 45M = 270M crosses l2 into the CREDIT_COMMITTEE band
+    obligor = new_counterparty("SPLT")
+    rows = []
+    for k in range(1, n + 1):
+        r, _ = rated_deal(f"SPL{k}", piece, counterparty=obligor)
+        d = must(*call("POST", f"/decision/api/decisions/{r}/route", actor="credit.ops"), f"(h) route sibling {k}")
+        rows.append((r, d))
+        if k < n:
+            decide_as_routed(r, d, f"sibling {k}")
+    first_ref, first = rows[0]
+    last_ref, last = rows[-1]
+    agg = piece * n
+    piece_exp = expected_routing(payload, piece, first.get("finalGrade"), bool(first.get("deviations")))
+    last_exp = expected_routing(payload, agg, last.get("finalGrade"), bool(last.get("deviations")))
+    check("(h) non-vacuity: one piece alone is an individual tier; the obligor's aggregate is a committee tier",
+          piece_exp[0] in ("RM_HEAD", "CREDIT_OFFICER") and last_exp[0] == "CREDIT_COMMITTEE" and agg > l2,
+          str((piece_exp[0], last_exp[0], agg, l2)))
+    check("(h) the first application (no live sibling yet) routes on its own deal total",
+          first.get("routedExposure") == piece and first["requiredAuthority"] == piece_exp[0]
+          and (first.get("routingBasis") or {}).get("routedOn") == "DEAL_TOTAL",
+          str((first.get("routedExposure"), first["requiredAuthority"])))
+    check("(h) each further sibling routes on the running aggregate (45M x k)",
+          [d.get("routedExposure") for _, d in rows] == [piece * k for k in range(1, n + 1)],
+          str([d.get("routedExposure") for _, d in rows]))
+    lb = last.get("routingBasis") or {}
+    lagg = lb.get("obligorAggregate") or {}
+    members = lagg.get("members") or []
+    check(f"(h) the {n}th 45M application routes CREDIT_COMMITTEE as a committee on the aggregate ({agg:.0f})",
+          last["requiredAuthority"] == "CREDIT_COMMITTEE" and last["committeeMode"] is True
+          and last["quorumRequired"] >= 2 and last.get("routedExposure") == agg,
+          str({k: last.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "routedExposure")}))
+    check("(h) routingBasis records the aggregate: routedOn OBLIGOR_AGGREGATE, the deal's own share, and every live"
+          " sibling counted at its exposure",
+          lb.get("routedOn") == "OBLIGOR_AGGREGATE" and lb.get("dealExposure") == piece
+          and lagg.get("counterpartyRef") == obligor["reference"]
+          and sorted(m.get("applicationReference") for m in members) == sorted(r for r, _ in rows[:-1])
+          and all(m.get("counted") is True and m.get("exposure") == piece for m in members)
+          and lagg.get("otherLiveExposure") == piece * (n - 1), json.dumps(lagg)[:600])
+    decide_as_routed(last_ref, last, "aggregate committee")
+
+    # ---- (i) no governed DOA_MATRIX for the jurisdiction: 409, nothing routed under a fallback ----
+    print("\n== 0i. A jurisdiction with no effective DOA_MATRIX is refused, never routed under a fallback ==")
+    nj = "SG-MAS"
+    st_pack, _ = call("GET", f"/config/api/rulepacks?jurisdiction={nj}&type=DOA_MATRIX")
+    nref, _ = rated_deal("NDOA", 200_000_000, jurisdiction=nj)
+    st, nrisk = call("GET", f"/risk/api/risk/{nref}")
+    check(f"(i) non-vacuity: config-service has NO effective DOA_MATRIX for {nj} (404), and the deal holds a"
+          " confirmed rating (so a refusal is not the rating gate)",
+          st_pack == 404 and st == 200 and ((nrisk or {}).get("rating") or {}).get("confirmed") is True,
+          str((st_pack, st, ((nrisk or {}).get("rating") or {}).get("confirmed"))))
+    st, r = call("POST", f"/decision/api/decisions/{nref}/route", actor="credit.ops")
+    check(f"(i) routing refuses with 409 NO_GOVERNED_DOA naming {nj} — not CREDIT_OFFICER under fallback_doa_matrix v0",
+          st == 409 and "NO_GOVERNED_DOA" in str(r) and nj in str(r), f"{st} {r}")
+    st, h = call("GET", f"/decision/api/decisions/{nref}/history")
+    st2, _ = call("GET", f"/decision/api/decisions/{nref}")
+    check("(i) no decision row was written (history empty, latest 404)", st == 200 and h == [] and st2 == 404,
+          str((st, h, st2)))
+
+
+def decision_status(ref):
+    st, d = call("GET", f"/decision/api/decisions/{ref}")
+    return (d or {}).get("status") if st == 200 and isinstance(d, dict) else None
 
 
 def run_doa_total_section():
@@ -429,11 +597,18 @@ def run_doa_total_section():
           str({k: b.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "decisionMode",
                                      "approvalGateStageKey")}))
     bb = b.get("routingBasis") or {}
-    check("(b) routed on the requested amount: routedExposure == requestedAmount, basis"
-          " REQUESTED_AMOUNT_SINGLE_FACILITY, the one facility listed, no FX cited",
-          b.get("routedExposure") == b.get("amount") == primary_amt and bb.get("basis") == BASIS_SINGLE
-          and [f.get("reference") for f in bb.get("facilities") or []] == [bfac] and bb.get("fxSource") is None,
+    blines = bb.get("facilities") or []
+    check("(b) routed on its ONE facility of record, COUNTED at its current amount (== the requested amount on"
+          " an unamended deal): basis SUM_OF_MAIN_LINE_FACILITIES, rate 1.0, no FX cited, matrix currency INR",
+          b.get("routedExposure") == b.get("amount") == primary_amt and bb.get("basis") == BASIS_SUM
+          and [f.get("reference") for f in blines] == [bfac]
+          and all(f.get("counted") is True and f.get("fxRate") == 1.0 and f.get("convertedAmount") == primary_amt
+                  for f in blines)
+          and bb.get("fxSource") is None and bb.get("currency") == "INR" and bb.get("dealCurrency") == "INR",
           str({"routedExposure": b.get("routedExposure"), "amount": b.get("amount"), "basis": bb}))
+    check("(b) no routing evidence lists a facility as not counted while routing below it",
+          not any(f.get("counted") is False and float(f.get("amount") or 0) > float(b.get("routedExposure") or 0)
+                  for f in blines), json.dumps(blines))
     check("(b) the pack of record is cited on the decision (doaPackCode / doaPackVersion == the served pack)",
           b.get("doaPackCode") == pk["code"] and b.get("doaPackVersion") == pk["version"],
           str((b.get("doaPackCode"), b.get("doaPackVersion"), pk["code"], pk["version"])))
@@ -629,6 +804,8 @@ def run_doa_total_section():
           sorted(x.get("actor") for x in cast) == sorted(voters) and all(x.get("actorType") == "HUMAN" for x in cast),
           str([(x.get("actor"), x.get("actorType")) for x in cast]))
     check_figures_unchanged("(e)", e_before, figures_of_record(eref))
+
+    run_matrix_currency_and_aggregate(payload, pk, l1, l2, l3)
 
     # ---- (e') the TRUE fall-through, on a transient pack with no open-ended tier ----
     # Unreachable on the seeded pack (its top tier is unbounded), so a pack whose levels stop at l3 is
@@ -1274,6 +1451,48 @@ try:
               and zg["armed"] is True and zg["quorum"] == 2 and zg["excludedActor"] == "credit.ops"
               and [a.get("approver") for a in (zg.get("recordedApprovals") or [])] == ["cro"],
               str((zv.get("approvalGateStageKey"), {k: zg.get(k) for k in ("armed", "quorum", "excludedActor")})))
+
+    # ============================================================ 3h. legacy single-signatory committee rows
+    print("\n== 3h. A committee-class decision routed as a single signatory (pre-invariant) cannot be decided by one ==")
+    # The invariant must hold when a decision is DECIDED, not only when it is routed: a PENDING_APPROVAL row
+    # routed to BOARD_COMMITTEE before the invariant carries committee_mode = 0 and decision_mode NULL, and
+    # decide() branched on that stored flag alone. Planted in the live decision.db (today's routing cannot
+    # produce it); SKIPPED, and said so, when the database is not reachable from this harness.
+    if not os.path.exists(DECISION_DB):
+        print(f"  SKIP  3h needs the live decision.db at {DECISION_DB}; the legacy single-signatory path is NOT"
+              " asserted on this run")
+    else:
+        sid = LEGACY_SINGLE_ROUTED["id"]
+        conn = sqlite3.connect(DECISION_DB, timeout=30)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(credit_decisions)")}
+            legacy_null = [c for c in ("routed_exposure", "routing_basis", "doa_pack_code", "doa_pack_version",
+                                       "rule_applied", "decision_mode") if c in cols]
+            set_null = "".join(f", {c} = NULL" for c in legacy_null)
+            planted_single = conn.execute(
+                "UPDATE credit_decisions SET required_authority = 'BOARD_COMMITTEE', committee_mode = 0,"
+                " quorum_required = 1" + set_null +
+                " WHERE id = ? AND application_reference = ? AND status = 'PENDING_APPROVAL'"
+                " AND approval_gate_stage_key IS NULL AND committee_mode = 0", (sid, LEGACY_SINGLE_REF)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        sd = decision_of(LEGACY_SINGLE_REF)
+        held = actor_roles()
+        check("non-vacuity: the planted row is BOARD_COMMITTEE, committeeMode false, decisionMode null, PENDING —"
+              " and cro HOLDS BOARD_COMMITTEE, so a refusal is not an authority refusal",
+              planted_single == 1 and sd["id"] == sid and sd["requiredAuthority"] == "BOARD_COMMITTEE"
+              and sd["committeeMode"] is False and sd.get("decisionMode") is None
+              and sd["status"] == "PENDING_APPROVAL" and "BOARD_COMMITTEE" in (held.get("cro") or []),
+              str((planted_single, sd.get("requiredAuthority"), sd.get("committeeMode"), sd.get("decisionMode"))))
+        st, r = call("POST", f"/decision/api/decisions/{LEGACY_SINGLE_REF}/decide",
+                     {"outcome": "APPROVE", "role": "BOARD_COMMITTEE", "rationale": "one signature"}, actor="cro")
+        check("one BOARD_COMMITTEE-rank member's /decide on it is 409 LEGACY_SINGLE_SIGNATORY_COMMITTEE",
+              st == 409 and "LEGACY_SINGLE_SIGNATORY_COMMITTEE" in str(r), f"{st} {r}")
+        sd2 = decision_of(LEGACY_SINGLE_REF)
+        check("...and NO single-signatory decision was recorded: still PENDING_APPROVAL, no decidedBy, no outcome",
+              sd2["status"] == "PENDING_APPROVAL" and sd2.get("decidedBy") is None and sd2.get("outcome") is None,
+              str((sd2.get("status"), sd2.get("decidedBy"), sd2.get("outcome"))))
 
     # ============================================================ 1. conditions -> CP register
     print("\n== 1. CONDITIONAL_APPROVE conditions -> CP register ==")

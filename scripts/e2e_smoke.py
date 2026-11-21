@@ -319,10 +319,16 @@ check("required authority resolved", required in ("RM_HEAD", "CREDIT_OFFICER", "
 check("routed decision names its Stage-4 committee tier", bool(dec.get("committeeLabel")), dec.get("committeeLabel"))
 check("routed decision carries committee composition", bool(dec.get("committeeComposition")), dec.get("committeeComposition"))
 # Routing evidence (V99.1): the basis, the pack and the rule the matrix was evaluated under.
-check("a single-facility deal routes on its requested amount (REQUESTED_AMOUNT_SINGLE_FACILITY)",
+# A single facility is counted at its CURRENT amount (the facility of record), not the never-updated
+# requestedAmount; on an unamended deal the two coincide, so the routed exposure is still 800M.
+_rb = dec.get("routingBasis") or {}
+_rlines = _rb.get("facilities") or []
+check("a single-facility deal routes on its one facility of record, counted (SUM_OF_MAIN_LINE_FACILITIES, INR)",
       dec.get("routedExposure") == dec.get("amount") == 800_000_000
-      and (dec.get("routingBasis") or {}).get("basis") == "REQUESTED_AMOUNT_SINGLE_FACILITY",
-      str((dec.get("routedExposure"), dec.get("amount"), (dec.get("routingBasis") or {}).get("basis"))))
+      and _rb.get("basis") == "SUM_OF_MAIN_LINE_FACILITIES" and _rb.get("currency") == "INR"
+      and len(_rlines) == 1 and _rlines[0].get("counted") is True
+      and _rlines[0].get("convertedAmount") == 800_000_000,
+      str((dec.get("routedExposure"), dec.get("amount"), _rb.get("basis"), _rlines)))
 check("the routing evidence names the DOA_MATRIX pack + version and the rule applied",
       bool(dec.get("doaPackCode")) and isinstance(dec.get("doaPackVersion"), int) and bool(dec.get("ruleApplied")),
       str((dec.get("doaPackCode"), dec.get("doaPackVersion"), dec.get("ruleApplied"))))

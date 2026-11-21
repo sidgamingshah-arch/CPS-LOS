@@ -178,6 +178,27 @@ public class LimitClient {
     public record FxQuote(String from, String to, double rate, double convertedAmount) { }
 
     /**
+     * The base currency of limit-service's rate table — the platform's FX base. Used by DoA routing
+     * only as the LAST default for the currency a DOA_MATRIX's thresholds are denominated in (after the
+     * pack's own {@code currency} key and the configured jurisdiction default). An unreadable table is a
+     * 409: routing cannot say what currency its thresholds are in, so it does not route.
+     */
+    public String fxBase() {
+        FxView fx;
+        try {
+            fx = client.get().uri("/api/limits/eod/fx").retrieve().body(FxView.class);
+        } catch (Exception e) {
+            log.warn("limit-service /eod/fx unavailable ({}); FX base unknown", e.getMessage());
+            throw com.helix.common.web.ApiException.conflict(
+                    "FX rates unavailable from limit-service; the FX base currency cannot be read");
+        }
+        if (fx == null || fx.base() == null || fx.base().isBlank()) {
+            throw com.helix.common.web.ApiException.conflict("limit-service's FX table names no base currency");
+        }
+        return fx.base().trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /**
      * Cross-currency conversion for the disbursement path. limit-service's FxService
      * is the platform's source of truth for FX rates; it stores rates as
      * (base-currency per unit of foreign currency) on an INR base. We compose
