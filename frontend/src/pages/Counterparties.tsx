@@ -1084,10 +1084,15 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   // Combined UBO read model (nodes AND edges) so the deterministic ownership tree renders on load.
   // The graph also states the UBO threshold its flags are classified against (counterparty V109.x):
   // optional, so a service that predates it renders "threshold not stated".
+  // It also carries the last resolve's narrative and that narrative's OWN provenance flag
+  // (narrativeLlmDrafted, the UBO_RESOLVED event's modelCall) — the badge follows it, and a service
+  // that states no boolean leaves it PROVENANCE NOT STATED.
   const graph = useAsync<{
     nodes: any[]; edges: any[];
     uboThreshold?: number | null; uboThresholdPct?: number | null; uboThresholdSource?: string | null; jurisdiction?: string | null;
+    narrative?: string | null; narrativeLlmDrafted?: boolean | null; narrativeAt?: string | null;
   }>(() => counterparty.uboGraph(id), [id]);
+  const uboNarrativeDrafted = typeof graph.data?.narrativeLlmDrafted === "boolean" ? graph.data.narrativeLlmDrafted : undefined;
   const owners = useAsync<any[]>(() => initiation.ownership(id), [id]);
   const groupsQ = useAsync<any[]>(() => initiation.listGroups(), []);
   const rmDir = useRmDirectory();
@@ -1674,10 +1679,18 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   right={<DeterministicBadge label="DETERMINISTIC ROLL-UP" />}>
                   <div className="prov-chips">
                     <span className="small muted">The graph is the ownership structure you declare below — not pulled from any registry. The backend runs a deterministic roll-up on it.</span>
-                    {/* UBO resolution: the response carries no llmDrafted flag (it is only in the
-                        audit detail), so the resolution narrative's provenance is not stated. */}
-                    <span className="row gap-6"><span className="small">Resolution narrative</span> <ProvenanceBadge /></span>
+                    {/* The last resolve's narrative, badged from the graph's own narrativeLlmDrafted flag
+                        (the UBO_RESOLVED event's modelCall) — NOT STATED when the API states none. */}
+                    <span className="row gap-6"><span className="small">Resolution narrative</span>{" "}
+                      <ProvenanceBadge modelDrafted={uboNarrativeDrafted} aiLabel="AI NARRATIVE · advisory" engineLabel="DETERMINISTIC TEMPLATE" />
+                    </span>
                   </div>
+                  {graph.data?.narrative && (
+                    <div className="small mt-8" data-ubo-narrative={uboNarrativeDrafted === undefined ? "not-stated" : uboNarrativeDrafted ? "model" : "template"}>
+                      {graph.data.narrative}
+                      {graph.data.narrativeAt && <span className="muted"> · {fmt.dateTime(graph.data.narrativeAt)}</span>}
+                    </div>
+                  )}
 
                   {/* Visual ownership graph — the deterministic computed structure (centerpiece). */}
                   <div className="mt-12">

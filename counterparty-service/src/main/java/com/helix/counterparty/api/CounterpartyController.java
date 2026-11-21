@@ -220,11 +220,14 @@ public class CounterpartyController {
      * ({@code CDD_TIERS} or {@code BUILT_IN}), resolved here — outside the read transaction — from
      * the active CDD_TIERS pack. An unknown counterparty is a 404, as on every other {@code /{id}}
      * read: there is no jurisdiction to state a threshold for.</p>
+     *
+     * <p>And it carries the last resolve's narrative with that narrative's own provenance
+     * ({@code narrativeLlmDrafted}, from the {@code UBO_RESOLVED} event's {@code modelCall}).</p>
      */
     @GetMapping("/{id}/ubo/graph")
     public UboGraph uboGraphDetail(@PathVariable Long id) {
         Counterparty cp = counterparties.get(id);
-        return ubo.graphDetail(id, configMasters.uboThreshold(cp.getJurisdiction()));
+        return ubo.graphDetail(id, cp.getReference(), configMasters.uboThreshold(cp.getJurisdiction()));
     }
 
     // ---- screening ----

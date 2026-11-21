@@ -1,5 +1,6 @@
 package com.helix.counterparty.service;
 
+import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditService;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
@@ -257,13 +258,25 @@ public class UboService {
      * effective-ownership maths are untouched; {@link #graph(Long)} stays as the node-only view.
      */
     @Transactional(readOnly = true)
-    public UboGraph graphDetail(Long counterpartyId, UboThreshold threshold) {
+    public UboGraph graphDetail(Long counterpartyId, String reference, UboThreshold threshold) {
         List<UboNode> nodeList = nodes.findByCounterpartyId(counterpartyId);
         List<UboEdgeView> edgeList = edges.findByCounterpartyId(counterpartyId).stream()
                 .map(e -> new UboEdgeView(e.getParentKey(), e.getChildKey(), e.getOwnershipPct()))
                 .toList();
+        // The last resolve's narrative and ITS OWN provenance, read back from the UBO_RESOLVED event
+        // that resolve stamped (newest first). audit.advisory records modelCall = r.usable() — the
+        // run's own observation — on every such event, so the flag is the trail's, never re-derived
+        // from configuration. An event without a boolean modelCall states nothing: null, which the
+        // screen renders as PROVENANCE NOT STATED.
+        AuditEvent last = reference == null ? null : audit.forSubject("Counterparty", reference).stream()
+                .filter(e -> "UBO_RESOLVED".equals(e.getEventType()))
+                .findFirst().orElse(null);
+        String narrative = last == null ? null : last.getSummary();
+        Boolean narrativeLlmDrafted = last != null && last.getDetail() != null
+                && last.getDetail().get("modelCall") instanceof Boolean b ? b : null;
+        String narrativeAt = last == null || last.getOccurredAt() == null ? null : last.getOccurredAt().toString();
         return new UboGraph(nodeList, edgeList, threshold.fraction(), threshold.pct(), threshold.source(),
-                threshold.jurisdiction());
+                threshold.jurisdiction(), narrative, narrativeLlmDrafted, narrativeAt);
     }
 
     /**
