@@ -37,7 +37,16 @@ self-approval.
    - AI reads the legal name, CIN and address; you review and create.
    - Set jurisdiction **IN-RBI**, segment **MID_CORPORATE**, sector **MANUFACTURING**.
    - On the profile, set incorporation date 2011-03-14, ownership **PRIVATE** and risk category **MEDIUM**.
-   - Run **screening** and verify **KYC** *(compliance.officer)*.
+   - If a Kestrel counterparty with CIN `U29300MH2011PTC219877` is already ACTIVE, open it rather than
+     creating a second one (`run_case.py` does exactly that).
+1b. **Due diligence** *(compliance.officer)*, before any application.
+   - Run **screening** and disposition any hit.
+   - Record the **ownership** the incorporation document states: Kulkarni family trust 74%, private
+     equity 26%. The document names no natural person behind the trust, so complete the UBO
+     look-through yourself; the kit does not invent one.
+   - Run **group identification** *(rm.user)*. It is advisory: it proposes a parent group or siblings
+     and a human tags. The kit declares no parent group, so expect nothing to tag.
+   - Verify **KYC**. The sign-off must be a different person from the creator.
 2. **Application** *(rm.user)*: **Deals → new application**.
    - TERM_LOAN, ₹1,500,000,000, INR, 84 months.
    - Purpose "Capex for a new 4,000-tonne forging line at Chakan".
@@ -75,9 +84,16 @@ self-approval.
 9. **AI Commentary** (from Deal Workspace → *Open in*) *(analyst.user)*.
    - **Draft section** for executive summary and risk, then **Approve** *(credit.officer)*.
    - Then **Credit Proposal → Generate proposal**.
-10. **Decision Cockpit**: **Route** *(credit.ops)* sends it to **BOARD_COMMITTEE** under the DoA matrix.
-    **Decide → APPROVE** *(cro)* with the conditions "First pari passu charge on the Chakan plant" and
-    "DSCR ≥ 1.30x".
+10. **Decision Cockpit**: **Route** *(credit.ops)* sends it to BOARD_COMMITTEE · committee · quorum 2 ·
+    votes cro + demo.user (router credit.ops excluded).
+    - ₹150 Cr is above the ₹100 Cr CREDIT_COMMITTEE ceiling, so it lands on the open-ended top tier
+      (the rule reads "amount with no upper limit"). A committee-class authority is always a committee
+      of at least two distinct members, and the person who routed the deal cannot vote.
+    - **Vote → APPROVE** as *cro*, then as *demo.user*, with the conditions "First pari passu charge on
+      the Chakan plant" and "DSCR ≥ 1.30x". After the first vote the decision is still pending; the
+      second distinct member's vote decides it, and the decision reads **decided by COMMITTEE**.
+    - demo.user is the demo super-user persona. Whether it keeps committee roles is an open owner
+      decision, so treat it as a demo convenience, not a model of a real committee.
 11. **Doc Generation** *(credit.officer)*: generate the sanction letter from the template and T&C
     library, then **Confirm** *(a different person)* to lock it to the deal.
 12. **CAD · Documentation** and **Disbursement · CPs** *(cad.maker / credit.ops)*.
@@ -102,7 +118,7 @@ spread, the figures below are identical, because the figure path is deterministi
 | DSCR · net leverage · current · interest cover | 4.57x · 1.22x · 1.65x · 5.0x |
 | RWA · capital (9%) | ₹3 Cr · ₹0.27 Cr (see note) |
 | Rate · RAROC · hurdle | 8.61% · 15.0% · 15.0% |
-| DoA routing | BOARD_COMMITTEE (decide as `cro`) |
+| DoA routing | BOARD_COMMITTEE · committee · quorum 2 · votes cro + demo.user (router credit.ops excluded) |
 | IFRS 9 stage · ECL on booking | Stage 1 · ₹1.24 lakh |
 
 ## Notes found while building the kit
@@ -120,5 +136,12 @@ spread, the figures below are identical, because the figure path is deterministi
   than* 1.25x" was read as `< 1.25`, the wrong direction. "*Maintain a current ratio of not less
   than* 1.25x" reads correctly, and the kit uses that wording. With a live model the model proposes
   the candidates. Either way a human confirms each covenant, which is the gate that catches this.
-- **Re-running on the same stack.** A second "Kestrel" counterparty triggers the dedup check, which
-  makes a good governance moment. For a clean run, reset the data (see the demo manual).
+- **Re-running on the same stack.** The direct **Counterparties → + New** path
+  (`POST /api/counterparties`, which `run_case.py` uses) runs no dedup check, so a second "Kestrel" is
+  simply created. Dedup runs on the credit-initiation path (`/api/initiation` prospects). That is why
+  `run_case.py` matches the ACTIVE counterparty carrying the kit's CIN and reuses it. For a clean run,
+  reset the data (see the demo manual).
+- **The expected outputs are regenerated, never hand-written.** `last-run.json` is git-ignored output
+  of `run_case.py`, and it records the routing as well as the figures: committee mode, quorum, routed
+  exposure, routing basis, rule applied, the router and the voters. Refresh the table above from a
+  real run on the seeded stack.
