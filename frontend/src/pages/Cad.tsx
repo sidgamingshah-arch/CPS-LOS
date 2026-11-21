@@ -4,7 +4,7 @@ import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
-  AsyncState, Button, Card, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
+  AsyncState, Button, Card, classifyRefusal, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
   PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, DealInboxTabs, useAction, useAiCapability, useAsync,
   useDeal, useDeals, useFocus, type AskSpec, type Tone,
 } from "../ui";
@@ -240,6 +240,24 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
           },
           success: "Limit release triggered — the line is utilisable in Limits", reload,
         });
+        // The proposal print read answers 404 when the deal has no credit proposal yet (18 of the
+        // seeded CAD cases): that is a state, not an error body — say so in words. A 403 is a
+        // governance refusal, toasted with its classified kind; anything else is its own message
+        // (api.ts already reduced the body to its ApiError.message — never JSON or HTML).
+        const printProposal = async () => {
+          try {
+            printing.openHtmlWindow(await printing.proposalHtml(c.applicationRef, ctx.actor), ctx.notify);
+          } catch (e: any) {
+            const msg = String(e?.message ?? "");
+            if (e?.status === 404) {
+              ctx.notify(`No credit proposal has been generated for this deal yet (${c.applicationRef}) — generate it on Credit Proposal first`, "err");
+            } else if (e?.status === 403) {
+              ctx.notify(msg || "Not authorised to render the credit proposal", classifyRefusal(msg));
+            } else {
+              ctx.notify(msg || "The credit proposal could not be rendered", "err");
+            }
+          }
+        };
         const buildMer = () => run(() => mer.generateFromCad(caseId, ctx.actor, ctx.actor), {
           success: (r: any[]) => `Built ${r?.length ?? 0} monitoring item(s)`, reload,
         });
@@ -254,7 +272,7 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
               </Notice>
               <div className="row print-actions mt-8">
                 <span className="small muted">Deal <SubjectLink type="Application" id={c.applicationRef} deal={c.applicationRef} /></span>
-                <Button kind="ghost" size="sm" onClick={() => printing.print(printing.proposalHtml(c.applicationRef, ctx.actor), ctx.notify)}>
+                <Button kind="ghost" size="sm" onClick={() => { void printProposal(); }}>
                   Download credit proposal PDF
                 </Button>
               </div>
