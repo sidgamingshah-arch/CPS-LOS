@@ -15,12 +15,17 @@ import com.helix.decision.entity.Deviation;
 import com.helix.decision.repo.CadCaseRepository;
 import com.helix.decision.repo.ChecklistItemRepository;
 import com.helix.decision.repo.DeviationRepository;
+import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.notify.NotificationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -58,11 +63,21 @@ public class CadService {
     private final com.helix.common.workflow.TaskClient taskClient;
     private final NotificationService notifications;
 
+    /** LITERAL_THEN_CANONICAL facility-type resolution for the CHECKLIST_MASTER lookup (as CP_MASTER uses). */
+    private final FacilityTypeResolver facilityTypes;
+
+    /**
+     * Short transaction for {@link #initiate}'s persistence, opened only AFTER the upstream reads
+     * (envelope, CHECKLIST_MASTER) — so the single-connection SQLite pool is never held across HTTP.
+     */
+    private final TransactionTemplate txTemplate;
+
     private static final Logger log = LoggerFactory.getLogger(CadService.class);
 
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
                       PerfectionService perfection, NotificationService notifications,
+                      FacilityTypeResolver facilityTypes, PlatformTransactionManager txManager,
                       @org.springframework.beans.factory.annotation.Autowired(required = false)
                       com.helix.common.workflow.TaskClient taskClient) {
         this.cases = cases;
@@ -73,6 +88,8 @@ public class CadService {
         this.audit = audit;
         this.perfection = perfection;
         this.notifications = notifications;
+        this.facilityTypes = facilityTypes;
+        this.txTemplate = new TransactionTemplate(txManager);
         this.taskClient = taskClient;
     }
 
@@ -94,26 +111,44 @@ public class CadService {
         }
     }
 
-    /** Opens a CAD case and suggests the checklist from the CHECKLIST_MASTER. */
-    @Transactional
-    @SuppressWarnings("unchecked")
+    /**
+     * Opens a CAD case and suggests its checklist from the CHECKLIST_MASTER, BY PRODUCT × SECURITY.
+     *
+     * <p>Every deal used to get the first ACTIVE record whose key contained "SECURED" — one
+     * mortgage-shaped list for a term loan on property, a cash-credit line on receivables, a bank
+     * guarantee and an unsecured line alike. The checklist is now resolved per facility of the deal
+     * (see {@link CadChecklistResolution}): the upstream inputs (the deal envelope from origination
+     * and the CHECKLIST_MASTER from config) are read BEFORE the transaction opens, so the
+     * single-connection SQLite pool is never held across those HTTP calls and nothing is saved when
+     * the resolution refuses.</p>
+     *
+     * <p>Not transactional itself: the persistence runs in one short transaction
+     * ({@link #txTemplate}) after resolution. Default REQUIRED propagation, as everywhere here.</p>
+     */
     public CadCaseView initiate(InitiateCadRequest req, String actor) {
+        CadChecklistResolution res = resolveChecklist(req.applicationRef());
+        if (res.items().isEmpty()) {
+            // Never reachable with the shipped base documents (CAD_BASE, or the built-in base list when
+            // that record is absent) — but a case with nothing on its checklist would COMPLETE at once
+            // and open the limit-release trigger with nothing perfected, so it is refused, not opened.
+            throw ApiException.conflict("CAD checklist for " + req.applicationRef() + " resolved to NO items ("
+                    + res.checklistKey() + ") — a CAD case cannot open with nothing to perfect; author the"
+                    + " CHECKLIST_MASTER records it names");
+        }
+        return txTemplate.execute(status -> persistInitiated(req, actor, res));
+    }
+
+    private CadCaseView persistInitiated(InitiateCadRequest req, String actor, CadChecklistResolution res) {
         CadCase c = new CadCase();
         c.setApplicationRef(req.applicationRef());
         c.setCounterpartyName(req.counterpartyName());
         c.setCpType(req.cpType() == null ? "NEW" : req.cpType().toUpperCase());
         c.setStatus("CHECKLIST");
         c.setCreatedBy(actor);
-
-        List<MasterRecordDto> masters = upstream.masters("CHECKLIST_MASTER");
-        MasterRecordDto chosen = masters.stream()
-                .filter(m -> m.recordKey().contains("SECURED")).findFirst()
-                .orElse(masters.isEmpty() ? null : masters.get(0));
-        c.setChecklistKey(chosen == null ? "default" : chosen.recordKey());
+        c.setChecklistKey(res.checklistKey());
         CadCase saved = cases.save(c);
 
-        List<String> itemList = chosen == null ? List.of("Sanction letter", "Facility agreement")
-                : (List<String>) chosen.payload().getOrDefault("items", List.of("Sanction letter", "Facility agreement"));
+        List<String> itemList = res.items();
         int i = 0;
         for (String desc : itemList) {
             ChecklistItem item = new ChecklistItem();
@@ -124,10 +159,247 @@ public class CadService {
             item.setStatus("PENDING");
             items.save(item);
         }
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("checklistKey", c.getChecklistKey());
+        detail.put("items", itemList.size());
+        detail.put("basis", res.basis());
+        if (res.reason() != null) detail.put("reason", res.reason());
+        detail.put("baseKey", res.baseKey());
+        detail.put("facilities", res.facilities());
         audit.human(actor, "CAD_INITIATED", "Application", req.applicationRef(),
-                "Opened CAD case (%s) with %d checklist items from %s".formatted(c.getCpType(), itemList.size(), c.getChecklistKey()),
-                Map.of("checklistKey", c.getChecklistKey(), "items", itemList.size()));
+                "Opened CAD case (%s) with %d checklist items from %s (basis %s)".formatted(
+                        c.getCpType(), itemList.size(), c.getChecklistKey(), res.basis()),
+                detail);
         return view(saved.getId());
+    }
+
+    // ============================================================ checklist by product × security
+
+    /** Record key of the product-agnostic base documents every CAD case carries. */
+    static final String BASE_KEY = "CAD_BASE";
+    /** The pre-product×security record — kept unchanged; the LEGACY / FALLBACK rule names it EXACTLY. */
+    static final String LEGACY_KEY = "CORP_TERM_LOAN_SECURED";
+    /** Security token for a facility with no collateral at all (deliberately not "UNSECURED": no 'SECURED' substring). */
+    static final String NO_SECURITY = "NONE";
+    /** Conservative built-in base documents, used only when the CAD_BASE record is absent. */
+    private static final List<String> BUILT_IN_BASE = List.of("Sanction letter", "Facility agreement", "Board resolution");
+
+    /**
+     * The resolved checklist: the items (base documents first, then each matched record's items in
+     * facility order, de-duplicated by description), the {@code checklistKey} persisted on the case
+     * (the matched keys joined), the overall {@code basis} and the per-facility basis for the audit.
+     *
+     * <p>{@code basis} is one of {@code PRODUCT_SECURITY} (every facility matched a product×security
+     * record), {@code MIXED} (some facilities fell back to LEGACY), {@code LEGACY} (none matched),
+     * {@code FALLBACK} (the deal envelope could not be read — origination unreachable, or no such
+     * application — so the pre-product×security rule applied, labelled), or
+     * {@code CONFIG_UNAVAILABLE} (the CHECKLIST_MASTER read returned nothing).</p>
+     */
+    record CadChecklistResolution(List<String> items, String checklistKey, String basis, String reason,
+                                  String baseKey, List<Map<String, Object>> facilities) {
+    }
+
+    /**
+     * Resolve the checklist for a deal. For each facility of the deal envelope, its security types are
+     * the collaterals LINKED to it; when none is linked, the deal-level (unlinked) collaterals; and
+     * {@value #NO_SECURITY} when there is none at all. For each (facility type, security type) the most
+     * specific ACTIVE CHECKLIST_MASTER record wins — {@code <FT>:<SEC>} over {@code <FT>:*} over
+     * {@code *:<SEC>} — with the facility type resolved {@code LITERAL_THEN_CANONICAL} through
+     * {@link FacilityTypeResolver} (so a deal typed {@code LC} reaches {@code LETTER_OF_CREDIT:*}, and
+     * the resolution is recorded); with no match, the LEGACY record {@value #LEGACY_KEY}, labelled. A
+     * jurisdiction override of a key beats its default. Reads only; never throws for an upstream
+     * outage — it labels it.
+     */
+    CadChecklistResolution resolveChecklist(String applicationRef) {
+        List<MasterRecordDto> masters = upstream.masters("CHECKLIST_MASTER");
+        if (masters == null || masters.isEmpty()) {
+            // UpstreamClient.masters returns an EMPTY list on a config-service outage, which is
+            // indistinguishable here from a store with no CHECKLIST_MASTER at all (the shipped seed
+            // always has one). Either way nothing was resolved, so the case is LABELLED rather than
+            // silently opened on a 'default' list as it used to be.
+            log.warn("CAD checklist for {}: CHECKLIST_MASTER read returned no records — config-service"
+                    + " unreachable or the master empty; opening on the built-in base documents, labelled"
+                    + " CONFIG_UNAVAILABLE", applicationRef);
+            return new CadChecklistResolution(dedupe(BUILT_IN_BASE), "CONFIG_UNAVAILABLE", "CONFIG_UNAVAILABLE",
+                    "CHECKLIST_MASTER read returned no records (config-service unreachable or the master empty)",
+                    "BUILT_IN_BASE", List.of());
+        }
+
+        com.fasterxml.jackson.databind.JsonNode env;
+        String fallbackReason = null;
+        try {
+            env = upstream.envelopeJson(applicationRef);
+        } catch (ApiException e) {
+            env = null;
+            fallbackReason = e.getStatus() == org.springframework.http.HttpStatus.NOT_FOUND
+                    ? "APPLICATION_NOT_FOUND: origination holds no application " + applicationRef
+                    : "ORIGINATION_UNAVAILABLE: " + e.getMessage();
+        }
+        String jurisdiction = env == null ? null : text(env, "jurisdiction");
+
+        List<String> base = new ArrayList<>();
+        MasterRecordDto baseRec = pick(masters, BASE_KEY, jurisdiction);
+        String baseKey = baseRec == null ? "BUILT_IN_BASE" : BASE_KEY;
+        base.addAll(baseRec == null ? BUILT_IN_BASE : itemsOf(baseRec));
+        MasterRecordDto legacy = pick(masters, LEGACY_KEY, jurisdiction);
+
+        if (env == null) {
+            log.warn("CAD checklist for {}: deal envelope unreadable ({}) — the pre-product×security rule"
+                    + " applies, labelled FALLBACK", applicationRef, fallbackReason);
+            List<String> union = new ArrayList<>(base);
+            if (legacy != null) union.addAll(itemsOf(legacy));
+            return new CadChecklistResolution(dedupe(union),
+                    "FALLBACK:" + (legacy == null ? "default" : LEGACY_KEY), "FALLBACK", fallbackReason, baseKey,
+                    List.of());
+        }
+
+        List<Map<String, Object>> perFacility = new ArrayList<>();
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        List<String> union = new ArrayList<>(base);
+        boolean anyLegacy = false;
+        boolean anyMatched = false;
+        com.fasterxml.jackson.databind.JsonNode facilities = env.path("facilities");
+        com.fasterxml.jackson.databind.JsonNode collaterals = env.path("collaterals");
+        List<com.fasterxml.jackson.databind.JsonNode> facs = new ArrayList<>();
+        facilities.forEach(facs::add);
+        facs.sort(java.util.Comparator.comparingInt(f -> f.path("ordinal").asInt(0)));
+        if (facs.isEmpty()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("facilityRef", "");
+            row.put("note", "the deal envelope lists no facility");
+            row.put("matchedKey", "LEGACY:" + (legacy == null ? "default" : LEGACY_KEY));
+            row.put("tier", "LEGACY");
+            perFacility.add(row);
+            anyLegacy = true;
+            keys.add("LEGACY:" + (legacy == null ? "default" : LEGACY_KEY));
+            if (legacy != null) union.addAll(itemsOf(legacy));
+        }
+        for (com.fasterxml.jackson.databind.JsonNode f : facs) {
+            String ft = upper(text(f, "facilityType"));
+            Long facId = f.hasNonNull("id") ? f.get("id").asLong() : null;
+            List<String> linked = new ArrayList<>();
+            List<String> dealLevel = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode col : collaterals) {
+                String type = upper(text(col, "collateralType"));
+                if (type == null) continue;
+                boolean hasFac = col.hasNonNull("facilityId");
+                if (hasFac && facId != null && col.get("facilityId").asLong() == facId) linked.add(type);
+                else if (!hasFac) dealLevel.add(type);
+            }
+            String source;
+            List<String> secs;
+            if (!linked.isEmpty()) { secs = distinct(linked); source = "LINKED"; }
+            else if (!dealLevel.isEmpty()) { secs = distinct(dealLevel); source = "DEAL_LEVEL"; }
+            else { secs = List.of(NO_SECURITY); source = "NONE"; }
+
+            List<Map<String, Object>> matches = new ArrayList<>();
+            for (String sec : secs) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("security", sec);
+                MasterRecordDto hit = null;
+                String tier = null;
+                if (ft != null) {
+                    final String s = sec;
+                    hit = facilityTypes.resolve(ft, k -> {
+                        MasterRecordDto exact = pick(masters, k + ":" + s, jurisdiction);
+                        return exact != null ? exact : pick(masters, k + ":*", jurisdiction);
+                    });
+                    if (hit != null) {
+                        tier = hit.recordKey().endsWith(":*") ? "FACILITY_ANY_SECURITY" : "FACILITY_SECURITY";
+                        String matchedFt = hit.recordKey().substring(0, hit.recordKey().lastIndexOf(':'));
+                        if (!matchedFt.equalsIgnoreCase(ft)) {
+                            m.put("facilityTypeResolvedTo", matchedFt);   // alias -> canonical, recorded
+                        }
+                    }
+                }
+                if (hit == null) {
+                    hit = pick(masters, "*:" + sec, jurisdiction);
+                    if (hit != null) tier = "ANY_FACILITY_SECURITY";
+                }
+                String matchedKey;
+                if (hit != null) {
+                    matchedKey = hit.recordKey();
+                    anyMatched = true;
+                    union.addAll(itemsOf(hit));
+                } else {
+                    tier = "LEGACY";
+                    matchedKey = "LEGACY:" + (legacy == null ? "default" : LEGACY_KEY);
+                    anyLegacy = true;
+                    if (legacy != null) union.addAll(itemsOf(legacy));
+                }
+                m.put("matchedKey", matchedKey);
+                m.put("tier", tier);
+                keys.add(matchedKey);
+                matches.add(m);
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("facilityRef", text(f, "reference") == null ? "" : text(f, "reference"));
+            row.put("facilityType", ft == null ? "" : ft);
+            row.put("securitySource", source);
+            row.put("securityTypes", secs);
+            row.put("matches", matches);
+            perFacility.add(row);
+        }
+        String basis = anyMatched ? (anyLegacy ? "MIXED" : "PRODUCT_SECURITY") : "LEGACY";
+        return new CadChecklistResolution(dedupe(union), joinKeys(keys), basis, null, baseKey, perFacility);
+    }
+
+    /** The ACTIVE record for one exact key: the deal jurisdiction's override over the default. Null when absent or item-less. */
+    private static MasterRecordDto pick(List<MasterRecordDto> masters, String key, String jurisdiction) {
+        MasterRecordDto override = null;
+        MasterRecordDto def = null;
+        for (MasterRecordDto m : masters) {
+            if (m.recordKey() == null || !m.recordKey().equalsIgnoreCase(key)) continue;
+            // A record that carries no items LIST is not an authored checklist (an empty list IS one:
+            // '*:NONE' — an unsecured facility needs no security documents).
+            if (m.payload() == null || !(m.payload().get("items") instanceof List<?>)) continue;
+            String j = m.jurisdiction();
+            if (jurisdiction != null && jurisdiction.equalsIgnoreCase(j)) override = m;
+            else if (j == null || j.isBlank()) def = m;
+        }
+        return override != null ? override : def;
+    }
+
+    private static List<String> itemsOf(MasterRecordDto m) {
+        List<String> out = new ArrayList<>();
+        if (m != null && m.payload() != null && m.payload().get("items") instanceof List<?> list) {
+            for (Object o : list) {
+                if (o != null && !String.valueOf(o).isBlank()) out.add(String.valueOf(o).trim());
+            }
+        }
+        return out;
+    }
+
+    /** Order-preserving de-duplication by description (trimmed, case-insensitive). */
+    private static List<String> dedupe(List<String> in) {
+        java.util.LinkedHashMap<String, String> seen = new java.util.LinkedHashMap<>();
+        for (String s : in) {
+            if (s == null || s.isBlank()) continue;
+            seen.putIfAbsent(s.trim().toLowerCase(java.util.Locale.ROOT), s.trim());
+        }
+        return new ArrayList<>(seen.values());
+    }
+
+    private static List<String> distinct(List<String> in) {
+        return new ArrayList<>(new java.util.LinkedHashSet<>(in));
+    }
+
+    /** The matched keys joined; cad_cases.checklist_key is varchar(255), so an over-long join is cut and says so. */
+    private static String joinKeys(java.util.Collection<String> keys) {
+        String joined = String.join(" + ", keys);
+        if (joined.length() <= 255) return joined;
+        String cut = joined.substring(0, 225);
+        int at = cut.lastIndexOf(" + ");
+        return (at > 0 ? cut.substring(0, at) : cut) + " + …(" + keys.size() + " keys, see audit)";
+    }
+
+    private static String text(com.fasterxml.jackson.databind.JsonNode n, String field) {
+        com.fasterxml.jackson.databind.JsonNode v = n == null ? null : n.get(field);
+        return v == null || v.isNull() ? null : v.asText();
+    }
+
+    private static String upper(String s) {
+        return s == null || s.isBlank() ? null : s.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     @Transactional(readOnly = true)

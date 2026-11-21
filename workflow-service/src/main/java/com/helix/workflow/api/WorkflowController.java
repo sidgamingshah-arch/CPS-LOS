@@ -117,10 +117,10 @@ public class WorkflowController {
         // went UNRECORDED while the call returned normally. The server derives the type; nobody
         // needs to send it.
         //
-        // NOT role-gated with ProtectedAction.WORKFLOW_ADVANCE (advance() is — see
-        // WorkflowEngine.requireMayAdvance): record() asserts that a stage HAPPENED, after the
-        // domain service's own gate ran, and its actor is whoever performed that domain act (an
-        // ANALYST who spread the financials, say) rather than the routed approver of the stage.
+        // Role-gated exactly like advance() (WorkflowEngine.requireMayAdvance): a WORKFLOW_ADVANCE
+        // holder, or the stage's ROUTED OWNER on that stage alone (its queueKey's ASSIGNMENT_POOL —
+        // e.g. the analyst on SPREAD_CONFIRM). This comment used to say record() was NOT gated; the
+        // engine has gated it since the record()/advance() twin was closed.
         String note = body == null ? null : body.note();
         actorTypes.rejectUnprovenClaim(body == null ? null : body.actorType(), actor);
         return engine.record(applicationReference, stageKey, note, actor);

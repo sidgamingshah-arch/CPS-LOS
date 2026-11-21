@@ -40,15 +40,19 @@ import java.util.Map;
  *
  * <p><b>Guard contract</b> (the governed core):
  * <ol>
- *   <li>Ordering — target must be the current IN_PROGRESS stage or the next
- *       PENDING one; no skipping a stage whose {@code humanGate=true}.</li>
+ *   <li>Ordering — no skipping a stage whose {@code humanGate=true}, by anyone; and no
+ *       non-{@code HUMAN} principal may skip an {@code autonomy=D} stage either.</li>
  *   <li>Named human on gates — {@code humanGate=true} stages require a
  *       {@code HUMAN} actorType; blank/{@code SYSTEM}/{@code AI} is 403. That actorType is
  *       DERIVED from the request's principal by {@link ActorTypeResolver} and never declared
  *       by the caller, so the gate cannot be talked around with a body field.</li>
  *   <li>Autonomy honoured — {@code autonomy=A} stages may be completed by
  *       {@code AI}/{@code SYSTEM}; {@code D} or any {@code humanGate} demands
- *       {@code HUMAN}.</li>
+ *       {@code HUMAN}. "Completed" means CLOSED BY ANY PATH: a non-HUMAN principal can neither
+ *       complete such a stage nor retire it as SKIPPED — not by {@link #advance} (its target, or
+ *       the carry over the stages before it), {@link #record}, {@link #recordApproval}, a
+ *       satisfied parallel-group join, or the auto-movement sweep. See
+ *       {@link #requireNonHumanMayClose}.</li>
  *   <li>Authoritative-figure invariant — the engine stores stage status only,
  *       never credit figures. (Verified by e2e.)</li>
  * </ol>
@@ -258,7 +262,11 @@ public class WorkflowEngine {
         if ("COMPLETE".equals(target.getStatus()) || "SKIPPED".equals(target.getStatus())) {
             throw ApiException.conflict("Stage " + targetStageKey + " is already " + target.getStatus());
         }
+        // The actorType is the SERVER's reading of the principal, not the caller's declaration about
+        // itself. Derived BEFORE the ordering loop, because the carry rule below depends on it.
+        String actorType = actorTypes.derive(actor);
         // 1. Ordering — every PENDING stage before this with humanGate=true blocks a skip.
+        List<WorkflowStageState> carried = new ArrayList<>();
         for (WorkflowStageState s : all) {
             if (s.getOrdinal() >= target.getOrdinal()) break;
             if (s.isHumanGate() && !"COMPLETE".equals(s.getStatus()) && !"SKIPPED".equals(s.getStatus())) {
@@ -270,11 +278,18 @@ public class WorkflowEngine {
             // check that lived only on the target would let an advance past an open committee RETIRE
             // it without its quorum. Refused BEFORE anything is mutated, so nothing is half-done.
             requireApprovalQuorumMet(s, "skipped by an advance to " + targetStageKey);
+            if (!"COMPLETE".equals(s.getStatus()) && !"SKIPPED".equals(s.getStatus())) {
+                carried.add(s);
+            }
         }
+        // ...and the SAME reasoning for autonomy=D. The target guard below 403s a non-HUMAN on a D
+        // stage, but the carry marked an OPEN D stage before the target SKIPPED with no check at all:
+        // on both seeded packs PRICING is autonomy=D with humanGate=false, so an engine.* principal,
+        // a recognised AI agent, or a denied human presenting system.* could advance CREDIT_PROPOSAL
+        // (autonomy=C) and retire the pricing decision unseen. Refused before anything is mutated.
+        requireNonHumanMayClose(carried, actorType, "skipped by an advance to " + targetStageKey);
 
-        // 2 & 3. Guard contract on the target stage itself. The actorType is the SERVER's
-        // reading of the principal, not the caller's declaration about itself.
-        String actorType = actorTypes.derive(actor);
+        // 2 & 3. Guard contract on the target stage itself.
         if (target.isHumanGate() && !"HUMAN".equals(actorType)) {
             throw ApiException.forbiddenAutonomy(
                     "Stage " + targetStageKey + " is human-gated — actor must be HUMAN, got " + actorType);
@@ -302,7 +317,30 @@ public class WorkflowEngine {
         // so a COMPLIANCE-only actor (second line of defence) could drive a credit deal through
         // every non-gated stage, correctly stamped HUMAN the whole way. The actorType gates above
         // do not help: a second-line human IS a human.
-        requireMayAdvance(actorType, actor, targetStageKey);
+        String routedQueue = requireMayAdvance(actorType, actor, target);
+        // Admitted as the stage's ROUTED OWNER, not as a WORKFLOW_ADVANCE holder — so admitted on
+        // THIS stage alone. Advancing it from here would also retire the stages before it, which are
+        // not this principal's to close; it may complete its own stage once the lifecycle reaches it
+        // (or record() it, which skips nothing).
+        requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, targetStageKey, carried,
+                "advancing it now would also skip");
+        // The parallel-group twin of the carry rule: a satisfied ANY/QUORUM join RETIRES the group's
+        // still-open siblings, so completing an ordinary sibling must not let a non-HUMAN principal
+        // retire a humanGate / autonomy=D one. Checked here, before anything is mutated.
+        List<WorkflowStageState> joinRetires = joinWouldRetire(all, target);
+        requireNonHumanMayClose(joinRetires, actorType,
+                "retired by the parallel-group join when " + targetStageKey + " completes");
+        requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, targetStageKey, joinRetires,
+                "completing it would also retire, through its parallel-group join,");
+        // ...and the last door: completing the LIFECYCLE. A stage still open when the instance goes
+        // COMPLETED is retired for good (advance refuses a non-ACTIVE instance), and one can be open
+        // behind the cursor — convening an approval gate moves the cursor forward without closing the
+        // stages it passes. A non-HUMAN principal may not end a lifecycle that way.
+        List<WorkflowStageState> stranded = strandedByCompletion(all, target);
+        requireNonHumanMayClose(stranded, actorType,
+                "left open for good by completing the lifecycle at " + targetStageKey);
+        requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, targetStageKey, stranded,
+                "completing it would end the lifecycle and leave open for good");
 
         // Carry: any PENDING stage *strictly before* target is marked SKIPPED (only legal when no humanGate sat in between, which we checked).
         Instant now = Instant.now();
@@ -328,7 +366,8 @@ public class WorkflowEngine {
 
         // Enter next stage — parallel-group aware. For a linear pack (no parallelGroup)
         // this reduces byte-for-byte to the original "first PENDING after target" logic.
-        EnterResult entered = advanceCursorAfterComplete(all, target, wf, now, applicationReference, actor);
+        EnterResult entered = advanceCursorAfterComplete(all, target, wf, now, applicationReference,
+                actor, actorType);
         WorkflowStageState next = entered.next();
         if (entered.instanceCompleted()) {
             wf.setStatus("COMPLETED");
@@ -372,65 +411,144 @@ public class WorkflowEngine {
         //
         // The governance gates stay upstream and are unchanged: a humanGate stage and an
         // autonomy-[D] stage both 403 an AI actor — including a directory-recognised one.
+        Map<String, Object> advDetail = new LinkedHashMap<>();
+        advDetail.put("stageKey", targetStageKey);
+        advDetail.put("nextStageKey", next == null ? "" : next.getStageKey());
+        if (routedQueue != null) {
+            // The admission basis, on the trail: this principal holds no WORKFLOW_ADVANCE role and was
+            // admitted because the stage's own queue routes to it — an examiner can tell the two apart.
+            advDetail.put("routedOwnerQueue", routedQueue);
+        }
         stampActed(actorType, actor, "WORKFLOW_STAGE_ADVANCED", applicationReference,
                 "Stage " + targetStageKey + " completed"
                         + ("HUMAN".equals(actorType) ? "" : " by " + actorType + " principal " + actor)
+                        + (routedQueue == null ? "" : " by its routed owner (queue " + routedQueue + ")")
                         + "; entered " + (next == null ? "(end)" : next.getStageKey()),
-                Map.of("stageKey", targetStageKey,
-                        "nextStageKey", next == null ? "" : next.getStageKey()));
+                advDetail);
         return wf;
     }
 
     /**
-     * The {@link ProtectedAction#WORKFLOW_ADVANCE} gate, applied to the GUARDED {@link #advance}
-     * path only.
+     * The authorization gate on the two paths that CLOSE a stage on one principal's say-so:
+     * {@link #advance} and {@link #record}. Returns {@code null} when the principal was admitted by
+     * {@link ProtectedAction#WORKFLOW_ADVANCE} (or is not a HUMAN — see below), or the stage's
+     * {@code queueKey} when it was admitted ONLY as that stage's routed owner.
+     *
+     * <h2>Two ways in, one per question</h2>
+     * <ul>
+     *   <li><b>{@code WORKFLOW_ADVANCE}</b> — the operational roles that may move a credit deal
+     *       through ANY stage (RM / CREDIT_OPS / CREDIT_OFFICER / CREDIT_HEAD / RM_HEAD /
+     *       TREASURY_OPS / CAD_OPS / COLLECTIONS_OPS / CREDIT_COMMITTEE). Routing a deal is their
+     *       act; an analyst's or a compliance officer's it is not.</li>
+     *   <li><b>The stage's routed owner</b> — a stage that declares a {@code queueKey} is ROUTED: the
+     *       pack sends the deal into that queue's {@code ASSIGNMENT_POOL}, and the platform's own
+     *       case-management surface already lets that pool's members and supervisors claim and
+     *       complete the task entering the stage mints. Refusing those same principals the stage
+     *       itself was the over-restriction: both seeded packs route {@code SPREAD_CONFIRM}
+     *       ("Analyst confirms canonical spread", humanGate) into {@code analyst.queue}, whose
+     *       only member is an ANALYST — a role {@code WORKFLOW_ADVANCE} deliberately omits — so
+     *       the stage's own owner was 403'd on it. The admission is PER STAGE: it reads that stage's
+     *       queue only, so an analyst is still refused on RATING (no queue) or APPROVAL
+     *       ({@code approval.queue}, which does not route to it); and {@link #advance} refuses it
+     *       if completing the stage would also SKIP an earlier one, which is routing again. The
+     *       principal must also be a record the directory holds — a name only a pool lists is not
+     *       admitted. The pool is a maker-checker master; de-roling a person without removing them
+     *       from the pools that name them leaves them that queue's routed owner, exactly as it
+     *       already leaves them able to claim its tasks.</li>
+     * </ul>
+     * <p>{@link #openApprovalGate} is NOT given the routed-owner door: convening a committee is the
+     * router's act, so it stays {@code WORKFLOW_ADVANCE} alone.</p>
      *
      * <h2>Which principals it covers, and why not all of them</h2>
-     * <p>The gate is the ACTOR_ROLE directory's answer to "is this principal in a role permitted to
-     * move the credit lifecycle?". The directory can only answer that for a principal it holds a
-     * RECORD for, and {@code WORKFLOW_ADVANCE}'s role set (RM / CREDIT_OPS / CREDIT_OFFICER /
-     * CREDIT_HEAD / RM_HEAD / TREASURY_OPS / CAD_OPS / COLLECTIONS_OPS / CREDIT_COMMITTEE) is a set
-     * of OPERATIONAL HUMAN roles — the enum's own javadoc calls it "the routed approver/owner of the
-     * next stage". So:</p>
      * <ul>
-     *   <li><b>HUMAN</b> — hard-gated here. This is the hole: a human is a human to every check
-     *       above, so only the directory can tell a credit officer from a compliance officer.</li>
+     *   <li><b>HUMAN</b> — hard-gated here. A human is a human to every actorType check, so only the
+     *       directory can tell a credit officer from a compliance officer.</li>
      *   <li><b>AI</b> — NOT role-gated, because it is already directory-gated upstream: a principal
      *       is only typed AI when ACTOR_ROLE positively grants it {@code AI_AGENT}
      *       ({@link ActorTypeResolver}), and the pack's {@code autonomy} field is the governed
-     *       statement of which stages a non-human may complete — a {@code humanGate} or
-     *       {@code autonomy=D} stage 403s it two checks above. Requiring it to ALSO hold a human
+     *       statement of which stages a non-human may close. Requiring it to ALSO hold a human
      *       operational role would deny every legitimate agent on an {@code autonomy=A} stage: the
      *       under-claiming mirror, refusing a case the pack explicitly permits.</li>
      *   <li><b>SYSTEM</b> — NOT role-gated, because {@code system.*} / {@code engine.*} is a
      *       NAMESPACE rather than a directory record, so the directory has no answer to give and a
      *       hard gate would deny on absence of information rather than on information. The autonomy
-     *       contract is the real control for it, and confines it to non-gated, non-[D] stages.</li>
+     *       contract is the real control for it.</li>
      * </ul>
      *
-     * <p><b>The residue, stated rather than hidden:</b> a human the directory would deny can still
-     * reach the ordinary stages by presenting a {@code system.*} principal — but doing so costs it
-     * the HUMAN type, so every {@code humanGate} and {@code autonomy=D} stage then 403s it, and the
-     * trail records SYSTEM rather than that person's name. On the shipped
-     * {@code helix.security.mode=none} profile {@code X-Actor} is unauthenticated anyway (see
-     * {@link ActorTypeResolver}'s "Failure directions"); this gate narrows who may act, it does not
-     * invent a credential for that header.</p>
+     * <p><b>What the autonomy contract confines a non-HUMAN principal to — exactly.</b> It may close
+     * (complete, or retire as SKIPPED) only stages that are neither {@code humanGate} nor
+     * {@code autonomy=D}. That holds on EVERY path that closes a stage: {@link #advance} (its target,
+     * and the carry over the stages before it), {@link #record}, {@link #recordApproval}, a satisfied
+     * parallel-group join retiring siblings, and the auto-movement sweep — each runs
+     * {@link #requireNonHumanMayClose} (or the equivalent target check) before it mutates anything,
+     * and {@link #advanceCursorAfterComplete} re-checks the join as a backstop for any future
+     * caller.</p>
      *
-     * <p><b>{@link #record} IS now gated by this too</b> (see the note in {@code record}). The
-     * paragraph below is the case that was made for leaving it open, kept because it names the
-     * caller that would be refused if one is ever wired — and that caller does not exist today
-     * ({@code WorkflowClient.record} has no production call site):
-     * {@code record} is the strangler path:
-     * a domain service asserts "stage X happened" at its own transition point, after its OWN
-     * domain gate has run (origination's maker≠checker spread confirm, decision's DoA routing, …).
-     * The actor there is whoever performed that domain act — e.g. the ANALYST who spread the
-     * financials, a role deliberately absent from {@code WORKFLOW_ADVANCE} because an analyst may
-     * not ROUTE a deal. Gating it here would 403 the analyst for having done the analyst's job and,
-     * since {@link com.helix.common.workflow.WorkflowClient} swallows-and-logs, would do so
-     * invisibly — recording nothing while the caller returned 200.</p>
+     * <p><b>The residue, stated rather than hidden:</b> a human the directory would deny can still
+     * act by presenting a {@code system.*} principal — but doing so costs it the HUMAN type, so it can
+     * close no {@code humanGate} or {@code autonomy=D} stage by any path above, and the trail records
+     * SYSTEM rather than that person's name. What such a principal CAN still do is close ordinary
+     * stages, block / unblock a stage, convene an approval gate (which arms a committee, it does not
+     * decide one), send a lifecycle back (which RE-ARMS every stage after the target — a gate is
+     * reopened, never closed) and withdraw an instance (which ends it without completing any stage).
+     * On the shipped {@code helix.security.mode=none} profile {@code X-Actor} is unauthenticated
+     * anyway (see {@link ActorTypeResolver}'s "Failure directions"); this gate narrows who may act, it
+     * does not invent a credential for that header.</p>
+     *
+     * <p><b>{@link #record} carries this gate too.</b> The case once made for leaving it open was a
+     * domain service asserting "stage X happened" after its OWN gate ran, as whoever performed that
+     * act — the ANALYST who spread the financials, say. That caller does not exist
+     * ({@code WorkflowClient.record} has no production call site), and the analyst it was meant to
+     * protect is now admitted where it is the stage's routed owner, rather than everywhere.</p>
      */
-    private void requireMayAdvance(String actorType, String actor, String targetStageKey) {
-        requireRole(actorType, actor, ProtectedAction.WORKFLOW_ADVANCE, targetStageKey);
+    private String requireMayAdvance(String actorType, String actor, WorkflowStageState stage) {
+        try {
+            requireRole(actorType, actor, ProtectedAction.WORKFLOW_ADVANCE, stage.getStageKey());
+            return null;
+        } catch (ApiException denied) {
+            if (isRoutedOwner(actorType, actor, stage)) {
+                return stage.getQueueKey();
+            }
+            throw denied;
+        }
+    }
+
+    /**
+     * Whether {@code stage} is ROUTED to this HUMAN principal: the stage declares a {@code queueKey}
+     * whose ASSIGNMENT_POOL admits the principal (member or supervisor, by name or by the pool's
+     * roles — the same rule the case-management surface applies to the task the stage mints), AND
+     * the ACTOR_ROLE directory POSITIVELY holds a record for the principal. It is consulted only
+     * after {@link ProtectedAction#WORKFLOW_ADVANCE} refused, so the directory answered: a name only
+     * a pool lists (empty roles) is not admitted, and neither is anyone while the directory cannot
+     * answer (null roles — a fail-open outage never reaches here because {@code require} already
+     * let the principal through; a fail-closed posture throws from {@code rolesFor} and so denies).
+     */
+    private boolean isRoutedOwner(String actorType, String actor, WorkflowStageState stage) {
+        if (!"HUMAN".equals(actorType) || workItems == null || directory == null) return false;
+        String queueKey = stage.getQueueKey();
+        if (queueKey == null || queueKey.isBlank() || actor == null || actor.isBlank()) return false;
+        java.util.Set<String> held = directory.rolesFor(actor);
+        if (held == null || held.isEmpty()) return false;
+        return workItems.routesTo(queueKey, actor);
+    }
+
+    /**
+     * The routed-owner door admits a principal to close ITS stage and nothing else. When the
+     * transition would also close other stages as a side effect — the carry SKIP over the stages
+     * before the target, a parallel-group join retiring siblings, or the lifecycle completing over
+     * stages still open — that is routing the deal again, the {@code WORKFLOW_ADVANCE} act, so it is
+     * refused (403, before anything is mutated) naming the stages it would have closed.
+     * A no-op for a principal admitted by {@code WORKFLOW_ADVANCE} ({@code routedQueue == null}).
+     */
+    private static void requireRoutedOwnerClosesOnlyItsStage(String routedQueue, String actor,
+                                                              String stageKey,
+                                                              List<WorkflowStageState> alsoClosed,
+                                                              String how) {
+        if (routedQueue == null || alsoClosed == null || alsoClosed.isEmpty()) return;
+        throw ApiException.forbiddenAutonomy("'" + actor + "' is the routed owner of " + stageKey
+                + " (queue " + routedQueue + ") and may close that stage only — " + how + " "
+                + alsoClosed.stream().map(WorkflowStageState::getStageKey).toList()
+                + ", which it does not own (needs workflow-advance)");
     }
 
     /**
@@ -466,10 +584,13 @@ public class WorkflowEngine {
     // =============================================================== record (best-effort)
 
     /**
-     * Best-effort: assert that the named stage happened, without enforcing the
-     * ordering guard. Used by domain services at their existing transition
-     * points (strangler wiring) so a workflow-service outage / mismatched pack
-     * never breaks the lifecycle. Still respects {@code humanGate}/autonomy.
+     * Assert that the named stage happened, without enforcing the ORDERING guard (it skips no other
+     * stage, so there is nothing for that guard to protect). Every other guard {@link #advance} runs
+     * runs here too: a named actor; {@code humanGate} and {@code autonomy=D} demand a HUMAN; the
+     * {@code WORKFLOW_ADVANCE} / routed-owner authorization ({@link #requireMayAdvance}); an open
+     * approval gate is not closed by one caller; and, when recording the cursor stage moves the
+     * lifecycle on, a non-HUMAN may not retire a humanGate / autonomy=D parallel sibling through
+     * the join ({@link #requireNonHumanMayClose}).
      */
     @Transactional
     public WorkflowInstance record(String applicationReference, String stageKey,
@@ -500,11 +621,30 @@ public class WorkflowEngine {
         // mark any stage COMPLETE — humanGate stages included, since such a person IS a human —
         // and move the cursor. The case for leaving it open rested on domain-service callers
         // asserting their own already-gated acts; WorkflowClient.record has no such caller.
-        requireMayAdvance(actorType, actor, stageKey);
+        // A stage's ROUTED OWNER (its queue's pool) is admitted on that stage — see requireMayAdvance.
+        String routedQueue = requireMayAdvance(actorType, actor, stage);
         // TWIN of the advance() guard: record() is the lower-bar strangler path, but "lower bar"
         // means it skips the ORDERING check, not the quorum. A domain service asserting
         // "the approval happened" must not close a committee that has not voted.
         requireApprovalQuorumMet(stage, "recorded by a single actor");
+        // Recording the CURSOR stage moves the lifecycle through advanceCursorAfterComplete, whose
+        // satisfied join retires the group's open siblings — the same door advance() checks.
+        boolean movesCursor = stageKey.equals(wf.getCurrentStageKey());
+        List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+        if (movesCursor) {
+            List<WorkflowStageState> joinRetires = joinWouldRetire(all, stage);
+            requireNonHumanMayClose(joinRetires, actorType,
+                    "retired by the parallel-group join when " + stageKey + " is recorded");
+            requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, stageKey, joinRetires,
+                    "recording it would also retire, through its parallel-group join,");
+            // ...and the lifecycle-completion door (see advance): recording the last open cursor
+            // stage takes the instance to COMPLETED, retiring every stage still open behind it.
+            List<WorkflowStageState> stranded = strandedByCompletion(all, stage);
+            requireNonHumanMayClose(stranded, actorType,
+                    "left open for good by completing the lifecycle at " + stageKey);
+            requireRoutedOwnerClosesOnlyItsStage(routedQueue, actor, stageKey, stranded,
+                    "recording it would end the lifecycle and leave open for good");
+        }
         Instant now = Instant.now();
         if (stage.getEnteredAt() == null) {
             stage.setEnteredAt(now);
@@ -524,9 +664,12 @@ public class WorkflowEngine {
         // helper advance() uses, so a join policy is honoured rather than the old single-stage
         // next-pending. For a linear pack (no parallelGroup) this is byte-identical to the
         // previous "first PENDING after this stage, else complete the instance" behaviour.
-        if (stageKey.equals(wf.getCurrentStageKey())) {
-            List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
-            EnterResult entered = advanceCursorAfterComplete(all, stage, wf, now, applicationReference, actor);
+        if (movesCursor) {
+            // Re-read after the save, as before this change: the checks above ran on the
+            // pre-mutation list; the cursor helper counts the just-completed stage as closed.
+            all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+            EnterResult entered = advanceCursorAfterComplete(all, stage, wf, now, applicationReference,
+                    actor, actorType);
             if (entered.instanceCompleted()) {
                 wf.setStatus("COMPLETED");
                 wf.setCompletedAt(now);
@@ -550,9 +693,16 @@ public class WorkflowEngine {
         // WorkflowTransition row and the stage's completedByType persisted the real actorType in
         // the SAME transaction. One act, two contradictory records, and the audit trail — the one
         // an examiner reads — held the false one. The stamp now follows the type those rows carry.
+        Map<String, Object> recDetail = new LinkedHashMap<>();
+        recDetail.put("stageKey", stageKey);
+        recDetail.put("actorType", actorType);
+        if (routedQueue != null) {
+            recDetail.put("routedOwnerQueue", routedQueue);   // admitted as the stage's routed owner
+        }
         stampActed(actorType, actor, "WORKFLOW_STAGE_RECORDED", applicationReference,
-                "Recorded " + stageKey + " by " + actorType,
-                Map.of("stageKey", stageKey, "actorType", actorType));
+                "Recorded " + stageKey + " by " + actorType
+                        + (routedQueue == null ? "" : " (routed owner, queue " + routedQueue + ")"),
+                recDetail);
         return wf;
     }
 
@@ -598,7 +748,9 @@ public class WorkflowEngine {
         String openedByType = actorTypes.derive(actor);
         // Convening a committee moves the lifecycle onto its approval stage, so it is a
         // WORKFLOW_ADVANCE act like any other; it was accepted from any principal, blank included.
-        requireMayAdvance(openedByType, actor, stageKey);
+        // Deliberately WITHOUT the routed-owner door requireMayAdvance opens on advance/record:
+        // convening is the ROUTER's act, not the stage owner's.
+        requireRole(openedByType, actor, ProtectedAction.WORKFLOW_ADVANCE, stageKey);
         WorkflowInstance wf = require(applicationReference);
         if (!"ACTIVE".equals(wf.getStatus())) {
             throw ApiException.conflict("Workflow is " + wf.getStatus()
@@ -779,6 +931,25 @@ public class WorkflowEngine {
                         + "' has already recorded an approval on gate " + stageKey);
             }
         }
+        // THE VOTE THAT MEETS THE QUORUM CLOSES THE STAGE, and when the gate is the cursor stage that
+        // close moves the lifecycle — possibly to COMPLETED, retiring every stage still open behind
+        // the cursor (convening the gate moved the cursor forward without closing them). A non-HUMAN
+        // principal may vote on an ordinary (non-humanGate, non-D) gate, so the same autonomy
+        // contract advance()/record() apply is checked HERE, before the vote is persisted, rather
+        // than left to the advanceCursorAfterComplete backstop (which would roll the vote back with a
+        // 403 only after it had been written).
+        if (!"HUMAN".equals(actorType) && stageKey.equals(wf.getCurrentStageKey())) {
+            int neededNow = Math.max(1, stage.getApprovalQuorum());
+            int approvingNow = (int) approvingCount(gateApprovals(stage)) + (approving ? 1 : 0);
+            if (JoinPolicy.satisfied("QUORUM:" + neededNow, approvingNow, neededNow)) {
+                List<WorkflowStageState> allNow = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+                requireNonHumanMayClose(joinWouldRetire(allNow, stage), actorType,
+                        "retired by the parallel-group join when this vote satisfies gate " + stageKey);
+                requireNonHumanMayClose(strandedByCompletion(allNow, stage), actorType,
+                        "left open for good by completing the lifecycle when this vote satisfies gate "
+                                + stageKey);
+            }
+        }
 
         WorkflowApproval appr = new WorkflowApproval();
         appr.setInstanceId(wf.getId());
@@ -833,8 +1004,11 @@ public class WorkflowEngine {
             // stages in between.
             if (stageKey.equals(wf.getCurrentStageKey())) {
                 List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+                // A gate never sits in a parallel group (openApprovalGate refuses it), so no join can
+                // retire a sibling here, and the lifecycle-completion door was checked before the
+                // vote was persisted (above); the helper re-checks both anyway, as for every caller.
                 EnterResult entered = advanceCursorAfterComplete(all, stage, wf, now,
-                        applicationReference, actor);
+                        applicationReference, actor, actorType);
                 next = entered.next();
                 instanceCompleted = entered.instanceCompleted();
                 if (instanceCompleted) {
@@ -1189,7 +1363,9 @@ public class WorkflowEngine {
      *   <li>Only stages / items that EXPLICITLY declared an auto key are eligible — everything
      *       else is byte-identical to before this feature existed.</li>
      *   <li>A human-gated ({@code humanGate=true}) or decision-gate ({@code autonomy=D}) stage is
-     *       NEVER auto-advanced — a named human still owns that transition.</li>
+     *       NEVER auto-advanced — a named human still owns that transition — and an ordinary stage
+     *       is not auto-advanced either when doing so would satisfy a join that RETIRES such a
+     *       stage as a sibling.</li>
      *   <li>Every movement appends a WorkflowTransition / WorkItemEvent and stamps an audit event
      *       with actorType SYSTEM (actor {@code system.auto-movement}).</li>
      * </ul>
@@ -1253,6 +1429,21 @@ public class WorkflowEngine {
                             wf.getApplicationReference(), s.getStageKey());
                     continue;   // a human still owns this transition
                 }
+                // FOURTH TWIN. The stage itself is ordinary, but auto-advancing it can satisfy an
+                // ANY/QUORUM join that RETIRES its still-open siblings — and a sibling that is
+                // humanGate / autonomy=D must not be closed by the SYSTEM sweep that way either.
+                if (!closableOnlyByHuman(joinWouldRetire(all, s), "SYSTEM").isEmpty()) {
+                    log.debug("auto-advance declined for {}/{} — its join would retire a human-owned sibling",
+                            wf.getApplicationReference(), s.getStageKey());
+                    continue;
+                }
+                // FIFTH TWIN. ...nor when it is the last open step and auto-advancing it would take
+                // the lifecycle to COMPLETED with a humanGate / autonomy=D stage still open behind it.
+                if (!closableOnlyByHuman(strandedByCompletion(all, s), "SYSTEM").isEmpty()) {
+                    log.debug("auto-advance declined for {}/{} — it would complete the lifecycle over an"
+                            + " open human-owned stage", wf.getApplicationReference(), s.getStageKey());
+                    continue;
+                }
                 autoAdvanceStage(wf, all, s, now);
                 return 1;
             }
@@ -1301,7 +1492,7 @@ public class WorkflowEngine {
         stages.save(target);
 
         EnterResult entered = advanceCursorAfterComplete(all, target, wf, now,
-                wf.getApplicationReference(), "system.auto-movement");
+                wf.getApplicationReference(), "system.auto-movement", "SYSTEM");
         WorkflowStageState next = entered.next();
         if (entered.instanceCompleted()) {
             wf.setStatus("COMPLETED");
@@ -1345,26 +1536,20 @@ public class WorkflowEngine {
      */
     private EnterResult advanceCursorAfterComplete(List<WorkflowStageState> all, WorkflowStageState target,
                                                    WorkflowInstance wf, Instant now,
-                                                   String applicationReference, String actor) {
+                                                   String applicationReference, String actor,
+                                                   String actorType) {
         int fromOrdinal = target.getOrdinal();
         if (target.getParallelGroup() != null) {
-            List<WorkflowStageState> group = new ArrayList<>();
+            List<WorkflowStageState> group = groupOf(all, target);
             int maxOrdinal = target.getOrdinal();
-            for (WorkflowStageState s : all) {
-                if (target.getParallelGroup().equals(s.getParallelGroup())) {
-                    group.add(s);
-                    maxOrdinal = Math.max(maxOrdinal, s.getOrdinal());
-                }
+            for (WorkflowStageState s : group) {
+                maxOrdinal = Math.max(maxOrdinal, s.getOrdinal());
             }
             int completed = 0;
             for (WorkflowStageState s : group) {
                 if ("COMPLETE".equals(s.getStatus()) || "SKIPPED".equals(s.getStatus())) completed++;
             }
-            String policy = target.getJoinPolicy();
-            if (policy == null) {
-                policy = group.stream().map(WorkflowStageState::getJoinPolicy)
-                        .filter(p -> p != null).findFirst().orElse("ALL");
-            }
+            String policy = joinPolicyOf(target, group);
             if (!JoinPolicy.satisfied(policy, completed, group.size())) {
                 // Group not yet satisfied — keep the cursor on a still-open sibling.
                 WorkflowStageState openSibling = group.stream()
@@ -1372,6 +1557,16 @@ public class WorkflowEngine {
                 wf.setCurrentStageKey(openSibling != null ? openSibling.getStageKey() : target.getStageKey());
                 return new EnterResult(null, false);
             }
+            // BACKSTOP for every caller, present and future: each public path already refused this
+            // before mutating anything (advance, record, the sweep), so this only fires if a new
+            // caller forgets — and then the caller's transaction rolls back rather than a non-HUMAN
+            // principal retiring a humanGate / autonomy=D sibling.
+            List<WorkflowStageState> retiring = new ArrayList<>();
+            for (WorkflowStageState s : group) {
+                if (!"COMPLETE".equals(s.getStatus()) && !"SKIPPED".equals(s.getStatus())) retiring.add(s);
+            }
+            requireNonHumanMayClose(retiring, actorType,
+                    "retired by the parallel-group join when " + target.getStageKey() + " completed");
             // Join satisfied (ANY / QUORUM) — retire any still-open siblings so an SLA sweep
             // never flags a passed stage and a later advance() cannot re-complete the group.
             for (WorkflowStageState s : group) {
@@ -1415,6 +1610,17 @@ public class WorkflowEngine {
                 return new EnterResult(s, false);
             }
         }
+        // BACKSTOP for the lifecycle-completion door, as above for the join: every public path
+        // refused this before mutating (strandedByCompletion); a caller that forgets is rolled back
+        // here rather than letting a non-HUMAN principal end the lifecycle over an open humanGate /
+        // autonomy=D stage. (recordApproval checks it before persisting the quorum-meeting vote; were
+        // that check ever lost, this throw rolls the vote back with the rest of the transaction.)
+        List<WorkflowStageState> stranded = new ArrayList<>();
+        for (WorkflowStageState s : all) {
+            if (!isTerminal(s) && !sameStage(s, target)) stranded.add(s);
+        }
+        requireNonHumanMayClose(stranded, actorType,
+                "left open for good by completing the lifecycle at " + target.getStageKey());
         return new EnterResult(null, true);
     }
 
@@ -1422,6 +1628,133 @@ public class WorkflowEngine {
     private static boolean isOpenGate(WorkflowStageState s) {
         return s.getApprovalQuorum() != null && s.getEnteredAt() != null
                 && ("IN_PROGRESS".equals(s.getStatus()) || "BLOCKED".equals(s.getStatus()));
+    }
+
+    // ---- who may CLOSE a stage (the autonomy contract, on every path) ----
+
+    private static boolean isTerminal(WorkflowStageState s) {
+        return "COMPLETE".equals(s.getStatus()) || "SKIPPED".equals(s.getStatus());
+    }
+
+    private static boolean sameStage(WorkflowStageState a, WorkflowStageState b) {
+        return a == b || (a.getId() != null && a.getId().equals(b.getId()));
+    }
+
+    /** Every stage of {@code target}'s parallel group (target included); empty when it has none. */
+    private static List<WorkflowStageState> groupOf(List<WorkflowStageState> all, WorkflowStageState target) {
+        List<WorkflowStageState> group = new ArrayList<>();
+        if (target.getParallelGroup() == null) return group;
+        for (WorkflowStageState s : all) {
+            if (target.getParallelGroup().equals(s.getParallelGroup())) group.add(s);
+        }
+        return group;
+    }
+
+    /** The join policy in force for {@code target}'s group — its own, else the first a sibling declares, else ALL. */
+    private static String joinPolicyOf(WorkflowStageState target, List<WorkflowStageState> group) {
+        if (target.getJoinPolicy() != null) return target.getJoinPolicy();
+        return group.stream().map(WorkflowStageState::getJoinPolicy)
+                .filter(p -> p != null).findFirst().orElse("ALL");
+    }
+
+    /**
+     * The siblings a satisfied join WOULD retire (mark SKIPPED) if {@code target} completed now —
+     * computed BEFORE anything is mutated, with the same arithmetic {@link #advanceCursorAfterComplete}
+     * applies after the fact. Empty when target has no group, or the join would not yet be satisfied.
+     */
+    private static List<WorkflowStageState> joinWouldRetire(List<WorkflowStageState> all,
+                                                            WorkflowStageState target) {
+        List<WorkflowStageState> group = groupOf(all, target);
+        if (group.isEmpty()) return List.of();
+        int completed = 0;
+        for (WorkflowStageState s : group) {
+            if (isTerminal(s) || sameStage(s, target)) completed++;   // target counts as completing
+        }
+        if (!JoinPolicy.satisfied(joinPolicyOf(target, group), completed, group.size())) return List.of();
+        List<WorkflowStageState> out = new ArrayList<>();
+        for (WorkflowStageState s : group) {
+            if (!isTerminal(s) && !sameStage(s, target)) out.add(s);
+        }
+        return out;
+    }
+
+    /**
+     * Whether completing {@code target} now would take the instance to COMPLETED — the arithmetic
+     * {@link #advanceCursorAfterComplete} applies after the fact, evaluated BEFORE anything is
+     * mutated: a parallel group's join must be satisfied, no stage after the group (or after target)
+     * may still be PENDING, and no other approval gate may be open anywhere on the instance.
+     */
+    private static boolean completingEndsLifecycle(List<WorkflowStageState> all, WorkflowStageState target) {
+        int fromOrdinal = target.getOrdinal();
+        List<WorkflowStageState> group = groupOf(all, target);
+        if (!group.isEmpty()) {
+            int completed = 0;
+            for (WorkflowStageState s : group) {
+                fromOrdinal = Math.max(fromOrdinal, s.getOrdinal());
+                if (isTerminal(s) || sameStage(s, target)) completed++;
+            }
+            if (!JoinPolicy.satisfied(joinPolicyOf(target, group), completed, group.size())) return false;
+        }
+        for (WorkflowStageState s : all) {
+            if (sameStage(s, target)) continue;
+            if (isOpenGate(s)) return false;
+            if (s.getOrdinal() > fromOrdinal && "PENDING".equals(s.getStatus())) return false;
+        }
+        return true;
+    }
+
+    /**
+     * The stages that completing {@code target} would leave open FOR GOOD, because it would end the
+     * lifecycle: every non-terminal stage other than target. Empty when it would not end it. (On
+     * {@link #advance} this also lists the carried / join-retired stages, which are about to be
+     * SKIPPED rather than left open — harmless, because for a non-HUMAN principal those were already
+     * refused if they were humanGate / autonomy=D, and that is the only filter applied to this list.)
+     */
+    private static List<WorkflowStageState> strandedByCompletion(List<WorkflowStageState> all,
+                                                                 WorkflowStageState target) {
+        if (!completingEndsLifecycle(all, target)) return List.of();
+        List<WorkflowStageState> out = new ArrayList<>();
+        for (WorkflowStageState s : all) {
+            if (!isTerminal(s) && !sameStage(s, target)) out.add(s);
+        }
+        return out;
+    }
+
+    /**
+     * The stages in {@code closing} that this actorType may NOT close: for a non-HUMAN principal,
+     * every {@code humanGate} or {@code autonomy=D} stage; for a HUMAN, none.
+     */
+    private static List<WorkflowStageState> closableOnlyByHuman(List<WorkflowStageState> closing,
+                                                                String actorType) {
+        if ("HUMAN".equals(actorType)) return List.of();
+        List<WorkflowStageState> out = new ArrayList<>();
+        for (WorkflowStageState s : closing) {
+            if (s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy())) out.add(s);
+        }
+        return out;
+    }
+
+    /**
+     * The autonomy contract applied to stages a transition would close AS A SIDE EFFECT — the
+     * carry-SKIP in {@link #advance}, the join-retire in {@link #advanceCursorAfterComplete}, and a
+     * lifecycle completion that leaves a stage open for good ({@link #strandedByCompletion}).
+     * The target-stage guards already refuse a non-HUMAN on a humanGate / autonomy=D target; these
+     * side doors closed such a stage with no check at all, so a SYSTEM principal, a recognised
+     * AI agent, or a denied human presenting {@code system.*} could retire a decision gate it could
+     * never have completed. 403 ({@code forbiddenAutonomy}) naming the stage and why.
+     */
+    private static void requireNonHumanMayClose(List<WorkflowStageState> closing, String actorType,
+                                                String how) {
+        List<WorkflowStageState> refused = closableOnlyByHuman(closing, actorType);
+        if (refused.isEmpty()) return;
+        WorkflowStageState s = refused.get(0);
+        throw ApiException.forbiddenAutonomy("Stage " + s.getStageKey() + " is "
+                + (s.isHumanGate() ? "human-gated" : "autonomy=D (decision gate)")
+                + " and cannot be " + how + " by a " + actorType + " principal — a named HUMAN must"
+                + " close it" + (refused.size() > 1
+                        ? " (also: " + refused.subList(1, refused.size()).stream()
+                                .map(WorkflowStageState::getStageKey).toList() + ")"
+                        : ""));
     }
 
     /** Co-enter the PENDING siblings of a stage that belongs to a parallel group (no-op otherwise). */

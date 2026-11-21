@@ -602,5 +602,183 @@ check("BOTH DIRECTIONS: once the quorum is met the cursor moves past the gate as
       f"BOARD={by7b['BOARD']['status']} AFTER={by7b['AFTER']['status']} cursor={inst7b.get('currentStageKey')}")
 
 
+print("== 7k. A non-HUMAN principal closes NO gated / autonomy=D stage on ANY path ==")
+# The autonomy contract held only on the TARGET of advance/record. On both seeded packs PRICING is
+# autonomy=D with humanGate=false, and advance() CARRIES every open stage before its target to
+# SKIPPED — so an engine.* principal, a recognised AI agent, or a denied human presenting system.*
+# could advance CREDIT_PROPOSAL (autonomy=C) and retire the pricing decision unseen. The same side
+# door existed on a satisfied parallel-group join and on completing the lifecycle over a stage left
+# open behind the cursor. Each is refused before anything is mutated; a named HUMAN control passes.
+AI_AGENT = f"ai.agent.eng{SUF}"
+seed_principal(AI_AGENT, ["AI_AGENT"])
+must(*call("POST", "/workflow/api/governance/rbac/cache/invalidate"), "invalidate after seeding the AI agent")
+NON_HUMAN = (("engine.workflow", "SYSTEM", "an engine.* principal"),
+             (AI_AGENT, "AI", "a recognised AI agent"),
+             ("system.compliance.officer", "SYSTEM", "a denied human presenting system.*"))
+
+
+def trail_of(ref):
+    st, t = call("GET", f"/workflow/api/audit/subject?type=WorkflowInstance&id={ref}")
+    return must(st, t, f"trail {ref}")
+
+
+def events_for(ref, event_type, stage_key):
+    return [e for e in trail_of(ref) if e.get("eventType") == event_type
+            and (e.get("detail") or {}).get("stageKey") == stage_key]
+
+
+# ---- (1) the carry over an open PRICING (seeded IN-RBI mid-corporate pack) ----
+PREF = f"ENG-PRICING-{SUF}"
+must(*call("POST", "/workflow/api/workflow/instances",
+           {"applicationReference": PREF, "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE"},
+           actor="rm.user"), "materialise the seeded-pack instance")
+for key, who in (("INTAKE", "rm.user"), ("KYC_CDD", "credit.ops"), ("SPREADING", "rm.user"),
+                 ("SPREAD_CONFIRM", "credit.officer"), ("RATING", "credit.officer"),
+                 ("CAPITAL_PROJECTION", "rm.user")):
+    must(*call("POST", f"/workflow/api/workflow/instances/{PREF}/advance",
+               {"stageKey": key, "note": f"{key} done"}, actor=who), f"advance {key} on {PREF}")
+pk, pinst = view(PREF)
+check("non-vacuity: PRICING is autonomy=D, humanGate=false and OPEN (the cursor); CREDIT_PROPOSAL is"
+      " autonomy=C and PENDING after it",
+      pk["PRICING"]["autonomy"] == "D" and pk["PRICING"]["humanGate"] is False
+      and pk["PRICING"]["status"] == "IN_PROGRESS" and pinst["currentStageKey"] == "PRICING"
+      and pk["CREDIT_PROPOSAL"]["autonomy"] == "C" and pk["CREDIT_PROPOSAL"]["status"] == "PENDING"
+      and pk["PRICING"]["ordinal"] < pk["CREDIT_PROPOSAL"]["ordinal"],
+      str({k: (pk[k]["autonomy"], pk[k]["humanGate"], pk[k]["status"]) for k in ("PRICING", "CREDIT_PROPOSAL")}))
+for who, expect_type, why in NON_HUMAN:
+    st, err = call("POST", f"/workflow/api/workflow/instances/{PREF}/advance",
+                   {"stageKey": "CREDIT_PROPOSAL", "note": "skip the pricing decision"}, actor=who)
+    check(f"{why} ({who}) advancing CREDIT_PROPOSAL over an open PRICING -> 403 naming PRICING",
+          st == 403 and "PRICING" in str(err) and "autonomy=D" in str(err), f"{st} {err}")
+pk2, pinst2 = view(PREF)
+check("...PRICING untouched (IN_PROGRESS, never closed) and CREDIT_PROPOSAL still PENDING",
+      pk2["PRICING"]["status"] == "IN_PROGRESS" and pk2["PRICING"].get("completedAt") is None
+      and pk2["CREDIT_PROPOSAL"]["status"] == "PENDING" and pinst2["currentStageKey"] == "PRICING",
+      str((pk2["PRICING"]["status"], pk2["CREDIT_PROPOSAL"]["status"], pinst2.get("currentStageKey"))))
+check("...and no trail event for either stage reached the append-only trail",
+      not events_for(PREF, "WORKFLOW_STAGE_ADVANCED", "CREDIT_PROPOSAL")
+      and not events_for(PREF, "WORKFLOW_STAGE_ADVANCED", "PRICING"),
+      str([(e.get("actor"), e.get("detail")) for e in trail_of(PREF)
+           if e.get("eventType") == "WORKFLOW_STAGE_ADVANCED"][-3:]))
+# The type each principal resolves to is what the refusal is about — prove it is the derivation the
+# suite claims (a denied human typed HUMAN would be refused for a different reason).
+st, err = call("POST", f"/workflow/api/workflow/instances/{PREF}/advance",
+               {"stageKey": "CREDIT_PROPOSAL", "actorType": "SYSTEM", "note": "x"},
+               actor="system.compliance.officer")
+check("non-vacuity: 'system.compliance.officer' resolves to SYSTEM (the actorType cross-check agrees,"
+      " so the 403 is the autonomy refusal, not a forgery refusal)",
+      st == 403 and "autonomy=D" in str(err) and "derived from the request" not in str(err), f"{st} {err}")
+# CONTROL: a named HUMAN with workflow-advance (an RM) makes the very same advance, carrying PRICING —
+# the pre-existing human contract, unchanged.
+st, ok = call("POST", f"/workflow/api/workflow/instances/{PREF}/advance",
+              {"stageKey": "CREDIT_PROPOSAL", "note": "RM routes past pricing"}, actor="rm.user")
+check("RM CONTROL: rm.user advances CREDIT_PROPOSAL (200), PRICING carried SKIPPED",
+      st == 200, f"{st} {ok}")
+pk3, _ = view(PREF)
+check("...CREDIT_PROPOSAL COMPLETE by the RM, PRICING SKIPPED",
+      pk3["CREDIT_PROPOSAL"]["status"] == "COMPLETE" and pk3["CREDIT_PROPOSAL"]["completedBy"] == "rm.user"
+      and pk3["PRICING"]["status"] == "SKIPPED",
+      str((pk3["CREDIT_PROPOSAL"]["status"], pk3["PRICING"]["status"])))
+
+# ---- (2) a join cannot retire a humanGate sibling, (3) nor the lifecycle complete over one ----
+JUR3 = f"ZZ-CLOSE-{SUF}"
+SEG3 = "CLOSETEST"
+stages3 = [
+    {"key": "PX", "label": "Ordinary sibling", "autonomy": "A", "ai": False, "humanGate": False,
+     "slaHours": 24, "parallelGroup": "G3", "joinPolicy": "ANY"},
+    {"key": "PH", "label": "Human-gated sibling", "autonomy": "A", "ai": False, "humanGate": True,
+     "slaHours": 24, "parallelGroup": "G3", "joinPolicy": "ANY"},
+    {"key": "END", "label": "After the group", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+]
+stages4 = [
+    {"key": "P0", "label": "Decision stage", "autonomy": "D", "ai": False, "humanGate": False, "slaHours": 24},
+    {"key": "GATE", "label": "Ordinary gate host", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+    {"key": "LAST", "label": "Last stage", "autonomy": "A", "ai": False, "humanGate": False, "slaHours": 24},
+]
+for code, seg, stg in ((f"workflow_join_{SUF}", SEG3, stages3), (f"workflow_strand_{SUF}", f"{SEG3}2", stages4)):
+    st, d3 = call("POST", "/config/api/rulepacks",
+                  {"jurisdiction": JUR3, "type": "WORKFLOW_DEFINITION", "code": code,
+                   "payload": {"segment": seg, "stages": stg}}, actor="wf.author")
+    d3 = must(st, d3, f"draft {code}")
+    must(*call("POST", f"/config/api/rulepacks/{d3['id']}/signoff?control=policy", actor="wf.policy"),
+         f"policy signoff {code}")
+    s3 = must(*call("POST", f"/config/api/rulepacks/{d3['id']}/signoff?control=model-risk",
+                    actor="wf.modelrisk"), f"model-risk signoff {code}")
+    check(f"{code} is dual-signed and active", s3.get("active") is True, str(s3.get("active")))
+
+
+def materialise3(ref, seg):
+    m = must(*call("POST", "/workflow/api/workflow/instances",
+                   {"applicationReference": ref, "jurisdiction": JUR3, "segment": seg}, actor="rm.user"),
+             f"materialise {ref}")
+    return m
+
+
+JREF = f"ENG-JOIN-{SUF}"
+materialise3(JREF, SEG3)
+jk, _ = view(JREF)
+check("non-vacuity: both siblings co-entered IN_PROGRESS (PH humanGate, ANY join)",
+      jk["PX"]["status"] == "IN_PROGRESS" and jk["PH"]["status"] == "IN_PROGRESS" and jk["PH"]["humanGate"] is True,
+      str((jk["PX"]["status"], jk["PH"]["status"])))
+for who, _t, why in NON_HUMAN:
+    st, err = call("POST", f"/workflow/api/workflow/instances/{JREF}/advance",
+                   {"stageKey": "PX", "note": "complete the ordinary sibling"}, actor=who)
+    check(f"{why}: completing PX would satisfy the ANY join and RETIRE the humanGate PH -> 403 naming PH",
+          st == 403 and "PH" in str(err) and "human-gated" in str(err), f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{JREF}/stages/PX/record",
+               {"note": "assert it"}, actor="engine.workflow")
+check("...the record() twin is refused the same way (the join is the same door)",
+      st == 403 and "PH" in str(err), f"{st} {err}")
+jk2, _ = view(JREF)
+check("...both siblings untouched (no SKIPPED humanGate, PX not completed)",
+      jk2["PX"]["status"] == "IN_PROGRESS" and jk2["PH"]["status"] == "IN_PROGRESS"
+      and jk2["END"]["status"] == "PENDING", str((jk2["PX"]["status"], jk2["PH"]["status"])))
+st, ok = call("POST", f"/workflow/api/workflow/instances/{JREF}/advance",
+              {"stageKey": "PX", "note": "a named human completes it"}, actor=CONVENER)
+jk3, _ = view(JREF)
+check("HUMAN CONTROL: a WORKFLOW_ADVANCE holder completes PX (200) and the ANY join retires PH as before",
+      st == 200 and jk3["PX"]["status"] == "COMPLETE" and jk3["PH"]["status"] == "SKIPPED"
+      and jk3["END"]["status"] == "IN_PROGRESS", f"{st} {(jk3['PX']['status'], jk3['PH']['status'])}")
+
+SREF = f"ENG-STRAND-{SUF}"
+materialise3(SREF, f"{SEG3}2")
+must(*open_gate(SREF, "GATE", 1, None, CONVENER), "convene GATE while P0 is still open")
+must(*approve(SREF, "GATE", A1), "a named human satisfies GATE (quorum 1)")
+sk, sinst = view(SREF)
+check("non-vacuity: P0 (autonomy=D) is still open BEHIND the cursor, which sits on LAST",
+      sk["P0"]["status"] == "IN_PROGRESS" and sk["GATE"]["status"] == "COMPLETE"
+      and sk["LAST"]["status"] == "IN_PROGRESS" and sinst["currentStageKey"] == "LAST",
+      str({k: v["status"] for k, v in sk.items()}) + f" cursor={sinst.get('currentStageKey')}")
+for who, _t, why in NON_HUMAN:
+    st, err = call("POST", f"/workflow/api/workflow/instances/{SREF}/stages/LAST/record",
+                   {"note": "record the last stage"}, actor=who)
+    check(f"{why}: recording LAST would COMPLETE the lifecycle with P0 open behind the cursor -> 403"
+          f" naming P0", st == 403 and "P0" in str(err), f"{st} {err}")
+sk2, sinst2 = view(SREF)
+check("...the lifecycle is still ACTIVE, LAST still open, P0 still open — and no RECORDED event",
+      sinst2["status"] == "ACTIVE" and sk2["LAST"]["status"] == "IN_PROGRESS" and sk2["P0"]["status"] == "IN_PROGRESS"
+      and not events_for(SREF, "WORKFLOW_STAGE_RECORDED", "LAST"),
+      str((sinst2.get("status"), sk2["LAST"]["status"], sk2["P0"]["status"])))
+
+# The quorum-meeting VOTE is the same door: convene LAST at quorum 1 and let an engine principal vote.
+VREF = f"ENG-STRANDV-{SUF}"
+materialise3(VREF, f"{SEG3}2")
+must(*open_gate(VREF, "LAST", 1, None, CONVENER), "convene LAST while P0 is still open")
+st, err = approve(VREF, "LAST", "engine.workflow")
+check("a SYSTEM vote that would meet the quorum and COMPLETE the lifecycle over P0 -> 403 naming P0",
+      st == 403 and "P0" in str(err), f"{st} {err}")
+gv = gate(VREF, "LAST")
+check("...refused BEFORE the vote was persisted: 0 approvals, the gate still open, lifecycle ACTIVE",
+      gv["approvals"] == 0 and gv["stageStatus"] == "IN_PROGRESS" and gv["instanceStatus"] == "ACTIVE",
+      str({k: gv.get(k) for k in ("approvals", "stageStatus", "instanceStatus")}))
+st, ok = approve(VREF, "LAST", A1)
+check("HUMAN CONTROL: a sanctioning human's vote on the same gate lands (200) and completes the lifecycle",
+      st == 200 and ok.get("satisfied") is True and ok.get("instanceStatus") == "COMPLETED", f"{st} {ok}")
+st, ok = call("POST", f"/workflow/api/workflow/instances/{SREF}/stages/LAST/record",
+              {"note": "a named human records it"}, actor=CONVENER)
+check("HUMAN CONTROL: a WORKFLOW_ADVANCE holder records LAST (200) — the refusal above was the principal type",
+      st == 200 and ok.get("status") == "COMPLETED", f"{st} {ok}")
+
+
 print(f"\n==== workflow-engine e2e: {PASS} passed, {FAIL} failed ====")
 sys.exit(1 if FAIL else 0)

@@ -19,9 +19,12 @@ may advance. ProtectedAction.WORKFLOW_ADVANCE existed in helix-common and was en
 (`grep -rn WORKFLOW_ADVANCE` hit only the enum), so a second-line principal — COMPLIANCE, say —
 could drive a credit deal through every non-gated stage and be correctly stamped HUMAN the whole
 way. The actorType guards cannot see it: a second-line human IS a human. §4b asserts the gate in
-BOTH directions, and asserts its deliberate scope boundaries (record() is not gated; an AI-agent
-or SYSTEM principal is governed by autonomy, not by a human operational role) so that closing the
-over-permissive direction has not opened an over-RESTRICTIVE one.
+BOTH directions, and asserts its deliberate scope boundaries (record() carries the same gate; an
+AI-agent or SYSTEM principal is governed by autonomy, not by a human operational role) so that
+closing the over-permissive direction has not opened an over-RESTRICTIVE one — and §4b(e) the
+ROUTED-OWNER door: the stage's routed owner (its queueKey's ASSIGNMENT_POOL — analyst.user on
+SPREAD_CONFIRM) may advance or record THAT stage (routedOwnerQueue on the trail), is still refused
+on every other stage, and is refused when its advance would also skip an earlier open stage.
 """
 import json
 import sys
@@ -425,6 +428,119 @@ check("...for the human-gate reason, NOT the role gate (the two guards stay dist
       "human-gated" in str(err) and "workflow-advance" not in str(err), f"{err}")
 # The AI arm of the same carve-out is §10: a directory-recognised AI_AGENT advances INTAKE and is
 # still 403 on a humanGate stage. Not duplicated here.
+
+# ---- (e) THE ROUTED-OWNER DOOR, both directions. The gate above refused the routed owner of a
+# seeded humanGate stage: both packs route SPREAD_CONFIRM ("Analyst confirms canonical spread") into
+# analyst.queue, whose only member is analyst.user — an ANALYST, outside WORKFLOW_ADVANCE — so the
+# stage's own owner was 403'd on it. A directory-known HUMAN whose stage's queue pool routes to it is
+# now admitted on THAT stage only: still refused everywhere else, and refused when completing its stage
+# would also close an earlier one (that is routing the deal, the workflow-advance act).
+ROUTED_Q = "analyst.queue"
+
+
+def walk_to(ref, upto):
+    """Advance the seeded pack's stages strictly before `upto`, each by a WORKFLOW_ADVANCE holder."""
+    for key, who in (("INTAKE", "rm.user"), ("KYC_CDD", "credit.ops"), ("SPREADING", "rm.user")):
+        if key == upto:
+            return
+        must(*call("POST", f"/workflow/api/workflow/instances/{ref}/advance",
+                   {"stageKey": key, "note": f"{key} done"}, actor=who), f"advance {key} on {ref}")
+
+
+def stage_events(ref, event_type, stage_key):
+    return [e for e in wf_audit(ref) if e["eventType"] == event_type
+            and (e.get("detail") or {}).get("stageKey") == stage_key]
+
+
+OREF = f"WF-ROUTED-{SUF}"
+materialise(OREF)
+walk_to(OREF, "SPREAD_CONFIRM")
+oconf = stage_of(OREF, "SPREAD_CONFIRM")
+check("non-vacuity: SPREAD_CONFIRM is humanGate, routed to analyst.queue, and the cursor stage with"
+      " nothing earlier open",
+      oconf.get("humanGate") is True and oconf.get("queueKey") == ROUTED_Q and oconf["status"] == "IN_PROGRESS"
+      and all(stage_of(OREF, k)["status"] == "COMPLETE" for k in ("INTAKE", "KYC_CDD", "SPREADING")),
+      f"gate={oconf.get('humanGate')} q={oconf.get('queueKey')} {oconf.get('status')}")
+st, oadv = call("POST", f"/workflow/api/workflow/instances/{OREF}/advance",
+                {"stageKey": "SPREAD_CONFIRM", "note": "spread confirmed by the analyst"}, actor="analyst.user")
+check("analyst.user — the stage's ROUTED OWNER — advances SPREAD_CONFIRM (200)", st == 200, f"{st} {oadv}")
+oconf = stage_of(OREF, "SPREAD_CONFIRM")
+check("...the stage is COMPLETE, by the analyst, stamped HUMAN",
+      oconf["status"] == "COMPLETE" and oconf.get("completedBy") == "analyst.user"
+      and oconf.get("completedByType") == "HUMAN",
+      f"{oconf.get('status')} {oconf.get('completedBy')} {oconf.get('completedByType')}")
+oev = stage_events(OREF, "WORKFLOW_STAGE_ADVANCED", "SPREAD_CONFIRM")
+check("...and the trail records the admission basis: routedOwnerQueue=analyst.queue",
+      len(oev) == 1 and oev[0]["actor"] == "analyst.user" and oev[0]["actorType"] == "HUMAN"
+      and (oev[0].get("detail") or {}).get("routedOwnerQueue") == ROUTED_Q,
+      str([(e.get("actor"), e.get("detail")) for e in oev]))
+gev = [e for e in wf_audit(OREF) if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"
+       and (e.get("detail") or {}).get("stageKey") in ("INTAKE", "KYC_CDD", "SPREADING")]
+check("...while the WORKFLOW_ADVANCE holders' advances carry NO routedOwnerQueue (the two bases differ)",
+      len(gev) == 3 and all("routedOwnerQueue" not in (e.get("detail") or {}) for e in gev),
+      str([e.get("detail") for e in gev]))
+# Still refused everywhere it is NOT the routed owner. RATING is now the cursor (nothing earlier open),
+# so only the role gate can refuse the advance; APPROVAL is approval.queue, which does not route to it.
+st, err = call("POST", f"/workflow/api/workflow/instances/{OREF}/advance",
+               {"stageKey": "RATING", "note": "analyst tries the rating"}, actor="analyst.user")
+check("the analyst is still 403 on RATING (no queue) — naming workflow-advance",
+      st == 403 and "workflow-advance" in str(err) and "routed owner" not in str(err), f"{st} {err}")
+for key in ("RATING", "APPROVAL"):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{OREF}/stages/{key}/record",
+                   {"note": "analyst asserts it"}, actor="analyst.user")
+    check(f"record() refuses the analyst on {key} -> 403 naming workflow-advance",
+          st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+check("...and RATING / APPROVAL were left untouched",
+      stage_of(OREF, "RATING")["status"] == "IN_PROGRESS" and stage_of(OREF, "APPROVAL")["status"] == "PENDING",
+      f"{stage_of(OREF, 'RATING')['status']} {stage_of(OREF, 'APPROVAL')['status']}")
+
+# record(): the same door, and a COMPLIANCE-only actor is still refused on the very same stage.
+RREF2 = f"WF-ROUTEDREC-{SUF}"
+materialise(RREF2)
+walk_to(RREF2, "SPREAD_CONFIRM")
+for verb, path, body in (("advance", f"/workflow/api/workflow/instances/{RREF2}/advance",
+                          {"stageKey": "SPREAD_CONFIRM", "note": "compliance tries"}),
+                         ("record", f"/workflow/api/workflow/instances/{RREF2}/stages/SPREAD_CONFIRM/record",
+                          {"note": "compliance tries"})):
+    st, err = call("POST", path, body, actor="compliance.officer")
+    check(f"a COMPLIANCE-only actor (not in analyst.queue) is still 403 on {verb} SPREAD_CONFIRM,"
+          f" naming workflow-advance", st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+check("...and left SPREAD_CONFIRM untouched", stage_of(RREF2, "SPREAD_CONFIRM")["status"] == "IN_PROGRESS",
+      stage_of(RREF2, "SPREAD_CONFIRM")["status"])
+st, orec = call("POST", f"/workflow/api/workflow/instances/{RREF2}/stages/SPREAD_CONFIRM/record",
+                {"note": "spread confirmed"}, actor="analyst.user")
+check("the routed owner RECORDS SPREAD_CONFIRM (200)", st == 200, f"{st} {orec}")
+rconf = stage_of(RREF2, "SPREAD_CONFIRM")
+rev = stage_events(RREF2, "WORKFLOW_STAGE_RECORDED", "SPREAD_CONFIRM")
+check("...COMPLETE by the analyst (HUMAN), the trail stamped routedOwnerQueue=analyst.queue",
+      rconf["status"] == "COMPLETE" and rconf.get("completedBy") == "analyst.user"
+      and len(rev) == 1 and (rev[0].get("detail") or {}).get("routedOwnerQueue") == ROUTED_Q,
+      f"{rconf.get('status')} {[(e.get('actor'), e.get('detail')) for e in rev]}")
+
+# The skip refusal: with SPREADING still open, advancing SPREAD_CONFIRM would also retire it.
+SKREF = f"WF-ROUTEDSKIP-{SUF}"
+materialise(SKREF)
+walk_to(SKREF, "SPREADING")
+check("non-vacuity: SPREADING (humanGate=false) is open before SPREAD_CONFIRM",
+      stage_of(SKREF, "SPREADING")["status"] == "IN_PROGRESS" and stage_of(SKREF, "SPREADING").get("humanGate") is False,
+      stage_of(SKREF, "SPREADING")["status"])
+st, err = call("POST", f"/workflow/api/workflow/instances/{SKREF}/advance",
+               {"stageKey": "SPREAD_CONFIRM", "note": "analyst jumps ahead"}, actor="analyst.user")
+check("the routed owner is 403 when its advance would also SKIP an earlier open stage — naming the"
+      " routed-owner rule and the stage it would have closed",
+      st == 403 and "routed owner" in str(err) and "SPREADING" in str(err), f"{st} {err}")
+check("...and nothing moved: SPREADING open, SPREAD_CONFIRM pending, no advance event for it",
+      stage_of(SKREF, "SPREADING")["status"] == "IN_PROGRESS"
+      and stage_of(SKREF, "SPREAD_CONFIRM")["status"] == "PENDING"
+      and not stage_events(SKREF, "WORKFLOW_STAGE_ADVANCED", "SPREAD_CONFIRM"),
+      f"{stage_of(SKREF, 'SPREADING')['status']} {stage_of(SKREF, 'SPREAD_CONFIRM')['status']}")
+# BOTH DIRECTIONS: the refusal was the routed-owner rule, not the stage being unreachable — a
+# WORKFLOW_ADVANCE holder makes the very same advance (carrying SPREADING, as the engine always has).
+st, cadv = call("POST", f"/workflow/api/workflow/instances/{SKREF}/advance",
+                {"stageKey": "SPREAD_CONFIRM", "note": "credit officer routes it"}, actor="credit.officer")
+check("a WORKFLOW_ADVANCE holder makes the same advance (200), SPREADING carried SKIPPED",
+      st == 200 and stage_of(SKREF, "SPREADING")["status"] == "SKIPPED"
+      and stage_of(SKREF, "SPREAD_CONFIRM")["status"] == "COMPLETE", f"{st} {cadv}")
 
 
 print("== 5. The authoritative invariant: risk grade/pricing unchanged ==")

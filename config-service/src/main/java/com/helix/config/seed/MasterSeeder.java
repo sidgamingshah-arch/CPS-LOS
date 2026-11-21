@@ -426,6 +426,51 @@ public class MasterSeeder implements CommandLineRunner {
 
         // ---- CAD / documentation masters ----
         seedShipped("CHECKLIST_MASTER", "CORP_TERM_LOAN_SECURED", null, map("items", List.of("Sanction letter", "Facility agreement", "Mortgage deed", "Board resolution", "Insurance assignment")));
+        // CAD checklist BY PRODUCT × SECURITY (decision-service CadService.resolveChecklist). Keys are
+        // '<FACILITY_TYPE>:<SECURITY_TYPE>', '<FACILITY_TYPE>:*' or '*:<SECURITY_TYPE>' — most specific
+        // wins, the facility type resolved LITERAL_THEN_CANONICAL (FACILITY_MASTER keys above), the
+        // security type the deal's collateral type, 'NONE' when the facility has no collateral at all.
+        // No key carries the substring 'SECURED': CORP_TERM_LOAN_SECURED stays the LEGACY record the
+        // resolver names exactly, and e2e_cam_packs_* pin it as the only 'SECURED' key. The content is
+        // ILLUSTRATIVE (a bank authors its own documentation standard through maker-checker); CAD_BASE
+        // carries the product-agnostic documents every case starts with, so no resolution can open an
+        // empty case.
+        seedShipped("CHECKLIST_MASTER", "CAD_BASE", null, map(
+                "items", List.of("Sanction letter", "Facility agreement", "Board resolution"),
+                "description", "Product-agnostic base documents carried by every CAD case, before any"
+                        + " product x security items"));
+        seedShipped("CHECKLIST_MASTER", "TERM_LOAN:PROPERTY", null, map(
+                "items", List.of("Mortgage / MOE deed (memorandum of deposit of title deeds)",
+                        "Title search report and legal opinion on title",
+                        "Valuation report on the mortgaged property",
+                        "CERSAI registration of the mortgage",
+                        "Insurance assignment (bank noted as loss payee)"),
+                "facilityTypes", List.of("TERM_LOAN"), "securityTypes", List.of("PROPERTY"),
+                "illustrative", true));
+        for (String wcType : List.of("WORKING_CAPITAL", "CASH_CREDIT")) {
+            seedShipped("CHECKLIST_MASTER", wcType + ":RECEIVABLES", null, map(
+                    "items", List.of("Deed of hypothecation over receivables / book debts",
+                            "Stock and book-debt statement (drawing-power basis)",
+                            "ROC charge filing (Form CHG-1)"),
+                    "facilityTypes", List.of(wcType), "securityTypes", List.of("RECEIVABLES"),
+                    "illustrative", true));
+        }
+        seedShipped("CHECKLIST_MASTER", "*:CASH", null, map(
+                "items", List.of("Lien letter on the deposit (lien marked in the bank's favour)"),
+                "facilityTypes", List.of("*"), "securityTypes", List.of("CASH"),
+                "illustrative", true));
+        seedShipped("CHECKLIST_MASTER", "*:NONE", null, map(
+                "items", List.of(),
+                "facilityTypes", List.of("*"), "securityTypes", List.of("NONE"),
+                "description", "No collateral: no security documents — the case carries the CAD_BASE"
+                        + " documents only",
+                "illustrative", true));
+        for (String nfType : List.of("BANK_GUARANTEE", "LETTER_OF_CREDIT")) {
+            seedShipped("CHECKLIST_MASTER", nfType + ":*", null, map(
+                    "items", List.of("Counter-indemnity from the applicant"),
+                    "facilityTypes", List.of(nfType), "securityTypes", List.of("*"),
+                    "illustrative", true));
+        }
         // DOC_TEMPLATE_MASTER — the existing clause keys + order are preserved; richer clause keys
         // are APPENDED (each has a render case in DocGenService.renderTemplateClause). Existing
         // e2e assertions (len>=5, membership of approved_facilities / conditions_precedent) hold.
@@ -652,12 +697,18 @@ public class MasterSeeder implements CommandLineRunner {
                     map("enabled", true, "description", cap.description()));
         }
 
-        // G7 — RBAC governance posture. Default FAIL-OPEN: on a directory cold-start outage the
-        // authority checks allow (humans must be able to work; name-equality SoD still applies).
-        // A regulator-cautious bank flips this to failClosed:true (maker-checker) to DENY on outage.
+        // G7 — RBAC governance posture. Default FAIL-CLOSED (REVIEW-ASSESSMENT (i)#6, P0-2a(1)): on
+        // a directory cold-start outage a role-gated write is DENIED rather than allowed, because a
+        // gate that opens whenever config-service is unreachable is not a gate. A bank that prefers
+        // availability flips this to failClosed:false through the governed maker-checker change on
+        // this master record — never by code. Absent-only seeding: an installation that already
+        // holds this record keeps it, so flipping a live install is that operator act, not a
+        // restart. ActorDirectory's cold-start property fallback (helix.rbac.fail-closed-default)
+        // defaults to the same fail-closed answer for the window before this record is readable.
         seedShipped("GOVERNANCE_POSTURE", "rbac", null,
-                map("failClosed", false,
-                        "description", "RBAC directory-outage posture: fail-open (allow) by default"));
+                map("failClosed", true,
+                        "description", "RBAC directory-outage posture: fail-closed (deny) by default;"
+                                + " fail-open only through a governed maker-checker change"));
 
         // ---- floating-rate benchmarks ----        // currentRate = the rate the next reset boundary will apply. history is for
         // back-testing/audit (decision-service reads from it when the schedule's
