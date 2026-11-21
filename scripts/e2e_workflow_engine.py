@@ -143,16 +143,20 @@ check("a stage-entry mirror WorkItem opened on the parallel stage's queue",
 
 
 print("== 3. Send-back guards: blank actor + forward target are rejected (fix #4) ==")
+# The named actor in §§3, 5 and 6 is credit.officer (CREDIT_OFFICER, seeded). It used to be
+# "credit.head", which the ACTOR_ROLE master does not seed: send-back and withdraw are now
+# WORKFLOW_ADVANCE-gated (e2e_workflow §13), so an absent principal would be refused 403 for its
+# ROLE — and the 400/409 the forward-target checks below assert would never be reached.
 # Blank X-Actor -> 403 regardless of target.
 st, err = call("POST", f"/workflow/api/workflow/instances/{APP1}/send-back", {"toStageKey": "START", "note": "x"})
 check("send-back with blank actor -> 403", st == 403, f"{st} {err}")
 # Forward target (FINALIZE sits after the current REVIEW_A) -> rejected.
 st, err = call("POST", f"/workflow/api/workflow/instances/{APP1}/send-back",
-               {"toStageKey": "FINALIZE", "note": "jump forward"}, actor="credit.head")
+               {"toStageKey": "FINALIZE", "note": "jump forward"}, actor="credit.officer")
 check("forward send-back (ahead of current) -> rejected", st in (400, 409), f"{st} {err}")
 # Same-ordinal target (the current stage itself) is not 'backwards' -> rejected.
 st, err = call("POST", f"/workflow/api/workflow/instances/{APP1}/send-back",
-               {"toStageKey": "REVIEW_A", "note": "same stage"}, actor="credit.head")
+               {"toStageKey": "REVIEW_A", "note": "same stage"}, actor="credit.officer")
 check("send-back to the current stage (not backwards) -> rejected", st in (400, 409), f"{st} {err}")
 by_key, inst = view(APP1)
 check("rejected send-backs left the instance untouched (still ACTIVE at REVIEW_A/B)",
@@ -180,7 +184,7 @@ check("advancing an already-SKIPPED sibling -> rejected", st in (400, 409), f"{s
 print("== 5. Backwards send-back re-enters the stage + REOPENS a fresh mirror (fix #7) ==")
 before = len(stage_mirrors(APP1, "REVIEW_A"))
 st, sb = call("POST", f"/workflow/api/workflow/instances/{APP1}/send-back",
-              {"toStageKey": "REVIEW_A", "note": "rework the review"}, actor="credit.head")
+              {"toStageKey": "REVIEW_A", "note": "rework the review"}, actor="credit.officer")
 sb = must(st, sb, "backwards send-back")
 by_key, inst = view(APP1)
 check("send-back re-armed REVIEW_A to IN_PROGRESS and reset downstream to PENDING",
@@ -198,7 +202,7 @@ st, _ = call("POST", "/workflow/api/workflow/instances",
 must(st, _, "materialise APP2")
 st, err = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "no actor"})
 check("withdraw with blank actor -> 403", st == 403, f"{st} {err}")
-st, wd = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="credit.head")
+st, wd = call("POST", f"/workflow/api/workflow/instances/{APP2}/withdraw", {"note": "abandon"}, actor="credit.officer")
 wd = must(st, wd, "withdraw with actor")
 check("withdraw with a named actor terminates the instance", wd["status"] == "WITHDRAWN", f"{wd.get('status')}")
 

@@ -61,6 +61,11 @@ management:
 helix:
   config-service:
     base-url: ${CONFIG_SERVICE_URL:http://localhost:8081}
+  # Read-only: who made an application's spread, consulted only when a stage's ROUTED OWNER (not a
+  # workflow-advance holder) would close SPREAD_CONFIRM — the door never admits the spread's maker as
+  # "a second human" (WorkflowEngine.requireRoutedOwnerIsNotMaker). Unreachable -> that door is a 502.
+  origination-service:
+    base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow:
     sla-sweep-cron: "0 */5 * * * *"   # every 5 minutes
     auto-movement:

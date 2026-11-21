@@ -119,8 +119,10 @@ public class WorkflowController {
         //
         // Role-gated exactly like advance() (WorkflowEngine.requireMayAdvance): a WORKFLOW_ADVANCE
         // holder, or the stage's ROUTED OWNER on that stage alone (its queueKey's ASSIGNMENT_POOL —
-        // e.g. the analyst on SPREAD_CONFIRM). This comment used to say record() was NOT gated; the
-        // engine has gated it since the record()/advance() twin was closed.
+        // e.g. the analyst on SPREAD_CONFIRM), and the routed owner only while the stage is the
+        // IN_PROGRESS cursor and, on a humanGate stage, never as the maker of what it checks. This
+        // comment used to say record() was NOT gated; the engine has gated it since the
+        // record()/advance() twin was closed.
         String note = body == null ? null : body.note();
         actorTypes.rejectUnprovenClaim(body == null ? null : body.actorType(), actor);
         return engine.record(applicationReference, stageKey, note, actor);

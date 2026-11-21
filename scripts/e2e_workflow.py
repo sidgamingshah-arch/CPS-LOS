@@ -24,7 +24,12 @@ AI-agent or SYSTEM principal is governed by autonomy, not by a human operational
 closing the over-permissive direction has not opened an over-RESTRICTIVE one — and §4b(e) the
 ROUTED-OWNER door: the stage's routed owner (its queueKey's ASSIGNMENT_POOL — analyst.user on
 SPREAD_CONFIRM) may advance or record THAT stage (routedOwnerQueue on the trail), is still refused
-on every other stage, and is refused when its advance would also skip an earlier open stage.
+on every other stage, and is refused when its advance would also skip an earlier open stage — and
+only while the stage is the IN_PROGRESS cursor (no out-of-order record of a PENDING stage) and never
+as the MAKER of the spread SPREAD_CONFIRM checks (origination's latest spread version author).
+
+Fourth invariant (§13): block / unblock / send-back / withdraw carry the same WORKFLOW_ADVANCE gate,
+and a terminal (WITHDRAWN) lifecycle is neither sent back to life nor recorded on.
 """
 import json
 import sys
@@ -75,7 +80,7 @@ def must(st, b, label, status=200):
 # Drive a fresh deal far enough that the lifecycle has rating + pricing,
 # so we can snapshot the authoritative figures and prove the workflow
 # overlay never touches them.
-def fresh_deal_with_pricing(suffix):
+def new_application(suffix):
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Workflow E2E {suffix} Ltd", "legalForm": "PUBLIC_LTD",
         "registrationNo": f"WFE2E{suffix}", "jurisdiction": "IN-RBI",
@@ -93,8 +98,12 @@ def fresh_deal_with_pricing(suffix):
         "collateralType": "PROPERTY", "collateralValue": 300_000_000,
         "secured": True}, actor="rm.user")
     app = must(st, app, "app")
-    ref = app["reference"]
-    # Spread to get ratios — mirror the shape e2e_smoke uses (lines map, not cells list).
+    return app["reference"]
+
+
+def post_spread(ref, suffix, maker):
+    # Spread to get ratios — mirror the shape e2e_smoke uses (lines map, not cells list). `maker` is
+    # the X-Actor that ENTERS it — origination records it as the spread version's author (its maker).
     def line(v):
         return {"value": v, "sourceDocument": f"workflow_e2e_{suffix}.pdf",
                 "sourcePage": "P1", "coordinates": "tbl1", "confidence": 0.95}
@@ -112,8 +121,13 @@ def fresh_deal_with_pricing(suffix):
     st, _ = call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         per("FY2024", 5e9, 3.2e9, 0.9e9, 0.15e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9, 2.8e9, 0.7e9),
         per("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.16e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9, 1.25e9, 2.5e9, 0.6e9),
-    ]}, actor="analyst.user")
+    ]}, actor=maker)
     must(st, _, "spread")
+
+
+def fresh_deal_with_pricing(suffix):
+    ref = new_application(suffix)
+    post_spread(ref, suffix, "analyst.user")
     call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
@@ -434,9 +448,14 @@ check("...for the human-gate reason, NOT the role gate (the two guards stay dist
 # seeded humanGate stage: both packs route SPREAD_CONFIRM ("Analyst confirms canonical spread") into
 # analyst.queue, whose only member is analyst.user — an ANALYST, outside WORKFLOW_ADVANCE — so the
 # stage's own owner was 403'd on it. A directory-known HUMAN whose stage's queue pool routes to it is
-# now admitted on THAT stage only: still refused everywhere else, and refused when completing its stage
-# would also close an earlier one (that is routing the deal, the workflow-advance act).
+# now admitted on THAT stage only: still refused everywhere else, refused when completing its stage
+# would also close an earlier one (that is routing the deal, the workflow-advance act), refused unless
+# the stage is the IN_PROGRESS cursor, and — SPREAD_CONFIRM being "a second human confirmed the
+# spread" — refused as the MAKER of that spread. The deals below are REAL applications with a spread,
+# because the engine now reads who made it from origination-service.
 ROUTED_Q = "analyst.queue"
+# The second human: spreads the analyst is admitted to confirm are ENTERED by a different maker.
+OTHER_MAKER = "analyst.bot"     # seeded ACTOR_ROLE, ANALYST; posting a spread needs no role
 
 
 def walk_to(ref, upto):
@@ -453,18 +472,33 @@ def stage_events(ref, event_type, stage_key):
             and (e.get("detail") or {}).get("stageKey") == stage_key]
 
 
-OREF = f"WF-ROUTED-{SUF}"
-materialise(OREF)
+def spread_deal(suffix, maker):
+    """A real application whose spread `maker` entered; its workflow instance (materialised by
+    origination on application create — the call below is idempotent) sits at INTAKE."""
+    dref = new_application(suffix)
+    post_spread(dref, suffix, maker)
+    materialise(dref)
+    return dref
+
+
+def latest_spread_maker(dref):
+    vs = must(*call("GET", f"/origination/api/applications/{dref}/spread/versions"), f"spread versions of {dref}")
+    return vs[-1].get("createdBy") if vs else None
+
+
+OREF = spread_deal("ROUTED", OTHER_MAKER)
 walk_to(OREF, "SPREAD_CONFIRM")
 oconf = stage_of(OREF, "SPREAD_CONFIRM")
 check("non-vacuity: SPREAD_CONFIRM is humanGate, routed to analyst.queue, and the cursor stage with"
-      " nothing earlier open",
+      " nothing earlier open — on a spread the analyst did NOT enter",
       oconf.get("humanGate") is True and oconf.get("queueKey") == ROUTED_Q and oconf["status"] == "IN_PROGRESS"
-      and all(stage_of(OREF, k)["status"] == "COMPLETE" for k in ("INTAKE", "KYC_CDD", "SPREADING")),
-      f"gate={oconf.get('humanGate')} q={oconf.get('queueKey')} {oconf.get('status')}")
+      and all(stage_of(OREF, k)["status"] == "COMPLETE" for k in ("INTAKE", "KYC_CDD", "SPREADING"))
+      and latest_spread_maker(OREF) == OTHER_MAKER,
+      f"gate={oconf.get('humanGate')} q={oconf.get('queueKey')} {oconf.get('status')} maker={latest_spread_maker(OREF)}")
 st, oadv = call("POST", f"/workflow/api/workflow/instances/{OREF}/advance",
                 {"stageKey": "SPREAD_CONFIRM", "note": "spread confirmed by the analyst"}, actor="analyst.user")
-check("analyst.user — the stage's ROUTED OWNER — advances SPREAD_CONFIRM (200)", st == 200, f"{st} {oadv}")
+check("analyst.user — the stage's ROUTED OWNER, not the spread's maker — advances SPREAD_CONFIRM (200)",
+      st == 200, f"{st} {oadv}")
 oconf = stage_of(OREF, "SPREAD_CONFIRM")
 check("...the stage is COMPLETE, by the analyst, stamped HUMAN",
       oconf["status"] == "COMPLETE" and oconf.get("completedBy") == "analyst.user"
@@ -496,8 +530,7 @@ check("...and RATING / APPROVAL were left untouched",
       f"{stage_of(OREF, 'RATING')['status']} {stage_of(OREF, 'APPROVAL')['status']}")
 
 # record(): the same door, and a COMPLIANCE-only actor is still refused on the very same stage.
-RREF2 = f"WF-ROUTEDREC-{SUF}"
-materialise(RREF2)
+RREF2 = spread_deal("ROUTEDREC", OTHER_MAKER)
 walk_to(RREF2, "SPREAD_CONFIRM")
 for verb, path, body in (("advance", f"/workflow/api/workflow/instances/{RREF2}/advance",
                           {"stageKey": "SPREAD_CONFIRM", "note": "compliance tries"}),
@@ -518,7 +551,8 @@ check("...COMPLETE by the analyst (HUMAN), the trail stamped routedOwnerQueue=an
       and len(rev) == 1 and (rev[0].get("detail") or {}).get("routedOwnerQueue") == ROUTED_Q,
       f"{rconf.get('status')} {[(e.get('actor'), e.get('detail')) for e in rev]}")
 
-# The skip refusal: with SPREADING still open, advancing SPREAD_CONFIRM would also retire it.
+# The skip refusal: with SPREADING still open, advancing SPREAD_CONFIRM would close it out of order and
+# also retire SPREADING. (A bare instance is enough here: the refusal comes before any spread is read.)
 SKREF = f"WF-ROUTEDSKIP-{SUF}"
 materialise(SKREF)
 walk_to(SKREF, "SPREADING")
@@ -527,8 +561,8 @@ check("non-vacuity: SPREADING (humanGate=false) is open before SPREAD_CONFIRM",
       stage_of(SKREF, "SPREADING")["status"])
 st, err = call("POST", f"/workflow/api/workflow/instances/{SKREF}/advance",
                {"stageKey": "SPREAD_CONFIRM", "note": "analyst jumps ahead"}, actor="analyst.user")
-check("the routed owner is 403 when its advance would also SKIP an earlier open stage — naming the"
-      " routed-owner rule and the stage it would have closed",
+check("the routed owner is 403 when it would advance its stage ahead of the lifecycle — naming the"
+      " routed-owner rule and the open stage the lifecycle is at",
       st == 403 and "routed owner" in str(err) and "SPREADING" in str(err), f"{st} {err}")
 check("...and nothing moved: SPREADING open, SPREAD_CONFIRM pending, no advance event for it",
       stage_of(SKREF, "SPREADING")["status"] == "IN_PROGRESS"
@@ -542,6 +576,86 @@ st, cadv = call("POST", f"/workflow/api/workflow/instances/{SKREF}/advance",
 check("a WORKFLOW_ADVANCE holder makes the same advance (200), SPREADING carried SKIPPED",
       st == 200 and stage_of(SKREF, "SPREADING")["status"] == "SKIPPED"
       and stage_of(SKREF, "SPREAD_CONFIRM")["status"] == "COMPLETE", f"{st} {cadv}")
+
+# ---- (e4) THE MAKER IS NOT THE SECOND HUMAN. analyst.queue's member is also the platform's default
+# spread maker. The door used to admit analyst.user to SPREAD_CONFIRM on a spread analyst.user entered —
+# 200, stage COMPLETE "by analyst.user HUMAN" — while origination's own confirm refused that very act
+# ("maker must differ from checker") and left the spread unconfirmed.
+MREF = spread_deal("ROUTEDMAKER", "analyst.user")
+walk_to(MREF, "SPREAD_CONFIRM")
+check("non-vacuity: analyst.user ENTERED the latest spread version, and SPREAD_CONFIRM is the IN_PROGRESS"
+      " cursor with nothing earlier open (so neither the ordering nor the live-stage rule can refuse)",
+      latest_spread_maker(MREF) == "analyst.user" and stage_of(MREF, "SPREAD_CONFIRM")["status"] == "IN_PROGRESS"
+      and all(stage_of(MREF, k)["status"] == "COMPLETE" for k in ("INTAKE", "KYC_CDD", "SPREADING")),
+      f"maker={latest_spread_maker(MREF)} {stage_of(MREF, 'SPREAD_CONFIRM')['status']}")
+for verb, path, body in (("advance", f"/workflow/api/workflow/instances/{MREF}/advance",
+                          {"stageKey": "SPREAD_CONFIRM", "note": "maker confirms own spread"}),
+                         ("record", f"/workflow/api/workflow/instances/{MREF}/stages/SPREAD_CONFIRM/record",
+                          {"note": "maker confirms own spread"})):
+    st, err = call("POST", path, body, actor="analyst.user")
+    check(f"the spread's MAKER cannot {verb} SPREAD_CONFIRM through the routed-owner door -> 403"
+          f" naming maker != checker (was: 200)",
+          st == 403 and "maker must differ from checker" in str(err) and "routed owner" in str(err), f"{st} {err}")
+check("...SPREAD_CONFIRM is still IN_PROGRESS, never closed, and no advance / record event reached the trail",
+      stage_of(MREF, "SPREAD_CONFIRM")["status"] == "IN_PROGRESS"
+      and stage_of(MREF, "SPREAD_CONFIRM").get("completedBy") is None
+      and not stage_events(MREF, "WORKFLOW_STAGE_ADVANCED", "SPREAD_CONFIRM")
+      and not stage_events(MREF, "WORKFLOW_STAGE_RECORDED", "SPREAD_CONFIRM"),
+      f"{stage_of(MREF, 'SPREAD_CONFIRM')['status']} {stage_of(MREF, 'SPREAD_CONFIRM').get('completedBy')}")
+# The domain gives the same answer for the same act — the engine no longer contradicts it. (Refused, so
+# nothing is written.)
+st, dom = call("POST", f"/origination/api/applications/{MREF}/spread/confirm", actor="analyst.user")
+check("...and origination refuses the same principal the same act (403 maker != checker): the two agree",
+      st == 403 and "maker must differ from checker" in str(dom), f"{st} {dom}")
+# BOTH DIRECTIONS for the maker rule is (e) above: the SAME principal, the SAME stage, a spread entered
+# by somebody else -> 200.
+
+# ---- (e5) NO OUT-OF-ORDER CLOSE BY THE ROUTED OWNER. record() skips the ordering guard and applied the
+# routed-owner limits only when the stage WAS the cursor, so analyst.user recorded SPREAD_CONFIRM
+# COMPLETE with the cursor at INTAKE; the lifecycle later went SPREADING -> RATING, the gate never
+# entered. The spread here is someone else's, so the maker rule cannot be what refuses.
+XREF = spread_deal("ROUTEDOOO", OTHER_MAKER)
+xv = must(*call("GET", f"/workflow/api/workflow/instances/{XREF}"), f"view {XREF}")
+check("non-vacuity: the cursor is INTAKE, SPREAD_CONFIRM is PENDING, and its spread was entered by"
+      " somebody other than the analyst",
+      xv["instance"]["currentStageKey"] == "INTAKE" and stage_of(XREF, "SPREAD_CONFIRM")["status"] == "PENDING"
+      and latest_spread_maker(XREF) == OTHER_MAKER,
+      f"{xv['instance'].get('currentStageKey')} {stage_of(XREF, 'SPREAD_CONFIRM')['status']} {latest_spread_maker(XREF)}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{XREF}/stages/SPREAD_CONFIRM/record",
+               {"note": "analyst records ahead of the lifecycle"}, actor="analyst.user")
+check("the routed owner cannot RECORD its stage while the cursor is at INTAKE -> 403 naming the"
+      " routed-owner rule and where the lifecycle is (was: 200, stage COMPLETE)",
+      st == 403 and "routed owner" in str(err) and "INTAKE" in str(err), f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{XREF}/advance",
+               {"stageKey": "SPREAD_CONFIRM", "note": "analyst advances ahead"}, actor="analyst.user")
+check("...nor ADVANCE it (refused: the ordering guard or the live-stage rule)", st in (403, 409), f"{st} {err}")
+check("...SPREAD_CONFIRM stays PENDING, the cursor at INTAKE, and no record event reached the trail",
+      stage_of(XREF, "SPREAD_CONFIRM")["status"] == "PENDING"
+      and must(*call("GET", f"/workflow/api/workflow/instances/{XREF}"), "view")["instance"]["currentStageKey"] == "INTAKE"
+      and not stage_events(XREF, "WORKFLOW_STAGE_RECORDED", "SPREAD_CONFIRM"),
+      f"{stage_of(XREF, 'SPREAD_CONFIRM')['status']}")
+# BOTH DIRECTIONS on the SAME deal: once the lifecycle reaches the gate, the same record lands.
+walk_to(XREF, "SPREAD_CONFIRM")
+st, xrec = call("POST", f"/workflow/api/workflow/instances/{XREF}/stages/SPREAD_CONFIRM/record",
+                {"note": "spread confirmed at the gate"}, actor="analyst.user")
+xconf = stage_of(XREF, "SPREAD_CONFIRM")
+check("once SPREAD_CONFIRM is the IN_PROGRESS cursor the same record succeeds (200) — the gate was"
+      " ENTERED before it closed",
+      st == 200 and xconf["status"] == "COMPLETE" and xconf.get("completedBy") == "analyst.user"
+      and xconf.get("enteredAt") is not None, f"{st} {xconf.get('status')} {xconf.get('enteredAt')}")
+
+# ---- (e6) NOTHING TO CONFIRM. With no application behind the instance there is no spread, so the
+# routed owner has no "second human" act to perform (a WORKFLOW_ADVANCE holder is not maker-checked by
+# the engine; the release of figures is origination's own confirm).
+NREF = f"WF-ROUTEDNOSPREAD-{SUF}"
+materialise(NREF)
+walk_to(NREF, "SPREAD_CONFIRM")
+st, err = call("POST", f"/workflow/api/workflow/instances/{NREF}/advance",
+               {"stageKey": "SPREAD_CONFIRM", "note": "confirm what?"}, actor="analyst.user")
+check("the routed owner cannot close SPREAD_CONFIRM when origination holds no spread -> 409 nothing to confirm",
+      st == 409 and "Nothing to confirm" in str(err), f"{st} {err}")
+check("...and SPREAD_CONFIRM is untouched (IN_PROGRESS)", stage_of(NREF, "SPREAD_CONFIRM")["status"] == "IN_PROGRESS",
+      stage_of(NREF, "SPREAD_CONFIRM")["status"])
 
 
 print("== 5. The authoritative invariant: risk grade/pricing unchanged ==")
@@ -563,13 +677,15 @@ ref2 = fresh_deal_with_pricing("BLK")
 call("POST", "/workflow/api/workflow/instances",
      {"applicationReference": ref2, "jurisdiction": "IN-RBI",
       "segment": "MID_CORPORATE"}, actor="rm.user")
+# cad.maker (CAD_OPS), not "cad.ops": block / unblock are WORKFLOW_ADVANCE-gated (§13), and the
+# ACTOR_ROLE master seeds no "cad.ops" — it resolved to an EMPTY role set and is now refused.
 st, blk = call("POST", f"/workflow/api/workflow/instances/{ref2}/stages/KYC_CDD/block",
-               {"reason": "Awaiting UBO docs"}, actor="cad.ops")
+               {"reason": "Awaiting UBO docs"}, actor="cad.maker")
 check("block sets status=BLOCKED with reason",
       st == 200 and blk["status"] == "BLOCKED" and blk["blockedReason"] == "Awaiting UBO docs",
       f"{st} {blk.get('status')}")
 st, unblk = call("POST", f"/workflow/api/workflow/instances/{ref2}/stages/KYC_CDD/unblock",
-                 None, actor="cad.ops")
+                 None, actor="cad.maker")
 check("unblock clears BLOCKED status",
       st == 200 and unblk["status"] in ("PENDING", "IN_PROGRESS"),
       f"{st} {unblk.get('status')}")
@@ -729,11 +845,11 @@ check("the block stamp agrees with that row instead of naming 'system' as a huma
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in bev]))
 # Control arm: a named human unblocking is still a named-human act.
 st, unb = call("POST", f"/workflow/api/workflow/instances/{BREF}/stages/KYC_CDD/unblock",
-               None, actor="cad.ops")
+               None, actor="cad.maker")
 must(st, unb, "unblock as a named human")
 uev = [e for e in wf_audit(BREF) if e["eventType"] == "WORKFLOW_STAGE_UNBLOCKED"]
 check("a named human's unblock is still stamped HUMAN and names them",
-      len(uev) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "cad.ops" for e in uev),
+      len(uev) >= 1 and all(e["actorType"] == "HUMAN" and e["actor"] == "cad.maker" for e in uev),
       str([(e.get("actor"), e.get("actorType")) for e in uev]))
 # send-back wrote actorType "HUMAN" onto the row unconditionally — for a system principal too.
 st, sb = call("POST", f"/workflow/api/workflow/instances/{BREF}/send-back",
@@ -760,6 +876,91 @@ check("a system principal's withdraw is stamped SYSTEM/engine, not as a human",
       and all(e["actorType"] == "SYSTEM" and e["actor"] == "engine"
               and e["detail"].get("principal") == "system.ops-sweep" for e in wev),
       str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in wev]))
+
+
+print("== 13. block / unblock / send-back / withdraw are WORKFLOW_ADVANCE acts — and a terminal lifecycle stays terminal ==")
+# §4b gates advance() and record(). The four paths here moved the same deal and asked NOBODY: a
+# COMPLIANCE-only officer or a name the directory does not hold — each 403 on advance, naming
+# workflow-advance — could withdraw the deal (200, stamped HUMAN), block its approval gate, and send a
+# WITHDRAWN lifecycle back, which set it ACTIVE again at the target stage (a resurrection). They also
+# never asked the directory, so an outage changed nothing for them. §12 above pins the deliberate
+# boundary in the other direction: a system.* principal is governed by autonomy, not by a human role,
+# and still blocks / sends back / withdraws (200) — so these refusals are the ROLE gate, not dead routes.
+LREF = f"WF-LIFEGATE-{SUF}"
+materialise(LREF)
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/advance",
+           {"stageKey": "INTAKE", "note": "intake done"}, actor="rm.user"), "advance INTAKE on the lifecycle-gate instance")
+lk = stage_of(LREF, "KYC_CDD")
+check("non-vacuity: the instance is ACTIVE at KYC_CDD (IN_PROGRESS) with INTAKE behind it, so a"
+      " send-back to INTAKE is a legal target and only the role gate can refuse it",
+      lk["status"] == "IN_PROGRESS" and stage_of(LREF, "INTAKE")["status"] == "COMPLETE",
+      f"{lk.get('status')} {stage_of(LREF, 'INTAKE').get('status')}")
+UNROLED = f"nobody.unroled.{SUF}"
+for who, why in (("compliance.officer", "second line of defence (COMPLIANCE)"),
+                 (UNROLED, "absent from a healthy ACTOR_ROLE directory")):
+    for verb, path, body in (
+            ("withdraw", f"/workflow/api/workflow/instances/{LREF}/withdraw", {"note": "end it"}),
+            ("send-back", f"/workflow/api/workflow/instances/{LREF}/send-back",
+             {"toStageKey": "INTAKE", "note": "rewind it"}),
+            ("block", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/block", {"reason": "pause it"})):
+        st, err = call("POST", path, body, actor=who)
+        check(f"{who} cannot {verb} a deal — {why} -> 403 naming workflow-advance",
+              st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+# unblock: a WORKFLOW_ADVANCE holder blocks first, so the refused unblocks have something to act on.
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/block",
+           {"reason": "awaiting UBO docs"}, actor="credit.ops"), "block KYC_CDD as a WORKFLOW_ADVANCE holder")
+for who in ("compliance.officer", UNROLED):
+    st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None, actor=who)
+    check(f"{who} cannot unblock the stage -> 403 naming workflow-advance",
+          st == 403 and "workflow-advance" in str(err), f"{st} {err}")
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None)
+check("a blank X-Actor cannot unblock either -> 403 (a blank principal is not an identity)",
+      st == 403, f"{st} {err}")
+check("...KYC_CDD is still BLOCKED by the holder's reason — no refused unblock moved it",
+      stage_of(LREF, "KYC_CDD")["status"] == "BLOCKED"
+      and stage_of(LREF, "KYC_CDD").get("blockedReason") == "awaiting UBO docs",
+      f"{stage_of(LREF, 'KYC_CDD').get('status')} {stage_of(LREF, 'KYC_CDD').get('blockedReason')}")
+must(*call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/unblock", None, actor="credit.ops"),
+     "unblock KYC_CDD as a WORKFLOW_ADVANCE holder")
+lv = must(*call("GET", f"/workflow/api/workflow/instances/{LREF}"), "view the lifecycle-gate instance")
+check("every refusal left the lifecycle untouched: ACTIVE, cursor KYC_CDD, KYC_CDD IN_PROGRESS",
+      lv["instance"]["status"] == "ACTIVE" and lv["instance"]["currentStageKey"] == "KYC_CDD"
+      and stage_of(LREF, "KYC_CDD")["status"] == "IN_PROGRESS",
+      f"{lv['instance'].get('status')} {lv['instance'].get('currentStageKey')} {stage_of(LREF, 'KYC_CDD').get('status')}")
+refused_actors = {"compliance.officer", UNROLED}
+check("no refused act reached the transition rows (only the holder's BLOCKED / UNBLOCKED did)",
+      not [t for t in lv["transitions"] if t.get("actor") in refused_actors]
+      and [t["actor"] for t in lv["transitions"] if t["kind"] in ("BLOCKED", "UNBLOCKED")] == ["credit.ops", "credit.ops"],
+      str([(t.get("kind"), t.get("actor")) for t in lv["transitions"]]))
+check("...nor the append-only audit trail",
+      not [e for e in wf_audit(LREF) if e.get("actor") in refused_actors
+           or (e.get("detail") or {}).get("principal") in refused_actors],
+      str([(e.get("eventType"), e.get("actor")) for e in wf_audit(LREF)]))
+# BOTH DIRECTIONS: the same withdraw, by a principal the directory permits, ends the deal.
+st, lwd = call("POST", f"/workflow/api/workflow/instances/{LREF}/withdraw",
+               {"note": "deal pulled"}, actor="credit.ops")
+lwd = must(st, lwd, "withdraw as a WORKFLOW_ADVANCE holder")
+check("a WORKFLOW_ADVANCE holder withdraws the deal the two refused principals could not (200, WITHDRAWN)",
+      lwd["status"] == "WITHDRAWN", f"{lwd.get('status')}")
+# THE RESURRECTION. A send-back on a terminal instance used to set it ACTIVE again at the target.
+# The actor is a WORKFLOW_ADVANCE holder, so only the instance-status guard can refuse this.
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/send-back",
+               {"toStageKey": "INTAKE", "note": "bring it back"}, actor="credit.ops")
+check("send-back on a WITHDRAWN instance -> 409 (was: 200, status ACTIVE, cursor at the target)",
+      st == 409 and "WITHDRAWN" in str(err), f"{st} {err}")
+# record() is the twin door: recording the cursor stage of a withdrawn deal walked its stages on and,
+# at the last one, set the instance COMPLETED — a withdrawal rewritten as a completion.
+st, err = call("POST", f"/workflow/api/workflow/instances/{LREF}/stages/KYC_CDD/record",
+               {"note": "assert it happened"}, actor="rm.user")
+check("record() on a WITHDRAWN instance -> 409 (a terminal lifecycle is not written to)",
+      st == 409 and "WITHDRAWN" in str(err), f"{st} {err}")
+lv2 = must(*call("GET", f"/workflow/api/workflow/instances/{LREF}"), "view after the refused resurrection")
+check("...the instance is still WITHDRAWN at KYC_CDD, KYC_CDD not completed, and no SENT_BACK row exists",
+      lv2["instance"]["status"] == "WITHDRAWN" and lv2["instance"]["currentStageKey"] == "KYC_CDD"
+      and stage_of(LREF, "KYC_CDD")["status"] != "COMPLETE"
+      and not [t for t in lv2["transitions"] if t["kind"] == "SENT_BACK"],
+      f"{lv2['instance'].get('status')} {lv2['instance'].get('currentStageKey')} "
+      f"{[t.get('kind') for t in lv2['transitions']]}")
 
 
 print(f"\n== workflow engine e2e: {PASS} passed, {FAIL} failed ==")
