@@ -108,7 +108,15 @@ self-approval.
 ## Expected engine outputs
 
 These are from `run_case.py` on the seeded demo stack. They are computed by the platform, not by the
-kit. With a live model, the extracted values come from the model. Once a human confirms the same
+kit.
+
+> **Not re-measured since the refute round** (`10f1bdf`, `6308e4b`, gate `20261121T062618`). The
+> DoA row still holds by the rule: one INR 150 Cr facility in the INR DOA_MATRIX is above the
+> ₹100 Cr CREDIT_COMMITTEE ceiling. Since `10f1bdf`, routing also adds the same counterparty's other
+> live decisions. A second `run_case.py` on the same stack reuses the counterparty by CIN, so its
+> routed exposure includes the first run's decision if that one is pending or approved. The tier is
+> BOARD_COMMITTEE either way, but `routedExposure` is not ₹150 Cr. Regenerate this table from a run
+> on a fresh data dir. With a live model, the extracted values come from the model. Once a human confirms the same
 spread, the figures below are identical, because the figure path is deterministic.
 
 | Figure | Value |
