@@ -2,6 +2,7 @@ package com.helix.common.notify;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.helix.common.web.HumanText;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,8 +103,8 @@ public class GraphMailTransport implements NotificationTransport {
                 ? resolver.emailsFor(n.getRecipients(), n.getRecipientRoles())
                 : NotificationContactResolver.directEmails(n.getRecipients());
         if (to.isEmpty()) {
-            return Result.failed(truncate("no email address resolved for recipients=" + n.getRecipients()
-                    + " roles=" + n.getRecipientRoles()));
+            return Result.failed(truncate("no email address resolved for recipients " + HumanText.list(n.getRecipients())
+                    + "; roles " + HumanText.list(n.getRecipientRoles())));
         }
         try {
             String token = fetchToken();

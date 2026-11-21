@@ -1,5 +1,6 @@
 package com.helix.common.notify;
 
+import com.helix.common.web.HumanText;
 import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,8 +62,8 @@ public class SmsTransport implements NotificationTransport {
                 ? resolver.phonesFor(n.getRecipients(), n.getRecipientRoles())
                 : NotificationContactResolver.directPhones(n.getRecipients());
         if (to.isEmpty()) {
-            return Result.failed(truncate("no phone number resolved for recipients=" + n.getRecipients()
-                    + " roles=" + n.getRecipientRoles()));
+            return Result.failed(truncate("no phone number resolved for recipients " + HumanText.list(n.getRecipients())
+                    + "; roles " + HumanText.list(n.getRecipientRoles())));
         }
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
