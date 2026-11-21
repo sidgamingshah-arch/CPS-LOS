@@ -2724,6 +2724,9 @@ export function humanizeKey(key: string): string {
     .filter(Boolean)
     .map((w) => {
       const lw = w.toLowerCase();
+      // "cap" is a ceiling in a policy payload ("caps", "cap: 2") far more often than the Credit Action
+      // Plan, so only an already-uppercase CAP token ("CAP_STATUS") reads as the acronym.
+      if (lw === "cap" && w !== "CAP") return lw;
       if (Object.prototype.hasOwnProperty.call(ACRONYMS, lw)) return ACRONYMS[lw];   // never "constructor" → a function
       if (/^[A-Z]+\d+[A-Z]*$/.test(w) && w.length <= 8) return w;        // FY2025, P1, Q3 stay codes
       const m = /^([a-z]{3,})(\d+)$/i.exec(w);                             // stage2 → stage 2
