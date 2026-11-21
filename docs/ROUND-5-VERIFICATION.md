@@ -103,10 +103,11 @@ Four read-only verifiers re-read the merged demo-truth round at `71fe839`. Each 
 its slice, using live requests against the running stack on `refute-` counterparties only:
 DoA / committee, posture / CAD / workflow, origination / decision truth, and risk / gateway /
 frontend. They returned **33 findings: 3 blockers, 16 majors and 14 minors.** Six fix units, one per
-service, closed **all 3 blockers and all 16 majors (19 fixes)**. Each fix is pinned by an assertion
-that fails on the old code. The 14 minors and one deferred half of a major are open, listed in
+service, closed **all 3 blockers and all 16 majors (19 fixes)**. Each fix unit reports an assertion that
+fails on the old code. This file did not re-run any suite against the old code; the gate below ran
+them green on the new code. The 14 minors and one deferred half of a major are open, listed in
 `docs/KNOWN-DEFECTS.md` → *Still open at `4b66b6a`*. The findings record is the workflow's output and
-is not committed; the dispositions below are checked against the commit messages and the diffs.
+is not committed; the dispositions below are checked against the commit messages and the suites each commit touches.
 
 Verdicts:
 

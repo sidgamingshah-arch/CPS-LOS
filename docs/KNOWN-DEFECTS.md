@@ -403,7 +403,7 @@ The same round closed four ROUND-5-VERIFICATION majors:
 
 Four read-only verifiers re-read the demo-truth slice at `71fe839` and tried to refute it. They
 reported 33 findings: 3 blockers, 16 majors and 14 minors. Six fix units closed **19, which is every
-blocker and every major**. Each fix ships with an e2e assertion. The 14 minors and one deferred half
+blocker and every major**. Each fix unit reports an e2e assertion that fails on the old code; the refute gate ran them green. The 14 minors and one deferred half
 are listed under *Still open*. The findings record is the workflow's output and was not committed;
 `docs/ROUND-5-VERIFICATION.md` § *Refute round* restates each finding with its fix.
 
