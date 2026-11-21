@@ -734,6 +734,67 @@ check("the contract states the policy, its one exception and the guards",
 check("a blocked GateButton names the action its reason blocks (row layout fix)",
       "data-action={action || undefined}" in ui, "GateButton lost data-action")
 
+print("\n== 4c. no raw JSON on the origination / monitoring screens (contract §8A) ==")
+# The page half of §8A for Document Intelligence, Counterparties, Financial Spreading, Monitoring,
+# Exports, Syndication, CAD and the API client's error messages. Each needle fails on the pre-fix
+# source: the old dump is gone AND its human replacement is present (a deleted column would pass a
+# bare "not in").
+di_src = FILES["pages/DocIntel.tsx"]
+cp_src = FILES["pages/Counterparties.tsx"]
+sp_src = FILES["pages/Spreading.tsx"]
+sc_src = read("pages/spread-confirm.ts")
+fx_src = read("pages/FinExtractPanel.tsx")
+mon_src = read("pages/Monitoring.tsx")
+exp_src = read("pages/Exports.tsx")
+syn_src = read("pages/Syndication.tsx")
+cdv_src = read("pages/CadDocVerification.tsx")
+cad_src = read("pages/Cad.tsx")
+api_src = read("api.ts")
+check("Doc Intel extraction values render through ValueView (keyPersons a table, directors chips), not String(f.value)",
+      "render: ([, f]) => String(f.value)" not in di_src and "<ValueView value={f.value}" in di_src
+      and "plainText(f.value, { full: true })" in di_src,
+      "DocIntel.tsx still prints String(f.value) — [object Object] for keyPersons")
+check("counterparty profile suggestions show a structured value as a ValueView table under the profile's label",
+      "{k}: {v.length > 40" not in cp_src and "<ValueView value={cellValue(cell)}" in cp_src
+      and "profileFieldLabel(k)" in cp_src,
+      "Counterparties.tsx still chips String(cellValue(cell)) under the raw key")
+check("spread lines format by their unit — a day count is not money ('Inventory days ₹0')",
+      '{fmt.money(shown, shownCcy)}</td>;' not in sp_src and "function lineUnit(" in sp_src
+      and "formatLine(shownLine, meta.unit" in sp_src and "_DAYS$" in sp_src,
+      "Spreading.tsx still formats every derived line with fmt.money")
+check("the Spread versions table states each version's status and checker (SPREAD_CONFIRMED)",
+      'header: "Confirmed by"' in sp_src and "versionStatus(x, latestVersion, a?.spreadConfirmed)" in sp_src
+      and '"SPREAD_CONFIRMED"' in sc_src and "confirmedBy" in sc_src,
+      "v1 (confirmed) and v2 (draft) still read identically")
+check("the FinExtract Run picker states status before a shortened file name (never clipped)",
+      "label: `#${r.id} · ${r.fileName} · ${r.status}`" not in fx_src and "runOptionLabel(r)" in fx_src
+      and "function shortFileName(" in fx_src,
+      "FinExtractPanel.tsx still labels a run '#id · <full file name> · STATUS'")
+check("the MER sweep toast is a sentence, not a raw key dump",
+      "Object.entries(r).map(([k, v]) => `${k} ${v}`)" not in mon_src and "marked overdue" in mon_src
+      and "function sweepSentence(" in mon_src,
+      "Monitoring.tsx still toasts 'markedOverdue 3 · markedEscalated 1'")
+check("export batches with no layout never JSON.stringify a record field; SYNDICATION has its layout",
+      "JSON.stringify(" not in exp_src and 'case "SYNDICATION":' in exp_src
+      and "<ValueView value={r[k]} compact" in exp_src and "Other fields (" in exp_src,
+      "Exports.tsx default column still stringifies objects / drops fields past 14")
+check("the participant feed download is labelled as JSON",
+      "Download participant feed (JSON)" in syn_src, "Syndication.tsx button does not say it downloads JSON")
+check("CAD document-verification extracted fields render through ValueView, not String(val)",
+      'String(val ?? "—")' not in cdv_src and "<ValueView key={k} value={val}" in cdv_src,
+      "CadDocVerification.tsx still prints String(val)")
+check("CAD's credit-proposal print says 'no proposal yet' in words instead of toasting the ApiError body",
+      "printing.print(printing.proposalHtml(c.applicationRef" not in cad_src
+      and "No credit proposal has been generated for this deal yet" in cad_src and "e?.status === 404" in cad_src,
+      "Cad.tsx still hands the raw print error to the toast")
+check("api.ts never puts a JSON body or HTML in an Error message",
+      "const data = text ? JSON.parse(text) : null;" not in api_src
+      and 'throw new Error(text || res.statusText || "Print render failed")' not in api_src
+      and "throw new Error((await res.text()) || res.statusText" not in api_src
+      and "export function errorMessageFrom(" in api_src
+      and "The server returned an unexpected response" in api_src,
+      "api.ts still JSON.parses an HTML body (Unexpected token '<') or throws the raw body")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
