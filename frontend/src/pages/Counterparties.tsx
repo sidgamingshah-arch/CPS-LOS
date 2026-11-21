@@ -933,7 +933,9 @@ function RationaleCell({ hit, onSaved }: { hit: any; onSaved: () => void }) {
 const PROFILE_FIELD_LABELS: Record<string, string> = Object.fromEntries(
   Object.values(PROFILE_POLICY_FIELDS).flat().map((f) => [f.key, f.label.replace(/\s*\(table\)\s*$/i, "")]),
 );
-const profileFieldLabel = (k: string) => PROFILE_FIELD_LABELS[k] ?? humanizeKey(k);
+/** Statutory identifiers humanizeKey does not know as acronyms ("cin" would read "Cin"). */
+const ID_LABELS: Record<string, string> = { cin: "CIN", gstin: "GSTIN", lei: "LEI", llpin: "LLPIN", uen: "UEN", trn: "TRN", vat: "VAT" };
+const profileFieldLabel = (k: string) => PROFILE_FIELD_LABELS[k] ?? ID_LABELS[k.toLowerCase()] ?? humanizeKey(k);
 /** A value that needs a block (an object, or a list holding objects) rather than an inline chip. */
 const isStructuredValue = (v: unknown) =>
   v != null && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x != null && typeof x === "object"));

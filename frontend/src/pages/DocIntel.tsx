@@ -34,6 +34,11 @@ import {
  *  synthetic placeholder, or a line parsed from text that records no page); sourceLine is the 1-based
  *  line of the extracted text the value was read from, when stated. */
 type FieldEntry = { value: unknown; confidence: number | null; sourcePage: number | null; sourceLine?: number | null; synthetic?: boolean };
+/** Statutory identifiers humanizeKey does not know as acronyms ("cin" would read "Cin"). */
+const ID_LABELS: Record<string, string> = {
+  cin: "CIN", gstin: "GSTIN", lei: "LEI", tan: "TAN", iec: "IEC", llpin: "LLPIN", uen: "UEN", trn: "TRN", vat: "VAT",
+};
+const fieldLabel = (k: string) => ID_LABELS[k] ?? ID_LABELS[k.toLowerCase()] ?? humanizeKey(k);
 /** The model tag of an extraction that is a placeholder, not a reading of the document (5.3.10). */
 const SYNTHETIC_MODEL = "doc-intel-synthetic";
 type DocExtraction = {
@@ -335,7 +340,7 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
   const fieldCols: Col<[string, FieldEntry]>[] = [
     // A humanised label ("Key persons"), the stored key in its title; the value through ValueView — a list
     // of names reads as chips, a list of person records (keyPersons) as a small table, never [object Object].
-    { key: "field", header: "Field", render: ([k]) => <span title={k}>{humanizeKey(k)}</span>, value: ([k]) => humanizeKey(k) },
+    { key: "field", header: "Field", render: ([k]) => <span title={k}>{fieldLabel(k)}</span>, value: ([k]) => fieldLabel(k) },
     { key: "value", header: "Value", render: ([k, f]) => <ValueView value={f.value} k={k} maxRows={8} />,
       value: ([, f]) => plainText(f.value, { full: true }) },
     // null = nothing was measured: "—", never a 0 % that reads as a low score.

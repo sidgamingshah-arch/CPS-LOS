@@ -35,11 +35,14 @@ function shortFileName(name: string, max = 26): string {
   const ext = dot > 0 && s.length - dot <= 6 ? s.slice(dot) : "";
   return `${s.slice(0, Math.max(4, max - ext.length - 1))}…${ext}`;
 }
-/** The Run picker's option: number · status · the spread version it drafted · the shortened file name. */
+/** The Run picker's option: number · status · the shortened file name (fits the field; status never clipped). */
 function runOptionLabel(r: any): string {
   const status = String(r?.status ?? "").replace(/_/g, " ");
-  const version = r?.spreadVersionNo != null ? ` · spread v${r.spreadVersionNo}` : "";
-  return `#${r?.id} · ${status}${version} · ${shortFileName(r?.fileName ?? "")}`;
+  return `#${r?.id} · ${status} · ${shortFileName(r?.fileName ?? "", 22)}`;
+}
+/** The selected run in full, as the field hint: number, file name and the spread version it drafted. */
+function runHint(r: any): string {
+  return `#${r?.id} · ${r?.fileName ?? "—"}${r?.spreadVersionNo != null ? ` · drafted spread v${r.spreadVersionNo}` : ""}`;
 }
 
 export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
@@ -207,9 +210,9 @@ export default function FinExtractPanel({ refId, onAdopted, onFallback }: {
           <Button disabled={files.length === 0 || !available || !enabled} busy={busy} onClick={send}>Send to FinExtract</Button>
         </div>
         {list.length > 1 && (
-          // A compact option (run · status · spread version · shortened file name) so the status is never
-          // clipped off the end of a long file name; the selected run's full file name is the hint.
-          <Field label="Run" hint={run ? `#${run.id} · ${run.fileName}` : undefined}>
+          // A compact option (run · status · shortened file name) so the status is never clipped off the
+          // end of a long file name; the selected run's full file name and spread version are the hint.
+          <Field label="Run" hint={run ? runHint(run) : undefined}>
             <Select value={String(run?.id ?? "")} onChange={(v) => { setSelected(Number(v)); setAdoptResult(null); setSource(null); }}
               options={list.map((r) => ({ code: String(r.id), label: runOptionLabel(r) }))} />
           </Field>
