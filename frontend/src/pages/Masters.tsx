@@ -4,10 +4,10 @@ import { routeForMaster, useApp } from "../app-context";
 import { screenMeta } from "../screens";
 import {
   AsyncState, Button, Card, DataTable, EntityPicker, Field, GateButton, NavLink, Notice, PageHeader, Panel,
-  PendingApprovals, Select, StatusChip, Tabs, useAction, useAsync, useFocus,
+  PendingApprovals, Select, StatusChip, Tabs, plainText, useAction, useAsync, useFocus,
 } from "../ui";
 import {
-  BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor,
+  BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor, shapeOf,
 } from "../config-forms";
 import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./CpMasterEditor";
 
@@ -18,9 +18,10 @@ import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./C
  * maker; the client pre-checks it so the reason is visible before anyone clicks.
  *
  * Schema-aware editing: common master types render a guided form (config-forms.tsx) with inline
- * validation, clone-from-active, a before/after diff and a mandatory change rationale on edits. The
- * raw-JSON escape hatch is always available. CP_MASTER has its own structured editor with the
- * validator's live analysis and the checker's finding view (CpMasterEditor.tsx).
+ * validation, clone-from-active, a before/after diff and a mandatory change rationale on edits; every
+ * other type opens in a form inferred from its active records (contract §8A — never raw JSON by
+ * default). The Advanced · raw JSON tab stays available. CP_MASTER has its own structured editor with
+ * the validator's live analysis and the checker's finding view (CpMasterEditor.tsx).
  */
 type MasterType = { key: string; label: string; family: string; linkOnly?: boolean };
 
@@ -127,7 +128,8 @@ function managedOn(type: string): { view: string; label: string; verb: string; o
   return { view: r.view, label: screenMeta(r.view)?.label ?? r.view, verb: "Managed on", opts: r.opts };
 }
 
-/** Never put a credential on screen, even encrypted (LLM_CONFIG apiKey / trustStorePassword …). */
+/** Never put a credential on screen — or in an export — even encrypted (LLM_CONFIG apiKey /
+ *  trustStorePassword …). Every read of a master payload (records list, CSV, diffs) goes through it. */
 const SECRET_KEY = /(api[-_]?key|password|secret|token|credential)/i;
 export function redactSecrets(v: any): any {
   if (Array.isArray(v)) return v.map(redactSecrets);
@@ -137,10 +139,11 @@ export function redactSecrets(v: any): any {
   return v;
 }
 
-/** Build & download a schema-derived CSV template for a master type. */
-function downloadTemplate(type: string) {
+/** Build & download a CSV template for a master type: one column per payload field — the schema's,
+ *  else the fields the active records carry (the bulk upload maps every other column to a payload key). */
+function downloadTemplate(type: string, fieldKeys: string[]) {
   const schema = schemaFor(type);
-  const headers = schema ? ["recordKey", "jurisdiction", ...schema.fields.map((f) => f.name)] : ["recordKey", "payload"];
+  const headers = ["recordKey", "jurisdiction", ...(schema ? schema.fields.map((f) => f.name) : fieldKeys)];
   const blob = new Blob([headers.join(",") + "\n"], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -201,6 +204,10 @@ export default function Masters() {
   const otherPending = pendingRows.filter((p) => p.masterType !== CP_MASTER);
   const activeRecords = active.data || [];
   const hasSchema = !!schemaFor(type);
+  const fieldKeys = useMemo(() => {
+    const sh = shapeOf(activeRecords.map((r) => r.payload));
+    return sh && typeof sh === "object" && !Array.isArray(sh) ? Object.keys(sh) : [];
+  }, [activeRecords]);
 
   const pickType = (t: string) => { setType(t); setCloneSeed(null); setProposing(false); setBulking(false); };
 
@@ -240,7 +247,7 @@ export default function Masters() {
             <div>
               <EntityPicker items={typeItems} value={type} onChange={pickType} label="Master type" ariaLabel="Master type" placeholder="Choose a master type" />
               <div className="muted small mt-4">
-                <span className="ref">{type}</span> · {meta.family} · {meta.linkOnly ? "managed on its own screen" : hasSchema ? "guided form available" : "raw-JSON editing"}
+                <span className="ref">{type}</span> · {meta.family} · {meta.linkOnly ? "managed on its own screen" : hasSchema ? "guided form available" : "form inferred from its records"}
               </div>
             </div>
           </div>
@@ -251,8 +258,8 @@ export default function Masters() {
           <GateButton kind="ghost" allowed={!editBlocked && type !== CP_MASTER}
             reason={editBlocked ?? (type === CP_MASTER ? "CP templates are authored in the structured editor" : null)}
             onClick={() => { setProposing(false); setBulking((o) => !o); setTab("records"); }}>{bulking ? "Close bulk upload" : "Bulk upload"}</GateButton>
-          <Button kind="subtle" disabled={!!meta.linkOnly} onClick={() => downloadTemplate(type)}
-            title={hasSchema ? "Download a schema-derived CSV template" : "Download a recordKey,payload CSV template"}>Download template</Button>
+          <Button kind="subtle" disabled={!!meta.linkOnly} onClick={() => downloadTemplate(type, fieldKeys)}
+            title={hasSchema ? "Download a schema-derived CSV template" : "Download a CSV template with one column per field the active records carry"}>Download template</Button>
         </>} />
 
       {focusNote && <Notice kind="warn">{focusNote}</Notice>}
@@ -309,7 +316,9 @@ export default function Masters() {
                           </div>
                         ) },
                       { key: "version", header: "Ver", align: "right", render: (r) => `v${r.version}` },
-                      { key: "payload", header: "Payload", sortable: false, value: (r) => JSON.stringify(r.payload ?? {}),
+                      // The filter / CSV basis is the same REDACTED payload the cell shows, flattened for a
+                      // human (never JSON, never an unredacted credential).
+                      { key: "payload", header: "Payload", sortable: false, value: (r) => plainText(redactSecrets(r.payload ?? {}), { full: true }),
                         render: (r) => <PayloadView payload={redactSecrets(r.payload)} /> },
                       { key: "jurisdiction", header: "Jurisdiction", sortable: false, render: (r) => r.jurisdiction ? <span className="ref">{r.jurisdiction}</span> : <span className="muted">default</span> },
                       { key: "maker", header: "Maker", sortable: false, render: (r) => <span className="ref">{r.maker || "—"}</span> },
@@ -360,6 +369,8 @@ function ProposeRecord({ type, activeRecords, clone, onDone, onCancel }: {
   const { run, busy } = useAction();
   const schema = schemaFor(type);
   const jurs = useAsync(() => config.jurisdictions(), []);
+  // The inferred form (no schema) names its fields and table columns from every active record.
+  const shape = useMemo(() => shapeOf(activeRecords.map((r) => r.payload)), [activeRecords]);
   const [recordKey, setRecordKey] = useState<string>(clone?.recordKey || "");
   const [jurisdiction, setJurisdiction] = useState<string>(clone?.jurisdiction || "");
   const [payload, setPayload] = useState<any>(clone?.payload || {});
@@ -421,13 +432,13 @@ function ProposeRecord({ type, activeRecords, clone, onDone, onCancel }: {
         </div>
       )}
 
-      <PayloadEditor schema={schema} initial={editorInitial} resetKey={resetKey}
+      <PayloadEditor schema={schema} initial={editorInitial} resetKey={resetKey} shape={shape}
         onChange={(p, errs) => { setPayload(p); setPayloadErrors(errs); }} />
       {payloadError && <Notice kind="err">{payloadError}</Notice>}
 
       {isEdit && (
         <Panel title={`Diff vs active v${activeMatch.version}`}>
-          <JsonDiff before={activeMatch.payload} after={payload} />
+          <JsonDiff before={redactSecrets(activeMatch.payload)} after={redactSecrets(payload)} />
         </Panel>
       )}
 
