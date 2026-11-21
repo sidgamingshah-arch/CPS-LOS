@@ -1232,14 +1232,52 @@ try:
               str((lg2.get("armed"), ld2.get("approvalGateStageKey"))))
 
         # BOTH DIRECTIONS (1): the governed way forward is a re-route, which convenes in the engine. The
-        # fixture was routed in the CREDIT_OFFICER band, so a second main-line facility lifts its DEAL
-        # TOTAL into the CREDIT_COMMITTEE band first — the re-route then lands on the committee tier the
-        # planted row claims, through the deal-total routing rather than another plant.
+        # fixture was routed in the CREDIT_OFFICER band, so its DEAL TOTAL has to reach the CREDIT_COMMITTEE
+        # band for the re-route to land on the committee tier the planted row claims. Adding that second
+        # main-line facility through the API is now REFUSED: the deal is ROUTED (its decision is
+        # PENDING_APPROVAL), so its structure is LOCKED — the tier the matrix chose binds the structure
+        # (asserted here: the 409 naming the decision, and the envelope unchanged). A routed structure
+        # changes only through a send-back and a re-route, and this pre-engine round refuses every decide,
+        # REFER included (asserted above). So the facility is PLANTED in origination.db exactly as the round
+        # itself was planted in decision.db — a state today's API refuses to produce — and the re-route
+        # then reaches the committee tier through the deal-total routing.
         top_up = committee_amount - officer_amount
-        must(*call("POST", f"/origination/api/applications/{LEGACY_REF}/facilities",
-                   {"facilityType": "WORKING_CAPITAL", "amount": top_up, "currency": "INR", "tenorMonths": 12,
-                    "purpose": "Second main-line facility"}, actor="rm.user"),
-             "add the facility that lifts the pre-engine fixture's deal total into the committee band")
+        st, lenv0 = call("GET", f"/origination/api/applications/{LEGACY_REF}/envelope")
+        lenv0 = must(st, lenv0, "envelope of the routed pre-engine fixture")
+        st, refused = call("POST", f"/origination/api/applications/{LEGACY_REF}/facilities",
+                           {"facilityType": "WORKING_CAPITAL", "amount": top_up, "currency": "INR",
+                            "tenorMonths": 12, "purpose": "Second main-line facility"}, actor="rm.user")
+        check("STRUCTURE LOCK: a facility added to the ROUTED fixture is refused 409 STRUCTURE_LOCKED, naming "
+              "its pending decision",
+              st == 409 and "STRUCTURE_LOCKED" in str(refused) and f"credit decision #{lid} " in str(refused),
+              f"{st} {refused}")
+        st, lenv1 = call("GET", f"/origination/api/applications/{LEGACY_REF}/envelope")
+        check("...and the routed fixture's envelope is byte-identical (nothing slipped in under the decision)",
+              st == 200 and json.dumps(lenv1, sort_keys=True) == json.dumps(lenv0, sort_keys=True),
+              f"{lenv0.get('totalProposedAmount')} -> {(lenv1 or {}).get('totalProposedAmount')}")
+        origination_db = os.path.join(os.path.dirname(DECISION_DB), "origination.db")
+        # mode=rw: the file must already exist beside decision.db (one HELIX_DATA_DIR) — never create one.
+        oconn = sqlite3.connect(f"file:{origination_db}?mode=rw", uri=True, timeout=30)
+        try:
+            # Copied from the fixture's own primary row (application id, currency, timestamps in the
+            # stored format), so the planted line differs from an API-added one only in how it arrived.
+            planted_fac = oconn.execute(
+                "INSERT INTO proposed_facilities (amount, application_id, created_at, currency, facility_type,"
+                " ordinal, is_primary, purpose, reference, tenor_months, updated_at)"
+                " SELECT ?, p.application_id, p.created_at, p.currency, 'WORKING_CAPITAL',"
+                " (SELECT COUNT(*) FROM proposed_facilities q WHERE q.application_id = p.application_id), 0,"
+                " 'Second main-line facility (planted: the API refuses it on a routed deal)', ?, 12, p.updated_at"
+                " FROM proposed_facilities p JOIN loan_applications a ON a.id = p.application_id"
+                " WHERE a.reference = ? ORDER BY p.ordinal LIMIT 1",
+                (top_up, f"FAC-P{lid % 1000000:06d}", LEGACY_REF)).rowcount
+            oconn.commit()
+        finally:
+            oconn.close()
+        st, lenv2 = call("GET", f"/origination/api/applications/{LEGACY_REF}/envelope")
+        check("non-vacuity: the planted second main-line facility is in the envelope (deal total = committee band)",
+              planted_fac == 1 and st == 200 and len((lenv2 or {}).get("facilities") or []) == 2
+              and abs((lenv2 or {}).get("totalProposedAmount", 0) - committee_amount) < 1,
+              f"planted={planted_fac} total={(lenv2 or {}).get('totalProposedAmount')}")
         lr = must(*call("POST", f"/decision/api/decisions/{LEGACY_REF}/route", actor="credit.ops"),
                   "re-route the pre-engine fixture")
         check("re-routing convenes the committee in the engine: a NEW decision on the APPROVAL gate",
