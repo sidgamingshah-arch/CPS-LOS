@@ -3,6 +3,7 @@ package com.helix.limit.service;
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import org.springframework.stereotype.Component;
 
 import java.util.Set;
@@ -67,7 +68,7 @@ public class FxRefreshAuthority {
     public Set<String> require(String actor) {
         if (ActorIdentity.isAbsent(actor)) {
             throw ApiException.badRequest("X-Actor is required to write the FX table (" + ACTION_KEY
-                    + " needs one of " + new TreeSet<>(PERMITTED_ROLES) + ")");
+                    + " needs one of " + HumanText.sorted(PERMITTED_ROLES) + ")");
         }
         Set<String> roles = directory.rolesFor(actor);   // FAIL-CLOSED posture: throws 403 on an outage
         if (roles == null) {
@@ -83,7 +84,7 @@ public class FxRefreshAuthority {
         }
         if (roles.stream().noneMatch(PERMITTED_ROLES::contains)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' does not hold a role permitted to perform "
-                    + ACTION_KEY + " (needs one of " + new TreeSet<>(PERMITTED_ROLES) + ", has " + roles
+                    + ACTION_KEY + " (needs one of " + HumanText.sorted(PERMITTED_ROLES) + "; has " + HumanText.sorted(roles)
                     + ") — see the ACTOR_ROLE master; the FX table drives limit revaluation and cross-currency "
                     + "DoA routing");
         }

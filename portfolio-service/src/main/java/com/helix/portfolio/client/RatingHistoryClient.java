@@ -1,6 +1,7 @@
 package com.helix.portfolio.client;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -92,7 +93,7 @@ public class RatingHistoryClient {
         } catch (Exception e) {
             log.warn("rating-history feed unavailable ({}): {}", uri, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Rating history is unavailable — risk-service could not be read (" + e.getMessage()
+                    "Rating history is unavailable — risk-service could not be read (" + UpstreamErrors.reason("risk-service", e)
                             + "). Refusing to report an empty migration matrix.");
         }
     }

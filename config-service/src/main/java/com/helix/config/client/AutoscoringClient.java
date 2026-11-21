@@ -3,6 +3,7 @@ package com.helix.config.client;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -144,7 +145,7 @@ public class AutoscoringClient {
             return parse(raw);
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "Auto-scoring returned an unreadable answer when CPS "
-                    + "tried to " + what + " (" + e.getMessage() + "); nothing was imported. " + FALLBACK_HINT);
+                    + "tried to " + what + " (" + UpstreamErrors.reason("Auto-scoring", e) + "); nothing was imported. " + FALLBACK_HINT);
         }
     }
 
@@ -211,8 +212,12 @@ public class AutoscoringClient {
     }
 
     private String errorMessage(String body) {
+        // The module's message when it states one; otherwise whatever readable message the body carries
+        // (UpstreamErrors), never the raw body itself.
         String m = errorField(body, "message");
-        return m == null ? (body == null ? "" : body) : m;
+        if (m != null) return m;
+        String any = UpstreamErrors.messageOf(body);
+        return any == null ? "(the module gave no message)" : any;
     }
 
     @SuppressWarnings("unchecked")

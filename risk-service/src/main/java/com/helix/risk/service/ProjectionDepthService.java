@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.formula.FormulaEvaluator;
 import com.helix.common.taxonomy.CanonicalChart;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.CounterpartyGroupClient;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.client.ProjectionScenarioSetClient;
@@ -245,7 +246,8 @@ public class ProjectionDepthService {
         if (!missing.isEmpty()) {
             throw ApiException.conflict(("%s for template '%s' declares %s but a three-scenario proforma "
                     + "requires %s — missing %s")
-                    .formatted(source, t.templateKey(), codes, REQUIRED_SCENARIOS, missing));
+                    .formatted(source, t.templateKey(), HumanText.list(codes), HumanText.list(REQUIRED_SCENARIOS),
+                            HumanText.list(missing)));
         }
 
         for (Scenario s : scenarios) {
@@ -755,7 +757,7 @@ public class ProjectionDepthService {
             // nothing in the grammar lets this method tell that line from a ratio. So every such
             // line is named here, with the one-field remedy, rather than left for a reader to
             // discover by adding up the members' screens.
-            notes.add("Evaluated ONCE on the consolidated grid, not summed: " + rederived + ". None of "
+            notes.add("Evaluated ONCE on the consolidated grid, not summed: " + HumanText.list(rederived) + ". None of "
                     + "these declares a canonical money seed. That is the right answer for a ratio, and "
                     + "it equals the member sum for any line linear in the summed lines; for a MONEY line "
                     + "with a non-linear formula (MAX/MIN/IF/ROUND — a floor or a cap) it is NOT the sum "
@@ -813,7 +815,7 @@ public class ProjectionDepthService {
             consBase.put(l.key(), s);
         }
         if (!unaggregableBase.isEmpty()) {
-            notes.add("Base-year value(s) for " + unaggregableBase + " are NOT published: each starts from a"
+            notes.add("Base-year value(s) for " + HumanText.list(unaggregableBase) + " are NOT published: each starts from a"
                     + " spread line outside the canonical money chart, so summing it across members would"
                     + " state a ratio at N times its value. No projected line reads these bases.");
         }

@@ -5,6 +5,7 @@ import com.helix.common.money.Money;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -306,7 +307,7 @@ public class FacilityAmendmentService {
         if (best < required) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment requires " + requiredAuthority + " authority — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient rank)");
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient rank)");
         }
     }
 

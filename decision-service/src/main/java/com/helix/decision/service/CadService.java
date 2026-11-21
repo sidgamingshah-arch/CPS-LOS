@@ -17,6 +17,7 @@ import com.helix.decision.repo.ChecklistItemRepository;
 import com.helix.decision.repo.DeviationRepository;
 import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.notify.NotificationService;
+import com.helix.common.web.HumanText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -519,7 +520,7 @@ public class CadService {
         }
         if (held.stream().noneMatch(CAD_CHECKER_ROLES::contains)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not " + what + ": it needs one of "
-                    + CAD_CHECKER_ROLES + " (holds " + held + ") — see the ACTOR_ROLE master");
+                    + HumanText.sorted(CAD_CHECKER_ROLES) + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE master");
         }
     }
 
@@ -570,7 +571,7 @@ public class CadService {
         }
         if (!DIRECT_ITEM_STATUSES.contains(target)) {
             throw ApiException.badRequest("Checklist item status '" + status + "' is not one a direct update may"
-                    + " write (allowed: " + new java.util.TreeSet<>(DIRECT_ITEM_STATUSES) + "; a deviation or a"
+                    + " write (allowed: " + HumanText.sorted(DIRECT_ITEM_STATUSES) + "; a deviation or a"
                     + " waiver goes through POST /api/cad/items/" + itemId + "/deviation)");
         }
         // The CAD maker lane (soft gate, see ProtectedAction.CAD_ITEM_UPDATE): a positively-recognised actor
@@ -583,7 +584,7 @@ public class CadService {
             if (held.stream().noneMatch(permitted::contains)) {
                 throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds only roles outside the CAD maker"
                         + " lane and may not perform " + com.helix.common.rbac.ProtectedAction.CAD_ITEM_UPDATE.key()
-                        + " (needs one of " + permitted + ", has " + held + ") — see the ACTOR_ROLE + ACTION_ROLE"
+                        + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(held) + ") — see the ACTOR_ROLE + ACTION_ROLE"
                         + " masters");
             }
         }

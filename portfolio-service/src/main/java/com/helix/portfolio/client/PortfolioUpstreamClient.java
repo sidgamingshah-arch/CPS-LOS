@@ -57,6 +57,8 @@ public class PortfolioUpstreamClient {
      * failure it PROPAGATES the exception so the caller can degrade that one source to a
      * warning (rather than the fail-soft {@link #getList} which silently returns empty and
      * cannot be distinguished from a genuinely empty source). The warning is still logged.
+     *
+     * @throws UpstreamUnavailable naming the service and the reason in words (never its body)
      */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> getListOrThrow(String svc, String uri, Object... vars) {
@@ -69,7 +71,30 @@ public class PortfolioUpstreamClient {
             return raw == null ? List.of() : (List<Map<String, Object>>) raw;
         } catch (Exception e) {
             log.warn("upstream {} {} unavailable ({})", svc, uri, e.getMessage());
-            throw new IllegalStateException(svc + " unavailable: " + UpstreamErrors.reason(e), e);
+            throw new UpstreamUnavailable(svc + "-service", UpstreamErrors.reason(svc + "-service", e), e);
+        }
+    }
+
+    /**
+     * A strict read that failed: the service that could not be read ({@code decision-service}) and why, in
+     * words ({@code 400 Bad Request}, {@code not reachable (Connection refused)}) — never the upstream body.
+     */
+    public static final class UpstreamUnavailable extends IllegalStateException {
+        private final String service;
+        private final String reason;
+
+        public UpstreamUnavailable(String service, String reason, Throwable cause) {
+            super(service + " could not be read: " + reason, cause);
+            this.service = service;
+            this.reason = reason;
+        }
+
+        public String service() {
+            return service;
+        }
+
+        public String reason() {
+            return reason;
         }
     }
 

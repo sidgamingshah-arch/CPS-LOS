@@ -3,6 +3,7 @@ package com.helix.origination.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.origination.dto.IngestDtos.RawInboundMail;
 import com.helix.origination.dto.IngestDtos.RawMailAttachment;
 import org.slf4j.Logger;
@@ -113,7 +114,7 @@ public class InboundMailFetchSource {
         } catch (Exception e) {
             log.warn("Inbound-mail live poll failed for {} ({})", ref, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "Inbound-mail live poll failed for " + ref + ": " + e.getMessage());
+                    "Inbound-mail live poll failed for " + ref + ": " + UpstreamErrors.reason("mailbox gateway", e));
         }
     }
 

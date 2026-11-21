@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.config.entity.MasterRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -408,8 +409,8 @@ public class CpConfigValidator {
                 if (!screenTypes.isEmpty() && !sectionTypes.isEmpty()
                         && effectiveTypes(screenTypes, sectionTypes).isEmpty()) {
                     errors.add(err("SECTION_SCOPE_UNREACHABLE", spath,
-                            "section '" + skey + "' is scoped to " + sectionTypes
-                            + " while its screen '" + key + "' is scoped to " + screenTypes
+                            "section '" + skey + "' is scoped to " + HumanText.list(sectionTypes)
+                            + " while its screen '" + key + "' is scoped to " + HumanText.list(screenTypes)
                             + "; the two cannot intersect, so none of this section's conditions "
                             + "could ever be seeded for any counterparty"));
                     continue;
@@ -603,7 +604,7 @@ public class CpConfigValidator {
             if (!POPULATE_MODES.contains(norm)) {
                 errors.add(err("POPULATE_MODE_UNKNOWN", path,
                         "condition '" + code + "' declares populateMode '" + declared
-                        + "'; the closed set is " + new TreeSet<>(POPULATE_MODES)));
+                        + "'; the closed set is " + HumanText.sorted(POPULATE_MODES)));
                 return null;
             }
             if (toggle != null && toggle != "PRE_POPULATED".equals(norm)) {
@@ -706,7 +707,7 @@ public class CpConfigValidator {
         List<String> unknown = declared.stream().filter(t -> !known.contains(t)).sorted().toList();
         if (!unknown.isEmpty()) {
             warnings.add(warn("COUNTERPARTY_TYPE_UNKNOWN", "screens[].counterpartyTypes",
-                    "counterparty type(s) " + unknown + " are not in the CODE_VALUE/SEGMENT "
+                    "counterparty type(s) " + HumanText.list(unknown) + " are not in the CODE_VALUE/SEGMENT "
                     + "vocabulary, so no deal can currently carry them and the screens scoped to "
                     + "them will not apply to anything"));
         }

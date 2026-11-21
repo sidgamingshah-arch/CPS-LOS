@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.client.UpstreamClient;
 import org.springframework.stereotype.Component;
 
@@ -110,7 +111,7 @@ public class AiCamSectionMap {
                 ids.add(String.valueOf(rec.id()));
             }
         } catch (Exception e) {
-            warnings.add("AICAM_SECTION_MAP master unreadable (" + e.getMessage() + "); built-in map used");
+            warnings.add("AICAM_SECTION_MAP master unreadable (" + UpstreamErrors.reason("config-service", e) + "); built-in map used");
         }
         List<PlanRow> rows = new ArrayList<>();
         Object secs = resolvedTemplate.get("sections");

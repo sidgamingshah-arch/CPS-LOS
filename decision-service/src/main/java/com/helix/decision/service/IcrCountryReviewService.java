@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.IcrUpstreamClient;
 import com.helix.decision.client.IcrUpstreamClient.CountryLimitDto;
 import com.helix.decision.client.IcrUpstreamClient.LimitNodeDto;
@@ -1136,7 +1137,7 @@ public class IcrCountryReviewService {
                 .max(Comparator.comparingInt(Authorities::rank))
                 .orElseThrow(() -> ApiException.forbiddenAutonomy(
                         what + " requires " + requiredAuthority + " authority — actor '" + actor
-                        + "' holds " + actorRoles + " (insufficient rank)"));
+                        + "' holds " + HumanText.sorted(actorRoles) + " (insufficient rank)"));
     }
 
     private IcrCountryReview review(String reviewRef) {
@@ -1192,13 +1193,14 @@ public class IcrCountryReviewService {
     }
 
     /** Renewal expiry: explicit date wins; else the tenor rolls forward from the as-of date. */
-    private String resolveProposedExpiry(String explicit, Integer tenorMonths, IcrCountryReview r) {
+    private static String resolveProposedExpiry(String explicit, Integer tenorMonths, IcrCountryReview r) {
         String e = blankToNull(explicit);
         if (e != null) {
             try {
                 return LocalDate.parse(e).toString();
             } catch (DateTimeParseException ex) {
-                throw ApiException.badRequest("proposedExpiryDate must be an ISO date (yyyy-MM-dd): " + e);
+                throw ApiException.badRequest("The proposed expiry date must be a calendar date written YYYY-MM-DD"
+                        + " (for example 2027-03-31) — got '" + e + "'");
             }
         }
         int months = tenorMonths == null || tenorMonths <= 0 ? 12 : tenorMonths;

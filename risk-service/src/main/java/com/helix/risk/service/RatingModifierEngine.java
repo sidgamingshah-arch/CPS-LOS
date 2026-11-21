@@ -1,6 +1,7 @@
 package com.helix.risk.service;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.risk.client.RatingModifierPolicyClient.ResolvedPolicy;
 import com.helix.risk.client.RatingModifierUpstreamClient.DealStructure;
 import com.helix.risk.client.RatingModifierUpstreamClient.Participant;
@@ -346,7 +347,7 @@ public class RatingModifierEngine {
         List<Participant> guarantors = available(ds.withRole(roles), ctx);
         if (guarantors.isEmpty()) {
             throw ApiException.conflict("No un-banked participant with an eligible guarantor role "
-                    + roles + " is captured on this deal");
+                    + "(" + HumanText.list(roles) + ") is captured on this deal");
         }
         Cover cover = weightedCover(guarantors, ctx, p);
         // ZERO cover grants nothing, whatever the ladder says. A guarantor captured with neither an

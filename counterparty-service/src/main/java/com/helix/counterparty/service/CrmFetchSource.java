@@ -3,6 +3,7 @@ package com.helix.counterparty.service;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.counterparty.dto.IngestDtos.RawCrmPayload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -89,7 +90,7 @@ public class CrmFetchSource {
         } catch (Exception e) {
             log.warn("CRM live fetch failed for {} ({})", subjectId, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "CRM live fetch failed for " + subjectId + ": " + e.getMessage());
+                    "CRM live fetch failed for " + subjectId + ": " + UpstreamErrors.reason("CRM", e));
         }
     }
 
@@ -210,7 +211,7 @@ public class CrmFetchSource {
         } catch (Exception e) {
             log.warn("CRM live borrower fetch failed for {} ({})", crmId, e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "CRM live borrower fetch failed for " + crmId + ": " + e.getMessage());
+                    "CRM live borrower fetch failed for " + crmId + ": " + UpstreamErrors.reason("CRM", e));
         }
     }
 
@@ -233,7 +234,7 @@ public class CrmFetchSource {
         } catch (Exception e) {
             log.warn("CRM live borrower list fetch failed ({})", e.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY,
-                    "CRM live borrower list fetch failed: " + e.getMessage());
+                    "CRM live borrower list fetch failed: " + UpstreamErrors.reason("CRM", e));
         }
     }
 

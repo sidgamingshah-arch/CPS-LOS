@@ -84,10 +84,21 @@ public class ProjectionTemplateClient {
             return parse(dto.version(), dto.payload());
         } catch (ApiException e) {
             throw e;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            // config-service answered, and no ACTIVE PROJECTION_TEMPLATE's selector matches this deal.
+            String said = UpstreamErrors.refusal("config-service", nf).message();
+            throw ApiException.conflict("No projection template is configured for jurisdiction "
+                    + orAny(jurisdiction) + ", sector " + orAny(sector) + ", segment " + orAny(segment)
+                    + " — author an ACTIVE PROJECTION_TEMPLATE whose selector matches"
+                    + (said == null ? "" : " (config-service: " + said + ")"));
         } catch (Exception e) {
             log.warn("PROJECTION_TEMPLATE resolve failed for {}/{}/{} ({})", jurisdiction, sector, segment, e.getMessage());
             throw ApiException.conflict("No projection template available: " + UpstreamErrors.reason(e));
         }
+    }
+
+    private static String orAny(String v) {
+        return v == null || v.isBlank() ? "(any)" : v;
     }
 
     @SuppressWarnings("unchecked")

@@ -7,6 +7,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.governance.AiCapability;
 import com.helix.common.governance.AiGovernanceClient;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.client.AiCamClient;
 import com.helix.decision.dto.AiCamDtos.FallbackRequest;
 import com.helix.decision.dto.AiCamDtos.FigureSection;
@@ -276,7 +277,7 @@ public class AiCamMemoService {
         try {
             current = figures.assemble(ref).figuresSha256().equals(m.getFiguresSha256());
         } catch (Exception e) {
-            currencyError = e.getMessage();
+            currencyError = UpstreamErrors.reason(e);
         }
         return view(m, true, current, currencyError, pollError);
     }
@@ -693,7 +694,7 @@ public class AiCamMemoService {
         try {
             cur = figures.assemble(ref).figuresSha256();
         } catch (Exception e) {
-            err = e.getMessage();
+            err = UpstreamErrors.reason(e);
         }
         List<ProposalCommentary> woven = new ArrayList<>();
         List<Withheld> withheld = new ArrayList<>();

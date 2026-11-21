@@ -2,6 +2,7 @@ package com.helix.origination.service;
 
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.origination.dto.StructureDtos.AddParticipantRequest;
 import com.helix.origination.dto.StructureDtos.SetStructureRequest;
 import com.helix.origination.dto.StructureDtos.StructureView;
@@ -58,7 +59,7 @@ public class DealStructureService {
         LoanApplication app = app(reference);
         String type = req.structureType() == null ? "SINGLE" : req.structureType().toUpperCase();
         if (!TYPES.contains(type)) {
-            throw ApiException.badRequest("Unknown structureType: " + type + " (expected " + TYPES + ")");
+            throw ApiException.badRequest("Unknown structureType: " + type + " (expected one of " + HumanText.sorted(TYPES) + ")");
         }
         DealStructure s = structures.findByApplicationReference(reference).orElseGet(DealStructure::new);
         s.setApplicationId(app.getId());
@@ -87,7 +88,7 @@ public class DealStructureService {
         }
         String role = req.role() == null ? "" : req.role().toUpperCase();
         if (!ROLES.contains(role)) {
-            throw ApiException.badRequest("Unknown role: " + role + " (expected " + ROLES + ")");
+            throw ApiException.badRequest("Unknown role: " + role + " (expected one of " + HumanText.sorted(ROLES) + ")");
         }
         if (req.name() == null || req.name().isBlank()) {
             throw ApiException.badRequest("Participant name required");
@@ -190,7 +191,7 @@ public class DealStructureService {
     public List<TaggedDealRow> taggedDeals(String structureType) {
         String type = structureType == null ? "" : structureType.trim().toUpperCase();
         if (!TYPES.contains(type)) {
-            throw ApiException.badRequest("Unknown structureType: " + type + " (expected " + TYPES + ")");
+            throw ApiException.badRequest("Unknown structureType: " + type + " (expected one of " + HumanText.sorted(TYPES) + ")");
         }
         List<TaggedDealRow> out = new ArrayList<>();
         for (DealStructure s : structures.findByStructureType(type)) {

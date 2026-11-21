@@ -5,6 +5,7 @@ import com.helix.common.ingest.Canonical;
 import com.helix.common.ingest.Ingestion;
 import com.helix.common.ingest.SourceSystem;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.config.client.AutoscoringClient;
 import com.helix.config.entity.RulePack;
 import org.springframework.http.HttpStatus;
@@ -152,7 +153,7 @@ public class AutoscoringCalibrationImportService {
         out.put("eligibility", Map.of("importable", problems.isEmpty(), "problems", problems));
         out.put("jurisdictionWide", "Once active, a RATING_PD_MAP prices EVERY segment of its jurisdiction, "
                 + "including segments " + src.modelCode() + " does not cover (it declares entity types "
-                + src.entityTypes() + ").");
+                + HumanText.list(src.entityTypes()) + ").");
         return out;
     }
 
@@ -251,7 +252,7 @@ public class AutoscoringCalibrationImportService {
     List<String> warnings(Map<String, String> gradeMap, Canonical.PdCalibration src, String jur) {
         List<String> out = new ArrayList<>();
         out.add("jurisdiction-wide: once active, every segment in " + jur + " prices from these PDs, including "
-                + "segments " + src.modelCode() + " does not cover (entity_types " + src.entityTypes() + ")");
+                + "segments " + src.modelCode() + " does not cover (entity types " + HumanText.list(src.entityTypes()) + ")");
         LinkedHashSet<String> used = new LinkedHashSet<>(gradeMap.values());
         for (String g : PdCalibrationValidator.sourceGradeNames(src)) {
             if (!used.contains(g)) {

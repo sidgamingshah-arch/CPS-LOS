@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditEvent;
 import com.helix.common.audit.AuditEventRepository;
 import com.helix.common.audit.AuditService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.risk.client.OriginationClient;
 import com.helix.risk.client.PortfolioReadClient;
 import com.helix.risk.client.PortfolioReadClient.PeerBenchmarkDto;
@@ -165,8 +166,8 @@ public class CompanyRatingService {
                     SRC_ORIGINATION,
                     absent
                             ? "origination-service holds no credit-inputs snapshot for this deal: "
-                                    + e.getMessage()
-                            : "origination-service could not be read: " + e.getMessage()));
+                                    + UpstreamErrors.reason(e)
+                            : "origination-service could not be read: " + UpstreamErrors.reason("origination-service", e)));
         }
         ObligorIdentity obligor = inputs == null ? null : new ObligorIdentity(
                 inputs.counterpartyRef(), inputs.counterpartyName(), inputs.jurisdiction(),
@@ -390,7 +391,7 @@ public class CompanyRatingService {
         } catch (Exception ex) {
             log.warn("grade history unavailable for the company rating of {} ({})", reference, ex.getMessage());
             return new HistoryRead(null, CompanyRatingDtos.UNAVAILABLE,
-                    "The grade history could not be read: " + ex.getMessage());
+                    "The grade history could not be read: " + UpstreamErrors.reason(ex));
         }
         if (steps.isEmpty()) {
             return new HistoryRead(null, CompanyRatingDtos.NOT_APPLICABLE,

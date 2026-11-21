@@ -1,6 +1,7 @@
 package com.helix.risk.client;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -157,7 +158,7 @@ public class RatingModifierPolicyClient {
                 // figures the policy owns. Refuse loudly instead.
                 throw new ApiException(HttpStatus.BAD_GATEWAY,
                         "config-service unavailable for the " + MASTER_TYPE + " master ("
-                                + e.getMessage() + ") — a rating modifier cannot be computed without "
+                                + UpstreamErrors.reason("config-service", e) + ") — a rating modifier cannot be computed without "
                                 + "its policy, and no figure is defaulted in code");
             }
         }

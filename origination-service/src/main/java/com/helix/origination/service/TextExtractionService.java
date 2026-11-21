@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.web.UpstreamErrors;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -185,7 +186,7 @@ public class TextExtractionService {
         } catch (Exception e) {
             log.warn("HTTP OCR provider call failed ({}): {}", ocrHttpUrl, e.getMessage());
             return new ExtractedText("", 0, "OCR_HTTP", true,
-                    "OCR provider call failed (" + e.getMessage() + "); no text extracted.");
+                    "OCR provider call failed (" + UpstreamErrors.reason("OCR provider", e) + "); no text extracted.");
         }
     }
 

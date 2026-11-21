@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Human-readable text from the backend — no JSON or Java toString reaches a screen.
 
-The UI renders what the services say. Four backend sources put raw JSON or a Java collection's
+The UI renders what the services say. Six backend sources put raw JSON or a Java collection's
 toString in front of a user; this suite holds each one shut:
 
   A. GATEWAY CORS ON ITS OWN ENDPOINTS. globalcors reaches only the route handler mapping, so the
@@ -25,8 +25,22 @@ toString in front of a user; this suite holds each one shut:
      each upstream error shape. Then the two list-in-message refusals (unknown report dataset, unknown
      rating-modifier kind) are asserted through the gateway.
 
-Every assertion fails on the code before this change. The java harness needs the built jars
-(decision-service, origination-service) — `mvn -DskipTests clean package` first (helix-common changed).
+  E. DEGRADED READS AND JOINED LISTS, live. The Exceptions roll-up degraded a source to 'covenant-tracking
+     source unavailable: decision unavailable: 400 Bad Request: "<!doctype html>…"'; a subject whose
+     encoded '/' decision-service's container refuses (read-only) asserts 'Covenant tracking
+     (decision-service) could not be read: 400 Bad Request'. The fallback notification body (no
+     EMAIL_TEMPLATE) printed 'k=v' with each value's toString; one 'Label: value' line per variable is
+     asserted (a list joined, a map as 'Key value' pairs). Role / type refusals that printed a Java Set
+     ('needs one of [A, B], has [C]') are asserted joined: ActorDirectory (collections open), the FX
+     refresh gate, the rating-reference type list.
+  F. CLIENT REFUSALS, built jars + a private stub (as D). CRM and market-data live fetches, the projection
+     template resolve (a config 404 now names the deal's selector), the rating-modifier structure read,
+     Auto-scoring's answers request in FastAPI's validation shape, the workflow engine's spread-maker
+     read, the decision approval gate on an HTML 403, the ICR expiry refusal, and HumanText itself.
+
+Every assertion fails on the code before its change. The java harnesses need the built jars
+(decision-, origination-, counterparty-, risk-, workflow-service) — `mvn -DskipTests clean package`
+first (helix-common changed).
 HELIX_HRT_JAR_ROOT points the harness at another checkout's jars; HELIX_HRT_SINCE (ISO-8601) bounds the
 audit scan (default: the last 4 hours).
 """
@@ -43,6 +57,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -508,6 +523,302 @@ st, b = call("POST", f"/risk/api/rating-modifiers/HLX-HRT-{NONCE}/propose", {"ki
              actor="analyst.user")
 check("an unknown rating-modifier kind is 400 listing the kinds joined with ', '",
       st == 400 and "one of PARENT_SUPPORT, GOVERNMENT_SUPPORT" in msg(b) and "[" not in msg(b), f"{st} {msg(b)}")
+
+# ====================================================== E. degraded reads + joined lists (live)
+print("\n== E. A degraded read names its source in words; refusals and bodies never print [A, B] ==")
+
+# E1. The Exceptions roll-up. An encoded '/' in a path variable is refused by decision-service's servlet
+# container itself (400 with an HTML error page), so a subject carrying one degrades the covenant and MER
+# sources for real, read-only. The old warning was 'covenant-tracking source unavailable: decision
+# unavailable: 400 Bad Request: "<!doctype html>…"'.
+bad_subject = urllib.parse.quote(f"HLX/HRT-{NONCE}", safe="")
+st, roll = call("GET", f"/portfolio/api/exceptions/rollup?subjectRef={bad_subject}", actor="credit.ops")
+roll = must(st, roll, "exceptions roll-up for a subject decision-service refuses")
+warns = roll.get("warnings") or []
+cov = [w for w in warns if w.startswith("Covenant tracking")]
+mer = [w for w in warns if w.startswith("MER register")]
+check("the roll-up degrades the covenant source to one warning naming the source and the service",
+      len(cov) == 1 and cov[0] == "Covenant tracking (decision-service) could not be read: 400 Bad Request",
+      str(warns))
+check("  ...and the MER source the same way",
+      len(mer) == 1 and mer[0] == "MER register (decision-service) could not be read: 400 Bad Request", str(warns))
+check("  ...and no warning carries markup, a quoted body, JSON or 'X unavailable: Y unavailable'",
+      bool(warns) and all(clean(w) and "<" not in w and '"' not in w and "unavailable" not in w for w in warns),
+      str(warns))
+
+# E2. The fallback notification body (no EMAIL_TEMPLATE for the key). It was 'EVENT for REF — k=v, …' with
+# each value's toString ('roles=[RM, CREDIT_OFFICER]', 'limits={sanctioned=100, utilised=50}').
+st, note = call("POST", "/decision/api/notifications/_test-enqueue", {
+    "eventType": "HRT_FALLBACK_PROBE", "templateKey": f"HRT_NO_TEMPLATE_{NONCE}",
+    "subjectType": "Application", "subjectRef": ref, "dedupeKey": f"hrt-fallback-{NONCE}",
+    "recipientRoles": ["E2E_HRT"],
+    "vars": {"counterpartyName": f"Readable Text {NONCE} Ltd", "approverRoles": ["RM", "CREDIT_OFFICER"],
+             "limits": {"sanctioned": 100, "utilised": 50},
+             "facilities": [{"code": "FAC-1", "amount": 5}, {"code": "FAC-2", "amount": 7}]}}, actor="e2e.hrt")
+check("a notification enqueued for a key with no EMAIL_TEMPLATE is accepted (the fallback body renders)",
+      st == 200 and isinstance(note, dict), f"{st} {note}")
+body = (note.get("renderedBody") or "") if st == 200 and isinstance(note, dict) else ""
+blines = body.split("\n")
+check("the fallback body opens with the event and its subject", blines[0] == f"HRT FALLBACK PROBE for {ref}", body)
+check("  ...then a scalar variable as one 'Label: value' line",
+      f"Counterparty name: Readable Text {NONCE} Ltd" in blines, body)
+check("  ...a list variable joined with ', '", "Approver roles: RM, CREDIT_OFFICER" in blines, body)
+check("  ...a map variable as 'Key value' pairs", "Limits: Sanctioned 100, Utilised 50" in blines, body)
+check("  ...a list of maps as one parenthesised group per item",
+      "Facilities: (Code FAC-1, Amount 5), (Code FAC-2, Amount 7)" in blines, body)
+check("  ...and nothing in it reads k=v, [..] or {..}",
+      "=" not in body and "[" not in body and "{" not in body and clean(body), body)
+
+# E3-E5. Refusals that listed values with a Java Set/List toString.
+st, b = call("POST", f"/risk/api/risk/{ref}/rating/references",
+             {"referenceType": "NOT_A_TYPE", "referenceValue": "X", "justification": "readable-text probe"},
+             actor="credit.officer")
+check("an unknown rating-reference type is 400 listing the types joined with ', '",
+      st == 400 and "expected one of " in msg(b) and "EXTERNAL_RATING" in msg(b) and "[" not in msg(b),
+      f"{st} {msg(b)}")
+st, b = call("POST", f"/decision/api/collections/{ref}/open",
+             {"facilityRef": "FAC-HRT", "daysPastDue": 30, "overdueAmount": 1000}, actor="rm.user")
+check("a role refusal (ActorDirectory) reads 'needs one of COLLECTIONS_OPS, CREDIT_OPS; has RM' — no [..]",
+      st == 403 and "(needs one of COLLECTIONS_OPS, CREDIT_OPS; has RM)" in msg(b) and "[" not in msg(b),
+      f"{st} {msg(b)}")
+st, b = call("POST", "/limits/api/limits/eod/fx/refresh", {"currency": "USD", "rate": 83.0}, actor="rm.user")
+check("the FX-refresh role refusal reads 'needs one of MARKET_DATA, TREASURY_OPS; has RM'",
+      st == 403 and "(needs one of MARKET_DATA, TREASURY_OPS; has RM)" in msg(b) and "[" not in msg(b),
+      f"{st} {msg(b)}")
+
+# ===================================================== F. client refusals (built jars, private stub)
+print("\n== F. Live-fetch / upstream-read refusals quote the upstream's message, never its body ==")
+
+VENDOR_403 = {"error": {"code": "scope_missing", "message": "The API key lacks the profile scope"}}
+FASTAPI_500 = {"detail": "quote engine is down"}
+FASTAPI_422 = {"detail": [{"loc": ["body", "case", "documents"], "msg": "field required", "type": "missing"}]}
+CPS_404_TPL = {"timestamp": "2026-11-21T00:00:00Z", "status": 404, "error": "Not Found",
+               "message": "No ACTIVE PROJECTION_TEMPLATE matches", "details": None}
+CPS_500 = {"timestamp": "2026-11-21T00:00:00Z", "status": 500, "error": "Internal Server Error",
+           "message": "Structure store unavailable", "details": None}
+
+
+class Stub2(http.server.BaseHTTPRequestHandler):
+    ROUTES = {
+        "/vendor-json/": (403, "application/json", json.dumps(VENDOR_403).encode()),
+        "/fastapi-500/": (500, "application/json", json.dumps(FASTAPI_500).encode()),
+        "/fastapi-422/": (422, "application/json", json.dumps(FASTAPI_422).encode()),
+        "/cps404/": (404, "application/json", json.dumps(CPS_404_TPL).encode()),
+        "/cps500/": (500, "application/json", json.dumps(CPS_500).encode()),
+        "/html403/": (403, "text/html", b"<html><body><h1>403 Forbidden</h1><p>denied</p></body></html>"),
+    }
+
+    def _answer(self):
+        code, ctype, body = 418, "text/plain", b"no route"
+        for prefix, answer in self.ROUTES.items():
+            if self.path.startswith(prefix):
+                code, ctype, body = answer
+                break
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = _answer
+
+    def log_message(self, *a):
+        pass
+
+
+HARNESS_OUT = r"""
+    static void out(String k, Throwable t) {
+        String st = t instanceof com.helix.common.web.ApiException a ? String.valueOf(a.getStatus().value())
+                : t.getClass().getSimpleName();
+        System.out.println("RESULT\t" + k + "\t" + st + "\t" + String.valueOf(t.getMessage()).replace('\n', ' ').replace('\t', ' '));
+    }
+    static void none(String k) { System.out.println("RESULT\t" + k + "\tNO_ERROR\t"); }
+"""
+
+HARNESS_COUNTERPARTY = r"""
+import com.helix.counterparty.service.CrmFetchSource;
+
+public class CounterpartyFetch {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) {
+        CrmFetchSource crm = new CrmFetchSource(a[0] + "/vendor-json", "/crm/profile", "/crm/borrower",
+                "/crm/borrowers", "CRM", "1.0");
+        try { crm.fetch("Acme", "S-1"); none("crm_403"); } catch (Throwable t) { out("crm_403", t); }
+    }
+}
+"""
+
+HARNESS_ORIGINATION2 = r"""
+import com.helix.origination.service.MarketDataFetchSource;
+
+public class OriginationFetch {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) {
+        MarketDataFetchSource md = new MarketDataFetchSource(a[0] + "/fastapi-500", "/quote", "MARKET_DATA", "1.0", "INR");
+        try { md.fetch("TCS"); none("md_500"); } catch (Throwable t) { out("md_500", t); }
+    }
+}
+"""
+
+HARNESS_RISK = r"""
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.risk.client.AutoscoringClient;
+import com.helix.risk.client.ProjectionTemplateClient;
+import com.helix.risk.client.RatingModifierUpstreamClient;
+import java.util.Map;
+
+public class RiskReads {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) {
+        try { new ProjectionTemplateClient(a[0] + "/cps404").resolve("IN-RBI", "SERVICES", "MID_CORPORATE"); none("tpl_404"); }
+        catch (Throwable t) { out("tpl_404", t); }
+        try { new RatingModifierUpstreamClient(a[0] + "/cps500").structure("HLX-STUB-1"); none("structure_500"); }
+        catch (Throwable t) { out("structure_500", t); }
+        try { new AutoscoringClient(a[0] + "/fastapi-422", 5, new ObjectMapper()).answers(Map.of("caseId", "c1")); none("autoscoring_422"); }
+        catch (Throwable t) { out("autoscoring_422", t); }
+    }
+}
+"""
+
+HARNESS_WORKFLOW = r"""
+import com.helix.workflow.client.SpreadMakerClient;
+
+public class WorkflowReads {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) {
+        try { new SpreadMakerClient(a[0] + "/cps500", 2000, 5000).makersOf("HLX-STUB-1"); none("makers_500"); }
+        catch (Throwable t) { out("makers_500", t); }
+    }
+}
+"""
+
+HARNESS_DECISION2 = r"""
+import com.helix.decision.client.ApprovalGateClient;
+import com.helix.decision.service.IcrCountryReviewService;
+import java.lang.reflect.Method;
+
+public class DecisionReads {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) throws Exception {
+        try { new ApprovalGateClient(a[0] + "/html403", "APPROVAL").gate("HLX-STUB-1", "APPROVAL"); none("gate_html_403"); }
+        catch (Throwable t) { out("gate_html_403", t); }
+        Method m = null;
+        for (Method x : IcrCountryReviewService.class.getDeclaredMethods()) if (x.getName().equals("resolveProposedExpiry")) m = x;
+        try { m.setAccessible(true); m.invoke(null, "21/11/2026", null, null); none("icr_expiry"); }
+        catch (java.lang.reflect.InvocationTargetException t) { out("icr_expiry", t.getCause()); }
+        catch (Throwable t) { out("icr_expiry", t); }
+    }
+}
+"""
+
+# HumanText on its own (decision-service's classpath); compiles only against a helix-common that has it.
+HARNESS_HUMANTEXT = r"""
+import com.helix.common.web.HumanText;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class HumanTextShapes {
+    public static void main(String[] a) {
+        Map<String, Object> limits = new LinkedHashMap<>();
+        limits.put("sanctioned", 100);
+        limits.put("utilised", 50);
+        System.out.println("RESULT\tht_list\t-\t" + HumanText.list(List.of("RM", "CREDIT_OFFICER")));
+        System.out.println("RESULT\tht_sorted\t-\t" + HumanText.sorted(Set.of("TREASURY_OPS", "MARKET_DATA")));
+        System.out.println("RESULT\tht_pairs\t-\t" + HumanText.pairs(limits));
+        System.out.println("RESULT\tht_empty\t-\t" + HumanText.list(List.of()));
+        Map<String, Object> vars = new LinkedHashMap<>();
+        vars.put("counterpartyName", "Acme");
+        vars.put("limits", limits);
+        System.out.println("RESULT\tht_lines\t-\t" + HumanText.lines(vars).replace("\n", " | "));
+    }
+}
+"""
+
+JAR_SETS = {
+    "counterparty": ("counterparty-service", "CounterpartyFetch", HARNESS_COUNTERPARTY),
+    "origination": ("origination-service", "OriginationFetch", HARNESS_ORIGINATION2),
+    "risk": ("risk-service", "RiskReads", HARNESS_RISK),
+    "workflow": ("workflow-service", "WorkflowReads", HARNESS_WORKFLOW),
+    "decision": ("decision-service", "DecisionReads", HARNESS_DECISION2),
+}
+
+port2 = _free_port()
+server2 = http.server.ThreadingHTTPServer(("127.0.0.1", port2), Stub2)
+threading.Thread(target=server2.serve_forever, daemon=True).start()
+base2 = f"http://127.0.0.1:{port2}"
+work2 = tempfile.mkdtemp(prefix="hrt-f-")
+res = {}
+try:
+    Path(work2, "logback.xml").write_text(LOGBACK)
+    for key, (svc, name, source) in JAR_SETS.items():
+        jar = JAR_ROOT / svc / "target" / f"{svc}.jar"
+        check(f"{svc} jar is built (the client harness runs its classes)", jar.exists(), str(jar))
+        if not jar.exists():
+            continue
+        cp = unpack(jar, f"{work2}/{key}")
+        r, log, rc = run_harness(cp, work2, name, source, [base2])
+        check(f"the {key} harness ran", bool(r), f"rc={rc} {log[-600:]}")
+        res.update(r)
+        if key == "decision":
+            r, log, rc = run_harness(cp, work2, "HumanTextShapes", HARNESS_HUMANTEXT, [])
+            check("the HumanText harness ran (helix-common has HumanText)", bool(r), f"rc={rc} {log[-400:]}")
+            res.update(r)
+        shutil.rmtree(f"{work2}/{key}", ignore_errors=True)
+finally:
+    server2.shutdown()
+    shutil.rmtree(work2, ignore_errors=True)
+
+
+def got(k):
+    return res.get(k, ("", ""))
+
+
+stc, m = got("crm_403")
+check("a CRM live fetch refused 403 reads '…: 403 Forbidden — <the vendor's message> (code …)'",
+      stc == "502" and m == "CRM live fetch failed for S-1: 403 Forbidden — The API key lacks the profile scope "
+                            "(code scope_missing)", f"{stc} {m}")
+stc, m = got("md_500")
+check("a market-data live fetch failing 500 quotes the vendor's FastAPI detail, not its body",
+      stc == "502" and m == "Market-data live fetch failed for TCS: 500 Internal Server Error — quote engine is down",
+      f"{stc} {m}")
+stc, m = got("tpl_404")
+check("a config-service 404 for the projection template names the deal's selector and the remedy",
+      stc == "409" and m.startswith("No projection template is configured for jurisdiction IN-RBI, sector SERVICES, "
+                                    "segment MID_CORPORATE — author an ACTIVE PROJECTION_TEMPLATE")
+      and m.endswith("(config-service: No ACTIVE PROJECTION_TEMPLATE matches)"), f"{stc} {m}")
+stc, m = got("structure_500")
+check("the rating-modifier structure read quotes origination's own message",
+      stc == "502" and m.startswith("origination-service unavailable for the deal structure (500 Internal Server "
+                                    "Error — Structure store unavailable)") and clean(m), f"{stc} {m}")
+stc, m = got("autoscoring_422")
+check("an Auto-scoring refusal in FastAPI's validation shape reads 'case.documents: field required'",
+      stc == "422" and m.startswith("Auto-scoring refused the answers request (422): case.documents: field required")
+      and "{" not in m, f"{stc} {m}")
+stc, m = got("makers_500")
+check("the workflow engine's spread-maker read quotes origination's own message",
+      stc == "Unverifiable" and m == "origination-service could not list the spread versions of HLX-STUB-1 "
+                                     "(500 Internal Server Error — Structure store unavailable)", f"{stc} {m}")
+stc, m = got("gate_html_403")
+check("a workflow-engine 403 with an HTML page keeps its status and reads '403 Forbidden', no markup",
+      stc == "403" and m == "Workflow engine refused to read the approval gate on APPROVAL for HLX-STUB-1: "
+                            "403 Forbidden", f"{stc} {m}")
+stc, m = got("icr_expiry")
+check("a malformed ICR expiry is 400 'must be a calendar date written YYYY-MM-DD … got '21/11/2026''",
+      stc == "400" and m == "The proposed expiry date must be a calendar date written YYYY-MM-DD (for example "
+                            "2027-03-31) — got '21/11/2026'", f"{stc} {m}")
+check("HumanText.list joins a list in order", got("ht_list")[1] == "RM, CREDIT_OFFICER", str(got("ht_list")))
+check("HumanText.sorted joins a set alphabetically", got("ht_sorted")[1] == "MARKET_DATA, TREASURY_OPS",
+      str(got("ht_sorted")))
+check("HumanText.pairs reads a map as 'Key value' pairs", got("ht_pairs")[1] == "Sanctioned 100, Utilised 50",
+      str(got("ht_pairs")))
+check("HumanText.list of nothing is 'none'", got("ht_empty")[1] == "none", str(got("ht_empty")))
+check("HumanText.lines is one 'Label: value' line per variable",
+      got("ht_lines")[1] == "Counterparty name: Acme | Limits: Sanctioned 100, Utilised 50", str(got("ht_lines")))
 
 print(f"\n== human-readable text: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

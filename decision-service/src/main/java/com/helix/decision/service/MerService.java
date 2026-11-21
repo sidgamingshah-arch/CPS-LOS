@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CollateralViewDto;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
@@ -131,7 +132,7 @@ public class MerService {
                     .warn("MER: collateral renewals skipped for {} — envelope unavailable ({})", reference, e.getMessage());
             audit.engine("MER_COLLATERAL_RENEWALS_SKIPPED", "Application", reference,
                     "Collateral renewals NOT seeded for %s: origination envelope unavailable (%s) — re-run to add them"
-                            .formatted(reference, e.getMessage()),
+                            .formatted(reference, UpstreamErrors.reason("origination-service", e)),
                     Map.of("cadCaseId", caseId, "reason", String.valueOf(e.getMessage())));
         }
         if (env != null && env.collaterals() != null) {

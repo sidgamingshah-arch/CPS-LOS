@@ -3,6 +3,7 @@ package com.helix.origination.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.origination.dto.Dtos.CreateApplicationRequest;
 import com.helix.origination.dto.IpNoteDtos.CreateIpNoteRequest;
 import com.helix.origination.entity.IpNote;
@@ -286,8 +287,8 @@ public class IpNoteService {
                 .findFirst().orElse(null);
         if (matched == null) {
             throw ApiException.forbiddenAutonomy(
-                    "IP-note approval requires one of " + APPROVAL_AUTHORITY + " — actor '" + actor
-                    + "' holds " + actorRoles + " (insufficient); see the ACTOR_ROLE master");
+                    "IP-note approval requires one of " + HumanText.sorted(APPROVAL_AUTHORITY) + " — actor '" + actor
+                    + "' holds " + HumanText.sorted(actorRoles) + " (insufficient); see the ACTOR_ROLE master");
         }
         return matched;
     }

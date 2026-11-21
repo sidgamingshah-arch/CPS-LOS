@@ -5,6 +5,7 @@ import com.helix.common.model.Enums.DecisionOutcome;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.ApprovalGateClient;
 import com.helix.decision.client.ApprovalGateClient.ApprovalDto;
 import com.helix.decision.client.UpstreamClient;
@@ -1179,14 +1180,14 @@ public class DecisionService {
         if (kind != null && !kind.isHuman()) {
             throw ApiException.forbiddenAutonomy("Credit authority is a named human's: '" + actor + "' is a"
                     + " non-human principal (" + kind + " — ACTOR_ROLE principal kind / AI_AGENT role / system name rule), so it"
-                    + " cannot decide a credit decision whatever roles it holds " + actorRoles);
+                    + " cannot decide a credit decision whatever roles it holds (" + HumanText.sorted(actorRoles) + ")");
         }
         return actorRoles.stream()
                 .filter(r -> Authorities.rank(r) >= required)
                 .max(Comparator.comparingInt(Authorities::rank))
                 .orElseThrow(() -> ApiException.forbiddenAutonomy(
                         "This deal requires " + requiredAuthority + " authority — actor '" + actor
-                        + "' holds " + actorRoles + " (insufficient rank); the request-body role is not trusted"));
+                        + "' holds " + HumanText.sorted(actorRoles) + " (insufficient rank); the request-body role is not trusted"));
     }
 
     /**

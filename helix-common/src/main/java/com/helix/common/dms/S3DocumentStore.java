@@ -1,6 +1,7 @@
 package com.helix.common.dms;
 
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -92,7 +93,7 @@ public class S3DocumentStore implements DocumentStore {
             String etag = resp.getHeaders().getETag();
             return new PutResult("s3://" + bucket + "/" + storageKey, etag == null ? "s3:" + storageKey : etag);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "S3 put failed for " + storageKey + ": " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "S3 put failed for " + storageKey + ": " + UpstreamErrors.reason("S3", e));
         }
     }
 
@@ -108,7 +109,7 @@ public class S3DocumentStore implements DocumentStore {
         } catch (ApiException ae) {
             throw ae;
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "S3 get failed for " + storageKey + ": " + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "S3 get failed for " + storageKey + ": " + UpstreamErrors.reason("S3", e));
         }
     }
 

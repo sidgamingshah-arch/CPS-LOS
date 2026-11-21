@@ -2,6 +2,7 @@ package com.helix.config.service;
 
 import com.helix.common.model.Enums;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.config.entity.MasterRecord;
 import com.helix.config.repo.MasterRecordRepository;
 import org.springframework.stereotype.Component;
@@ -213,7 +214,7 @@ public class AutoscoringMapValidator {
             }
             if (label == null || !options.containsKey(label)) {
                 errors.add("questions['" + key + "'] maps module option " + code + " to '" + label
-                        + "', which is not one of the question's options " + options.keySet());
+                        + "', which is not one of the question's options (" + HumanText.list(options.keySet()) + ")");
                 continue;
             }
             byCode.put(code, label);
@@ -241,8 +242,8 @@ public class AutoscoringMapValidator {
                 Map<String, String> want = new TreeMap<>();
                 declaredOpts.forEach((k, v) -> want.put(String.valueOf(k), v == null ? null : String.valueOf(v)));
                 if (!want.equals(byCode)) {
-                    errors.add("question '" + key + "' declares option mapping " + want
-                            + " in the definition, but the map says " + byCode);
+                    errors.add("question '" + key + "' declares option mapping " + optionMapping(want)
+                            + " in the definition, but the map says " + optionMapping(byCode));
                 }
             }
         }
@@ -308,5 +309,13 @@ public class AutoscoringMapValidator {
         if (o == null) return null;
         String s = String.valueOf(o).trim();
         return s.isEmpty() ? null : s;
+    }
+
+    /** {@code A → Low, B → High}: a module-option mapping as a reader writes it, never a Map toString. */
+    private static String optionMapping(Map<String, String> m) {
+        if (m == null || m.isEmpty()) return "(none)";
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        m.forEach((k, v) -> parts.add(k + " → " + v));
+        return String.join(", ", parts);
     }
 }

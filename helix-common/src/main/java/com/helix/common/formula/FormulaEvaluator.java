@@ -461,7 +461,7 @@ public final class FormulaEvaluator {
                 Func f = func(id);
                 if (f == null) {
                     throw new IllegalArgumentException("calls unknown function '" + id + "' — the "
-                            + "supported set is " + FUNCTION_SIGNATURES
+                            + "supported set is " + String.join(", ", FUNCTION_SIGNATURES)
                             + " (a line reference must not be followed by '('): " + s);
                 }
                 pos++;   // consume '('
