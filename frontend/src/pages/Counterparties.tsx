@@ -978,7 +978,7 @@ function ProfileSuggestions({ reference, onAccept }: { reference: string; onAcce
                 const cells = Object.entries(s.fields || {});
                 return (
                   <Panel key={s.id}
-                    title={<>Source: {humanize(s.sourceType) || "Document"}{s.sourceRef ? ` - ${s.sourceRef}` : ""} <span className="small muted">{fmt.dateTime(s.createdAt)}</span></>}
+                    title={<>Source: {humanizeKey(s.sourceType ?? "") || "Document"}{s.sourceRef ? ` - ${s.sourceRef}` : ""} <span className="small muted">{fmt.dateTime(s.createdAt)}</span></>}
                     right={<span className="btnrow">
                       <Button size="sm" busy={busy} onClick={() => accept(s)}>Accept</Button>
                       <Button kind="subtle" size="sm" busy={busy} onClick={() => dismiss(s)}>Dismiss…</Button>
