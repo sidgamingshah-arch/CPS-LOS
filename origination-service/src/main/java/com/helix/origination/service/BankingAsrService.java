@@ -180,6 +180,13 @@ public class BankingAsrService {
     @Transactional
     public BankingAsr summary(String asrRef, String actor) {
         BankingAsr a = get(asrRef);
+        // A CONFIRMED review is locked: the named human confirmed THIS narrative alongside the
+        // metrics, so a redraft would silently replace the text they signed for while the record
+        // still reads CONFIRMED by them. Refused before any model call, persistence or audit stamp.
+        if (a.getStatus() == Status.CONFIRMED) {
+            throw ApiException.conflict(("ASR_CONFIRMED: banking ASR %s was confirmed by %s; its advisory "
+                    + "summary is locked and cannot be redrafted").formatted(a.getAsrRef(), a.getConfirmedBy()));
+        }
 
         String deterministic = templateSummary(a);
         String text = deterministic;
@@ -249,6 +256,26 @@ public class BankingAsrService {
         } catch (Exception e) {
             return LlmResult.failed(e.getMessage());
         }
+    }
+
+    /**
+     * Whether a model drafted the persisted advisory summary — read back from the
+     * {@code BANKING_ASR_SUMMARISED} event that persisted it (newest first), whose {@code llmDrafted}
+     * is {@link #summary}'s own {@code r.usable()} observation. No column holds it, so the trail is the
+     * record of it. {@code null} when there is no summary yet or the event states no boolean — the
+     * screen then renders PROVENANCE NOT STATED. Never inferred from {@code summaryModel} or from
+     * configuration. A CONFIRMED review cannot be redrafted, so the event read stays the one the
+     * confirmer saw.
+     */
+    @Transactional(readOnly = true)
+    public Boolean summaryLlmDrafted(BankingAsr a) {
+        if (a == null || a.getAdvisorySummary() == null || a.getApplicationRef() == null) return null;
+        return audit.forSubject("Application", a.getApplicationRef()).stream()
+                .filter(e -> "BANKING_ASR_SUMMARISED".equals(e.getEventType()))
+                .filter(e -> e.getDetail() != null && a.getAsrRef().equals(e.getDetail().get("asrRef")))
+                .findFirst()
+                .map(e -> e.getDetail().get("llmDrafted") instanceof Boolean b ? b : null)
+                .orElse(null);
     }
 
     // ---- human confirm gate ----

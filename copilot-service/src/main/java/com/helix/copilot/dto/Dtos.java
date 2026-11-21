@@ -16,6 +16,15 @@ public final class Dtos {
     public record Citation(String source, String endpoint, String field) {
     }
 
+    /**
+     * A copilot answer. {@code llmDrafted} is the answer text's OWN provenance: {@code true} only
+     * when a configured model actually rephrased the grounded facts on THIS call (the rewrite was
+     * substituted for the deterministic composition), {@code false} for the deterministic grounded
+     * answer and for every refusal / out-of-scope / need-a-reference reply, which return before any
+     * model is reachable. It is the same observation the {@code COPILOT_ASK} audit stamp uses, never
+     * inferred from configuration. Grounding, citations and the suggested action are unchanged by
+     * it either way.
+     */
     public record CopilotAnswer(
             String persona,
             String role,
@@ -26,6 +35,7 @@ public final class Dtos {
             String refusalReason,
             String suggestedAction,
             List<Citation> citations,
-            List<String> scope) {
+            List<String> scope,
+            boolean llmDrafted) {
     }
 }

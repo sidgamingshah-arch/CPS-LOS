@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
 import { Badge, GovFlow, Notice, ProvenanceBadge, providerIsLive } from "./ui";
-import { CREDIT_INTEL_FLOW } from "./CopilotPanel";
+import { CREDIT_INTEL_FLOW, answerDrafted } from "./CopilotPanel";
 
 /**
  * CopilotDock — the persistent, floating chatbot present on EVERY screen.
@@ -21,7 +21,9 @@ import { CREDIT_INTEL_FLOW } from "./CopilotPanel";
  * capability is on (the same canOpen gate as the nav entry). The launcher and the dock header
  * wear the AI colour ONLY while a model provider is live (providerIsLive(ctx.llmProvider), the
  * same test as the PageHeader AI lane chip); on provider `none` they are neutral, because no
- * model can be called and the answers carry no provenance flag (each says NOT STATED).
+ * model can be called. Each answer's chip follows that answer's own llmDrafted flag (answerDrafted):
+ * DETERMINISTIC for the grounded composition, AI only when a model rephrased it, NOT STATED when the
+ * API states no flag.
  */
 
 type Citation = { source: string; endpoint: string; field: string };
@@ -34,6 +36,8 @@ type Meta = {
   suggestedAction?: string;
   citations?: Citation[];
   scope?: string[];
+  /** The answer's own provenance (CopilotAnswer.llmDrafted); undefined when the API states none. */
+  llmDrafted?: boolean;
   /** Transport/gateway failure — rendered inline so the chat never appears frozen
    *  (the notify() toast can be occluded by the open dock, which shares its corner). */
   error?: boolean;
@@ -68,9 +72,8 @@ function MessageBubble({ msg }: { msg: Msg }) {
       <div className={`cd-bubble${meta.refused || meta.error ? " refused" : ""}`}>
         <div className="cd-badges">
           {meta.error ? <Badge kind="bad">error</Badge> : <>
-            {/* The copilot answer exposes no llmDrafted flag (copilot-service CopilotAnswer), so
-                every answer states that honestly instead of wearing the AI colour. */}
-            <ProvenanceBadge modelDrafted={undefined} />
+            {/* THIS answer's own llmDrafted flag (copilot-service CopilotAnswer) — never the provider. */}
+            <ProvenanceBadge modelDrafted={meta.llmDrafted} aiLabel="AI-REPHRASED · advisory" engineLabel="DETERMINISTIC · grounded" />
             {meta.intent && <Badge kind="info">{meta.intent}</Badge>}
             {meta.role && <Badge kind="info">role: {meta.role}</Badge>}
             {meta.refused ? <Badge kind="bad">refused</Badge>
@@ -145,7 +148,7 @@ export default function CopilotDock({ reference }: { reference?: string }) {
       const meta: Meta = {
         intent: a?.intent, role: a?.role, grounded: a?.grounded, refused: a?.refused,
         refusalReason: a?.refusalReason, suggestedAction: a?.suggestedAction,
-        citations: a?.citations, scope: a?.scope,
+        citations: a?.citations, scope: a?.scope, llmDrafted: answerDrafted(a),
       };
       setMessages((m) => [...m, { role: "assistant", text: a?.answer ?? "", meta }]);
     } catch (e: any) {
@@ -184,7 +187,7 @@ export default function CopilotDock({ reference }: { reference?: string }) {
       </div>
 
       <div className="copilot-dock-sub">
-        {/* ui-contract: allow govflow-lane — the copilot answer exposes no provenance flag; NOT STATED is the honest left half */}
+        {/* ui-contract: allow govflow-lane — the dock header spans a whole chat whose answers can differ in provenance; each answer carries its own ProvenanceBadge from its llmDrafted flag */}
         <GovFlow ai={CREDIT_INTEL_FLOW.ai} human={CREDIT_INTEL_FLOW.human} note="grounded · non-binding" />
         {reference
           ? <span className="cd-scope">scoped to <b className="mono">{reference}</b></span>

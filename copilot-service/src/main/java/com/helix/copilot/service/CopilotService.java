@@ -90,7 +90,7 @@ public class CopilotService {
                     "Approvals, overrides, staging and booking are gated to accountable humans; the copilot is advisory only.",
                     "Use the gated workflow: rate/override under /risk, record the decision under /decision (named approver), "
                             + "book/stage under /portfolio.",
-                    List.of(), scope);
+                    List.of(), scope, false);
         }
 
         // 2) Intent + scope (RBAC/ABAC) enforcement.
@@ -112,7 +112,7 @@ public class CopilotService {
             return new CopilotAnswer(persona, role.name(), intent.name(),
                     "That topic is outside your role's data scope.", false, true,
                     "%s is not in scope for %s. In scope: %s.".formatted(intent, role, String.join(", ", scope)),
-                    null, List.of(), scope);
+                    null, List.of(), scope, false);
         }
 
         // 3) Retrieve + ground. Book-wide-capable intents answer across the book when no deal
@@ -174,7 +174,7 @@ public class CopilotService {
         audit.advisory(llmDrafted, "copilot:" + persona, "COPILOT_ASK", "Application", ref,
                 "Answered %s (grounded=%s)".formatted(intent, drafted.grounded()), detail);
         return new CopilotAnswer(persona, role.name(), intent.name(), drafted.text(), drafted.grounded(), false, null,
-                drafted.suggestedAction(), drafted.citations(), scope);
+                drafted.suggestedAction(), drafted.citations(), scope, llmDrafted);
     }
 
     /**
@@ -863,7 +863,10 @@ public class CopilotService {
 
     private CopilotAnswer answer(String persona, Role role, Intent intent, List<String> scope,
                                  String text, boolean grounded, String suggested, List<Citation> citations) {
-        return new CopilotAnswer(persona, role.name(), intent.name(), text, grounded, false, null, suggested, citations, scope);
+        // Reached only for the UNKNOWN-intent help text, before retrieval and groundedRewrite: no
+        // model is reachable from here, so the text is deterministic on every configuration.
+        return new CopilotAnswer(persona, role.name(), intent.name(), text, grounded, false, null, suggested, citations,
+                scope, false);
     }
 
     // ---- typed map readers (the upstream JSON is read defensively) ----

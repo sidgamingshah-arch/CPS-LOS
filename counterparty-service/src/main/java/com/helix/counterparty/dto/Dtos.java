@@ -127,10 +127,21 @@ public final class Dtos {
      * jurisdiction whose pack was asked. It is the threshold in force NOW: the stored flags were
      * classified when the structure was last resolved, and the {@code UBO_RESOLVED} audit event
      * records the threshold and source used then.</p>
+     *
+     * <p>It also carries the resolution NARRATIVE of the last resolve and that narrative's own
+     * provenance, read back from the {@code UBO_RESOLVED} event the resolve stamped (no column holds
+     * them): {@code narrative} is the event's summary — the deterministic resolution template, or a
+     * configured model's explanation of the same facts; {@code narrativeLlmDrafted} is that run's own
+     * observation ({@code modelCall} on the event detail): {@code true} only when a model actually
+     * drafted the text, {@code false} for the deterministic template, and {@code null} when the event
+     * states no such flag (a resolve stamped before the flag was recorded) or there has been no
+     * resolve — never inferred from configuration. {@code narrativeAt} is when it was stamped. The
+     * ownership maths, UBO flags and the graph itself are authoritative and never model-touched.</p>
      */
     public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges,
                            double uboThreshold, double uboThresholdPct, String uboThresholdSource,
-                           String jurisdiction) {
+                           String jurisdiction,
+                           String narrative, Boolean narrativeLlmDrafted, String narrativeAt) {
     }
 
     /** A persisted directed ownership edge: {@code parentKey} owns {@code childKey} by {@code ownershipPct} (0..1). */

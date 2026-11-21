@@ -16,6 +16,9 @@ This suite proves the new combined read model WITHOUT breaking back-compat:
      exactly what was POSTed.
   C. BACK-COMPAT — the pre-existing `GET /{id}/ubo` still returns the plain node list
      (a JSON array, not the combined object) unchanged.
+  D2. NARRATIVE PROVENANCE — the graph carries the last resolve's narrative (the UBO_RESOLVED
+     summary, verbatim) and narrativeLlmDrafted (that event's modelCall); false + the deterministic
+     template on a no-model run; the authoritative flags/ownership are identical across reads.
   E. THE THRESHOLD COMES FROM THE CDD PACK (U5). The graph states uboThreshold (a fraction),
      uboThresholdPct, uboThresholdSource and jurisdiction; for IN-RBI and AE-CBUAE it is the active
      CDD_TIERS pack's ubo_threshold_pct / 100 (0.10, source CDD_TIERS), read from the pack itself, not
@@ -170,6 +173,38 @@ check("the deterministic UBO facts the event reports match the resolved graph (u
       len(ubo_ev) >= 1 and (ubo_ev[0].get("detail") or {}).get("uboCount") == 1
       and (ubo_ev[0].get("detail") or {}).get("hasCycle") is False,
       str((ubo_ev[0].get("detail") if ubo_ev else {})))
+
+# ------------------------------------------------------------------ D2. the narrative's own provenance
+# The graph read model now carries the last resolve's narrative and THAT narrative's provenance
+# (narrativeLlmDrafted), read back from the UBO_RESOLVED event the resolve stamped — so the
+# Counterparties screen can badge the narrative from the API's own flag instead of guessing. On the
+# old code the keys were absent, so the isinstance(bool) check below fails rather than passing on a
+# missing value. The figures beside it (UBO flags, effective ownership) are authoritative and must be
+# byte-identical between two reads.
+print("\n== D2. The graph carries the resolve narrative and its own llmDrafted flag")
+check("graph.narrativeLlmDrafted is a boolean (the resolve's own modelCall observation)",
+      isinstance(graph.get("narrativeLlmDrafted"), bool), repr(graph.get("narrativeLlmDrafted")))
+latest_ev = ubo_ev[0] if ubo_ev else {}
+check("graph.narrative is the latest UBO_RESOLVED event's summary, verbatim",
+      bool(graph.get("narrative")) and graph.get("narrative") == latest_ev.get("summary"),
+      f"{graph.get('narrative')!r} vs {latest_ev.get('summary')!r}")
+check("graph.narrativeLlmDrafted equals that event's modelCall (the trail and the read model agree)",
+      isinstance(graph.get("narrativeLlmDrafted"), bool)
+      and graph.get("narrativeLlmDrafted") == (latest_ev.get("detail") or {}).get("modelCall"),
+      f"{graph.get('narrativeLlmDrafted')!r} vs {(latest_ev.get('detail') or {}).get('modelCall')!r}")
+check("graph.narrativeAt states when the narrative was stamped",
+      bool(graph.get("narrativeAt")), repr(graph.get("narrativeAt")))
+if (latest_ev.get("detail") or {}).get("modelCall") is False:
+    check("no-model run: narrativeLlmDrafted is false and the narrative is the deterministic template",
+          graph.get("narrativeLlmDrafted") is False
+          and str(graph.get("narrative") or "").startswith("Resolved 3 nodes; 1 UBO(s) >= "),
+          repr(graph.get("narrative")))
+st, graph2 = call("GET", f"/counterparty/api/counterparties/{cp_id}/ubo/graph")
+graph2 = must(st, graph2, "re-read ubo/graph")
+_auth = lambda g: sorted((n.get("nodeKey"), n.get("ubo"), n.get("effectiveOwnership"), n.get("needsReview"))
+                         for n in (g.get("nodes") or []))
+check("the authoritative UBO flags and effective ownership are byte-identical across reads",
+      len(_auth(graph)) == 3 and _auth(graph2) == _auth(graph), f"{_auth(graph)} -> {_auth(graph2)}")
 
 # ------------------------------------------------------------------ E. threshold from the CDD pack
 print("\n== E. The UBO threshold is the active CDD_TIERS pack's ubo_threshold_pct, per jurisdiction")

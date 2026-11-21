@@ -5,8 +5,9 @@ import { Card, NavLink, Notice, PageHeader, useAiCapability } from "../ui";
 /**
  * Credit Intel — the page form of the copilot. The governance story (scoped, grounded, non-binding,
  * audited) lives once, in the registry info behind the header's InfoDot; the panel carries the one
- * shared flow "CREDIT INTEL ANSWERS → HUMAN ACTS" (the answer has no provenance flag, so its lane
- * reads NOT STATED). Scope follows the shell's active deal, with This deal | Whole book tabs.
+ * shared flow "CREDIT INTEL ANSWERS → HUMAN ACTS", whose left half follows the answer's own
+ * llmDrafted flag (NOT STATED until an answer states one). Scope follows the shell's active deal,
+ * with This deal | Whole book tabs.
  */
 const CAPABILITY = CAPABILITY_CONTROLS["copilot.ask"];
 

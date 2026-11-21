@@ -122,6 +122,10 @@ FILES = {
         "App.tsx",
         "pages/RoleDashboard.tsx",
         "pages/Disbursement.tsx",
+        # E-provenance-followups: Credit Intel (panel + dock) badges each answer from the copilot's
+        # own CopilotAnswer.llmDrafted, which the API now publishes.
+        "CopilotPanel.tsx",
+        "CopilotDock.tsx",
     )
 }
 
@@ -280,6 +284,26 @@ BANNED += [
     # personaFor collapsed demo.user and every unmatched role set to the ADMIN lane.
     ("pages/RoleDashboard.tsx", "personaFor(",
      "My Workspace no longer collapses an identity to one persona"),
+]
+
+# (g) E-provenance-followups — copilot-service now publishes CopilotAnswer.llmDrafted, so Credit
+# Intel must stop pinning every answer to PROVENANCE NOT STATED with a literal undefined: the chip
+# follows THIS answer's flag (e2e_copilot_broad §G pins the API side).
+BANNED += [
+    ("CopilotPanel.tsx", "<ProvenanceBadge modelDrafted={undefined}",
+     "the Credit Intel panel no longer pins every answer to NOT STATED with a literal undefined"),
+    ("CopilotDock.tsx", "<ProvenanceBadge modelDrafted={undefined}",
+     "the Credit Intel dock no longer pins every answer to NOT STATED with a literal undefined"),
+    ("CopilotPanel.tsx", "the copilot answer exposes no provenance flag",
+     "the panel no longer claims the copilot answer exposes no provenance flag"),
+    # the UBO graph now carries narrativeLlmDrafted, so the Resolution-narrative chip may no longer be
+    # a bare, flagless ProvenanceBadge (e2e_ubo_graph §D2 pins the API side).
+    ("pages/Counterparties.tsx", '<span className="small">Resolution narrative</span> <ProvenanceBadge />',
+     "the UBO resolution-narrative chip is no longer a flagless NOT STATED badge"),
+    ("pages/Counterparties.tsx", "the response carries no llmDrafted flag (it is only in the",
+     "Counterparties no longer claims the UBO response carries no llmDrafted flag"),
+    ("CopilotDock.tsx", "the copilot answer exposes no provenance flag",
+     "the dock no longer claims the copilot answer exposes no provenance flag"),
 ]
 
 for rel, needle, name in BANNED:
@@ -467,6 +491,38 @@ REQUIRED += [
      "annexure sections read their persisted provenance"),
     ("pages/Annexures.tsx", '<HumanBadge label="AUTHOR" />',
      "an author-written section is badged AUTHOR"),
+    # E-provenance-followups: Credit Intel reads the answer's own boolean flag (NOT STATED when the
+    # API states none), and the chip in both the panel and the dock is driven by it.
+    ("CopilotPanel.tsx", 'typeof a?.llmDrafted === "boolean" ? a.llmDrafted : undefined',
+     "Credit Intel reads llmDrafted from what the API returned for THIS answer"),
+    ("CopilotPanel.tsx", "<ProvenanceBadge modelDrafted={drafted}",
+     "the Credit Intel panel's answer chip follows the answer's own flag"),
+    ("CopilotPanel.tsx", "modelDrafted={drafted} note=",
+     "the Credit Intel panel's flow left half follows the same flag"),
+    ("CopilotDock.tsx", "<ProvenanceBadge modelDrafted={meta.llmDrafted}",
+     "the Credit Intel dock's answer chip follows the answer's own flag"),
+    ("CopilotDock.tsx", "llmDrafted: answerDrafted(a)",
+     "the dock keeps each answer's flag with that answer"),
+    ("pages/Counterparties.tsx", 'typeof graph.data?.narrativeLlmDrafted === "boolean"',
+     "the UBO narrative chip reads narrativeLlmDrafted from what the graph API returned"),
+    ("pages/Counterparties.tsx", "<ProvenanceBadge modelDrafted={uboNarrativeDrafted}",
+     "the UBO resolution-narrative chip follows the narrative's own flag"),
+    ("pages/Counterparties.tsx", "{graph.data.narrative}",
+     "the UBO resolution narrative itself is rendered beside its chip"),
+    # E-provenance-followups (item 4): the Deal Workspace states the envelope's proposed total as the
+    # server states it — in the deal currency, its basis read from the API, NOT STATED with the
+    # server's reason when a rate is unknown, and the native per-currency totals beside it. It never
+    # adds facility amounts across currencies itself (e2e_currency §13 pins the API side).
+    ("pages/DealWorkspace.tsx", "const basis: string | undefined = e.totalProposedBasis;",
+     "the Deal Workspace reads the proposed total's basis from the envelope"),
+    ("pages/DealWorkspace.tsx", 'Proposed total <b>not stated</b>',
+     "an unknown FX rate renders the proposed total as NOT STATED, never a figure"),
+    ("pages/DealWorkspace.tsx", "e.totalProposedReason",
+     "...with the server's own reason"),
+    ("pages/DealWorkspace.tsx", "e.proposedByCurrency",
+     "the native per-currency totals are shown beside the total"),
+    ("pages/DealWorkspace.tsx", "Proposed total basis not stated by the API",
+     "an envelope without a basis says so instead of presenting a total"),
 ]
 for rel, needle, name in REQUIRED:
     check(name, needle in FILES[rel], f"{rel} is missing {needle!r}")
@@ -564,6 +620,14 @@ GENUINE = [
      "the scoring-model flow can still enter the AI lane when a model produced the answers"),
     ("pages/RiskLab.tsx", 'aiLabel="MODEL-ASSESSED"',
      "an individual Auto-scoring answer can still be labelled model-assessed"),
+    # E-provenance-followups: with a live model the copilot's grounded answer IS model-rephrased,
+    # and Credit Intel's chip must still be able to say so — the mirror of the NOT STATED fix.
+    ("CopilotPanel.tsx", 'aiLabel="AI-REPHRASED · advisory"',
+     "the Credit Intel panel can still say AI when a model rephrased the grounded answer"),
+    ("CopilotDock.tsx", 'aiLabel="AI-REPHRASED · advisory"',
+     "the Credit Intel dock can still say AI when a model rephrased the grounded answer"),
+    ("pages/Counterparties.tsx", 'aiLabel="AI NARRATIVE · advisory" engineLabel="DETERMINISTIC TEMPLATE"',
+     "the UBO narrative chip can still say AI when a model drafted the resolution narrative"),
     # module step 4: with a live model AI CAM's narrative IS model-drafted, and the chip must say so
     ("pages/AiCamMemoPanel.tsx", 'aiLabel="AI CAM · MODEL-DRAFTED"',
      "an AI CAM narrative section can still be labelled model-drafted"),
