@@ -394,6 +394,55 @@ check("§10 control: the same deal re-spread with real lines confirms 200",
       st == 200 and (b or {}).get("spreadConfirmed") is True, f"{st} {msg(b)}")
 
 
+# ============================================================ 12. routing needs the CONFIRMED spread the rating used
+print("== 12. A deal cannot be routed on an unconfirmed (SIMULATED) re-spread, nor on a rating older than its spread ==")
+refE = new_deal("E", 40_000_000)
+must(*call("POST", f"/origination/api/applications/{refE}/spread", SPREAD_BODY, actor="analyst.one"), "spread E")
+must(*call("POST", f"/origination/api/applications/{refE}/spread/confirm", actor="credit.officer"), "confirm E")
+must(*call("POST", f"/risk/api/risk/{refE}/rate", actor="analyst.user"), "rate E")
+must(*call("POST", f"/risk/api/risk/{refE}/rating/confirm", actor="cro"), "rating confirm E")
+must(*call("POST", f"/risk/api/risk/{refE}/capital", actor="credit.ops"), "capital E")
+must(*call("POST", f"/risk/api/risk/{refE}/pricing", actor="rm.user"), "pricing E")
+st, riskE = call("GET", f"/risk/api/risk/{refE}")
+gradeE = ((riskE or {}).get("rating") or {}).get("finalGrade")
+simE = json.loads(json.dumps(SPREAD_BODY))
+for p in simE["periods"]:
+    for k in p["lines"]:
+        p["lines"][k] = {"value": p["lines"][k]["value"], "sourceDocument": "SIMULATED"}
+simE["periods"][0]["lines"]["REVENUE"] = {"value": 1e12, "sourceDocument": "SIMULATED"}
+st, _ = call("POST", f"/origination/api/applications/{refE}/spread", simE, actor="analyst.one")
+st_c, b_c = call("POST", f"/origination/api/applications/{refE}/spread/confirm", actor="credit.officer")
+st_a, aE = call("GET", f"/origination/api/applications/{refE}")
+check("§12 non-vacuity: a rated, CONFIRMED, priced deal (grade %s) was re-spread with SIMULATED lines — POST 200,"
+      " confirm 409 SIMULATED_SPREAD, spreadConfirmed now false" % gradeE,
+      st == 200 and st_c == 409 and "SIMULATED" in msg(b_c) and (aE or {}).get("spreadConfirmed") is False
+      and gradeE is not None and ((riskE or {}).get("rating") or {}).get("confirmed") is True,
+      str((st, st_c, msg(b_c)[:120], (aE or {}).get("spreadConfirmed"), gradeE)))
+st, r = call("POST", f"/decision/api/decisions/{refE}/route", actor="credit.ops")
+check("§12: routing is 409 SPREAD_NOT_CONFIRMED — the leftover grade cannot carry demo data to an approval",
+      st == 409 and "SPREAD_NOT_CONFIRMED" in msg(r), f"{st} {msg(r)}")
+st, d = call("GET", f"/decision/api/decisions/{refE}")
+check("§12: ...and no decision exists (GET /decision/api/decisions/{ref} is 404 'No decision routed')",
+      st == 404 and "No decision routed" in msg(d), f"{st} {msg(d)}")
+
+# The borrower's real figures, re-spread and confirmed by a second human but NOT re-rated: the rating of
+# record is now older than the spread of record, so the grade is the previous spread's — refused too.
+realE = json.loads(json.dumps(SPREAD_BODY))
+realE["periods"][0]["lines"]["REVENUE"]["value"] = 5.4e9
+must(*call("POST", f"/origination/api/applications/{refE}/spread", realE, actor="analyst.one"), "real re-spread E")
+must(*call("POST", f"/origination/api/applications/{refE}/spread/confirm", actor="credit.officer"), "confirm real E")
+st, r = call("POST", f"/decision/api/decisions/{refE}/route", actor="credit.ops")
+check("§12: a confirmed re-spread that was never re-rated is 409 RATING_STALE (the grade predates the spread)",
+      st == 409 and "RATING_STALE" in msg(r), f"{st} {msg(r)}")
+st, d = call("GET", f"/decision/api/decisions/{refE}")
+check("§12: ...still no decision row", st == 404, f"{st}")
+must(*call("POST", f"/risk/api/risk/{refE}/rate", actor="analyst.user"), "re-rate E")
+must(*call("POST", f"/risk/api/risk/{refE}/rating/confirm", actor="cro"), "re-confirm rating E")
+st, dE = call("POST", f"/decision/api/decisions/{refE}/route", actor="credit.ops")
+check("§12 control: re-rated on the confirmed spread, the deal routes (PENDING_APPROVAL)",
+      st == 200 and (dE or {}).get("status") == "PENDING_APPROVAL", f"{st} {msg(dE)}")
+
+
 # ============================================================ 11. FinExtract + the Doc Intelligence fallback
 print("== 11. FinExtract online/offline on a locked deal; the fallback honours the lock and the synthetic refusal ==")
 st, fx = call("GET", "/origination/api/fin-extract/status")

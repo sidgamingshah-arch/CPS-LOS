@@ -74,12 +74,29 @@ public class CadService {
 
     private static final Logger log = LoggerFactory.getLogger(CadService.class);
 
+    /**
+     * The roles that may COMPLETE a CAD case and RELEASE its limits — the credit-administration checker.
+     * The same set as {@link NotingService}'s CAD authority. (A {@code ProtectedAction} entry in
+     * helix-common's catalogue is the eventual home; until then the set is held here and resolved through
+     * the same ACTOR_ROLE directory, under the same governed outage posture as {@code ActorDirectory.require}.)
+     */
+    static final java.util.Set<String> CAD_CHECKER_ROLES = java.util.Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN");
+
+    /** The ACTOR_ROLE directory (fail-closed posture by default). */
+    private final com.helix.common.rbac.ActorDirectory roles;
+    /** The credit decisions of record — a limit release needs an APPROVED one. */
+    private final com.helix.decision.repo.CreditDecisionRepository decisions;
+
     public CadService(CadCaseRepository cases, ChecklistItemRepository items, DeviationRepository deviations,
                       UpstreamClient upstream, LimitClient limits, AuditService audit,
                       PerfectionService perfection, NotificationService notifications,
                       FacilityTypeResolver facilityTypes, PlatformTransactionManager txManager,
+                      com.helix.common.rbac.ActorDirectory roles,
+                      com.helix.decision.repo.CreditDecisionRepository decisions,
                       @org.springframework.beans.factory.annotation.Autowired(required = false)
                       com.helix.common.workflow.TaskClient taskClient) {
+        this.roles = roles;
+        this.decisions = decisions;
         this.cases = cases;
         this.items = items;
         this.deviations = deviations;
@@ -126,6 +143,7 @@ public class CadService {
      * ({@link #txTemplate}) after resolution. Default REQUIRED propagation, as everywhere here.</p>
      */
     public CadCaseView initiate(InitiateCadRequest req, String actor) {
+        requireNamedActor(actor, "open a CAD case");
         CadChecklistResolution res = resolveChecklist(req.applicationRef());
         if (res.items().isEmpty()) {
             // Never reachable with the shipped base documents (CAD_BASE, or the built-in base list when
@@ -166,6 +184,8 @@ public class CadService {
         if (res.reason() != null) detail.put("reason", res.reason());
         detail.put("baseKey", res.baseKey());
         detail.put("facilities", res.facilities());
+        // Every collateral of the envelope and how it was attached — none goes unaccounted for.
+        detail.put("collaterals", res.collaterals());
         audit.human(actor, "CAD_INITIATED", "Application", req.applicationRef(),
                 "Opened CAD case (%s) with %d checklist items from %s (basis %s)".formatted(
                         c.getCpType(), itemList.size(), c.getChecklistKey(), res.basis()),
@@ -177,7 +197,7 @@ public class CadService {
 
     /** Record key of the product-agnostic base documents every CAD case carries. */
     static final String BASE_KEY = "CAD_BASE";
-    /** The pre-product×security record — kept unchanged; the LEGACY / FALLBACK rule names it EXACTLY. */
+    /** The pre-product×security record — kept unchanged; the LEGACY rule names it EXACTLY. */
     static final String LEGACY_KEY = "CORP_TERM_LOAN_SECURED";
     /** Security token for a facility with no collateral at all (deliberately not "UNSECURED": no 'SECURED' substring). */
     static final String NO_SECURITY = "NONE";
@@ -185,113 +205,175 @@ public class CadService {
     private static final List<String> BUILT_IN_BASE = List.of("Sanction letter", "Facility agreement", "Board resolution");
 
     /**
-     * The resolved checklist: the items (base documents first, then each matched record's items in
-     * facility order, de-duplicated by description), the {@code checklistKey} persisted on the case
-     * (the matched keys joined), the overall {@code basis} and the per-facility basis for the audit.
+     * The resolved checklist: the items (base documents first, then each facility's product and security
+     * documents in facility order, de-duplicated by description), the {@code checklistKey} persisted on
+     * the case (the matched keys joined), the overall {@code basis}, the per-facility basis and every
+     * collateral of the envelope with how it was attached, for the audit.
      *
-     * <p>{@code basis} is one of {@code PRODUCT_SECURITY} (every facility matched a product×security
-     * record), {@code MIXED} (some facilities fell back to LEGACY), {@code LEGACY} (none matched),
-     * {@code FALLBACK} (the deal envelope could not be read — origination unreachable, or no such
-     * application — so the pre-product×security rule applied, labelled), or
-     * {@code CONFIG_UNAVAILABLE} (the CHECKLIST_MASTER read returned nothing).</p>
+     * <p>{@code basis} is {@code PRODUCT_SECURITY} (every security of every facility found a
+     * security-specific record), {@code MIXED} (something matched, but at least one security fell back
+     * to LEGACY) or {@code LEGACY} (nothing matched). There is no FALLBACK any more: a deal origination
+     * does not hold is a 404, and an unreadable envelope or CHECKLIST_MASTER is a 502 — nothing is
+     * opened on a labelled guess (see {@link #isLabelledFallback} for cases opened that way before).</p>
      */
     record CadChecklistResolution(List<String> items, String checklistKey, String basis, String reason,
-                                  String baseKey, List<Map<String, Object>> facilities) {
+                                  String baseKey, List<Map<String, Object>> facilities,
+                                  List<Map<String, Object>> collaterals) {
+    }
+
+    /** The pre-fix labelled fallbacks a case may still carry as its key; such a case cannot complete or release. */
+    static boolean isLabelledFallback(String checklistKey) {
+        return checklistKey != null
+                && (checklistKey.startsWith("FALLBACK:") || checklistKey.startsWith("CONFIG_UNAVAILABLE"));
     }
 
     /**
-     * Resolve the checklist for a deal. For each facility of the deal envelope, its security types are
-     * the collaterals LINKED to it; when none is linked, the deal-level (unlinked) collaterals; and
-     * {@value #NO_SECURITY} when there is none at all. For each (facility type, security type) the most
-     * specific ACTIVE CHECKLIST_MASTER record wins — {@code <FT>:<SEC>} over {@code <FT>:*} over
-     * {@code *:<SEC>} — with the facility type resolved {@code LITERAL_THEN_CANONICAL} through
-     * {@link FacilityTypeResolver} (so a deal typed {@code LC} reaches {@code LETTER_OF_CREDIT:*}, and
-     * the resolution is recorded); with no match, the LEGACY record {@value #LEGACY_KEY}, labelled. A
-     * jurisdiction override of a key beats its default. Reads only; never throws for an upstream
-     * outage — it labels it.
+     * Resolve the checklist for a deal, in TWO dimensions per facility, and take their UNION:
+     * <ul>
+     *   <li><b>product</b> documents — the facility type's own list {@code <FT>:*} (alias-resolved
+     *       {@code LITERAL_THEN_CANONICAL} through {@link FacilityTypeResolver}, so {@code LC} reaches
+     *       {@code LETTER_OF_CREDIT:*}, and the resolution is recorded);</li>
+     *   <li><b>security</b> documents, for EACH security type attached — {@code <FT>:<SEC>} (alias-resolved),
+     *       else {@code *:<SEC>}, else the LEGACY record {@value #LEGACY_KEY}, labelled.</li>
+     * </ul>
+     * Resolution used to pick ONE record per (facility, security), and a product-only {@code <FT>:*}
+     * outranked {@code *:<SEC>} and LEGACY — so a guarantee secured by property got only its
+     * counter-indemnity (no mortgage, title or valuation) and one secured by a deposit no lien letter,
+     * reported as fully resolved.
+     *
+     * <p>A facility's security types are every collateral LINKED to it, PLUS every deal-level (unlinked)
+     * collateral, PLUS every ORPHANED collateral (one whose {@code facilityId} is not a facility of the
+     * envelope — its facility was removed, or the id was never valid). Deal-level collateral used to count
+     * only for a facility with nothing linked, and an orphan for nothing at all, so a cash margin beside a
+     * linked mortgage, or the property behind a removed facility, vanished from the checklist. Every
+     * collateral of the envelope is listed in the result with how it was attached; {@value #NO_SECURITY}
+     * when a facility has none at all. A jurisdiction override of a key beats its default.</p>
+     *
+     * <p>STRICT reads, before anything is saved: the CHECKLIST_MASTER through
+     * {@link UpstreamClient#mastersStrict} (502 on an outage; 409 when config holds no record at all — a
+     * case cannot be perfected against built-in documents alone), the envelope 404 when origination holds
+     * no such application and 502 on any other failure.</p>
      */
     CadChecklistResolution resolveChecklist(String applicationRef) {
-        List<MasterRecordDto> masters = upstream.masters("CHECKLIST_MASTER");
+        List<MasterRecordDto> masters = upstream.mastersStrict("CHECKLIST_MASTER");
         if (masters == null || masters.isEmpty()) {
-            // UpstreamClient.masters returns an EMPTY list on a config-service outage, which is
-            // indistinguishable here from a store with no CHECKLIST_MASTER at all (the shipped seed
-            // always has one). Either way nothing was resolved, so the case is LABELLED rather than
-            // silently opened on a 'default' list as it used to be.
-            log.warn("CAD checklist for {}: CHECKLIST_MASTER read returned no records — config-service"
-                    + " unreachable or the master empty; opening on the built-in base documents, labelled"
-                    + " CONFIG_UNAVAILABLE", applicationRef);
-            return new CadChecklistResolution(dedupe(BUILT_IN_BASE), "CONFIG_UNAVAILABLE", "CONFIG_UNAVAILABLE",
-                    "CHECKLIST_MASTER read returned no records (config-service unreachable or the master empty)",
-                    "BUILT_IN_BASE", List.of());
+            throw ApiException.conflict("CHECKLIST_MASTER holds no ACTIVE record — no CAD case is opened for "
+                    + applicationRef + ": its documentation could only be the built-in base documents, with no"
+                    + " security document at all (author the CHECKLIST_MASTER records)");
         }
-
         com.fasterxml.jackson.databind.JsonNode env;
-        String fallbackReason = null;
         try {
             env = upstream.envelopeJson(applicationRef);
         } catch (ApiException e) {
-            env = null;
-            fallbackReason = e.getStatus() == org.springframework.http.HttpStatus.NOT_FOUND
-                    ? "APPLICATION_NOT_FOUND: origination holds no application " + applicationRef
-                    : "ORIGINATION_UNAVAILABLE: " + e.getMessage();
+            if (e.getStatus() == org.springframework.http.HttpStatus.NOT_FOUND) {
+                throw ApiException.notFound("No application " + applicationRef + " in origination — no CAD case is"
+                        + " opened for a deal that does not exist");
+            }
+            throw e;   // 502 — origination unavailable; nothing opened on a guess
         }
-        String jurisdiction = env == null ? null : text(env, "jurisdiction");
+        if (env == null || env.isNull()) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service returned no deal envelope for " + applicationRef + " — no CAD case opened");
+        }
+        String jurisdiction = text(env, "jurisdiction");
 
         List<String> base = new ArrayList<>();
         MasterRecordDto baseRec = pick(masters, BASE_KEY, jurisdiction);
         String baseKey = baseRec == null ? "BUILT_IN_BASE" : BASE_KEY;
         base.addAll(baseRec == null ? BUILT_IN_BASE : itemsOf(baseRec));
         MasterRecordDto legacy = pick(masters, LEGACY_KEY, jurisdiction);
-
-        if (env == null) {
-            log.warn("CAD checklist for {}: deal envelope unreadable ({}) — the pre-product×security rule"
-                    + " applies, labelled FALLBACK", applicationRef, fallbackReason);
-            List<String> union = new ArrayList<>(base);
-            if (legacy != null) union.addAll(itemsOf(legacy));
-            return new CadChecklistResolution(dedupe(union),
-                    "FALLBACK:" + (legacy == null ? "default" : LEGACY_KEY), "FALLBACK", fallbackReason, baseKey,
-                    List.of());
-        }
+        String legacyKey = "LEGACY:" + (legacy == null ? "default" : LEGACY_KEY);
 
         List<Map<String, Object>> perFacility = new ArrayList<>();
         java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
         List<String> union = new ArrayList<>(base);
         boolean anyLegacy = false;
         boolean anyMatched = false;
-        com.fasterxml.jackson.databind.JsonNode facilities = env.path("facilities");
-        com.fasterxml.jackson.databind.JsonNode collaterals = env.path("collaterals");
         List<com.fasterxml.jackson.databind.JsonNode> facs = new ArrayList<>();
-        facilities.forEach(facs::add);
+        env.path("facilities").forEach(facs::add);
         facs.sort(java.util.Comparator.comparingInt(f -> f.path("ordinal").asInt(0)));
+        java.util.Set<Long> facilityIds = new java.util.HashSet<>();
+        for (com.fasterxml.jackson.databind.JsonNode f : facs) {
+            if (f.hasNonNull("id")) facilityIds.add(f.get("id").asLong());
+        }
+
+        // Every collateral of the envelope, and how it attaches: LINKED (to one facility of the deal),
+        // DEAL_LEVEL (no facility) or ORPHANED (a facility id the deal does not have) — the latter two
+        // apply to EVERY facility.
+        List<Map<String, Object>> collateralLedger = new ArrayList<>();
+        List<String> dealWide = new ArrayList<>();
+        boolean anyDealLevel = false;
+        boolean anyOrphan = false;
+        for (com.fasterxml.jackson.databind.JsonNode col : env.path("collaterals")) {
+            String type = upper(text(col, "collateralType"));
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", col.hasNonNull("id") ? col.get("id").asLong() : null);
+            row.put("facilityId", col.hasNonNull("facilityId") ? col.get("facilityId").asLong() : null);
+            row.put("collateralType", type);
+            String attachment;
+            if (!col.hasNonNull("facilityId")) {
+                attachment = "DEAL_LEVEL";
+                anyDealLevel = true;
+            } else if (facilityIds.contains(col.get("facilityId").asLong())) {
+                attachment = "LINKED";
+            } else {
+                attachment = "ORPHANED";
+                anyOrphan = true;
+            }
+            row.put("attachment", attachment);
+            collateralLedger.add(row);
+            if (type != null && !"LINKED".equals(attachment)) dealWide.add(type);
+        }
+
         if (facs.isEmpty()) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("facilityRef", "");
             row.put("note", "the deal envelope lists no facility");
-            row.put("matchedKey", "LEGACY:" + (legacy == null ? "default" : LEGACY_KEY));
+            row.put("securityTypes", distinct(dealWide));
+            row.put("matchedKey", legacyKey);
             row.put("tier", "LEGACY");
             perFacility.add(row);
             anyLegacy = true;
-            keys.add("LEGACY:" + (legacy == null ? "default" : LEGACY_KEY));
+            keys.add(legacyKey);
             if (legacy != null) union.addAll(itemsOf(legacy));
         }
         for (com.fasterxml.jackson.databind.JsonNode f : facs) {
             String ft = upper(text(f, "facilityType"));
             Long facId = f.hasNonNull("id") ? f.get("id").asLong() : null;
             List<String> linked = new ArrayList<>();
-            List<String> dealLevel = new ArrayList<>();
-            for (com.fasterxml.jackson.databind.JsonNode col : collaterals) {
+            for (com.fasterxml.jackson.databind.JsonNode col : env.path("collaterals")) {
                 String type = upper(text(col, "collateralType"));
-                if (type == null) continue;
-                boolean hasFac = col.hasNonNull("facilityId");
-                if (hasFac && facId != null && col.get("facilityId").asLong() == facId) linked.add(type);
-                else if (!hasFac) dealLevel.add(type);
+                if (type != null && facId != null && col.hasNonNull("facilityId")
+                        && col.get("facilityId").asLong() == facId) {
+                    linked.add(type);
+                }
             }
-            String source;
-            List<String> secs;
-            if (!linked.isEmpty()) { secs = distinct(linked); source = "LINKED"; }
-            else if (!dealLevel.isEmpty()) { secs = distinct(dealLevel); source = "DEAL_LEVEL"; }
-            else { secs = List.of(NO_SECURITY); source = "NONE"; }
+            List<String> all = new ArrayList<>(linked);
+            all.addAll(dealWide);
+            List<String> secs = all.isEmpty() ? List.of(NO_SECURITY) : distinct(all);
+            List<String> sources = new ArrayList<>();
+            if (!linked.isEmpty()) sources.add("LINKED");
+            if (anyDealLevel) sources.add("DEAL_LEVEL");
+            if (anyOrphan) sources.add("ORPHANED");
+            String source = all.isEmpty() ? "NONE" : String.join("+", sources);
 
+            // ---- the PRODUCT dimension: <FT>:* ----
+            Map<String, Object> product = new LinkedHashMap<>();
+            MasterRecordDto productHit = ft == null ? null : facilityTypes.resolve(ft, k -> pick(masters, k + ":*", jurisdiction));
+            if (productHit != null) {
+                product.put("matchedKey", productHit.recordKey());
+                product.put("tier", "FACILITY_PRODUCT");
+                String matchedFt = productHit.recordKey().substring(0, productHit.recordKey().lastIndexOf(':'));
+                if (!matchedFt.equalsIgnoreCase(ft)) product.put("facilityTypeResolvedTo", matchedFt);
+                keys.add(productHit.recordKey());
+                union.addAll(itemsOf(productHit));
+                anyMatched = true;
+            } else {
+                product.put("matchedKey", null);
+                product.put("tier", "NONE");
+            }
+
+            // ---- the SECURITY dimension: <FT>:<SEC> > *:<SEC> > LEGACY, for EACH security ----
             List<Map<String, Object>> matches = new ArrayList<>();
             for (String sec : secs) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -299,17 +381,11 @@ public class CadService {
                 MasterRecordDto hit = null;
                 String tier = null;
                 if (ft != null) {
-                    final String s = sec;
-                    hit = facilityTypes.resolve(ft, k -> {
-                        MasterRecordDto exact = pick(masters, k + ":" + s, jurisdiction);
-                        return exact != null ? exact : pick(masters, k + ":*", jurisdiction);
-                    });
+                    hit = facilityTypes.resolve(ft, k -> pick(masters, k + ":" + sec, jurisdiction));
                     if (hit != null) {
-                        tier = hit.recordKey().endsWith(":*") ? "FACILITY_ANY_SECURITY" : "FACILITY_SECURITY";
+                        tier = "FACILITY_SECURITY";
                         String matchedFt = hit.recordKey().substring(0, hit.recordKey().lastIndexOf(':'));
-                        if (!matchedFt.equalsIgnoreCase(ft)) {
-                            m.put("facilityTypeResolvedTo", matchedFt);   // alias -> canonical, recorded
-                        }
+                        if (!matchedFt.equalsIgnoreCase(ft)) m.put("facilityTypeResolvedTo", matchedFt);
                     }
                 }
                 if (hit == null) {
@@ -323,7 +399,7 @@ public class CadService {
                     union.addAll(itemsOf(hit));
                 } else {
                     tier = "LEGACY";
-                    matchedKey = "LEGACY:" + (legacy == null ? "default" : LEGACY_KEY);
+                    matchedKey = legacyKey;
                     anyLegacy = true;
                     if (legacy != null) union.addAll(itemsOf(legacy));
                 }
@@ -337,11 +413,17 @@ public class CadService {
             row.put("facilityType", ft == null ? "" : ft);
             row.put("securitySource", source);
             row.put("securityTypes", secs);
+            row.put("product", product);
             row.put("matches", matches);
             perFacility.add(row);
         }
         String basis = anyMatched ? (anyLegacy ? "MIXED" : "PRODUCT_SECURITY") : "LEGACY";
-        return new CadChecklistResolution(dedupe(union), joinKeys(keys), basis, null, baseKey, perFacility);
+        String reason = anyOrphan
+                ? "ORPHANED_COLLATERAL: collateral references a facility the deal does not have — applied to every"
+                        + " facility as deal-level"
+                : null;
+        return new CadChecklistResolution(dedupe(union), joinKeys(keys), basis, reason, baseKey, perFacility,
+                collateralLedger);
     }
 
     /** The ACTIVE record for one exact key: the deal jurisdiction's override over the default. Null when absent or item-less. */
@@ -413,8 +495,65 @@ public class CadService {
         return new CadCaseView(c, items.findByCadCaseIdOrderByIdAsc(caseId), deviations.findByCadCaseIdOrderByCreatedAtDesc(caseId));
     }
 
+    /** 400 when no named actor: every CAD write is attributed — there is no default principal any more. */
+    private static void requireNamedActor(String actor, String what) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor is required to " + what + " — a CAD write is never attributed to"
+                    + " a default principal");
+        }
+    }
+
+    /**
+     * The CAD CHECKER gate on complete and limit release: the actor must hold one of
+     * {@link #CAD_CHECKER_ROLES} in the ACTOR_ROLE directory. Under the default FAIL-CLOSED posture an
+     * unreachable directory is a 403 ({@code rolesFor} throws); under the governed fail-open posture the
+     * act is allowed loudly, exactly as {@code ActorDirectory.require} does — the SoD rule still applies.
+     */
+    private void requireCadChecker(String actor, String what) {
+        requireNamedActor(actor, what);
+        java.util.Set<String> held = roles.rolesFor(actor);
+        if (held == null) {
+            log.warn("ACTOR_ROLE directory unavailable under the governed fail-open posture — allowing '{}' to {}",
+                    actor, what);
+            return;
+        }
+        if (held.stream().noneMatch(CAD_CHECKER_ROLES::contains)) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not " + what + ": it needs one of "
+                    + CAD_CHECKER_ROLES + " (holds " + held + ") — see the ACTOR_ROLE master");
+        }
+    }
+
+    /**
+     * MAKER ≠ CHECKER: whoever made a checklist item resolved — complied it, or raised the deviation that
+     * waived it — cannot also complete the case or release its limits. 403 naming the item.
+     */
+    private void requireNotAMaker(String actor, Long caseId, List<ChecklistItem> all, String what) {
+        for (ChecklistItem i : all) {
+            if ("COMPLIED".equals(i.getStatus()) && i.getUpdatedBy() != null && i.getUpdatedBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("'" + actor + "' complied checklist item '" + i.getDescription()
+                        + "' and cannot also " + what + " (maker-checker)");
+            }
+        }
+        for (Deviation d : deviations.findByCadCaseIdOrderByCreatedAtDesc(caseId)) {
+            if ("APPROVED".equals(d.getStatus()) && d.getRaisedBy() != null && d.getRaisedBy().equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("'" + actor + "' raised the " + d.getType() + " that waived"
+                        + " checklist item #" + d.getChecklistItemId() + " and cannot also " + what + " (maker-checker)");
+            }
+        }
+    }
+
+    /** A case opened on the pre-fix labelled fallback (FALLBACK / CONFIG_UNAVAILABLE) perfects nothing real. */
+    private static void refuseLabelledFallback(CadCase c, String what) {
+        if (isLabelledFallback(c.getChecklistKey())) {
+            throw ApiException.conflict("CAD case #" + c.getId() + " was opened on a labelled fallback ("
+                    + c.getChecklistKey() + ") — its checklist was never resolved against the deal and the"
+                    + " CHECKLIST_MASTER, so it cannot " + what + "; open a fresh case for " + c.getApplicationRef());
+        }
+    }
+
     @Transactional
     public ChecklistItem updateItem(Long itemId, String status, String docRef, String comment, String actor) {
+        requireNamedActor(actor, "update a CAD checklist item");
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
         item.setStatus(status.toUpperCase());
         item.setDocRef(docRef);
@@ -430,6 +569,7 @@ public class CadService {
 
     @Transactional
     public Deviation raiseDeviation(Long itemId, RaiseDeviationRequest req, String actor) {
+        requireNamedActor(actor, "raise a CAD deviation");
         ChecklistItem item = items.findById(itemId).orElseThrow(() -> ApiException.notFound("No item: " + itemId));
         Deviation d = new Deviation();
         d.setCadCaseId(item.getCadCaseId());
@@ -474,6 +614,7 @@ public class CadService {
 
     @Transactional
     public Deviation decideDeviation(Long devId, boolean approve, String comment, String actor) {
+        requireNamedActor(actor, "decide a CAD deviation");
         Deviation d = deviations.findById(devId).orElseThrow(() -> ApiException.notFound("No deviation: " + devId));
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");
@@ -512,8 +653,11 @@ public class CadService {
 
     @Transactional
     public CadCaseView complete(Long caseId, String actor) {
+        requireCadChecker(actor, "complete a CAD case");
         CadCase c = getCase(caseId);
+        refuseLabelledFallback(c, "complete");
         List<ChecklistItem> all = items.findByCadCaseIdOrderByIdAsc(caseId);
+        requireNotAMaker(actor, caseId, all, "complete the case");
         List<ChecklistItem> unresolved = all.stream()
                 .filter(ChecklistItem::isMandatory)
                 .filter(i -> !RESOLVED.contains(i.getStatus()))
@@ -530,9 +674,26 @@ public class CadService {
 
     @Transactional
     public CadCaseView limitRelease(Long caseId, LimitReleaseRequest req, String actor) {
+        requireCadChecker(actor, "release limits");
         CadCase c = getCase(caseId);
+        refuseLabelledFallback(c, "release limits");
         if (!"COMPLETED".equals(c.getStatus())) {
             throw ApiException.conflict("Complete the documentation checklist before limit release");
+        }
+        requireNotAMaker(actor, caseId, items.findByCadCaseIdOrderByIdAsc(caseId), "release its limits");
+        // Limits are activated for disbursement only under a SANCTION: the deal's credit decision of
+        // record must be DECIDED with APPROVE / CONDITIONAL_APPROVE. A completed checklist is
+        // documentation, not a sanction — a never-rated deal used to have its limits released here.
+        com.helix.decision.entity.CreditDecision sanction = decisions
+                .findFirstByApplicationReferenceOrderByCreatedAtDesc(c.getApplicationRef()).orElse(null);
+        String outcome = sanction == null || sanction.getOutcome() == null ? "" : sanction.getOutcome();
+        if (sanction == null || !"DECIDED".equals(sanction.getStatus())
+                || !("APPROVE".equals(outcome) || "CONDITIONAL_APPROVE".equals(outcome))) {
+            throw ApiException.conflict("NO_APPROVED_DECISION: " + c.getApplicationRef() + " has "
+                    + (sanction == null ? "no credit decision"
+                    : "credit decision #" + sanction.getId() + " " + sanction.getStatus()
+                    + (outcome.isEmpty() ? "" : " " + outcome))
+                    + " — limits are released for disbursement only under an APPROVED sanction");
         }
         if (!(req.processingFeeAmortised() && req.lienMarked())) {
             throw ApiException.badRequest("Limit-release checklist incomplete (processing fee / lien)");

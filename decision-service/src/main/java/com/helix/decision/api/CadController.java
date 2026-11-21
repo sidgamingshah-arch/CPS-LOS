@@ -41,7 +41,7 @@ public class CadController {
 
     @PostMapping("/cases")
     public CadCaseView initiate(@Valid @RequestBody InitiateCadRequest req,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.initiate(req, actor);
     }
 
@@ -57,31 +57,31 @@ public class CadController {
 
     @PostMapping("/items/{itemId}")
     public ChecklistItem updateItem(@PathVariable Long itemId, @Valid @RequestBody UpdateItemRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.updateItem(itemId, req.status(), req.docRef(), req.comment(), actor);
     }
 
     @PostMapping("/items/{itemId}/deviation")
     public Deviation raiseDeviation(@PathVariable Long itemId, @Valid @RequestBody RaiseDeviationRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.raiseDeviation(itemId, req, actor);
     }
 
     @PostMapping("/deviations/{devId}/decision")
     public Deviation decideDeviation(@PathVariable Long devId, @Valid @RequestBody DeviationDecisionRequest req,
-                                     @RequestHeader(value = "X-Actor", defaultValue = "cad.checker") String actor) {
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.decideDeviation(devId, req.approve(), req.comment(), actor);
     }
 
     @PostMapping("/cases/{id}/complete")
     public CadCaseView complete(@PathVariable Long id,
-                                @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.complete(id, actor);
     }
 
     @PostMapping("/cases/{id}/limit-release")
     public CadCaseView limitRelease(@PathVariable Long id, @Valid @RequestBody LimitReleaseRequest req,
-                                    @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         return cad.limitRelease(id, req, actor);
     }
 

@@ -7,7 +7,6 @@ import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.ApprovalGateClient;
 import com.helix.decision.client.ApprovalGateClient.ApprovalDto;
-import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.CreditInputsDto;
 import com.helix.decision.client.UpstreamClient.RiskSummaryDto;
@@ -48,15 +47,15 @@ public class DecisionService {
     private final CoiService coi;
     /** The committee / DoA gate's state machine — workflow-service's WorkflowEngine. */
     private final ApprovalGateClient gates;
-    /** limit-service's FX table — the rate a cross-currency facility is converted at for DoA routing. */
-    private final LimitClient limits;
+    /** The exposure a DoA matrix is evaluated on: matrix currency, facilities of record, FX at limit-service. */
+    private final DoaExposure exposures;
 
     public DecisionService(CreditDecisionRepository decisions, UpstreamClient upstream,
                            DoaRouter router, ActorDirectory roles, AuditService audit,
                            ConditionPrecedentService conditionsPrecedent, CommitteeVoteRepository votes,
                            NotificationService notifications, CoiService coi,
-                           ApprovalGateClient gates, LimitClient limits) {
-        this.limits = limits;
+                           ApprovalGateClient gates, DoaExposure exposures) {
+        this.exposures = exposures;
         this.decisions = decisions;
         this.upstream = upstream;
         this.router = router;
@@ -73,6 +72,19 @@ public class DecisionService {
     public CreditDecision initiate(String reference, String actor) {
         refuseRerouteOverLiveRound(reference);
         CreditInputsDto inputs = upstream.creditInputs(reference);
+        // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
+        // check only the rating, so a deal re-spread after rating — with SIMULATED demo lines that
+        // confirmSpread refuses, or with real lines no second human had confirmed — routed on the rating
+        // left over from the earlier spread, could be APPROVED, and the financials lock then froze the
+        // unconfirmed spread under the APPROVE and refused the borrower's real figures. Origination's
+        // spreadConfirmed is true only while the LATEST version is maker-checker confirmed, and a spread
+        // holding a SIMULATED cell can never be confirmed, so this one flag closes both doors.
+        if (!Boolean.TRUE.equals(inputs.spreadConfirmed())) {
+            throw ApiException.conflict("SPREAD_NOT_CONFIRMED: cannot route " + reference + " for approval — the"
+                    + " latest spread is not maker-checker confirmed (origination reports spreadConfirmed="
+                    + inputs.spreadConfirmed() + "). A spread holding SIMULATED data can never be confirmed;"
+                    + " re-spread on the borrower's figures, have a second human confirm it, then re-rate");
+        }
         RiskSummaryDto risk = upstream.riskSummary(reference);
         if (risk.rating() == null) {
             throw ApiException.conflict("Cannot route for approval: no rating exists yet");
@@ -80,6 +92,7 @@ public class DecisionService {
         if (!risk.rating().confirmed()) {
             throw ApiException.conflict("Cannot route for approval: rating is not yet approver-confirmed");
         }
+        refuseStaleRating(reference, risk.rating());
 
         List<String> deviations = new ArrayList<>();
         if (risk.pricing() != null && risk.pricing().belowHurdle()) {
@@ -94,11 +107,15 @@ public class DecisionService {
             deviations.add("Rating override required escalation");
         }
 
-        // DoA ON THE DEAL TOTAL (5.5-3(a)). Resolved — envelope read and every FX quote — BEFORE any row
-        // is written, so an unreadable envelope (502) or an unconvertible facility (409) leaves nothing.
-        RoutedExposure exposure = routedExposure(reference, inputs);
+        // The GOVERNED matrix, read strictly: no effective pack for the jurisdiction is a 409, an outage a
+        // 502 — never the built-in fallback (which named no jurisdiction and carried IN-RBI's thresholds).
+        RulePackDto doaPack = upstream.doaMatrixStrict(inputs.jurisdiction());
 
-        RulePackDto doaPack = upstream.doaMatrix(inputs.jurisdiction());
+        // DoA ON THE OBLIGOR'S AGGREGATE, IN THE MATRIX'S CURRENCY (5.5-3(a)). Resolved — every envelope
+        // read and every FX quote — BEFORE any row is written, so an unreadable envelope (502) or an
+        // unconvertible facility (409) leaves nothing.
+        RoutedExposure exposure = routedExposure(reference, inputs, doaPack);
+
         DoaRouter.Routing routed = router.route(exposure.amount(), risk.rating().finalGrade(),
                 !deviations.isEmpty(), doaPack);
         // COMMITTEE-CLASS INVARIANT (P0-3a): a committee authority is decided by a committee, whatever
@@ -167,16 +184,27 @@ public class DecisionService {
         routedDetail.put("decisionMode", saved.getDecisionMode());
         routedDetail.put("committeeClassEnforced", committeeClassEnforced);
         routedDetail.put("routedExposure", exposure.amount());
+        routedDetail.put("dealExposure", exposure.dealExposure());
         routedDetail.put("requestedAmount", inputs.requestedAmount());
-        routedDetail.put("currency", inputs.currency());
+        // The currency routedExposure is in — the MATRIX's — and, separately, the deal's own.
+        routedDetail.put("currency", exposure.matrixCurrency());
+        routedDetail.put("matrixCurrency", exposure.matrixCurrency());
+        routedDetail.put("matrixCurrencySource", exposure.basis().get("matrixCurrencySource"));
+        routedDetail.put("dealCurrency", inputs.currency());
         routedDetail.put("basis", exposure.basis().get("basis"));
+        routedDetail.put("routedOn", exposure.basis().get("routedOn"));
+        routedDetail.put("obligorOtherLiveExposure", exposure.otherLiveExposure());
         routedDetail.put("doaPackCode", doaPack.code());
         routedDetail.put("doaPackVersion", doaPack.version());
         audit.engine("APPROVAL_ROUTED", "Application", reference,
-                "Routed to %s%s (%s) on %s %.2f %s%s".formatted(routing.requiredAuthority(),
+                "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
                         routing.ruleApplied(), exposure.basis().get("basis"), exposure.amount(),
-                        inputs.currency() == null ? "" : inputs.currency(),
+                        exposure.matrixCurrency(),
+                        exposure.otherLiveExposure() > 0
+                                ? " (obligor aggregate: deal %.2f + other live %.2f)".formatted(
+                                        exposure.dealExposure(), exposure.otherLiveExposure())
+                                : "",
                         routing.committee() ? " — COMMITTEE, quorum " + saved.getQuorumRequired()
                                 + (committeeClassEnforced ? " (committee-class authority)" : "") : ""),
                 routedDetail);
@@ -187,143 +215,213 @@ public class DecisionService {
     static final String MODE_COMMITTEE = "COMMITTEE";
     static final String MODE_SINGLE_SIGNATORY = "SINGLE_SIGNATORY";
 
-    static final String BASIS_SUM = "SUM_OF_MAIN_LINE_FACILITIES";
-    static final String BASIS_SINGLE = "REQUESTED_AMOUNT_SINGLE_FACILITY";
-    static final String FX_SOURCE = "limit-service /api/limits/eod/fx";
+    static final String BASIS_SUM = DoaExposure.BASIS_SUM;
+    static final String FX_SOURCE = DoaExposure.FX_SOURCE;
+    static final String ROUTED_ON_DEAL = "DEAL_TOTAL";
+    static final String ROUTED_ON_OBLIGOR = "OBLIGOR_AGGREGATE";
 
-    /** The exposure the DoA matrix is evaluated on, and the evidence of how it was formed. */
-    record RoutedExposure(double amount, Map<String, Object> basis) {
+    /** At most this many not-counted sibling applications are itemised in the routing evidence. */
+    private static final int MAX_LISTED_UNCOUNTED = 20;
+
+    /**
+     * The exposure the DoA matrix is evaluated on ({@code amount}, in {@code matrixCurrency}), the deal's own
+     * share of it, the obligor's other live exposure, and the evidence of how it was formed.
+     */
+    record RoutedExposure(double amount, double dealExposure, double otherLiveExposure, String matrixCurrency,
+                          Map<String, Object> basis) {
     }
 
     /**
-     * DoA ON THE DEAL TOTAL (5.5-3(a), REVIEW-ASSESSMENT (i)#4). Routing on {@code requestedAmount} — the
-     * application's primary amount — let a multi-facility deal route below its tier.
+     * THE EXPOSURE A CREDIT DECISION IS ROUTED ON (5.5-3(a), REVIEW-ASSESSMENT (i)#4).
      *
      * <ul>
-     *   <li><b>At most one proposed facility</b>: {@link #BASIS_SINGLE}, the requested amount, so every
-     *       single-facility route is byte-identical to before.</li>
-     *   <li><b>Two or more</b>: {@link #BASIS_SUM}, the sum of {@code ProposedFacility.amount}. Sublimits and
-     *       interchangeable groups are carved INSIDE their parent facility, so each counts once — at its
-     *       parent's cap — and is never added.</li>
-     *   <li>A facility in another currency is converted into the deal currency at limit-service's rate
-     *       table, the platform's FX source of truth, and the rate is cited per facility. A currency the
-     *       table cannot convert is a 409 naming the facility and the currency — never an assumed 1.0.</li>
+     *   <li><b>In the matrix's currency</b> ({@link DoaExposure#matrixCurrency}): every facility is converted
+     *       into the currency the DOA_MATRIX thresholds are denominated in, never into the deal's headline
+     *       currency — a stronger headline currency used to push the same exposure several tiers down.
+     *       {@code routingBasis.currency} is that matrix currency; {@code dealCurrency} and
+     *       {@code dealExposureInDealCurrency} keep the deal-currency figure beside it.</li>
+     *   <li><b>On the facilities of record</b> ({@link DoaExposure#dealTotal}): every main-line facility at its
+     *       CURRENT amount, including a single facility — which used to route on the application's
+     *       never-updated {@code requestedAmount}, so a primary amended from 40M to 900M still routed on 40M.
+     *       Sublimits and interchangeable groups are carved inside their parent and are not added.</li>
+     *   <li><b>On the obligor's aggregate</b> ({@link #obligorAggregate}): the deal total PLUS the obligor's other
+     *       live exposure — every other application of the same counterparty whose latest credit decision is
+     *       PENDING_APPROVAL or DECIDED with an approving outcome (and that is not WITHDRAWN / DECLINED).
+     *       Per-application routing reopened the gap the deal total closed: six 45M applications on one
+     *       obligor each routed RM_HEAD, 270M sanctioned by single signatures.</li>
      * </ul>
      *
-     * <p>The envelope is read STRICTLY ({@link UpstreamClient#envelope}, 502 on any failure). The lenient
-     * {@code envelopeOrNull} would let an origination blip route a multi-facility deal on its primary
-     * amount and persist {@link #BASIS_SINGLE} as if it were the basis of record — a fallback presented
-     * as evidence. "The envelope was read and lists at most one facility" and "the envelope could not be
-     * read" are therefore different outcomes: the first routes, the second refuses.</p>
-     *
-     * <p>The rate table is read once per distinct foreign currency on the deal (one read for the usual
-     * single foreign line). Each facility's converted amount uses the same arithmetic as
-     * {@link LimitClient#fxQuote} — {@code round(amount × rate(from) / rate(to), 2)}.</p>
+     * <p>Every read is STRICT: the envelopes (this deal's and each live sibling's) and the sibling list are
+     * 502 on failure, an unconvertible currency is a 409. A read failure never falls back to a smaller,
+     * deal-only figure presented as the basis of record.</p>
      */
-    private RoutedExposure routedExposure(String reference, CreditInputsDto inputs) {
-        String dealCcy = inputs.currency() == null ? null : inputs.currency().trim().toUpperCase(java.util.Locale.ROOT);
+    private RoutedExposure routedExposure(String reference, CreditInputsDto inputs, RulePackDto doaPack) {
+        DoaExposure.MatrixCurrency mc = exposures.matrixCurrency(doaPack, inputs.jurisdiction());
+        String matrixCcy = mc.currency();
+        String dealCcy = DoaExposure.norm(inputs.currency());
+        DoaExposure.Fx fx = exposures.fx(reference);
         UpstreamClient.DealEnvelopeDto env = upstream.envelope(reference);
-        if (env == null) {
-            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
-                    "origination-service returned no deal envelope for " + reference
-                            + " — the routed exposure cannot be established, so the deal is not routed");
-        }
-        List<UpstreamClient.FacilityViewDto> facilities = env.facilities() == null ? List.of() : env.facilities();
+        DoaExposure.DealTotal own = exposures.dealTotal(reference, env, inputs.requestedAmount(), dealCcy,
+                matrixCcy, Map.of(), fx);
+        ObligorAggregate agg = obligorAggregate(reference, inputs.counterpartyRef(), matrixCcy, fx);
+        double routed = DoaExposure.round2(own.amount() + agg.otherLiveExposure());
+        Double dealCcyFigure = dealCcy == null ? null
+                : dealCcy.equals(matrixCcy) ? own.amount()
+                : DoaExposure.round2(own.amount() * fx.rate(matrixCcy, dealCcy, "(deal-currency figure)"));
 
         Map<String, Object> basis = new LinkedHashMap<>();
-        List<Map<String, Object>> lines = new ArrayList<>();
-        basis.put("currency", dealCcy);
+        basis.put("currency", matrixCcy);
+        basis.put("matrixCurrency", matrixCcy);
+        basis.put("matrixCurrencySource", mc.source());
+        basis.put("dealCurrency", dealCcy);
         basis.put("requestedAmount", inputs.requestedAmount());
-        basis.put("facilityCount", facilities.size());
-
-        if (facilities.size() <= 1) {
-            for (UpstreamClient.FacilityViewDto f : facilities) {
-                Map<String, Object> e = facilityEntry(f);
-                e.put("fxRate", null);
-                e.put("convertedAmount", null);
-                e.put("counted", false);
-                lines.add(e);
-            }
-            basis.put("basis", BASIS_SINGLE);
-            basis.put("fxSource", null);
-            basis.put("note", "At most one proposed facility: the DoA matrix is evaluated on the requested amount.");
-            basis.put("facilities", lines);
-            basis.put("routedExposure", inputs.requestedAmount());
-            return new RoutedExposure(inputs.requestedAmount(), basis);
-        }
-
-        if (dealCcy == null || dealCcy.isBlank()) {
-            throw ApiException.conflict("Cannot route " + reference + ": the application carries no currency, so its "
-                    + facilities.size() + " facilities cannot be summed into one routed exposure");
-        }
-        Map<String, Double> rateByCcy = new LinkedHashMap<>();
-        double total = 0.0;
-        boolean converted = false;
-        for (UpstreamClient.FacilityViewDto f : facilities) {
-            String ccy = f.currency() == null ? null : f.currency().trim().toUpperCase(java.util.Locale.ROOT);
-            if (ccy == null || ccy.isBlank()) {
-                throw ApiException.conflict("Cannot route " + reference + ": facility " + f.reference()
-                        + " carries no currency, so it cannot be converted into " + dealCcy
-                        + " — routing refused rather than assuming a rate");
-            }
-            double rate;
-            double amountInDealCcy;
-            if (ccy.equals(dealCcy)) {
-                rate = 1.0;
-                amountInDealCcy = f.amount();
-            } else {
-                Double r = rateByCcy.get(ccy);
-                if (r == null) {
-                    r = quoteRate(reference, f, ccy, dealCcy);
-                    rateByCcy.put(ccy, r);
-                }
-                rate = r;
-                amountInDealCcy = Math.round(f.amount() * rate * 100.0) / 100.0;
-                converted = true;
-            }
-            Map<String, Object> e = facilityEntry(f);
-            e.put("fxRate", rate);
-            e.put("convertedAmount", amountInDealCcy);
-            e.put("counted", true);
-            lines.add(e);
-            total += amountInDealCcy;
-        }
-        basis.put("basis", BASIS_SUM);
-        basis.put("fxSource", converted ? FX_SOURCE : null);
-        basis.put("note", "Sum of the main-line proposed facilities in " + dealCcy + ". Sublimits and interchangeable"
-                + " groups are carved inside their parent facility and are not added.");
-        basis.put("facilities", lines);
-        basis.put("routedExposure", total);
-        return new RoutedExposure(total, basis);
+        basis.put("facilityCount", own.facilityCount());
+        basis.put("basis", own.basis());
+        basis.put("fxSource", fx.used() ? FX_SOURCE : null);
+        basis.put("note", (own.facilityCount() == 0
+                ? "The application lists no proposed facility: its requested amount, converted into " + matrixCcy + "."
+                : "Sum of the main-line proposed facilities at their current amounts, converted into " + matrixCcy
+                        + " (the DoA matrix's currency). Sublimits and interchangeable groups are carved inside"
+                        + " their parent facility and are not added.")
+                + (agg.otherLiveExposure() > 0
+                        ? " The matrix is evaluated on the obligor aggregate: this deal plus the obligor's other live"
+                                + " credit decisions."
+                        : ""));
+        basis.put("facilities", own.facilities());
+        basis.put("dealExposure", own.amount());
+        basis.put("dealExposureInDealCurrency", dealCcyFigure);
+        basis.put("obligorAggregate", agg.evidence());
+        basis.put("routedOn", agg.otherLiveExposure() > 0 ? ROUTED_ON_OBLIGOR : ROUTED_ON_DEAL);
+        basis.put("routedExposure", routed);
+        return new RoutedExposure(routed, own.amount(), agg.otherLiveExposure(), matrixCcy, basis);
     }
 
-    private static Map<String, Object> facilityEntry(UpstreamClient.FacilityViewDto f) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("reference", f.reference());
-        e.put("ordinal", f.ordinal());
-        e.put("primary", f.primary());
-        e.put("facilityType", f.facilityType());
-        e.put("amount", f.amount());
-        e.put("currency", f.currency());
-        return e;
+    /** The obligor's other live exposure in the matrix currency, and the evidence: every sibling, counted or not. */
+    private record ObligorAggregate(double otherLiveExposure, Map<String, Object> evidence) {
     }
 
     /**
-     * The rate converting one unit of {@code ccy} into {@code dealCcy}, from limit-service's table.
-     * {@link LimitClient#fxQuote} answers 409 when the table is unreachable or empty and 400 when a leg
-     * is missing from it; for routing BOTH are a refusal to route this deal on these facts, so both
-     * surface as a 409 naming the facility and the currency. Nothing has been saved at this point.
+     * The obligor's OTHER live exposure: each other application of {@code counterpartyRef} whose latest credit
+     * decision is still live — PENDING_APPROVAL, or DECIDED with APPROVE / CONDITIONAL_APPROVE, on an
+     * application that is not WITHDRAWN or DECLINED — counted at its CURRENT facilities of record (its own
+     * envelope, read strictly), converted into the matrix currency. An application never routed, declined,
+     * referred or withdrawn is listed with the reason it is not counted. The list read is strict (502).
      */
-    private double quoteRate(String reference, UpstreamClient.FacilityViewDto f, String ccy, String dealCcy) {
+    private ObligorAggregate obligorAggregate(String reference, String counterpartyRef, String matrixCcy,
+                                              DoaExposure.Fx fx) {
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("counterpartyRef", counterpartyRef);
+        ev.put("currency", matrixCcy);
+        ev.put("rule", "other applications of the obligor whose latest credit decision is PENDING_APPROVAL or"
+                + " DECIDED APPROVE / CONDITIONAL_APPROVE, on an application not WITHDRAWN or DECLINED");
+        List<Map<String, Object>> counted = new ArrayList<>();
+        List<Map<String, Object>> uncounted = new ArrayList<>();
+        int uncountedTotal = 0;
+        double other = 0.0;
+        if (counterpartyRef == null || counterpartyRef.isBlank()) {
+            ev.put("note", "origination names no counterparty reference for " + reference
+                    + " — there is no obligor to aggregate over");
+        } else {
+            for (UpstreamClient.LoanApplicationRefDto app : upstream.applicationsForCounterparty(counterpartyRef)) {
+                if (app == null || app.reference() == null || app.reference().equalsIgnoreCase(reference)) continue;
+                CreditDecision d = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(app.reference())
+                        .orElse(null);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("applicationReference", app.reference());
+                m.put("applicationStatus", app.status());
+                if (d != null) {
+                    m.put("decisionId", d.getId());
+                    m.put("decisionStatus", d.getStatus());
+                    m.put("outcome", d.getOutcome());
+                }
+                String notLive = notLiveReason(app, d);
+                if (notLive != null) {
+                    m.put("counted", false);
+                    m.put("reason", notLive);
+                    if (uncounted.size() < MAX_LISTED_UNCOUNTED) uncounted.add(m);
+                    uncountedTotal++;
+                    continue;
+                }
+                double requested = app.requestedAmount() != null ? app.requestedAmount() : d.getAmount();
+                String ccy = app.currency() != null ? app.currency() : d.getCurrency();
+                DoaExposure.DealTotal t = exposures.dealTotal(app.reference(), upstream.envelope(app.reference()),
+                        requested, DoaExposure.norm(ccy), matrixCcy, Map.of(), fx);
+                m.put("exposure", t.amount());
+                m.put("basis", t.basis());
+                m.put("counted", true);
+                counted.add(m);
+                other += t.amount();
+            }
+        }
+        ev.put("members", counted);
+        ev.put("notCounted", uncounted);
+        ev.put("notCountedTotal", uncountedTotal);
+        ev.put("otherLiveExposure", DoaExposure.round2(other));
+        return new ObligorAggregate(DoaExposure.round2(other), ev);
+    }
+
+    /** Null when the sibling's exposure is live (counted); otherwise why it is not. */
+    private static String notLiveReason(UpstreamClient.LoanApplicationRefDto app, CreditDecision d) {
+        String status = app.status() == null ? "" : app.status().toUpperCase(java.util.Locale.ROOT);
+        if ("WITHDRAWN".equals(status) || "DECLINED".equals(status)) return "APPLICATION_" + status;
+        if (d == null) return "NOT_ROUTED";
+        if ("PENDING_APPROVAL".equals(d.getStatus())) return null;
+        if ("DECIDED".equals(d.getStatus())) {
+            String o = d.getOutcome() == null ? "" : d.getOutcome().toUpperCase(java.util.Locale.ROOT);
+            if (DecisionOutcome.APPROVE.name().equals(o) || DecisionOutcome.CONDITIONAL_APPROVE.name().equals(o)) {
+                return null;
+            }
+            return "DECIDED_" + (o.isEmpty() ? "WITHOUT_OUTCOME" : o);
+        }
+        return "DECISION_" + d.getStatus();
+    }
+
+    /**
+     * THE RATING WAS COMPUTED ON THE CURRENT SPREAD. {@code spreadConfirmed} says the latest spread is
+     * confirmed, not that the rating of record was computed on it: a re-spread confirmed by a second human
+     * but never re-rated would otherwise route on the grade of the PREVIOUS figures. Every spread version is
+     * timestamped by origination and every rating by risk-service; a spread version created after the
+     * rating means the rating predates the spread of record, so the deal is refused (409) until it is
+     * re-rated. The version chain is read strictly (502); a rating with no computation time cannot be shown
+     * to be current and is refused too.
+     */
+    private void refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
+        Instant ratedAt = instant(rating.createdAt());
+        if (ratedAt == null) {
+            throw ApiException.conflict("RATING_STALE: cannot route " + reference + " — the rating of record carries"
+                    + " no computation time, so it cannot be shown to have been computed on the current spread;"
+                    + " re-rate before routing");
+        }
+        com.fasterxml.jackson.databind.JsonNode versions = upstream.spreadVersionsJson(reference);
+        Instant latest = null;
+        String latestNo = null;
+        if (versions != null && versions.isArray()) {
+            for (com.fasterxml.jackson.databind.JsonNode v : versions) {
+                com.fasterxml.jackson.databind.JsonNode c = v.get("createdAt");
+                Instant at = c == null || c.isNull() ? null : instant(c.asText());
+                if (at != null && (latest == null || at.isAfter(latest))) {
+                    latest = at;
+                    latestNo = v.hasNonNull("versionNo") ? v.get("versionNo").asText() : "?";
+                }
+            }
+        }
+        if (latest != null && latest.isAfter(ratedAt)) {
+            throw ApiException.conflict("RATING_STALE: cannot route " + reference + " — spread version v" + latestNo
+                    + " was created at " + latest + ", after the rating of record was computed (" + ratedAt
+                    + "); the grade is that of an earlier spread. Re-rate the confirmed spread before routing");
+        }
+    }
+
+    private static Instant instant(String iso) {
+        if (iso == null || iso.isBlank()) return null;
         try {
-            return limits.fxQuote(ccy, dealCcy, 1.0).rate();
-        } catch (ApiException e) {
-            String why = e.getStatus() == org.springframework.http.HttpStatus.BAD_REQUEST
-                    ? "has no rate for " + ccy + " (or " + dealCcy + ")"
-                    : "could not be read (" + e.getMessage() + ")";
-            throw ApiException.conflict("Cannot route " + reference + ": facility " + f.reference() + " is in "
-                    + ccy + " and limit-service's FX table (" + FX_SOURCE + ") " + why + " — the deal total cannot"
-                    + " be converted into " + dealCcy + ", so routing is refused rather than assuming a rate");
+            return Instant.parse(iso.trim());
+        } catch (java.time.format.DateTimeParseException e) {
+            try {
+                return java.time.OffsetDateTime.parse(iso.trim()).toInstant();
+            } catch (java.time.format.DateTimeParseException e2) {
+                return null;
+            }
         }
     }
 
@@ -357,6 +455,7 @@ public class DecisionService {
             throw ApiException.conflict("This application has already been decided");
         }
         DecisionOutcome outcome = parseOutcome(req.outcome());
+        refuseLegacySingleSignatoryCommittee(decision);
 
         // AUTHORITY is resolved from the ACTOR_ROLE master, never the request body (G1).
         // req.role() is an advisory claim — recorded for the trail but never rank-checked.
@@ -395,6 +494,27 @@ public class DecisionService {
                         "claimedRole", req.role() == null ? "" : req.role(),
                         "conditions", saved.getConditions(), "amount", decision.getAmount()));
         return saved;
+    }
+
+    /**
+     * THE COMMITTEE-CLASS INVARIANT HOLDS AT DECISION TIME, not only at routing time. {@link #initiate}
+     * lifts every committee-class authority to committee mode, but a decision routed BEFORE that invariant
+     * existed (every committee-class route under the seeded packs, until V99.1) still carries
+     * {@code committee_mode = 0}, and {@code decide()} branched on that stored flag alone — so on an upgraded
+     * deployment a CREDIT_COMMITTEE / BOARD_COMMITTEE decision in flight could still be closed by one
+     * signature (the UI labels such a row "LEGACY · SINGLE SIGNATORY"). Refused instead: nothing is recorded
+     * and the decision stays PENDING_APPROVAL until it is re-routed, which convenes the committee in the
+     * engine. {@link #refuseRerouteOverLiveRound} does not block that re-route: a single-signatory row has no
+     * committee round.
+     */
+    private static void refuseLegacySingleSignatoryCommittee(CreditDecision decision) {
+        if (Authorities.isCommitteeClass(decision.getRequiredAuthority()) && !decision.isCommitteeMode()) {
+            throw ApiException.conflict("LEGACY_SINGLE_SIGNATORY_COMMITTEE: decision #" + decision.getId()
+                    + " requires " + decision.getRequiredAuthority() + " but was routed as a single signatory,"
+                    + " before the committee-class invariant — a committee authority is decided by a committee,"
+                    + " so no single signature is recorded on it. Re-route the deal to convene the committee;"
+                    + " the decision stays " + decision.getStatus());
+        }
     }
 
     /**

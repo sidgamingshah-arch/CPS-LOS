@@ -304,10 +304,26 @@ check("TAT rows carry a derived tatMinutes per completed task",
       all("tatMinutes" in row for row in tat["tasks"]), "")
 
 
+def cad_application(tag):
+    """A REAL application origination holds: a CAD case opens only on a deal that exists (404 otherwise)."""
+    st, c = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Casework Co {tag} {SUF}", "legalForm": "PRIVATE_LTD", "registrationNo": f"CWK{tag}{SUF}",
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+        "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+        "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    c = must(st, c, f"casework counterparty {tag}")
+    st, a = call("POST", "/origination/api/applications", {
+        "counterpartyId": c["id"], "counterpartyRef": c["reference"], "counterpartyName": c["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 48, "purpose": "casework CAD",
+        "collateralType": "PROPERTY", "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+    return must(st, a, f"casework application {tag}")["reference"]
+
+
 print("== 10. Mirror invariant: CAD deviation task leaves the CadCase BYTE-IDENTICAL ==")
-app_ref = f"CAD-CASE-{SUF}"
+app_ref = cad_application("C1")
 st, cad = call("POST", "/decision/api/cad/cases",
-               {"applicationRef": app_ref, "counterpartyName": f"Casework Co {SUF}", "cpType": "NEW"},
+               {"applicationRef": app_ref, "counterpartyName": f"Casework Co C1 {SUF}", "cpType": "NEW"},
                actor="cad.officer")
 cad = must(st, cad, "cad initiate")
 case_id = cad["cadCase"]["id"]
@@ -416,9 +432,9 @@ print("== 12. Mirror complete by dedupeKey closes the mirrored task (fix #3) =="
 # A real TaskClient-created mirror is completed by its dedupeKey (e.g. "DEV:<id>") — the exact
 # path domain services use (taskClient.complete("DEV:"+id)) that previously always 404'd because
 # the resolver only matched the random TSK- ref.
-app_ref2 = f"CAD-CASE2-{SUF}"
+app_ref2 = cad_application("C2")
 st, cad2 = call("POST", "/decision/api/cad/cases",
-                {"applicationRef": app_ref2, "counterpartyName": f"Casework Co2 {SUF}", "cpType": "NEW"},
+                {"applicationRef": app_ref2, "counterpartyName": f"Casework Co C2 {SUF}", "cpType": "NEW"},
                 actor="cad.officer")
 cad2 = must(st, cad2, "cad2 initiate")
 item2 = cad2["items"][0]["id"]

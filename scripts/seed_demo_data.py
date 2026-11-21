@@ -1083,7 +1083,8 @@ def seed_monitoring_tail(d, stats):
                 {"approve": True, "comment": "ok L1"}, actor="cad.l1")
             api("POST", f"/decision/api/cad/deviations/{dev['id']}/decision",
                 {"approve": True, "comment": "ok L2"}, actor="cad.l2")
-        api("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.officer")
+        # Completion is the CAD checker's act: a CAD_OPS holder who complied no item (maker-checker).
+        api("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
         stats.seeded["cad_case"] += 1
         # Materialise an MER register from the CAD case (deferred docs + renewals).
         api("POST", f"/decision/api/mer/generate/from-cad/{case_id}?owner=rm.user", actor="cad.officer")

@@ -83,7 +83,23 @@ def item_status(case_id, item_id):
     return None
 
 
-APP_REF = "APP-CADAI-001"
+# A REAL application origination holds: a CAD case opens only on a deal that exists (an unknown
+# applicationRef is a 404 and nothing is saved). TERM_LOAN x PROPERTY, so the checklist carries both a
+# signature-target item (Board resolution / Sanction letter) and a property-doc item (mortgage / title).
+import time as _time
+_SUF = str(int(_time.time() * 1000))[-7:]
+_st, _cp = call("POST", "/counterparty/api/counterparties", {
+    "legalName": f"Cadai Verify {_SUF} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"CADAI{_SUF}",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+    "listedEntity": True, "regulatedFi": False, "pep": False, "adverseMedia": False,
+    "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+_cp = must(_st, _cp, "counterparty")
+_st, _app = call("POST", "/origination/api/applications", {
+    "counterpartyId": _cp["id"], "counterpartyRef": _cp["reference"], "counterpartyName": _cp["legalName"],
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+    "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 48, "purpose": "CAD doc-AI",
+    "collateralType": "PROPERTY", "collateralValue": 60_000_000, "secured": True}, actor="rm.user")
+APP_REF = must(_st, _app, "application")["reference"]
 
 # ============================================================ A. open CAD case
 print("\n== A. Open a CAD case with its master-driven checklist ==")
