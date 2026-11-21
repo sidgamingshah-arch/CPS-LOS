@@ -69,8 +69,14 @@ import java.util.stream.Collectors;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -164,6 +170,15 @@ public class OriginationService {
     private final ObjectProvider<FieldPolicyService> fieldPolicy;
     /** AI-governance off-switch for the FINANCIAL_EXTRACTION capability (AI-drafted spread). */
     private final com.helix.common.governance.AiGovernanceClient governance;
+    /**
+     * Programmatic transactions for the financials-mutating entry points ({@link #spread},
+     * {@link #spreadFromExtraction}, {@link #overrideCell}). Their decision-service read must run
+     * BEFORE the write transaction opens: the pool holds one SQLite connection, and an HTTP round
+     * trip inside the transaction would hold it — and every other writer — for the call's duration.
+     */
+    private final TransactionTemplate tx;
+    /** decision-service, read for the financials lock (is this deal routed or decided?). */
+    private final RestClient decisionService;
 
     public OriginationService(LoanApplicationRepository applications, DocumentRepository documents,
                               FinancialPeriodRepository periods, SpreadCellRepository cells,
@@ -179,7 +194,21 @@ public class OriginationService {
                               LlmClient llm,
                               ObjectProvider<FieldPolicyService> fieldPolicy,
                               com.helix.common.governance.AiGovernanceClient governance,
+                              PlatformTransactionManager txm,
+                              @Value("${helix.decision-service.base-url:${DECISION_SERVICE_URL:http://localhost:8085}}")
+                              String decisionBaseUrl,
                               @Autowired(required = false) WorkflowClient workflow) {
+        this.tx = new TransactionTemplate(txm);
+        // Explicit timeouts: the lock read is fail-CLOSED, so an unresponsive decision-service must
+        // fail one request quickly (502) rather than stall it on the JDK's effectively-infinite default.
+        JdkClientHttpRequestFactory decisionFactory = new JdkClientHttpRequestFactory(
+                java.net.http.HttpClient.newBuilder()
+                        .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                        .connectTimeout(java.time.Duration.ofSeconds(3))
+                        .build());
+        decisionFactory.setReadTimeout(java.time.Duration.ofSeconds(5));
+        this.decisionService = RestClient.builder()
+                .requestFactory(decisionFactory).baseUrl(decisionBaseUrl).build();
         this.counterparties = counterparties;
         this.llm = llm;
         this.fieldPolicy = fieldPolicy;
@@ -547,11 +576,152 @@ public class OriginationService {
         return documents.save(doc);
     }
 
+    // ---------------------------------------------------------------- financials lock (5.3.8)
+
+    /**
+     * Why this deal's status forbids rewriting its financials, or {@code null} when it does not.
+     *
+     * <p>The editable set is the structuring set ({@link #STRUCTURE_EDITABLE_STATUSES}, DRAFT ..
+     * PRICING). Past it, the spread is the one rating, capital and pricing were computed from and the
+     * approver saw; a re-spread replaced every period and cell and reset the deal to SPREADING, so one
+     * click on an approved deal wiped its confirmed spread. RETURNED joins the set only once
+     * helix-common carries it (P0-1a).
+     *
+     * <p>CAVEAT, stated rather than hidden: nothing in the product yet MOVES a deal's status past
+     * PRICING (decision route/decide do not write origination, and the status PATCH is an unguarded
+     * administrative write until P0-1a). So this half of the lock engages only on PATCH-typed
+     * statuses; {@link #decisionLockReason} is the half that engages on a real routed deal.
+     */
+    private static String statusLockReason(LoanApplication app) {
+        if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
+            return null;
+        }
+        return ("FINANCIALS_LOCKED: deal %s is %s — financials are locked past PRICING. The spread of "
+                + "record that rating, capital and pricing were computed from cannot be replaced, "
+                + "overridden or re-drafted once the deal is submitted for approval or decided.")
+                .formatted(app.getReference(), app.getStatus());
+    }
+
+    /** 409 unless the deal's status still admits a financials edit (see {@link #statusLockReason}). */
+    private static void assertFinancialsEditable(LoanApplication app) {
+        String reason = statusLockReason(app);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
+        }
+    }
+
+    /**
+     * Why decision-service's record forbids rewriting this deal's financials, or {@code null} when it
+     * does not. FAIL-CLOSED: when decision-service cannot be read, the lock cannot be verified and the
+     * read throws 502 rather than letting a write through on an unknown state.
+     *
+     * <p>Locks: a decision PENDING_APPROVAL (routed — the approver is looking at THESE figures) and a
+     * DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE, plus any status or outcome this reader does not
+     * recognise. Does NOT lock: no decision at all (decision-service's own 404), and a DECIDED REFER —
+     * today's stand-in for a send-back, which the adopted plan maps to RETURNED, the status that
+     * rejoins the editable set (REVIEW-ASSESSMENT P0-1a, (h) 3 "a returned deal needs a rework path").
+     *
+     * <p>Must be called OUTSIDE the write transaction (see {@link #tx}).
+     */
+    private String decisionLockReason(String reference) {
+        Map<?, ?> d;
+        try {
+            d = decisionService.get().uri("/api/decisions/{ref}", reference).retrieve().body(Map.class);
+        } catch (HttpClientErrorException.NotFound nf) {
+            // Only decision-service's OWN "nothing routed" 404 means "no decision". A 404 from anything
+            // else at that address (a mis-pointed base URL) is an unverifiable lock, not an open one.
+            String body = nf.getResponseBodyAsString();
+            if (body != null && body.contains("No decision")) {
+                return null;
+            }
+            throw lockUnverifiable(reference, "HTTP 404 without decision-service's no-decision body");
+        } catch (Exception e) {
+            throw lockUnverifiable(reference, e.getMessage());
+        }
+        if (d == null) {
+            throw lockUnverifiable(reference, "empty response");
+        }
+        String status = d.get("status") == null ? null : String.valueOf(d.get("status"));
+        String outcome = d.get("outcome") == null ? null : String.valueOf(d.get("outcome"));
+        if ("DECIDED".equals(status) && "REFER".equalsIgnoreCase(outcome)) {
+            return null;
+        }
+        return ("FINANCIALS_LOCKED: deal %s has credit decision #%s (%s%s) — financials are locked once a "
+                + "deal is routed for approval: the approver is deciding on the spread of record, and it "
+                + "cannot be replaced, overridden or re-drafted underneath that decision.")
+                .formatted(reference, d.get("id"), status,
+                        outcome == null || "null".equals(outcome) ? "" : ", " + outcome);
+    }
+
+    private static ApiException lockUnverifiable(String reference, String why) {
+        log.warn("Financials lock for {} cannot be verified — decision-service unreadable ({}); refusing "
+                + "the write (fail-closed)", reference, why);
+        return new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                ("decision-service is unreachable, so whether deal %s is routed or decided cannot be "
+                + "established — the financials write is refused rather than allowed on an unverified "
+                + "lock (%s)").formatted(reference, why));
+    }
+
+    /** 409 when decision-service records a locking decision; 502 when it cannot be read. */
+    private void assertNoLockingDecision(String reference) {
+        String reason = decisionLockReason(reference);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
+        }
+    }
+
+    /**
+     * The financials lock as a PROBE, for a fail-soft caller that must skip rather than fail (the
+     * confirm-time auto-draft): the reason the deal's financials may not be rewritten now, or
+     * {@code null} when they may. An unreadable decision-service is reported as a reason (fail-closed),
+     * never as "editable". Not transactional — call it outside any write transaction.
+     */
+    public String financialsLockReason(String reference) {
+        LoanApplication app = applications.findByReference(reference).orElse(null);
+        if (app == null) {
+            return "No application: " + reference;
+        }
+        String reason = statusLockReason(app);
+        if (reason != null) {
+            return reason;
+        }
+        try {
+            return decisionLockReason(reference);
+        } catch (ApiException e) {
+            return "LOCK_UNVERIFIABLE: " + e.getMessage();
+        }
+    }
+
     // ---------------------------------------------------------------- spreading
 
-    @Transactional
+    /**
+     * Builds (replaces) the deal's working spread. Refused with 409 once the financials are locked
+     * (status past PRICING, or a routed / decided credit decision — see {@link #statusLockReason} and
+     * {@link #decisionLockReason}), and with 502 when the decision-side lock cannot be verified.
+     *
+     * <p>The decision read runs BEFORE the write transaction; the status check runs first thing
+     * INSIDE it, before a single period is deleted. Called within a caller's transaction (FinExtract
+     * adoption) the template joins it, so a refusal rolls the caller back too.
+     */
     public SpreadAnalysis spread(String reference, SpreadRequest req, String actor) {
+        assertFinancialsLockOpen(reference);
+        return tx.execute(s -> spreadUnderLock(reference, req, actor));
+    }
+
+    /**
+     * The pre-transaction half of the lock: the cheap status check first (so a status-locked deal is
+     * a 409 even while decision-service is down), then the decision-service read. The status is
+     * checked AGAIN inside the write transaction, so a PATCH racing in between cannot slip past.
+     */
+    private void assertFinancialsLockOpen(String reference) {
+        applications.findByReference(reference).ifPresent(OriginationService::assertFinancialsEditable);
+        assertNoLockingDecision(reference);
+    }
+
+    /** The spread builder proper. The caller has already checked the decision-side lock. */
+    private SpreadAnalysis spreadUnderLock(String reference, SpreadRequest req, String actor) {
         LoanApplication app = get(reference);
+        assertFinancialsEditable(app);
         // Replace any prior spread.
         List<FinancialPeriod> existing = periods.findByApplicationIdOrderByOrdinalAsc(app.getId());
         existing.forEach(p -> cells.deleteAll(cells.findByPeriodId(p.getId())));
@@ -945,6 +1115,8 @@ public class OriginationService {
             }
         }
         app.setSpreadConfirmed(false);
+        // Reached only inside the editable set (assertFinancialsEditable above), so this can no longer
+        // knock an approved deal back to SPREADING. Removing the side-effect outright waits for P0-1a.
         app.setStatus(ApplicationStatus.SPREADING.name());
         applications.save(app);
 
@@ -1029,10 +1201,19 @@ public class OriginationService {
      * {@link #confirmSpread}. Derived lines (EBITDA, TOTAL_DEBT, …) are computed by the engine,
      * never seeded here; fields with no taxonomy match are reported as {@code unmappedFields},
      * not invented. The extraction row itself is left byte-identical.
+     * <p>Refused with 409 once the financials are locked (as {@link #spread}), and with 409
+     * {@code SYNTHETIC_EXTRACTION} for a synthetic placeholder extraction (no source text, or none
+     * recognised): its values were never read off a document, so they cannot seed a figure.
      */
-    @Transactional
     public SpreadAnalysis spreadFromExtraction(String reference, SpreadFromExtractionRequest req, String actor) {
+        assertFinancialsLockOpen(reference);
+        return tx.execute(s -> spreadFromExtractionUnderLock(reference, req, actor));
+    }
+
+    private SpreadAnalysis spreadFromExtractionUnderLock(String reference, SpreadFromExtractionRequest req,
+                                                         String actor) {
         LoanApplication app = get(reference);
+        assertFinancialsEditable(app);
         // Governed AI capability: AI-drafting the spread from an extraction is FINANCIAL_EXTRACTION.
         // When disabled for the jurisdiction, this returns 403 and the analyst must enter figures
         // manually — the authoritative confirmSpread gate is unaffected either way.
@@ -1052,6 +1233,16 @@ public class OriginationService {
         if (ext == null) {
             throw ApiException.badRequest(
                     "No confirmed extraction to populate from — extract a document and confirm it first");
+        }
+        // Keyed on the PERSISTED model (DocExtraction.isSynthetic), so it holds on a row reloaded by id
+        // or picked as "latest CONFIRMED" — never on a transient flag that is null on re-read. Checked
+        // ahead of the status: a placeholder may not seed a figure whatever its review state.
+        if (ext.isSynthetic()) {
+            throw ApiException.conflict(("SYNTHETIC_EXTRACTION: extraction #%d (model %s) is a synthetic "
+                    + "placeholder — the document carried no source text, or none the parser recognised, so "
+                    + "none of its values was read off a document and none may pre-fill a spread. Upload the "
+                    + "statement itself (POST /documents/upload) and extract again, or enter the figures.")
+                    .formatted(ext.getId(), ext.getModel()));
         }
         if (!"CONFIRMED".equals(ext.getStatus())) {
             throw ApiException.badRequest("Extraction #" + ext.getId() + " is " + ext.getStatus()
@@ -1113,16 +1304,25 @@ public class OriginationService {
             // an extraction that states none). The document-level number is already recorded on the
             // DocExtraction row and on this method's audit detail, where it is true.
             Double conf = extractConfidence(e.getValue());
+            // SOURCE CITATION (5.3.2). The deterministic parser cites the 1-based LINE of the text it
+            // read the value from; no page breaks are recorded, so there is no page to cite. The line
+            // travels in the existing source_coordinates column as "line <n>" with sourcePage null —
+            // it used to be stored under sourcePage, so a line number was published as a page.
+            Integer citedLine = extractLine(e.getValue(), ext);
+            boolean modelDrafted = extractionWasModelDrafted(ext);
+            // Cell-level provenance follows what actually produced the value. It was the literal
+            // "ai-extraction" on every cell, on the very method whose own comment declares it "calls
+            // NO model on any path" — so every drafted spread cell claimed an AI origin for a
+            // deterministic mapping out of a confirmed extraction. The extraction row records who
+            // extracted it; this reads that rather than asserting. A line-cited cell is the
+            // deterministic parser's by construction, so "line <n>" is its whole provenance.
+            String coordinates = citedLine != null
+                    ? "line " + citedLine + (modelDrafted ? " · ai-extraction" : "")
+                    : (modelDrafted ? "ai-extraction" : "engine-extraction");
             lines.put(canonical, new SpreadRequest.LineInput(
-                    // Cell-level provenance follows what actually produced the value. It was the
-                    // literal "ai-extraction" on every cell, on the very method whose own comment
-                    // declares it "calls NO model on any path" — so every drafted spread cell
-                    // claimed an AI origin for a deterministic mapping out of a confirmed
-                    // extraction. The extraction row records who extracted it; this reads that
-                    // rather than asserting.
-                    value, "extraction#" + ext.getId(), extractPage(e.getValue()),
-                    extractionWasModelDrafted(ext) ? "ai-extraction" : "engine-extraction",
-                    conf));
+                    value, "extraction#" + ext.getId(),
+                    citedLine != null ? null : extractPage(e.getValue()),
+                    coordinates, conf));
         }
         if (lines.isEmpty()) {
             throw ApiException.badRequest(
@@ -1154,7 +1354,8 @@ public class OriginationService {
 
         // Reuse the authoritative spread builder: it persists the cells, records the version
         // (source DOC_INTEL) and — critically — leaves the deal UNCONFIRMED (spreadConfirmed=false).
-        SpreadAnalysis result = spread(reference, spreadReq, actor);
+        // The UNDER-LOCK body: the decision-side lock was read before this transaction opened.
+        SpreadAnalysis result = spreadUnderLock(reference, spreadReq, actor);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("extractionId", ext.getId());
@@ -1221,7 +1422,7 @@ public class OriginationService {
                 || k.contains("liabilit") || k.contains("cash") || k.contains("worth");
     }
 
-    /** Unwraps the {@code {value,confidence,sourcePage}} extraction cell (or a bare value). */
+    /** Unwraps the {@code {value,confidence,sourcePage,sourceLine}} extraction cell (or a bare value). */
     private static Object unwrap(Object cell) {
         if (cell instanceof Map<?, ?> m && m.containsKey("value")) {
             return m.get("value");
@@ -1258,6 +1459,25 @@ public class OriginationService {
     private static String extractPage(Object cell) {
         if (cell instanceof Map<?, ?> m && m.get("sourcePage") != null) {
             return String.valueOf(m.get("sourcePage"));
+        }
+        return null;
+    }
+
+    /**
+     * The 1-based source LINE an extraction field cites, or {@code null}. Reads {@code sourceLine};
+     * for a content-parser row written before the field existed ({@code doc-intel-ocr-v1}), whose
+     * parser stored the line number under {@code sourcePage}, that number IS the line and is read
+     * as one — it was never a page.
+     */
+    private static Integer extractLine(Object cell, DocExtraction ext) {
+        if (!(cell instanceof Map<?, ?> m)) {
+            return null;
+        }
+        if (m.get("sourceLine") instanceof Number n) {
+            return n.intValue();
+        }
+        if (DocExtraction.MODEL_CONTENT_PARSER.equals(ext.getModel()) && m.get("sourcePage") instanceof Number n) {
+            return n.intValue();
         }
         return null;
     }
@@ -1321,8 +1541,8 @@ public class OriginationService {
      * assumed.
      *
      * <p>{@code DocExtraction.model} is the only persisted signal: the deterministic branches of
-     * {@code DocIntelligenceService.extract} set {@code doc-intel-v1} / {@code doc-intel-ocr-v1},
-     * and the drafted branch sets the LLM's own model id. {@code aiStatus} would be the obvious
+     * {@code DocIntelligenceService.extract} set {@code doc-intel-ocr-v1} / {@code doc-intel-synthetic}
+     * (legacy rows {@code doc-intel-v1}), and the drafted branch sets the LLM's own model id. {@code aiStatus} would be the obvious
      * field to read and cannot be: it is {@code @Transient}, carried on the response only, so it is
      * null by the time any other service loads the row.</p>
      *
@@ -1363,10 +1583,28 @@ public class OriginationService {
                 v.isConfirmed(), v.getConfirmedBy(), v.getConfirmedAt(), v.getNote(), snapshot);
     }
 
-    @Transactional
+    /**
+     * Overrides one input cell. An override rewrites the effective value of a (possibly confirmed)
+     * spread of record and clears its confirmation — the same harm 5.3.8 describes for a re-spread —
+     * so it honours the same financials lock: 409 past PRICING or on a routed / decided deal, 502
+     * when the decision-side lock cannot be verified. The deal is resolved from the cell first (a
+     * short read, outside any write transaction) so the decision read can precede the transaction.
+     */
     public CellView overrideCell(Long cellId, OverrideRequest req, String actor) {
+        SpreadCell probe = cells.findById(cellId)
+                .orElseThrow(() -> ApiException.notFound("No spread cell: " + cellId));
+        LoanApplication owner = applications.findById(probe.getApplicationId())
+                .orElseThrow(() -> ApiException.notFound("No application for spread cell: " + cellId));
+        assertFinancialsLockOpen(owner.getReference());
+        return tx.execute(s -> overrideCellUnderLock(cellId, req, actor));
+    }
+
+    private CellView overrideCellUnderLock(Long cellId, OverrideRequest req, String actor) {
         SpreadCell cell = cells.findById(cellId)
                 .orElseThrow(() -> ApiException.notFound("No spread cell: " + cellId));
+        LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
+        // Checked before the cell is touched: a locked deal's figures are not rewritten, even briefly.
+        assertFinancialsEditable(app);
         if (cell.isDerived()) {
             throw ApiException.badRequest("Derived lines cannot be overridden directly; override their inputs");
         }
@@ -1385,7 +1623,6 @@ public class OriginationService {
         cell.setValue(req.value());        // effective value used downstream
         cells.save(cell);
 
-        LoanApplication app = applications.findById(cell.getApplicationId()).orElseThrow();
         // True when a derived cell could not be re-derived (template gone / unresolvable /
         // broken formula): the grid can no longer be proven consistent with its inputs, so the
         // confirm gate is cleared exactly as a material change clears it.
@@ -1843,6 +2080,20 @@ public class OriginationService {
         LoanApplication app = get(reference);
         if (periods.findByApplicationIdOrderByOrdinalAsc(app.getId()).isEmpty()) {
             throw ApiException.badRequest("Nothing to confirm — no spread exists for this application");
+        }
+        // DEMO DATA NEVER BECOMES A FIGURE OF RECORD. The demo build's "Load demo financials" writes
+        // every sample line with sourceDocument SIMULATED (DealWorkspace); the UI disables Confirm
+        // while any cell says so, and this is the server half of that promise (UI-REDESIGN-PLAN §25
+        // deferred backend item). Checked before segregation of duties: no actor may confirm it.
+        List<SpreadCell> simulated = cells.findByApplicationId(app.getId()).stream()
+                .filter(c -> c.getSourceDocument() != null
+                        && "SIMULATED".equalsIgnoreCase(c.getSourceDocument().trim()))
+                .toList();
+        if (!simulated.isEmpty()) {
+            throw ApiException.conflict(("SIMULATED_SPREAD: Demo data cannot become a spread of record — %d "
+                    + "cell(s) of %s's spread carry sourceDocument SIMULATED (e.g. %s). Replace the demo "
+                    + "periods with the borrower's own figures, then confirm.")
+                    .formatted(simulated.size(), reference, simulated.get(0).getTaxonomyKey()));
         }
         List<SpreadVersion> all = spreadVersions.findByApplicationIdOrderByVersionNoAsc(app.getId());
         SpreadVersion latest = all.isEmpty() ? null : all.get(all.size() - 1);
