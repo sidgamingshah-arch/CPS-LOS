@@ -6,6 +6,7 @@ import com.helix.common.actor.ActorIdentity;
 import com.helix.common.ingest.Canonical;
 import com.helix.common.web.ApiException;
 import com.helix.config.client.AutoscoringClient;
+import com.helix.config.client.LimitFxClient;
 import com.helix.config.client.RiskPreviewClient;
 import com.helix.config.entity.RulePack;
 import org.springframework.http.HttpStatus;
@@ -31,14 +32,17 @@ public class RulePackSignoffService {
     private final RiskPreviewClient riskPreview;
     private final AutoscoringClient autoscoring;
     private final ObjectMapper json;
+    private final LimitFxClient limitFx;
 
     public RulePackSignoffService(ConfigService configService, AutoscoringCalibrationImportService importService,
-                                  RiskPreviewClient riskPreview, AutoscoringClient autoscoring, ObjectMapper json) {
+                                  RiskPreviewClient riskPreview, AutoscoringClient autoscoring, ObjectMapper json,
+                                  LimitFxClient limitFx) {
         this.configService = configService;
         this.importService = importService;
         this.riskPreview = riskPreview;
         this.autoscoring = autoscoring;
         this.json = json;
+        this.limitFx = limitFx;
     }
 
     /**
@@ -76,7 +80,13 @@ public class RulePackSignoffService {
                 throw e;
             }
         }
-        return configService.signOff(id, control, actor, refetched);
+        // An inactive DOA_MATRIX's currency is re-verified against limit-service's FX table HERE, outside the
+        // transaction (unreadable -> 502, nothing written); ConfigService re-runs DoaMatrixValidator inside it.
+        java.util.Set<String> fxQuotable = null;
+        if (!pack.isActive() && DoaMatrixValidator.isDoaMatrix(pack.getType())) {
+            fxQuotable = limitFx.quotableCurrencies();
+        }
+        return configService.signOff(id, control, actor, refetched, fxQuotable);
     }
 
     /**
