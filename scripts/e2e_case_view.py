@@ -20,8 +20,10 @@ section 0 stops the run there, before any fixture is written):
      in notStated because the row states none; NONE for an unpriced deal) and the pricing row's capitalCharge;
      the decision's conditions[] / deviations[] / requireCoiAttestation (latest) and conditions
      (approvingOfRecord), and its routingBasis obligorAggregate / fxSnapshot / note / matrixCurrencySource /
-     dealExposureInDealCurrency (deal D routes a USD facility, so its FX snapshot of record is non-empty); and
-     every CP gate's blockers[] (code, title, description) beside blockerCount.
+     dealExposureInDealCurrency (deal D routes a USD facility, so its FX snapshot of record is non-empty);
+     every CP gate's blockers[] (code, title, description) beside blockerCount; the rating's overriddenBy and
+     its score breakdown's gradeSource (the grade rows' 'model of record' / 'scorecard' label); and the latest
+     drawdown's authorizedBy / authorizedAt / milestoneSequence (section 6b: deal A drawn, after section 5).
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
      a 4.0E7 that came back 40000000 would differ), and every source path is a real, readable GET.
