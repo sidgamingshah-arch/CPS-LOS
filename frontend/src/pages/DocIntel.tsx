@@ -41,6 +41,12 @@ const ID_LABELS: Record<string, string> = {
 const fieldLabel = (k: string) => ID_LABELS[k] ?? ID_LABELS[k.toLowerCase()] ?? humanizeKey(k);
 /** The model tag of an extraction that is a placeholder, not a reading of the document (5.3.10). */
 const SYNTHETIC_MODEL = "doc-intel-synthetic";
+/**
+ * The tag every text-less / unparsed extraction carried before 5.3.10: per-deal TEMPLATE values at invented
+ * confidences, never read from the document. The server derives synthetic=true for it too; this screen never
+ * shows its values or confidences as readings (refute minor 10) — only collapsed, labelled not evidence.
+ */
+const LEGACY_TEMPLATE_MODEL = "doc-intel-v1";
 type DocExtraction = {
   id: number;
   documentId: number;
@@ -115,8 +121,10 @@ function CaptureChip({ method }: { method?: string }) {
   return <Badge kind="info">{method}</Badge>;
 }
 
+/** A legacy doc-intel-v1 row: template values and invented confidences, whatever the document held. */
+const isLegacyTemplate = (ex: DocExtraction) => ex.model === LEGACY_TEMPLATE_MODEL;
 /** A placeholder rather than a reading: the persisted model says so (or the server's derived flag). */
-const isSynthetic = (ex: DocExtraction) => ex.model === SYNTHETIC_MODEL || ex.synthetic === true;
+const isSynthetic = (ex: DocExtraction) => ex.model === SYNTHETIC_MODEL || isLegacyTemplate(ex) || ex.synthetic === true;
 const SYNTHETIC_REASON = "SYNTHETIC: not read from any document — a spread cannot be populated from it";
 
 /** The honest source state of a synthetic extraction: NO SOURCE TEXT, or text that yielded no field. */
@@ -124,7 +132,10 @@ function SyntheticChips({ ex }: { ex: DocExtraction }) {
   if (!isSynthetic(ex)) return null;
   return (
     <span className="row gap-6">
-      {ex.sourceStatus === "NO_SOURCE_TEXT"
+      {isLegacyTemplate(ex)
+        // tone override: a legacy template row is a warning about the evidence, not a workflow status
+        ? <StatusChip status="LEGACY_TEMPLATE" label="LEGACY TEMPLATE OUTPUT" tone="warn" />
+        : ex.sourceStatus === "NO_SOURCE_TEXT"
         // tone override: a document with no source text is a warning about the input, not a workflow status
         ? <StatusChip status="NO_SOURCE_TEXT" label="NO SOURCE TEXT" tone="warn" />
         : ex.sourceStatus === "TEXT"
@@ -349,6 +360,13 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
     { key: "page", header: "Source", align: "right", value: ([, f]) => f.sourcePage ?? f.sourceLine ?? -1,
       render: ([, f]) => (f.sourcePage != null ? `page ${f.sourcePage}` : f.sourceLine != null ? `line ${f.sourceLine}` : "—") },
   ];
+  // A legacy doc-intel-v1 row: the field and its template value, labelled — no confidence and no source column,
+  // because neither was ever measured or cited.
+  const legacyCols: Col<[string, FieldEntry]>[] = [
+    fieldCols[0],
+    { key: "value", header: "Template value (not evidence)", render: ([k, f]) => <ValueView value={f.value} k={k} maxRows={8} />,
+      value: ([, f]) => plainText(f.value, { full: true }) },
+  ];
   const latestFlag = lastRun ? ranModel(lastRun.status) : undefined;
 
   return (
@@ -401,7 +419,14 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
                     aiLabel="MODEL-ENHANCED" engineLabel="PARSER · DETERMINISTIC" />}
             </span>}>
             <KeyValue keyPrefix={`ex-${ex.id}`} items={exFacts(ex)} />
-            {isSynthetic(ex) && (
+            {isLegacyTemplate(ex) ? (
+              <Notice kind="warn" title="Legacy extraction (doc-intel-v1) — not evidence">
+                This row was recorded by the retired doc-intel-v1 extractor, which filled the fields this document type
+                is expected to hold with per-deal template values and confidences it never measured. Nothing in it was
+                read from the document, so its values and confidences are not shown as readings and carry no
+                confidence. It drafts no spread and routes nothing. Re-extract the document, or enter the figures by hand.
+              </Notice>
+            ) : isSynthetic(ex) && (
               <Notice kind="warn" title="Synthetic placeholder — nothing was read from the document">
                 {ex.sourceStatus === "NO_SOURCE_TEXT"
                   ? "The document carries no source text, so the extractor recorded the fields this document type is expected to hold, with no values read and no confidence. "
@@ -409,11 +434,19 @@ function ExtractionCard({ reference, deal, doc, onDocChange }: { reference: stri
                 It drafts no spread and routes nothing. Upload the file with its text, or enter the figures by hand.
               </Notice>
             )}
-            {Object.keys(ex.fields ?? {}).length > 0 && (
+            {Object.keys(ex.fields ?? {}).length > 0 && (isLegacyTemplate(ex) ? (
+              // Collapsed and labelled: the field names say what the document type holds; the template values are
+              // shown only on request, never with a confidence or a source, under "not evidence".
+              <details className="mt-8" data-legacy-extraction={ex.id}>
+                <summary className="small">Legacy extractor output — not evidence ({Object.keys(ex.fields).length} template
+                  value{Object.keys(ex.fields).length === 1 ? "" : "s"}, never read from the document)</summary>
+                <DataTable id={`docintel-legacy-fields-${ex.id}`} minimal columns={legacyCols} rows={Object.entries(ex.fields)} rowKey={([k]) => k} />
+              </details>
+            ) : (
               <div className="mt-8">
                 <DataTable id={`docintel-fields-${ex.id}`} minimal columns={fieldCols} rows={Object.entries(ex.fields)} rowKey={([k]) => k} />
               </div>
-            )}
+            ))}
             {ex.status === "SUGGESTED" && (
               <div className="row mt-8">
                 <Button size="sm" busy={act.busy} onClick={() => confirm(ex)}>Confirm</Button>
@@ -443,7 +476,8 @@ function exFacts(ex: DocExtraction): Array<[ReactNode, ReactNode]> {
   const items: Array<[ReactNode, ReactNode]> = [
     ["Classified as", <span className="mono">{ex.classifiedType}</span>],
     ["Language", <span className="mono">{ex.detectedLanguage}</span>],
-    ["Overall confidence", ex.overallConfidence == null ? "—" : fmt.pct(ex.overallConfidence, 0)],
+    ["Overall confidence", isLegacyTemplate(ex) ? "— (legacy template, never measured)"
+      : ex.overallConfidence == null ? "—" : fmt.pct(ex.overallConfidence, 0)],
     ...(ex.sourceStatus ? [["Source text", ex.sourceStatus === "NO_SOURCE_TEXT" ? "none — no source text on the document" : "present"] as [ReactNode, ReactNode]] : []),
     ["Engine", <span className="mono">{ex.model}</span>],
   ];

@@ -1658,6 +1658,62 @@ _st = _sp.run(["node", str(ROOT / "frontend" / "scripts" / "case-rules-selftest.
 _last = (_st.stdout.strip().splitlines() or [""])[-1]
 check("case-rules selftest runs under node and exits 0 (>= 60 cases)", _st.returncode == 0 and "0 failed" in _last, _last or _st.stderr[-300:])
 
+print("\n== 4m. origination / CAD truth: the SIMULATED marker, legacy doc-intel-v1 rows, the UBO classification threshold ==")
+# Refute minors 6, 10 and 13. Every needle below fails on 3aa099d.
+# (6) The Confirm-spread pre-check matched sourceDocument === "SIMULATED" exactly, so "SIMULATED\u00A0" /
+#     "SIMULATED\u200B" offered Confirm on a spread the server refuses; it now applies the server's rule.
+sc4l = read("pages/spread-confirm.ts")
+check("spread-confirm: the SIMULATED pre-check normalises invisible / no-break characters like the server",
+      "export function isSimulatedSource(sourceDocument: unknown): boolean" in sc4l
+      and "cells.some((c) => isSimulatedSource(c?.sourceDocument))" in sc4l
+      and "const INVISIBLE = /\\p{Cf}/gu;" in sc4l
+      and "\\u00A0\\u2007\\u202F" in sc4l
+      and ".toUpperCase() === SIMULATED_SOURCE" in sc4l,
+      "the Confirm pre-check does not normalise the SIMULATED marker")
+check("spread-confirm: the exact-match pre-check is gone",
+      "c?.sourceDocument === SIMULATED_SOURCE" not in sc4l, "the exact sourceDocument === SIMULATED match is back")
+# (10) A legacy doc-intel-v1 row's invented values and confidences rendered under the synthetic notice.
+di4l = FILES["pages/DocIntel.tsx"]
+check("DocIntel: a legacy doc-intel-v1 row is recognised as synthetic and chipped LEGACY TEMPLATE OUTPUT",
+      'const LEGACY_TEMPLATE_MODEL = "doc-intel-v1";' in di4l
+      and "const isSynthetic = (ex: DocExtraction) => ex.model === SYNTHETIC_MODEL || isLegacyTemplate(ex) || ex.synthetic === true;" in di4l
+      and 'label="LEGACY TEMPLATE OUTPUT"' in di4l,
+      "a doc-intel-v1 row is not marked as legacy template output")
+check("DocIntel: its template values are collapsed under 'Legacy extractor output — not evidence', with the notice",
+      "Legacy extractor output — not evidence" in di4l and "data-legacy-extraction={ex.id}" in di4l
+      and 'title="Legacy extraction (doc-intel-v1) — not evidence"' in di4l
+      and "columns={legacyCols}" in di4l,
+      "the legacy values are not collapsed and labelled not evidence")
+_lc = di4l.split("const legacyCols", 1)[1].split("];", 1)[0] if "const legacyCols" in di4l else ""
+check("DocIntel: the legacy columns carry no confidence and no source — neither was ever measured",
+      bool(_lc) and "confidence" not in _lc and "sourcePage" not in _lc and 'header: "Template value (not evidence)"' in _lc,
+      _lc[:300])
+check("DocIntel: a legacy row's overall confidence reads '—', never the number it stored",
+      '["Overall confidence", isLegacyTemplate(ex) ? "— (legacy template, never measured)"' in di4l,
+      "the legacy overall confidence can still render")
+# (13) The UBO graph stated only the threshold in force NOW; the stored flags were classified at the last resolve.
+cp4l = FILES["pages/Counterparties.tsx"]
+check("Counterparties UBO graph: states the threshold the flags were classified at, from the graph's classified* fields",
+      "Flags classified at ${pctText(pct)}%" in cp4l and "graph.data?.classifiedThresholdPct" in cp4l
+      and "graph.data?.classifiedAt" in cp4l and "graph.data?.classificationBasis" in cp4l
+      and "data-ubo-classified={classification?.basis" in cp4l,
+      "the UBO graph does not state the classification threshold")
+check("...a change since the resolve is chipped, and an unrecorded one says the flags may predate a threshold change",
+      'label="THRESHOLD CHANGED SINCE RESOLVE"' in cp4l and "graph.data?.thresholdChangedSinceResolve" in cp4l
+      and "they may predate a threshold change" in cp4l and 'c?.basis === "RESOLVE_EVENT_NO_THRESHOLD"' in cp4l,
+      "a threshold change since the resolve is not surfaced")
+check("...and the current one is labelled the threshold in force NOW",
+      "UBO threshold in force now ${pctText(pct)}%" in cp4l, "the current threshold is not labelled as in force now")
+# The live half: frontend/e2e/origination_truth.mjs serves these reads from fixtures (page.route).
+live4l_p = ROOT / "frontend" / "e2e" / "origination_truth.mjs"
+live4l = live4l_p.read_text(encoding="utf-8") if live4l_p.is_file() else ""
+check("the live half exists: origination_truth.mjs checks the UBO classification label, the legacy row and the SIMULATED pre-check",
+      "ubo: flags classified at 10% BUILT-IN, in force now 25%, THRESHOLD CHANGED SINCE RESOLVE" in live4l
+      and "docintel: the legacy doc-intel-v1 row is collapsed, labelled not evidence, no invented confidence" in live4l
+      and 'cell blocks Confirm ("Demo data cannot become a spread of record"), DEMO DATA shown' in live4l
+      and "page.route(" in live4l and "no write left the browser" in live4l,
+      "the browser check of minors 6 / 10 / 13 is missing")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1716,7 +1772,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 352   # case navigator foundation +44 (section 4l: 42 needle checks, the unit-files check, the selftest) on 308; UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 363   # origination / CAD truth +11 (section 4m) on 352; case navigator foundation +44 (section 4l: 42 needle checks, the unit-files check, the selftest) on 308; UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

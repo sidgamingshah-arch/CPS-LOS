@@ -31,7 +31,10 @@ R2-A (projections depth) additionally proves:
     formula — a MAX-floored interest line is the members' own interest added up
     (11e, the discriminating fixture where member sum != re-derived-on-
     aggregate); every other line is RE-DERIVED once on the consolidated grid
-    and NAMED in methodologyNotes — a ratio in any of the grammar's three
+    and NAMED in methodologyNotes, and every line carries its basis in lineBasis
+    (11e: the undeclared floored fee is REDERIVED_ON_AGGREGATE, reading prev_DEBT,
+    with the members' own fee added up beside it and flagged as departing from
+    it; the floored interest is SUMMED) — a ratio in any of the grammar's three
     reference forms (<LINE>, prev_<LINE>, base_<LINE>) is never summed; the
     FULL partition is pinned, not a membership test; a solo consolidation
     reproduces the solo grid
@@ -1208,6 +1211,36 @@ check("...and it is NAMED in methodologyNotes, with the remedy (declare seedFrom
       len(flr_note) == 1 and "ARRANGEMENT_FEE" in flr_note[0] and "seedFrom" in flr_note[0]
       and "INTEREST" not in flr_note[0],
       str(flr_note))
+# The prev_ money-line major: the undeclared floored fee is still evaluated once on the aggregate (the
+# grammar cannot tell it from a ratio), but the figure now carries its basis ON THE LINE — re-derived, the
+# prev_ input it read, and the members' own values added up beside it, flagged where they differ. On the
+# old code there was no lineBasis at all, only the collective note.
+lb = flr.get("lineBasis") or {}
+fee_lb = lb.get("ARRANGEMENT_FEE") or {}
+check("lineBasis marks the undeclared fee REDERIVED_ON_AGGREGATE, reading prev_DEBT, with its own formula",
+      fee_lb.get("basis") == "REDERIVED_ON_AGGREGATE" and "prev_DEBT" in (fee_lb.get("reads") or [])
+      and fee_lb.get("formula") == "MAX(prev_DEBT * fee_rate, fee_floor)" and fee_lb.get("seed") == "ARRANGEMENT_FEE",
+      str(fee_lb))
+fee_sums = fee_lb.get("memberSumIfMoney") or []
+check("...and quotes the members' own fee added up, every year (year 1 = the member sum), flagged as departing",
+      len(fee_sums) == len(flr["years"]) and abs(fee_sums[0] - fee_member_sum) < 1.0
+      and all(abs(fee_sums[i] - sum(g[i]["values"]["ARRANGEMENT_FEE"] for g in flr_grids)) < 1.0
+              for i in range(len(flr["years"])))
+      and fee_lb.get("differsFromMemberSum") is True,
+      f"{fee_sums} vs member sum {fee_member_sum} differs={fee_lb.get('differsFromMemberSum')}")
+check("lineBasis marks the floored INTEREST SUMMED (seed INTEREST_EXPENSE), with no member-sum column",
+      (lb.get("INTEREST") or {}).get("basis") == "SUMMED" and (lb.get("INTEREST") or {}).get("seed") == "INTEREST_EXPENSE"
+      and (lb.get("INTEREST") or {}).get("memberSumIfMoney") is None,
+      str(lb.get("INTEREST")))
+check("lineBasis covers every line exactly once, in the published partition",
+      set(lb) == set(flr["summedLines"]) | set(flr["rederivedLines"])
+      and all((lb[k] or {}).get("basis") == "SUMMED" for k in flr["summedLines"])
+      and all((lb[k] or {}).get("basis") == "REDERIVED_ON_AGGREGATE" for k in flr["rederivedLines"]),
+      str({k: (v or {}).get("basis") for k, v in lb.items()}))
+dep_note = [n for n in flr["methodologyNotes"] if n.startswith("Re-derived on the aggregate and NOT equal")]
+check("...and a note names the re-derived lines whose figure departs from the members' own sum (the fee)",
+      len(dep_note) == 1 and "ARRANGEMENT_FEE" in dep_note[0] and "INTEREST" not in dep_note[0]
+      and "memberSumIfMoney" in dep_note[0], str(dep_note))
 
 flr_dscr_sum = sum(g[0]["values"]["DSCR"] for g in flr_grids)
 fy1_ds = fy1.get("DEBT_SERVICE") or 0.0

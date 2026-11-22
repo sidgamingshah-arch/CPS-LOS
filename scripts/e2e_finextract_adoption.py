@@ -22,7 +22,8 @@ What this suite proves:
      engine's; the ADOPTER is refused at confirm (403) and a second human confirms (200).
   D. THE TRAIL. FINEXTRACT_RUN_STARTED is HUMAN; FINEXTRACT_RUN_READY is SYSTEM when the module called no
      model (AI only when it did); FINEXTRACT_BATCH_ADOPTED is HUMAN and says in terms that it is a batch
-     acceptance of N figures.
+     acceptance of N figures, and lockReadOutsideTransaction is true: the decision-service lock read ran
+     before the write transaction, measured at the read (it used to run inside it, connection held).
   E. LIFECYCLE GUARDS. Re-adopt -> 409; reject needs a reason and refuses an adopted run; a later
      adoption SUPERSEDES the earlier batch and returns the spread to DRAFT; a run is not readable under
      another deal (404); the source page renders (PNG) and page 0 is refused.
@@ -313,6 +314,11 @@ else:
     check("...and says in terms that it is a batch acceptance of 14 figures",
           "batch acceptance" in str(a0.get("summary", "")).lower() and detail.get("acceptance") == "BATCH"
           and detail.get("batchSize") == 14, a0)
+    # Refute minor 8: adoption called spread() inside its own write transaction, so the decision-service
+    # lock read ran with the single SQLite connection held. The read now runs first, outside any
+    # transaction, and the adoption records what was MEASURED at that read (absent on the old code).
+    check("...and its decision-service lock read ran OUTSIDE any transaction (measured at the read)",
+          detail.get("lockReadOutsideTransaction") is True, str(detail.get("lockReadOutsideTransaction", "absent")))
 
     # ---------------------------------------------------------------- E. supersede
     print("-- E. a later adoption supersedes the batch")

@@ -574,14 +574,33 @@ public class FinExtractService {
         if (!Set.of("STANDALONE", "CONSOLIDATED").contains(basis)) {
             throw ApiException.badRequest("basis is required: STANDALONE or CONSOLIDATED (the adopter's choice for this deal)");
         }
+        // READ FIRST, OUTSIDE ANY TRANSACTION (refute minor 8). The governance gate and the decision-service
+        // lock read are upstream calls; adoption used to make both inside its write transaction (the lock read
+        // through spread()), so the single SQLite connection stayed checked out for the whole decision-service
+        // round trip. Each repository read below is its own short read; nothing is held across the HTTP calls.
+        FinExtractRun pre = requireRun(reference, id);
+        if (!"READY".equals(pre.getStatus())) {
+            throw ApiException.conflict("Run #%d is %s — only a READY run can be adopted"
+                    .formatted(id, pre.getStatus()));
+        }
+        governance.enforce(AiCapability.FINANCIAL_EXTRACTION, requireDeal(reference).getJurisdiction());
+        boolean lockReadOutsideTransaction = origination.assertFinancialsLockOpenBeforeWrite(reference);
+        String readSnapshotSha = pre.getSnapshotSha256();
+
+        // THEN ONE SHORT TRANSACTION that re-checks what the reads saw and writes: the run is still READY
+        // with the snapshot that was read (a concurrent adopt / reject / refresh is a 409, not a double
+        // adoption), and the status half of the lock is re-checked inside the spread write.
         return tx.execute(s -> {
             FinExtractRun run = requireRun(reference, id);
             if (!"READY".equals(run.getStatus())) {
                 throw ApiException.conflict("Run #%d is %s — only a READY run can be adopted"
                         .formatted(id, run.getStatus()));
             }
+            if (!java.util.Objects.equals(readSnapshotSha, run.getSnapshotSha256())) {
+                throw ApiException.conflict(("Run #%d's snapshot changed while it was being adopted (sha256 %s -> %s) "
+                        + "— re-read the run and adopt again").formatted(id, readSnapshotSha, run.getSnapshotSha256()));
+            }
             LoanApplication app = requireDeal(reference);
-            governance.enforce(AiCapability.FINANCIAL_EXTRACTION, app.getJurisdiction());
             Map<String, Object> snap = read(run.getSnapshot());
             List<Map<String, Object>> periods = (List<Map<String, Object>>) snap.getOrDefault("periods", List.of());
             List<String> warnings = new ArrayList<>();
@@ -648,7 +667,7 @@ public class FinExtractService {
             String note = "Drafted from FinExtract batch #%d (%s, %d figures) — adopted by %s; a second human confirms"
                     .formatted(run.getId(), basis, batchSize, actor)
                     + (req.note() == null || req.note().isBlank() ? "" : " · " + req.note().trim());
-            SpreadAnalysis result = origination.spread(reference, new SpreadRequest(inputs, null, "FINEXTRACT",
+            SpreadAnalysis result = origination.spreadAfterLockRead(reference, new SpreadRequest(inputs, null, "FINEXTRACT",
                     note.length() > 250 ? note.substring(0, 250) : note), actor);
             Integer versionNo = spreadVersions.findTopByApplicationIdOrderByVersionNoDesc(app.getId())
                     .map(SpreadVersion::getVersionNo).orElse(null);
@@ -680,6 +699,9 @@ public class FinExtractService {
             d.put("spreadVersionNo", versionNo);
             d.put("spreadConfirmed", result.spreadConfirmed());
             d.put("moduleModelCalled", run.isModelCalled());
+            // Measured where the decision-service lock read ran, not assumed: false would mean the read held
+            // the single SQLite connection for the round trip.
+            d.put("lockReadOutsideTransaction", lockReadOutsideTransaction);
             d.put("warnings", warnings);
             audit.human(actor, "FINEXTRACT_BATCH_ADOPTED", "Application", reference,
                     ("%s accepted FinExtract run %s as ONE batch of %d figures (%s) — a batch acceptance, not a "

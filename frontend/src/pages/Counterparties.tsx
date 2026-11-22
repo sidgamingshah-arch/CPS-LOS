@@ -346,19 +346,51 @@ function ProfileMeter({ completeness }: { completeness: any }) {
    mutation — this renders exactly what the deterministic roll-up returned.
    ============================================================================ */
 type UboThresholdView = { fraction?: number | null; pct?: number | null; source?: string | null; jurisdiction?: string | null };
+/** The threshold the STORED flags were classified at — the last resolve's own record (counterparty graph read). */
+type UboClassificationView = UboThresholdView & {
+  at?: string | null; basis?: string | null; changed?: boolean | null; note?: string | null;
+};
 
-/** "UBO threshold 10% · CDD_TIERS pack (IN-RBI)", or "threshold not stated" when the API states none. */
-function uboThresholdText(t?: UboThresholdView): string {
+const pctOf = (t?: UboThresholdView): number | null => {
   const pct = typeof t?.pct === "number" ? t.pct : typeof t?.fraction === "number" ? t.fraction * 100 : null;
-  if (pct == null || !Number.isFinite(pct)) return "UBO threshold not stated by the API";
-  const src = t?.source === "CDD_TIERS" ? "CDD_TIERS pack"
-    : t?.source === "BUILT_IN" ? "BUILT-IN default (the CDD pack was unreachable or stated no usable value)"
-      : t?.source ? t.source : "source not stated";
-  const pctText = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(2).replace(/0+$/, "");
-  return `UBO threshold ${pctText}% · ${src}${t?.jurisdiction ? ` (${t.jurisdiction})` : ""}`;
+  return pct == null || !Number.isFinite(pct) ? null : pct;
+};
+const pctText = (pct: number) => (pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(2).replace(/0+$/, ""));
+const sourceText = (source?: string | null) => source === "CDD_TIERS" ? "CDD_TIERS pack"
+  : source === "BUILT_IN" ? "BUILT-IN default (the CDD pack was unreachable or stated no usable value)"
+    : source ? source : "source not stated";
+
+/** "UBO threshold in force now 10% · CDD_TIERS pack (IN-RBI)", or "threshold not stated" when the API states none. */
+function uboThresholdText(t?: UboThresholdView): string {
+  const pct = pctOf(t);
+  if (pct == null) return "UBO threshold not stated by the API";
+  return `UBO threshold in force now ${pctText(pct)}% · ${sourceText(t?.source)}${t?.jurisdiction ? ` (${t.jurisdiction})` : ""}`;
 }
 
-function UboGraphView({ nodes, edges, threshold }: { nodes: any[]; edges: any[]; threshold?: UboThresholdView }) {
+/**
+ * What the stored UBO flags were classified at. The threshold in force NOW (above) is not necessarily the
+ * one they were classified at: a pack change since the last resolve does not re-classify them. Read from the
+ * graph's classified* fields (the last UBO_RESOLVED event); a resolve that recorded no threshold says the flags
+ * may predate a threshold change, with the resolve time; a service that predates the fields says so.
+ */
+function uboClassificationText(c?: UboClassificationView): string {
+  const at = c?.at ? ` at the resolve of ${fmt.dateTime(c.at)}` : "";
+  if (c?.basis === "RESOLVE_EVENT") {
+    const pct = pctOf(c);
+    if (pct == null) return `Flags classified${at} — threshold not stated`;
+    return `Flags classified at ${pctText(pct)}% · ${sourceText(c.source)}${c.jurisdiction ? ` (${c.jurisdiction})` : ""}${at}`;
+  }
+  if (c?.basis === "RESOLVE_EVENT_NO_THRESHOLD") {
+    return `Flags classified${at}; that resolve recorded no threshold — they may predate a threshold change`;
+  }
+  if (c?.basis === "NO_RESOLVE_EVENT") return "Flags carry no resolve record — the threshold they were classified at is not stated; they may predate a threshold change";
+  if (c?.basis === "NOT_RESOLVED") return "No resolve yet — no flag has been classified";
+  return "The threshold the flags were classified at is not stated by the API — they may predate a threshold change";
+}
+
+function UboGraphView({ nodes, edges, threshold, classification }: {
+  nodes: any[]; edges: any[]; threshold?: UboThresholdView; classification?: UboClassificationView;
+}) {
   if (!nodes || nodes.length === 0) return null;
 
   const byKey = new Map<string, any>(nodes.map((n) => [n.nodeKey, n]));
@@ -409,7 +441,13 @@ function UboGraphView({ nodes, edges, threshold }: { nodes: any[]; edges: any[];
 
   return (
     <>
-    {/* The threshold the server classified the UBO flags against, as the API states it. */}
+    {/* The threshold the stored flags were classified at (the last resolve's), then the one in force now —
+        as the API states them; the browser never re-classifies a flag. */}
+    <div className="small mb-4" data-ubo-classified={classification?.basis ?? "not-stated"}>
+      {uboClassificationText(classification)}
+      {classification?.changed === true && <> <StatusChip status="THRESHOLD_CHANGED" label="THRESHOLD CHANGED SINCE RESOLVE" tone="warn"
+        title={classification.note ?? "The threshold in force now differs from the one these flags were classified at; re-resolve to classify them at it"} /></>}
+    </div>
     <div className="small muted mb-8" data-ubo-threshold={threshold?.source ?? "not-stated"}>{uboThresholdText(threshold)}</div>
     <div className="scroll-x" role="img" aria-label="Ownership graph: deterministic effective-ownership roll-up">
       <div className="ubo-graph" style={{ position: "relative", width, height, minWidth: width }}>
@@ -1119,6 +1157,9 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
     nodes: any[]; edges: any[];
     uboThreshold?: number | null; uboThresholdPct?: number | null; uboThresholdSource?: string | null; jurisdiction?: string | null;
     narrative?: string | null; narrativeLlmDrafted?: boolean | null; narrativeAt?: string | null;
+    classifiedThreshold?: number | null; classifiedThresholdPct?: number | null; classifiedThresholdSource?: string | null;
+    classifiedJurisdiction?: string | null; classifiedAt?: string | null; classificationBasis?: string | null;
+    thresholdChangedSinceResolve?: boolean | null; classificationNote?: string | null;
   }>(() => counterparty.uboGraph(id), [id]);
   const uboNarrativeDrafted = typeof graph.data?.narrativeLlmDrafted === "boolean" ? graph.data.narrativeLlmDrafted : undefined;
   const owners = useAsync<any[]>(() => initiation.ownership(id), [id]);
@@ -1729,6 +1770,11 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                           <UboGraphView nodes={graphNodes} edges={graphEdges} threshold={{
                             fraction: graph.data?.uboThreshold, pct: graph.data?.uboThresholdPct,
                             source: graph.data?.uboThresholdSource, jurisdiction: graph.data?.jurisdiction,
+                          }} classification={{
+                            fraction: graph.data?.classifiedThreshold, pct: graph.data?.classifiedThresholdPct,
+                            source: graph.data?.classifiedThresholdSource, jurisdiction: graph.data?.classifiedJurisdiction,
+                            at: graph.data?.classifiedAt, basis: graph.data?.classificationBasis,
+                            changed: graph.data?.thresholdChangedSinceResolve, note: graph.data?.classificationNote,
                           }} />
                           <div className="prov-chips ubo-legend mt-8">
                             <span className="ubo-tag t-root">ROOT</span>

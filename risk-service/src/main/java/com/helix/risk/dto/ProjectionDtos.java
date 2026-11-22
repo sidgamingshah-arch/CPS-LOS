@@ -193,7 +193,25 @@ public class ProjectionDtos {
                                    Map<String, Double> baseYear,
                                    List<ProjectionYear> years,
                                    String authoritativeGrade, boolean gradeUnchanged,
-                                   List<String> methodologyNotes) { }
+                                   List<String> methodologyNotes,
+                                   Map<String, LineBasis> lineBasis) { }
+
+    /**
+     * How ONE consolidated line was produced — stated on the line, not only in a note.
+     *
+     * <p>{@code basis} is {@code SUMMED} (the sum of the members' own projected values: its declared seed
+     * {@code seed} is a canonical money line) or {@code REDERIVED_ON_AGGREGATE} (no money seed is declared,
+     * so it was evaluated once on the consolidated grid with {@code formula}, reading {@code reads} — the
+     * {@code prev_} / {@code base_} / same-year inputs). For a re-derived line on a basis of two or more
+     * members, {@code memberSumIfMoney} quotes, per projected year, the sum of the members' OWN values for
+     * the line — the group figure only IF the line is money (for a ratio a sum is not a figure) — and
+     * {@code differsFromMemberSum} says whether the re-derived value departs from it in any year: for an
+     * undeclared money line with a non-linear formula (a {@code MAX} floor reading {@code prev_DEBT}) that
+     * departure is the understatement the grammar cannot detect, now shown on the figure itself. Both are
+     * null for a summed line and on a solo basis.</p>
+     */
+    public record LineBasis(String basis, String seed, String formula, List<String> reads,
+                            List<Double> memberSumIfMoney, Boolean differsFromMemberSum, String note) { }
 
     // ================================================================ R2-A: version control
 

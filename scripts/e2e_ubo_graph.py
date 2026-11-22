@@ -25,8 +25,17 @@ This suite proves the new combined read model WITHOUT breaking back-compat:
      assumed. The classification is unchanged at the boundary: a person at exactly 10.0% is a UBO, one
      at 9.9% is not. The UBO_RESOLVED event records the threshold and its source; the counterparty's
      CDD tier is unchanged by the resolve.
+  E2. THE THRESHOLD THE FLAGS WERE CLASSIFIED AT (refute minor 13). uboThreshold* is the threshold in
+     force NOW; the stored flags were classified at the last resolve. The graph also states
+     classifiedThresholdPct / classifiedThresholdSource / classifiedJurisdiction / classifiedAt from the
+     last UBO_RESOLVED event, classificationBasis RESOLVE_EVENT, thresholdChangedSinceResolve false when
+     they agree; a counterparty never resolved reads NOT_RESOLVED with nothing classified.
   F. OFFLINE (optional): a PRIVATE counterparty-service on an OS-assigned free port with a dead
      CONFIG_SERVICE_URL reports source BUILT_IN (10%), and classifies the same boundary identically.
+     Then the same private service is restarted on the same database with config REACHABLE: the
+     threshold in force is now the CDD_TIERS pack's, while the flags are still stated as classified at
+     the BUILT_IN 10% of the earlier resolve (the old graph stated only the current one, so it said
+     CDD_TIERS for flags no CDD_TIERS pack classified).
      Skipped, said so, when the counterparty-service jar has not been built.
 
 Assumes the stack is already running behind the gateway on :8080 (the coordinator starts it).
@@ -194,6 +203,42 @@ check("graph.narrativeLlmDrafted equals that event's modelCall (the trail and th
       f"{graph.get('narrativeLlmDrafted')!r} vs {(latest_ev.get('detail') or {}).get('modelCall')!r}")
 check("graph.narrativeAt states when the narrative was stamped",
       bool(graph.get("narrativeAt")), repr(graph.get("narrativeAt")))
+
+# E2. The threshold the STORED flags were classified at, from the last resolve's own record of it.
+print("\n== E2. The graph states the threshold the stored flags were classified at (the last resolve's)")
+_ld = latest_ev.get("detail") or {}
+check("graph.classificationBasis is RESOLVE_EVENT (the last UBO_RESOLVED recorded its threshold)",
+      graph.get("classificationBasis") == "RESOLVE_EVENT", repr(graph.get("classificationBasis")))
+check("graph.classifiedThresholdPct / Source / Jurisdiction are the last UBO_RESOLVED event's own values",
+      isinstance(_ld.get("uboThresholdPct"), (int, float))
+      and graph.get("classifiedThresholdPct") == _ld.get("uboThresholdPct")
+      and graph.get("classifiedThresholdSource") == _ld.get("uboThresholdSource")
+      and graph.get("classifiedJurisdiction") == _ld.get("jurisdiction")
+      and abs((graph.get("classifiedThreshold") or -1) - _ld.get("uboThreshold", -2)) < 1e-12,
+      str({k: graph.get(k) for k in ("classifiedThreshold", "classifiedThresholdPct", "classifiedThresholdSource",
+                                    "classifiedJurisdiction")}) + " vs " + str(_ld))
+check("graph.classifiedAt is that resolve's time (the event's occurredAt)",
+      bool(graph.get("classifiedAt")) and graph.get("classifiedAt") == graph.get("narrativeAt"),
+      f"{graph.get('classifiedAt')!r} vs {graph.get('narrativeAt')!r}")
+check("nothing changed since the resolve: thresholdChangedSinceResolve false, and the note says classified at 10%",
+      graph.get("thresholdChangedSinceResolve") is False
+      and "classified at 10%" in str(graph.get("classificationNote") or ""),
+      f"{graph.get('thresholdChangedSinceResolve')!r} {graph.get('classificationNote')!r}")
+st, cp_none = call("POST", "/counterparty/api/counterparties", {
+    "legalName": f"UboGraph Unresolved {STAMP} Ltd", "legalForm": "PRIVATE_LTD", "registrationNo": f"UBONR{STAMP}",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+    "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False,
+    "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+cp_none = must(st, cp_none, "create a counterparty that is never resolved")
+st, g_none = call("GET", f"/counterparty/api/counterparties/{cp_none['id']}/ubo/graph")
+g_none = must(st, g_none, "get the unresolved counterparty's ubo/graph")
+check("a counterparty never resolved: NOT_RESOLVED, nothing classified, change not stated",
+      g_none.get("nodes") == [] and g_none.get("classificationBasis") == "NOT_RESOLVED"
+      and g_none.get("classifiedThresholdPct") is None and g_none.get("classifiedAt") is None
+      and g_none.get("thresholdChangedSinceResolve") is None
+      and g_none.get("uboThresholdSource") in ("CDD_TIERS", "BUILT_IN"),
+      str({k: g_none.get(k) for k in ("classificationBasis", "classifiedThresholdPct", "classifiedAt",
+                                     "thresholdChangedSinceResolve", "uboThresholdSource")}))
 if (latest_ev.get("detail") or {}).get("modelCall") is False:
     check("no-model run: narrativeLlmDrafted is false and the narrative is the deterministic template",
           graph.get("narrativeLlmDrafted") is False
@@ -296,24 +341,35 @@ else:
     base = f"http://127.0.0.1:{port}"
     data_dir = ROOT / "data" / f"ubo-offline-e2e-{port}"
     data_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=str(data_dir),
-               CONFIG_SERVICE_URL="http://127.0.0.1:1", WORKFLOW_SERVICE_URL="http://127.0.0.1:1",
-               ORIGINATION_SERVICE_URL="http://127.0.0.1:1")
-    # TEST-ONLY OVERRIDE: with config dead the actor directory never loads, and a fail-closed cold
-    # start would refuse these (ungated in intent) writes with RBAC_POSTURE_DENY before the code under
-    # test runs. Pinned explicitly so this branch tests the UBO threshold, not the RBAC posture.
-    proc = subprocess.Popen(["java", "-Dhelix.rbac.fail-closed-default=false", "-jar", str(jar)], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        up = False
+
+    def _boot(config_url):
+        """The private counterparty-service on `port` and `data_dir`, with the given CONFIG_SERVICE_URL."""
+        env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=str(data_dir),
+                   CONFIG_SERVICE_URL=config_url, WORKFLOW_SERVICE_URL="http://127.0.0.1:1",
+                   ORIGINATION_SERVICE_URL="http://127.0.0.1:1")
+        # TEST-ONLY OVERRIDE: with config dead the actor directory never loads, and a fail-closed cold
+        # start would refuse these (ungated in intent) writes with RBAC_POSTURE_DENY before the code under
+        # test runs. Pinned explicitly so this branch tests the UBO threshold, not the RBAC posture.
+        p = subprocess.Popen(["java", "-Dhelix.rbac.fail-closed-default=false", "-jar", str(jar)], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(120):
             try:
                 with urllib.request.urlopen(f"{base}/actuator/health", timeout=2) as r:
                     if r.status == 200:
-                        up = True
-                        break
+                        return p, True
             except Exception:
                 time.sleep(1)
+        return p, False
+
+    def _halt(p):
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(timeout=20)
+        except Exception:
+            p.kill()
+
+    proc, up = _boot("http://127.0.0.1:1")
+    try:
         check("private counterparty-service came up on an OS-assigned port (config dead)", up, "health never green")
         if up:
             c, tier_created, ns, g, tier_after = boundary_case("OFFLINE", "IN-RBI", "IN", base=base)
@@ -333,12 +389,39 @@ else:
                   str(ev[0].get("detail") if ev else None))
             check("[offline] the CDD tier is unchanged by the resolve", tier_after == tier_created,
                   f"{tier_created} -> {tier_after}")
+            check("[offline] the graph states the flags were classified at the BUILT_IN 10% of this resolve",
+                  g.get("classificationBasis") == "RESOLVE_EVENT" and g.get("classifiedThresholdPct") == 10.0
+                  and g.get("classifiedThresholdSource") == "BUILT_IN" and bool(g.get("classifiedAt")),
+                  {k: g.get(k) for k in ("classificationBasis", "classifiedThresholdPct", "classifiedThresholdSource",
+                                         "classifiedAt")})
+            # The same database, config now REACHABLE: the threshold in force comes from the CDD_TIERS pack,
+            # but no resolve has run since, so the flags are still the BUILT_IN classification. The graph
+            # used to state only the current threshold — CDD_TIERS — for flags no CDD_TIERS pack classified.
+            classified_at = g.get("classifiedAt")
+            _halt(proc)
+            proc, up2 = _boot(os.environ.get("CONFIG_SERVICE_URL", "http://localhost:8081"))
+            check("[offline->online] the private service restarted on the same database with config reachable",
+                  up2, "health never green")
+            if up2:
+                st, g2 = call("GET", f"/api/counterparties/{c['id']}/ubo/graph", base=base)
+                g2 = must(st, g2, "re-read the private ubo/graph with config reachable")
+                if g2.get("uboThresholdSource") != "CDD_TIERS":
+                    print(f"  SKIP  [offline->online] the private service did not read the CDD_TIERS pack "
+                          f"(source {g2.get('uboThresholdSource')!r}); the source-change check needs config reachable")
+                else:
+                    check("[offline->online] in force now: the CDD_TIERS pack's 10%; the flags: still classified at "
+                          "the BUILT_IN 10% of the earlier resolve, at that resolve's time",
+                          g2.get("uboThresholdPct") == 10.0 and g2.get("classifiedThresholdSource") == "BUILT_IN"
+                          and g2.get("classifiedThresholdPct") == 10.0 and g2.get("classifiedAt") == classified_at
+                          and g2.get("thresholdChangedSinceResolve") is False
+                          and "(now from CDD_TIERS)" in str(g2.get("classificationNote") or ""),
+                          {k: g2.get(k) for k in ("uboThresholdSource", "classifiedThresholdSource", "classifiedAt",
+                                                  "thresholdChangedSinceResolve", "classificationNote")})
+                    check("[offline->online] the stored flags were not re-classified by the read",
+                          {n.get("nodeKey"): n.get("ubo") for n in g2.get("nodes") or []}
+                          == {n.get("nodeKey"): n.get("ubo") for n in ns}, "")
     finally:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=20)
-        except Exception:
-            proc.kill()
+        _halt(proc)
 
 print(f"\n== UBO combined graph e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)

@@ -275,8 +275,60 @@ public class UboService {
         Boolean narrativeLlmDrafted = last != null && last.getDetail() != null
                 && last.getDetail().get("modelCall") instanceof Boolean b ? b : null;
         String narrativeAt = last == null || last.getOccurredAt() == null ? null : last.getOccurredAt().toString();
+
+        // The threshold the STORED flags were classified at — the last resolve's own record of it. The
+        // threshold above is the one in force NOW; a pack change since the resolve does not re-classify
+        // the flags, so stating only the current one would misdescribe them.
+        Map<String, Object> d = last == null || last.getDetail() == null ? Map.of() : last.getDetail();
+        // A resolve stamped before the pack-driven threshold recorded only the fraction (uboThreshold), with no
+        // pct and no source: its percentage is that fraction restated exactly, and its source stays unstated.
+        Double statedPct = d.get("uboThresholdPct") instanceof Number n ? n.doubleValue() : null;
+        Double statedFraction = d.get("uboThreshold") instanceof Number n ? n.doubleValue() : null;
+        Double classifiedPct = statedPct != null ? statedPct
+                : statedFraction == null ? null
+                : java.math.BigDecimal.valueOf(statedFraction).movePointRight(2).doubleValue();
+        Double classifiedFraction = statedFraction != null ? statedFraction
+                : classifiedPct == null ? null
+                : java.math.BigDecimal.valueOf(classifiedPct).movePointLeft(2).doubleValue();
+        String classifiedSource = d.get("uboThresholdSource") instanceof String x ? x : null;
+        String classifiedJurisdiction = d.get("jurisdiction") instanceof String x ? x : null;
+        String basis;
+        Boolean changed;
+        String note;
+        if (nodeList.isEmpty()) {
+            basis = "NOT_RESOLVED";
+            changed = null;
+            note = "No ownership structure has been resolved, so no UBO flag has been classified.";
+        } else if (last == null) {
+            basis = "NO_RESOLVE_EVENT";
+            changed = null;
+            note = "The stored UBO flags carry no resolve record on the trail, so the threshold they were classified "
+                    + "at is not stated; they may predate a threshold change.";
+        } else if (classifiedPct == null) {
+            basis = "RESOLVE_EVENT_NO_THRESHOLD";
+            changed = null;
+            note = ("The stored UBO flags were classified at the resolve of %s, which recorded no threshold; they "
+                    + "may predate a threshold change. The threshold in force now is %s%%.")
+                    .formatted(narrativeAt, pctText(threshold.pct()));
+        } else {
+            basis = "RESOLVE_EVENT";
+            changed = Math.abs(classifiedPct - threshold.pct()) > 1e-9
+                    || (classifiedJurisdiction != null && threshold.jurisdiction() != null
+                        && !classifiedJurisdiction.equalsIgnoreCase(threshold.jurisdiction()));
+            String at = "The stored UBO flags were classified at %s%% (%s%s) at the resolve of %s"
+                    .formatted(pctText(classifiedPct), classifiedSource == null ? "source not stated" : classifiedSource,
+                            classifiedJurisdiction == null ? "" : ", " + classifiedJurisdiction, narrativeAt);
+            note = changed
+                    ? at + "; the threshold in force now is %s%% (%s) — the flags were NOT re-classified, re-resolve the structure to classify them at it."
+                            .formatted(pctText(threshold.pct()), threshold.source())
+                    : at + "; the threshold in force now is the same %s%%%s.".formatted(pctText(threshold.pct()),
+                            classifiedSource != null && !classifiedSource.equals(threshold.source())
+                                    ? " (now from " + threshold.source() + ")" : "");
+        }
         return new UboGraph(nodeList, edgeList, threshold.fraction(), threshold.pct(), threshold.source(),
-                threshold.jurisdiction(), narrative, narrativeLlmDrafted, narrativeAt);
+                threshold.jurisdiction(), narrative, narrativeLlmDrafted, narrativeAt,
+                classifiedFraction, classifiedPct, classifiedSource, classifiedJurisdiction,
+                last == null ? null : narrativeAt, basis, changed, note);
     }
 
     /**
