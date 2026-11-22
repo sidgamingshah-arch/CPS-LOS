@@ -7,11 +7,16 @@
  *  - a section the server states NOT_STATED is the fact's `failed` form, carrying the server's own reason;
  *  - a section it states NONE is `none` (absent), with the server's reason;
  *  - an OK section's `notStated` entries ("field: why") ride on the ok fact, and a field the case view does
- *    not carry at all (the decision's conditions / deviations / COI flag, the risk summary's capital, a
- *    drawdown's authoriser) is null with a "field: why" of its own — never 0 / false / a guessed value;
+ *    not carry at all (a drawdown's authoriser; on an older decision-service without them, the decision's
+ *    conditions / deviations / COI flag, the capital section, the CP-gate blocker codes) is null with a
+ *    "field: why" of its own — never 0 / false / a guessed value;
+ *  - what the view now carries is mapped exactly as the per-endpoint path (case-state.ts) maps its read: the
+ *    capital section as the risk summary's capital row, the decision's conditions / deviations / COI flag as
+ *    the decision row's, every CP gate's blockers as the gate read's (scripts/case-view-equivalence.mjs pins
+ *    the two paths field for field);
  *  - where the case view COUNTS rows by status instead of listing them (covenant schedules, collections cases,
- *    rating reviews, drawdowns beyond the latest, pending CAD deviations, CP-gate blockers), the counts go into
- *    the facts' tally additions and no row or id is made up.
+ *    rating reviews, drawdowns beyond the latest, pending CAD deviations), the counts go into the facts' tally
+ *    additions and no row or id is made up.
  *  - the case state's gating (§5.2) is kept: a fact the per-endpoint path would not have read (post-sanction
  *    facts before sanction, the envelope of a routed deal) is `skipped` with the same reason, so both paths hand
  *    the rules the same facts.
@@ -53,11 +58,17 @@ export type CaseViewMapped = {
   source: CaseStateSource;
 };
 
+/**
+ * A section name of the case view: the API type's, plus `capital` (decision CaseViewService appends it last;
+ * an older decision-service does not answer it, and the mapping then states the capital row as not carried).
+ */
+export type CaseViewSectionKey = CaseViewSectionName | "capital";
+
 /** Every section the case view declares (CaseViewDtos.CaseView). */
-export const CASE_VIEW_SECTIONS: readonly CaseViewSectionName[] = [
+export const CASE_VIEW_SECTIONS: readonly CaseViewSectionKey[] = [
   "deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement", "covenants", "mer",
   "workItems", "documents", "analysis", "proposals", "commentary", "pricingExceptions", "schedules", "collections",
-  "ratingReviews", "structure", "validity", "scoringApproval", "perfection", "cpGates", "round", "counterparty",
+  "ratingReviews", "structure", "validity", "scoringApproval", "perfection", "cpGates", "round", "counterparty", "capital",
 ];
 
 /** The case view's own path for a deal (what the source and the fallback reason name). */
@@ -114,10 +125,13 @@ const counts = (v: unknown): Record<string, number> => {
 class Gap extends Error {}
 const gap = (why: string): never => { throw new Gap(why); };
 
-type Sec = { name: CaseViewSectionName; state: "OK" | "NONE" | "NOT_STATED"; facts: Record<string, any>; reason: string | null; notStated: string[] };
+type Sec = { name: CaseViewSectionKey; state: "OK" | "NONE" | "NOT_STATED"; facts: Record<string, any>; reason: string | null; notStated: string[] };
+
+/** Whether the view answers a section at all (an older decision-service answers no `capital`). */
+const carries = (view: CaseView, name: CaseViewSectionKey) => obj((view as any)[name]) != null;
 
 /** One section, normalised: a missing / malformed section, or one in an unknown state, is NOT_STATED saying so. */
-function sec(view: CaseView, name: CaseViewSectionName): Sec {
+function sec(view: CaseView, name: CaseViewSectionKey): Sec {
   const s = obj((view as any)[name]) as CaseViewSection | null;
   const notStated = arr(s?.notStated).map(String);
   if (!s) return { name, state: "NOT_STATED", facts: {}, notStated, reason: `the case view carries no ${name} section` };
@@ -155,7 +169,7 @@ const PRE = { s: "skipped", why: "PRE_SANCTION" } as const;
  * `caseViewProblem(view, ref)` must be null.
  */
 export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDeps): CaseViewMapped {
-  const S = (n: CaseViewSectionName) => sec(view, n);
+  const S = (n: CaseViewSectionKey) => sec(view, n);
   const dealS = S("deal"), decS = S("decision"), ratingS = S("rating"), pricingS = S("pricing");
 
   // ---- deal (+ origination's own lock verdict, quoted by the deal section)
@@ -178,20 +192,26 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     return { s: "ok", v: { locked, reasons: field === "financialsLock" ? fin : all.filter((r) => !fin.includes(r)), basis: str(dealS.facts.lockBasis) } };
   };
 
-  // ---- decision (the latest; the approving decision of record is quoted in the raw row)
+  // ---- decision (the latest; the approving decision of record is quoted in the raw row). The COI flag and the
+  // deviations / conditions lists are the decision row's own (decision CaseViewService quotes them verbatim) and
+  // are narrowed exactly as case-state.ts narrows the decision read; a view that does not carry one of them (an
+  // older decision-service) leaves it null with a "field: why" — never false / 0.
   const NOT_CARRIED = (f: string) => `${f}: the case view does not carry it (read the decision on its own screen)`;
+  const latestQuoted = decS.state === "OK" ? obj(decS.facts.latest) : null;
+  const decisionGaps = latestQuoted ? ["requireCoiAttestation", "deviations", "conditions"].filter((k) => !(k in latestQuoted)).map(NOT_CARRIED) : [];
   const decision: Fact<DecisionFact> = toFact(decS, (f) => {
     const l = obj(f.latest) ?? gap("the decision section quotes no latest decision");
     const rb = obj(l.routingBasis);
     return {
       id: num(l.id), status: str(l.status), outcome: str(l.outcome), requiredAuthority: str(l.requiredAuthority),
-      committeeMode: bool(l.committeeMode), quorumRequired: num(l.quorumRequired), requireCoiAttestation: null,
+      committeeMode: bool(l.committeeMode), quorumRequired: num(l.quorumRequired), requireCoiAttestation: bool(l.requireCoiAttestation),
       routedBy: str(l.routedBy), decidedBy: str(l.decidedBy), deciderRole: str(l.deciderRole), decidedAt: str(l.decidedAt), createdAt: str(l.createdAt),
       finalGrade: str(l.finalGrade), decisionMode: str(l.decisionMode), committeeLabel: str(l.committeeLabel), ruleApplied: str(l.ruleApplied),
       doaPackCode: str(l.doaPackCode), doaPackVersion: num(l.doaPackVersion), approvalGateStageKey: str(l.approvalGateStageKey),
-      deviations: null, conditions: null, hasRoutingBasis: !!rb, facilityCount: num(rb?.facilityCount),
+      deviations: Array.isArray(l.deviations) ? l.deviations.length : null, conditions: Array.isArray(l.conditions) ? l.conditions.length : null,
+      hasRoutingBasis: !!rb, facilityCount: num(rb?.facilityCount),
     };
-  }, ["requireCoiAttestation", "deviations", "conditions"].map(NOT_CARRIED));
+  }, decisionGaps);
   const d = decision.s === "ok" ? decision.v : null;
   const dealStatus = deal.s === "ok" ? deal.v.status : null;
   // The case state's gating (§5.2): post-sanction facts only once sanctioned (or CR-01's stored status).
@@ -199,23 +219,33 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
   const decRead = decision.s === "ok" || decision.s === "none";
   const needEnv = decRead && (!d?.hasRoutingBasis || post);
 
-  // ---- rating + pricing (one risk summary read) → the summary fact; the case view carries no capital
-  const CAPITAL = "capital: the case view carries no capital section (the risk summary's capital is not quoted)";
+  // ---- rating + pricing + capital (one risk summary read) → the summary fact. The capital section is the risk
+  // summary's capital row: OK → { rwa, capitalRequired } as case-state.ts narrows it; NONE → null (not projected).
+  // A view without the section (an older decision-service) or one that states it NOT_STATED leaves the capital
+  // null for "not stated" (capitalNotStated says why) — never "not projected".
+  const capitalCarried = carries(view, "capital");
+  const capitalS = S("capital");
+  const CAPITAL = capitalCarried
+    ? `capital: the case view states the capital row NOT_STATED — ${capitalS.reason ?? "no reason given"}`
+    : "capital: the case view carries no capital section (the risk summary's capital is not quoted)";
+  const capitalUnstated = !capitalCarried || capitalS.state === "NOT_STATED";
   const ratingOf = (r: Record<string, any>): RatingFact => ({
     id: num(r.id), finalGrade: str(r.finalGrade), modelGrade: str(r.modelGrade), confirmed: r.confirmed === true,
     approvalStatus: str(r.approvalStatus), requiredAuthority: str(r.requiredAuthority), overridden: r.overridden === true,
   });
+  const summaryGaps = [...(capitalUnstated ? [CAPITAL] : capitalS.state === "OK" ? capitalS.notStated.map((x) => `capital.${x}`) : []),
+    ...ratingS.notStated.map((x) => `rating.${x}`), ...pricingS.notStated.map((x) => `pricing.${x}`)];
   const summary: Fact<SummaryFact> = ratingS.state === "NOT_STATED" ? { s: "failed", error: ratingS.reason ?? "rating: not stated" }
     : pricingS.state === "NOT_STATED" ? { s: "failed", error: pricingS.reason ?? "pricing: not stated" }
     : {
       s: "ok",
       v: {
         rating: ratingS.state === "OK" ? ratingOf(ratingS.facts) : null,
-        capital: null,
+        capital: capitalS.state === "OK" ? { rwa: num(capitalS.facts.rwa), capitalRequired: num(capitalS.facts.capitalRequired) } : null,
         pricing: pricingS.state === "OK" ? { raroc: num(pricingS.facts.raroc), hurdleRaroc: num(pricingS.facts.hurdleRaroc), belowHurdle: bool(pricingS.facts.belowHurdle) } : null,
-        capitalNotStated: CAPITAL,
+        ...(capitalUnstated ? { capitalNotStated: CAPITAL } : {}),
       },
-      notStated: [CAPITAL, ...ratingS.notStated.map((x) => `rating.${x}`), ...pricingS.notStated.map((x) => `pricing.${x}`)],
+      ...(summaryGaps.length ? { notStated: summaryGaps } : {}),
     };
 
   const validity: Fact<ValidityFact> = toFact(S("validity"), (f) => ({
@@ -333,16 +363,21 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     total: num(f.total) ?? gap("the perfection cases state no total"), byStatus: Object.fromEntries(Object.entries(counts(f.byStatus)).map(([k, n]) => [up(k), n])),
   }));
 
+  // Each gate's blockers are the gate read's own (CaseViewService quotes them), narrowed exactly as case-state.ts
+  // narrows GET /decision/api/cps/gate (the first three, code and title). A view that lists no blockers for a gate
+  // (an older decision-service) keeps the count only, and says the codes are not listed — no code is made up.
   const cpS = S("cpGates");
+  const blockersUnlisted = cpS.state === "OK" && arr(cpS.facts.gates).some((g) => !Array.isArray(g?.blockers));
   const cpGates: Fact<CpGatesFact> = !post ? PRE : toFact(cpS, (f) => {
     const gates = arr(f.gates).map((g) => ({
       facilityRef: str(g?.facilityRef) ?? "facility not stated", canDrawdown: bool(g?.canDrawdown),
-      mandatoryOpen: num(g?.mandatoryOpen), mandatoryTotal: num(g?.mandatoryTotal), blockers: [] as { code: string; title: string }[],
+      mandatoryOpen: num(g?.mandatoryOpen), mandatoryTotal: num(g?.mandatoryTotal),
+      blockers: arr(g?.blockers).slice(0, 3).map((b) => ({ code: String(b?.code ?? ""), title: String(b?.title ?? "") })),
       blockerCount: num(g?.blockerCount),
     }));
     const facilities = num(f.facilityCount);
     return { gates, notRead: facilities != null ? Math.max(0, facilities - gates.length) : 0, failed: [] };
-  }, ["gates[].blockers: counted by the case view (blockerCount); the blocker codes are not listed"]);
+  }, blockersUnlisted ? ["gates[].blockers: counted by the case view (blockerCount); the blocker codes are not listed"] : []);
 
   const covenants: Fact<CovenantsFact> = !post ? PRE : toFact(S("covenants"), (f) => {
     const added = Array.isArray(f.addedAfterSanction) ? f.addedAfterSanction.map(Number).filter(Number.isFinite) : null;
@@ -390,7 +425,10 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     via,
   };
 
-  // ---- raw-shaped rows from the quoted facts only (the gate-consequence sentences and the hubs read them)
+  // ---- raw-shaped rows from the quoted facts only (the gate-consequence sentences and the hubs read them). The
+  // summary row takes the risk summary's shape: the rating's calibration pins at the rating's top level (as GET
+  // /risk/api/risk/{ref} answers them; the view groups them under `pins`) and the capital row as `capital` — absent
+  // (not null) when the view carries no capital section, so "not projected" is never claimed for an unread row.
   const latest = decS.state === "OK" ? obj(decS.facts.latest) : null;
   return {
     facts,
@@ -398,7 +436,12 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     decisionRow: latest ? { ...latest, applicationReference: ref, approvingOfRecord: decS.facts.approvingOfRecord ?? null } : null,
     raw: {
       summary: ratingS.state === "NOT_STATED" ? null
-        : { applicationReference: ref, rating: ratingS.state === "OK" ? { ...ratingS.facts } : null, pricing: pricingS.state === "OK" ? { ...pricingS.facts } : null },
+        : {
+          applicationReference: ref,
+          rating: ratingS.state === "OK" ? { ...ratingS.facts, ...(obj(ratingS.facts.pins) ?? {}) } : null,
+          pricing: pricingS.state === "OK" ? { ...pricingS.facts } : null,
+          ...(capitalCarried ? { capital: capitalS.state === "OK" ? { ...capitalS.facts } : null } : {}),
+        },
       release: post ? releaseRaw : null,
       round: S("round").state === "OK" ? { ...S("round").facts } : null,
       structure: structureS.state === "OK"
