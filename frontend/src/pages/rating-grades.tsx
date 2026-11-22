@@ -17,7 +17,7 @@
  */
 import { type ReactNode } from "react";
 import { decision, fmt } from "../api";
-import { GradeBadge, Notice, StatusChip, humanize, useAsync, type AsyncResult } from "../ui";
+import { GradeBadge, Notice, StatusChip, Unchanged, humanize, useAsync, type AsyncResult } from "../ui";
 
 /** Outcomes that make a DECIDED decision a sanction (limits may be built and released under it). */
 export const APPROVING_OUTCOMES = new Set(["APPROVE", "CONDITIONAL_APPROVE"]);
@@ -135,6 +135,49 @@ export function CurrentGradeValue({ rating }: { rating: any }) {
       <StatusChip status={c.status} label={c.chipLabel} tone={c.ofRecord ? "ok" : "warn"} />
     </span>
   );
+}
+
+/**
+ * The labels of a governance split's AUTHORITATIVE pane when that pane quotes the current grade
+ * (Risk Lab's RAG overlay; the Decision Cockpit's split follows the same rule). A confirmed grade is
+ * AUTHORITATIVE and "of record"; an unconfirmed one is neither — it is the proposed grade, which the
+ * advisory view beside it still leaves untouched (`unchangedBy` names that view).
+ */
+export function authPaneLabels(rating: any, unchangedBy: string): { authLabel: string; authBadgeLabel: string; unchangedLabel: string } {
+  const c = currentGrade(rating);
+  return c.ofRecord
+    ? { authLabel: c.label, authBadgeLabel: "AUTHORITATIVE", unchangedLabel: "OF RECORD · UNCHANGED" }
+    : { authLabel: c.label, authBadgeLabel: "DETERMINISTIC · PENDING APPROVAL", unchangedLabel: `UNCHANGED BY ${unchangedBy}` };
+}
+
+/**
+ * The current grade as one stat beside a surface that never moves it (Risk Lab's Model and Override
+ * cards): label and value follow the approval state. With no rating read, a grade quoted by another
+ * read (the model view's `authoritativeGrade` is the latest rating's finalGrade WHATEVER its state)
+ * is shown with its approval state NOT STATED — never "of record".
+ */
+export function currentGradeStat(rating: any | null | undefined, quoted?: string | null, unchangedBy?: string): { label: string; value: ReactNode } {
+  const tag = unchangedBy
+    ? (ofRecord: boolean) => <Unchanged label={ofRecord ? "OF RECORD · UNCHANGED" : `UNCHANGED BY ${unchangedBy}`} />
+    : () => null;
+  if (rating) {
+    const c = currentGrade(rating);
+    return { label: c.label, value: <span className="row gap-6"><CurrentGradeValue rating={rating} />{tag(c.ofRecord)}</span> };
+  }
+  if (quoted) {
+    return {
+      label: "Current grade",
+      value: (
+        <span className="row gap-6" data-grade="current">
+          <GradeBadge grade={quoted} />
+          {/* tone override: NOT_STATED is the absence of a value, not a workflow status */}
+          <StatusChip status="NOT_STATED" label="APPROVAL STATE NOT READ" tone="neutral" title="The rating read did not answer, so whether this grade is confirmed is not known" />
+          {tag(false)}
+        </span>
+      ),
+    };
+  }
+  return { label: "Current grade", value: <span className="muted">Not rated</span> };
 }
 
 /**

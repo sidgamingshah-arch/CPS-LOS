@@ -1484,6 +1484,40 @@ check("Covenant tracking and the Decision Cockpit mark a schedule / covenant add
       and "sanctionDecision={sanction.sanctioned ? sanction.decision : null}" in dc_src,
       "tracking or the cockpit no longer marks post-sanction covenants")
 
+print("\n== 4k. UI-truth follow-ups: no 'of record' on a proposed grade anywhere on Risk Lab, header re-reads, gate consequences ==")
+# Follow-ups the rating / release / covenant truth round (4j) left open. Every needle below fails on 310bda7.
+# (1) Risk Lab still labelled the current grade "Grade of record" on three surfaces 4j did not own: the RAG
+#     overlay's governance split (authLabel + an AUTHORITATIVE / OF RECORD · UNCHANGED pane), the Override
+#     card's stat and the Model card's stat — on HLX-2026-BQS73W that is an UNCONFIRMED CCC override. All
+#     three now go through rating-grades.tsx; the override dialog no longer says it "moves the grade of record"
+#     (RiskService.overrideRating sets confirmed=false: the overridden grade is proposed until confirmed).
+rg4k = read("pages/rating-grades.tsx")
+rl4k = FILES["pages/RiskLab.tsx"]
+check("Risk Lab: no literal 'Grade of record' label is left (RAG split, Override stat, Model stat)",
+      'authLabel="Grade of record"' not in rl4k and '<Stat label="Grade of record"' not in rl4k
+      and '"Grade of record"' not in rl4k,
+      "a Risk Lab surface still labels the current grade 'Grade of record' whatever its state")
+check("Risk Lab RAG split: the authoritative pane's labels and value follow the approval state",
+      '{...authPaneLabels(rating, "THE OVERLAY")}' in rl4k
+      and "export function authPaneLabels(rating: any, unchangedBy: string)" in rg4k
+      and '{ authLabel: c.label, authBadgeLabel: "DETERMINISTIC · PENDING APPROVAL", unchangedLabel: `UNCHANGED BY ${unchangedBy}` }' in rg4k
+      and '{ authLabel: c.label, authBadgeLabel: "AUTHORITATIVE", unchangedLabel: "OF RECORD · UNCHANGED" }' in rg4k,
+      "the RAG split still calls a proposed grade AUTHORITATIVE / of record")
+check("Risk Lab Override card: the current-grade stat carries its approval state (rating card + override card)",
+      rl4k.count("<Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />") >= 2,
+      "the override card's grade stat is not the shared current-grade label")
+check("Risk Lab override dialog: an override re-opens approval — it no longer claims to move the grade of record",
+      "Applying moves the grade of record" not in rl4k and "Override the grade of record to" not in rl4k
+      and "is not the grade of record until it is confirmed.</>," in rl4k
+      and 'nextOwner: "A different named human holding the routed rating authority · Approve score (SoD: confirmer ≠ overrider)",' in rl4k,
+      "the override dialog still says applying moves the grade of record")
+check("Risk Lab Model card: the grade stat follows the rating's state; the model view's grade alone is 'approval state not read'",
+      'const gradeStat = currentGradeStat(rating, v.authoritativeGrade, "THE MODEL");' in rl4k
+      and "<ModelCard refValue={r} rating={rating} model={modelAsync} />" in rl4k
+      and 'label="APPROVAL STATE NOT READ"' in rg4k
+      and "export function currentGradeStat(rating: any | null | undefined, quoted?: string | null, unchangedBy?: string)" in rg4k,
+      "the model card still shows authoritativeGrade as the grade of record")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1542,7 +1576,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 290   # rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 295   # UI-truth follow-ups +5 so far (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

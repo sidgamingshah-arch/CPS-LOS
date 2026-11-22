@@ -29,7 +29,8 @@ import { CitationList, ExplainCard, type XaiCitation, type XaiFactor } from "../
 import { RatingExplainPanel } from "./RatingExplain";
 import { RatingValidityPanel } from "./RatingValidityPanel";
 import {
-  CurrentGradeValue, GradeDivergence, SanctionGradeValue, currentGrade, modelResultLabel, sanctionGrade, sanctionOf,
+  CurrentGradeValue, GradeDivergence, SanctionGradeValue, authPaneLabels, currentGrade, currentGradeStat, modelResultLabel,
+  sanctionGrade, sanctionOf,
   useDecisionHistory,
 } from "./rating-grades";
 import { EcraReadout } from "./EcraReadout";
@@ -394,7 +395,7 @@ export default function RiskLab() {
             {tab === "rag" && (
               <div role="tabpanel" id="tabpanel-rag" aria-labelledby="tab-rag" className="grid">
                 <Card title="RAG overlay"
-                  sub="A statistical roll-up of deal-level risk indicators into a RED / AMBER / GREEN band, beside the grade of record it never moves."
+                  sub="A statistical roll-up of deal-level risk indicators into a RED / AMBER / GREEN band, beside the current grade (of record once confirmed), which it never moves."
                   right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
                   {ragAsync.error && <ErrorState what="RAG assessments" error={ragAsync.error} status={ragAsync.errorStatus} onRetry={ragAsync.reload} />}
                   {ratingGate("the overlay beside it") ?? (
@@ -409,10 +410,12 @@ export default function RiskLab() {
                             <span className="num"><b>{latestRag.score}</b> <span className="muted small">/ 100</span></span>
                           </div>
                         ) : <span className="muted">No RAG assessment yet — run “Assess RAG” below.</span>}
-                      authLabel="Grade of record"
+                      // The current grade with its approval state (rating-grades.tsx): an unconfirmed
+                      // override is the proposed grade, never labelled of record or AUTHORITATIVE.
+                      {...authPaneLabels(rating, "THE OVERLAY")}
                       auth={
                         <div className="row">
-                          <GradeBadge grade={rating.finalGrade} />
+                          <CurrentGradeValue rating={rating} />
                           <span className="muted small">PD {fmt.pct(rating.pd, 2)}</span>
                         </div>
                       }
@@ -610,7 +613,7 @@ export default function RiskLab() {
             {/* ── Model ── */}
             {tab === "model" && (
               <div role="tabpanel" id="tabpanel-model" aria-labelledby="tab-model" className="grid">
-                <ModelCard refValue={r} grade={rating?.finalGrade} model={modelAsync} />
+                <ModelCard refValue={r} rating={rating} model={modelAsync} />
               </div>
             )}
 
@@ -962,11 +965,17 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
     // `role` is intentionally NOT sent — the server resolves notch authority from the actor.
     risk.overrideRating(refValue, { proposedGrade, reasonCode, note: String(input?.note ?? "") }, actor), {
     confirm: {
-      title: `Override the grade of record to ${proposedGrade}`,
-      body: <>Applying moves the grade of record from <b>{finalGrade ?? "—"}</b> to <b>{proposedGrade}</b> ({notchLabel} from
-        model grade {modelGrade ?? "—"}). PD and capital are re-derived deterministically from the new grade.</>,
+      // An override re-opens the confirmation gate (RiskService.overrideRating sets confirmed=false):
+      // the new grade is PROPOSED, not of record, until a different named human confirms it.
+      title: `Override the current grade to ${proposedGrade}`,
+      body: <>Applying sets the current grade from <b>{finalGrade ?? "—"}</b> to <b>{proposedGrade}</b> ({notchLabel} from
+        model grade {modelGrade ?? "—"}). PD and capital are re-derived deterministically from the new grade. The rating
+        returns to pending approval: <b>{proposedGrade}</b> is not the grade of record until it is confirmed.</>,
       confirmLabel: "Apply override",
       tone: "danger",
+      consequence: <>an override of the current grade to <b>{proposedGrade}</b> in your name, with this justification — the rating
+        is re-opened for approval, so the grade is proposed (pending approval), not of record</>,
+      nextOwner: "A different named human holding the routed rating authority · Approve score (SoD: confirmer ≠ overrider)",
       fields: [{ name: "note", label: "Justification (audited)", kind: "textarea", required: true,
         placeholder: "Why is the model grade being overridden?" }],
     },
@@ -981,12 +990,13 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
 
   return (
     <Card title="Manual rating override"
-      sub="A named human changes the grade of record — notch-limited by the actor's own role authority, reason-coded and segregation-of-duties checked. No model recommendation pre-fills or drives this."
+      sub="A named human overrides the grade — notch-limited by the actor's own role authority, reason-coded and segregation-of-duties checked — and a different named human confirms it before it is the grade of record. No model recommendation pre-fills or drives this."
       right={<HumanBadge label="NAMED HUMAN DECIDES" />}>
 
       <StatGrid>
         <Stat label="Model grade" value={<GradeBadge grade={modelGrade} />} />
-        <Stat label="Grade of record" value={<GradeBadge grade={finalGrade} />} />
+        {/* The current grade with its approval state — an unconfirmed override is proposed, not of record. */}
+        <Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />
         <Stat label="PD" value={fmt.pct(rating?.pd, 2)} />
       </StatGrid>
 
@@ -1037,7 +1047,8 @@ function ManualOverrideCard({ refValue, rating, model, onChanged }: {
       )}
 
       <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
-        Applying moves the grade of record. The justification is asked for in the confirmation step and audited.
+        Applying re-opens the rating for approval: the overridden grade is proposed, not of record, until a different named
+        human with the routed authority confirms it. The justification is asked for in the confirmation step and audited.
       </Notice>
       <div className="row mt-8">
         <GateButton busy={busy} onClick={submit} allowed={!reason} reason={proposedGrade && reasonCode ? reason : null}>
@@ -1095,8 +1106,8 @@ function moduleCitations(ev: any): XaiCitation[] {
   }));
 }
 
-function ModelCard({ refValue, grade, model }: {
-  refValue: string; grade?: string; model: { data: any; error: string | null; errorStatus?: number; loading: boolean; reload: () => void };
+function ModelCard({ refValue, rating, model }: {
+  refValue: string; rating: any | null; model: { data: any; error: string | null; errorStatus?: number; loading: boolean; reload: () => void };
 }) {
   const { actor } = useApp();
   const { run, busy, refusal } = useAction();
@@ -1204,6 +1215,10 @@ function ModelCard({ refValue, grade, model }: {
     : v.status === "CONFIRMED" ? "The model answers are already confirmed"
     : null;
 
+  // The rating summary's row when it answered; else the model view's authoritativeGrade (the latest
+  // rating's finalGrade whatever its state) with its approval state NOT STATED.
+  const gradeStat = currentGradeStat(rating, v.authoritativeGrade, "THE MODEL");
+
   const discardSpec = (what: string) => ({
     title: `Discard ${what}`,
     body: "Discarding writes no answer; the question stays open for a human to answer.",
@@ -1255,7 +1270,8 @@ function ModelCard({ refValue, grade, model }: {
           {/* tone from bandTone(): a composite band, not a workflow status */}
           <Stat label="Band" value={v.compositeBand ? <StatusChip status={v.compositeBand} tone={bandTone(v.compositeBand)} /> : "—"} />
           <Stat label="Model answers" value={<StatusChip status={v.status} />} />
-          <Stat label="Grade of record" value={<span className="row gap-6"><GradeBadge grade={grade ?? v.authoritativeGrade} /><Unchanged label="OF RECORD · UNCHANGED" /></span>} />
+          {/* The current grade with its approval state; the model answers never move it either way. */}
+          <Stat label={gradeStat.label} value={gradeStat.value} />
         </StatGrid>
       </div>
 
