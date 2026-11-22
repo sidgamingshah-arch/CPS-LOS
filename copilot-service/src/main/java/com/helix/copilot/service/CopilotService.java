@@ -452,12 +452,21 @@ public class CopilotService {
                     money(bb.currency(), dblOrNull(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
                     bb.describe(), statedStagingSentence(byStage, provisionByStage, bb.currency()));
         } else if (bb.unavailable()) {
-            text = ("Book provision is not quoted as one figure: %s, and %s. Staging: %s.").formatted(
+            // No single figure, but the per-currency truth is: each currency's provision in its own currency.
+            String byCcy = perCurrency(book.get("provisionByCurrency"), bb.countByCurrency(), false);
+            text = ("Book provision is not quoted as one figure: %s, and %s.%s Staging: %s.").formatted(
                     bb.mix(num(dbl(book, "exposureCount"))), bb.whyNotStated(),
+                    byCcy == null ? "" : " Provision by currency: " + byCcy + ".",
                     stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
+        } else if (bb.unread()) {
+            // A basis this reading does not know: its totals are in a unit it cannot name, so none is quoted (and a
+            // null total is never read as 0). The stage counts are counts, quoted as they are.
+            text = "Book provision across %s exposures is not quoted: %s, so none of its amounts is read. Staging: %s."
+                    .formatted(num(dbl(book, "exposureCount")), bb.whyUnread("the book"),
+                            stagingSentence(byStage, null, null, BookCurrencies.of(null, null)));
         } else if (mix.single() != null) {
             text = "Book provision %s across %s exposures (all %s); staging: %s.".formatted(
-                    money(mix.single(), dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
+                    money(mix.single(), dblOrNull(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
                     mix.single(), stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
         } else {
             text = ("Book provision is not quoted as one figure: %s, and portfolio-service adds their provisions "
@@ -466,7 +475,8 @@ public class CopilotService {
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary",
-                        "exposureCount,totalReportedProvision,byStage,provisionByStage"),
+                        "exposureCount,totalReportedProvision,byStage,provisionByStage,provisionByStageCurrency,"
+                                + "provisionByCurrency,totalsCurrency,basis"),
                 new Citation("portfolio-service", "/api/portfolio/exposures", "currency,stage")));
     }
 
@@ -615,12 +625,17 @@ public class CopilotService {
                         money(bb.currency(), dblOrNull(s, "totalRwa")),
                         money(bb.currency(), dblOrNull(s, "totalReportedProvision")))
                 : bb.unavailable()
-                ? "Book: %s exposures. EAD, RWA and provision are not quoted as one figure each: %s, and %s.".formatted(
-                        num(dbl(s, "exposureCount")), bb.mix(num(dbl(s, "exposureCount"))), bb.whyNotStated())
+                ? "Book: %s exposures. EAD, RWA and provision are not quoted as one figure each: %s, and %s.%s".formatted(
+                        num(dbl(s, "exposureCount")), bb.mix(num(dbl(s, "exposureCount"))), bb.whyNotStated(),
+                        byCurrencySentences(s, bb.countByCurrency()))
+                : bb.unread()
+                ? "Book: %s exposures. EAD, RWA and provision are not quoted: %s, so none of its totals is read.".formatted(
+                        num(dbl(s, "exposureCount")), bb.whyUnread("them"))
                 : mix.single() != null
                 ? "Book: %s exposures (all %s), total EAD %s, RWA %s, provision %s.".formatted(
-                        num(dbl(s, "exposureCount")), mix.single(), money(mix.single(), dbl(s, "totalEad")),
-                        money(mix.single(), dbl(s, "totalRwa")), money(mix.single(), dbl(s, "totalReportedProvision")))
+                        num(dbl(s, "exposureCount")), mix.single(), money(mix.single(), dblOrNull(s, "totalEad")),
+                        money(mix.single(), dblOrNull(s, "totalRwa")),
+                        money(mix.single(), dblOrNull(s, "totalReportedProvision")))
                 : ("Book: %s exposures. EAD, RWA and provision are not quoted as one figure each: %s, and "
                         + "portfolio-service adds them without FX conversion.").formatted(
                         num(dbl(s, "exposureCount")), mix.describe(num(dbl(s, "exposureCount"))));
@@ -635,6 +650,10 @@ public class CopilotService {
             } else if (cb.inOneCurrency()) {
                 text += " Concentration breaches (" + cb.amountsLabel() + "): "
                         + String.join("; ", breaches.stream().map(Object::toString).toList()) + ".";
+            } else if (cb.unread()) {
+                // A basis this reading does not know: its breach amounts are in a unit it cannot name.
+                text += " Concentration breaches (%d): %s. Their amounts are not quoted: %s.".formatted(breaches.size(),
+                        breachNames(breaches, 8), unreadBasis("the concentration view", cb.named(), false));
             } else if (cb.known()) {
                 text += " Concentration breaches (%d): %s. Their amounts are not quoted: portfolio-service could not "
                         .formatted(breaches.size(), breachNames(breaches, 8))
@@ -656,7 +675,8 @@ public class CopilotService {
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary",
-                        "totalEad,totalRwa,totalReportedProvision,totalsCurrency,basis"),
+                        "totalEad,totalRwa,totalReportedProvision,totalsCurrency,basis,exposureCountByCurrency,"
+                                + "eadByCurrency,rwaByCurrency,provisionByCurrency"),
                 new Citation("portfolio-service", "/api/portfolio/exposures", "currency"),
                 new Citation("portfolio-service", "/api/portfolio/concentration", "breaches,currency,basis")));
     }
@@ -671,15 +691,36 @@ public class CopilotService {
         // state is null and reads "not stated", never 0. Those figures are quoted as stated, with the basis named.
         BookBasis bb = BookBasis.of(comp);
         String n = num(dbl(comp, "exposureCount"));
-        if (bb.known()) {
+        if (bb.stated()) {
             String ccy = bb.currency();
             String text = "Book exposure: total EAD %s across %s exposure(s) (%s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
-                    bb.stated() ? money(ccy, dblOrNull(comp, "totalEad")) : "not stated as one figure", n,
-                    bb.stated() ? bb.describe() : bb.whyNotStated(),
+                    money(ccy, dblOrNull(comp, "totalEad")), n, bb.describe(),
                     moneyMap(ccy, comp.get("bySegment"), 6), moneyMap(ccy, comp.get("byGrade"), 6),
                     moneyMap(ccy, comp.get("byJurisdiction"), 6));
             return Composed.of(text, true, List.of(new Citation("portfolio-service", "/api/mis/composition",
                     "totalEad,totalsCurrency,basis,exposureCountByCurrency,bySegment,byGrade,byJurisdiction")));
+        }
+        if (bb.unavailable()) {
+            // No single figure in totalsCurrency (every stated bucket is null), but portfolio-service returns the
+            // per-currency truth beside it: the EAD of each currency in that currency, and each bucket's amount in
+            // its one currency, or per currency when it holds several. Nothing is added across currencies.
+            String ccy = bb.currency();
+            String byCcy = perCurrency(comp.get("eadByCurrency"), bb.countByCurrency(), true);
+            String text = "Book exposure: total EAD not stated as one figure across %s exposure(s) (%s).%s By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
+                    n, bb.whyNotStated(), byCcy == null ? "" : " EAD by currency: " + byCcy + ".",
+                    bucketsPerCurrency(comp.get("bySegmentCurrency"), ccy, comp.get("bySegment"), 6),
+                    bucketsPerCurrency(comp.get("byGradeCurrency"), ccy, comp.get("byGrade"), 6),
+                    bucketsPerCurrency(comp.get("byJurisdictionCurrency"), ccy, comp.get("byJurisdiction"), 6));
+            return Composed.of(text, true, List.of(new Citation("portfolio-service", "/api/mis/composition",
+                    "totalEad,totalsCurrency,basis,exposureCountByCurrency,eadByCurrency,bySegmentCurrency,"
+                            + "byGradeCurrency,byJurisdictionCurrency")));
+        }
+        if (bb.unread()) {
+            String text = ("Book exposure across %s exposure(s) is not quoted as an amount: %s, so none of its amounts is "
+                    + "read. Segments: %s. Grades: %s. Jurisdictions: %s.").formatted(n, bb.whyUnread("it"),
+                    keys(comp.get("bySegment")), keys(comp.get("byGrade")), keys(comp.get("byJurisdiction")));
+            return Composed.of(text, true, List.of(new Citation("portfolio-service", "/api/mis/composition",
+                    "basis,exposureCount,bySegment,byGrade,byJurisdiction")));
         }
         // A legacy upstream that names no basis sums every exposure's EAD per bucket WITHOUT FX conversion: a total or
         // a bucket is quoted only when every exposure in it is in one currency, read from portfolio's own exposure
@@ -689,7 +730,7 @@ public class CopilotService {
         if (mix.single() != null) {
             String ccy = mix.single();
             text = "Book exposure: total EAD %s across %s exposure(s) (all %s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
-                    money(ccy, dbl(comp, "totalEad")), n, ccy,
+                    money(ccy, dblOrNull(comp, "totalEad")), n, ccy,
                     moneyMap(ccy, comp.get("bySegment"), 6), moneyMap(ccy, comp.get("byGrade"), 6),
                     moneyMap(ccy, comp.get("byJurisdiction"), 6));
         } else if (mix.known()) {
@@ -740,11 +781,24 @@ public class CopilotService {
             return Composed.of(text, true, List.of(new Citation("portfolio-service", "/api/portfolio/concentration/multi",
                     "totalExposure,currency,basis,coveredExposureCount,excludedExposureCount,dimensions,hhi,breaches")));
         }
+        if (cb.unread()) {
+            // A basis this reading does not know: the total and the breach amounts are in a unit it cannot name, so
+            // neither is quoted (and the legacy rebuild below does not apply: this view is not a legacy one).
+            String why = unreadBasis("the view", cb.named(), false);
+            String text = ("Whole-book concentration (%s, EAD not quoted: %s): %s dimension(s) assessed, %s breach(es). "
+                    + "Highest concentration: %s. Shares and HHI are portfolio-service's own, measured under that basis.")
+                    .formatted(str(c, "jurisdiction"), why, num(dbl(c, "dimensionCount")), num(dbl(c, "totalBreaches")),
+                            top.isEmpty() ? "—" : top);
+            text += breaches == null || breaches.isEmpty() ? " No dimension breaches."
+                    : " Breaches (amounts not quoted, as the view's basis is not recognised): " + breachNames(breaches, 6) + ".";
+            return Composed.of(text, true, List.of(new Citation("portfolio-service", "/api/portfolio/concentration/multi",
+                    "basis,dimensions,hhi,breaches")));
+        }
         // A legacy upstream that names no basis adds the whole book's EAD across currencies without FX conversion:
         // totalExposure is quoted only when the exposure list shows one currency and adds up to it.
         EadMix mix = EadMix.of(books.exposuresOrNull(), null, c.get("totalExposure"));
         String total = mix.single() != null
-                ? "EAD %s, all %s".formatted(money(mix.single(), dbl(c, "totalExposure")), mix.single())
+                ? "EAD %s, all %s".formatted(money(mix.single(), dblOrNull(c, "totalExposure")), mix.single())
                 : "EAD not quoted as one figure: " + mix.describe(null)
                         + ", and portfolio-service adds them without FX conversion";
         String text = "Whole-book concentration (%s, %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
@@ -1100,23 +1154,32 @@ public class CopilotService {
     /**
      * The peer EAD metric is an amount. portfolio-service now states it in ONE currency ({@code eadCurrency}: the
      * subject's own) under a named basis ({@code eadBasis}): each peer's EAD converted at limit-service's governed FX
-     * before any percentile is taken, a peer with no governed rate left out. The subject and the cohort median are
-     * then compared in that currency, the basis named. A legacy view that names no EAD currency ranked EAD across
+     * before any percentile is taken, a peer with no governed rate (or that states no currency) left out, the reason
+     * read from the view's fxSnapshot. The subject and the cohort median are then compared in that currency, the basis
+     * named. A view that names an EAD basis this reading does not recognise compares no median (its unit cannot be
+     * named) and is not read as a legacy view. A legacy view that names no EAD currency ranked EAD across
      * currencies without FX conversion (a USD 600,000 subject read 'subject 600000 vs cohort median 489000000'
      * against an INR cohort): the subject is quoted in its own exposure's currency, and the median beside it only when
      * every cohort exposure is in that same currency.
      */
     private String peerEad(String ref, Map<String, Object> pv, Map<String, Object> x) {
         String eadCcy = code(pv.get("eadCurrency"));
-        if (eadCcy != null && pv.get("eadBasis") instanceof String eadBasis
-                && List.of("SINGLE_CURRENCY", "FX_CONVERTED", "FX_UNAVAILABLE").contains(eadBasis)) {
-            return statedPeerEad(ref, pv, x, eadCcy, eadBasis);
+        Object eadBasis = pv.get("eadBasis");
+        if (eadCcy != null && eadBasis instanceof String b && KNOWN_BASES.contains(b)) {
+            return statedPeerEad(ref, pv, x, eadCcy, b);
         }
         String ccy = code(books.currencyOf(ref));
         String subject = x.get("subjectValue") instanceof Number n ? money(ccy, n.doubleValue()) : "—";
+        if (eadBasis != null) {
+            // The view names an EAD basis this reading cannot use (one it does not know, or a known one with no
+            // currency): its median is in a unit it cannot name, and the view is not a legacy one to rebuild either.
+            // The subject's own EAD is in its own exposure's currency.
+            return "%s: subject %s; the cohort median is not compared (%s)".formatted(str(x, "label"), subject,
+                    unreadBasis("the peer EAD", String.valueOf(eadBasis), KNOWN_BASES.contains(String.valueOf(eadBasis))));
+        }
         Map<String, Long> mix = cohortCurrencies(ref, pv);
         if (ccy != null && mix != null && mix.size() == 1 && mix.containsKey(ccy)) {
-            return "%s: subject %s vs cohort median %s".formatted(str(x, "label"), subject, money(ccy, dbl(x, "p50")));
+            return "%s: subject %s vs cohort median %s".formatted(str(x, "label"), subject, money(ccy, dblOrNull(x, "p50")));
         }
         String why = ccy == null ? "the deal's currency could not be read"
                 : mix == null ? "the cohort's currencies could not be read from the exposure list"
@@ -1142,9 +1205,10 @@ public class CopilotService {
             case "SINGLE_CURRENCY" -> "every peer's EAD is in " + ccy;
             case "FX_CONVERTED" -> "each peer's EAD converted into " + ccy + " at limit-service's governed FX"
                     + (ver == null ? "" : " (rate snapshot v" + ver + ")");
+            // The peers left out and why, from the snapshot's missingRates (a peer that states no currency is
+            // never given one; no snapshot means no rate was needed, so only such peers were left out).
             default -> "over the " + stated + " of " + cohort + " peers whose EAD converts into " + ccy + "; "
-                    + Math.max(0, cohort - stated) + " left out, as " + (fx != null && Boolean.FALSE.equals(fx.get("available"))
-                    ? "limit-service's governed FX table could not be read" : "limit-service's governed FX has no rate for them");
+                    + Math.max(0, cohort - stated) + " left out, as " + leftOutBecause(fx, ccy);
         };
         Object sv = x.get("subjectValue");
         boolean subjectIn = x.get("subjectPercentile") != null || ccy.equals(code(books.currencyOf(ref)));
@@ -1153,7 +1217,7 @@ public class CopilotService {
             return "%s: %sno peer's EAD could be stated in %s, so there is no cohort median to compare".formatted(label,
                     subject == null ? "" : "subject " + subject + "; ", ccy);
         }
-        String median = money(ccy, dbl(x, "p50"));
+        String median = money(ccy, dblOrNull(x, "p50"));
         if (subject == null) return "%s: cohort median %s (%s)".formatted(label, median, how);
         if (!subjectIn) {
             return "%s: cohort median %s (%s); the subject's EAD %s names no currency, so it is not compared".formatted(
@@ -1369,6 +1433,107 @@ public class CopilotService {
 
     // ---- book-wide rendering helpers ----
 
+    /** The currency bases portfolio-service states a book figure under; any other named basis is not read. */
+    private static final List<String> KNOWN_BASES = List.of("SINGLE_CURRENCY", "FX_CONVERTED", "FX_UNAVAILABLE");
+
+    /**
+     * Why a figure portfolio-service names a basis for is not quoted: {@code "portfolio-service states the book
+     * under a basis this reading does not recognise (FX_FOO)"}, or, for a known basis that names no currency, {@code
+     * "... under the basis FX_CONVERTED but names no currency"}. Such a payload is never read as a legacy sum.
+     */
+    private static String unreadBasis(String what, String basis, boolean knownWithoutCurrency) {
+        return knownWithoutCurrency
+                ? "portfolio-service states " + what + " under the basis " + basis + " but names no currency"
+                : "portfolio-service states " + what + " under a basis this reading does not recognise (" + basis + ")";
+    }
+
+    /**
+     * Why exposures (or peers) were left out of a figure portfolio-service states in {@code into}, read from the
+     * view's {@code fxSnapshot}, as portfolio's own warnings put it. portfolio reads the FX table only when some
+     * exposure is in another STATED currency, so a view with no snapshot (or one that lists no currency, or only
+     * {@code UNSTATED}) left out only exposures that state no currency — never given one. Otherwise the currencies
+     * with no governed rate are named, and {@code UNSTATED} beside them adds {@code ", or they state no currency"}.
+     */
+    private static String leftOutBecause(Map<?, ?> fx, String into) {
+        if (fx == null) return "they state no currency";
+        if (Boolean.FALSE.equals(fx.get("available"))) return "limit-service's governed FX table could not be read";
+        List<String> missing = fx.get("missingRates") instanceof List<?> l
+                ? l.stream().map(String::valueOf).toList() : List.of();
+        List<String> rated = missing.stream().filter(c -> !"UNSTATED".equals(c)).toList();
+        if (rated.isEmpty()) return "they state no currency";
+        return "limit-service's governed FX has no rate converting " + String.join(", ", rated) + " into " + into
+                + (missing.contains("UNSTATED") ? ", or they state no currency" : "");
+    }
+
+    /** One amount in the currency its bucket names; portfolio's {@code UNSTATED} bucket is a plain number, said so. */
+    private String ccyAmount(String ccy, double v) {
+        return "UNSTATED".equals(ccy) ? money(null, v) + " (no currency stated)" : money(ccy, v);
+    }
+
+    /**
+     * A per-currency breakdown portfolio-service returns beside a figure it could not state as one (FX_UNAVAILABLE),
+     * each amount in its own currency and never added: {@code "₹900 Cr across 2, AED 2 Bn across 2, USD 600,000
+     * across 1"} (with {@code withCounts}, from {@code exposureCountByCurrency}), most exposures first, then by code
+     * — the order {@link EadMix#eadByCurrency} uses. Null when the breakdown is absent, so the caller adds nothing.
+     */
+    private String perCurrency(Object amounts, Map<String, Long> counts, boolean withCounts) {
+        if (!(amounts instanceof Map<?, ?> m) || m.isEmpty()) return null;
+        List<String> parts = m.entrySet().stream()
+                .filter(en -> en.getValue() instanceof Number)
+                .map(en -> Map.entry(String.valueOf(en.getKey()), ((Number) en.getValue()).doubleValue()))
+                .sorted(Map.Entry.<String, Double>comparingByKey(
+                        java.util.Comparator.comparing((String k) -> -counts.getOrDefault(k, 0L)).thenComparing(k -> k)))
+                .map(en -> ccyAmount(en.getKey(), en.getValue())
+                        + (withCounts && counts.containsKey(en.getKey()) ? " across " + counts.get(en.getKey()) : ""))
+                .toList();
+        return parts.isEmpty() ? null : String.join(", ", parts);
+    }
+
+    /**
+     * The summary's EAD, RWA and provision by currency under FX_UNAVAILABLE, each amount in its own currency:
+     * {@code " EAD by currency: ₹600 Cr across 2, AED 2 Bn across 2. RWA by currency: …. Provision by currency: …."}.
+     * Empty when the summary carries none of them.
+     */
+    private String byCurrencySentences(Map<String, Object> s, Map<String, Long> counts) {
+        StringBuilder out = new StringBuilder();
+        String ead = perCurrency(s.get("eadByCurrency"), counts, true);
+        String rwa = perCurrency(s.get("rwaByCurrency"), counts, false);
+        String prov = perCurrency(s.get("provisionByCurrency"), counts, false);
+        if (ead != null) out.append(" EAD by currency: ").append(ead).append('.');
+        if (rwa != null) out.append(" RWA by currency: ").append(rwa).append('.');
+        if (prov != null) out.append(" Provision by currency: ").append(prov).append('.');
+        return out.toString();
+    }
+
+    /**
+     * One dimension of a composition portfolio-service could not state in one currency (FX_UNAVAILABLE), from its
+     * per-currency truth ({@code by<Dim>Currency}: bucket → currency → EAD, unconverted), in portfolio's bucket
+     * order: a bucket in one currency quotes its amount in that currency ({@code "SME AED 1.2 Bn"}); a bucket holding
+     * several gives its amount per currency ({@code "LARGE_CORPORATE ₹500 Cr and AED 2 Bn"}), never their sum. With no
+     * per-currency map the stated map ({@code stated}, every bucket null) is rendered as before ("n buckets not
+     * stated").
+     */
+    private String bucketsPerCurrency(Object byDimCurrency, String ccy, Object stated, int n) {
+        if (!(byDimCurrency instanceof Map<?, ?> m)) return moneyMap(ccy, stated, n);
+        if (m.isEmpty()) return "—";
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<?, ?> en : m.entrySet()) {
+            List<String> amounts = en.getValue() instanceof Map<?, ?> cm
+                    ? cm.entrySet().stream().filter(c -> c.getValue() instanceof Number)
+                            .map(c -> ccyAmount(String.valueOf(c.getKey()), ((Number) c.getValue()).doubleValue())).toList()
+                    : List.of();
+            String joined = amounts.isEmpty() ? "not stated" : amounts.size() == 1 ? amounts.get(0)
+                    : String.join(", ", amounts.subList(0, amounts.size() - 1)) + " and " + amounts.get(amounts.size() - 1);
+            parts.add(en.getKey() + " " + joined);
+        }
+        if (parts.size() > n) {
+            int more = parts.size() - n;
+            parts = new ArrayList<>(parts.subList(0, n));
+            parts.add("and " + more + " more");
+        }
+        return String.join(" · ", parts);
+    }
+
     /**
      * Render a {key → numeric} map as the top-N by value, formatted as money in {@code ccy} — the one currency every
      * amount in the map is in (the caller establishes that: portfolio-service's stated basis, or a legacy map whose
@@ -1391,17 +1556,21 @@ public class CopilotService {
     /**
      * The FIGURE basis portfolio-service states a book aggregate under (summary, MIS composition): SINGLE_CURRENCY
      * (the book's own currency), FX_CONVERTED (the reporting currency at limit-service's governed FX) or
-     * FX_UNAVAILABLE (no single figure; null totals). {@code known} is false for an upstream that names no basis —
-     * or names one this reading does not know, or a stated basis without its currency — and the caller then falls
-     * back to rebuilding the currency mix from portfolio's exposure list ({@link BookCurrencies} / {@link EadMix}).
+     * FX_UNAVAILABLE (no single figure; null totals). Only an upstream that names NO basis at all is a legacy one
+     * ({@link #basis()} null): the caller then falls back to rebuilding the currency mix from portfolio's exposure
+     * list ({@link BookCurrencies} / {@link EadMix}). A payload that names a basis this reading does not know, or a
+     * known one without its currency, is {@link #unread()}: its totals are in a unit the copilot cannot name, so
+     * none is quoted — it is NOT read as a legacy sum (whose null totals would then read as 0).
      */
     private record BookBasis(String basis, String currency, Map<String, Long> countByCurrency,
                              List<String> missingRates, Object snapshotVersion, boolean fxReadable) {
 
         static BookBasis of(Map<String, Object> m) {
-            if (m == null || !(m.get("basis") instanceof String b)) {
+            Object raw = m == null ? null : m.get("basis");
+            if (raw == null || String.valueOf(raw).isBlank()) {
                 return new BookBasis(null, null, Map.of(), List.of(), null, true);
             }
+            String b = String.valueOf(raw).trim();
             Map<String, Long> counts = new java.util.TreeMap<>();
             if (m.get("exposureCountByCurrency") instanceof Map<?, ?> cm) {
                 cm.forEach((k, v) -> { if (v instanceof Number nn) counts.put(String.valueOf(k), nn.longValue()); });
@@ -1428,6 +1597,16 @@ public class CopilotService {
 
         boolean unavailable() {
             return currency != null && "FX_UNAVAILABLE".equals(basis);
+        }
+
+        /** The payload names a basis, but not one this reading can quote figures under. */
+        boolean unread() {
+            return basis != null && !known();
+        }
+
+        /** Why an {@link #unread()} payload's figures are not quoted; {@code what} names them ("the book", "it"). */
+        String whyUnread(String what) {
+            return unreadBasis(what, basis, KNOWN_BASES.contains(basis));
         }
 
         /** {@code "INR (137), AED (17) and USD (2)"}: most exposures first, then by code. */
@@ -1475,32 +1654,36 @@ public class CopilotService {
      * unit: SINGLE_CURRENCY (no conversion was needed), FX_CONVERTED, or FX_UNAVAILABLE (exposures with no governed
      * rate are excluded and listed; the figures cover the rest). A null {@code currency} under a known basis is a view
      * whose currency could not be established (nothing assessed). {@code known} is false for a legacy upstream that
-     * names no basis, which added EAD across currencies without conversion.
+     * names no basis, which added EAD across currencies without conversion — and for a view that names a basis this
+     * reading does not know ({@link #unread()}, {@link #named()} holding it), which is not read as a legacy view.
+     * {@code fx} is the view's {@code fxSnapshot}: null when portfolio read no rate (no exposure needed one).
      */
-    private record ConcentrationBasis(String basis, String currency, long covered, long excluded,
-                                      List<String> missingRates, Object snapshotVersion, boolean fxReadable) {
+    private record ConcentrationBasis(String basis, String named, String currency, long covered, long excluded,
+                                      Map<?, ?> fx) {
 
         static ConcentrationBasis of(Map<String, Object> v) {
-            // (List.of(...).contains(null) throws: the type test comes first.)
-            if (v == null || !(v.get("basis") instanceof String b)
-                    || !List.of("SINGLE_CURRENCY", "FX_CONVERTED", "FX_UNAVAILABLE").contains(b)) {
-                return new ConcentrationBasis(null, null, 0, 0, List.of(), null, true);
+            Object raw = v == null ? null : v.get("basis");
+            String named = raw == null || String.valueOf(raw).isBlank() ? null : String.valueOf(raw).trim();
+            if (named == null || !KNOWN_BASES.contains(named)) {
+                return new ConcentrationBasis(null, named, null, 0, 0, null);
             }
-            List<String> missing = List.of();
-            Object ver = null;
-            boolean readable = true;
-            if (v.get("fxSnapshot") instanceof Map<?, ?> fx) {
-                if (fx.get("missingRates") instanceof List<?> l) missing = l.stream().map(String::valueOf).toList();
-                ver = fx.get("snapshotVersion");
-                readable = !Boolean.FALSE.equals(fx.get("available"));
-            }
-            return new ConcentrationBasis(b, code(v.get("currency")),
+            return new ConcentrationBasis(named, named, code(v.get("currency")),
                     v.get("coveredExposureCount") instanceof Number n ? n.longValue() : 0,
-                    v.get("excludedExposureCount") instanceof Number x ? x.longValue() : 0, missing, ver, readable);
+                    v.get("excludedExposureCount") instanceof Number x ? x.longValue() : 0,
+                    v.get("fxSnapshot") instanceof Map<?, ?> fx ? fx : null);
         }
 
         boolean known() {
             return basis != null;
+        }
+
+        /** The view names a basis, but not one this reading knows. */
+        boolean unread() {
+            return named != null && basis == null;
+        }
+
+        private Object snapshotVersion() {
+            return fx == null ? null : fx.get("snapshotVersion");
         }
 
         /** Every amount is in {@link #currency()} — over the convertible exposures only when {@link #partial()}. */
@@ -1522,19 +1705,10 @@ public class CopilotService {
             if ("SINGLE_CURRENCY".equals(basis)) return amount + ", all " + currency;
             if ("FX_CONVERTED".equals(basis)) {
                 return amount + ", each exposure's EAD converted into " + currency + " at limit-service's governed FX"
-                        + (snapshotVersion == null ? "" : " (rate snapshot v" + snapshotVersion + ")");
+                        + (snapshotVersion() == null ? "" : " (rate snapshot v" + snapshotVersion() + ")");
             }
             return amount + " over the " + covered + " exposure(s) convertible into " + currency + "; " + excluded
-                    + " excluded, as " + whyExcluded();
-        }
-
-        private String whyExcluded() {
-            if (!fxReadable) return "limit-service's governed FX table could not be read";
-            List<String> rated = missingRates.stream().filter(c -> !"UNSTATED".equals(c)).toList();
-            boolean unstated = missingRates.contains("UNSTATED");
-            if (rated.isEmpty()) return unstated ? "they state no currency" : "they could not be converted into " + currency;
-            return "limit-service's governed FX has no rate converting " + String.join(", ", rated) + " into " + currency
-                    + (unstated ? ", or they state no currency" : "");
+                    + " excluded, as " + leftOutBecause(fx, currency);
         }
 
         /** Said after the totals of a partial view: its shares and HHI are over the convertible exposures only. */
