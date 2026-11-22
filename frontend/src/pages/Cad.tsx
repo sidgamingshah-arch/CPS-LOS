@@ -365,7 +365,9 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
             <Card title="Completion and limit release" right={<HumanBadge label="HUMAN CONFIRMS" />}>
               <div className="btnrow">
                 <Button busy={busy} onClick={complete} disabled={!OPEN_STATUSES.includes(c.status)}>Complete checklist</Button>
-                <Button kind="ghost" busy={busy} disabled={c.status !== "COMPLETED"} onClick={release}>Trigger limit release…</Button>
+                {/* Held until the release posture is read, so the dialog never opens on a guess. */}
+                <Button kind="ghost" busy={busy} disabled={c.status !== "COMPLETED" || (releaseQ.loading && !releaseQ.data)}
+                  onClick={release}>Trigger limit release…</Button>
                 <Button kind="ghost" busy={busy} disabled={!["COMPLETED", "LIMIT_RELEASED"].includes(c.status)} onClick={buildMer}>
                   Build monitoring register
                 </Button>

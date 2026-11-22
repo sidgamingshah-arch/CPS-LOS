@@ -156,6 +156,7 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
           // An unconfirmed grade is never labelled "of record" (an override re-opens the confirmation gate).
           authLabel={cur && !cur.ofRecord ? "Proposed grade (pending approval) · pricing" : "Grade of record · pricing of record"}
           unchangedLabel={cur && !cur.ofRecord ? "UNCHANGED BY THE ADVISORY VIEW" : "OF RECORD · UNCHANGED"}
+          authBadgeLabel={cur && !cur.ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "AUTHORITATIVE"}
           auth={
             <div className="stack">
               <div className="row">

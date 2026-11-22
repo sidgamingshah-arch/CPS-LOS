@@ -62,7 +62,9 @@ export function releaseMeaning(rs: LimitReleaseStatus | null | undefined, failed
   const p = releasePosture(rs, failed);
   switch (p) {
     case "UNKNOWN":
-      return `The release posture could not be read from limit-service${error ? ` (${error})` : ""}, so this screen cannot say whether utilisation is gated by the release.`;
+      return failed
+        ? `The release posture could not be read from limit-service${error ? ` (${error})` : ""}, so this screen cannot say whether utilisation is gated by the release.`
+        : "The release posture has not been read from limit-service yet, so this screen cannot say whether utilisation is gated by the release.";
     case "NO_TREE":
       return "No limit tree is built for this deal yet. Whether a line needs a release before it can be used is fixed when the tree is built, by the limit pack's release_required_for_utilisation; the release is recorded for the audit trail either way.";
     case "REQUIRED_AWAITING":
