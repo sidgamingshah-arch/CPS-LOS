@@ -473,6 +473,86 @@ check("a WITHDRAWN noting's row is WITHDRAWN (not COMPLETED) on behalf of the ra
       mirror_closed(task(tWd), DECISION_SVC, "rm.user", status="WITHDRAWN"), str(brief(task(tWd))))
 
 
+print("== 5b. Concessions: a decided pricing exception closes its row; pricing of record PRESERVED ==")
+cpD, refD = new_deal("D", 60_000_000)
+whoD, saD, st, confD = rate_and_confirm(refD, "D")
+must(st, confD, "rating confirm (deal D)")
+call("POST", f"/risk/api/risk/{refD}/capital", actor="risk.officer")
+must(*call("POST", f"/risk/api/risk/{refD}/pricing", actor="rm.user")[:2], "pricing (deal D)")
+st, rsD0 = call("GET", f"/risk/api/risk/{refD}")
+rsD0 = must(st, rsD0, "risk snapshot (deal D)")
+rateD = rsD0["pricing"]["recommendedRate"]
+
+
+def pe_row(pe_id):
+    rows = one(tasks_for("PricingException", refD), "PRICING_EXCEPTION_APPROVAL", f"PE:{pe_id}")
+    return rows[0] if len(rows) == 1 else {}
+
+
+st, pe1 = call("POST", f"/risk/api/risk/{refD}/pricing/exception",
+               {"proposedRate": round(rateD - 0.003, 6), "reason": "queue-truth relationship pricing"}, actor="rm.user")
+pe1 = must(st, pe1, "propose single-level concession")
+check("non-vacuity: a modest concession queues single-level and mirrors one open row",
+      pe1.get("status") == "PENDING_L1" and pe_row(pe1["id"]).get("status") in OPEN, f"{pe1} {brief(pe_row(pe1['id']))}")
+st, b = call("POST", f"/risk/api/risk/pricing/exception/{pe1['id']}/decision",
+             {"approve": False, "comment": "queue-truth: no"}, actor="credit.officer")
+check("the concession is REJECTED at L1", st == 200 and (b or {}).get("status") == "REJECTED", f"{st} {b}")
+check("a REJECTED concession's row is COMPLETED as system.risk-service on behalf of the decider "
+      "(nothing closed a PE row before)",
+      mirror_closed(pe_row(pe1["id"]), RISK_SVC, "credit.officer")
+      and pl(pe_row(pe1["id"])).get("domainAct") == "PRICING_EXCEPTION_REJECTED", str(brief(pe_row(pe1["id"]))))
+st, pe2 = call("POST", f"/risk/api/risk/{refD}/pricing/exception",
+               {"proposedRate": round(rateD * 0.4, 6), "reason": "queue-truth must-win"}, actor="rm.user")
+pe2 = must(st, pe2, "propose deep concession")
+check("non-vacuity: a deep concession needs two levels", pe2.get("requiredLevels") == 2
+      and pe2.get("status") == "PENDING_L1", str(pe2))
+must(*call("POST", f"/risk/api/risk/pricing/exception/{pe2['id']}/decision", {"approve": True, "comment": "L1"},
+           actor="cro")[:2], "deep concession L1")
+check("an L1-approved two-level concession keeps its row open (L2 still owed)",
+      pe_row(pe2["id"]).get("status") in OPEN, str(brief(pe_row(pe2["id"]))))
+st, b = call("POST", f"/risk/api/risk/pricing/exception/{pe2['id']}/decision", {"approve": True, "comment": "L2"},
+             actor="credit.committee")
+check("the deep concession is APPROVED at L2", st == 200 and (b or {}).get("status") == "APPROVED", f"{st} {b}")
+check("the APPROVED concession's row is COMPLETED on behalf of the L2 approver",
+      mirror_closed(pe_row(pe2["id"]), RISK_SVC, "credit.committee"), str(brief(pe_row(pe2["id"]))))
+st, rsD1 = call("GET", f"/risk/api/risk/{refD}")
+check("INVARIANT: the rating and the authoritative pricing of record are byte-identical across the concession "
+      "workflow and its queue closes",
+      st == 200 and canon(rsD1.get("rating")) == canon(rsD0.get("rating"))
+      and canon(rsD1.get("pricing")) == canon(rsD0.get("pricing")), f"{rsD0.get('pricing')} -> {rsD1.get('pricing')}")
+
+
+print("== 5c. IP notes: approve and withdraw close the approval row ==")
+
+
+def ip_note(tag):
+    st, n = call("POST", "/origination/api/ip-notes", {
+        "counterpartyId": cpD["id"], "counterpartyRef": cpD["reference"], "counterpartyName": cpD["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "proposedAmount": 100_000_000, "currency": "INR", "tenorMonths": 60, "purpose": f"queue-truth {tag}",
+        "prospectSummary": "Queue-truth fixture.",
+        "payload": {"collateralType": "PROPERTY", "collateralValue": 150_000_000, "secured": True}}, actor="rm.user")
+    n = must(st, n, f"create IP note {tag}")
+    must(*call("POST", f"/origination/api/ip-notes/{n['ipNoteRef']}/submit", actor="rm.user")[:2],
+         f"submit IP note {tag}")
+    rows = one(tasks_for("IpNote", n["ipNoteRef"]), "IP_NOTE_APPROVAL", f"IPN:{n['ipNoteRef']}")
+    check(f"IP note {tag}: submitting opened ONE approval row", len(rows) == 1 and rows[0].get("status") in OPEN,
+          str([brief(t) for t in rows]))
+    return n["ipNoteRef"], (rows[0]["taskRef"] if rows else None)
+
+
+ipA, tIpA = ip_note("approve")
+st, b = call("POST", f"/origination/api/ip-notes/{ipA}/approve", {"note": "proceed"}, actor="credit.officer")
+check("IP note approved", st == 200 and (b or {}).get("status") == "APPROVED", f"{st} {b}")
+check("the APPROVED IP note's row is COMPLETED as system.origination-service on behalf of the approver",
+      mirror_closed(task(tIpA), "system.origination-service", "credit.officer"), str(brief(task(tIpA))))
+ipW, tIpW = ip_note("withdraw")
+st, b = call("POST", f"/origination/api/ip-notes/{ipW}/withdraw", {}, actor="rm.user")
+check("IP note withdrawn by its raiser", st == 200 and (b or {}).get("status") == "WITHDRAWN", f"{st} {b}")
+check("a WITHDRAWN IP note's row is WITHDRAWN on behalf of the raiser (was: COMPLETED, as if approved)",
+      mirror_closed(task(tIpW), "system.origination-service", "rm.user", status="WITHDRAWN"), str(brief(task(tIpW))))
+
+
 print("== 6. A refusal is never silent ==")
 cpC, refC = new_deal("C", 30_000_000)
 # A row pre-squatted under the mirror's identity by somebody else, claiming another service as its owner.
