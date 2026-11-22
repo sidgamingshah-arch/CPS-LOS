@@ -205,6 +205,9 @@ function CapitalSaReadout({ payload }: { payload: Record<string, any> }) {
  *  - the amount is the deal's routed exposure in the MATRIX currency (never the deal's own): the pack's `currency`
  *    (or `matrix_currency`); else the jurisdiction's configured DOA currency (helix.decision.doa.jurisdiction-currency,
  *    default IN-RBI=INR, AE-CBUAE=AED); else limit-service's FX base. Every facility is converted at limit-service FX.
+ *    decision-service SERVES that resolution on GET /api/decisions/doa/ladder (matrixCurrency + matrixCurrencySource,
+ *    from DoaExposure.matrixCurrency itself), and the readout names the served value; the mirrored default map below
+ *    is only an OFFLINE FALLBACK for when the ladder cannot be read, and says so on screen.
  *  - credit-decision routing lifts a committee-class authority (CREDIT_COMMITTEE, BOARD_COMMITTEE) to a committee
  *    with quorum = max(2, the level's declared quorum, committee_default_quorum) (DoaRouter.enforceCommitteeClass).
  */
@@ -213,7 +216,11 @@ type DoaTier = { _i: number; to: number | null; minGrade?: string; authority?: s
   label?: string; composition?: string; committee?: boolean; quorum?: number; extra: Record<string, any> };
 
 const UNBOUNDED = 1e300;
-/** decision-service's default `helix.decision.doa.jurisdiction-currency` (DoaExposure), mirrored only to NAME it. */
+/**
+ * OFFLINE FALLBACK ONLY: decision-service's DEFAULT `helix.decision.doa.jurisdiction-currency` (DoaExposure), mirrored
+ * so a currency-less matrix can still be named when the DoA ladder (the served resolution) cannot be read. A deployment
+ * can override the property, so a screen using this says it is the default configuration, not the served answer.
+ */
 const DOA_DEFAULT_JURISDICTION_CCY: Record<string, string> = { "IN-RBI": "INR", "AE-CBUAE": "AED" };
 const DOA_CCY_PROPERTY = "helix.decision.doa.jurisdiction-currency";
 /** Authorities.COMMITTEE_CLASS (decision-service). */
@@ -221,34 +228,57 @@ const COMMITTEE_CLASS = new Set(["CREDIT_COMMITTEE", "BOARD_COMMITTEE"]);
 /** Authorities.GRADES — the worst grade; "D or better" admits every grade (an unknown grade ranks as the worst). */
 const WORST_GRADE = "D";
 
-/** The currency decision-service resolved for a matrix, when the caller has it (DoaExposure.MatrixCurrency). */
-export type DoaMatrixCurrency = { currency?: string | null; source?: string | null };
+/**
+ * decision-service's resolution of a matrix's currency — GET /api/decisions/doa/ladder's `matrixCurrency` /
+ * `matrixCurrencySource` / `matrixCurrencyProblem` (DoaExposure.matrixCurrency, the call routing makes). The caller
+ * passes it only for the pack the ladder was read for; `unavailable` says why it has none (still loading, the ladder
+ * read failed, or it describes another pack), and the readout then falls back to the mirrored default, labelled.
+ */
+export type DoaMatrixCurrency = {
+  currency?: string | null; source?: string | null; problem?: string | null; unavailable?: string | null;
+};
 
 const ccyOf = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().toUpperCase() : null);
+const DOA_DEFAULT_TEXT = Object.entries(DOA_DEFAULT_JURISDICTION_CCY).map(([k, v]) => `${v} for ${k}`).join(", ");
 
 /** The matrix currency and the sentence that says where it comes from — what routing does, never a guess. */
 function doaCurrency(payload: Record<string, any>, jurisdiction?: string, resolved?: DoaMatrixCurrency | null): { ccy: string | null; note: ReactNode } {
   const fx = "Every facility is converted into it at limit-service FX before routing.";
   const declared = ccyOf(payload.currency) ?? ccyOf(payload.matrix_currency);
   if (declared) return { ccy: declared, note: <>Amounts in the matrix currency, <b>{declared}</b>. {fx}</> };
-  const server = ccyOf(resolved?.currency);
-  if (server && resolved?.source === "FX_BASE") {
-    return { ccy: server, note: <>The pack states no currency and the jurisdiction has no configured DOA currency, so routing compares in limit-service&apos;s FX base, <b>{server}</b>. {fx}</> };
+  const served = resolved && !resolved.unavailable ? resolved : null;
+  const server = ccyOf(served?.currency);
+  if (server && served?.source === "FX_BASE") {
+    return { ccy: server, note: <span title="decision-service · GET /api/decisions/doa/ladder (matrixCurrencySource FX_BASE)">
+      Amounts in <b>{server}</b> — limit-service&apos;s FX base; the pack states no currency and the jurisdiction has no
+      configured DOA currency. {fx}</span> };
   }
-  if (server) {
-    return { ccy: server, note: <>The pack states no currency, so routing compares in the jurisdiction&apos;s configured DOA currency, <b>{server}</b>. {fx}</> };
+  if (server && served?.source === "JURISDICTION_DEFAULT") {
+    return { ccy: server, note: <span title={`decision-service · GET /api/decisions/doa/ladder (matrixCurrencySource JURISDICTION_DEFAULT, ${DOA_CCY_PROPERTY})`}>
+      Amounts in <b>{server}</b> — the jurisdiction&apos;s default; the pack states no currency. {fx}</span> };
   }
+  if (served && !server && served.source === "UNRESOLVED") {
+    return { ccy: null, note: <span title="decision-service · GET /api/decisions/doa/ladder (matrixCurrencySource UNRESOLVED)">
+      The pack states no currency, the jurisdiction has no configured DOA currency and decision-service could not read
+      limit-service&apos;s FX base{served.problem ? <> ({served.problem})</> : null}, so no matrix currency can be named — routing on this
+      matrix is refused until one can.</span> };
+  }
+  // OFFLINE FALLBACK: no served answer for this pack — name decision-service's DEFAULT configuration, and say so.
+  // (A served PACK source while THIS payload declares no currency describes another revision, not this pack.)
+  const why = resolved?.unavailable
+    || (served?.source === "PACK" ? "its answer is for a revision that declares its own currency" : "the DoA ladder was not read");
   const j = jurisdiction ? jurisdiction.trim().toUpperCase() : "";
   const byDefault = j ? DOA_DEFAULT_JURISDICTION_CCY[j] : undefined;
+  const fallback = <span className="muted"> Offline fallback — decision-service&apos;s resolved currency is not available ({why}); this
+    names its default {DOA_CCY_PROPERTY}, which a deployment can override.</span>;
   if (byDefault) {
-    return { ccy: byDefault, note: <span title={`${DOA_CCY_PROPERTY} (decision-service default: ${Object.entries(DOA_DEFAULT_JURISDICTION_CCY).map(([k, v]) => `${k} ${v}`).join(", ")})`}>
+    return { ccy: byDefault, note: <span title={`${DOA_CCY_PROPERTY} (decision-service default: ${DOA_DEFAULT_TEXT})`}>
       The pack states no currency, so routing compares in <b>{byDefault}</b>, {j}&apos;s DOA currency in decision-service&apos;s default
-      configuration. {fx}</span> };
+      configuration. {fx}{fallback}</span> };
   }
   return { ccy: null, note: <span title={DOA_CCY_PROPERTY}>
     The pack states no currency, so routing compares in the jurisdiction&apos;s configured DOA currency (decision-service&apos;s
-    default: {Object.entries(DOA_DEFAULT_JURISDICTION_CCY).map(([k, v]) => `${v} for ${k}`).join(", ")}), or in limit-service&apos;s FX
-    base currency when the jurisdiction has none. {fx}</span> };
+    default: {DOA_DEFAULT_TEXT}), or in limit-service&apos;s FX base currency when the jurisdiction has none. {fx}{fallback}</span> };
 }
 
 function DoaReadout({ payload, jurisdiction, matrixCurrency }: { payload: Record<string, any>; jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency | null }) {

@@ -990,6 +990,18 @@ check("C11: a DOA matrix with no currency states the routing currency (jurisdict
       and '"AE-CBUAE": "AED"' in rd_src and "helix.decision.doa.jurisdiction-currency" in rd_src
       and "limit-service&apos;s FX" in rd_src and "jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency" in rd_src,
       "config-readouts still says a currency-less matrix compares in the deal's own currency")
+check("C11 follow-up: the DOA readout names decision-service's SERVED matrix currency (GET /doa/ladder, routing's own"
+      " DoaExposure.matrixCurrency); the mirrored default map is only an offline fallback, labelled on screen",
+      "decision.doaLadder(active)" in rulepacks_src
+      and "matrixCurrency={doaMatrixCurrency}" in rulepacks_src
+      and "l.pack !== `${pack.code} v${pack.version}`" in rulepacks_src
+      and 'matrixCurrencySource: "PACK" | "JURISDICTION_DEFAULT" | "FX_BASE" | "UNRESOLVED";' in api_src
+      and "call<DoaLadder>(`/decision/api/decisions/doa/ladder" in api_src
+      and 'served?.source === "JURISDICTION_DEFAULT"' in rd_src and 'served.source === "UNRESOLVED"' in rd_src
+      and "the jurisdiction&apos;s default; the pack states no currency." in rd_src
+      and "Offline fallback — decision-service&apos;s resolved currency is not available" in rd_src
+      and "OFFLINE FALLBACK ONLY: decision-service's DEFAULT" in rd_src,
+      "RulePacks does not pass the ladder's currency / config-readouts still names the mirrored map as the answer")
 check("M10: the unrated risk-weight table is headed 'Exposure class' and the readouts keep SME / CRM / RW / MPBF",
       '["unrated_risk_weights", "Segment", "Risk weight"]' not in rd_src
       and '["unrated_risk_weights", "Exposure class", "Risk weight"]' in rd_src
