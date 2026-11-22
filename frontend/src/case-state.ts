@@ -367,6 +367,13 @@ function useFanOut(ref: string | undefined, active: boolean, fallbackError: stri
           mandatoryResolved: cadvR.error ? null : mand.filter((i) => ["COMPLIED", "WAIVED"].includes(up(i?.status))).length,
           pendingDeviations: cadvR.error ? null : arr(cadvR.data?.deviations).filter((x) => ["PENDING_L1", "PENDING_L2"].includes(up(x?.status))).map((x) => ({ id: x.id, status: up(x.status) })),
           viewError: cadvR.error,
+          // CadService.requireNotAMaker (:549-561): whoever COMPLIED an item (updatedBy) or RAISED an APPROVED waiver.
+          makers: cadvR.error ? null : [
+            ...items.filter((i) => up(i?.status) === "COMPLIED" && str(i?.updatedBy))
+              .map((i) => ({ actor: str(i.updatedBy)!, act: "COMPLIED" as const, item: str(i.description) ?? str(i.code) ?? `#${i.id}` })),
+            ...arr(cadvR.data?.deviations).filter((x) => up(x?.status) === "APPROVED" && str(x?.raisedBy))
+              .map((x) => ({ actor: str(x.raisedBy)!, act: "RAISED_APPROVED_WAIVER" as const, item: `#${x.checklistItemId ?? "—"}` })),
+          ],
         } } as Fact<CadFact>;
       })();
     const sanction = sanctionOf(null, decR.data);

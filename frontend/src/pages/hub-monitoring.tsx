@@ -21,7 +21,7 @@ import type { ReactNode } from "react";
 import { decision, fmt, portfolio, tracking } from "../api";
 import { StageSummaryPlaceholder } from "../case-frame";
 import { caseKey, maybe, useBump, useRead, type CaseRead } from "../case-header";
-import { isPostSanction, SOURCE_LABEL, STAGE_TONE, type CaseSource, type Fact } from "../case-rules";
+import { codeLead, isPostSanction, SOURCE_LABEL, STAGE_TONE, type CaseSource, type Fact } from "../case-rules";
 import type { CaseStateResult, StageSummaryProps } from "../case-state";
 import { Card, DegradedNotice, NavLink, Notice, Panel, StatusChip } from "../ui";
 import {
@@ -94,7 +94,7 @@ export function ObligationsCard({ reference, cs }: { reference: string; cs: Case
     <div className="s2d-stage">
       {/* tone override: the stage status tone is the case rules' (STAGE_TONE) */}
       <StatusChip status={stage.status} tone={STAGE_TONE[stage.status]} label={stage.label} />
-      <span className="small">{stage.code && stage.code !== "ATTENTION" ? <b>{stage.code}: </b> : null}{stage.detail}</span>
+      <span className="small">{codeLead(stage.code === "ATTENTION" ? null : stage.code, stage.detail) ? <b>{codeLead(stage.code, stage.detail)}: </b> : null}{stage.detail}</span>
     </div>
   );
 

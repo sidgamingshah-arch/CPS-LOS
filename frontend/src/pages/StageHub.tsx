@@ -15,7 +15,7 @@ import { useApp } from "../app-context";
 import { screenMeta, stageDef, stageTabs, type StageKey } from "../screens";
 import { useCaseFrame } from "../case-frame-context";
 import {
-  READINESS_LABELS, SOURCE_LABEL, STAGE_LABELS, STAGE_OWNER, STAGE_TONE, stageInScope, waitingOnFor,
+  READINESS_LABELS, SOURCE_LABEL, STAGE_LABELS, STAGE_OWNER, STAGE_TONE, codeLead, stageInScope, waitingOnFor,
   type ReadinessKey, type ReadinessRow,
 } from "../case-rules";
 import type { CaseStateResult, StageSummaryProps } from "../case-state";
@@ -182,7 +182,7 @@ function ReadinessRowView({ r, open, onToggle, scoped, waiting }: { r: Readiness
         </summary>
         {scoped ? (
           <div className="stack">
-            <div className="small">{r.code ? <b>{r.code}: </b> : null}{r.reason}</div>
+            <div className="small">{codeLead(r.code, r.reason) ? <b>{codeLead(r.code, r.reason)}: </b> : null}{r.reason}</div>
             <div className="case-kv"><KeyValue keyPrefix={`rd-${r.key}`} items={r.facts.map((f) => [
               f.k,
               <span key={f.k}>{f.v}<span className="muted small"> · {f.source === "rule" ? "rule" : SOURCE_LABEL[f.source]}</span>{f.note ? <span className="muted small"> — {f.note}</span> : null}</span>,

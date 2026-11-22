@@ -592,3 +592,30 @@ runs on both branches. Recording SYSTEM for work a model really did hides a real
 exactly as recording AI invents one. Every provenance fix needs an assertion **per branch**, or it
 closes one direction and opens the other. The certificate case proves the rule: the per-branch
 assertion was written minutes before it failed, and what it caught was the fix shipping beside it.
+
+
+### Closed after `991f959` (known-defects minors round + follow-ups, `2529d0c` / `378796c`)
+
+* **Refute minor 1** (off-ladder authority satisfiable by anyone): routing refuses it (409 `UNKNOWN_AUTHORITY`), `decide()`
+  refuses a pending row carrying one, and the noting / ICR / write-off / amendment rank paths fail closed through
+  `KnownAuthority.require` (pinned in e2e_decisioning 0k and the notings / ICR / collections / amendment suites).
+* **Refute minor 2** (individual `committee:true` tier at quorum 1): `DoaRouter.committeeQuorum` = max(2, declared, default) (e2e_decisioning 0j).
+* **Refute minor 4** (CAD basis for a wildcard security): reported as `WILDCARD`.
+* **Refute minor 6** (SIMULATED marker escaped by U+00A0 / U+200B): origination `SourceMarkers.isSimulated` and the frontend
+  `isSimulatedSource` share one rule (Cf removed, edge whitespace stripped, case-insensitive) — spread confirm, page chip and cells.
+* **Refute minor 7** (no source text vs unreadable): `syntheticCause` NO_SOURCE_TEXT / UNREADABLE_SOURCE_TEXT / LEGACY_TEMPLATE / SOURCE_NOT_STATED.
+* **Refute minor 8** (FinExtract adoption held the connection across the lock read): reads first, then a short write transaction.
+* **Refute minor 10** (legacy doc-intel-v1 values): collapsed under "Legacy extraction (doc-intel-v1) — not evidence".
+* **Refute minor 11** (gateway opened any `/actuator/` path): exact open list on the raw path (e2e_gateway_open_paths).
+* **Refute minor 13** (UBO threshold now vs at classification): `classifiedThreshold` / `classifiedAt` / `classificationBasis`.
+* **Refute minor 14** (modules trusted any container under compose): each module alone on its own internal network with
+  the gateway and its CPS callers (e2e_gateway_module_trust). A second, in-module layer is not built (it needs the callers to
+  send a shared secret).
+* **R3-6** (convergence ignored the requested outcome): 409 `CONVERGENCE_OUTCOME_MISMATCH`. R3-3 / R3-5 re-verified closed by `ba4cdd7`.
+* **Known gap** `DecisionService.initiate` / committee votes held the SQLite connection across HTTP: reads and engine calls run
+  outside any transaction, then one short re-check + write (409 `ROUTING_MOVED` / `DECISION_MOVED`; e2e_decisioning 0l / 0m).
+
+Still open from the minors list: **3** (seeded quorum fillers typed HUMAN — owner call on which identities to declare
+SERVICE), **5** (cold-start posture), **9** (CREDIT_HEAD lane), **12** (DEMO banner on an oidc / ldap property). New owner
+calls recorded by these units: whether Java services should stop publishing host ports under compose, FinExtract
+`demo_mode` in the CPS copy, the reconcile endpoints' role, and whether a CAD release should lift a covenant freeze.

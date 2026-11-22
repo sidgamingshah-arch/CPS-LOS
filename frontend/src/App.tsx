@@ -766,7 +766,9 @@ function InternalApp() {
 
   // Guard: a role-scoped user on a nav screen outside their scope bounces to their landing. Never
   // fires for see-all identities; always-allowed screens (scopeGroup Overview) and non-nav routes
-  // (portal, notfound) are never bounced.
+  // (portal, notfound) are never bounced. It also re-runs on hashSeq: one hash navigation fires popstate AND
+  // hashchange, and the second event re-sets the out-of-scope view in the same batch as the bounce, so `view`
+  // alone never changes and the screen rendered for a viewer whose scope excludes it (sweep S0).
   useEffect(() => {
     if (workspace.seeAll) return;
     const m = screenMeta(view);
@@ -778,7 +780,7 @@ function InternalApp() {
       setFilterState(undefined);
       setFocus(undefined);
     }
-  }, [workspace, view]);
+  }, [workspace, view, hashSeq]);
 
   // ---- navigation mode (contract §2.7): explicit per-actor choice > ROLE_WORKSPACE navMode > lane default
   const navRes = useMemo(() => resolveNavMode(actor, roles, roleWorkspace, actor ? navChoices[actor] : undefined),

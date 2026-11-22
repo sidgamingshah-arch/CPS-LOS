@@ -21,7 +21,7 @@ import type { ReactNode } from "react";
 import { fmt, type LimitReleaseStatus } from "../api";
 import { StageSummaryPlaceholder } from "../case-frame";
 import {
-  CAD_OPEN, isSanctioned, SOURCE_LABEL, STAGE_TONE,
+  CAD_OPEN, codeLead, isSanctioned, SOURCE_LABEL, STAGE_TONE,
   type CaseSource, type DrawdownFact, type Fact, type ReleaseFact,
 } from "../case-rules";
 import type { CaseStateResult, StageSummaryProps } from "../case-state";
@@ -330,7 +330,7 @@ export function SanctionToDrawCard({ cs }: { cs: CaseStateResult }) {
           <div className="s2d-stage">
             {/* tone override: the stage status tone is the case rules' (STAGE_TONE) */}
             <StatusChip status={stage.status} tone={STAGE_TONE[stage.status]} label={stage.label} />
-            <span className="small">{stage.code ? <b>{stage.code}: </b> : null}{stage.detail}</span>
+            <span className="small">{codeLead(stage.code, stage.detail) ? <b>{codeLead(stage.code, stage.detail)}: </b> : null}{stage.detail}</span>
           </div>
         )}
         <div className="s2d">

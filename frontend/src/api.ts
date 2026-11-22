@@ -3729,7 +3729,7 @@ export type CaseViewSectionName =
   | "deal" | "proposal" | "spread" | "rating" | "pricing" | "decision" | "cad" | "limits" | "disbursement"
   | "covenants" | "mer" | "workItems" | "documents" | "analysis" | "proposals" | "commentary" | "pricingExceptions"
   | "schedules" | "collections" | "ratingReviews" | "structure" | "validity" | "scoringApproval" | "perfection"
-  | "cpGates" | "round" | "counterparty";
+  | "cpGates" | "round" | "counterparty" | "capital";
 /** GET /decision/api/case/{ref}: a pure, fail-soft, read-only aggregation (each section NOT_STATED on its own). */
 export type CaseView = {
   applicationRef: string; asOf: string; readOnly: boolean; basis: string;

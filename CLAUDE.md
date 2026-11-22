@@ -200,7 +200,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   release) refuses a non-HUMAN kind with 403 `forbiddenAutonomy` naming it; a name check alone misses an
   identity DECLARED SERVICE with an ordinary dotted name. `GET /<svc>/api/governance/rbac/principal?actor=`.
 - **The CAD checklist resolves by product × security** (CHECKLIST_MASTER keyed per facility product and
-  the securities attached), reported as basis `PRODUCT_SECURITY` / `MIXED` / `LEGACY`. The seeded lists are
+  the securities attached), reported as basis `PRODUCT_SECURITY` / `MIXED` / `LEGACY` / `WILDCARD` (no security fell back to the legacy list, but some facility matched only a wildcard record). The seeded lists are
   illustrative (`illustrative:true`) until the bank's CAD policy supplies the real ones.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
