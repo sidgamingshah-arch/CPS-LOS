@@ -315,6 +315,8 @@ output's provenance comes from the object's own flag via `ProvenanceBadge` / `Go
 (`modelDrafted` true / false), and with no flag the honest third state is **PROVENANCE NOT STATED**.
 Screens and navigation come from the registry in `frontend/src/screens.ts`.
 
+**Case navigator** (`docs/CASE-NAV-PLAN.md`; contract §12.1 / §17): two navigation modes, **By case** (the default for deal workers: My Workspace, five stage hubs `#/stage-*`, a case frame with stage bar, Next action and Case readiness) and **By module** (today's tree, also under All modules) — the stage map is `case-stages.ts`, status / readiness / next action come only from the pure `case-rules.ts` (selftest `npm run case:selftest`), and `case-state.ts` reads the server case view `GET /decision/api/case/{ref}` once, falling back to the per-endpoint reads only when it fails.
+
 The CSS variables are scoped under `:root` in `frontend/src/styles.css`: `--ai`, `--ai-soft`,
 `--human`, `--human-soft`, `--det`, `--det-soft`. Stick to those tokens so the language stays
 coherent.

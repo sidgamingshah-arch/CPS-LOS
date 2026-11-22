@@ -65,8 +65,16 @@
  *       C5 case-sidebar      the sidebar has home + 5 .nav-stage + .nav-all-modules
  *       C6 h1-top            ≥ 1280: with the cards closed the page h1 starts ≤ 380 px (390: P2 covers overflow)
  *       C7 no-writes         zero non-GET requests from the browser during the case pass
- *       C8 cp-unframed       (once per width) #/limits?cp=<another counterparty> is unframed and shows the
- *                            picker plus the mismatch Notice
+ *       C8 cp-unframed       (once per width) #/<cp screen>?cp=<another counterparty> is unframed and shows the
+ *                            picker plus the mismatch Notice. The screen FOLLOWS THE VIEWER'S SCOPE: Limits when
+ *                            the viewer can open it, else the first other stage-mapped counterparty screen they can
+ *                            (Counterparties, Collateral Journey, Source Feeds); none in scope → SKIP with the reason
+ *
+ *   SCOPE (every mode; the sweep follows the signed-in viewer, E2E_ACTOR):
+ *     S0 scope-bounce      a route the viewer's workspace scope excludes (a nav screen their sidebar does not list;
+ *                          hubs are always openable) is not swept as a page: it must BOUNCE (the shell's scope
+ *                          guard replaces it with the landing) and is reported SKIP with the reason. The deal is
+ *                          seeded through Risk Lab when in scope, else through Deal Workspace (always openable).
  *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
  * deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) on the gateway. Writes a JSON report and exits
@@ -191,17 +199,22 @@ const PAGE_READ_POSTS = [
 ];
 const STAGE_STATUSES = new Set(["DONE", "IN_PROGRESS", "BLOCKED", "NOT_STARTED", "CLOSED", "NOT_APPLICABLE", "NOT_STATED", "LOADING"]);
 /** Endpoints only the case state reads (not the DealContextBar's case header), for M2 on book / config / record screens. */
-const CASE_ONLY = (ref) => [`/applications/${ref}/structure`, `/decisions/${ref}/credit-proposal/versions`, `/commentary/applications/${ref}`,
+const CASE_ONLY = (ref) => [`/api/case/${ref}`, `/applications/${ref}/structure`, `/decisions/${ref}/credit-proposal/versions`, `/commentary/applications/${ref}`,
   `/risk/${ref}/pricing/exception`, `/by-application/${ref}/release-status`, `/disbursement/${ref}`, `/covenants/tracking/${ref}`,
   `/mer/${ref}`, `/approval-gates/`, `/cps/gate/${ref}`];
 const DEAL_CTX = new Set(["deal", "record-deal"]);
 const REF_IN_URL = new Set(["deal", "record-deal", "record"]);
 
-async function sampleRef() {
+async function sampleRef(deals) {
   if (process.env.SAMPLE_REF) return process.env.SAMPLE_REF;
-  try { const f = JSON.parse(fs.readFileSync(FIXTURES, "utf8")); if (f.sampleRef) return f.sampleRef; } catch { /* none */ }
-  const r = await gw("GET", "/origination/api/applications");
-  const d = (r.data || []).find((x) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(String(x.status).toUpperCase()));
+  try {
+    const f = JSON.parse(fs.readFileSync(FIXTURES, "utf8"));
+    // A fixtures file from an earlier stack can name a deal this stack does not hold: the frame would read
+    // "Deal … not found" and every deal-dependent check (C2, C8's mismatch Notice) would test nothing.
+    if (f.sampleRef && deals.some((d) => d.reference === f.sampleRef)) return f.sampleRef;
+    if (f.sampleRef) console.log(`WARN  ${FIXTURES} names ${f.sampleRef}, which this stack does not hold — using the first sanctioned deal`);
+  } catch { /* none */ }
+  const d = deals.find((x) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(String(x.status).toUpperCase()));
   if (!d) throw new Error("no sanctioned deal for SAMPLE_REF — run e2e/contract_fixtures.mjs or set SAMPLE_REF");
   return d.reference;
 }
@@ -210,12 +223,12 @@ async function providerIsNone() {
   return r.status === 200 && String(r.data?.provider || "").toLowerCase() === "none";
 }
 
-const SAMPLE = await sampleRef();
+const DEALS = (await gw("GET", "/origination/api/applications")).data || [];
+const SAMPLE = await sampleRef(DEALS);
 const PROVIDER_NONE = await providerIsNone();
-console.log(`ui_contract_sweep: ${NAVS.map((n) => `${n} ${routesFor(n).length}`).join(" + ")} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
+console.log(`ui_contract_sweep: ${NAVS.map((n) => `${n} ${routesFor(n).length}`).join(" + ")} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · actor ${ACTOR} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
 
 /** The sample deal's counterparty and another counterparty (C8). */
-const DEALS = (await gw("GET", "/origination/api/applications")).data || [];
 const SAMPLE_CP = (DEALS.find((d) => d.reference === SAMPLE) || {}).counterpartyRef || null;
 const OTHER_CP = ((await gw("GET", "/counterparty/api/counterparties")).data || []).map((c) => c.reference).find((r) => r && r !== SAMPLE_CP) || null;
 const BASELINE = (() => { try { return JSON.parse(fs.readFileSync(path.join(FRONTEND, "e2e", "fixtures", "nav-baseline.json"), "utf8")); } catch { return null; } })();
@@ -274,9 +287,20 @@ for (const width of WIDTHS) {
   /** Non-GET requests the browser sends to the gateway (C7), per route. */
   const writes = [];
   const gets = [];
+  /** Gateway requests in flight, and a wait until none has been for `quiet` ms (bounded by `max`). */
+  let inflight = 0;
+  let lastActivity = Date.now();
+  page.on("requestfinished", (r) => { if (r.url().startsWith(GW)) { inflight = Math.max(0, inflight - 1); lastActivity = Date.now(); } });
+  page.on("requestfailed", (r) => { if (r.url().startsWith(GW)) { inflight = Math.max(0, inflight - 1); lastActivity = Date.now(); } });
+  const settle = async (quiet = 800, max = 10000) => {
+    const end = Date.now() + max;
+    while (Date.now() < end && (inflight > 0 || Date.now() - lastActivity < quiet)) await page.waitForTimeout(100);
+  };
   page.on("request", (r) => {
     const u = r.url();
     if (!u.startsWith(GW)) return;
+    inflight++;
+    lastActivity = Date.now();
     if (r.method() !== "GET" && r.method() !== "OPTIONS") writes.push({ route: current, m: r.method(), u: u.slice(GW.length) });
     else if (r.method() === "GET") gets.push({ route: current, u: u.slice(GW.length) });
   });
@@ -292,11 +316,24 @@ for (const width of WIDTHS) {
     await login(page, ACTOR, { nav: navMode });
     // The case pass measures the frame as a phone user first gets it and C6 needs the cards closed.
     if (navMode === "case") await page.evaluate(() => { try { localStorage.setItem("helix.case.cards", "closed"); } catch { /* none */ } });
+    // The viewer's workspace scope, as the shell itself states it: every nav screen the sidebar lists passes
+    // canOpen (the module tree is rendered — collapsed — in case mode too); hubs are always openable.
+    await page.waitForSelector(".sidebar a.nav-item[data-view]", { timeout: 15000 }).catch(() => {});
+    const scopeViews = new Set(await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".sidebar a.nav-item[data-view]")).map((a) => a.getAttribute("data-view"))));
+    if (!scopeViews.size) console.log(`WARN  ${width}  ${navMode}: the sidebar lists no screen — scope not read, every route is swept`);
+    const inScope = (key) => !scopeViews.size || ST.isHubKey(key) || !SCREEN[key]?.nav || scopeViews.has(key);
     // Seed the active deal once through a deep link; every later deal-scoped route is opened WITHOUT
-    // the ref, so the sweep proves the shell carries the deal across modules (contract §2.8).
-    await page.goto(`${BASE}/#/risklab/${SAMPLE}`, { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() => document.querySelector(".crumb-screen")?.textContent?.trim() === "Risk Lab", null, { timeout: 15000 });
+    // the ref, so the sweep proves the shell carries the deal across modules (contract §2.8). Risk Lab when
+    // the viewer can open it, else Deal Workspace (scope Overview: every viewer can).
+    const seed = inScope("risklab") ? "risklab" : "workspace";
+    await page.goto(`${BASE}/#/${seed}/${SAMPLE}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction((label) => document.querySelector(".crumb-screen")?.textContent?.trim() === label, SCREEN[seed].label, { timeout: 15000 });
+    // Let the seed screen's own reads finish (Deal Workspace issues deal reads of its own), so none lands in
+    // the first route's window and reads as that route's (M2).
+    await settle();
     writes.length = 0;   // the sign-in POST is not part of the pass
+    gets.length = 0;
 
     for (const key of NAV_ROUTES) {
       const s = SCREEN[key];
@@ -306,6 +343,21 @@ for (const width of WIDTHS) {
       const getsBefore = gets.length;
       const checks = [];
       const add = (id, owner, pass, detail = "") => checks.push({ id, owner, pass: !!pass, detail });
+      if (!inScope(key)) {
+        // S0: outside the viewer's workspace scope. Not swept as a page (it never renders for them) — it must
+        // bounce: the shell's scope guard replaces it with the landing (App.tsx, the bounce guard).
+        let landed = null;
+        try {
+          await page.goto(`${BASE}/#/${key}`, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(1500);
+          landed = await page.evaluate(() => document.querySelector(".content")?.getAttribute("data-view") ?? null);
+        } catch (e) { landed = `error: ${String(e?.message || e).slice(0, 120)}`; }
+        const why = `outside ${ACTOR}'s workspace scope (the sidebar does not list it)`;
+        add("S0 scope-bounce", "foundation", !!landed && landed !== key && !String(landed).startsWith("error"), `${why}: landed on ${landed}`);
+        results.push({ route: key, width, nav: navMode, skipped: why, checks });
+        console.log(`${checks[0].pass ? "SKIP" : "FAIL"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${key.padEnd(22)} ${why}${checks[0].pass ? ` — bounced to ${landed}` : ` — S0 did not bounce: ${landed}`}`);
+        continue;
+      }
       try {
         await page.goto(`${BASE}/#/${key}`, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(({ key, label }) =>
@@ -654,29 +706,45 @@ for (const width of WIDTHS) {
       console.log(`${failed.length ? "FAIL" : "PASS"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${key.padEnd(22)} ${fF ? `foundation:${fF} ` : ""}${pF ? `page:${pF} ` : ""}${failed.map((c) => c.id.split(" ")[0]).join(",")}`);
     }
 
-    // C8 — once per width, LAST (it leaves an explicit counterparty behind): another counterparty on Limits
-    // renders unframed with today's picker and the mismatch Notice (contract §2.3).
+    // C8 — once per width, LAST (it leaves an explicit counterparty behind): another counterparty on a
+    // counterparty screen renders unframed with today's picker and the mismatch Notice (contract §2.3). The
+    // screen follows the viewer's scope: Limits when they can open it (the plan's route), else the first other
+    // stage-mapped counterparty screen they can; none → SKIP with the reason (never a timeout on a bounce).
     if (navMode === "case" && OTHER_CP) {
       const checks = [];
-      current = "limits?cp";
-      try {
-        await page.goto(`${BASE}/#/limits?cp=${encodeURIComponent(OTHER_CP)}`, { waitUntil: "domcontentloaded" });
-        await page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "limits", null, { timeout: 15000 });
-        await page.waitForTimeout(1800);
-        const c8 = await page.evaluate(() => {
-          const content = document.querySelector(".content");
-          return {
-            framed: !!content?.querySelector(".case-frame"),
-            picker: !!content?.querySelector(".cp-bar .deal-bar-picker"),
-            mismatch: Array.from(content?.querySelectorAll(".cp-bar .notice") ?? []).some((n) => /Active deal/.test(n.textContent || "")),
-          };
-        });
-        checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: !c8.framed && c8.picker && c8.mismatch, detail: JSON.stringify(c8) });
-      } catch (e) {
-        checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: false, detail: String(e?.message || e).slice(0, 200) });
+      const cpScreens = REG.filter((s) => s.context === "counterparty" && ST.isStageKey(ST.journeyOf(s.key))).map((s) => s.key)
+        .sort((a, b) => (a === "limits" ? -1 : b === "limits" ? 1 : 0));
+      const c8key = cpScreens.find((k) => inScope(k)) ?? null;
+      const label = `${c8key ?? "limits"}?cp=<other>`;
+      current = `${c8key ?? "limits"}?cp`;
+      if (!c8key) {
+        const why = `SKIP: no counterparty screen (${cpScreens.join(", ")}) is in ${ACTOR}'s workspace scope`;
+        checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: true, skip: true, detail: why });
+        results.push({ route: label, width, nav: navMode, skipped: why, checks });
+        console.log(`SKIP  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${label.padEnd(22)} ${why}`);
+      } else {
+        try {
+          await page.goto(`${BASE}/#/${c8key}?cp=${encodeURIComponent(OTHER_CP)}`, { waitUntil: "domcontentloaded" });
+          await page.waitForFunction((k) => document.querySelector(".content")?.getAttribute("data-view") === k, c8key, { timeout: 15000 });
+          // the bar and its Notice settle once the counterparty list and the deal row answer
+          await page.waitForFunction(() => !!document.querySelector(".content .cp-bar"), null, { timeout: 8000 }).catch(() => {});
+          await page.waitForTimeout(1800);
+          const c8 = await page.evaluate((k) => {
+            const content = document.querySelector(".content");
+            return {
+              screen: k, view: content?.getAttribute("data-view") ?? null,
+              framed: !!content?.querySelector(".case-frame"),
+              picker: !!content?.querySelector(".cp-bar .deal-bar-picker"),
+              mismatch: Array.from(content?.querySelectorAll(".cp-bar .notice") ?? []).some((n) => /Active deal/.test(n.textContent || "")),
+            };
+          }, c8key);
+          checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: c8.view === c8key && !c8.framed && c8.picker && c8.mismatch, detail: JSON.stringify(c8) });
+        } catch (e) {
+          checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: false, detail: `${c8key}: ${String(e?.message || e).slice(0, 200)}` });
+        }
+        results.push({ route: label, width, nav: navMode, checks });
+        console.log(`${checks[0].pass ? "PASS" : "FAIL"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${label.padEnd(22)} ${checks[0].pass ? "" : checks[0].detail}`);
       }
-      results.push({ route: "limits?cp=<other>", width, nav: navMode, checks });
-      console.log(`${checks[0].pass ? "PASS" : "FAIL"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${"limits?cp=<other>".padEnd(22)} ${checks[0].pass ? "" : checks[0].detail}`);
     }
   } finally {
     await browser.close();
@@ -690,7 +758,9 @@ const byId = {};
 for (const c of fail) byId[c.id] = (byId[c.id] || 0) + 1;
 const foundationFails = fail.filter((c) => c.owner === "foundation");
 const summary = {
-  base: BASE, gateway: GW, sample: SAMPLE, providerNone: PROVIDER_NONE, widths: WIDTHS, routes: ROUTES.length, navs: NAVS,
+  base: BASE, gateway: GW, sample: SAMPLE, actor: ACTOR, providerNone: PROVIDER_NONE, widths: WIDTHS, routes: ROUTES.length, navs: NAVS,
+  // routes outside the viewer's scope (S0 asserted the bounce) and checks with nothing to assert (C8 with no cp screen in scope)
+  skipped: results.filter((r) => r.skipped).map((r) => `${r.nav} ${r.width} ${r.route}`),
   assertions: all.length, failed: fail.length, foundationFailed: foundationFails.length,
   pageFailed: fail.length - foundationFails.length, failuresById: byId,
 };

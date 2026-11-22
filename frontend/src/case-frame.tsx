@@ -29,7 +29,7 @@ import {
   useCaseTasks, validityText,
 } from "./case-header";
 import {
-  SOURCE_LABEL, STAGE_LABELS, STAGE_TONE, stageInScope, waitingOnFor, type StageState,
+  SOURCE_LABEL, STAGE_LABELS, STAGE_TONE, codeLead, stageInScope, waitingOnFor, type StageState,
 } from "./case-rules";
 import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
@@ -225,7 +225,15 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
   return (
     <details className="case-cards" open={open}
       onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; setOpen(o); lsSet(CARDS_KEY, o ? "open" : "closed"); }}>
-      <summary>Case facts</summary>
+      <summary>
+        Case facts
+        {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
+            "Derived from" line names the path either way; the one-read path adds nothing here). It rides on the
+            cards' summary line, which has the room, so the frame grows no line (C6). */}
+        {cs && cs.source.via === "FAN_OUT" && (
+          <span className="case-source muted" data-case-source="FAN_OUT" title={cs.source.reason}>{" · read per endpoint (fallback)"}</span>
+        )}
+      </summary>
       <div className="case-facts" data-case-facts={reference}>
         <div className="case-card">
           <div className="case-card-k">Existing → proposed</div>
@@ -464,7 +472,8 @@ export function StageSummaryPlaceholder({ stage, cs, inScope }: { stage: StageKe
           {/* tone override: the stage status tone is the case rules' (STAGE_TONE) */}
           <StatusChip status={s.status} tone={STAGE_TONE[s.status]} label={s.label} />
         </div>
-        <div className="small">{s.code ? <b>{s.code}: </b> : null}{s.detail}</div>
+        {/* codeLead: the code leads the detail only when the detail does not already quote it (never "X: … — X: …") */}
+        <div className="small">{codeLead(s.code, s.detail) ? <b>{codeLead(s.code, s.detail)}: </b> : null}{s.detail}</div>
         <div className="small muted">Derived from: {cs.state.derivedFrom.filter((x) => x.stage === stage).map((x) => x.text).join(" · ") || "the records named above"}</div>
       </div>
     </Card>
