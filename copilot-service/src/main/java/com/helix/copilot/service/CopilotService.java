@@ -595,9 +595,19 @@ public class CopilotService {
                         num(dbl(s, "exposureCount")), mix.describe(num(dbl(s, "exposureCount"))));
         if (conc != null) {
             List<?> breaches = (List<?>) conc.get("breaches");
-            text += breaches != null && !breaches.isEmpty()
-                    ? " Concentration breaches: " + String.join("; ", breaches.stream().map(Object::toString).toList()) + "."
-                    : " No concentration limit breaches.";
+            if (breaches == null || breaches.isEmpty()) {
+                text += " No concentration limit breaches.";
+            } else if ("INR".equals(mix.single())) {
+                // portfolio-service prints its breach amounts as rupees: true only for an all-INR book.
+                text += " Concentration breaches: " + String.join("; ", breaches.stream().map(Object::toString).toList()) + ".";
+            } else {
+                // Its breach lines print every sum as rupees, and in a mixed book each sum adds currencies
+                // without FX conversion: the breached names are quoted, their amounts are not.
+                text += " Concentration breaches (%d): %s. Their amounts are not quoted: %s.".formatted(breaches.size(),
+                        breachNames(breaches, 8), mix.single() != null
+                                ? "portfolio-service prints them as rupees although every exposure is in " + mix.single()
+                                : "portfolio-service adds EAD across currencies without FX conversion and prints the sums as rupees");
+            }
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary", "totalEad,totalRwa,totalReportedProvision"),
@@ -660,9 +670,19 @@ public class CopilotService {
         String text = "Whole-book concentration (%s, %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
                 str(c, "jurisdiction"), total, num(dbl(c, "dimensionCount")),
                 num(dbl(c, "totalBreaches")), top.isEmpty() ? "—" : top);
-        text += breaches != null && !breaches.isEmpty()
-                ? " Breaches: " + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + "."
-                : " No dimension breaches.";
+        if (mix.single() == null) {
+            // Every share, HHI and breach amount is measured on that unconverted sum.
+            text += " Shares and HHI are portfolio-service's own, measured on EAD added across currencies without FX "
+                    + "conversion.";
+        }
+        if (breaches == null || breaches.isEmpty()) {
+            text += " No dimension breaches.";
+        } else if (mix.single() != null) {
+            text += " Breaches (amounts in %s): ".formatted(mix.single())
+                    + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + ".";
+        } else {
+            text += " Breaches (amounts not quoted, as they add currencies): " + breachNames(breaches, 6) + ".";
+        }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/concentration/multi", "dimensions,hhi,breaches"),
                 new Citation("portfolio-service", "/api/portfolio/exposures", "currency,ead")));
@@ -772,6 +792,37 @@ public class CopilotService {
     private static String keys(Object mapObj) {
         if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
         return m.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
+    }
+
+    /** portfolio-service's single-dimension breach line: {@code "Sector limit breached: X at ₹1 Cr vs limit ₹2 Cr"}. */
+    private static final Pattern BREACH_LIMIT = Pattern.compile("^(.+?) limit breached: (.+) at .+ vs limit .+$");
+    /** Its multi-dimension breach line: {@code "SINGLE_NAME: X at 9000000000 exceeds limit 7500000000 (15% of basis)"}. */
+    private static final Pattern BREACH_MULTI = Pattern.compile("^([^:]+): (.+) at [\\d.,]+ exceeds limit [\\d.,]+ \\(.*\\)$");
+    /** Its multi-dimension warning line: {@code "SINGLE_NAME: X at 91% of limit — WARNING band (approaching 15% cap)"}. */
+    private static final Pattern BREACH_WARN = Pattern.compile("^([^:]+): (.+) at [\\d.,]+% of limit — WARNING band.*$");
+
+    /**
+     * The breached names without their amounts — {@code "Single-name Titan Mega Corp; SECTOR MANUFACTURING (warning
+     * band)"} — for a book whose breach amounts portfolio-service measures on EAD added across currencies (and prints
+     * as rupees). A line of any other shape is not quoted (it may carry such an amount); it is counted instead.
+     */
+    private static String breachNames(List<?> breaches, int n) {
+        List<String> names = new ArrayList<>();
+        int other = 0;
+        for (Object b : breaches) {
+            String s = String.valueOf(b);
+            Matcher m = BREACH_LIMIT.matcher(s);
+            String name = null;
+            if (m.matches()) name = m.group(1) + " " + m.group(2);
+            else if ((m = BREACH_MULTI.matcher(s)).matches()) name = m.group(1) + " " + m.group(2);
+            else if ((m = BREACH_WARN.matcher(s)).matches()) name = m.group(1) + " " + m.group(2) + " (warning band)";
+            if (name == null) other++;
+            else names.add(name);
+        }
+        String shown = names.stream().limit(n).collect(Collectors.joining("; "));
+        int more = Math.max(0, names.size() - n) + other;
+        if (shown.isEmpty()) return more + " breach line(s) of a shape not quoted";
+        return more == 0 ? shown : shown + "; and " + more + " more";
     }
 
     private Composed covenantBreachList() {
