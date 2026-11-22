@@ -504,9 +504,12 @@ public class LimitService {
     /**
      * May this actor release limits at all? The role set is {@link ProtectedAction#LIMIT_RELEASE} as the
      * ACTION_ROLE catalogue resolves it ({@code ActorDirectory.allowedRolesFor}: a non-empty ACTION_ROLE
-     * override, else the enum — the same rule every other ProtectedAction follows). Two gates sit above it
-     * that no override can relax: an outage is refused whatever the posture, and an AI_AGENT holder is
-     * refused whatever its other roles.
+     * override, else the enum — the same rule every other ProtectedAction follows). Three gates sit above it
+     * that no override can relax: an outage is refused whatever the posture, an AI_AGENT holder is refused
+     * whatever its other roles, and an identity whose ACTOR_ROLE record DECLARES {@code principalKind}
+     * SERVICE or AI_AGENT ({@code ActorDirectory#principalKind}, P0-3c) is refused whatever its name looks
+     * like and whatever roles it holds — a release is a person's act, and a role grant does not make a
+     * service integration a person.
      */
     private void requireReleaser(String actor) {
         Set<String> held = roles.rolesFor(actor);        // FAIL-CLOSED posture: 403 on a directory outage
@@ -516,9 +519,25 @@ public class LimitService {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' cannot be authorised to release limits — "
                     + "the ACTOR_ROLE directory is unavailable, and a limit is never released on an outage");
         }
-        if (held.contains("AI_AGENT")) {
+        if (held.contains(com.helix.common.actor.PrincipalKind.AI_AGENT_ROLE)) {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds the AI_AGENT role — an AI agent "
                     + "cannot release a limit for utilisation");
+        }
+        // The DECLARED kind (the role check above already refused an AI_AGENT holder, so a non-human kind
+        // here is the record's own payload.principalKind). null = the directory could not say: refused, as
+        // an outage is.
+        com.helix.common.actor.PrincipalKind kind = roles.principalKind(actor);
+        if (kind == null) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' cannot be authorised to release limits — "
+                    + "its principal kind cannot be read from the ACTOR_ROLE directory, and a limit is never "
+                    + "released on an outage");
+        }
+        if (!kind.isHuman()) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' is declared principalKind " + kind.name()
+                    + " in the ACTOR_ROLE master — " + (kind == com.helix.common.actor.PrincipalKind.SERVICE
+                    ? "a service integration, not a named human, whatever its name looks like or roles it holds"
+                    : "an AI agent, whatever roles it holds")
+                    + "; releasing a SANCTIONED limit for utilisation must be a person");
         }
         Set<String> permitted = roles.allowedRolesFor(ProtectedAction.LIMIT_RELEASE);
         if (held.stream().noneMatch(permitted::contains)) {

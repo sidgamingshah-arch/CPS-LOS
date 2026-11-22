@@ -25,6 +25,8 @@ Asserted:
        - utilisation of a SANCTIONED line is 409 SANCTIONED_NOT_RELEASED, and no ledger row;
        - an unfreeze is not a release: per-node unfreeze is 409, an application unfreeze moves 0;
        - the release refuses no actor (400) and a system principal (403 forbiddenAutonomy);
+       - P0-3c: an identity whose ACTOR_ROLE record DECLARES principalKind SERVICE (or AI_AGENT) holding
+         CAD_OPS is refused 403 naming the declared kind (the old gate read only the name and the role);
        - a named human releases every node to ACTIVE (releasedBy recorded, audit.human);
        - the replay is idempotent (0 moved), then utilisation books normally.
        - EOD revalues a SANCTIONED foreign-currency node (old code skipped every non-ACTIVE node).
@@ -498,6 +500,53 @@ try:
           len(ar_lr) >= 1 and all(set((r.get("payload") or {}).get("roles") or []) == {"CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"}
                                   for r in ar_lr)
           and lr.get("source") == "ACTION_ROLE_MASTER", f"{st} {ar_lr} {lr.get('source')}")
+
+    # P0-3c: the release authority refused a non-human only by the NAME rule and the AI_AGENT role. An
+    # identity whose ACTOR_ROLE record DECLARES principalKind SERVICE (an integration with an ordinary
+    # dotted name) and holds CAD_OPS passed both, so the old gate released every node for it. Now
+    # ActorDirectory.principalKind is read and a declared SERVICE / AI_AGENT is 403 naming the kind.
+    def actor_role(key, payload):
+        st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "payload": payload},
+                       actor="config.admin")
+        rec = must(st, rec, f"C: submit ACTOR_ROLE/{key}")
+        must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+             f"C: approve ACTOR_ROLE/{key}")
+
+    def rbac_flush():
+        st_l, _ = call("POST", "/limits/api/governance/rbac/cache/invalidate")
+        st_d, _ = call("POST", "/decision/api/governance/rbac/cache/invalidate")
+        if st_l != 200 or st_d != 200:
+            time.sleep(6)   # the ACTOR_ROLE snapshot's TTL (helix.rbac.cache-ttl-seconds, 5s)
+
+    svc_rel, ai_decl_rel = f"recon.feed.releaser.{SUFFIX}", f"cad.agent.releaser.{SUFFIX}"
+    actor_role(svc_rel, {"displayName": "Release feed probe", "roles": ["CAD_OPS"], "principalKind": "SERVICE"})
+    actor_role(ai_decl_rel, {"displayName": "Release agent probe", "roles": ["CAD_OPS"],
+                             "principalKind": "AI_AGENT"})
+    rbac_flush()
+    try:
+        st, kd = call("GET", f"/limits/api/governance/rbac/principal?actor={svc_rel}")
+        check("C: non-vacuity — limit-service's directory reads the probe as declared SERVICE, holding CAD_OPS",
+              st == 200 and (kd or {}).get("principalKind") == "SERVICE"
+              and "CAD_OPS" in ((kd or {}).get("roles") or []), f"{st} {kd}")
+        st, r403s = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "feed"},
+                         actor=svc_rel)
+        check("C: P0-3c: an identity DECLARED principalKind SERVICE holding CAD_OPS cannot release (403 naming"
+              " the declared kind; the old gate checked only the name and the AI_AGENT role, and released)",
+              st == 403 and "principalKind SERVICE" in json.dumps(r403s), f"{st} {r403s}")
+        st, r403a = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "agent"},
+                         actor=ai_decl_rel)
+        check("C: P0-3c: ...nor one DECLARED principalKind AI_AGENT that does not hold the AI_AGENT role (403"
+              " naming the declared kind)",
+              st == 403 and "principalKind AI_AGENT" in json.dumps(r403a), f"{st} {r403a}")
+    finally:
+        # Hygiene: the probes keep no CAD_OPS once they have served (new, approved revisions of their records).
+        for key in (svc_rel, ai_decl_rel):
+            st, rev = call("POST", "/config/api/masters/ACTOR_ROLE",
+                           {"recordKey": key, "payload": {"displayName": "Release probe (retired)", "roles": []}},
+                           actor="config.admin")
+            if st == 200 and isinstance(rev, dict) and rev.get("id"):
+                call("POST", f"/config/api/masters/records/{rev['id']}/approve", actor="config.checker")
+        rbac_flush()
     check("C: ...and no refusal moved a node", all(n.get("status") == "SANCTIONED" for n in nodes_of(B_REF)))
 
     st, rel = call("POST", f"/limits/api/limits/by-application/{B_REF}/release", {"reason": "CAD release"},
