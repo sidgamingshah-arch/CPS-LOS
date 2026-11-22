@@ -40,12 +40,22 @@ public final class CaseViewDtos {
      * The whole case view. Each section is independently fail-soft: an upstream that is down, or that does
      * not know the deal, makes ITS section NOT_STATED with the reason, and every other section still reads.
      *
+     * <p>Sections: the deal and its proposed structure ({@code deal}, {@code proposal}); appraisal
+     * ({@code documents}, {@code spread}, {@code analysis}, {@code rating}, {@code pricing},
+     * {@code pricingExceptions}); review and sanction ({@code proposals}, {@code commentary},
+     * {@code decision}); documentation and release ({@code cad}, {@code limits}, {@code disbursement});
+     * monitoring ({@code covenants}, {@code schedules}, {@code mer}, {@code collections},
+     * {@code ratingReviews}); and the open {@code workItems}.</p>
+     *
      * @param notStatedSections the names of the sections that read NOT_STATED (empty when every read answered)
      */
     public record CaseView(String applicationRef, String asOf, boolean readOnly, String basis,
                            CaseSection deal, CaseSection proposal, CaseSection spread, CaseSection rating,
                            CaseSection pricing, CaseSection decision, CaseSection cad, CaseSection limits,
                            CaseSection disbursement, CaseSection covenants, CaseSection mer,
-                           CaseSection workItems, List<String> notStatedSections) {
+                           CaseSection workItems, CaseSection documents, CaseSection analysis,
+                           CaseSection proposals, CaseSection commentary, CaseSection pricingExceptions,
+                           CaseSection schedules, CaseSection collections, CaseSection ratingReviews,
+                           List<String> notStatedSections) {
     }
 }

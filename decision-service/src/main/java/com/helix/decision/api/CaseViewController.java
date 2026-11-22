@@ -10,7 +10,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * The case view: ONE read of what the case-led navigator needs about a deal (docs/CASE-NAV-PLAN.md §5.2,
  * §13) — deal, proposed total, spread, rating + pins, pricing of record, decision (latest + approving
- * decision of record), CAD, limit release posture, drawdowns, covenants, MER and open work items.
+ * decision of record), CAD, limit release posture, drawdowns, covenants, MER and open work items; and the
+ * rest of §5.2's reads: documents, spread analysis (SIMULATED lines), proposal versions, commentary,
+ * pricing exceptions, covenant schedules, collections and rating reviews.
  *
  * <p>Through the gateway: {@code GET /decision/api/case/{ref}}. A pure aggregation of existing reads, each
  * section naming its sources and stating a failed read as NOT_STATED with the reason (never a 5xx for one

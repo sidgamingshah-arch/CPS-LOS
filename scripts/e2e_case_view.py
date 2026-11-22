@@ -7,17 +7,19 @@ fan-out. Plus the CAD-cases-by-application read it needed (GET /decision/api/cad
 THE CONTRACT this suite pins, each assertion failing on the old code (the endpoint is absent: 404 —
 section 0 stops the run there, before any fixture is written):
 
-  1. SHAPE: twelve sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
-     covenants, mer, workItems), each {state OK|NONE|NOT_STATED, sources, reason, facts, notStated};
-     readOnly true; notStatedSections names exactly the NOT_STATED ones.
+  1. SHAPE: twenty sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
+     covenants, mer, workItems — and the rest of CASE-NAV-PLAN §5.2's reads: documents, analysis, proposals,
+     commentary, pricingExceptions, schedules, collections, ratingReviews), each {state OK|NONE|NOT_STATED,
+     sources, reason, facts, notStated}; readOnly true; notStatedSections names exactly the NOT_STATED ones.
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
      a 4.0E7 that came back 40000000 would differ), and every source path is a real, readable GET.
   3. NEVER INVENTS: a NOT_STATED or NONE section carries facts = null and a reason, never a 0 / false; a
      fact no existing read carries (the structure lock) is null and listed in notStated; an absent upstream
      field is null and listed, never defaulted.
-  4. FAIL-SOFT, PER SECTION: an unknown ref is a 200 whose deal / proposal / spread read NOT_STATED quoting
-     origination's own 404 reason, while risk / limits / work items / the local reads still answer; a
+  4. FAIL-SOFT, PER SECTION: an unknown ref is a 200 whose origination sections (deal / proposal / spread /
+     documents / analysis) read NOT_STATED quoting origination's own 404 reason, while risk / limits / work
+     items / the local reads still answer; a
      PRIVATE decision-service (OS-assigned port, empty data dir) whose limit-service and workflow-service
      are a released port (connection refused) answers 200 with exactly limits + workItems NOT_STATED, each
      reason naming its service, and the origination / risk sections still equal to their live endpoints.
@@ -30,7 +32,8 @@ section 0 stops the run there, before any fixture is written):
 Fixtures (fresh, suffixed): deal A rated + confirmed + priced, routed, DECIDED APPROVE, a covenant before
 and one after the sanction, limit tree built, CAD opened / complied / COMPLETED (asserted) and then
 LIMIT_RELEASED (asserted); deal B rated, routed, PENDING_APPROVAL (its open approval row's ownerRole is the
-decision's requiredAuthority); an unknown ref; and a sweep of up to six live book deals (pending decisions,
+decision's requiredAuthority); deal C whose every spread line is SIMULATED (origination refuses its confirm
+409 SIMULATED_SPREAD; the view counts every line as simulated); an unknown ref; and a sweep of up to six live book deals (pending decisions,
 released CAD cases, MER items), so MER open items and drawdowns are compared where the book has them.
 """
 import json
@@ -52,7 +55,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUF = str(int(time.time() * 1000))[-7:]
 PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
-            "covenants", "mer", "workItems"]
+            "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
+            "pricingExceptions", "schedules", "collections", "ratingReviews"]
+# The sections origination answers: an unknown ref is origination's own 404 in each of them.
+ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis"]
+CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
+COLLECTIONS_OPEN = {"OPEN", "RESTRUCTURED", "LEGAL"}
 STATES = {"OK", "NONE", "NOT_STATED"}
 APPROVING = {"APPROVE", "CONDITIONAL_APPROVE"}
 CAD_DONE = {"COMPLETED", "LIMIT_RELEASED"}
@@ -62,7 +70,8 @@ TASK_OPEN = {"OPEN", "ASSIGNED"}
 # present and non-empty, then set aside before the facts are compared with the oracle.
 BASIS_KEYS = {"proposal": ["mainLineFacilityCountBasis"], "spread": ["basis"],
               "decision": ["approvingOfRecordBasis"], "covenants": ["afterSanctionBasis"],
-              "mer": ["openBasis"], "workItems": ["openBasis"]}
+              "mer": ["openBasis"], "workItems": ["openBasis"], "analysis": ["simulatedBasis"],
+              "pricingExceptions": ["pendingBasis"], "collections": ["openBasis"]}
 CAD_LATEST_BASIS = ["completedBasis", "checklistBasis"]
 
 
@@ -335,10 +344,7 @@ def exp_disbursement(ref):
     st, rows = call("GET", f"/decision/api/disbursement/{q(ref)}")
     if st != 200:
         return "NOT_STATED", None, "disbursement", []
-    by = {}
-    for d in rows:
-        k = d.get("status") or "NOT_STATED"
-        by[k] = by.get(k, 0) + 1
+    by = count_by(rows, "status")
     latest = None
     if rows:
         latest = {k: rows[0].get(k) for k in ["id", "facilityRef", "drawdownNo", "status", "amount", "currency",
@@ -410,10 +416,106 @@ def exp_work_items(ref):
     return "OK", {"total": len(rows), "openCount": len(open_rows), "openItems": open_rows}, None, notes
 
 
+def count_by(rows, field):
+    out = {}
+    for r in rows:
+        v = r.get(field) if isinstance(r, dict) else None
+        k = "NOT_STATED" if v is None else (v if isinstance(v, str) else json.dumps(v))
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+def count_true(rows, field, notes):
+    yes = len([r for r in rows if r.get(field) is True])
+    unstated = len([r for r in rows if not isinstance(r.get(field), bool)])
+    if unstated:
+        notes.append(f"{field}: {unstated} row(s) of the source read do not state it")
+    return yes
+
+
+def exp_documents(ref):
+    st, rows = call("GET", f"/origination/api/applications/{q(ref)}/documents")
+    if st != 200:
+        return gap_from(st, rows, "origination-service")
+    notes = []
+    facts = {"total": len(rows), "verified": count_true(rows, "verified", notes),
+             "needsReview": count_true(rows, "needsReview", notes), "byClassifiedType": count_by(rows, "classifiedType")}
+    return "OK", facts, None, notes
+
+
+def exp_analysis(ref):
+    st, a = call("GET", f"/origination/api/applications/{q(ref)}/analysis")
+    if st != 200:
+        return gap_from(st, a, "origination-service")
+    periods = a.get("periods")
+    if not isinstance(periods, list):
+        return "NOT_STATED", None, "no periods list", []
+    lines = [l for p in periods for l in (p.get("lines") or [])]
+    simulated = [l for l in lines if isinstance(l.get("sourceDocument"), str)
+                 and l["sourceDocument"].strip().upper() == "SIMULATED"]
+    notes = []
+    facts = pick(a, ["spreadConfirmed"], "", notes)
+    facts.update({"periodCount": len(periods), "lineCount": len(lines), "simulatedLineCount": len(simulated)})
+    return "OK", facts, None, notes
+
+
+def exp_proposals(ref):
+    st, rows = call("GET", f"/decision/api/decisions/{q(ref)}/credit-proposal/versions")
+    if st != 200:
+        return "NOT_STATED", None, "proposals", []
+    latest = max(rows, key=lambda p: p.get("version") or 0) if rows else None
+    return "OK", {"versionCount": len(rows), "latest": None if latest is None else {
+        k: latest.get(k) for k in ["id", "version", "format", "llmDrafted", "generatedBy", "generatedAt"]}}, None, []
+
+
+def exp_commentary(ref):
+    st, rows = call("GET", f"/decision/api/commentary/applications/{q(ref)}")
+    if st != 200:
+        return "NOT_STATED", None, "commentary", []
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
+
+
+CONCESSION_FIELDS = ["id", "status", "requiredAuthority", "requiredLevels", "proposedBy", "approverL1", "createdAt"]
+
+
+def exp_pricing_exceptions(ref):
+    st, rows = call("GET", f"/risk/api/risk/{q(ref)}/pricing/exception")
+    if st != 200:
+        return gap_from(st, rows, "risk-service")
+    notes = []
+    pending = [pick(p, CONCESSION_FIELDS, "pending[].", notes) for p in rows if p.get("status") in CONCESSION_PENDING]
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status"), "pendingCount": len(pending),
+                  "pending": pending}, None, notes
+
+
+def exp_schedules(ref):
+    st, rows = call("GET", f"/decision/api/covenants/tracking/{q(ref)}")
+    if st != 200:
+        return "NOT_STATED", None, "schedules", []
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
+
+
+def exp_collections(ref):
+    st, rows = call("GET", f"/decision/api/collections?reference={q(ref)}")
+    if st != 200:
+        return "NOT_STATED", None, "collections", []
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status"),
+                  "openCount": len([c for c in rows if c.get("status") in COLLECTIONS_OPEN])}, None, []
+
+
+def exp_rating_reviews(ref):
+    st, rows = call("GET", f"/risk/api/rating-review?reference={q(ref)}")
+    if st != 200:
+        return gap_from(st, rows, "risk-service")
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
+
+
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,
           "pricing": exp_pricing, "decision": exp_decision, "cad": exp_cad, "limits": exp_limits,
           "disbursement": exp_disbursement, "covenants": exp_covenants, "mer": exp_mer,
-          "workItems": exp_work_items}
+          "workItems": exp_work_items, "documents": exp_documents, "analysis": exp_analysis,
+          "proposals": exp_proposals, "commentary": exp_commentary, "pricingExceptions": exp_pricing_exceptions,
+          "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews}
 
 
 def comparable(name, facts):
@@ -538,9 +640,9 @@ def sources_readable(cv):
 
 # ------------------------------------------------------------------------------------------ fixtures
 
-def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
+def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo, src=None):
     def line(v):
-        return {"value": v, "sourceDocument": f"case_view_{SUF}.pdf", "sourcePage": "P12",
+        return {"value": v, "sourceDocument": src or f"case_view_{SUF}.pdf", "sourcePage": "P12",
                 "coordinates": "tbl1", "confidence": 0.97}
     return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
         "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex), "DEPRECIATION": line(dep),
@@ -549,8 +651,9 @@ def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd,
         "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
 
 
-def new_deal(tag, amount):
-    """counterparty -> application -> spread -> confirm (the smoke's healthy financials)."""
+def new_deal(tag, amount, src=None, confirm=True):
+    """counterparty -> application -> spread -> confirm (the smoke's healthy financials). With src, every
+    spread line names that sourceDocument; confirm=False leaves the spread unconfirmed."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Case View {tag} {SUF} Ltd", "legalForm": "PUBLIC_LTD",
         "registrationNo": f"CV{tag}{SUF}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
@@ -566,11 +669,12 @@ def new_deal(tag, amount):
     ref = app["reference"]
     must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9,
-               0.2e9, 2.8e9, 0.7e9),
+               0.2e9, 2.8e9, 0.7e9, src=src),
         period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9,
-               1.25e9, 0.2e9, 2.5e9, 0.6e9)]}, actor="analyst.user")[:2], f"spread {tag}")
-    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2],
-         f"spread confirm {tag}")
+               1.25e9, 0.2e9, 2.5e9, 0.6e9, src=src)]}, actor="analyst.user")[:2], f"spread {tag}")
+    if confirm:
+        must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2],
+             f"spread confirm {tag}")
     return cp, ref
 
 
@@ -662,7 +766,7 @@ def main():
     problems = shape_ok(probe)
     check("U: the view has all twelve sections with a valid state, sources and notStated; readOnly",
           not problems, problems)
-    for name in ("deal", "proposal", "spread"):
+    for name in ORIGINATION_SECTIONS:
         s = probe.get(name) or {}
         check(f"U: {name} is NOT_STATED, facts null, the reason quoting origination's own 404 "
               f"('No application: {uref}') and naming origination-service",
@@ -674,8 +778,15 @@ def main():
         s = probe.get(name) or {}
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
-    check("U: notStatedSections names exactly deal, proposal, spread",
-          probe.get("notStatedSections") == ["deal", "proposal", "spread"], probe.get("notStatedSections"))
+    check("U: notStatedSections names exactly the origination sections (deal, proposal, spread, documents, "
+          "analysis) — every other read answered for the unknown ref",
+          probe.get("notStatedSections") == [n for n in SECTIONS if n in ORIGINATION_SECTIONS],
+          probe.get("notStatedSections"))
+    for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections"):
+        s = probe.get(name) or {}
+        check(f"U: {name} answered (OK) with total 0 — an empty list from its read, quoted as such",
+              s.get("state") == "OK" and (s.get("facts") or {}).get("total", (s.get("facts") or {}).get(
+                  "versionCount")) == 0, s)
     compare_all(uref, "U")
 
     print("\n== 2. Fixtures: deal A (sanctioned, CAD complete then released) and deal B (routed, undecided) ==")
@@ -701,6 +812,12 @@ def main():
     st, routedB = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
     routedB = must(st, routedB, "route B")
     check("B: the fixture is routed and PENDING_APPROVAL", routedB.get("status") == "PENDING_APPROVAL", routedB)
+
+    # Deal C: a spread whose every line is demo data (sourceDocument SIMULATED) — origination refuses to confirm it.
+    _, refC = new_deal("C", 25_000_000, src="SIMULATED", confirm=False)
+    st, refusedC = call("POST", f"/origination/api/applications/{refC}/spread/confirm", actor="credit.officer")
+    check("C: origination refuses to confirm the SIMULATED spread (409 SIMULATED_SPREAD) — the fact the view states",
+          st == 409 and "SIMULATED_SPREAD" in json.dumps(refusedC), f"{st} {refusedC}")
 
     print("\n== 3. Deal B (routed, undecided): every section equals its endpoint ==")
     cvB = compare_all(refB, "B") or {}
@@ -738,6 +855,20 @@ def main():
     check("B: with no sanction of record, added/changed-after-sanction are null and the gap is stated",
           (covB.get("facts") or {}).get("addedAfterSanction", "absent") is None
           and any("no approving decision of record" in n for n in covB.get("notStated") or []), covB)
+
+    print("\n== 3b. Deal C (a SIMULATED spread, unconfirmed): the analysis section states the demo lines ==")
+    cvC = compare_all(refC, "C") or {}
+    anaC = (cvC.get("analysis") or {}).get("facts") or {}
+    check("C: analysis counts every line as SIMULATED (2 periods; simulatedLineCount = lineCount > 0) and quotes "
+          "spreadConfirmed false",
+          anaC.get("periodCount") == 2 and (anaC.get("lineCount") or 0) > 0
+          and anaC.get("simulatedLineCount") == anaC.get("lineCount") and anaC.get("spreadConfirmed") is False, anaC)
+    sprC = (cvC.get("spread") or {}).get("facts") or {}
+    check("C: the latest spread version reads unconfirmed (confirmed false, confirmedBy null)",
+          sprC.get("confirmed") is False and sprC.get("confirmedBy") is None, sprC)
+    anaB = (cvB.get("analysis") or {}).get("facts") or {}
+    check("B: a real spread states simulatedLineCount 0 beside its own lineCount (not a missing value)",
+          anaB.get("simulatedLineCount") == 0 and (anaB.get("lineCount") or 0) > 0, anaB)
 
     print("\n== 4. Deal A (decided APPROVE): every section equals its endpoint; CAD complete, then released ==")
     st, cad = call("POST", "/decision/api/cad/cases",

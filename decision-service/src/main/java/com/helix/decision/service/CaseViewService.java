@@ -10,6 +10,10 @@ import com.helix.decision.client.CaseReadClient.Upstream;
 import com.helix.decision.dto.CaseViewDtos.CaseSection;
 import com.helix.decision.dto.CaseViewDtos.CaseView;
 import com.helix.decision.entity.CadCase;
+import com.helix.decision.entity.CollectionsCase;
+import com.helix.decision.entity.CovenantSchedule;
+import com.helix.decision.entity.CreditProposal;
+import com.helix.decision.entity.ProposalCommentary;
 import com.helix.decision.entity.Covenant;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.entity.Disbursement;
@@ -68,6 +72,10 @@ public class CaseViewService {
     private static final Set<String> MER_OPEN = Set.of("OPEN", "SUBMITTED", "OVERDUE", "ESCALATED");
     /** WorkItemService.OPEN_STATES: the inbox statuses. */
     private static final Set<String> TASK_OPEN = Set.of("OPEN", "ASSIGNED");
+    /** PricingException: awaiting a level-1 or level-2 decision. */
+    private static final Set<String> CONCESSION_PENDING = Set.of("PENDING_L1", "PENDING_L2");
+    /** CollectionsCase: still open (CASE-NAV-PLAN §5.3 — OPEN, RESTRUCTURED or LEGAL). */
+    private static final Set<String> COLLECTIONS_OPEN = Set.of("OPEN", "RESTRUCTURED", "LEGAL");
 
     private final CaseReadClient upstream;
     private final DecisionService decisions;
@@ -75,10 +83,16 @@ public class CaseViewService {
     private final DisbursementService disbursements;
     private final CovenantService covenants;
     private final MerService mer;
+    private final CreditProposalService proposals;
+    private final CommentaryService commentary;
+    private final CovenantWorkflowService schedules;
+    private final CollectionsService collections;
     private final ObjectMapper json;
 
     public CaseViewService(CaseReadClient upstream, DecisionService decisions, CadService cad,
                            DisbursementService disbursements, CovenantService covenants, MerService mer,
+                           CreditProposalService proposals, CommentaryService commentary,
+                           CovenantWorkflowService schedules, CollectionsService collections,
                            ObjectMapper json) {
         this.upstream = upstream;
         this.decisions = decisions;
@@ -86,6 +100,10 @@ public class CaseViewService {
         this.disbursements = disbursements;
         this.covenants = covenants;
         this.mer = mer;
+        this.proposals = proposals;
+        this.commentary = commentary;
+        this.schedules = schedules;
+        this.collections = collections;
         this.json = json;
     }
 
@@ -112,6 +130,15 @@ public class CaseViewService {
         CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
         CaseSection merSection = section("mer", () -> mer(ref, r));
         CaseSection workItems = section("workItems", () -> workItems(ref, r));
+        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #9-#13, #23, #25, #26).
+        CaseSection documents = section("documents", () -> documents(ref, r));
+        CaseSection analysis = section("analysis", () -> analysis(ref, r));
+        CaseSection proposalVersions = section("proposals", () -> proposals(ref, r));
+        CaseSection commentarySection = section("commentary", () -> commentary(ref, r));
+        CaseSection pricingExceptions = section("pricingExceptions", () -> pricingExceptions(ref, r));
+        CaseSection scheduleSection = section("schedules", () -> schedules(ref, r));
+        CaseSection collectionsSection = section("collections", () -> collections(ref, r));
+        CaseSection ratingReviews = section("ratingReviews", () -> ratingReviews(ref));
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
         all.put("deal", deal);
@@ -126,6 +153,14 @@ public class CaseViewService {
         all.put("covenants", covenantSection);
         all.put("mer", merSection);
         all.put("workItems", workItems);
+        all.put("documents", documents);
+        all.put("analysis", analysis);
+        all.put("proposals", proposalVersions);
+        all.put("commentary", commentarySection);
+        all.put("pricingExceptions", pricingExceptions);
+        all.put("schedules", scheduleSection);
+        all.put("collections", collectionsSection);
+        all.put("ratingReviews", ratingReviews);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -135,7 +170,8 @@ public class CaseViewService {
                         + "that read returned; nothing is computed and nothing is written. A read that failed makes "
                         + "its section NOT_STATED with the reason — never 0 / false.",
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
-                covenantSection, merSection, workItems, notStatedSections);
+                covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
+                pricingExceptions, scheduleSection, collectionsSection, ratingReviews, notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
@@ -549,7 +585,195 @@ public class CaseViewService {
         return new CaseSection(OK, List.of(src), null, facts, dedupe(notStated));
     }
 
+    /** GET /origination/api/applications/{ref}/documents: how many documents, verified, awaiting review. */
+    private CaseSection documents(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/documents");
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/documents", ref);
+        if (!read.ok()) {
+            return gap(Upstream.ORIGINATION, src, read, "the document list read");
+        }
+        JsonNode rows = read.body();
+        if (!rows.isArray()) {
+            return notStated(src, "origination-service answered the document list read with something other than a list");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", rows.size());
+        facts.put("verified", countTrue(rows, "verified", notStated));
+        facts.put("needsReview", countTrue(rows, "needsReview", notStated));
+        facts.put("byClassifiedType", countBy(rows, "classifiedType"));
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /**
+     * GET /origination/api/applications/{ref}/analysis: how many spread periods and lines, and how many lines
+     * carry sourceDocument SIMULATED — the cells origination refuses to confirm (409 SIMULATED_SPREAD).
+     */
+    private CaseSection analysis(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/analysis");
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/analysis", ref);
+        if (!read.ok()) {
+            return gap(Upstream.ORIGINATION, src, read, "the spread analysis read");
+        }
+        JsonNode a = read.body();
+        JsonNode periods = a.get("periods");
+        if (periods == null || !periods.isArray()) {
+            return notStated(src, "origination-service answered the spread analysis read with no periods list");
+        }
+        int lines = 0;
+        int simulated = 0;
+        for (JsonNode p : periods) {
+            for (JsonNode l : p.path("lines")) {
+                lines++;
+                JsonNode s = l.get("sourceDocument");
+                if (s != null && s.isTextual() && "SIMULATED".equalsIgnoreCase(s.asText().trim())) {
+                    simulated++;
+                }
+            }
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(a, notStated, "", "spreadConfirmed");
+        facts.put("periodCount", periods.size());
+        facts.put("lineCount", lines);
+        facts.put("simulatedLineCount", simulated);
+        facts.put("simulatedBasis", "lines whose sourceDocument is SIMULATED — origination refuses to confirm a "
+                + "spread holding any (409 SIMULATED_SPREAD)");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /decision/api/decisions/{ref}/credit-proposal/versions: how many proposal versions, and the latest. */
+    private CaseSection proposals(String ref, String r) {
+        List<CreditProposal> list = proposals.versions(ref);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("versionCount", list.size());
+        CreditProposal latest = list.stream().max(Comparator.comparingInt(CreditProposal::getVersion)).orElse(null);
+        Map<String, Object> l = null;
+        if (latest != null) {
+            l = new LinkedHashMap<>();
+            l.put("id", latest.getId());
+            l.put("version", latest.getVersion());
+            l.put("format", latest.getFormat());
+            l.put("llmDrafted", latest.isLlmDrafted());
+            l.put("generatedBy", latest.getGeneratedBy());
+            l.put("generatedAt", latest.getGeneratedAt());
+        }
+        facts.put("latest", l);
+        return new CaseSection(OK, List.of(local("/api/decisions/" + r + "/credit-proposal/versions")), null, facts,
+                List.of());
+    }
+
+    /** GET /decision/api/commentary/applications/{ref}: the AI commentary drafts by review status. */
+    private CaseSection commentary(String ref, String r) {
+        List<ProposalCommentary> list = commentary.list(ref, null);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", list.size());
+        facts.put("byStatus", countStatuses(list.stream().map(ProposalCommentary::getStatus).toList()));
+        return new CaseSection(OK, List.of(local("/api/commentary/applications/" + r)), null, facts, List.of());
+    }
+
+    /** GET /risk/api/risk/{ref}/pricing/exception: the deal's concession requests, and the pending ones. */
+    private CaseSection pricingExceptions(String ref, String r) {
+        String src = src(Upstream.RISK, "/api/risk/" + r + "/pricing/exception");
+        Read read = upstream.get(Upstream.RISK, "/api/risk/{ref}/pricing/exception", ref);
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the pricing-exception read");
+        }
+        JsonNode rows = read.body();
+        if (!rows.isArray()) {
+            return notStated(src, "risk-service answered the pricing-exception read with something other than a list");
+        }
+        List<String> notStated = new ArrayList<>();
+        List<Map<String, Object>> pending = new ArrayList<>();
+        for (JsonNode p : rows) {
+            if (CONCESSION_PENDING.contains(p.path("status").asText(""))) {
+                pending.add(quote(p, notStated, "pending[].", "id", "status", "requiredAuthority", "requiredLevels",
+                        "proposedBy", "approverL1", "createdAt"));
+            }
+        }
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", rows.size());
+        facts.put("byStatus", countBy(rows, "status"));
+        facts.put("pendingCount", pending.size());
+        facts.put("pending", pending);
+        facts.put("pendingBasis", "requests whose status is PENDING_L1 or PENDING_L2");
+        return new CaseSection(OK, List.of(src), null, facts, dedupe(notStated));
+    }
+
+    /** GET /decision/api/covenants/tracking/{ref}: the covenant test schedules by status. */
+    private CaseSection schedules(String ref, String r) {
+        List<CovenantSchedule> list = schedules.list(ref);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", list.size());
+        facts.put("byStatus", countStatuses(list.stream().map(CovenantSchedule::getStatus).toList()));
+        return new CaseSection(OK, List.of(local("/api/covenants/tracking/" + r)), null, facts, List.of());
+    }
+
+    /** GET /decision/api/collections?reference={ref}: the deal's collections cases by status, and how many are open. */
+    private CaseSection collections(String ref, String r) {
+        List<CollectionsCase> list = collections.forApplication(ref);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", list.size());
+        facts.put("byStatus", countStatuses(list.stream().map(CollectionsCase::getStatus).toList()));
+        facts.put("openCount", list.stream().filter(c -> COLLECTIONS_OPEN.contains(c.getStatus())).count());
+        facts.put("openBasis", "cases whose status is OPEN, RESTRUCTURED or LEGAL");
+        return new CaseSection(OK, List.of(local("/api/collections?reference=" + qp(ref))), null, facts, List.of());
+    }
+
+    /** GET /risk/api/rating-review?reference={ref}: the deal's rating reviews by status. */
+    private CaseSection ratingReviews(String ref) {
+        String src = src(Upstream.RISK, "/api/rating-review?reference=" + qp(ref));
+        Read read = upstream.get(Upstream.RISK, "/api/rating-review?reference={ref}", ref);
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the rating-review read");
+        }
+        JsonNode rows = read.body();
+        if (!rows.isArray()) {
+            return notStated(src, "risk-service answered the rating-review read with something other than a list");
+        }
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", rows.size());
+        facts.put("byStatus", countBy(rows, "status"));
+        return new CaseSection(OK, List.of(src), null, facts, List.of());
+    }
+
     // ------------------------------------------------------------------------------------------ helpers
+
+    /** Rows of a JSON list counted by one field's value (a row that does not state it counts under NOT_STATED). */
+    private static Map<String, Integer> countBy(JsonNode rows, String field) {
+        Map<String, Integer> out = new TreeMap<>();
+        for (JsonNode n : rows) {
+            JsonNode v = n.get(field);
+            out.merge(v == null || v.isNull() ? NOT_STATED : v.asText(), 1, Integer::sum);
+        }
+        return out;
+    }
+
+    /** Local rows counted by status (a null status counts under NOT_STATED). */
+    private static Map<String, Integer> countStatuses(List<String> statuses) {
+        Map<String, Integer> out = new TreeMap<>();
+        for (String s : statuses) {
+            out.merge(s == null ? NOT_STATED : s, 1, Integer::sum);
+        }
+        return out;
+    }
+
+    /** Rows whose boolean {@code field} is true; rows that do not state it are listed in notStated. */
+    private static int countTrue(JsonNode rows, String field, List<String> notStated) {
+        int yes = 0;
+        int unstated = 0;
+        for (JsonNode n : rows) {
+            JsonNode v = n.get(field);
+            if (v == null || !v.isBoolean()) {
+                unstated++;
+            } else if (v.asBoolean()) {
+                yes++;
+            }
+        }
+        if (unstated > 0) {
+            notStated.add(field + ": " + unstated + " row(s) of the source read do not state it");
+        }
+        return yes;
+    }
 
     /** Runs one section; any failure of a LOCAL read becomes that section's NOT_STATED, never the view's 5xx. */
     private CaseSection section(String name, Supplier<CaseSection> build) {
