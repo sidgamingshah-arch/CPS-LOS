@@ -287,9 +287,20 @@ for (const width of WIDTHS) {
   /** Non-GET requests the browser sends to the gateway (C7), per route. */
   const writes = [];
   const gets = [];
+  /** Gateway requests in flight, and a wait until none has been for `quiet` ms (bounded by `max`). */
+  let inflight = 0;
+  let lastActivity = Date.now();
+  page.on("requestfinished", (r) => { if (r.url().startsWith(GW)) { inflight = Math.max(0, inflight - 1); lastActivity = Date.now(); } });
+  page.on("requestfailed", (r) => { if (r.url().startsWith(GW)) { inflight = Math.max(0, inflight - 1); lastActivity = Date.now(); } });
+  const settle = async (quiet = 800, max = 10000) => {
+    const end = Date.now() + max;
+    while (Date.now() < end && (inflight > 0 || Date.now() - lastActivity < quiet)) await page.waitForTimeout(100);
+  };
   page.on("request", (r) => {
     const u = r.url();
     if (!u.startsWith(GW)) return;
+    inflight++;
+    lastActivity = Date.now();
     if (r.method() !== "GET" && r.method() !== "OPTIONS") writes.push({ route: current, m: r.method(), u: u.slice(GW.length) });
     else if (r.method() === "GET") gets.push({ route: current, u: u.slice(GW.length) });
   });
@@ -318,7 +329,11 @@ for (const width of WIDTHS) {
     const seed = inScope("risklab") ? "risklab" : "workspace";
     await page.goto(`${BASE}/#/${seed}/${SAMPLE}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction((label) => document.querySelector(".crumb-screen")?.textContent?.trim() === label, SCREEN[seed].label, { timeout: 15000 });
+    // Let the seed screen's own reads finish (Deal Workspace issues deal reads of its own), so none lands in
+    // the first route's window and reads as that route's (M2).
+    await settle();
     writes.length = 0;   // the sign-in POST is not part of the pass
+    gets.length = 0;
 
     for (const key of NAV_ROUTES) {
       const s = SCREEN[key];
