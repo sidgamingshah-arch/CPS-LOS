@@ -46,7 +46,7 @@ type Excluded = { applicationReference: string; decisionId: number; failedCriter
  * prose or a code and is shown as stated, its `->` resolution drawn as an arrow. The engine's exact text stays
  * in the chip's title (subjectValueTitle), so nothing is lost.
  */
-export function subjectValueLabel(criterion: string, value: unknown): string {
+function subjectValueLabel(criterion: string, value: unknown): string {
   const raw = value == null ? "" : String(value);
   if (raw === "") return "—";
   if (criterion === "EXPOSURE_BAND_MISMATCH") {
