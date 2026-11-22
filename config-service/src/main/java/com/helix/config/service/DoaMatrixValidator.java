@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import org.springframework.stereotype.Component;
+import com.helix.common.web.HumanText;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -141,7 +142,7 @@ public class DoaMatrixValidator {
                 out.add(tier + ": authority is required");
             } else if (rank == null) {
                 out.add(label + ": unknown authority '" + rawAuth + "' — not an Authorities value "
-                        + AUTHORITY_RANK.keySet().stream().sorted().toList());
+                        + "(" + HumanText.sorted(AUTHORITY_RANK.keySet()) + ")");
             } else {
                 declaredAuthorities.add(authority);
             }
@@ -149,8 +150,8 @@ public class DoaMatrixValidator {
             Object rawGrade = level.get("min_grade");
             String grade = rawGrade == null ? null : String.valueOf(rawGrade).trim().toUpperCase(Locale.ROOT);
             if (grade == null || !GRADES.contains(grade)) {
-                out.add(label + ": min_grade " + json(rawGrade) + " is not a grade of the ladder " + GRADES
-                        + " (routing would read it as the worst grade, silently)");
+                out.add(label + ": min_grade " + json(rawGrade) + " is not a grade of the ladder (" + HumanText.list(GRADES)
+                        + ") (routing would read it as the worst grade, silently)");
             }
 
             Double max = numberOrNull(level.get("max_amount"));
@@ -310,9 +311,15 @@ public class DoaMatrixValidator {
         return BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
     }
 
+    /**
+     * A value the payload holds where another was expected, as a person reads it: {@code nothing}, the text in
+     * quotes, or a list / object's values joined ({@link HumanText#value}) — never a Java toString or JSON.
+     */
     private static String json(Object v) {
-        if (v == null) return "null";
-        if (v instanceof String s) return "\"" + s + "\"";
+        if (v == null) return "nothing";
+        if (v instanceof String s) return "'" + s + "' (text)";
+        if (v instanceof java.util.Collection<?> c) return "a list (" + HumanText.list(c) + ")";
+        if (v instanceof Map<?, ?> m) return "an object (" + HumanText.pairs(m) + ")";
         return String.valueOf(v);
     }
 }

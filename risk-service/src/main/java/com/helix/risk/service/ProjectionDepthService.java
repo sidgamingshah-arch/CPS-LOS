@@ -265,7 +265,7 @@ public class ProjectionDepthService {
                         + "value that is not a number, so the flex cannot be applied and the scenario "
                         + "would report a grid identical to the base while claiming to have stressed "
                         + "something. Author the delta as a JSON number, not a string.")
-                        .formatted(s.code(), source, t.templateKey(), s.unparsedDeltas()));
+                        .formatted(s.code(), source, t.templateKey(), HumanText.list(s.unparsedDeltas())));
             }
             for (var e : s.deltas().entrySet()) {
                 if (!declaredDrivers.contains(e.getKey())) {
@@ -274,7 +274,7 @@ public class ProjectionDepthService {
                     // identical to the base while claiming to have stressed something.
                     throw ApiException.conflict(("Scenario '%s' in %s flexes '%s', which template '%s' does "
                             + "not declare as a driver (declared: %s) — the flex would silently do nothing")
-                            .formatted(s.code(), source, e.getKey(), t.templateKey(), declaredDrivers));
+                            .formatted(s.code(), source, e.getKey(), t.templateKey(), HumanText.list(declaredDrivers)));
                 }
             }
             if ("LIKELY".equals(s.code())) {

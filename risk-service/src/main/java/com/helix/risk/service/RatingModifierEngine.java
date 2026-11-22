@@ -163,7 +163,7 @@ public class RatingModifierEngine {
                     + "'%s', which is not one of %s — a grade of record must not move on a method the "
                     + "engine cannot honour").formatted(
                     ctx.policy().masterType(), ctx.policy().recordKey(), ctx.policy().version(),
-                    str(p.get("method"), ""), METHODS));
+                    str(p.get("method"), ""), HumanText.sorted(METHODS)));
         }
         int supportNotches = (int) num(p.get("supportNotches"), 0);
         String rounding = str(p.get("rounding"), "HALF_UP_WORSE").toUpperCase(Locale.ROOT);
@@ -618,7 +618,7 @@ public class RatingModifierEngine {
                         throw ApiException.conflict(("A coverage rung in the RATING_MODIFIER_POLICY in "
                                 + "force carries no usable minCoverage (%s) — a rung with no threshold "
                                 + "would be cleared by ANY cover, so the ladder is refused rather than "
-                                + "read as zero").formatted(m));
+                                + "read as zero").formatted(HumanText.pairs(m)));
                     }
                     out.add(new Threshold(num(min, 0), (int) num(m.get("notches"), 0)));
                 }

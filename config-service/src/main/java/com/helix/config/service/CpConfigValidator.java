@@ -635,7 +635,7 @@ public class CpConfigValidator {
         }
         if (v == null) {
             errors.add(err("TARGET_DAYS_NOT_AN_INTEGER", path,
-                    "condition '" + code + "' declares targetDays '" + raw
+                    "condition '" + code + "' declares targetDays '" + HumanText.value(raw)
                     + "'; it must be a whole number of days"));
             return null;
         }
@@ -751,7 +751,7 @@ public class CpConfigValidator {
         if (a == null || a.isEmpty() || b == null || b.isEmpty()) return "every counterparty type";
         Set<String> both = new TreeSet<>(a);
         both.retainAll(b);
-        return "counterparty type(s) " + both;
+        return "counterparty type(s) " + HumanText.sorted(both);
     }
 
     /** True when an unscoped-or-matching scope applies to {@code counterpartyType}. */

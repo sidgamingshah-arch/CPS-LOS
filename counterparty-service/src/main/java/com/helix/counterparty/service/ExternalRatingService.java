@@ -211,7 +211,7 @@ public class ExternalRatingService {
         if (notch < 0) {
             return Equivalence.unmapped(masterRef, rec.version(),
                     ("authored equivalence maps '%s' to '%s', which is not on the internal master "
-                            + "ladder %s — recorded UNMAPPED").formatted(value, mapped, ctx.ladder()));
+                            + "ladder (%s) — recorded UNMAPPED").formatted(value, mapped, HumanText.list(ctx.ladder())));
         }
         return new Equivalence(ExternalRating.EQUIV_MAPPED, ctx.ladder().get(notch), notch, masterRef,
                 rec.version(), List.of());
