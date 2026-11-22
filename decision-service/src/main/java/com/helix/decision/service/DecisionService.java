@@ -940,7 +940,7 @@ public class DecisionService {
             }
             // This branch never reaches the engine's recordApproval, so the engine's router
             // exclusion does not run here; it is applied locally instead. The round itself is
-            // re-validated in finaliseFromGate — a satisfied flag is not taken on trust.
+            // re-validated in admitFinalisation — a satisfied flag is not taken on trust.
             if (decision.getRoutedBy() != null && decision.getRoutedBy().equalsIgnoreCase(actor)) {
                 throw ApiException.forbiddenAutonomy("'" + actor + "' routed this deal and cannot"
                         + " also finalise its committee");
