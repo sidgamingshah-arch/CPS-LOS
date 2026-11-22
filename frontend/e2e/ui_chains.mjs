@@ -3,7 +3,15 @@
  * ui_chains — the cross-module CHAIN sweep (docs/UI-REDESIGN-PLAN.md critic correction 5; contract
  * docs/UI-CONTRACT.md §13.2, §13.3, §13.4, §2.5-§2.8).
  *
- *   node e2e/ui_chains.mjs [--only=<substr>[,<substr>…]] [--report=path.json] [--list]
+ *   node e2e/ui_chains.mjs [--only=<substr>[,<substr>…]] [--report=path.json] [--list] [--nav=modules|case|case,modules]
+ *
+ *   --nav            the navigation mode(s) the personas sign in with (default: modules — today's shell,
+ *                    unchanged). A `case` pass re-runs every chain with the case navigator on (contract §12.1,
+ *                    §15): the SAME real link is clicked (link finders never pick the case frame's own links —
+ *                    its stage bar, tabs `[data-case-nav]`, next action or head), and the landing must also be
+ *                    framed exactly when the framing rule says so — a stage screen (or a hub) of the active deal
+ *                    whose counterparty matches — in `.case-frame[data-stage=stageOf(view)]` (Deal Workspace: any
+ *                    stage), with its focus selection kept; any other landing must be unframed.
  *
  *   E2E_BASE_URL     the UI under test            (default http://localhost:5173)
  *   E2E_GATEWAY_URL  the gateway, READ-ONLY here  (default http://localhost:8080)
@@ -40,7 +48,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { BASE, GW, registry, launch, login } from "./e2e_common.mjs";
+import { BASE, GW, CASE_GROUP, registry, launch, login, stageMap } from "./e2e_common.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
@@ -52,6 +60,13 @@ const SETTLE = Number(process.env.E2E_SETTLE_MS || 9000);
 const SANCTIONED = new Set(["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"]);
 const REG = new Map(registry().map((s) => [s.key, s]));
 const label = (k) => REG.get(k)?.label ?? k;
+/** The navigation modes to run (case navigator): each pass signs its personas in with that mode. */
+const NAVS = (opt("nav") || "modules").split(",").map((s) => s.trim()).filter((x) => x === "modules" || x === "case");
+if (!NAVS.length) { console.error("--nav must name modules and / or case"); process.exit(2); }
+/** The stage map (case-stages.ts, dependency-free) for the case pass's framing assertion. */
+const STM = await stageMap();
+/** The mode of the pass running now (sessions and the landing assertion read it). */
+let NAV = NAVS[0];
 
 /* ============================================================ read-only gateway lookups */
 
@@ -159,7 +174,8 @@ let browser;
 /** Every non-GET API request the BROWSER sent (sign-in excepted), so the report proves the sweep wrote nothing. */
 const browserWrites = [];
 async function session(actor) {
-  if (sessions.has(actor)) return sessions.get(actor);
+  const sk = `${actor}|${NAV}`;   // one signed-in browser context per persona AND navigation mode
+  if (sessions.has(sk)) return sessions.get(sk);
   let page;
   if (!browser) { const l = await launch(); browser = l.browser; page = l.page; await l.context.close().catch(() => {}); }
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -181,11 +197,11 @@ async function session(actor) {
   page.on("request", (r) => {
     const m = r.method();
     if (m === "GET" || m === "HEAD" || m === "OPTIONS" || !/\/api\//.test(r.url()) || /\/auth\/(login|token)/.test(r.url())) return;
-    browserWrites.push({ actor, method: m, url: r.url().replace(/^https?:\/\/[^/]+/, ""), stubbed: /\/api\/notifications\/\d+\/read/.test(r.url()) });
+    browserWrites.push({ actor, nav: NAV, method: m, url: r.url().replace(/^https?:\/\/[^/]+/, ""), stubbed: /\/api\/notifications\/\d+\/read/.test(r.url()) });
   });
-  await login(page, actor);
-  const s = { actor, page };
-  sessions.set(actor, s);
+  await login(page, actor, { nav: NAV });
+  const s = { actor, page, nav: NAV };
+  sessions.set(sk, s);
   return s;
 }
 
@@ -230,24 +246,28 @@ async function open(page, hash) {
  * Find (and tag) the link a user would click: an <a href="#/…"> inside `scope` whose DECODED href
  * matches `href` and whose text matches `text`. Polls until it renders (data loads) or times out.
  */
-async function findLink(page, { href, text, scope = ".content", nth = 0, timeout = 12000 }) {
+async function findLink(page, { href, text, scope = ".content", nth = 0, timeout = 12000, frame = false }) {
   try {
     lastPick = null;
-    const h = await page.waitForFunction(({ hs, hf, ts, tf, scope, nth }) => {
+    const h = await page.waitForFunction(({ hs, hf, ts, tf, scope, nth, frame }) => {
       document.querySelectorAll("[data-chain-pick]").forEach((e) => e.removeAttribute("data-chain-pick"));
       const hre = new RegExp(hs, hf); const tre = ts ? new RegExp(ts, tf) : null;
       const dec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+      // Never the case frame's own links (its stage bar, stage tabs [data-case-nav], next action, head): a chain
+      // tests the PAGE's link, and the frame above the page would otherwise answer the same href first. A chain's
+      // `caseLink` may name a link the frame itself carries in case mode (`frame: true`, e.g. the head's Customer-360).
+      const pageLink = (a) => frame || !a.closest("[data-case-nav], .content > .case-frame");
       const all = Array.from(document.querySelectorAll(`${scope} a[href^="#/"]`)).filter((a) => {
         const r = a.getBoundingClientRect();
-        return (r.width > 0 || r.height > 0) && hre.test(dec(a.getAttribute("href") || "")) && (!tre || tre.test((a.textContent || "").trim()));
+        return pageLink(a) && (r.width > 0 || r.height > 0) && hre.test(dec(a.getAttribute("href") || "")) && (!tre || tre.test((a.textContent || "").trim()));
       });
       const a = all[nth];
       if (!a) return null;
       a.setAttribute("data-chain-pick", "1");
       const raw = a.getAttribute("href") || "";
-      const same = Array.from(document.querySelectorAll(`${scope} a`)).filter((x) => x.getAttribute("href") === raw);
-      return { href: dec(raw), raw, scope, idx: Math.max(0, same.indexOf(a)), text: (a.textContent || "").trim().slice(0, 60) };
-    }, { hs: href.source, hf: href.flags, ts: text?.source, tf: text?.flags, scope, nth }, { timeout });
+      const same = Array.from(document.querySelectorAll(`${scope} a`)).filter((x) => pageLink(x) && x.getAttribute("href") === raw);
+      return { href: dec(raw), raw, scope, frame, idx: Math.max(0, same.indexOf(a)), text: (a.textContent || "").trim().slice(0, 60) };
+    }, { hs: href.source, hf: href.flags, ts: text?.source, tf: text?.flags, scope, nth, frame }, { timeout });
     lastPick = await h.jsonValue();
     return lastPick;
   } catch { return null; }
@@ -266,7 +286,7 @@ async function clickPick(page, sel = '[data-chain-pick="1"]') {
   // A tagged node can be replaced by a re-render; fall back to the same href (re-resolved).
   const loc = async () => ((await page.locator(sel).count()) || !lastPick
     ? page.locator(sel).first()
-    : page.locator(`${lastPick.scope} a[href="${lastPick.raw.replace(/"/g, '\\"')}"]`).nth(lastPick.idx));
+    : page.locator(`${lastPick.scope} a[href="${lastPick.raw.replace(/"/g, '\\"')}"]${lastPick.frame ? "" : ":not([data-case-nav] a):not(.content > .case-frame a)"}`).nth(lastPick.idx));
   try { await (await loc()).click({ timeout: 6000 }); return null; }
   catch (e) {
     const msg = String(e?.message ?? e);
@@ -291,8 +311,32 @@ async function landingState(page, mark) {
       log: window.__navlog.slice(mark).filter((e) => e.k !== "hashchange").map((e) => e.u),
       notFound: Array.from(document.querySelectorAll(".content .notice, .content [class*=notice]"))
         .map((n) => (n.textContent || "").trim()).find((t) => /Record .{1,80} not found/.test(t)) ?? null,
+      // the case navigator: the frame (if any), the active deal and the explicit counterparty the shell holds
+      frame: (() => { const f = document.querySelector(".content > .case-frame"); return f ? { stage: f.getAttribute("data-stage"), ref: f.getAttribute("data-ref") } : null; })(),
+      navMode: document.querySelector(".nav")?.getAttribute("data-nav-mode") ?? null,
+      activeRef: (() => { try { return localStorage.getItem("helix.ref") || null; } catch { return null; } })(),
+      activeCp: (() => { try { return localStorage.getItem("helix.cp") || null; } catch { return null; } })(),
     };
   }, mark);
+}
+
+/**
+ * The framing rule (contract §2.3 / §12.1), re-stated here: a hub is framed whenever a deal is active; in case mode a
+ * stage screen is framed when a deal is active and — on a counterparty-scoped screen — the explicit counterparty is
+ * unset or is the active deal's; nothing else is framed. → null (as expected) or the error.
+ */
+function framingError(st, cpOf) {
+  const view = st.view;
+  const place = STM.journeyOf(view);
+  const counterpartyScoped = REG.get(view)?.context === "counterparty";
+  const cpMatches = !counterpartyScoped || !st.activeCp || st.activeCp === cpOf(st.activeRef);
+  const want = !!st.activeRef && view !== "notfound" && view !== "portal"
+    && (STM.isHubKey(view) || (st.navMode === "case" && STM.isStageKey(place) && cpMatches));
+  if (!want) return st.frame ? `landing should be unframed (${place ?? "no journey place"}${counterpartyScoped && !cpMatches ? ", another counterparty" : ""}), got frame ${st.frame.stage}` : null;
+  if (!st.frame) return `landing should be framed in ${STM.CASE_WIDE.has(view) ? "a stage" : STM.stageOf(view)} (deal ${st.activeRef}), got no frame`;
+  if (st.frame.ref !== st.activeRef) return `frame data-ref ${st.frame.ref} is not the active deal ${st.activeRef}`;
+  if (!STM.CASE_WIDE.has(view) && st.frame.stage !== STM.stageOf(view)) return `frame data-stage ${st.frame.stage}, expected ${STM.stageOf(view)}`;
+  return null;
 }
 
 /* ---- selection checks: run in the page, polled until true or SETTLE ms ---------------------- */
@@ -372,8 +416,8 @@ const selDesc = (s) => !s ? "" : s.kind === "all" ? s.xs.map(selDesc).join(" + "
 
 const results = [];
 function record(c, status, detail, extra = {}) {
-  results.push({ id: c.id, group: c.group, status, detail, ...extra });
-  const line = `${status.padEnd(4)}  ${c.id}${detail ? `  — ${detail}` : ""}`;
+  results.push({ id: c.id, group: c.group, nav: NAV, status, detail, ...extra });
+  const line = `${status.padEnd(4)}  ${NAVS.length > 1 || NAV !== "modules" ? `[${NAV}] ` : ""}${c.id}${detail ? `  — ${detail}` : ""}`;
   console.log(line);
 }
 
@@ -409,9 +453,11 @@ async function runChain(c) {
       meta = await c.act(page);
       if (!meta) { record(c, c.absentIsSkip ? "SKIP" : "FAIL", c.absentIsSkip ? c.absentIsSkip : `no ${c.actDesc ?? "control"} on ${c.from}`, { hint: c.hint }); return; }
     } else {
-      meta = await findLink(page, c.link);
+      // case pass: a chain whose link moves to the case frame in case mode names it as `caseLink` (frame: true)
+      const spec = NAV === "case" && c.caseLink ? c.caseLink : c.link;
+      meta = await findLink(page, spec);
       if (!meta) {
-        const why = `no link ${c.link.text ? `“${c.link.text.source}” ` : ""}matching ${c.link.href.source} on ${c.from}`;
+        const why = `no link ${spec.text ? `“${spec.text.source}” ` : ""}matching ${spec.href.source} on ${c.from}${spec.frame ? " (case frame)" : ""}`;
         record(c, c.absentIsSkip ? "SKIP" : "FAIL", c.absentIsSkip ? `${c.absentIsSkip} (${why})` : why, { hint: c.hint });
         return;
       }
@@ -444,8 +490,10 @@ async function runChain(c) {
     if (exp.chipDeal !== undefined) cmp("topbar deal chip", exp.chipDeal, parseRoute(st.chip)?.ref ?? null);
     if (exp.select && !sel.ok) errs.push(`not selected${sel.transient ? " (shown, then dropped once the page settled)" : ""}: ${selDesc(exp.select)}`);
     if (st.notFound) errs.push(`landing says "${st.notFound.slice(0, 80)}"`);
+    // case pass: the landing is framed exactly when the framing rule says so, in stageOf(view)
+    if (NAV === "case") { const fe = framingError(st, S.cpOf); if (fe) errs.push(fe); }
     if (clickNote) errs.push(clickNote);
-    const extra = { link: meta.href ?? null, linkText: meta.text ?? null, emitted: fmtRoute(emitted), landed: st.hash, hint: c.hint };
+    const extra = { link: meta.href ?? null, linkText: meta.text ?? null, emitted: fmtRoute(emitted), landed: st.hash, hint: c.hint, frame: st.frame?.stage ?? null };
     if (errs.length) record(c, "FAIL", `${errs.join("; ")} [link ${meta.href ?? meta.text}]`, extra);
     else record(c, "PASS", `${meta.href ?? meta.text} → ${st.hash}${exp.select ? ` (${selDesc(exp.select)})` : ""}`, extra);
   } catch (e) {
@@ -563,6 +611,9 @@ function chains(S) {
     expect: () => ({ view: "limits", cp: CPS, cpBar: CPS }) });
   add({ id: "§13.3 Limits → Customer-360", group: "13.3 counterparty", skipIf: cpGuard, setup: activate(SAMPLE),
     from: `#/limits?cp=${CPS}`, link: { href: /^#\/customer360/ }, hint: "ui.tsx CounterpartyContextBar (Customer-360 link)",
+    // In case mode Limits is framed (the counterparty is the deal's): the bar is read-only and Customer-360 sits on
+    // the case head instead (contract §2.2 — the head keeps Full case file → and Customer-360).
+    caseLink: { href: /^#\/customer360/, text: /^Customer-360$/, scope: ".content > .case-frame .case-head", frame: true },
     expect: () => ({ view: "customer360", deal: SAMPLE }) });
   add({ id: "§13.3 Counterparty → Limits", group: "13.3 counterparty", skipIf: cpGuard,
     from: `#/counterparties?cp=${CPS}`, link: { href: new RegExp(`^#/limits\\?cp=${R(CPS ?? "")}$`) }, hint: "pages/Counterparties.tsx",
@@ -926,7 +977,8 @@ S.modules = (() => {
   // dealScreens(): every deal- / record-deal-scoped nav screen + the dealModule flagged ones.
   const src = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "src", "screens.ts"), "utf8");
   const flagged = new Set([...src.matchAll(/S\(\s*"([\w-]+)"[\s\S]*?\)(?=,\s*\n)/g)].filter((m) => /dealModule:\s*true/.test(m[0])).map((m) => m[1]));
-  return registry().filter((s) => s.nav && (s.context === "deal" || s.context === "record-deal" || flagged.has(s.key)) && s.key !== "workspace");
+  // Never a stage hub (group "Case"): registry() leaves them out by default, and so does this filter.
+  return registry().filter((s) => s.nav && s.group !== CASE_GROUP && (s.context === "deal" || s.context === "record-deal" || flagged.has(s.key)) && s.key !== "workspace");
 })();
 console.log(`== UI cross-module chains — UI ${BASE}, gateway ${GW} (read-only)`);
 console.log(`   sample deal ${S.sample} (cp ${S.sampleCp}), other cp ${S.otherCp}, syndicated ${S.syndRef}, committee ${S.comm ?? "—"}, ` +
@@ -934,20 +986,29 @@ console.log(`   sample deal ${S.sample} (cp ${S.sampleCp}), other cp ${S.otherCp
   `srm ${S.srm ? `#${S.srm.id} ${S.srm.notingRef}` : "—"}, consolidating ${S.consol ? `${S.consol.ref} (${S.consol.group})` : "—"}, gcf run ${S.gcf ? `${S.gcf.group} via ${S.gcf.ref}` : "—"}${S.fx ? `, fixtures ${FIXTURES}` : ", no fixtures file"}`);
 if (!S.sample) { console.log("FAIL  no sanctioned sample deal on this stack — nothing to drive"); process.exit(1); }
 
-let all = chains(S);
-if (ONLY.length) all = all.filter((c) => ONLY.some((o) => c.id.toLowerCase().includes(o) || c.group.toLowerCase().includes(o)));
-if (LIST) { for (const c of all) console.log(`${c.group.padEnd(24)} ${c.id}`); process.exit(0); }
-for (const c of all) await runChain(c);
+const pick = () => {
+  let all = chains(S);
+  if (ONLY.length) all = all.filter((c) => ONLY.some((o) => c.id.toLowerCase().includes(o) || c.group.toLowerCase().includes(o)));
+  return all;
+};
+if (LIST) { for (const c of pick()) console.log(`${c.group.padEnd(24)} ${c.id}`); process.exit(0); }
+for (const nav of NAVS) {
+  NAV = nav;
+  console.log(`\n== navigation mode: ${nav}${nav === "case" ? " (the same chains; the landing's framing is asserted too)" : ""}`);
+  for (const c of pick()) await runChain(c);
+}
 await browser?.close().catch(() => {});
 
 const count = (s) => results.filter((r) => r.status === s).length;
+const byNav = Object.fromEntries(NAVS.map((n) => [n, { pass: results.filter((r) => r.nav === n && r.status === "PASS").length,
+  fail: results.filter((r) => r.nav === n && r.status === "FAIL").length, skip: results.filter((r) => r.nav === n && r.status === "SKIP").length }]));
 const summary = {
-  base: BASE, gateway: GW, at: new Date().toISOString(),
+  base: BASE, gateway: GW, at: new Date().toISOString(), navs: NAVS, byNav,
   subjects: { sample: S.sample, sampleCp: S.sampleCp, otherCp: S.otherCp, syndicated: S.syndRef, committee: S.comm, docs: S.docs, releasedDrawdown: S.disb, bare: S.bare, srm: S.srm ? { id: S.srm.id, notingRef: S.srm.notingRef } : null, consolidating: S.consol ?? null },
   total: results.length, pass: count("PASS"), fail: count("FAIL"), skip: count("SKIP"),
-  failed: results.filter((r) => r.status === "FAIL").map((r) => r.id),
+  failed: results.filter((r) => r.status === "FAIL").map((r) => (NAVS.length > 1 ? `[${r.nav}] ${r.id}` : r.id)),
   browserWrites,
-  skipped: results.filter((r) => r.status === "SKIP").map((r) => r.id),
+  skipped: results.filter((r) => r.status === "SKIP").map((r) => (NAVS.length > 1 ? `[${r.nav}] ${r.id}` : r.id)),
 };
 fs.writeFileSync(REPORT, JSON.stringify({ summary, results }, null, 2) + "\n");
 console.log("\n" + JSON.stringify(summary, null, 2));
