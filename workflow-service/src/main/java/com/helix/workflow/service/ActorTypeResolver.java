@@ -111,12 +111,34 @@ public class ActorTypeResolver {
         }
         try {
             PrincipalKind kind = directory.principalKind(actor);
-            return kind == null ? PrincipalKind.HUMAN : kind;
+            if (kind == null) {
+                return PrincipalKind.HUMAN;
+            }
+            if (kind == PrincipalKind.HUMAN && holdsAiAgentRoleIgnoringCase(actor)) {
+                // This resolver always read the role case-insensitively; ActorDirectory compares it exactly.
+                // Kept, so the delegation never turns a principal this class read as AI into a HUMAN that a
+                // humanGate stage would admit — it can only ever move a reading toward non-human.
+                return PrincipalKind.AI_AGENT;
+            }
+            return kind;
         } catch (RuntimeException e) {
             log.warn("ACTOR_ROLE lookup failed for '{}' ({}) — reading it as HUMAN, not as a directory-declared"
                     + " SERVICE / AI_AGENT principal", actor, e.getMessage());
             return PrincipalKind.HUMAN;
         }
+    }
+
+    private boolean holdsAiAgentRoleIgnoringCase(String actor) {
+        java.util.Set<String> roles = directory.rolesFor(actor);
+        if (roles == null) {
+            return false;
+        }
+        for (String role : roles) {
+            if (AI_AGENT_ROLE.equalsIgnoreCase(role)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code SERVICE -> SYSTEM}, {@code AI_AGENT -> AI}, anything else {@code HUMAN}: the trail's names. */
