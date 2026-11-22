@@ -22,6 +22,11 @@ basis) now applies to the book:
   3. Stress: outcomesByCurrency equals Σ pd·lgd·ead per currency from the exposure list, and the book
      outcomes are the converted sums.
   4. The reads are deterministic: the summary read twice is byte-identical. e2e_escrow relies on this.
+  5. MIS composition, Portfolio-360 and ECL by stage x jurisdiction: every bucket per currency (raw), the
+     legacy buckets and totals the converted figure; an ungoverned reporting currency nulls them with a warning.
+  6. Multi-dimensional concentration (scoped and global, IN-RBI in INR, AE-CBUAE in AED) and its stress: the
+     total, the CURRENCY dimension and the base expected loss in converted amounts, shares summing to 1, breach
+     money in the view's currency. Customer-360 names the exposure's own currency.
 
 Every assertion here fails against the old code (no basis / breakdown fields; totals equal the raw mix;
 AED breaches in ₹). The FX_UNAVAILABLE case is reached through ?reportingCurrency=<ungoverned code>. That
@@ -32,11 +37,12 @@ If the live book is single-currency, one small AED and one small USD exposure ar
 path e2e_concentration uses. On the regression book this is never needed.
 """
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-GW = "http://localhost:8080"
+GW = os.environ.get("HELIX_GATEWAY", "http://localhost:8080")
 PASS, FAIL = 0, 0
 
 
@@ -332,6 +338,170 @@ check(f"stress in {UNGOVERNED} (no governed rate) states no book figure and warn
       sr_na.get("basis") == "FX_UNAVAILABLE" and all(o.get("baselineEcl") is None for o in sr_na.get("outcomes") or [])
       and any(UNGOVERNED in w for w in sr_na.get("warnings") or []) and sr_na.get("outcomesByCurrency") == obc,
       sr_na.get("warnings"))
+
+# ------------------------------------------------------------------ 5. MIS composition
+print("\n== 5. MIS composition: per-currency buckets, one stated figure per bucket ==")
+
+
+def buckets_raw(field):
+    """bucket -> currency -> raw EAD from the exposure list (the server's nullSafe key: 'UNKNOWN')."""
+    out = {}
+    for e in ex:
+        k = e.get(field) if e.get(field) is not None else "UNKNOWN"
+        out.setdefault(k, {})
+        out[k][ccy(e)] = out[k].get(ccy(e), 0.0) + float(e.get("ead") or 0)
+    return out
+
+
+def nested_close(server, expected, n_tol=0.05):
+    if set(server or {}) != set(expected):
+        return False
+    return all(set(server[k]) == set(expected[k]) and all(close(server[k][c], expected[k][c], n_tol + 0.01 * cnt.get(c, 1))
+                                                          for c in expected[k]) for k in expected)
+
+
+def stated(by_ccy, into):
+    return sum(v * rate(c, into) for c, v in by_ccy.items())
+
+
+st, comp = call("GET", "/portfolio/api/mis/composition", actor=None)
+comp = must(st, comp, "MIS composition")
+check("composition names its basis FX_CONVERTED, reporting currency INR, totals currency INR",
+      comp.get("basis") == "FX_CONVERTED" and comp.get("reportingCurrency") == "INR" and comp.get("totalsCurrency") == "INR",
+      {k: comp.get(k) for k in ("basis", "reportingCurrency", "totalsCurrency")})
+check("composition eadByCurrency equals the exposure list's raw EAD per currency",
+      set(comp.get("eadByCurrency") or {}) == set(raw_ead)
+      and all(close(comp["eadByCurrency"][c], raw_ead[c], 0.01 * cnt[c] + 0.01) for c in raw_ead), comp.get("eadByCurrency"))
+check("composition totalEad = Σ EAD × governed rate into INR (it used to be the raw mix)",
+      close(comp.get("totalEad"), exp_ead, tol_for(exp_ead)) and abs(comp["totalEad"] - mixed_raw_ead) > 1.0,
+      f"{comp.get('totalEad')} vs {exp_ead:.2f} (raw mix {mixed_raw_ead:.2f})")
+for dim, field in (("bySegment", "segment"), ("byGrade", "finalGrade"), ("byJurisdiction", "jurisdiction"),
+                   ("byStatus", "status")):
+    want = buckets_raw(field)
+    check(f"composition {dim}Currency is the raw per-bucket, per-currency EAD of the exposure list",
+          nested_close(comp.get(dim + "Currency"), want), f"{comp.get(dim + 'Currency')} vs {want}")
+    legacy = comp.get(dim) or {}
+    check(f"composition {dim} (legacy name) = each bucket's per-currency EAD × governed rate into INR",
+          set(legacy) == set(want) and all(close(legacy[k], stated(want[k], "INR"), tol_for(legacy[k] or 0)) for k in want),
+          {k: (legacy.get(k), round(stated(want[k], "INR"), 2)) for k in list(want)[:4]})
+st, comp_na = call("GET", f"/portfolio/api/mis/composition?reportingCurrency={UNGOVERNED}", actor=None)
+comp_na = must(st, comp_na, "composition ungoverned")
+check(f"composition in {UNGOVERNED} (no governed rate): FX_UNAVAILABLE, null totals and buckets, a warning, the "
+      "per-currency truth unchanged",
+      comp_na.get("basis") == "FX_UNAVAILABLE" and comp_na.get("totalEad") is None
+      and all(v is None for v in (comp_na.get("byGrade") or {}).values()) and bool(comp_na.get("byGrade"))
+      and any(UNGOVERNED in w for w in comp_na.get("warnings") or [])
+      and comp_na.get("byGradeCurrency") == comp.get("byGradeCurrency"),
+      {k: comp_na.get(k) for k in ("basis", "totalEad", "warnings")})
+
+# ------------------------------------------------------------------ 6. Portfolio-360
+print("\n== 6. Portfolio-360: the same rule ==")
+st, p360 = call("GET", "/portfolio/api/mis/portfolio360", actor=None)
+p360 = must(st, p360, "Portfolio-360")
+check("Portfolio-360 is FX_CONVERTED into INR; totalEad / totalRwa = Σ × governed rate",
+      p360.get("basis") == "FX_CONVERTED" and p360.get("totalsCurrency") == "INR"
+      and close(p360.get("totalEad"), exp_ead, tol_for(exp_ead)) and close(p360.get("totalRwa"), exp_rwa, tol_for(exp_rwa)),
+      {k: p360.get(k) for k in ("basis", "totalsCurrency", "totalEad", "totalRwa")})
+want_j = buckets_raw("jurisdiction")
+check("Portfolio-360 byJurisdictionCurrency is raw; byJurisdiction is the converted figure per jurisdiction",
+      nested_close(p360.get("byJurisdictionCurrency"), want_j)
+      and all(close((p360.get("byJurisdiction") or {}).get(k), stated(want_j[k], "INR"), tol_for(stated(want_j[k], "INR")))
+              for k in want_j), {k: (p360.get("byJurisdiction") or {}).get(k) for k in want_j})
+check("  ...IN-RBI's figure carries its USD deals at the USD→INR rate, not as rupees",
+      "USD" in want_j.get("IN-RBI", {}) and close((p360.get("byJurisdiction") or {}).get("IN-RBI"),
+                                                  stated(want_j["IN-RBI"], "INR"), tol_for(stated(want_j["IN-RBI"], "INR")))
+      and abs((p360.get("byJurisdiction") or {}).get("IN-RBI", 0) - sum(want_j["IN-RBI"].values())) > 1.0,
+      want_j.get("IN-RBI"))
+
+# ------------------------------------------------------------------ 7. ECL by stage x jurisdiction
+print("\n== 7. MIS ECL by stage × jurisdiction: per-currency cells, converted legacy cells ==")
+st, ebs = call("GET", "/portfolio/api/mis/ecl-by-stage", actor=None)
+ebs = must(st, ebs, "ECL by stage")
+cells = ebs.get("byJurisdictionStageCurrency") or {}
+legacy = ebs.get("byJurisdictionStage") or {}
+check("ecl-by-stage names FX_CONVERTED into INR and keeps jurisdiction → stage → currency → provision",
+      ebs.get("basis") == "FX_CONVERTED" and ebs.get("totalsCurrency") == "INR" and bool(cells),
+      {k: ebs.get(k) for k in ("basis", "totalsCurrency")})
+check("  ...each jurisdiction's currencies are exactly the currencies its exposures are in",
+      all(set().union(*[set(m) for m in cells.get(j, {}).values()]) == set(want_j[j]) for j in want_j if j in cells)
+      and set(cells) == set(want_j), {j: sorted(set().union(*[set(m) for m in cells[j].values()])) for j in cells})
+check("  ...every legacy cell = Σ its per-currency provisions × governed rate into INR",
+      set(legacy) == set(cells) and all(
+          set(legacy[j]) == set(cells[j]) and all(close(legacy[j][stg], stated(cells[j][stg], "INR"),
+                                                        tol_for(legacy[j][stg] or 0)) for stg in cells[j])
+          for j in cells), legacy)
+
+# ------------------------------------------------------------------ 8. multi-dimensional concentration
+print("\n== 8. Multi-dimensional concentration: one unit per view, before any share ==")
+
+
+def multi_checks(jurisdiction, jur_ccy, glob):
+    q = f"jurisdiction={jurisdiction}" + ("&global=true" if glob else "")
+    st, mv = call("GET", f"/portfolio/api/portfolio/concentration/multi?{q}", actor=None)
+    mv = must(st, mv, f"multi {q}")
+    scope = ex if glob else [e for e in ex if e.get("jurisdiction") == jurisdiction]
+    scope_ccys = {ccy(e) for e in scope}
+    want_basis = "SINGLE_CURRENCY" if scope_ccys == {jur_ccy} else "FX_CONVERTED"
+    label = f"multi {jurisdiction}{' global' if glob else ''}"
+    total = sum(float(e.get("ead") or 0) * rate(ccy(e), jur_ccy) for e in scope)
+    check(f"{label}: stated in {jur_ccy} ({want_basis}); totalExposure = Σ EAD × governed rate over its scope",
+          mv.get("currency") == jur_ccy and mv.get("basis") == want_basis
+          and close(mv.get("totalExposure"), total, tol_for(total)) and mv.get("excludedExposureCount") == 0,
+          {k: mv.get(k) for k in ("currency", "basis", "totalExposure", "excludedExposureCount")} | {"expected": round(total, 2)})
+    dims = {d["dimension"]: d for d in mv.get("dimensions") or []}
+    cur = dims.get("CURRENCY", {})
+    want_cur = {}
+    for e in scope:
+        k = e.get("currency") if (e.get("currency") or "").strip() else "UNKNOWN"   # the server's safe() key
+        want_cur[k] = want_cur.get(k, 0.0) + float(e.get("ead") or 0) * rate(ccy(e), jur_ccy)
+    check(f"{label}: the CURRENCY dimension's lines are each currency's EAD converted into {jur_ccy}",
+          {l["key"] for l in cur.get("lines") or []} == set(want_cur)
+          and all(close(l["exposure"], want_cur[l["key"]], tol_for(l["exposure"])) for l in cur.get("lines") or []),
+          [(l["key"], l["exposure"], round(want_cur.get(l["key"], -1), 2)) for l in cur.get("lines") or []])
+    bad = [d["dimension"] for d in dims.values()
+           if d.get("lines") and abs(sum(l["share"] for l in d["lines"]) - 1.0) > 1e-5 * len(d["lines"]) + 1e-6]
+    cur_share_bad = [(l["key"], l["share"], round(want_cur.get(l["key"], 0) / total, 6))
+                     for l in cur.get("lines") or [] if total <= 0 or abs(l["share"] - want_cur.get(l["key"], 0) / total) > 1e-5]
+    check(f"{label}: every dimension's shares sum to 1, and each CURRENCY share is its converted amount / the "
+          "converted total",
+          mv.get("currency") == jur_ccy and not bad and bool(dims) and bool(cur.get("lines")) and not cur_share_bad,
+          f"{bad} {cur_share_bad[:3]}")
+    if jur_ccy != "INR":
+        check(f"{label}: the view is in {jur_ccy} and no breach string carries ₹ on a {jur_ccy} figure",
+              mv.get("currency") == jur_ccy and all("₹" not in b for b in mv.get("breaches") or []),
+              (mv.get("breaches") or [])[:3])
+    money_breaches = [b for b in mv.get("breaches") or [] if " exceeds limit " in b]
+    check(f"{label}: every limit breach states its money in {jur_ccy}",
+          all((("₹" in b) if jur_ccy == "INR" else (f"{jur_ccy} " in b)) for b in money_breaches), money_breaches[:3])
+    return mv, scope
+
+
+multi_checks("IN-RBI", "INR", False)
+mv_ae, ae_scope = multi_checks("AE-CBUAE", "AED", False)
+multi_checks("IN-RBI", "INR", True)
+multi_checks("AE-CBUAE", "AED", True)
+
+st, cs = call("POST", "/portfolio/api/portfolio/concentration/stress?jurisdiction=IN-RBI",
+              {"shockedSector": "MANUFACTURING", "pdMultiplier": 2.0}, actor="cro")
+cs = must(st, cs, "concentration stress IN-RBI")
+in_scope = [e for e in ex if e.get("jurisdiction") == "IN-RBI"]
+base_el = sum(float(e.get("ead") or 0) * rate(ccy(e), "INR") * float(e["pd"]) * float(e["lgd"]) for e in in_scope)
+check("concentration stress (IN-RBI): stated in INR, base expected loss = Σ EAD × rate × PD × LGD over its scope",
+      cs.get("currency") == "INR" and close(cs.get("baseExpectedLoss"), base_el, tol_for(base_el) + 1.0)
+      and close(cs.get("totalExposure"), sum(float(e.get("ead") or 0) * rate(ccy(e), "INR") for e in in_scope),
+                tol_for(base_el) + 1.0),
+      {k: cs.get(k) for k in ("currency", "basis", "baseExpectedLoss", "totalExposure")} | {"expected": round(base_el, 2)})
+
+# ------------------------------------------------------------------ 9. Customer-360
+print("\n== 9. Customer-360 names the exposure's own currency beside its amounts ==")
+aed = next((e for e in ex if ccy(e) == "AED"), None)
+st, c360 = call("GET", f"/portfolio/api/mis/customer360/{aed['applicationReference']}", actor=None) if aed else (0, None)
+c360 = must(st, c360, "Customer-360 of an AED exposure")
+check("an AED borrower's limitsAndUtilisation states currency AED beside its EAD",
+      (c360.get("limitsAndUtilisation") or {}).get("currency") == "AED"
+      and close((c360.get("limitsAndUtilisation") or {}).get("ead"), aed.get("ead"), 0.01),
+      c360.get("limitsAndUtilisation"))
+
 
 # ------------------------------------------------------------------ 4. deterministic
 print("\n== 4. The book reads are deterministic ==")
