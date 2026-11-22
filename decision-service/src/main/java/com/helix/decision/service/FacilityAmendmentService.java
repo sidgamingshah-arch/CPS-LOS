@@ -250,7 +250,7 @@ public class FacilityAmendmentService {
                     + " committee gate yet (P0-3b), so a single signature cannot approve it. It stays PROPOSED;"
                     + " reject it, or re-propose within a delegated individual tier");
         }
-        requireAuthorityRank(actor, a.getRequiredAuthority());
+        requireAuthorityRank(actor, a.getRequiredAuthority(), a.getId());
 
         // Apply to the systems of record — absolute targets, both retry-safe. Any
         // failure throws, rolls this transaction back, and leaves the amendment
@@ -319,9 +319,16 @@ public class FacilityAmendmentService {
     /**
      * The approver must hold a role whose authority rank is at least the required
      * authority's. With the directory cold-start-unavailable we fail open with a
-     * WARN (consistent with ActorDirectory) — name-equality SoD still applies.
+     * WARN (consistent with ActorDirectory) — name-equality SoD still applies. An authority
+     * off the {@link Authorities} ladder ranks {@code -1}, which every actor met (even one
+     * holding no role at all): it is refused for everybody before the directory is read (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}), so nothing is applied to the facility
+     * or the limit tree. {@link #reject} is not ranked against it and stays the way out.
      */
-    private void requireAuthorityRank(String actor, String requiredAuthority) {
+    private void requireAuthorityRank(String actor, String requiredAuthority, Long amendmentId) {
+        KnownAuthority.require(requiredAuthority, "amendment #" + amendmentId,
+                "It stays PROPOSED; reject it (any holder of a ladder authority may) and propose it again, which"
+                + " routes it under the active DOA_MATRIX (the router refuses an authority off the ladder)");
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return;     // directory outage — ActorDirectory logs the WARN
         int required = Authorities.rank(requiredAuthority);

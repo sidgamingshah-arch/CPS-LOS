@@ -47,6 +47,11 @@ Asserts:
   9. maker-checker — neither the proposer nor the raiser of the review can sanction it (403).
  10. the authority gate bites — an actor holding only the per-FI band is refused the combined
      band (403), and nothing is half-applied. This is the anti-bypass guarantee.
+ 10b. a COMBINED band OFF the Authorities ladder (planted in the live decision.db on the proposed
+     review, as e2e_decisioning 0k does — the router can no longer produce one) is refused 409
+     UNKNOWN_AUTHORITY naming it, for the lowest role and a CRO alike, with nothing applied; the
+     routed band is then restored and §11 sanctions normally. (rank -1 used to let ANY role
+     through.) SKIPPED, and said so, when decision.db is not reachable.
  11. one governed sanction — a named human decision PER FI, and the renewed lines' expiry
      actually moves on the line of record.
  12. PARTIAL — the HK review blocks the FI whose rating is not approver-confirmed AND the FI
@@ -63,6 +68,8 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import date, timedelta
+
+import off_ladder_plant as offl
 
 GW = os.environ.get("HELIX_GW", "http://localhost:8080")
 PASS, FAIL = 0, 0
@@ -524,6 +531,44 @@ check("no FI line was touched by the refused attempts",
 for f in SG_FIS:
     check(f"{f['name']}: its line of record still carries the ORIGINAL expiry",
           root_of(f["appRef"])["expiryDate"] == NEAR_EXPIRY, str(root_of(f["appRef"])["expiryDate"]))
+
+print("\n== 10b. A combined band OFF the Authorities ladder is refused for everybody (planted) ==")
+OFF = offl.OFF_LADDER
+if not offl.available():
+    offl.skip("10b", "a proposed country renewal")
+else:
+    planted = offl.execute("UPDATE icr_country_reviews SET required_authority = ? WHERE review_ref = ?"
+                           " AND status = 'RENEWAL_PROPOSED' AND required_authority = ?",
+                           (OFF, R1, combined_authority))
+    try:
+        held = offl.actor_roles(call)
+        st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+        check(f"10b non-vacuity: the proposed review's combined band is now '{OFF}' (RENEWAL_PROPOSED); analyst.user"
+              " holds only a rank-0 role and cro outranks every real tier, so neither refusal is a rank refusal",
+              planted == 1 and st == 200 and pv["review"]["requiredAuthority"] == OFF
+              and pv["review"]["status"] == "RENEWAL_PROPOSED"
+              and set(held.get("analyst.user") or []) <= {"ANALYST", "RM"}
+              and "BOARD_COMMITTEE" in (held.get("cro") or []),
+              str((planted, (pv or {}).get("review", {}).get("requiredAuthority"), held.get("analyst.user"))))
+        for who in ("analyst.user", "cro"):
+            st, err = call("POST", f"/decision/api/icr/reviews/{R1}/renewal/decide",
+                           {"note": f"10b sanction by {who}"}, actor=who)
+            check(f"10b '{who}' cannot sanction a combined band of '{OFF}' -> 409 UNKNOWN_AUTHORITY naming it"
+                  " (rank -1 used to let ANY role through)", offl.refused(st, err), f"{st} {err}")
+        st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+        check("10b ...and nothing was applied: still RENEWAL_PROPOSED, no decider, every FI line PENDING and unapplied",
+              st == 200 and pv["review"]["status"] == "RENEWAL_PROPOSED" and pv["review"].get("decidedBy") is None
+              and all(l["outcomeStatus"] == "PENDING" and l["applied"] is False for l in pv["lines"]),
+              str((pv["review"].get("status"), [(l["counterpartyRef"], l["outcomeStatus"]) for l in pv["lines"]])))
+        for f in SG_FIS:
+            check(f"10b {f['name']}: its line of record still carries the ORIGINAL expiry",
+                  root_of(f["appRef"])["expiryDate"] == NEAR_EXPIRY, str(root_of(f["appRef"])["expiryDate"]))
+    finally:
+        offl.execute("UPDATE icr_country_reviews SET required_authority = ? WHERE review_ref = ?"
+                     " AND required_authority = ?", (combined_authority, R1, OFF))
+    st, pv = call("GET", f"/decision/api/icr/reviews/{R1}")
+    check(f"10b the routed combined band '{combined_authority}' is restored before §11 sanctions it",
+          st == 200 and pv["review"]["requiredAuthority"] == combined_authority, str(pv.get("review", {})))
 
 
 # =========================================================================== 11. sanction

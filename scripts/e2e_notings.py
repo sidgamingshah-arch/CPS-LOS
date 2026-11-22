@@ -17,6 +17,11 @@ Asserts:
   6. reverse an APPROVED noting (blank -> 400; non-authority -> 403; -> REVERSED).
   7. withdraw is raiser-only (non-raiser -> 403; raiser -> WITHDRAWN).
   8. DOA-routed type: rank gate (analyst -> 403; board-rank actor -> APPROVED).
+  8b. A DOA noting whose stored authority is OFF the Authorities ladder (planted in the live
+     decision.db, as e2e_decisioning 0k does — the router can no longer produce one) is refused
+     409 UNKNOWN_AUTHORITY naming it, for the lowest role and a CRO alike, on approve AND on
+     reverse, with nothing recorded; the raiser can still withdraw it. (rank -1 used to let ANY
+     role through.) SKIPPED, and said so, when decision.db is not reachable.
   9. CRUCIAL invariant — a linked authoritative figure (the subject's origination
      facility amount AND its risk summary) is BYTE-IDENTICAL before and after the
      full noting lifecycle. A noting is a RECORD, never a figure mutation.
@@ -25,6 +30,8 @@ import json
 import sys
 import urllib.error
 import urllib.request
+
+import off_ladder_plant as offl
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -248,6 +255,59 @@ check("DOA approve by insufficient rank (ANALYST) -> 403", st == 403, f"{st} {b}
 st, pz = call("POST", f"/decision/api/notings/{pref}/approve", {"note": "board ok"}, actor="cro")
 check("DOA approve by board-rank actor (cro) -> APPROVED",
       st == 200 and pz["status"] == "APPROVED", f"{st} {pz}")
+
+
+print("\n== 8b. A DOA noting whose stored authority is OFF the Authorities ladder is refused for everybody ==")
+OFF = offl.OFF_LADDER
+if not offl.available():
+    offl.skip("8b", "a DOA noting")
+else:
+    st, o = call("POST", "/decision/api/notings", {
+        "notingType": "PRODUCT_PAPER", "subjectRef": ref, "title": "Off-ladder fixture (8b)",
+        "payload": {"amount": 300_000_000, "grade": "BBB", "jurisdiction": "IN-RBI"}}, actor="rm.user")
+    oref = must(st, o, "create the off-ladder PRODUCT_PAPER fixture")["notingRef"]
+    os_ = must(*call("POST", f"/decision/api/notings/{oref}/submit", actor="rm.user"), "submit the 8b fixture")
+    routed_role = os_["approverRole"]
+    planted = offl.execute("UPDATE notings SET approver_role = ? WHERE noting_ref = ? AND routing = 'DOA'"
+                           " AND status = 'PENDING_APPROVAL'", (OFF, oref))
+    held = offl.actor_roles(call)
+    st, o1 = call("GET", f"/decision/api/notings/{oref}")
+    check(f"8b non-vacuity: the planted DOA noting requires '{OFF}' and is PENDING_APPROVAL; analyst.user holds only"
+          " a rank-0 role and cro outranks every real tier, so neither refusal below is a rank refusal",
+          planted == 1 and st == 200 and o1["approverRole"] == OFF and o1["status"] == "PENDING_APPROVAL"
+          and o1["routing"] == "DOA" and set(held.get("analyst.user") or []) <= {"ANALYST", "RM"}
+          and "BOARD_COMMITTEE" in (held.get("cro") or []),
+          str((planted, o1.get("approverRole"), held.get("analyst.user"), held.get("cro"))))
+    for who in ("analyst.user", "cro"):
+        st, b = call("POST", f"/decision/api/notings/{oref}/approve", {"note": f"8b by {who}"}, actor=who)
+        check(f"8b '{who}' cannot approve a noting requiring '{OFF}' -> 409 UNKNOWN_AUTHORITY naming it"
+              " (rank -1 used to let ANY role through)", offl.refused(st, b), f"{st} {b}")
+    st, o2 = call("GET", f"/decision/api/notings/{oref}")
+    check("8b ...and nothing was recorded: still PENDING_APPROVAL, no approver, no decider",
+          st == 200 and o2["status"] == "PENDING_APPROVAL" and o2.get("approver") is None
+          and o2.get("decidedBy") is None, str((o2.get("status"), o2.get("approver"), o2.get("decidedBy"))))
+    st, ow = call("POST", f"/decision/api/notings/{oref}/withdraw", {}, actor="rm.user")
+    check("8b the way out stays open: the raiser withdraws it (withdraw is not ranked against the authority)",
+          st == 200 and ow["status"] == "WITHDRAWN", f"{st} {ow}")
+
+    # reverse() ranks against the same stored authority: plant it on §8's APPROVED noting, then restore it.
+    planted = offl.execute("UPDATE notings SET approver_role = ? WHERE noting_ref = ? AND routing = 'DOA'"
+                           " AND status = 'APPROVED' AND approver_role = ?", (OFF, pref, ps["approverRole"]))
+    try:
+        st, b = call("POST", f"/decision/api/notings/{pref}/reverse",
+                     {"reason": "8b reversal against an off-ladder authority"}, actor="cro")
+        check(f"8b a reversal of an APPROVED DOA noting requiring '{OFF}' is refused too (409 UNKNOWN_AUTHORITY)",
+              planted == 1 and offl.refused(st, b), f"planted={planted} {st} {b}")
+        st, p2 = call("GET", f"/decision/api/notings/{pref}")
+        check("8b ...and it is still APPROVED (not REVERSED)", st == 200 and p2["status"] == "APPROVED",
+              str(p2.get("status")))
+    finally:
+        offl.execute("UPDATE notings SET approver_role = ? WHERE noting_ref = ? AND approver_role = ?",
+                     (ps["approverRole"], pref, OFF))
+    st, p3 = call("GET", f"/decision/api/notings/{pref}")
+    check(f"8b the planted authority on {pref} is restored to the routed '{ps['approverRole']}'",
+          st == 200 and p3["approverRole"] == ps["approverRole"] and p3["status"] == "APPROVED", str(p3))
+    print(f"    8b fixture {oref} (routed {routed_role}, planted {OFF}) withdrawn")
 
 
 print("\n== 9. list / get filters ==")

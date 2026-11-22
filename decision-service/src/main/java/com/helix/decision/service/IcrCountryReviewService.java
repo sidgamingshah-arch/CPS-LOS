@@ -1124,9 +1124,15 @@ public class IcrCountryReviewService {
      * Resolves the actor's authority from the {@code ACTOR_ROLE} directory (never a request body),
      * mirroring {@code DecisionService}: a cold-start directory outage fails open with the required
      * authority (the name-equality SoD layer still applies), while an actor absent from a HEALTHY
-     * directory is denied.
+     * directory is denied. An authority off the {@link Authorities} ladder ranks {@code -1}, which every role
+     * used to satisfy: it is refused for everybody (409 {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority})
+     * before the directory is read — on the COMBINED band that refuses the whole sanction with nothing applied;
+     * on one FI's own band its line is BLOCKED with that reason while its siblings proceed.
      */
     private String requireAuthorityRank(String actor, String requiredAuthority, String what) {
+        KnownAuthority.require(requiredAuthority, what,
+                "Run a fresh country review to renew these lines: its proposal routes every band under the active"
+                + " DOA_MATRIX (the router refuses an authority off the ladder)");
         int required = Authorities.rank(requiredAuthority);
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) {

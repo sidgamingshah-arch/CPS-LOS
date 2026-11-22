@@ -376,7 +376,7 @@ public class CollectionsService {
                     "Write-off decider must be a named human different from the proposer ("
                     + c.getWriteOffProposedBy() + ")");
         }
-        requireAuthorityRank(actor, c.getWriteOffAuthority());
+        requireAuthorityRank(actor, c.getWriteOffAuthority(), id);
 
         if (!approve) {
             // Reject — clear the proposal and leave the case as-is.
@@ -447,7 +447,16 @@ public class CollectionsService {
         return "STAGE_1";
     }
 
-    private void requireAuthorityRank(String actor, String requiredAuthority) {
+    /**
+     * The decider's best role rank must meet the write-off's routed authority. An authority off the
+     * {@link Authorities} ladder ranks {@code -1}, which every actor met (even one holding no role at all): it is
+     * refused for everybody — approve and reject alike — before the directory is read (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}); the proposal stays parked until it is re-proposed.
+     */
+    private void requireAuthorityRank(String actor, String requiredAuthority, Long caseId) {
+        KnownAuthority.require(requiredAuthority, "the write-off proposed on collections case " + caseId,
+                "The proposal stays undecided; propose the write-off again, which routes it under the active"
+                + " DOA_MATRIX (the router refuses an authority off the ladder)");
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return;     // directory outage — ActorDirectory logs the WARN
         int required = Authorities.rank(requiredAuthority);

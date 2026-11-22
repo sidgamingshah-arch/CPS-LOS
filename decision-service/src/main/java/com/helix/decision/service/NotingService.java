@@ -306,18 +306,32 @@ public class NotingService {
      * meet the routed authority; for FIXED_ROLE the actor must hold that exact role. A
      * directory outage fails open (matching {@link com.helix.common.rbac.ActorDirectory}
      * and {@code DecisionService}); an actor absent from a HEALTHY directory is denied.
+     * A DOA authority off the {@link Authorities} ladder is refused for everybody (409
+     * {@code UNKNOWN_AUTHORITY}, {@link KnownAuthority}) before the directory is read.
      */
     private void requireRoutedAuthority(Noting n, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to act on a noting");
         }
+        String required = n.getApproverRole();
+        boolean doa = "DOA".equalsIgnoreCase(n.getRouting());
+        // A DOA-routed noting is RANKED against its stored authority, and one off the ladder ranks -1, which every
+        // role satisfied: refused fail-closed, before the directory is read and before anything is written. A
+        // FIXED_ROLE noting is an exact match against the NOTING_TYPE master's role (CREDIT_HEAD is not a ladder
+        // rung), never ranked, so it is not refused here.
+        if (doa) {
+            KnownAuthority.require(required, "noting " + n.getNotingRef() + " (DOA-routed)",
+                    n.getStatus() == Status.PENDING_APPROVAL
+                            ? "It stays PENDING_APPROVAL; the raiser can withdraw it and raise it again, which routes"
+                              + " it under the active DOA_MATRIX (the router refuses an authority off the ladder)"
+                            : "It stays " + n.getStatus() + "; no reversal can be authorised against that authority");
+        }
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) {
             return;   // directory outage — fail open (ActorDirectory logs WARN)
         }
-        String required = n.getApproverRole();
         boolean ok;
-        if ("DOA".equalsIgnoreCase(n.getRouting())) {
+        if (doa) {
             int need = Authorities.rank(required);
             ok = actorRoles.stream().anyMatch(r -> Authorities.rank(r) >= need);
         } else {
