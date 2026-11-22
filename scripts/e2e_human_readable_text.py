@@ -18,17 +18,22 @@ toString in front of a user; this suite holds each one shut:
   C. COPILOT. The book-provision answer handed the byStage map to the formatter ("{STAGE_1=141, …}"),
      then quoted portfolio-service's per-stage and book provision as rupees although portfolio sums INR,
      AED and USD provisions without FX ('Book provision ₹250.65 Cr …; Stage 1 141 exposures, ₹83.66 Cr').
-     Asserted against portfolio's own exposure list: a mixed-currency total or stage is never quoted as one
-     figure (its count per currency is, equal to the list's), a single-currency stage is quoted in its own
-     currency, and an AED deal's ECL answer carries no '₹'. C3: every other money answer was rupees-only too
-     ('TERM_LOAN ₹6 L' for a USD 600,000 loan; its EAD, RWA, capital, expected loss and capital charge likewise;
-     'total EAD ₹…' over INR, AED and USD; portfolio's breach lines that print unconverted sums as rupees). Live asks
-     on a USD and an AED deal (found through the gateway) assert each amount as the copilot's formatter renders it in
-     the deal's own currency, the deal's limit tree line by line in each line's currency with its balances in the
-     base currency the tree view names, the composition's EAD per currency (no total), the concentration view with
-     no unconverted total or breach amount, and the book summary's breaches without rupee sums; limit-service rows
-     are asserted when one is not INR. The built-jar harness (G5b) pins all of it, plus a mixed-facility deal, an
-     unreadable deal currency, an all-AED book and three-currency country / override / FI lists, exactly.
+     portfolio-service now states the book in ONE currency under a named basis (SINGLE_CURRENCY / FX_CONVERTED at
+     limit-service's governed FX / FX_UNAVAILABLE): a mixed book's provision is quoted as that stated figure with
+     the conversion named (the currencies with their exposure counts, equal to portfolio's own list), never a raw
+     cross-currency sum, and an AED deal's ECL answer carries no '₹'. C3: every other money answer was rupees-only
+     too ('TERM_LOAN ₹6 L' for a USD 600,000 loan; its EAD, RWA, capital, expected loss and capital charge likewise;
+     'total EAD ₹…' over INR, AED and USD; portfolio's breach lines that printed unconverted sums as rupees). Live
+     asks on a USD and an AED deal (found through the gateway) assert each amount as the copilot's formatter renders
+     it in the deal's own currency, the deal's limit tree line by line in each line's currency with its balances in
+     the base currency the tree view names, the peer EAD compared in the currency portfolio states it in, the
+     composition's and the concentration view's stated figures in their named currency and basis, and the book
+     summary's breaches as portfolio writes them in that currency; limit-service rows are asserted when one is not
+     INR. Against a legacy portfolio that names no basis the copilot falls back to rebuilding the currency mix from
+     the exposure list (EAD per currency, no total, breaches named without amounts) and the live checks follow it.
+     The built-jar harness (G5 / G5b) pins both readings exactly: legacy books (mixed, single, unreadable list), a
+     mixed-facility deal, an unreadable deal currency, an all-AED book and three-currency country / override / FI
+     lists, and stated books (FX_CONVERTED, FX_UNAVAILABLE) with their concentration, breaches and peer EAD.
   D. REFUSAL MESSAGES. AiCamClient / FinExtractClient put the module's whole body in the error, and
      UpstreamClient appended RestClientResponseException.getMessage(), which Spring builds with the
      upstream's JSON body inside. An upstream's plain 404 is a 404 'origination-service has no application
@@ -362,29 +367,33 @@ if "Staging: " in text or "staging: " in text:
             if seg.startswith(stage_label(k) + " "):
                 segments[k] = seg
 if len(by_ccy) > 1 and consistent:
-    check("a mixed-currency book's provision is not quoted as one figure (no 'Book provision ₹…' sum)",
-          text.startswith("Book provision is not quoted as one figure") and not re.search(r"Book provision [₹$]", text),
-          text)
+    # portfolio-service now states a mixed book's provision as ONE figure, converted into its reporting
+    # currency at limit-service's governed FX (basis FX_CONVERTED), with the per-currency truth beside it.
+    # The copilot quotes that stated figure, names the conversion, and never a raw cross-currency sum.
+    tc = (book or {}).get("totalsCurrency")
+    check("portfolio-service states the mixed book FX_CONVERTED, in one named currency",
+          (book or {}).get("basis") == "FX_CONVERTED" and bool(tc), f"{(book or {}).get('basis')} {tc}")
+    check("a mixed-currency book's provision is quoted as the converted figure, naming the conversion",
+          text.startswith("Book provision ") and f"converted into {tc} at limit-service's governed FX" in text
+          and "without FX conversion" not in text, text)
     check("  ...and names the book's currencies with the exposure count of each, as portfolio's list holds them",
-          all(f"{c} ({n})" in text for c, n in by_ccy.items()) and "without FX conversion" in text, f"{by_ccy} {text}")
-    for k, mix in sorted(by_stage_ccy.items()):
+          all(f"{c} ({n})" in text for c, n in by_ccy.items()), f"{by_ccy} {text}")
+    raw_mix = sum(((book or {}).get("provisionByCurrency") or {}).values())
+    check("  ...the quoted total is the stated (converted) one, not the raw per-currency sum",
+          (book or {}).get("totalReportedProvision") is not None
+          and abs((book or {}).get("totalReportedProvision") - raw_mix) > 1.0, f"{book.get('totalReportedProvision')} vs {raw_mix}")
+    for k in sorted(by_stage):
         seg = segments.get(k, "")
-        if len(mix) > 1:
-            check(f"  ...{stage_label(k)} mixes {', '.join(sorted(mix))}: its count per currency equals the list's "
-                  f"({ccy_counts(mix)}) and no amount is quoted for it",
-                  seg == f"{stage_label(k)} {by_stage[k]} exposure{'s' if by_stage[k] != 1 else ''} ({ccy_counts(mix)})",
-                  f"{seg!r} in {text}")
-        else:
-            only = next(iter(mix))
-            sym_ok = ("₹" in seg) if only == "INR" else (f", {only} " in seg and "₹" not in seg)
-            check(f"  ...{stage_label(k)} is all {only}: its amount is quoted in {only} and says so",
-                  sym_ok and seg.endswith(f"(all {only})"), f"{seg!r} in {text}")
+        sym_ok = ("₹" in seg) if tc == "INR" else (f", {tc} " in seg and "₹" not in seg)
+        check(f"  ...{stage_label(k)} quotes its count and its stated provision in {tc}",
+              seg.startswith(f"{stage_label(k)} {by_stage[k]} exposure") and sym_ok, f"{seg!r} in {text}")
     st, pa = call("POST", "/copilot/api/copilot/ask", {"question": "Give me the portfolio book summary"},
                   actor="portfolio.manager")
     ptxt = (pa or {}).get("answer") or "" if st == 200 else ""
-    check("the book-summary answer quotes no cross-currency EAD / RWA / provision total either",
-          (pa or {}).get("intent") == "PORTFOLIO" and "total EAD" not in ptxt
-          and "EAD, RWA and provision are not quoted as one figure each" in ptxt, ptxt[:300])
+    check("the book-summary answer quotes the converted EAD / RWA / provision and says so, never a raw mix",
+          (pa or {}).get("intent") == "PORTFOLIO" and "total EAD" in ptxt
+          and f"converted into {tc} at limit-service's governed FX" in ptxt
+          and "without FX conversion" not in ptxt, ptxt[:300])
 else:
     print(f"  NOTE  the book holds {sorted(by_ccy) or 'no readable'} currencies "
           f"({'consistent' if consistent else 'list and summary differ'}): the mixed-currency checks need a book "
@@ -547,9 +556,28 @@ if lt:
 else:
     print("  NOTE  no non-INR deal with a non-INR limit line: the limit-tree currency check needs one")
 
-# A non-INR deal's peer benchmark: its EAD in its own currency, the cohort median beside it only when the cohort (rebuilt
-# from the exposure list the way portfolio draws it) is all in that currency. It read 'EAD: subject 600000 vs cohort
-# median 489000000' for a USD subject among INR peers.
+# A non-INR deal's peer benchmark: its EAD in its own currency. It read 'EAD: subject 600000 vs cohort median 489000000'
+# for a USD subject among INR peers. MERGED BEHAVIOUR (portfolio-book-currency x copilot-deal-money): portfolio-service
+# now states the peer EAD in ONE currency (eadCurrency = the subject's, each peer converted at limit-service's governed
+# FX, eadBasis named), so the copilot compares subject and median in that currency and names the basis. Only a legacy
+# view (no eadCurrency) keeps the copilot unit's rule: the median beside it only when the cohort (rebuilt from the
+# exposure list the way portfolio draws it) is all in that currency.
+def _peer_how(pv, ead_m, ccy):
+    """The copilot's basis clause for a peer EAD stated in ccy (statedPeerEad)."""
+    fx = pv.get("fxSnapshot") if isinstance(pv.get("fxSnapshot"), dict) else None
+    ver = (fx or {}).get("snapshotVersion")
+    stated, cohort_n = int(ead_m.get("count") or 0), int(pv.get("cohortSize") or 0)
+    if pv.get("eadBasis") == "SINGLE_CURRENCY":
+        return f"every peer's EAD is in {ccy}"
+    if pv.get("eadBasis") == "FX_CONVERTED":
+        return (f"each peer's EAD converted into {ccy} at limit-service's governed FX"
+                + (f" (rate snapshot v{ver})" if ver is not None else ""))
+    why = ("limit-service's governed FX table could not be read" if fx is not None and fx.get("available") is False
+           else "limit-service's governed FX has no rate for them")
+    return (f"over the {stated} of {cohort_n} peers whose EAD converts into {ccy}; {max(0, cohort_n - stated)} left out, "
+            f"as {why}")
+
+
 peer = None
 for c, (ref, _ci, _rs) in sorted(money_deals.items()):
     st, pv = call("GET", f"/portfolio/api/peers/{ref}", actor=None)
@@ -558,7 +586,23 @@ for c, (ref, _ci, _rs) in sorted(money_deals.items()):
     if ead_m is not None and ead_m in ((pv.get("metrics") or [])[:5]) and isinstance(ead_m.get("subjectValue"), (int, float)):
         peer = (c, ref, pv, ead_m)
         break
-if peer:
+if peer and peer[2].get("eadCurrency") and peer[2].get("eadBasis") in ("SINGLE_CURRENCY", "FX_CONVERTED",
+                                                                       "FX_UNAVAILABLE"):
+    c, ref, pv, ead_m = peer
+    check(f"portfolio-service states {ref}'s peer EAD in the subject's own currency ({c})",
+          _ccy(pv.get("eadCurrency")) == c, f"{pv.get('eadCurrency')} {pv.get('eadBasis')}")
+    a, t = _ask("Benchmark this deal against its peers", ref, persona="portfolio.manager")
+    lbl = ead_m.get("label") or "—"
+    if int(ead_m.get("count") or 0) == 0:
+        want = f"{lbl}: subject {_money(c, ead_m['subjectValue'])}; no peer's EAD could be stated in {c}"
+    else:
+        want = (f"{lbl}: subject {_money(c, ead_m['subjectValue'])} vs cohort median {_money(c, ead_m.get('p50'))} "
+                f"({_peer_how(pv, ead_m, c)})")
+    check(f"{_a(c)} {c} deal's peer benchmark ({ref}) compares its EAD with the cohort median portfolio states in {c}, "
+          f"naming the basis ({pv.get('eadBasis')})",
+          a.get("intent") == "PEER_COMPARE" and want in t and "without FX conversion" not in t
+          and ("₹" not in t if c != "INR" else True), f"{want!r} in {t!r}")
+elif peer:
     c, ref, pv, ead_m = peer
     seg, sec, basis = str(pv.get("segment") or "").strip(), str(pv.get("sector") or ""), pv.get("basis")
     cohort = [e for e in exl if str(e.get("status") or "ACTIVE").upper() == "ACTIVE" and e.get("applicationReference") != ref
@@ -582,9 +626,11 @@ if peer:
 else:
     print("  NOTE  no USD / AED deal with a peer EAD metric: the peer currency check needs one")
 
-# Book-wide answers over a mixed-currency book: the composition gives EAD per currency and each bucket's count per
-# currency (an amount only for a bucket in one currency); the concentration view quotes no unconverted total, share
-# basis or breach amount; the book summary names its breaches without portfolio's rupee sums.
+# Book-wide answers over a mixed-currency book. Against portfolio's stated basis: the composition and concentration
+# answers quote its figures in the named currency with the basis, and the book summary its breaches as written. Against
+# a legacy upstream (no basis): the composition gives EAD per currency and each bucket's count per currency (an amount
+# only for a bucket in one currency); the concentration view quotes no unconverted total, share basis or breach
+# amount; the book summary names its breaches without portfolio's rupee sums.
 rows = exl
 known = bool(rows) and all(_ccy(e.get("currency")) for e in rows)
 ead_by, n_by = {}, {}
@@ -620,8 +666,83 @@ def _buckets(field, amounts, n=6):
     return " · ".join(parts) or "—"
 
 
+def _mmap(ccy, m, n=6):
+    """The copilot's moneyMap(ccy, m, n): top n by amount (stable), then 'k buckets not stated' for null amounts."""
+    m = m if isinstance(m, dict) else {}
+    if not m:
+        return "—"
+    parts = [f"{k} {_money(ccy, v)}" for k, v in sorted([(k, v) for k, v in m.items() if isinstance(v, (int, float))],
+                                                         key=lambda kv: -float(kv[1]))[:n]]
+    unstated = sum(1 for v in m.values() if v is None)
+    if unstated:
+        parts.append(f"{unstated} bucket{'' if unstated == 1 else 's'} not stated")
+    return ", ".join(parts) or "—"
+
+
+def _snap(view):
+    ver = (view.get("fxSnapshot") or {}).get("snapshotVersion") if isinstance(view.get("fxSnapshot"), dict) else None
+    return f" (rate snapshot v{ver})" if ver is not None else ""
+
+
 describe = f"the {len(rows)} exposures are in " + _joined_and([f"{c} ({n})" for c, n in order]) if order else ""
-if len(n_by) > 1 and comp_known:
+BASES = ("SINGLE_CURRENCY", "FX_CONVERTED", "FX_UNAVAILABLE")
+# MERGED BEHAVIOUR (portfolio-book-currency x copilot-deal-money): portfolio-service now names a currency basis on the
+# composition and both concentration views, so the copilot quotes ITS stated figures in that currency, says how they
+# were stated, and drops the 'measured on EAD added across currencies' caveat. The copilot unit's expectations below
+# (EAD per currency, no total, no breach amounts) assumed the legacy upstream that added currencies; they now apply
+# only when the live portfolio names no basis.
+if len(n_by) > 1 and comp.get("basis") in BASES and comp.get("totalsCurrency"):
+    tc, cb = comp["totalsCurrency"], comp["basis"]
+    a, t = _ask("What is the book composition?", persona="portfolio.manager")
+    if cb == "FX_UNAVAILABLE":
+        check("an FX_UNAVAILABLE book composition reads 'not stated as one figure', never '₹0'",
+              a.get("intent") == "PORTFOLIO_EXPOSURE"
+              and t.startswith(f"Book exposure: total EAD not stated as one figure across {comp.get('exposureCount')} "
+                               "exposure(s)") and "₹0" not in t, t)
+    else:
+        cnt = comp.get("exposureCountByCurrency") or {}
+        how = (f"all {tc}" if cb == "SINGLE_CURRENCY" else
+               _joined_and([f"{c} ({n})" for c, n in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))])
+               + f", converted into {tc} at limit-service's governed FX" + _snap(comp))
+        want = ("Book exposure: total EAD %s across %s exposure(s) (%s). By segment: %s. By grade: %s. "
+                "By jurisdiction: %s.") % (_money(tc, comp.get("totalEad")), comp.get("exposureCount"), how,
+                                           _mmap(tc, comp.get("bySegment")), _mmap(tc, comp.get("byGrade")),
+                                           _mmap(tc, comp.get("byJurisdiction")))
+        check(f"the book composition over {', '.join(sorted(n_by))} quotes portfolio's stated total and buckets in {tc} "
+              f"and names the basis ({cb}) — never a raw cross-currency sum",
+              a.get("intent") == "PORTFOLIO_EXPOSURE" and t == want and "without FX conversion" not in t,
+              f"{t!r} != {want!r}")
+        check(f"  ...the exposure count per currency it names is the exposure list's ({ccy_counts(n_by)})",
+              {k: int(v) for k, v in cnt.items()} == n_by, f"{cnt} vs {n_by}")
+    st, cm = call("GET", "/portfolio/api/portfolio/concentration/multi?jurisdiction=IN-RBI&global=true", actor=None)
+    if st == 200 and isinstance(cm, dict) and cm.get("basis") in BASES and cm.get("currency"):
+        ccy, mb = cm["currency"], cm["basis"]
+        a, t = _ask("What is the concentration by sector?", persona="portfolio.manager")
+        head = f"Whole-book concentration ({cm.get('jurisdiction')}, EAD {_money(ccy, cm.get('totalExposure'))}"
+        head += (f", all {ccy})" if mb == "SINGLE_CURRENCY" else
+                 f", each exposure's EAD converted into {ccy} at limit-service's governed FX{_snap(cm)})"
+                 if mb == "FX_CONVERTED" else f" over the {cm.get('coveredExposureCount')} exposure(s) convertible "
+                                              f"into {ccy}; ")
+        lbl = (f"amounts in {ccy}, converted at limit-service's governed FX" if mb == "FX_CONVERTED" else
+               f"amounts in {ccy}, over the {cm.get('coveredExposureCount')} convertible exposure(s)"
+               if mb == "FX_UNAVAILABLE" else f"amounts in {ccy}")
+        brs = cm.get("breaches") or []
+        tail = (f" Breaches ({lbl}): " + "; ".join(str(b) for b in brs[:6]) + ".") if brs else " No dimension breaches."
+        check(f"the whole-book concentration answer quotes portfolio's {ccy} total with its basis ({mb}), drops the "
+              "'measured on EAD added across currencies' caveat, and quotes the breaches in that currency",
+              a.get("intent") == "CONCENTRATION_DIM" and t.startswith(head) and t.endswith(tail)
+              and "added across currencies" not in t and "without FX conversion" not in t, f"{t!r} ~ {head!r}…{tail!r}")
+    st, sc = call("GET", "/portfolio/api/portfolio/concentration?jurisdiction=IN-RBI", actor=None)
+    br = (sc or {}).get("breaches") if st == 200 and isinstance(sc, dict) else None
+    if br and consistent and len(by_ccy) > 1 and sc.get("basis") in BASES and sc.get("currency"):
+        ccy, sb = sc["currency"], sc["basis"]
+        lbl = (f"amounts in {ccy}, converted at limit-service's governed FX" if sb == "FX_CONVERTED" else
+               f"amounts in {ccy}, over the {sc.get('coveredExposureCount')} convertible exposure(s)"
+               if sb == "FX_UNAVAILABLE" else f"amounts in {ccy}")
+        check(f"the book summary quotes its {len(br)} concentration breach(es) as portfolio writes them, in {ccy} "
+              f"({sb}; it used to pass on unconverted sums printed as rupees)",
+              ptxt.endswith(f" Concentration breaches ({lbl}): " + "; ".join(str(b) for b in br) + "."), ptxt)
+elif len(n_by) > 1 and comp_known:
     a, t = _ask("What is the book composition?", persona="portfolio.manager")
     want = ("Book exposure is not quoted as one EAD figure: %s, and portfolio-service adds their EAD without FX "
             "conversion. EAD by currency: %s. By segment: %s. By grade: %s. By jurisdiction: %s.") % (
@@ -1397,7 +1518,34 @@ BOOK_SINGLE = {"exposureCount": 2, "totalEad": 4.0e9, "totalRwa": 2.0e9, "totalR
                "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.5e9}, "openSignals": 0}
 EXPOSURES_SINGLE = [{"applicationReference": "HLX-A", "currency": "INR", "stage": "STAGE_1"},
                     {"applicationReference": "HLX-B", "currency": "INR", "stage": "STAGE_1"}]
+BOOK_CONVERTED = {"exposureCount": 5, "totalEad": 1.5e10, "totalRwa": 7.0e9, "totalReportedProvision": 1.2e9,
+                  "byStage": {"STAGE_1": 3, "STAGE_2": 1, "STAGE_3": 1},
+                  "provisionByStage": {"STAGE_1": 4.0e8, "STAGE_2": 3.0e8, "STAGE_3": 5.0e8}, "openSignals": 0,
+                  "reportingCurrency": "INR", "totalsCurrency": "INR", "basis": "FX_CONVERTED",
+                  "exposureCountByCurrency": {"AED": 2, "INR": 2, "USD": 1},
+                  "fxSnapshot": {"snapshotVersion": 3, "ratesUsed": {"AED": 22.8, "USD": 83.0}, "missingRates": []},
+                  "warnings": []}
+BOOK_UNAVAILABLE = dict(BOOK_CONVERTED, basis="FX_UNAVAILABLE", reportingCurrency="CHF", totalsCurrency="CHF",
+                        totalEad=None, totalRwa=None, totalReportedProvision=None,
+                        provisionByStage={"STAGE_1": None, "STAGE_2": None, "STAGE_3": None},
+                        fxSnapshot={"snapshotVersion": 3, "ratesUsed": {}, "missingRates": ["AED", "INR", "USD"]})
+COMP_CONVERTED = {"exposureCount": 5, "totalEad": 1.5e10, "bySegment": {"MID_CORPORATE": 1.5e10},
+                  "byGrade": {"A": 1.0e10, "BBB": 5.0e9}, "byJurisdiction": {"AE-CBUAE": 6.0e9, "IN-RBI": 9.0e9},
+                  "basis": "FX_CONVERTED", "totalsCurrency": "INR", "reportingCurrency": "INR",
+                  "exposureCountByCurrency": {"AED": 2, "INR": 2, "USD": 1}, "fxSnapshot": {"snapshotVersion": 3}}
+COMP_UNAVAILABLE = dict(COMP_CONVERTED, basis="FX_UNAVAILABLE", totalEad=None,
+                        byGrade={"A": None, "BBB": None}, bySegment={"MID_CORPORATE": None},
+                        byJurisdiction={"AE-CBUAE": None, "IN-RBI": None},
+                        fxSnapshot={"snapshotVersion": 3, "missingRates": ["USD"]})
 BOOK_ROUTES = {
+    "/converted/api/portfolio/summary": (200, BOOK_CONVERTED),
+    "/converted/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/converted/api/portfolio/concentration": (200, {"breaches": []}),
+    "/converted/api/mis/composition": (200, COMP_CONVERTED),
+    "/unavailable/api/portfolio/summary": (200, BOOK_UNAVAILABLE),
+    "/unavailable/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/unavailable/api/portfolio/concentration": (200, {"breaches": []}),
+    "/unavailable/api/mis/composition": (200, COMP_UNAVAILABLE),
     "/mixed/api/portfolio/summary": (200, BOOK_MIXED),
     "/mixed/api/portfolio/exposures": (200, EXPOSURES_MIXED),
     "/mixed/api/portfolio/exposures/HLX-S1-AED": (200, {"applicationReference": "HLX-S1-AED", "currency": "AED"}),
@@ -1525,6 +1673,65 @@ BOOK_ROUTES.update({
 })
 for _p in ("/api/portfolio/concentration/multi", "/api/portfolio/concentration"):
     BOOK_ROUTES["/cmx" + _p] = BOOK_ROUTES["/cm" + _p]
+# The merged reading (portfolio-book-currency x copilot-deal-money): '/cv' is the mixed book as portfolio-service now
+# STATES it — FX_CONVERTED into INR, concentration views converted into the jurisdiction's INR before any sum (breach
+# money written by portfolio in INR), the USD subject's peer EAD stated in USD; '/cvu' the same book with a currency
+# no governed rate converts (FX_UNAVAILABLE: a partial concentration, a summary with no total, a peer left out);
+# '/cvn' a subject whose exposure states no currency (portfolio does not position it). The legacy '/cm' fixtures
+# above (no basis) keep the copilot unit's rebuilt-from-the-exposure-list reading.
+CV_FX = {"source": "limit-service /api/limits/eod/fx", "available": True, "snapshotVersion": 3, "into": "INR",
+         "ratesUsed": {"AED": 22.8, "USD": 83.0}, "missingRates": []}
+BOOK_ROUTES.update({
+    "/cv/api/portfolio/summary": (200, BOOK_CONVERTED),
+    "/cv/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/cv/api/portfolio/concentration": (200, {
+        "jurisdiction": "IN-RBI", "totalExposure": 51649800000.0, "breaches": [
+            "Single-name limit breached: Stub Steel LLC at ₹4,560 Cr vs limit ₹774.75 Cr"],
+        "currency": "INR", "currencySource": "JURISDICTION_DEFAULT", "basis": "FX_CONVERTED",
+        "exposureByCurrency": {"AED": 2.0e9, "INR": 6.0e9, "USD": 6.0e5}, "coveredExposureCount": 4,
+        "excludedExposureCount": 0, "excludedExposures": [], "fxSnapshot": CV_FX, "warnings": []}),
+    "/cv/api/portfolio/concentration/multi": (200, {
+        "jurisdiction": "IN-RBI", "totalExposure": 51649800000.0, "dimensionCount": 2, "totalBreaches": 1,
+        "dimensions": [{"dimension": "CURRENCY", "hhi": 0.6, "topBucketShare": 0.75, "breachCount": 0},
+                       {"dimension": "SINGLE_NAME", "hhi": 0.4, "topBucketShare": 0.62, "breachCount": 1}],
+        "breaches": ["SINGLE_NAME: Stub Steel LLC at ₹4,560 Cr exceeds limit ₹774.75 Cr (15% of basis)"],
+        "currency": "INR", "currencySource": "JURISDICTION_DEFAULT", "basis": "FX_CONVERTED",
+        "exposureByCurrency": {"AED": 2.0e9, "INR": 6.0e9, "USD": 6.0e5}, "coveredExposureCount": 4,
+        "excludedExposureCount": 0, "excludedExposures": [], "fxSnapshot": CV_FX, "warnings": []}),
+    "/cv/api/peers/HLX-CM-USD": (200, {
+        "subjectRef": "HLX-CM-USD", "basis": "SEGMENT", "segment": "SME", "sector": "TRADE", "cohortSize": 2,
+        "metrics": [{"metric": "pd", "label": "PD", "p50": 0.01, "subjectValue": 0.02},
+                    {"metric": "ead", "label": "EAD (USD)", "p50": 6030000.0, "count": 2, "subjectValue": 600000.0,
+                     "subjectPercentile": 50.0}],
+        "eadCurrency": "USD", "eadBasis": "FX_CONVERTED",
+        "fxSnapshot": dict(CV_FX, into="USD", ratesUsed={"INR": 0.012}), "warnings": []}),
+    "/cvu/api/portfolio/summary": (200, BOOK_UNAVAILABLE),
+    "/cvu/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/cvu/api/portfolio/concentration": (200, {
+        "jurisdiction": "IN-RBI", "totalExposure": 6.0e9, "breaches": [
+            "Single-name limit breached: Stub Steel LLC at ₹500 Cr vs limit ₹225 Cr"],
+        "currency": "INR", "basis": "FX_UNAVAILABLE", "coveredExposureCount": 2, "excludedExposureCount": 3,
+        "fxSnapshot": dict(CV_FX, ratesUsed={}, missingRates=["AED", "USD"])}),
+    "/cvu/api/portfolio/concentration/multi": (200, {
+        "jurisdiction": "IN-RBI", "totalExposure": 6.0e9, "dimensionCount": 1, "totalBreaches": 0,
+        "dimensions": [{"dimension": "SINGLE_NAME", "hhi": 0.5, "topBucketShare": 0.83, "breachCount": 0}],
+        "breaches": [], "currency": "INR", "basis": "FX_UNAVAILABLE", "coveredExposureCount": 2,
+        "excludedExposureCount": 3, "fxSnapshot": dict(CV_FX, ratesUsed={}, missingRates=["AED", "UNSTATED", "USD"])}),
+    "/cvu/api/peers/HLX-CM-USD": (200, {
+        "subjectRef": "HLX-CM-USD", "basis": "SEGMENT", "segment": "SME", "sector": "TRADE", "cohortSize": 3,
+        "metrics": [{"metric": "ead", "label": "EAD (USD)", "p50": 600000.0, "count": 2, "subjectValue": 600000.0,
+                     "subjectPercentile": 50.0}],
+        "eadCurrency": "USD", "eadBasis": "FX_UNAVAILABLE",
+        "fxSnapshot": dict(CV_FX, into="USD", ratesUsed={"INR": 0.012}, missingRates=["CHF"])}),
+    "/cvn/api/portfolio/exposures/HLX-CM-NOC": (200, {"applicationReference": "HLX-CM-NOC"}),
+    "/cvn/api/peers/HLX-CM-NOC": (200, {
+        "subjectRef": "HLX-CM-NOC", "basis": "ALL_BOOKED", "segment": "SME", "sector": "TRADE", "cohortSize": 3,
+        "metrics": [{"metric": "ead", "label": "EAD (INR)", "p50": 4.0e9, "count": 3, "subjectValue": 600000.0,
+                     "subjectPercentile": None}],
+        "eadCurrency": "INR", "eadBasis": "SINGLE_CURRENCY", "fxSnapshot": None,
+        "warnings": ["The subject's EAD states no currency, so it is not positioned among the peers' EAD (stated in "
+                     "INR). Pass currency= to position it."]}),
+})
 
 
 class BookStub(http.server.BaseHTTPRequestHandler):
@@ -1561,14 +1768,23 @@ public class CopilotText {
     public static void main(String[] a) throws Exception {
         Method ecl = CopilotService.class.getDeclaredMethod("ecl", String.class);
         Method book = CopilotService.class.getDeclaredMethod("portfolio");
+        Method exposure = CopilotService.class.getDeclaredMethod("portfolioExposure");
         ecl.setAccessible(true);
         book.setAccessible(true);
+        exposure.setAccessible(true);
         CopilotService mixed = svc(a[0] + "/mixed"), single = svc(a[0] + "/single"), broken = svc(a[0] + "/broken");
         System.out.println("RESULT\tcop_mixed\t-\t" + text(ecl.invoke(mixed, (Object) null)));
         System.out.println("RESULT\tcop_deal\t-\t" + text(ecl.invoke(mixed, "HLX-S1-AED")));
         System.out.println("RESULT\tcop_book\t-\t" + text(book.invoke(mixed)));
         System.out.println("RESULT\tcop_single\t-\t" + text(ecl.invoke(single, (Object) null)));
         System.out.println("RESULT\tcop_broken\t-\t" + text(ecl.invoke(broken, (Object) null)));
+        CopilotService conv = svc(a[0] + "/converted"), unav = svc(a[0] + "/unavailable");
+        System.out.println("RESULT\tcop_conv_ecl\t-\t" + text(ecl.invoke(conv, (Object) null)));
+        System.out.println("RESULT\tcop_conv_book\t-\t" + text(book.invoke(conv)));
+        System.out.println("RESULT\tcop_conv_exp\t-\t" + text(exposure.invoke(conv)));
+        System.out.println("RESULT\tcop_unav_ecl\t-\t" + text(ecl.invoke(unav, (Object) null)));
+        System.out.println("RESULT\tcop_unav_book\t-\t" + text(book.invoke(unav)));
+        System.out.println("RESULT\tcop_unav_exp\t-\t" + text(exposure.invoke(unav)));
     }
 }
 """
@@ -1625,6 +1841,14 @@ public class CopilotMoney {
         run("cm_peer_one", one, "peerCompare", s1, "HLX-CM1-E1");
         run("cm_conc_unk", unk, "concentrationDim", none);
         run("cm_book_unk", unk, "portfolio", none);
+        CopilotService cv = svc(a[0] + "/cv"), cvu = svc(a[0] + "/cvu"), cvn = svc(a[0] + "/cvn");
+        run("cv_conc", cv, "concentrationDim", none);
+        run("cv_book", cv, "portfolio", none);
+        run("cv_peer", cv, "peerCompare", s1, "HLX-CM-USD");
+        run("cvu_conc", cvu, "concentrationDim", none);
+        run("cvu_book", cvu, "portfolio", none);
+        run("cvu_peer", cvu, "peerCompare", s1, "HLX-CM-USD");
+        run("cvn_peer", cvn, "peerCompare", s1, "HLX-CM-NOC");
     }
 }
 """
@@ -1679,6 +1903,35 @@ check("copilot: the mixed book's summary quotes no EAD / RWA / provision total",
 m = gg("cop_single")[1]
 check("copilot: a single-currency (INR) book's provision is quoted, in rupees, stage by stage",
       m == "Book provision ₹250 Cr across 2 exposures (all INR); staging: Stage 1 2 exposures, ₹250 Cr.", m)
+m = gg("cop_conv_ecl")[1]
+check("copilot: an FX_CONVERTED book's provision is quoted as the stated INR figure and names the conversion",
+      m == "Book provision ₹120 Cr across 5 exposures (AED (2), INR (2) and USD (1), converted into INR at "
+           "limit-service's governed FX (rate snapshot v3)); staging: Stage 1 3 exposures, ₹40 Cr · Stage 2 1 "
+           "exposure, ₹30 Cr · Stage 3 1 exposure, ₹50 Cr.", m)
+m = gg("cop_conv_book")[1]
+check("copilot: an FX_CONVERTED book summary quotes the converted EAD / RWA / provision, labelled",
+      m == "Book: 5 exposures (AED (2), INR (2) and USD (1), converted into INR at limit-service's governed FX "
+           "(rate snapshot v3)), total EAD ₹1,500 Cr, RWA ₹700 Cr, provision ₹120 Cr. No concentration limit "
+           "breaches.", m)
+m = gg("cop_conv_exp")[1]
+check("copilot: the MIS composition answer quotes the stated INR figures with their basis",
+      m.startswith("Book exposure: total EAD ₹1,500 Cr across 5 exposure(s) (AED (2), INR (2) and USD (1), "
+                   "converted into INR at limit-service's governed FX (rate snapshot v3)).")
+      and "By jurisdiction: IN-RBI ₹900 Cr, AE-CBUAE ₹600 Cr." in m, m)
+m = gg("cop_unav_ecl")[1]
+check("copilot: an FX_UNAVAILABLE book's provision is not one figure; the missing rates are named, never ₹0",
+      m.startswith("Book provision is not quoted as one figure: the 5 exposures are in AED (2), INR (2) and USD (1), "
+                   "and limit-service's governed FX has no rate converting AED, INR, USD into CHF")
+      and "₹0" not in m and "CHF 0" not in m, m)
+m = gg("cop_unav_book")[1]
+check("copilot: an FX_UNAVAILABLE book summary quotes no total and says why",
+      m.startswith("Book: 5 exposures. EAD, RWA and provision are not quoted as one figure each: the 5 exposures "
+                   "are in AED (2), INR (2) and USD (1), and limit-service's governed FX has no rate converting")
+      and "₹" not in m, m)
+m = gg("cop_unav_exp")[1]
+check("copilot: an FX_UNAVAILABLE composition reads 'not stated', never '₹0'",
+      m.startswith("Book exposure: total EAD not stated as one figure across 5 exposure(s)")
+      and "₹0" not in m and "not stated" in m, m)
 m = gg("cop_broken")[1]
 check("copilot: with the exposure list unreadable, no amount is attributed to a currency (counts only)",
       m == "Book provision is not quoted as one figure: the currency of each of the 5 exposures could not be read "
@@ -1786,6 +2039,42 @@ COPILOT_MONEY = [
     ("cm_peer_one", "  ...an AED subject's against an all-AED cohort: both in AED",
      "Peer benchmark for HLX-CM1-E1 (LARGE_CORPORATE / STEEL; cohort of 1): EAD: subject AED 2 Bn vs cohort median AED "
      "1 Bn. Advisory statistical view over the booked book — never an authoritative figure."),
+    # The merged reading: portfolio-service names the basis, so its stated figures are quoted in its currency.
+    ("cv_conc", "a concentration view portfolio STATES in INR (FX_CONVERTED): its total in INR with the conversion "
+                "named, no 'added across currencies' caveat, its INR breach amounts quoted as written",
+     "Whole-book concentration (IN-RBI, EAD ₹5,164.98 Cr, each exposure's EAD converted into INR at limit-service's "
+     "governed FX (rate snapshot v3)): 2 dimension(s) assessed, 1 breach(es). Highest concentration: CURRENCY (HHI 0.60, "
+     "top 75.00%, 0 breach); SINGLE_NAME (HHI 0.40, top 62.00%, 1 breach). Breaches (amounts in INR, converted at "
+     "limit-service's governed FX): SINGLE_NAME: Stub Steel LLC at ₹4,560 Cr exceeds limit ₹774.75 Cr (15% of basis)."),
+    ("cv_book", "  ...the book summary of that book: the converted totals, and the breaches in INR as written",
+     "Book: 5 exposures (AED (2), INR (2) and USD (1), converted into INR at limit-service's governed FX (rate snapshot "
+     "v3)), total EAD ₹1,500 Cr, RWA ₹700 Cr, provision ₹120 Cr. Concentration breaches (amounts in INR, converted at "
+     "limit-service's governed FX): Single-name limit breached: Stub Steel LLC at ₹4,560 Cr vs limit ₹774.75 Cr."),
+    ("cv_peer", "  ...a USD subject's peer EAD stated in USD: subject vs the converted cohort median, the basis named",
+     "Peer benchmark for HLX-CM-USD (SME / TRADE; cohort of 2): PD: subject 0.02 vs cohort median 0.01; EAD (USD): "
+     "subject USD 600,000 vs cohort median USD 6.03 Mn (each peer's EAD converted into USD at limit-service's governed "
+     "FX (rate snapshot v3)). Advisory statistical view over the booked book — never an authoritative figure."),
+    ("cvu_conc", "an FX_UNAVAILABLE concentration: its INR total over the convertible exposures, the excluded counted "
+                 "and why, shares and HHI said to cover the rest only",
+     "Whole-book concentration (IN-RBI, EAD ₹600 Cr over the 2 exposure(s) convertible into INR; 3 excluded, as "
+     "limit-service's governed FX has no rate converting AED, USD into INR, or they state no currency): 1 dimension(s) "
+     "assessed, 0 breach(es). Highest concentration: SINGLE_NAME (HHI 0.50, top 83.00%, 0 breach). Shares and HHI are "
+     "measured over those 2 exposure(s) only. No dimension breaches."),
+    ("cvu_book", "  ...an FX_UNAVAILABLE summary: no total, the missing rates named; its breaches in INR over the "
+                 "convertible exposures",
+     "Book: 5 exposures. EAD, RWA and provision are not quoted as one figure each: the 5 exposures are in AED (2), INR "
+     "(2) and USD (1), and limit-service's governed FX has no rate converting AED, INR, USD into CHF, so "
+     "portfolio-service states them per currency only. Concentration breaches (amounts in INR, over the 2 convertible "
+     "exposure(s)): Single-name limit breached: Stub Steel LLC at ₹500 Cr vs limit ₹225 Cr."),
+    ("cvu_peer", "  ...a peer EAD with a peer left out (no governed rate): the median over the rest, the gap counted",
+     "Peer benchmark for HLX-CM-USD (SME / TRADE; cohort of 3): EAD (USD): subject USD 600,000 vs cohort median USD "
+     "600,000 (over the 2 of 3 peers whose EAD converts into USD; 1 left out, as limit-service's governed FX has no rate "
+     "for them). Advisory statistical view over the booked book — never an authoritative figure."),
+    ("cvn_peer", "a subject whose exposure states no currency: the stated cohort median, the subject's plain amount "
+                 "not compared",
+     "Peer benchmark for HLX-CM-NOC (SME / TRADE; cohort of 3): EAD (INR): cohort median ₹400 Cr (every peer's EAD is "
+     "in INR); the subject's EAD 600,000 names no currency, so it is not compared. Advisory statistical view over the "
+     "booked book — never an authoritative figure."),
 ]
 for key, what, want in COPILOT_MONEY:
     stc, m = gg(key)

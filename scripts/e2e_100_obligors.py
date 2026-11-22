@@ -397,9 +397,16 @@ def main():
             print(f"   {g:>5s} {stats.by_grade[g]:>3d}")
     print(" book :")
     if summary:
-        print(f"   total EAD            {summary['totalEad']:>16,.0f}")
-        print(f"   total RWA            {summary['totalRwa']:>16,.0f}")
-        print(f"   total provision      {summary['totalReportedProvision']:>16,.0f}")
+        # One figure per total, in the summary's stated currency (converted at governed FX for a mixed
+        # book), or "not stated" when a rate is missing -- never a raw cross-currency sum.
+        unit = summary.get("totalsCurrency") or ""
+
+        def stated(v):
+            return f"{v:>16,.0f} {unit}" if isinstance(v, (int, float)) else f"{'not stated':>16} ({summary.get('basis')})"
+        print(f"   total EAD            {stated(summary.get('totalEad'))}")
+        print(f"   total RWA            {stated(summary.get('totalRwa'))}")
+        print(f"   total provision      {stated(summary.get('totalReportedProvision'))}")
+        print(f"   basis                {summary.get('basis')} {summary.get('eadByCurrency') or ''}")
         print(f"   by stage             {summary['byStage']}")
     if conc and conc.get("breaches"):
         print(" concentration breaches:")

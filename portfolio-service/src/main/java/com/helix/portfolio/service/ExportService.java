@@ -159,7 +159,8 @@ public class ExportService {
         ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
         if (existing != null) return existing;
 
-        Map<String, Object> comp = mis.bookComposition();
+        // The feed contract's own shape (unconverted, cross-currency): see MisService.feedCompositionUnconverted.
+        Map<String, Object> comp = mis.feedCompositionUnconverted();
         double totalEad = coerce(comp.get("totalEad"));
         List<CprPortfolioLine> recs = new ArrayList<>();
         for (String[] dim : new String[][]{{"segment", "bySegment"}, {"grade", "byGrade"},

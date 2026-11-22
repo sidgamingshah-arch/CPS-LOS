@@ -260,6 +260,13 @@ st, mis_before = call("GET", "/portfolio/api/mis/composition")
 mis_before = must(st, mis_before, "mis composition")
 mis_before_json = json.dumps({"totalEad": mis_before["totalEad"],
                               "byGrade": mis_before["byGrade"]}, sort_keys=True)
+# The ReportEngine's SUM(ead) adds each grade's exposures in their own currencies, unconverted (the
+# self-service engine has no currency rule yet; recorded as open). The MIS composition now states byGrade /
+# totalEad as ONE figure in its reporting currency at limit-service's governed FX and keeps the per-currency
+# truth in byGradeCurrency. So the report reconciles to that per-currency truth, summed the same unconverted
+# way the report sums it, never to the converted figure.
+MIS_RAW_BY_GRADE = {g: sum((m or {}).values()) for g, m in (mis_before.get("byGradeCurrency") or {}).items()}
+MIS_RAW_TOTAL = sum((mis_before.get("eadByCurrency") or {}).values())
 st, audit_before = call("GET", f"/risk/api/audit/subject?type=Application&id={ref}")
 audit_before = must(st, audit_before, "risk audit for subject")
 
@@ -376,13 +383,13 @@ if dist:
     check("grade distribution covers exactly the MIS byGrade keys",
           set(report_by_grade) == set(mis_before["byGrade"]),
           f"report={sorted(report_by_grade)} mis={sorted(mis_before['byGrade'])}")
-    for grade, mis_ead in mis_before["byGrade"].items():
+    for grade, mis_ead in MIS_RAW_BY_GRADE.items():
         check(f"  grade {grade} EAD reconciles (MIS={mis_ead:,.0f})",
               abs(report_by_grade.get(grade, -1) - mis_ead) < 0.5,
               f"report={report_by_grade.get(grade)}")
-    check("grade distribution grand total EAD equals the MIS book total",
-          abs(dist["totals"]["ead"] - mis_before["totalEad"]) < 0.5,
-          f"{dist['totals']['ead']} vs {mis_before['totalEad']}")
+    check("grade distribution grand total EAD equals the MIS book's per-currency EAD, summed unconverted",
+          abs(dist["totals"]["ead"] - MIS_RAW_TOTAL) < 0.5,
+          f"{dist['totals']['ead']} vs {MIS_RAW_TOTAL}")
     check("grade distribution reports the deterministic average PD per grade",
           all(r[cols.index("avgPd")] is not None for r in dist["rows"]),
           str(dist["rows"][:2]))
@@ -395,9 +402,9 @@ if mig:
     check("migration deal count equals the booked exposure count",
           mig["totals"]["deals"] == mis_before["exposureCount"],
           f"{mig['totals']['deals']} vs {mis_before['exposureCount']}")
-    check("migration grand total EAD equals the MIS book total",
-          abs(mig["totals"]["ead"] - mis_before["totalEad"]) < 0.5,
-          f"{mig['totals']['ead']} vs {mis_before['totalEad']}")
+    check("migration grand total EAD equals the MIS book's per-currency EAD, summed unconverted",
+          abs(mig["totals"]["ead"] - MIS_RAW_TOTAL) < 0.5,
+          f"{mig['totals']['ead']} vs {MIS_RAW_TOTAL}")
     pairs = {(r[o_i], r[f_i]): (r[d_i], r[e_i]) for r in mig["rows"]}
     check(f"the downgraded deal shows as a migration row {model_grade} -> {proposed}",
           (model_grade, proposed) in pairs, str(sorted(pairs)[:8]))
