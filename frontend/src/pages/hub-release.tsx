@@ -68,7 +68,7 @@ function unread(f: Fact<unknown>, source: CaseSource, declined: boolean): Line |
 
 function sanctionedLine(cs: CaseStateResult): Line {
   const f = cs.facts.decision;
-  const link = <NavLink to="stage-review">Review &amp; sanction</NavLink>;
+  const link = <NavLink showDisabled to="stage-review">Review &amp; sanction</NavLink>;
   if (f.s === "loading") return { state: "LOADING", text: "Reading the credit decision…" };
   if (f.s === "failed") return { state: "NOT_STATED", text: `Not stated: the credit decision could not be read (${f.error}).`, link };
   if (cs.state.contradiction) return { state: "NOT_STATED", text: cs.state.contradiction, link };
@@ -108,7 +108,7 @@ function documentationLine(cs: CaseStateResult, declined: boolean): Line {
   if (pending) return pending;
   const c = ok(f);
   if (!c) {
-    return { state: "NOT_MET", text: "No CAD case is opened for this deal yet.", link: <NavLink to="cad">CAD · Documentation</NavLink> };
+    return { state: "NOT_MET", text: "No CAD case is opened for this deal yet.", link: <NavLink showDisabled to="cad">CAD · Documentation</NavLink> };
   }
   const status = up(c.status);
   const done = status === "COMPLETED" || status === "LIMIT_RELEASED";
@@ -124,7 +124,7 @@ function documentationLine(cs: CaseStateResult, declined: boolean): Line {
       ? `CAD case #${c.id} ${human(status)}: documentation complete · ${parts.join(" · ")}.`
       : CAD_OPEN.has(status) ? `CAD case #${c.id} ${human(status)}: ${parts.join(" · ")}. CAD complete refuses until every mandatory item is complied or waived.`
       : `Not stated: CAD case #${c.id} reads ${human(status)}.`,
-    link: <NavLink to="cad" opts={{ focus: `case:${c.id}` }}>CAD case #{c.id}</NavLink>,
+    link: <NavLink showDisabled to="cad" opts={{ focus: `case:${c.id}` }}>CAD case #{c.id}</NavLink>,
   };
 }
 
@@ -134,7 +134,7 @@ function perfectionLine(cs: CaseStateResult, declined: boolean): Line {
   const pending = unread(f, "perfection", declined);
   if (pending) return { ...pending, note };
   const p = ok(f);
-  const link = <NavLink to="perfection">Security perfection</NavLink>;
+  const link = <NavLink showDisabled to="perfection">Security perfection</NavLink>;
   if (!p || p.total === 0) return { state: "STATED", text: "No security perfection case is opened for this deal.", note, link };
   const entries = Object.entries(p.byStatus);
   return {
@@ -199,14 +199,14 @@ function releaseRecordedLine(cs: CaseStateResult, declined: boolean): Line {
     state, code: state === "BLOCKED" ? "REQUIRED_AWAITING" : undefined,
     chip: rel ? postureChip(cs, rel) : c ? <StatusChip status={cadStatus} /> : undefined,
     text: <>{cadPart} {limitPart}</>,
-    link: c ? <NavLink to="cad" opts={{ focus: `case:${c.id}` }}>CAD case #{c.id}</NavLink> : undefined,
+    link: c ? <NavLink showDisabled to="cad" opts={{ focus: `case:${c.id}` }}>CAD case #{c.id}</NavLink> : undefined,
   };
 }
 
 function availableLine(cs: CaseStateResult, declined: boolean, cp: string | undefined): Line {
   const f = cs.facts.release;
-  const note = "limit-service's node statuses; the CP gate below is a separate gate on each drawdown";
-  const link = <NavLink to="limits" opts={cp ? { cp } : undefined}>Limits</NavLink>;
+  const note = "the CP gate below is a separate gate on each drawdown";
+  const link = <NavLink showDisabled to="limits" opts={cp ? { cp } : undefined}>Limits</NavLink>;
   const pending = unread(f, "release", declined);
   if (pending) return { ...pending, note };
   const r = ok(f);
@@ -229,7 +229,7 @@ function availableLine(cs: CaseStateResult, declined: boolean, cp: string | unde
 function cpGateLine(cs: CaseStateResult, declined: boolean): Line {
   const f = cs.facts.cpGates;
   const source = "decision-service's own gate per main-line facility (canDrawdown), quoted — not predicted";
-  const link = <NavLink to="disbursement">Disbursement · CPs</NavLink>;
+  const link = <NavLink showDisabled to="disbursement">Disbursement · CPs</NavLink>;
   const pending = unread(f, "cpGates", declined);
   if (pending) return { ...pending, note: source };
   const g = ok(f);
@@ -264,7 +264,7 @@ function cpGateLine(cs: CaseStateResult, declined: boolean): Line {
 function drawdownLine(cs: CaseStateResult, declined: boolean): Line {
   const f = cs.facts.drawdowns;
   const note = "amounts per currency, as recorded — never added across currencies";
-  const link = <NavLink to="disbursement">Disbursement · CPs</NavLink>;
+  const link = <NavLink showDisabled to="disbursement">Disbursement · CPs</NavLink>;
   const pending = unread(f, "drawdowns", declined);
   if (pending) return { ...pending, note };
   const rows: DrawdownFact[] = ok(f) ?? [];
@@ -294,14 +294,15 @@ function drawdownLine(cs: CaseStateResult, declined: boolean): Line {
 
 /* ------------------------------------------------------------------ the card */
 
-const LINES: { key: string; label: string }[] = [
-  { key: "sanctioned", label: "Sanctioned" },
-  { key: "documentation", label: "Documentation complete" },
-  { key: "perfection", label: "Security perfection" },
-  { key: "release", label: "Release recorded" },
-  { key: "available", label: "Available to draw" },
-  { key: "cp-gate", label: "CP gate" },
-  { key: "drawdown", label: "First drawdown" },
+/** The seven lines, each with the record it is quoted from (named on the line, beside its link). */
+const LINES: { key: string; label: string; source: string }[] = [
+  { key: "sanctioned", label: "Sanctioned", source: "the credit decision of record" },
+  { key: "documentation", label: "Documentation complete", source: "the CAD case" },
+  { key: "perfection", label: "Security perfection", source: "the security perfection cases" },
+  { key: "release", label: "Release recorded", source: "the CAD case and limit-service's release status" },
+  { key: "available", label: "Available to draw", source: "limit-service's node statuses" },
+  { key: "cp-gate", label: "CP gate", source: "the conditions-precedent gate" },
+  { key: "drawdown", label: "First drawdown", source: "the drawdowns" },
 ];
 
 /**
@@ -333,7 +334,7 @@ export function SanctionToDrawCard({ cs }: { cs: CaseStateResult }) {
           </div>
         )}
         <div className="s2d">
-          {LINES.map(({ key, label }) => {
+          {LINES.map(({ key, label, source }) => {
             const l = lines[key];
             return (
               <div key={key} className="s2d-row" data-s2d={key} data-state={l.state}>
@@ -345,9 +346,8 @@ export function SanctionToDrawCard({ cs }: { cs: CaseStateResult }) {
                     {l.chip}
                   </div>
                   <div className="s2d-text">{l.text}</div>
-                  {(l.note || l.link) && (
-                    <div className="small muted s2d-src">{l.note}{l.note && l.link ? " · " : null}{l.link}</div>
-                  )}
+                  {/* the source is words beside the link, so the link sits in a sentence (tap-target inline rule) */}
+                  <div className="small muted s2d-src">From {source}{l.note ? <> — {l.note}</> : null}{l.link ? <> · open {l.link}</> : null}</div>
                 </div>
               </div>
             );

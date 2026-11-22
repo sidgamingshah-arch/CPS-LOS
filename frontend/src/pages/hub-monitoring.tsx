@@ -176,7 +176,7 @@ export function ObligationsCard({ reference, cs }: { reference: string; cs: Case
         </Panel>
 
         <div className="small muted">
-          Book-wide RAROC tracking is on <NavLink to="rarocrollup" withoutDeal showDisabled>RAROC Roll-ups</NavLink> (All modules).
+          Book-wide RAROC tracking is on <NavLink showDisabled to="rarocrollup" withoutDeal>RAROC Roll-ups</NavLink> (All modules).
         </div>
       </div>
     </Card>
@@ -214,7 +214,7 @@ function CovenantList({ rows, sanction, historyFailed, historyError }: { rows: a
       {!statesChanges(live) && live.length > 0 && (
         <div className="small muted obl-note">A change after sanction is NOT STATED: the covenant read carries no updatedAt, so only additions are marked.</div>
       )}
-      <div className="small"><NavLink to="covenants">Covenants</NavLink> holds the tests, remediation and approvals.</div>
+      <div className="small"><NavLink showDisabled to="covenants">Covenants</NavLink> holds the tests, remediation and approvals.</div>
     </>
   );
 }
@@ -232,7 +232,7 @@ function ScheduleList({ rows }: { rows: any[] }) {
           {attn.map((x) => (
             <li key={String(x.id)} data-schedule={String(x.id)}>
               {human(x.metric) || `schedule #${x.id}`} test <StatusChip status={x.status} /> · due {fmt.date(x.currentDueDate)}
-              {x.lastTestedAt ? ` · last tested ${fmt.date(x.lastTestedAt)}` : ""} · <NavLink to="covenants" opts={{ focus: `schedule:${x.id}` }}>open the test</NavLink>
+              {x.lastTestedAt ? ` · last tested ${fmt.date(x.lastTestedAt)}` : ""} · <NavLink showDisabled to="covenants" opts={{ focus: `schedule:${x.id}` }}>open the test</NavLink>
             </li>
           ))}
         </ul>
@@ -255,7 +255,7 @@ function MerList({ rows }: { rows: { id: number; status: string; owner: string |
           {open.map((x) => (
             <li key={x.id} data-mer={x.id}>
               MER #{x.id} {human(x.itemType) || "item"} <StatusChip status={up(x.status)} /> · owner {x.owner ?? "not stated"} · due {x.dueDate ? fmt.date(x.dueDate) : "not stated"} ·{" "}
-              <NavLink to="monitoring" opts={{ focus: `item:${x.id}` }}>open the item</NavLink>
+              <NavLink showDisabled to="monitoring" opts={{ focus: `item:${x.id}` }}>open the item</NavLink>
             </li>
           ))}
         </ul>
@@ -275,7 +275,7 @@ function CollectionsList({ rows }: { rows: { id: number; status: string; assigne
           {open.map((x) => (
             <li key={x.id} data-collections={x.id}>
               Collections case #{x.id} <StatusChip status={up(x.status)} /> · {x.assignedTo ? `assigned to ${x.assignedTo}` : "unassigned"} ·{" "}
-              <NavLink to="workspace" opts={{ focus: `section:collections:${x.id}` }}>open the case</NavLink>
+              <NavLink showDisabled to="workspace" opts={{ focus: `section:collections:${x.id}` }}>open the case</NavLink>
             </li>
           ))}
         </ul>
@@ -294,7 +294,7 @@ function ReviewList({ rows }: { rows: { id: number; status: string; dueDate: str
           {open.map((x) => (
             <li key={x.id} data-rating-review={x.id}>
               Rating review #{x.id} <StatusChip status={up(x.status)} /> · due {x.dueDate ? fmt.date(x.dueDate) : "not stated"} ·{" "}
-              <NavLink to="risklab" opts={{ focus: "tab:rating" }}>open the rating</NavLink>
+              <NavLink showDisabled to="risklab" opts={{ focus: "tab:rating" }}>open the rating</NavLink>
             </li>
           ))}
         </ul>
@@ -314,7 +314,7 @@ function SignalList({ rows }: { rows: any[] }) {
           {open.map((x) => (
             <li key={String(x.id)} data-signal={String(x.id)}>
               {human(x.signalType) || "signal"} {x.severity ? <StatusChip status={up(x.severity)} /> : null} · {x.rationale ?? "no rationale stated"} ·{" "}
-              <NavLink to="workspace" opts={{ focus: `section:monitor:${x.id}` }}>disposition it</NavLink>
+              <NavLink showDisabled to="workspace" opts={{ focus: `section:monitor:${x.id}` }}>disposition it</NavLink>
             </li>
           ))}
         </ul>
