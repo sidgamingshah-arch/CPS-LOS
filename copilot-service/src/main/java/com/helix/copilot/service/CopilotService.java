@@ -749,7 +749,7 @@ public class CopilotService {
             return "the " + n + " exposures are in " + joined;
         }
 
-        /** {@code "₹2,081.43 Cr across 137, AED 11.42 bn across 17, USD 1.2 Mn across 2"} — each in its own currency. */
+        /** {@code "₹2,081.43 Cr across 137, AED 11.42 Bn across 17, USD 1.2 Mn across 2"} — each in its own currency. */
         String eadByCurrency(CopilotService f) {
             return countByCcy.entrySet().stream()
                     .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
@@ -760,7 +760,7 @@ public class CopilotService {
         /**
          * One dimension of the composition (exposure field {@code field}, e.g. {@code segment}): the top {@code n}
          * buckets by exposure count. A bucket whose exposures are all in one currency quotes portfolio's own bucket
-         * amount in that currency ({@code "SME 12 exposures, AED 1.2 bn (all AED)"}); a bucket that mixes currencies
+         * amount in that currency ({@code "SME 12 exposures, AED 1.2 Bn (all AED)"}); a bucket that mixes currencies
          * gives its count per currency ({@code "LARGE_CORPORATE 40 exposures (INR 37, AED 3)"}) and no amount.
          */
         String buckets(String field, Object amounts, int n, CopilotService f) {
@@ -1467,7 +1467,7 @@ public class CopilotService {
     /**
      * The copilot's ONE money formatter — every amount names the currency its own record states. INR in the
      * rupee form above ({@code ₹83.66 Cr}); any other currency by its ISO code on the international scale
-     * ({@code AED 1.2 Mn}, {@code USD 3.4 bn}) — never a rupee symbol on a non-INR amount. A null currency (the
+     * ({@code AED 1.2 Mn}, {@code USD 3.4 Bn}) — never a rupee symbol on a non-INR amount. A null currency (the
      * record could not be read) is the plain grouped number, with no symbol; the answer then says so.
      */
     private String money(String ccy, Double v) {
@@ -1475,7 +1475,7 @@ public class CopilotService {
         if (ccy != null && "INR".equalsIgnoreCase(ccy.trim())) return rupees(v);
         double abs = Math.abs(v);
         String sign = v < 0 ? "-" : "";
-        String amount = abs >= 1e9 ? trim(abs / 1e9) + " bn"
+        String amount = abs >= 1e9 ? trim(abs / 1e9) + " Bn"
                 : abs >= 1e6 ? trim(abs / 1e6) + " Mn"
                 : String.format(Locale.UK, "%,.0f", abs);
         return ccy == null || ccy.isBlank() ? sign + amount : sign + ccy.trim().toUpperCase(Locale.ROOT) + " " + amount;

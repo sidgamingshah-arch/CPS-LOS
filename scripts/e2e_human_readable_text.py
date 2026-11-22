@@ -437,7 +437,7 @@ def _trim(v):
 
 
 def _money(ccy, v):
-    """The copilot's money(ccy, v): '₹' + the Indian scale only for INR; ISO code + Mn / bn for any other currency."""
+    """The copilot's money(ccy, v): '₹' + the Indian scale only for INR; ISO code + Mn / Bn for any other currency."""
     v = float(v or 0.0)
     a, sign = abs(v), "-" if v < 0 else ""
     if ccy and ccy.strip().upper() == "INR":
@@ -446,7 +446,7 @@ def _money(ccy, v):
         if a >= 1e5:
             return f"{sign}₹{_trim(a / 1e5)} L"
         return f"{sign}₹{_fmt(a, 0)}"
-    amt = f"{_trim(a / 1e9)} bn" if a >= 1e9 else f"{_trim(a / 1e6)} Mn" if a >= 1e6 else _fmt(a, 0)
+    amt = f"{_trim(a / 1e9)} Bn" if a >= 1e9 else f"{_trim(a / 1e6)} Mn" if a >= 1e6 else _fmt(a, 0)
     return f"{sign}{amt}" if not ccy else f"{sign}{ccy.strip().upper()} {amt}"
 
 
@@ -1700,8 +1700,8 @@ COPILOT_MONEY = [
     ("cm_pri_usd", "  ...its pricing 'Expected loss USD 45, capital charge USD 4,032'",
      "Recommended rate 7.00%, RAROC 15.00% vs hurdle 15.00%. Expected loss USD 45, capital charge USD 4,032. Advisory "
      "only — pricing is the RM/approver's decision."),
-    ("cm_sum_mix", "an AED deal's summary quotes its requested amount in AED ('AED 3.1 bn', it read '₹309.5 Cr')",
-     "HLX-CM-MIX — TERM_LOAN AED 3.1 bn for Stub Steel LLC (LARGE_CORPORATE, AE-CBUAE). Grade A (PD 0.10%). RAROC 12.00% "
+    ("cm_sum_mix", "an AED deal's summary quotes its requested amount in AED ('AED 3.1 Bn', it read '₹309.5 Cr')",
+     "HLX-CM-MIX — TERM_LOAN AED 3.1 Bn for Stub Steel LLC (LARGE_CORPORATE, AE-CBUAE). Grade A (PD 0.10%). RAROC 12.00% "
      "(below hurdle)."),
     ("cm_rat_mix", "  ...with AED and USD facilities, the rating's EAD (risk adds them unconverted) is not one figure",
      f"Final grade A (model A, score 72.50). PD 0.10%, LGD 25.00%, EAD is not quoted as one figure ({MIX_WHY}). "
@@ -1722,11 +1722,11 @@ COPILOT_MONEY = [
      "LMT-CM-OBL outstanding ₹1.49 Cr, available ₹3.49 Cr; TERM_LOAN LMT-CM-TL outstanding ₹1.49 Cr, available ₹3.49 "
      "Cr. Limits are set and released by named humans; this view changes nothing."),
     ("cm_lt_mix", "  ...and with the tree view unreadable, the balances are not quoted in a guessed currency",
-     "Limit tree for HLX-CM-MIX: 1 line(s) — TERM_LOAN LMT-CM-A sanctioned AED 3 bn [SANCTIONED]. Utilisation and "
+     "Limit tree for HLX-CM-MIX: 1 line(s) — TERM_LOAN LMT-CM-A sanctioned AED 3 Bn [SANCTIONED]. Utilisation and "
      "headroom are not quoted: limit-service carries them in its ledger's base currency, which could not be read. Limits "
      "are set and released by named humans; this view changes nothing."),
-    ("cm_country", "country limits, each in its own currency ('AE AED 2.5 bn', it read 'AE ₹250 Cr')",
-     "Country limits (3): IN ₹5,000 Cr (outstanding ₹230 Cr, ACTIVE); AE AED 2.5 bn (outstanding AED 400 Mn, ACTIVE); "
+    ("cm_country", "country limits, each in its own currency ('AE AED 2.5 Bn', it read 'AE ₹250 Cr')",
+     "Country limits (3): IN ₹5,000 Cr (outstanding ₹230 Cr, ACTIVE); AE AED 2.5 Bn (outstanding AED 400 Mn, ACTIVE); "
      "US USD 300 Mn (outstanding USD 0, WATCH)."),
     ("cm_override", "limit overrides, each in its own currency, never added up",
      "Limit overrides exercised: 2 utilisation(s) — G4-CIF ₹1.5 L; AE-CIF AED 2.5 Mn. Each override is on the review "
@@ -1736,13 +1736,13 @@ COPILOT_MONEY = [
     ("cm_comp_mix", "the MIS composition of a mixed book: EAD per currency, each bucket's count per currency, an amount "
                     "only for a one-currency bucket (it read 'total EAD ₹800.06 Cr' and every bucket in rupees)",
      f"Book exposure is not quoted as one EAD figure: {BOOK_MIX}, and portfolio-service adds their EAD without FX "
-     "conversion. EAD by currency: ₹600 Cr across 2, AED 2 bn across 1, USD 600,000 across 1. By segment: "
+     "conversion. EAD by currency: ₹600 Cr across 2, AED 2 Bn across 1, USD 600,000 across 1. By segment: "
      "LARGE_CORPORATE 2 exposures (AED 1, INR 1) · SME 2 exposures (INR 1, USD 1). By grade: A 2 exposures (INR 1, USD "
      "1) · AA 2 exposures (AED 1, INR 1). By jurisdiction: IN-RBI 3 exposures (INR 2, USD 1) · AE-CBUAE 1 exposure, "
-     "AED 2 bn (all AED)."),
+     "AED 2 Bn (all AED)."),
     ("cm_comp_one", "  ...and of an all-AED book: the total and every bucket in AED (moneyMap in the book's currency)",
-     "Book exposure: total EAD AED 3 bn across 2 exposure(s) (all AED). By segment: LARGE_CORPORATE AED 2 bn, SME AED 1 "
-     "bn. By grade: AA AED 3 bn. By jurisdiction: AE-CBUAE AED 3 bn."),
+     "Book exposure: total EAD AED 3 Bn across 2 exposure(s) (all AED). By segment: LARGE_CORPORATE AED 2 Bn, SME AED 1 "
+     "Bn. By grade: AA AED 3 Bn. By jurisdiction: AE-CBUAE AED 3 Bn."),
     ("cm_conc_mix", "the mixed book's concentration: no unconverted total, its shares labelled, breaches named without "
                     "amounts (an unknown line shape is counted, not quoted)",
      f"Whole-book concentration (IN-RBI, EAD not quoted as one figure: {BOOK_MIX}, and portfolio-service adds them "
@@ -1751,7 +1751,7 @@ COPILOT_MONEY = [
      "measured on EAD added across currencies without FX conversion. Breaches (amounts not quoted, as they add "
      "currencies): SINGLE_NAME Stub Steel LLC; CURRENCY INR (warning band); and 1 more."),
     ("cm_conc_one", "  ...an all-AED book's: its total in AED, and its breach amounts said to be AED",
-     "Whole-book concentration (AE-CBUAE, EAD AED 3 bn, all AED): 1 dimension(s) assessed, 1 breach(es). Highest "
+     "Whole-book concentration (AE-CBUAE, EAD AED 3 Bn, all AED): 1 dimension(s) assessed, 1 breach(es). Highest "
      "concentration: SINGLE_NAME (HHI 0.56, top 67.00%, 1 breach). Breaches (amounts in AED): SINGLE_NAME: Stub Steel "
      "LLC at 2000000000 exceeds limit 450000000 (15% of basis)."),
     ("cm_book_mix", "the mixed book's summary names its breaches without portfolio's rupee sums",
@@ -1760,7 +1760,7 @@ COPILOT_MONEY = [
      "Their amounts are not quoted: portfolio-service adds EAD across currencies without FX conversion and prints the "
      "sums as rupees."),
     ("cm_book_one", "  ...and an all-AED book's: its totals in AED, its breaches without portfolio's '₹' on AED sums",
-     "Book: 2 exposures (all AED), total EAD AED 3 bn, RWA AED 1.5 bn, provision AED 20 Mn. Concentration breaches (1): "
+     "Book: 2 exposures (all AED), total EAD AED 3 Bn, RWA AED 1.5 Bn, provision AED 20 Mn. Concentration breaches (1): "
      "Single-name Stub Steel LLC. Their amounts are not quoted: portfolio-service prints them as rupees although every "
      "exposure is in AED."),
     ("cm_peer_mix", "a USD subject's peer EAD in USD, its INR + USD cohort's median not compared (it read 'subject "
@@ -1784,8 +1784,8 @@ COPILOT_MONEY = [
      "exposures' currencies could not be read from the exposure list, and portfolio-service prints every sum as "
      "rupees."),
     ("cm_peer_one", "  ...an AED subject's against an all-AED cohort: both in AED",
-     "Peer benchmark for HLX-CM1-E1 (LARGE_CORPORATE / STEEL; cohort of 1): EAD: subject AED 2 bn vs cohort median AED "
-     "1 bn. Advisory statistical view over the booked book — never an authoritative figure."),
+     "Peer benchmark for HLX-CM1-E1 (LARGE_CORPORATE / STEEL; cohort of 1): EAD: subject AED 2 Bn vs cohort median AED "
+     "1 Bn. Advisory statistical view over the booked book — never an authoritative figure."),
 ]
 for key, what, want in COPILOT_MONEY:
     stc, m = gg(key)
