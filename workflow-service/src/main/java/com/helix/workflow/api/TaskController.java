@@ -5,6 +5,8 @@ import com.helix.workflow.dto.TaskDtos.CompleteResult;
 import com.helix.workflow.dto.TaskDtos.CreateTaskRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutResult;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseRequest;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseResult;
 import com.helix.workflow.dto.TaskDtos.NoteRequest;
 import com.helix.workflow.dto.TaskDtos.SendBackResult;
 import com.helix.workflow.entity.WorkItem;
@@ -152,6 +154,18 @@ public class TaskController {
                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
         String note = body == null ? null : body.note();
         return tasks.complete(taskRef, note, actor);
+    }
+
+    /**
+     * The SYSTEM-MIRROR close: a domain service closes its own mirror task because the domain act happened
+     * (decision DECIDED, CAD COMPLETED, approval granted). SERVICE principals only — a person is 403 here and
+     * completes work through {@code /{ref}/complete} as assignee or pool supervisor. Literal path, matched
+     * ahead of {@code /{ref}/complete}.
+     */
+    @PostMapping("/mirror/close")
+    public MirrorCloseResult mirrorClose(@RequestBody(required = false) MirrorCloseRequest body,
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return tasks.mirrorClose(body, actor);
     }
 
     @PostMapping("/{ref}/send-back")

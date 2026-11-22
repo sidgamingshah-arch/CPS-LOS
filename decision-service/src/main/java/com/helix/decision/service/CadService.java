@@ -662,7 +662,9 @@ public class CadService {
         if (!approve) {
             d.setStatus("REJECTED");
             audit.human(actor, "CAD_DEVIATION_REJECTED", "CadDeviation", String.valueOf(devId), "Rejected", Map.of());
-            return deviations.save(d);
+            Deviation rejected = deviations.save(d);
+            closeDeviationMirror(rejected, actor);
+            return rejected;
         }
         switch (d.getStatus()) {
             case "PENDING_L1" -> {
@@ -685,7 +687,24 @@ public class CadService {
             }
             default -> throw ApiException.conflict("Deviation already decided");
         }
-        return deviations.save(d);
+        Deviation saved = deviations.save(d);
+        if ("APPROVED".equals(saved.getStatus())) {
+            closeDeviationMirror(saved, actor);
+        }
+        return saved;
+    }
+
+    /**
+     * The deviation is disposed of (L2-approved or rejected): its CAD_DEVIATION_APPROVAL mirror closes as THIS
+     * service on behalf of the decider — it used to stay open forever (nothing ever completed a {@code DEV:} row).
+     * Best-effort: {@link com.helix.common.workflow.TaskClient#closeMirrorAfterCommit} closes only once this transaction commits, never throws, and a refusal is logged
+     * and stamped QUEUE_MIRROR_CLOSE_FAILED on this service's trail.
+     */
+    private void closeDeviationMirror(Deviation d, String actor) {
+        if (taskClient == null || d == null || d.getId() == null) return;
+        CadCase c = cases.findById(d.getCadCaseId()).orElse(null);
+        if (c == null || c.getApplicationRef() == null) return;
+        taskClient.closeMirrorAfterCommit(DecisionQueueMirror.deviationClose(d, c.getApplicationRef(), actor));
     }
 
     // ---- completion + limit release ----
