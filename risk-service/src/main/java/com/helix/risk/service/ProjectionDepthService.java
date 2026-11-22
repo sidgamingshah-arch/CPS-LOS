@@ -16,6 +16,7 @@ import com.helix.risk.dto.CreditInputsDto;
 import com.helix.risk.dto.ProjectionDtos.ConsolidatedMember;
 import com.helix.risk.dto.ProjectionDtos.ConsolidatedView;
 import com.helix.risk.dto.ProjectionDtos.ExcludedMember;
+import com.helix.risk.dto.ProjectionDtos.LineBasis;
 import com.helix.risk.dto.ProjectionDtos.ProjectionYear;
 import com.helix.risk.dto.ProjectionDtos.ScenarioSetView;
 import com.helix.risk.dto.ProjectionDtos.ScenarioView;
@@ -822,6 +823,11 @@ public class ProjectionDepthService {
 
         List<ProjectionYear> years = new ArrayList<>();
         Map<String, Double> prev = new LinkedHashMap<>(consBase);
+        // For a RE-DERIVED line on a multi-member basis: the members' own values added up, per year, so
+        // the figure states where evaluating it once on the aggregate departs from that sum.
+        boolean multiMember = memberGrids.size() > 1;
+        Map<String, List<Double>> rederivedMemberSums = new LinkedHashMap<>();
+        Set<String> departsFromMemberSum = new LinkedHashSet<>();
         for (int y = 1; y <= t.horizonYears(); y++) {
             Map<String, Double> vars = new LinkedHashMap<>(drivers);
             for (var e : consBase.entrySet()) vars.put("base_" + e.getKey(), e.getValue());
@@ -831,6 +837,15 @@ public class ProjectionDepthService {
                 double v;
                 if (rederived.contains(l.key())) {
                     v = round2(FormulaEvaluator.eval(l.formula(), vars));
+                    if (multiMember) {
+                        double ms = 0.0;
+                        for (List<ProjectionYear> g : memberGrids) {
+                            if (y - 1 < g.size()) ms += g.get(y - 1).values().getOrDefault(l.key(), 0.0);
+                        }
+                        double memberSum = round2(ms);
+                        rederivedMemberSums.computeIfAbsent(l.key(), k -> new ArrayList<>()).add(memberSum);
+                        if (Math.abs(memberSum - v) > 0.005) departsFromMemberSum.add(l.key());
+                    }
                 } else {
                     double s = 0.0;
                     for (List<ProjectionYear> g : memberGrids) {
@@ -843,6 +858,39 @@ public class ProjectionDepthService {
             }
             years.add(new ProjectionYear(y, yv));
             prev = yv;
+        }
+
+        if (!departsFromMemberSum.isEmpty()) {
+            notes.add("Re-derived on the aggregate and NOT equal to the sum of the members' own values: "
+                    + HumanText.list(departsFromMemberSum) + ". Each line states its basis in lineBasis, with "
+                    + "the members' own values added up (memberSumIfMoney) beside the figure: that sum is the "
+                    + "group figure only if the line is money; for a ratio it is not a figure. If one of these "
+                    + "is money, the re-derived figure is not its aggregate — declare its seedFrom.");
+        }
+        Map<String, LineBasis> lineBasis = new LinkedHashMap<>();
+        for (Line l : t.lines()) {
+            List<String> reads = new ArrayList<>(new java.util.TreeSet<>(
+                    FormulaEvaluator.analyse(l.formula()).identifiers()));
+            reads.removeIf(drivers::containsKey);
+            String seed = seedOf(l);
+            if (rederived.contains(l.key())) {
+                List<Double> sums = multiMember ? rederivedMemberSums.getOrDefault(l.key(), List.of()) : null;
+                Boolean departs = multiMember ? departsFromMemberSum.contains(l.key()) : null;
+                lineBasis.put(l.key(), new LineBasis("REDERIVED_ON_AGGREGATE", seed, l.formula(),
+                        reads, sums, departs,
+                        !multiMember ? "Evaluated with its own formula on a single member's grid."
+                                : Boolean.TRUE.equals(departs)
+                                ? "Evaluated once on the consolidated grid (no money seed declared; '" + seed
+                                        + "' is not a canonical money line). It departs from the members' own values "
+                                        + "added up — the group figure only if this line is money."
+                                : "Evaluated once on the consolidated grid (no money seed declared; '" + seed
+                                        + "' is not a canonical money line). It equals the members' own values added "
+                                        + "up in every year."));
+            } else {
+                lineBasis.put(l.key(), new LineBasis("SUMMED", seed, l.formula(), reads, null, null,
+                        "The sum of the members' own projected values: its seed '" + seed
+                                + "' is a canonical money line."));
+            }
         }
 
         if (STATUS_SOLO.equals(status)) {
@@ -875,7 +923,7 @@ public class ProjectionDepthService {
                 DRIVER_BASIS_OBLIGOR, new LinkedHashMap<>(drivers),
                 included.size(), excluded.size(), included, excluded,
                 summed, new ArrayList<>(rederived), consBase, years,
-                rating == null ? null : rating.getFinalGrade(), true, notes);
+                rating == null ? null : rating.getFinalGrade(), true, notes, lineBasis);
     }
 
     // ---- the money / ratio split ------------------------------------------------------------
