@@ -1144,6 +1144,90 @@ check("the FTP build-up sentence names its source as 'from …', not the verb 's
 check("a canonical spread line keeps its own label even when it equals its key (EBIT stays EBIT)",
       "(canonical || c.label !== key)" in _sp and 'ebit: "EBIT"' in _ui, "the EBIT row still reads 'Ebit'")
 
+print("\n== 4h. book currency: every book screen states its currency truth instead of implying ₹ ==")
+# portfolio-service (book-currency round) now states, on every book aggregate, the ONE currency its figures
+# are in (totalsCurrency / currency / eadCurrency) and how: SINGLE_CURRENCY, FX_CONVERTED at limit-service's
+# governed FX (fxSnapshot), or FX_UNAVAILABLE (a book total is null; a limit view excludes and lists). The
+# screens used to quote every book figure with no currency under a blanket "REPORTING CURRENCY NOT STATED"
+# chip, the peer EAD metric fell to fmt.money's implicit INR default (₹ on AED / USD peers), and Exposures
+# let an undefined currency reach that default too. Every needle below fails on 2cb065c. The live browser
+# half (fixtures in the new shape: a mixed INR / AED / USD book, an FX_UNAVAILABLE book, an all-AED book and
+# the legacy no-basis response) is the Playwright run named in the round's report.
+bs_src = read("pages/BookShared.tsx")
+dash_src = read("pages/Dashboard.tsx")
+mis_src = read("pages/Mis.tsx")
+rt_src = read("pages/RatingTransitions.tsx")
+peer_src = read("PeerBenchmark.tsx")
+c360_src = read("pages/Customer360.tsx")
+expo_src = read("pages/Exposures.tsx")
+gcf_src = read("pages/GlobalCashflow.tsx")
+api_src = read("api.ts")
+check("the blanket 'REPORTING CURRENCY NOT STATED' chip is gone; Dashboard and Book MIS show the served basis",
+      "REPORTING CURRENCY NOT STATED" not in bs_src and "BookCurrencyChip" not in dash_src + mis_src + bs_src
+      and "status={summary.data ? <BookBasisChip t={totalsTruth(summary.data)} />" in dash_src
+      and "<BookBasisChip t={totalsTruth(dash.data.composition)} />" in mis_src,
+      "a book screen still states no currency for a response that names one")
+check("a book figure is formatted in the response's own currency (truthCcy), and a null one reads 'Not stated'",
+      'export const bookMoney = (v: number | null | undefined) => (v == null ? "—" : fmt.money(v, ""));' not in bs_src
+      and "return fmt.money(v, t ? truthCcy(t) : \"\");" in bs_src
+      and 'if (v == null || Number.isNaN(v)) return "Not stated";' in bs_src
+      and 'return <span className="muted" title={notStatedReason(t)}>Not stated</span>;' in bs_src,
+      "BookShared still prints every book figure with no currency, or a null as a dash")
+check("the three bases read as the round specifies: All <CCY> / Converted to <CCY> at governed FX, as of / "
+      "Not stated — no governed rate for <missing>; a legacy response reads 'Currency basis not stated by the service'",
+      "label={`ALL ${ccy}`}" in bs_src and "Converted to {ccy} at governed FX{asOf ? <>, as of {asOf}</> : null}" in bs_src
+      and "`Not stated — no governed rate for ${m.join(\", \")}" in bs_src
+      and "Currency basis not stated by the service" in bs_src and "export const isLegacy = (t: BookTruth) => t.basis == null;" in bs_src,
+      "a basis label is missing from BookShared")
+check("the governed rates used are disclosed (InfoDot) and never dumped as key: value pairs",
+      "`1 ${c} = ${r} ${into}`" in bs_src and '<InfoDot title="Governed FX rates used"' in bs_src,
+      "the FX evidence is not shown, or is shown as a raw map")
+check("warnings[] and excluded exposures render as Notices (BookWarnings / ExcludedExposures), never dropped",
+      "export function BookWarnings(" in bs_src and "export function ExcludedExposures(" in bs_src
+      and all(n in dash_src for n in ("<ExcludedExposures t={t} />", "<BookWarnings t={t} />"))
+      and "<ExcludedExposures t={rt} />" in mis_src and "<BookWarnings t={rt} />" in mis_src,
+      "a screen ignores the service's currency warnings or its excluded exposures")
+check("the per-currency truth is shown on a mixed book: summary / P360 / staging / stress / composition / ECL",
+      all(n in dash_src for n in ('map: s.eadByCurrency', 'map: s.provisionByCurrency', 'summary.provisionByStageCurrency',
+                                  'byCcy={p.byVintageYearCurrency}', 'byCcy={s.outcomesByCurrency}', 'byCcy={comp.bySegmentCurrency}'))
+      and all(n in mis_src for n in ("byJsCcy={e.byJurisdictionStageCurrency}", "byCcy={comp.byStatusCurrency}", "map: comp.eadByCurrency")),
+      "a breakdown that would add information on a mixed book is not rendered")
+check("a limit view (concentration / multi / correlation stress) reads its own `currency` + basis, not totalsCurrency",
+      "export function limitTruth(r: any): BookTruth {" in bs_src and "basis: code(r?.basis), currency: code(r?.currency)" in bs_src
+      and "const t = limitTruth(c);" in dash_src and "const rt = limitTruth(res);" in mis_src
+      and "header: ccy ? `Exposure (${ccy})` : \"Exposure\"" in dash_src,
+      "concentration money is still printed with no currency")
+check("rating transitions: EAD in the matrix's stated currency, the NO_GOVERNED_FX_RATE bucket listed, a null "
+      "in-scope amount 'Not stated', and the cross-currency sentence kept ONLY for a legacy response",
+      'const ead = (v: number) => fmt.money(v, "");' not in rt_src and "const t = transitionTruth(matrixAsync.data);" in rt_src
+      and 'byReason("NO_GOVERNED_FX_RATE")' in rt_src and "notStated: m.scannedExposure == null && !isLegacy(t) ? noFxReason : undefined" in rt_src
+      and "{isLegacy(t)\n                  ? <>Currency basis not stated by the service: EAD is summed by the server" in rt_src,
+      "the transition grid still claims every amount is an unlabelled cross-currency sum")
+check("the peer EAD metric is formatted in eadCurrency — never fmt.money's implicit INR default",
+      "return PCT_METRICS.has(key) ? fmt.pct(v, 2) : fmt.money(v);" not in peer_src
+      and "return PCT_METRICS.has(key) ? fmt.pct(v, 2) : fmt.money(v, eadCcy);" in peer_src
+      and "const et = peerTruth(v);" in peer_src and "basis: code(v?.eadBasis), currency: code(v?.eadCurrency)" in bs_src,
+      "an AED / USD peer EAD still prints with ₹")
+check("a subject with an EAD but a null percentile reads NOT POSITIONED with the service's warning, never a blank",
+      'label="NOT POSITIONED"' in peer_src and "const unpositioned = subjVal != null && m.subjectPercentile == null;" in peer_src
+      and "eadWarnings.join(\" \")" in peer_src,
+      "a null subjectPercentile still renders as if the subject were simply unplaced")
+check("Customer-360 and Exposures name each exposure's own currency; an undefined one never falls to INR",
+      "const expCcy: string | undefined = limits.currency || prov.currency || undefined;" in c360_src
+      and "`${expCcy} (exposure currency)`" in c360_src
+      and "fmt.money(r.ead, r.currency)" not in expo_src and 'fmt.money(r.ead, r.currency || "")' in expo_src,
+      "fmt.money(v, undefined) still prints ₹ for an exposure that states no currency")
+check("global cash-flow: the governed-FX disclosure is not mislabelled a skipped member; converted members show their rate",
+      '<Notice kind="warn" title="Members skipped (no confirmed spread)">' not in gcf_src
+      and 'w.startsWith("Combined in ")' in gcf_src and "r.cfoCombined, r.combinedCurrency" in gcf_src,
+      "every consolidation note is still titled 'Members skipped (no confirmed spread)'")
+check("api.ts types carry the served currency truth (summary, limit views, transitions, peers), legacy-optional",
+      "export type PortfolioSummary = BookTotalsTruth & {" in api_src and "totalEad: number | null;" in api_src
+      and "export type BookLimitTruth = {" in api_src and "currencyBasis?: BookCurrencyBasis | \"CURRENCY_NOT_CARRIED\" | null;" in api_src
+      and "eadCurrency?: string | null; eadBasis?: BookCurrencyBasis | null;" in api_src
+      and 'summary: () => call<PortfolioSummary>("/portfolio/api/portfolio/summary", "GET"),' in api_src,
+      "the portfolio response types still describe the pre-rule shape")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1202,7 +1286,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 236   # proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 249   # book currency +13 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
