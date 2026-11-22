@@ -229,7 +229,9 @@ export function BookBasisLine({ t, what = "Figures" }: { t: BookTruth; what?: st
   const snap = t.fx?.snapshotVersion != null ? ` (snapshot v${t.fx.snapshotVersion})` : "";
   let sentence: ReactNode;
   if (isLegacy(t)) {
-    sentence = <>Currency basis not stated by the service — {what.toLowerCase()} are quoted as returned, with no currency symbol.</>;
+    // Lower-case the leading word only, so an acronym (EAD) keeps its case.
+    const w = /^[A-Z][a-z]/.test(what) ? what.charAt(0).toLowerCase() + what.slice(1) : what;
+    sentence = <>Currency basis not stated by the service — {w} are quoted as returned, with no currency symbol.</>;
   } else if (t.basis === CURRENCY_NOT_CARRIED) {
     sentence = <>Currency not carried — the source names no currency per record, so the amounts add currencies unconverted.</>;
   } else if (t.basis === SINGLE_CURRENCY) {
