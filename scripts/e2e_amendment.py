@@ -122,6 +122,8 @@ check("routed exposure = post-amendment total (240M)", abs(a1["routedExposure"] 
       str(a1["routedExposure"]))
 check("240M routes to CREDIT_OFFICER (50M < x <= 250M band)",
       a1["requiredAuthority"] == "CREDIT_OFFICER", str(a1["requiredAuthority"]))
+check("a single-currency amendment converts nothing, so it pins NO FX snapshot (fxSnapshot null — unchanged)",
+      "fxSnapshot" in a1 and a1["fxSnapshot"] is None, str(a1.get("fxSnapshot")))
 
 print("\n== 2. Only one PROPOSED amendment per facility ==")
 st, body = call("POST", f"/decision/api/amendments/{ref}/propose",
@@ -241,6 +243,33 @@ check("routedExposure is the FX-converted post-amendment total (31M + 2M USD at 
       abs(afx["routedExposure"] - want) < 0.01, f"{afx.get('routedExposure')} vs {want}")
 check("...so it routes CREDIT_OFFICER, the deal's own tier — not RM_HEAD", afx["requiredAuthority"] == "CREDIT_OFFICER",
       str(afx.get("requiredAuthority")))
+# THE FX SNAPSHOT IS PINNED ON THE AMENDMENT (the RoutingFxPin a credit decision records as
+# routingBasis.fxSnapshot): which limit-service table version and which governed rate per leg converted the
+# post-amendment total. The amendment used to record only the converted figure — nothing said WHICH rates.
+st, fxv = call("GET", "/limits/api/limits/eod/fx")
+fxv = must(st, fxv, "limit-service FX view after the amendment proposal")
+apin = afx.get("fxSnapshot") or {}
+alegs = apin.get("legs") or {}
+aprov = fxv.get("provenance") or {}
+check("the amendment pins limit-service's snapshotVersion, its base and BOTH conversion legs (USD and INR), each"
+      " with the rate, method and version the FX view's provenance carries",
+      apin.get("snapshotVersion") == fxv.get("snapshotVersion") and apin.get("base") == fxv.get("base")
+      and apin.get("source") and set(alegs) == {"USD", "INR"}
+      and all(alegs[c].get("rate") == float(fxv["rates"][c]) and alegs[c].get("method") == aprov[c]["method"]
+              and alegs[c].get("version") == aprov[c]["version"] for c in ("USD", "INR")),
+      str({"pin": apin, "snapshotVersion": fxv.get("snapshotVersion")}))
+check("every pinned leg is a governed rate: SEED or an authorised write (IN_BAND_REFRESH / MAKER_CHECKER)",
+      bool(alegs) and all(l.get("method") in ("SEED", "IN_BAND_REFRESH", "MAKER_CHECKER") for l in alegs.values()),
+      str({c: l.get("method") for c, l in alegs.items()}))
+st, fxhist = call("GET", f"/decision/api/amendments/{fxref}")
+fxrow = next((x for x in (fxhist or []) if x.get("id") == afx["id"]), {})
+check("the pin is STORED on the amendment row (the history read returns the same snapshot)",
+      st == 200 and fxrow.get("fxSnapshot") == afx.get("fxSnapshot"), str(fxrow.get("fxSnapshot")))
+st, fxaud = call("GET", f"/decision/api/audit/subject?type=FacilityAmendment&id={afx['id']}")
+fxprop = [e for e in (fxaud or []) if st == 200 and e.get("eventType") == "FACILITY_AMENDMENT_PROPOSED"]
+check("FACILITY_AMENDMENT_PROPOSED carries the same fxSnapshot on its detail",
+      len(fxprop) == 1 and (fxprop[0].get("detail") or {}).get("fxSnapshot") == afx.get("fxSnapshot"),
+      str([e.get("detail", {}).get("fxSnapshot") for e in fxprop]))
 must(*call("POST", f"/decision/api/amendments/{afx['id']}/reject", {"reason": "probe only"}, actor="credit.officer"),
      "clean up the FX probe")
 

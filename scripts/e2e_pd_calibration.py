@@ -520,6 +520,51 @@ st, b = call("POST", IMPORT, {"modelCode": "CORP_V1", "revisionId": "MCFG-any", 
                               "jurisdiction": J}, actor=AI_AGENT)
 refused("B5b an AI_AGENT holder cannot import a calibration (403, before any module call)", st, b, 403, "AI_AGENT")
 
+# B5c — the DECLARED principal kind (P0-3c). The two refusals above rest on the NAME rule and the AI_AGENT
+# ROLE. An ACTOR_ROLE record may also DECLARE payload.principalKind, and helix-common's ActorDirectory
+# reads it; config-service resolves sign-off authority in-process and used to ignore it, so an identity
+# declared SERVICE (a feed / integration account) or AI_AGENT, but with a human-looking name, both sign-off
+# roles and no AI_AGENT role, could author and sign a dual-controlled pack. Both are refused now, as a 403
+# naming the declared kind, on every rule-pack door (draft, import, preview-ack, sign-off).
+SVC_DECL, AI_DECL = f"pack.feed{TOKEN}", f"pack.assist{TOKEN}"
+for _key, _kind in ((SVC_DECL, "SERVICE"), (AI_DECL, "AI_AGENT")):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": _key, "payload": {"displayName": f"PD calibration {_kind} probe {TOKEN}",
+                                                   "roles": ["POLICY_APPROVER", "MODEL_RISK"],
+                                                   "principalKind": _kind}},
+                   actor="config.admin")
+    rec = must(st, rec, f"submit the declared-{_kind} ACTOR_ROLE record")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve the declared-{_kind} ACTOR_ROLE record")
+st, recs = call("GET", "/config/api/masters/ACTOR_ROLE")
+_decl = {r.get("recordKey"): (r.get("payload") or {}) for r in (recs or []) if st == 200}
+check("B5c non-vacuity: both identities are ACTIVE, hold BOTH sign-off roles, hold no AI_AGENT role, and their"
+      " names are not system.* / engine.* — only the declared kind can refuse them",
+      all(set(_decl.get(k, {}).get("roles") or []) == {"POLICY_APPROVER", "MODEL_RISK"}
+          and _decl.get(k, {}).get("principalKind") == kd for k, kd in ((SVC_DECL, "SERVICE"), (AI_DECL, "AI_AGENT")))
+      and not any(k.startswith(("system", "engine")) for k in (SVC_DECL, AI_DECL)),
+      str({k: _decl.get(k) for k in (SVC_DECL, AI_DECL)}))
+for _who, _kind in ((SVC_DECL, "SERVICE"), (AI_DECL, "AI_AGENT")):
+    st, b = sign(D1, "policy", _who)
+    refused(f"B5c an identity DECLARED principalKind {_kind} cannot sign the policy control, holding POLICY_APPROVER"
+            " (403 naming the declared kind)", st, b, 403, f"principalKind {_kind}")
+    st, b = sign(D1, "model-risk", _who)
+    refused(f"B5c ...nor the model-risk control, holding MODEL_RISK (403)", st, b, 403, f"principalKind {_kind}")
+    st, b = ack(D1, _who)
+    refused(f"B5c ...nor record the model-risk signer's impact preview (403)", st, b, 403, f"principalKind {_kind}")
+    st, b = hand_draft(J, VALID_PDS, actor=_who)
+    refused(f"B5c ...nor author a RATING_PD_MAP (403)", st, b, 403, f"principalKind {_kind}")
+    st, b = call("POST", IMPORT, {"modelCode": "CORP_V1", "revisionId": "MCFG-any", "gradeMap": M,
+                                  "jurisdiction": J}, actor=_who)
+    refused(f"B5c ...nor import a calibration (403, before any module call)", st, b, 403, f"principalKind {_kind}")
+st, p = call("GET", f"/config/api/rulepacks/{D1}")
+check("B5c the refused declared-kind identities left D1 unsigned, with no preview acknowledged, and the sandbox"
+      " line still holds only D1",
+      st == 200 and p.get("policySignedOffBy") is None and p.get("modelRiskSignedOffBy") is None
+      and p.get("previewAckBy") is None and [h.get("id") for h in history(J)] == [D1],
+      str((p.get("policySignedOffBy"), p.get("modelRiskSignedOffBy"), p.get("previewAckBy"),
+           [h.get("id") for h in history(J)])))
+
 st, b = sign(D1, "policy", "pdcal.author")
 refused("B6 the author cannot sign (maker-checker 403)", st, b, 403, "authored")
 st, b = sign(D1, "policy", "dual.control")

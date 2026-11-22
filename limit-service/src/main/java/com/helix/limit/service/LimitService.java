@@ -3,6 +3,7 @@ package com.helix.limit.service;
 import com.helix.common.audit.AuditService;
 import com.helix.common.facility.FacilityTypeResolver;
 import com.helix.common.money.Money;
+import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.limit.client.LimitUpstreamClient;
@@ -493,14 +494,20 @@ public class LimitService {
     }
 
     /**
-     * The roles that may release a SANCTIONED limit: the CAD checker set decision-service's
-     * {@code CadService.limitRelease} already requires ({@code CAD_CHECKER_ROLES}), so the follow-up
-     * that makes CAD limit release call this op carries its own checker straight through. Its natural
-     * home is a {@code ProtectedAction.LIMIT_RELEASE} constant in helix-common; until that lands the
-     * set lives here, as FxRefreshAuthority's does.
+     * The catalogue DEFAULT of the roles that may release a SANCTIONED limit — the CAD checker set
+     * decision-service's {@code CadService.limitRelease} requires. It now lives in helix-common as
+     * {@link ProtectedAction#LIMIT_RELEASE}; this alias is kept for existing readers. The gate itself reads
+     * {@code ActorDirectory.allowedRolesFor(LIMIT_RELEASE)}, so an ACTION_ROLE override applies.
      */
-    public static final Set<String> RELEASE_ROLES = Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN");
+    public static final Set<String> RELEASE_ROLES = ProtectedAction.LIMIT_RELEASE.allowedRoles();
 
+    /**
+     * May this actor release limits at all? The role set is {@link ProtectedAction#LIMIT_RELEASE} as the
+     * ACTION_ROLE catalogue resolves it ({@code ActorDirectory.allowedRolesFor}: a non-empty ACTION_ROLE
+     * override, else the enum — the same rule every other ProtectedAction follows). Two gates sit above it
+     * that no override can relax: an outage is refused whatever the posture, and an AI_AGENT holder is
+     * refused whatever its other roles.
+     */
     private void requireReleaser(String actor) {
         Set<String> held = roles.rolesFor(actor);        // FAIL-CLOSED posture: 403 on a directory outage
         if (held == null) {
@@ -513,9 +520,11 @@ public class LimitService {
             throw ApiException.forbiddenAutonomy("Actor '" + actor + "' holds the AI_AGENT role — an AI agent "
                     + "cannot release a limit for utilisation");
         }
-        if (held.stream().noneMatch(RELEASE_ROLES::contains)) {
-            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not release limits: it needs one of "
-                    + HumanText.sorted(RELEASE_ROLES) + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE master");
+        Set<String> permitted = roles.allowedRolesFor(ProtectedAction.LIMIT_RELEASE);
+        if (held.stream().noneMatch(permitted::contains)) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may not release limits: "
+                    + ProtectedAction.LIMIT_RELEASE.key() + " needs one of " + HumanText.sorted(permitted)
+                    + " (holds " + HumanText.sorted(held) + ") — see the ACTOR_ROLE + ACTION_ROLE masters");
         }
     }
 

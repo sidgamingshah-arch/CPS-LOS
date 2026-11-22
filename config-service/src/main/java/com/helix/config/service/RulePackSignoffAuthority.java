@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import com.helix.common.actor.ActorIdentity;
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.security.AuthContext;
 import com.helix.common.web.HumanText;
@@ -36,16 +37,17 @@ import java.util.TreeSet;
  * maker-checker change, and it must not be able to widen a gate that exists to require two signers.
  * A divergent ACTION_ROLE record is logged, never honoured (phase-1 decision, ALIGNMENT-DECISIONS).</p>
  *
- * <p><b>Non-human principals.</b> Refused by the two mechanisms that exist today: the platform's
- * system-principal NAME rule ({@link ActorIdentity#isSystemPrincipal}) and the {@code AI_AGENT}
- * ACTOR_ROLE role. A full principal kind (HUMAN / SERVICE / AI_AGENT, review item P0-3c) is not built;
- * it is recorded as open.</p>
+ * <p><b>Non-human principals.</b> Refused by the platform's principal kind (P0-3c,
+ * {@link PrincipalKind}), resolved in-process in the same order as {@code ActorDirectory#principalKind}:
+ * the system-principal NAME rule ({@link ActorIdentity#isSystemPrincipal}), then the ACTOR_ROLE record's
+ * DECLARED {@code payload.principalKind} (an identity declared SERVICE or AI_AGENT is refused as maker and
+ * signer whatever its name looks like), then the {@code AI_AGENT} ACTOR_ROLE role.</p>
  */
 @Component
 public class RulePackSignoffAuthority {
 
-    /** The ACTOR_ROLE role that marks a principal as an AI agent (workflow-service ActorTypeResolver). */
-    public static final String AI_AGENT_ROLE = "AI_AGENT";
+    /** The ACTOR_ROLE role that marks a principal as an AI agent ({@link PrincipalKind#AI_AGENT_ROLE}). */
+    public static final String AI_AGENT_ROLE = PrincipalKind.AI_AGENT_ROLE;
 
     private static final Logger log = LoggerFactory.getLogger(RulePackSignoffAuthority.class);
 
@@ -95,15 +97,61 @@ public class RulePackSignoffAuthority {
         return enumRoles;
     }
 
-    /** A refusal when the actor is not a human who may sign at all (system principal or AI agent). */
+    /**
+     * The principal kind the ACTOR_ROLE master DECLARES for this actor ({@code payload.principalKind} on an
+     * ACTIVE record whose recordKey equals the actor exactly; the last parseable declaration wins, as in
+     * {@code ActorDirectory#principalKind}); {@code null} when no record declares one.
+     */
+    public PrincipalKind declaredKind(String actor) {
+        if (ActorIdentity.isAbsent(actor)) return null;
+        PrincipalKind declared = null;
+        for (MasterRecord r : masters.listActive("ACTOR_ROLE")) {
+            if (!actor.equals(r.getRecordKey())) continue;
+            PrincipalKind k = PrincipalKind.parse(r.getPayload() == null ? null : r.getPayload().get("principalKind"));
+            if (k != null) declared = k;
+        }
+        return declared;
+    }
+
+    /**
+     * The actor's principal kind, resolved IN-PROCESS in the order helix-common's
+     * {@code ActorDirectory#principalKind} uses (see {@link PrincipalKind}): the NAME rule, then the
+     * ACTOR_ROLE record's declared kind, then the {@value #AI_AGENT_ROLE} role (which wins over a declared
+     * HUMAN — the stricter, non-human reading), else HUMAN. No outage branch: the master is local.
+     */
+    public PrincipalKind principalKind(String actor) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        if (byName != null) return byName;
+        PrincipalKind declared = declaredKind(actor);
+        if (declared == PrincipalKind.SERVICE) return declared;
+        if (declared == PrincipalKind.AI_AGENT || rolesFor(actor).contains(AI_AGENT_ROLE)) return PrincipalKind.AI_AGENT;
+        return PrincipalKind.HUMAN;
+    }
+
+    /**
+     * A refusal when the actor is not a human who may author, import or sign a rule pack at all: a system
+     * principal by NAME, an identity the ACTOR_ROLE master DECLARES {@code principalKind} SERVICE or AI_AGENT
+     * (whatever its name looks like — P0-3c), or an {@value #AI_AGENT_ROLE} role holder. Every caller turns
+     * it into a 403 {@code forbiddenAutonomy}.
+     */
     public Optional<String> principalRefusal(String actor) {
         if (ActorIdentity.isSystemPrincipal(actor)) {
             return Optional.of("'" + (actor == null ? "" : actor) + "' is a system principal (system / engine / "
                     + "system.* / engine.*), not a named human — a rule pack needs a human maker and human signers");
         }
+        PrincipalKind declared = declaredKind(actor);
+        if (declared == PrincipalKind.SERVICE) {
+            return Optional.of("'" + actor + "' is declared principalKind SERVICE in the ACTOR_ROLE master — a service "
+                    + "integration, not a named human, whatever its name looks like; a rule pack needs a human maker "
+                    + "and human signers");
+        }
         if (rolesFor(actor).contains(AI_AGENT_ROLE)) {
             return Optional.of("'" + actor + "' holds the " + AI_AGENT_ROLE + " role — an AI agent cannot author, "
                     + "import, or sign off a rule pack");
+        }
+        if (declared == PrincipalKind.AI_AGENT) {
+            return Optional.of("'" + actor + "' is declared principalKind AI_AGENT in the ACTOR_ROLE master — an AI "
+                    + "agent cannot author, import, or sign off a rule pack");
         }
         return Optional.empty();
     }

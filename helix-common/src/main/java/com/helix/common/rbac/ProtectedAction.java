@@ -71,6 +71,16 @@ public enum ProtectedAction {
     /** Force a utilisation past an available / exposure / country-cap breach — a credit-risk override, not a system action. */
     LIMIT_OVERRIDE("limit-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "CREDIT_COMMITTEE")),
     /**
+     * Release a deal's SANCTIONED limit nodes for utilisation (limit-service
+     * {@code LimitService.releaseApplication}, P0-1d) — the act that lets money move against a sanction.
+     * The CAD checker set decision-service's {@code CadService.limitRelease} requires. Enforced HARD by
+     * limit-service through {@link ActorDirectory#allowedRolesFor} (so an ACTION_ROLE override follows the
+     * catalogue rules like every other key), on top of the gates no override can relax there: a named
+     * human, never a system principal or an AI_AGENT holder, and never on a directory outage whatever the
+     * posture.
+     */
+    LIMIT_RELEASE("limit-release", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
+    /**
      * Originate a prospect / loan application — a FIRST-LINE coverage act. Enforced with the SOFT
      * {@link ActorDirectory#requireRecognised} gate: an actor positively recognised as holding only
      * second/third-line roles (e.g. COMPLIANCE) is denied, while an unroled/unknown actor stays

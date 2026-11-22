@@ -1,5 +1,7 @@
 package com.helix.workflow.service;
 
+import com.helix.common.actor.ActorIdentity;
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
@@ -8,7 +10,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * The single server-side authority on <b>what kind of actor</b> performed a workflow act.
@@ -27,25 +28,37 @@ import java.util.Set;
  *
  * <p>{@code TaskController.derivedActorType} already decided the same question this way for the
  * case-management surface ("Server-derived actorType: SYSTEM for a system principal, HUMAN
- * otherwise (never trust the body)"). This is that rule, shared, plus the one AI case below.</p>
+ * otherwise (never trust the body)"). This is that rule, shared, plus the AI case below.</p>
+ *
+ * <h2>One classification, platform-wide (P0-3c)</h2>
+ * <p>The KIND of principal is helix-common's {@link PrincipalKind}, resolved by
+ * {@link ActorDirectory#principalKind}: the system-principal NAME rule first, then the ACTOR_ROLE
+ * record's DECLARED {@code payload.principalKind}, then the {@value #AI_AGENT_ROLE} role, else HUMAN.
+ * This class maps that kind onto the workflow trail's vocabulary ({@code SERVICE -> SYSTEM},
+ * {@code AI_AGENT -> AI}, {@code HUMAN -> HUMAN}) and keeps no name heuristics of its own, so a
+ * principal is classified the same way here as in every other service. The visible change from the
+ * earlier copy of the rules is the DECLARED kind: an identity the governed ACTOR_ROLE master declares
+ * {@code SERVICE} is recorded {@code SYSTEM} although its name is not {@code system.*}, and one declared
+ * {@code AI_AGENT} is recorded {@code AI} without holding the role. A held {@value #AI_AGENT_ROLE} role
+ * still wins over a declared HUMAN (the stricter, non-human reading).</p>
  *
  * <h2>The legitimate AI case</h2>
  * <p>Refusing every AI claim would replace over-claiming with UNDER-claiming: an AI agent
  * integration that genuinely advances a stage would be recorded as a named human (if it acts under
  * its own name) or as SYSTEM (if it borrows a system principal), and a real AI act would vanish
  * from the trail. So an AI agent can still be recorded as AI — it just has to BE one, server-side:
- * the principal must hold the {@value #AI_AGENT_ROLE} role in the {@code ACTOR_ROLE} master, which
- * is maker-checker governed in config-service and resolved through {@link ActorDirectory}. No new
- * property, no new master type and no configuration branch is invented for this; it is the same
- * directory that already answers "may this actor act at all?" everywhere else, and under
- * {@code helix.security.mode=oidc|ldap} that lookup is answered from the request's VERIFIED
- * credential ({@code AuthContext}) rather than the directory at all.</p>
+ * the {@code ACTOR_ROLE} master (maker-checker governed in config-service, resolved through
+ * {@link ActorDirectory}) must declare it {@code principalKind: AI_AGENT} or grant it the
+ * {@value #AI_AGENT_ROLE} role. Under {@code helix.security.mode=oidc|ldap} the roles are answered
+ * from the request's VERIFIED credential ({@code AuthContext}) rather than the directory.</p>
  *
  * <h2>Failure directions</h2>
  * <ul>
- *   <li>Directory unavailable ({@code rolesFor} returns {@code null} on the fail-open posture) or
- *       throwing (fail-closed posture): the AI claim is UNPROVEN, never granted. An outage can
- *       never mint an AI attribution.</li>
+ *   <li>Directory unavailable ({@code principalKind} returns {@code null} on the fail-open posture)
+ *       or throwing (fail-closed posture): a directory-only kind (a declared SERVICE / AI_AGENT, the
+ *       AI_AGENT role) is UNPROVEN, never granted, and the principal reads HUMAN — the reading every
+ *       role gate then checks. An outage can never mint an AI or SYSTEM attribution; the NAME rule
+ *       needs no directory and still answers SYSTEM.</li>
  *   <li>A caller that declares {@code AI} and cannot be corroborated is REFUSED (403) rather than
  *       quietly downgraded, so a genuine AI integration whose directory record is missing fails
  *       loudly instead of being mis-stamped HUMAN.</li>
@@ -60,8 +73,8 @@ import java.util.Set;
 @Component
 public class ActorTypeResolver {
 
-    /** The ACTOR_ROLE role that marks a principal as an AI agent rather than a person. */
-    public static final String AI_AGENT_ROLE = "AI_AGENT";
+    /** The ACTOR_ROLE role that marks a principal as an AI agent ({@link PrincipalKind#AI_AGENT_ROLE}). */
+    public static final String AI_AGENT_ROLE = PrincipalKind.AI_AGENT_ROLE;
 
     private static final Logger log = LoggerFactory.getLogger(ActorTypeResolver.class);
 
@@ -73,15 +86,66 @@ public class ActorTypeResolver {
     }
 
     /**
-     * The actorType of this request's principal, decided server-side and never from a body field.
-     * {@code SYSTEM} for a system principal, {@code AI} for a directory-recognised AI agent,
-     * {@code HUMAN} otherwise.
+     * The actorType of this request's principal, decided server-side and never from a body field:
+     * its {@link PrincipalKind} on the trail's vocabulary — {@code SYSTEM} for a SERVICE principal (by
+     * name, or declared by the ACTOR_ROLE master), {@code AI} for an AI_AGENT (declared, or holding the
+     * role), {@code HUMAN} otherwise.
      */
     public String derive(String actor) {
-        if (isSystemPrincipal(actor)) {
-            return "SYSTEM";
+        return actorTypeOf(kindOf(actor));
+    }
+
+    /**
+     * The platform's principal kind for this actor ({@link ActorDirectory#principalKind}) with this
+     * resolver's safe directions applied: the NAME rule answers without a directory read; a directory
+     * that is absent, unavailable or throwing yields {@link PrincipalKind#HUMAN}, never a non-human kind
+     * it could not prove.
+     */
+    public PrincipalKind kindOf(String actor) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        if (byName != null) {
+            return byName;
         }
-        return isRecognisedAiAgent(actor) ? "AI" : "HUMAN";
+        if (directory == null) {
+            return PrincipalKind.HUMAN;
+        }
+        try {
+            PrincipalKind kind = directory.principalKind(actor);
+            if (kind == null) {
+                return PrincipalKind.HUMAN;
+            }
+            if (kind == PrincipalKind.HUMAN && holdsAiAgentRoleIgnoringCase(actor)) {
+                // This resolver always read the role case-insensitively; ActorDirectory compares it exactly.
+                // Kept, so the delegation never turns a principal this class read as AI into a HUMAN that a
+                // humanGate stage would admit — it can only ever move a reading toward non-human.
+                return PrincipalKind.AI_AGENT;
+            }
+            return kind;
+        } catch (RuntimeException e) {
+            log.warn("ACTOR_ROLE lookup failed for '{}' ({}) — reading it as HUMAN, not as a directory-declared"
+                    + " SERVICE / AI_AGENT principal", actor, e.getMessage());
+            return PrincipalKind.HUMAN;
+        }
+    }
+
+    private boolean holdsAiAgentRoleIgnoringCase(String actor) {
+        java.util.Set<String> roles = directory.rolesFor(actor);
+        if (roles == null) {
+            return false;
+        }
+        for (String role : roles) {
+            if (AI_AGENT_ROLE.equalsIgnoreCase(role)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@code SERVICE -> SYSTEM}, {@code AI_AGENT -> AI}, anything else {@code HUMAN}: the trail's names. */
+    static String actorTypeOf(PrincipalKind kind) {
+        if (kind == PrincipalKind.SERVICE) return "SYSTEM";
+        if (kind == PrincipalKind.AI_AGENT) return "AI";
+        return "HUMAN";
     }
 
     /**
@@ -100,53 +164,26 @@ public class ActorTypeResolver {
         if (!"HUMAN".equals(claimed) && !"AI".equals(claimed) && !"SYSTEM".equals(claimed)) {
             throw ApiException.badRequest("actorType must be HUMAN, AI, or SYSTEM (got " + declared + ")");
         }
-        String derived = derive(actor);
+        PrincipalKind kind = kindOf(actor);
+        String derived = actorTypeOf(kind);
         if (!claimed.equals(derived)) {
             throw ApiException.forbiddenAutonomy(
                     "actorType is derived from the request's principal, never from its body: '"
                     + (actor == null || actor.isBlank() ? "(blank X-Actor)" : actor)
-                    + "' resolves to " + derived + ", so a declared " + claimed
-                    + " cannot be honoured. An AI agent must act as a principal the ACTOR_ROLE"
-                    + " master grants the " + AI_AGENT_ROLE + " role; a system integration must act"
-                    + " as a system principal (system / engine / system.* / engine.*).");
+                    + "' is a " + kind + " principal and resolves to " + derived + ", so a declared " + claimed
+                    + " cannot be honoured. An AI agent must act as a principal the ACTOR_ROLE master declares"
+                    + " principalKind AI_AGENT or grants the " + AI_AGENT_ROLE + " role; a system integration must"
+                    + " act as a system principal (system / engine / system.* / engine.*) or one the ACTOR_ROLE"
+                    + " master declares principalKind SERVICE.");
         }
-    }
-
-    /** A non-human service principal: blank, {@code system}/{@code engine}, or a dotted child of either. */
-    public static boolean isSystemPrincipal(String actor) {
-        if (actor == null || actor.isBlank()) {
-            return true;
-        }
-        String a = actor.trim().toLowerCase(Locale.ROOT);
-        return a.equals("system") || a.equals("engine")
-                || a.startsWith("system.") || a.startsWith("engine.");
     }
 
     /**
-     * True only when the governed directory POSITIVELY recognises this principal as an AI agent.
-     * Unknown actor, unroled actor, directory outage (null) and a fail-closed 403 all mean
-     * "not proven" — the safe direction, since the alternative is minting AI attribution from an
-     * absence of information.
+     * The NAME rule alone: blank, {@code system}/{@code engine}, or a dotted child of either. Delegates to
+     * helix-common ({@link ActorIdentity#isSystemPrincipal}, i.e. {@link PrincipalKind#byName}) so there
+     * is one copy of it. A directory-DECLARED service principal is not visible here — use {@link #kindOf}.
      */
-    private boolean isRecognisedAiAgent(String actor) {
-        if (directory == null) {
-            return false;
-        }
-        try {
-            Set<String> roles = directory.rolesFor(actor);
-            if (roles == null) {
-                return false;
-            }
-            for (String role : roles) {
-                if (AI_AGENT_ROLE.equalsIgnoreCase(role)) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (RuntimeException e) {
-            log.warn("ACTOR_ROLE lookup failed for '{}' ({}) — not recognising it as an AI agent",
-                    actor, e.getMessage());
-            return false;
-        }
+    public static boolean isSystemPrincipal(String actor) {
+        return ActorIdentity.isSystemPrincipal(actor);
     }
 }

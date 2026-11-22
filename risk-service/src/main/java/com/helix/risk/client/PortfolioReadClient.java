@@ -78,11 +78,16 @@ public class PortfolioReadClient {
                                 double mean, int count, Double subjectValue, Double subjectPercentile) {
     }
 
-    /** portfolio-service's {@code PeerBenchmarkView} (only the fields this report renders). */
+    /**
+     * portfolio-service's {@code PeerBenchmarkView} (only the fields this report renders). {@code eadCurrency}
+     * is the ONE currency the cohort's EADs were converted into before any percentile was taken (the subject's
+     * currency when this client passes one, else the book reporting currency); {@code warnings} names what the
+     * conversion left out and, when no subject currency was passed, why the subject is not positioned on EAD.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PeerBenchmarkDto(String subjectRef, String basis, String segment, String sector,
                                    int cohortSize, List<PeerMetricDto> metrics, boolean advisory,
-                                   String note) {
+                                   String note, String eadCurrency, List<String> warnings) {
     }
 
     /**
@@ -118,6 +123,21 @@ public class PortfolioReadClient {
     public Read<PeerBenchmarkDto> peerBenchmark(String excludeRef, String segment, String sector,
                                                 String grade, Double pd, Double lgd, Double ead,
                                                 Double rwa, Double raroc, Double rate) {
+        return peerBenchmark(excludeRef, segment, sector, grade, pd, lgd, ead, rwa, raroc, rate, null);
+    }
+
+    /**
+     * As above, stating the currency the subject's {@code ead} is in ({@code currency=}). portfolio-service
+     * converts the cohort's EADs into that currency at limit-service's governed FX and positions the subject
+     * among them; WITHOUT it the subject's EAD has no unit, so portfolio leaves its EAD percentile null and says
+     * so in {@code warnings} — the subject is benchmarked on every ratio but never on EAD. A blank currency is
+     * not sent (the same honest "unknown" as passing none).
+     *
+     * @param currency the currency the subject's EAD is stated in (the deal's own currency); null when unknown
+     */
+    public Read<PeerBenchmarkDto> peerBenchmark(String excludeRef, String segment, String sector,
+                                                String grade, Double pd, Double lgd, Double ead,
+                                                Double rwa, Double raroc, Double rate, String currency) {
         if (segment == null || segment.isBlank()) {
             // The cohort is keyed on segment; without one there is nothing to benchmark against.
             return Read.notApplicable("The rating carries no segment — a peer cohort cannot be keyed");
@@ -134,6 +154,7 @@ public class PortfolioReadClient {
                     if (raroc != null) uri.queryParam("raroc", raroc);
                     if (rate != null) uri.queryParam("rate", rate);
                     if (excludeRef != null && !excludeRef.isBlank()) uri.queryParam("excludeRef", excludeRef);
+                    if (currency != null && !currency.isBlank()) uri.queryParam("currency", currency.trim());
                     return uri.build();
                 })
                 .header("X-Actor", "risk-service:company-rating")

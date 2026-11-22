@@ -34,6 +34,11 @@ import java.util.Set;
  *       {@link DoaExposure} the credit decision routes on (every facility of record
  *       FX-converted into the DOA_MATRIX's currency). A bigger book needs a bigger
  *       signature; regime thresholds stay in the DOA_MATRIX rule pack, never in code.</li>
+ *   <li><b>FX pin</b> — when the post-amendment total converts any facility, the FX snapshot it was
+ *       converted at is PINNED by the same {@link RoutingFxPin} the credit decision uses and recorded on the
+ *       amendment ({@code fxSnapshot}): limit-service's snapshot version and each leg's governed rate. A leg
+ *       whose rate is not SEED or an authorised write is 409 {@code FX_RATE_UNGOVERNED}; a table that moved
+ *       between the quote and the pin is 409 {@code FX_MOVED_DURING_ROUTING}; nothing is saved either way.</li>
  *   <li><b>Approval</b> — the approver must hold a role whose
  *       {@link Authorities#rank} is at least the required authority's rank
  *       (RBAC), and differ from the proposer (SoD). A committee-class amendment
@@ -57,11 +62,15 @@ public class FacilityAmendmentService {
     private final AuditService audit;
     /** The same exposure computation the credit decision routes on (matrix currency, facilities of record, FX). */
     private final DoaExposure exposures;
+    /** The same FX snapshot pin the credit decision's routing records (governed source, snapshot version). */
+    private final RoutingFxPin fxPin;
 
     public FacilityAmendmentService(FacilityAmendmentRepository repo, DisbursementRepository disbursements,
                                     DoaRouter doaRouter, UpstreamClient upstream, LimitClient limits,
-                                    ActorDirectory roles, AuditService audit, DoaExposure exposures) {
+                                    ActorDirectory roles, AuditService audit, DoaExposure exposures,
+                                    RoutingFxPin fxPin) {
         this.exposures = exposures;
+        this.fxPin = fxPin;
         this.repo = repo;
         this.disbursements = disbursements;
         this.doaRouter = doaRouter;
@@ -150,6 +159,17 @@ public class FacilityAmendmentService {
                 env.totalProposedAmount() == null ? 0.0 : env.totalProposedAmount(), env.currency(), mc.currency(),
                 amountChange ? Map.of(facilityRef, newAmount) : Map.of(), fx);
         double routedExposure = postAmendment.amount();
+        // THE FX SNAPSHOT OF RECORD, as the credit decision pins it: which limit-service table version, and
+        // which governed rate per leg, converted the post-amendment total — refused (409 FX_RATE_UNGOVERNED)
+        // on a rate that is not SEED or an authorised write, and (409 FX_MOVED_DURING_ROUTING) on a table
+        // that moved between the quote above and this pin. Read BEFORE anything is saved, and only when FX
+        // was actually used: a single-currency amendment records no snapshot (NULL), exactly as before.
+        Set<String> fxLegs = new java.util.TreeSet<>();
+        collectFxLegs(postAmendment.facilities(), mc.currency(), fxLegs);
+        Map<String, Object> fxSnapshot = fx.used() && !fxLegs.isEmpty()
+                ? fxPin.pin("the amendment of " + facilityRef + " on " + applicationReference, fxLegs, mc.currency(),
+                        postAmendment.facilities())
+                : null;
         RiskSummaryDto risk = upstream.riskSummaryOrNull(applicationReference);
         String grade = risk == null || risk.rating() == null ? null : risk.rating().finalGrade();
         // The committee-class invariant applies here too: a CREDIT_COMMITTEE / BOARD_COMMITTEE amendment
@@ -170,6 +190,7 @@ public class FacilityAmendmentService {
         a.setCurrentTenorMonths(facility.tenorMonths());
         a.setProposedTenorMonths(tenorChange ? newTenorMonths : null);
         a.setRoutedExposure(Money.of(routedExposure));
+        a.setFxSnapshot(fxSnapshot);
         a.setCurrency(facility.currency() == null ? "INR" : facility.currency().toUpperCase());
         a.setReason(reason);
         a.setRequiredAuthority(routing.requiredAuthority());
@@ -186,6 +207,7 @@ public class FacilityAmendmentService {
         detail.put("matrixCurrency", mc.currency());
         detail.put("matrixCurrencySource", mc.source());
         detail.put("fxSource", fx.used() ? DoaExposure.FX_SOURCE : null);
+        if (fxSnapshot != null) detail.put("fxSnapshot", fxSnapshot);
         detail.put("facilities", postAmendment.facilities());
         detail.put("doaPackCode", doaPack.code());
         detail.put("doaPackVersion", doaPack.version());
@@ -315,6 +337,18 @@ public class FacilityAmendmentService {
         Set<String> actorRoles = roles.rolesFor(actor);
         if (actorRoles == null) return Integer.MAX_VALUE;   // directory outage — fail open
         return actorRoles.stream().mapToInt(Authorities::rank).max().orElse(-1);
+    }
+
+    /** Every currency that took part in a conversion (both legs), as the credit decision's routing collects them. */
+    private static void collectFxLegs(List<Map<String, Object>> lines, String matrixCcy, Set<String> legs) {
+        if (lines == null) return;
+        for (Map<String, Object> line : lines) {
+            String ccy = line.get("currency") instanceof String s ? DoaExposure.norm(s) : null;
+            if (ccy != null && !ccy.equals(matrixCcy)) {
+                legs.add(ccy);
+                legs.add(matrixCcy);
+            }
+        }
     }
 
     private FacilityViewDto findFacility(DealEnvelopeDto env, String facilityRef) {
