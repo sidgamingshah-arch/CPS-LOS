@@ -1,6 +1,41 @@
 {
-  "_about": "Stub handed over by U1 (case-nav-foundation). The owning Wave B unit adds its REQUIRED needles (each must fail on the foundation merge, --expect-fail) and raises min.",
-  "min": 0,
-  "required": [],
-  "banned": []
+  "_about": "U4 case-nav-hubs-post-sanction (docs/CASE-NAV-PLAN.md §12 U4). Paths are relative to frontend/src. Every REQUIRED needle fails on the foundation merge e50e3f2 (checked with --expect-fail).",
+  "min": 26,
+  "required": [
+    ["pages/hub-release.tsx", "export function SanctionToDrawCard", "the Release hub's SanctionToDrawCard"],
+    ["pages/hub-release.tsx", "{ key: \"sanctioned\", label: \"Sanctioned\" }", "line 1: Sanctioned (the credit decision)"],
+    ["pages/hub-release.tsx", "{ key: \"documentation\", label: \"Documentation complete\" }", "line 2: Documentation complete (the CAD case)"],
+    ["pages/hub-release.tsx", "{ key: \"perfection\", label: \"Security perfection\" }", "line 3: Security perfection (the perfection cases)"],
+    ["pages/hub-release.tsx", "{ key: \"release\", label: \"Release recorded\" }", "line 4: Release recorded (CAD + limit-service)"],
+    ["pages/hub-release.tsx", "{ key: \"available\", label: \"Available to draw\" }", "line 5: Available to draw (node statuses)"],
+    ["pages/hub-release.tsx", "{ key: \"cp-gate\", label: \"CP gate\" }", "line 6: CP gate per facility"],
+    ["pages/hub-release.tsx", "{ key: \"drawdown\", label: \"First drawdown\" }", "line 7: First drawdown"],
+    ["pages/hub-release.tsx", "the perfection gate is off unless the DOA_MATRIX pack sets perfectionRequired — no seeded pack does", "the perfection gate posture is stated, not changed"],
+    ["pages/hub-release.tsx", "label={`ACTIVE ${r.active} OF ${r.totalNodes}`}", "Available to draw quotes ACTIVE n of m nodes"],
+    ["pages/hub-release.tsx", "built ACTIVE — drawable before release", "NOT_REQUIRED: drawable before release"],
+    ["pages/hub-release.tsx", "still SANCTIONED — utilisation is refused until they are released", "REQUIRED_AWAITING: the refusal line"],
+    ["pages/hub-release.tsx", "the release time is not stated by the release-status read", "an absent releasedAt reads NOT STATED, never 'never released'"],
+    ["pages/hub-release.tsx", "never added across currencies", "drawdown amounts are per currency"],
+    ["pages/hub-release.tsx", "decision-service's own gate per main-line facility (canDrawdown), quoted — not predicted", "the CP gate is the server's own read"],
+    ["pages/hub-monitoring.tsx", "export function ObligationsCard", "the Monitoring hub's ObligationsCard"],
+    ["pages/hub-monitoring.tsx", "not materialised as monitoring items (CR-06)", "conditions of sanction are free text, not monitoring items"],
+    ["pages/hub-monitoring.tsx", "maybe(portfolio.signals(reference))", "EWS signals are a hub-only READ (no scan)"],
+    ["pages/hub-monitoring.tsx", "sanctionOf(histR.error ? null : histR.data, cs.decisionRow)", "covenants are compared against the sanction of record"],
+    ["pages/hub-monitoring.tsx", "<AddedAfterSanctionChip a={addedAfterSanction(c, sanction)} />", "covenants added after sanction are marked"],
+    ["pages/Cad.tsx", "body: `Opens a CAD case for ${caseRef} · ${caseCp ?? \"counterparty not stated\"}", "framed CAD open-case names the case's deal (no Deal field)"],
+    ["pages/Cad.tsx", "A CAD case opens only on an approved deal (the server checks the sanction at limit release)", "framed open-case is held while not sanctioned, naming where the server checks"],
+    ["pages/Cad.tsx", "const frame = useCaseFrame();", "Cad is frame-aware"],
+    ["pages/Limits.tsx", "Builds the limit tree from <span className=\"ref\">{caseRef}</span> (this case)", "framed Limits build reads the case's deal (no Deal picker)"],
+    ["pages/Limits.tsx", "const frame = useCaseFrame();", "Limits' BuildFromDeal is frame-aware"],
+    ["api.ts", "releasedAt?: string | null;", "LimitReleaseStatus types the live read's releasedAt"]
+  ],
+  "banned": [
+    ["pages/hub-release.tsx", "useAction(", "the Release hub never writes"],
+    ["pages/hub-monitoring.tsx", "useAction(", "the Monitoring hub never writes"],
+    ["pages/hub-release.tsx", "<GateButton", "no gate on the Release hub"],
+    ["pages/hub-monitoring.tsx", "<GateButton", "no gate on the Monitoring hub"],
+    ["pages/hub-monitoring.tsx", "portfolio.scan(", "opening the hub never runs an EWS scan"],
+    ["pages/hub-release.tsx", "Borrower", "the glossary says Counterparty"],
+    ["pages/hub-monitoring.tsx", "Borrower", "the glossary says Counterparty"]
+  ]
 }
