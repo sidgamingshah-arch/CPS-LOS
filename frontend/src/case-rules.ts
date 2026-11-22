@@ -312,8 +312,13 @@ function codeOf(reason: string | null | undefined): string | null {
   const m = /^([A-Z][A-Z0-9_]{3,}):/.exec(String(reason ?? ""));
   return m ? m[1] : null;
 }
-/** The reason a lock quotes first: the one naming the code (`prefer`) when there is one, else the first. */
-function lockReason(l: LockFact, prefer: string): string {
+/**
+ * The reason a lock quotes. Origination lists each lock's reasons status half first, then decision half
+ * (LockVerdict.reasons): a routed deal under a DECISION basis quotes the decision half (the last); otherwise
+ * the one opening with the lock's code (`prefer`), else the first.
+ */
+function lockReason(l: LockFact, prefer: string, routed = false): string {
+  if (routed && /DECISION/.test(up(l.basis)) && l.reasons.length) return l.reasons[l.reasons.length - 1];
   return l.reasons.find((r) => codeOf(r) === prefer) ?? l.reasons[0] ?? "origination states no reason";
 }
 
@@ -400,7 +405,7 @@ function stage1(f: CaseFacts, d: DecisionFact | null): StageState {
     ? "; the decision states no facility count (a legacy row)"
     : n === 0 ? "; routed with no proposed facility (the requested amount)" : `; ${plural(n, "main-line facility", "main-line facilities")} as routed`;
   if (routed && (!lk || lk.locked)) {
-    const reason = lk ? lockReason(lk, "STRUCTURE_LOCKED") : null;
+    const reason = lk ? lockReason(lk, "STRUCTURE_LOCKED", true) : null;
     return st("request", "DONE", "DONE · LOCKED",
       `${reason ? `Structure locked after routing — ${reason}` : "Routed for approval: the structure locked with routing (STRUCTURE_LOCKED after routing)"}${asRouted}.${lockGap}`,
       ["decision", ...lockSrc], { code: codeOf(reason) ?? "STRUCTURE_LOCKED" });
@@ -454,7 +459,7 @@ function stage2(f: CaseFacts, d: DecisionFact | null): StageState {
   const lockGap = failed(f.financialsLock) ? ` The financials lock verdict is not stated: ${f.financialsLock.error}.` : "";
   const routed = !!d && isRouted(d);
   if (routed && (!fl || fl.locked)) {
-    const reason = fl ? lockReason(fl, "FINANCIALS_LOCKED") : null;
+    const reason = fl ? lockReason(fl, "FINANCIALS_LOCKED", true) : null;
     return st("evidence", "DONE", "DONE · LOCKED",
       `${reason ? `Financials locked — ${reason}` : "The financials of record locked with routing (FINANCIALS_LOCKED once past PRICING or routed)"}${priced ? "" : "; no pricing of record — pricing is not a routing precondition"}.${lockGap}`,
       ["decision", "analysis", "summary", ...(f.financialsLock ? ["financialsLock" as CaseSource] : [])], { code: codeOf(reason) ?? "FINANCIALS_LOCKED" });
