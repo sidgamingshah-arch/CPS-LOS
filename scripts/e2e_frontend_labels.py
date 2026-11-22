@@ -1182,6 +1182,10 @@ check("the three bases read as the round specifies: All <CCY> / Converted to <CC
 check("the governed rates used are disclosed (InfoDot) and never dumped as key: value pairs",
       "`1 ${c} = ${r} ${into}`" in bs_src and '<InfoDot title="Governed FX rates used"' in bs_src,
       "the FX evidence is not shown, or is shown as a raw map")
+check("one basis chip per card: a card whose corner shows the chip passes chip={false} to its basis line",
+      "{chip && <BookBasisChip t={t} />}" in bs_src
+      and dash_src.count("chip={false}") >= 5 and mis_src.count("chip={false}") >= 2,
+      "a card repeats its corner basis chip on the basis line")
 check("warnings[] and excluded exposures render as Notices (BookWarnings / ExcludedExposures), never dropped",
       "export function BookWarnings(" in bs_src and "export function ExcludedExposures(" in bs_src
       and all(n in dash_src for n in ("<ExcludedExposures t={t} />", "<BookWarnings t={t} />"))
@@ -1295,7 +1299,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 251   # book currency +15 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 252   # book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

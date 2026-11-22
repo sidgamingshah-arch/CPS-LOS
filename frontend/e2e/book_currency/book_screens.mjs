@@ -74,6 +74,16 @@ function money(v, ccy) {
   if (ccy === "INR") return a >= 1e7 ? sc(a / 1e7, 2, "en-IN") + " Cr" : a >= 1e5 ? sc(a / 1e5, 2, "en-IN") + " L" : sc(a, 0, "en-IN");
   return a >= 1e9 ? sc(a / 1e9, 2, "en-US") + " Bn" : a >= 1e6 ? sc(a / 1e6, 2, "en-US") + " Mn" : a >= 1e3 ? sc(a / 1e3, 1, "en-US") + " K" : sc(a, 0, "en-US");
 }
+/** How many currency-BASIS chips (BookBasisChip labels) a card shows — one per card, never the corner chip twice. */
+async function basisChips(page, title) {
+  return page.evaluate((title) => {
+    const cards = Array.from(document.querySelectorAll(".content .card"));
+    const c = cards.find((x) => x.querySelector(":scope > .flexbetween h3")?.textContent?.trim() === title);
+    if (!c) return -1;
+    const re = /^(CONVERTED TO [A-Z]{3}|ALL [A-Z]{3}|TOTAL NOT STATED|CURRENCY BASIS NOT STATED|CURRENCY NOT CARRIED|[A-Z]{3} · (\d+ EXCLUDED|PARTIAL))$/;
+    return Array.from(c.querySelectorAll(".status-chip")).filter((s) => re.test((s.textContent || "").trim())).length;
+  }, title);
+}
 async function overflow(page) {
   return page.evaluate(() => document.body.scrollWidth - window.innerWidth);
 }
@@ -145,6 +155,12 @@ for (const set of SETS) {
       check(`${tag} concentration: legacy still renders`, has(conc, "Single-name") && has(conc, "CURRENCY BASIS NOT STATED"), conc);
     }
     check(`${tag} dashboard: REPORTING CURRENCY NOT STATED chip is gone`, !has(await page.evaluate(() => document.querySelector(".content")?.innerText ?? ""), "REPORTING CURRENCY NOT STATED"));
+    {
+      const titles = ["Book of record", "Portfolio-360", "Concentration vs limits", "Multi-dimensional concentration", "Stress testing"];
+      const n = {};
+      for (const t of titles) n[t] = await basisChips(page, t);
+      check(`${tag} dashboard: one basis chip per card (the corner's, not repeated on the basis line)`, titles.every((t) => n[t] === 1), JSON.stringify(n));
+    }
 
     // ---------------- Book MIS
     await gotoView(page, "mis", "Book MIS");
@@ -155,6 +171,10 @@ for (const set of SETS) {
     await shot(page, `mis-${tag}`);
     check(`${tag} mis: no horizontal overflow`, (await overflow(page)) <= 1, `${await overflow(page)}px`);
     const mtop = await page.evaluate(() => document.querySelector(".content")?.innerText ?? "");
+    {
+      const n = { ecl: await basisChips(page, "ECL by stage × jurisdiction"), conc: await basisChips(page, "Multi-dimensional concentration") };
+      check(`${tag} mis: one basis chip per card (ECL, multi-dimensional concentration)`, n.ecl === 1 && n.conc === 1, JSON.stringify(n));
+    }
     if (set === "mixed") {
       check(`${tag} mis: composition converted, ECL cells in INR with per-currency lines`, has(mseg, "EAD (INR)") && has(mecl, "Stage 1 (INR)") && has(mecl, "AED "), `${mseg}\n${mecl}`);
       check(`${tag} mis: header chip states the conversion`, has(mtop, "CONVERTED TO INR"), mtop.slice(0, 400));
