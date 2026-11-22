@@ -350,8 +350,19 @@ public class CopilotService {
         // portfolio-service now states provisionByStage in ONE currency (its basis / totalsCurrency) and the
         // per-currency truth beside it; a single-currency stage is quoted from the latter, in its own currency.
         Map<String, Object> provisionByStageCcy = sub(book, "provisionByStageCurrency");
+        BookBasis bb = BookBasis.of(book);
         String text;
-        if (mix.single() != null) {
+        if (bb.stated()) {
+            // portfolio-service states the book in ONE currency: its own (SINGLE_CURRENCY) or the reporting
+            // currency at limit-service's governed FX (FX_CONVERTED). Quoted as stated, with that basis named.
+            text = "Book provision %s across %s exposures (%s); staging: %s.".formatted(
+                    money(bb.currency(), dblOrNull(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
+                    bb.describe(), statedStagingSentence(byStage, provisionByStage, bb.currency()));
+        } else if (bb.unavailable()) {
+            text = ("Book provision is not quoted as one figure: %s, and %s. Staging: %s.").formatted(
+                    bb.mix(num(dbl(book, "exposureCount"))), bb.whyNotStated(),
+                    stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
+        } else if (mix.single() != null) {
             text = "Book provision %s across %s exposures (all %s); staging: %s.".formatted(
                     money(mix.single(), dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
                     mix.single(), stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
@@ -369,8 +380,9 @@ public class CopilotService {
     /**
      * The book's staging for a human reader: {@code "Stage 1 141 exposures (INR 124, AED 15, USD 2) · Stage 3 6
      * exposures, ₹157.33 Cr (all INR)"}. {@code byStage} is the portfolio summary's exposure COUNT per stage,
-     * quoted verbatim; {@code provisionByStage} its reported provision per stage, which portfolio-service sums
-     * WITHOUT FX conversion — so a stage's amount is quoted (in that currency) only when every exposure in the
+     * quoted verbatim; {@code provisionByStage} its reported provision per stage. Used when the summary states
+     * no single figure (FX_UNAVAILABLE) or names no basis at all (a legacy upstream that summed currencies
+     * WITHOUT FX conversion) — so a stage's amount is quoted (in that currency) only when every exposure in the
      * stage is in one currency, and a stage that mixes currencies shows its count per currency instead. The
      * answer used to quote every stage's mixed sum as rupees ({@code "Stage 1 …, ₹83.66 Cr"}), and before
      * that handed the count map itself to the formatter ({@code {STAGE_1=141, ...}}).
@@ -498,10 +510,20 @@ public class CopilotService {
         Map<String, Object> s = up.portfolioSummary();
         Map<String, Object> conc = up.concentration("IN-RBI");
         if (s == null) return Composed.of("Couldn't retrieve the portfolio summary.", false, List.of());
-        // The summary's EAD / RWA / provision totals add every deal currency without FX conversion: they are
-        // quoted only for a single-currency book, in that currency.
+        // portfolio-service states the totals in ONE currency under a named basis (SINGLE_CURRENCY / FX_CONVERTED
+        // at limit-service's governed FX), or not at all (FX_UNAVAILABLE). A legacy upstream that names no basis
+        // added every deal currency without FX conversion: then they are quoted only for a single-currency book.
         BookCurrencies mix = BookCurrencies.of(books.exposuresOrNull(), s);
-        String text = mix.single() != null
+        BookBasis bb = BookBasis.of(s);
+        String text = bb.stated()
+                ? "Book: %s exposures (%s), total EAD %s, RWA %s, provision %s.".formatted(
+                        num(dbl(s, "exposureCount")), bb.describe(), money(bb.currency(), dblOrNull(s, "totalEad")),
+                        money(bb.currency(), dblOrNull(s, "totalRwa")),
+                        money(bb.currency(), dblOrNull(s, "totalReportedProvision")))
+                : bb.unavailable()
+                ? "Book: %s exposures. EAD, RWA and provision are not quoted as one figure each: %s, and %s.".formatted(
+                        num(dbl(s, "exposureCount")), bb.mix(num(dbl(s, "exposureCount"))), bb.whyNotStated())
+                : mix.single() != null
                 ? "Book: %s exposures (all %s), total EAD %s, RWA %s, provision %s.".formatted(
                         num(dbl(s, "exposureCount")), mix.single(), money(mix.single(), dbl(s, "totalEad")),
                         money(mix.single(), dbl(s, "totalRwa")), money(mix.single(), dbl(s, "totalReportedProvision")))
@@ -525,9 +547,17 @@ public class CopilotService {
     private Composed portfolioExposure() {
         Map<String, Object> comp = up.misComposition();
         if (comp == null) return Composed.of("Couldn't retrieve the book composition.", false, List.of());
-        String text = "Book exposure: total EAD %s across %s exposure(s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
-                money(dbl(comp, "totalEad")), num(dbl(comp, "exposureCount")),
-                moneyMap(comp.get("bySegment"), 6), moneyMap(comp.get("byGrade"), 6), moneyMap(comp.get("byJurisdiction"), 6));
+        // The composition states its figures in ONE currency (totalsCurrency) under a named basis; a figure it
+        // cannot state (FX_UNAVAILABLE) is null and reads "not stated", never 0. An upstream that names no
+        // basis is the legacy rupee-only reading.
+        BookBasis bb = BookBasis.of(comp);
+        String ccy = bb.known() ? bb.currency() : "INR";
+        String text = "Book exposure: total EAD %s across %s exposure(s)%s. By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
+                bb.unavailable() ? "not stated as one figure" : money(ccy, dblOrNull(comp, "totalEad")),
+                num(dbl(comp, "exposureCount")),
+                bb.stated() ? " (" + bb.describe() + ")" : bb.unavailable() ? " (" + bb.whyNotStated() + ")" : "",
+                moneyMap(ccy, comp.get("bySegment"), 6), moneyMap(ccy, comp.get("byGrade"), 6),
+                moneyMap(ccy, comp.get("byJurisdiction"), 6));
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/mis/composition", "totalEad,bySegment,byGrade,byJurisdiction")));
     }
@@ -543,7 +573,8 @@ public class CopilotService {
                 .collect(Collectors.joining("; "));
         List<?> breaches = (List<?>) c.get("breaches");
         String text = "Whole-book concentration (%s, EAD %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
-                str(c, "jurisdiction"), money(dbl(c, "totalExposure")), num(dbl(c, "dimensionCount")),
+                str(c, "jurisdiction"), money(c.get("currency") == null ? "INR" : str(c, "currency"),
+                        dbl(c, "totalExposure")), num(dbl(c, "dimensionCount")),
                 num(dbl(c, "totalBreaches")), top.isEmpty() ? "—" : top);
         text += breaches != null && !breaches.isEmpty()
                 ? " Breaches: " + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + "."
@@ -842,13 +873,113 @@ public class CopilotService {
 
     /** Render a {key → numeric} map as the top-N by value, formatted as money. */
     private String moneyMap(Object mapObj, int n) {
+        return moneyMap("INR", mapObj, n);
+    }
+
+    /** A {bucket → amount} map in {@code ccy}; a bucket whose amount is not stated (null) reads "not stated". */
+    private String moneyMap(String ccy, Object mapObj, int n) {
         if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
-        return m.entrySet().stream()
+        List<String> stated = m.entrySet().stream()
                 .filter(e -> e.getValue() instanceof Number)
                 .sorted((a, b) -> Double.compare(((Number) b.getValue()).doubleValue(), ((Number) a.getValue()).doubleValue()))
                 .limit(n)
-                .map(e -> e.getKey() + " " + money(((Number) e.getValue()).doubleValue()))
-                .collect(Collectors.joining(", "));
+                .map(e -> e.getKey() + " " + money(ccy, ((Number) e.getValue()).doubleValue()))
+                .collect(Collectors.toCollection(ArrayList::new));
+        long unstated = m.values().stream().filter(v -> v == null).count();
+        if (unstated > 0) stated.add(unstated + (unstated == 1 ? " bucket" : " buckets") + " not stated");
+        return stated.isEmpty() ? "—" : String.join(", ", stated);
+    }
+
+    /**
+     * The FIGURE basis portfolio-service states a book aggregate under: SINGLE_CURRENCY (the book's own
+     * currency), FX_CONVERTED (the reporting currency at limit-service's governed FX) or FX_UNAVAILABLE (no
+     * single figure; null totals). {@code known} is false for an upstream that names no basis.
+     */
+    private record BookBasis(String basis, String currency, Map<String, Long> countByCurrency,
+                             List<String> missingRates, Object snapshotVersion) {
+
+        @SuppressWarnings("unchecked")
+        static BookBasis of(Map<String, Object> m) {
+            if (m == null || !(m.get("basis") instanceof String b)) return new BookBasis(null, null, Map.of(), List.of(), null);
+            Object tc = m.get("totalsCurrency");
+            Map<String, Long> counts = new java.util.TreeMap<>();
+            if (m.get("exposureCountByCurrency") instanceof Map<?, ?> cm) {
+                cm.forEach((k, v) -> { if (v instanceof Number nn) counts.put(String.valueOf(k), nn.longValue()); });
+            }
+            List<String> missing = List.of();
+            Object ver = null;
+            if (m.get("fxSnapshot") instanceof Map<?, ?> fx) {
+                if (fx.get("missingRates") instanceof List<?> l) missing = l.stream().map(String::valueOf).toList();
+                ver = fx.get("snapshotVersion");
+            }
+            return new BookBasis(b, tc == null ? null : String.valueOf(tc), counts, missing, ver);
+        }
+
+        boolean known() {
+            return basis != null;
+        }
+
+        boolean stated() {
+            return "SINGLE_CURRENCY".equals(basis) || "FX_CONVERTED".equals(basis);
+        }
+
+        boolean unavailable() {
+            return "FX_UNAVAILABLE".equals(basis);
+        }
+
+        /** {@code "INR (137), AED (17) and USD (2)"}: most exposures first, then by code. */
+        String counts() {
+            List<String> parts = countByCurrency.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .map(en -> en.getKey() + " (" + en.getValue() + ")").toList();
+            if (parts.isEmpty()) return "currencies not listed";
+            return parts.size() == 1 ? parts.get(0)
+                    : String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.get(parts.size() - 1);
+        }
+
+        /** How the stated figure was arrived at, for the reader. */
+        String describe() {
+            if ("SINGLE_CURRENCY".equals(basis)) return "all " + currency;
+            return counts() + ", converted into " + currency + " at limit-service's governed FX"
+                    + (snapshotVersion == null ? "" : " (rate snapshot v" + snapshotVersion + ")");
+        }
+
+        /** {@code "the 156 exposures are in INR (137), AED (17) and USD (2)"}. */
+        String mix(String exposureCount) {
+            return "the " + exposureCount + " exposures are in " + counts();
+        }
+
+        String whyNotStated() {
+            return missingRates.isEmpty()
+                    ? "limit-service's governed FX table could not be read, so portfolio-service states them per currency only"
+                    : "limit-service's governed FX has no rate converting " + String.join(", ", missingRates) + " into "
+                    + currency + ", so portfolio-service states them per currency only";
+        }
+    }
+
+    /**
+     * Staging for a book stated in one currency: {@code "Stage 1 141 exposures, ₹83.66 Cr · ..."}. Each
+     * stage's provision is the summary's own stated figure (in {@code ccy}); a stage it could not state reads
+     * "not stated".
+     */
+    private String statedStagingSentence(Map<String, Object> countByStage, Map<String, Object> provisionByStage,
+                                         String ccy) {
+        java.util.LinkedHashSet<String> stages = new java.util.LinkedHashSet<>();
+        if (countByStage != null) stages.addAll(countByStage.keySet());
+        if (provisionByStage != null) stages.addAll(provisionByStage.keySet());
+        if (stages.isEmpty()) return "—";
+        List<String> parts = new ArrayList<>();
+        for (String stage : stages) {
+            StringBuilder p = new StringBuilder(stageLabel(stage));
+            Object n = countByStage == null ? null : countByStage.get(stage);
+            if (n instanceof Number c) {
+                p.append(' ').append(num(c.doubleValue())).append(c.doubleValue() == 1 ? " exposure" : " exposures");
+            }
+            Object v = provisionByStage == null ? null : provisionByStage.get(stage);
+            p.append(n instanceof Number ? ", " : " ").append(v instanceof Number amt ? money(ccy, amt.doubleValue()) : "not stated");
+            parts.add(p.toString());
+        }
+        return String.join(" · ", parts);
     }
 
     /** Render a {key → number} map verbatim (counts, ages) in key order. */
@@ -1040,6 +1171,12 @@ public class CopilotService {
     private Double dbl(Map<String, Object> m, String k) {
         Object v = m == null ? null : m.get(k);
         return v instanceof Number n ? n.doubleValue() : 0.0;
+    }
+
+    /** The number, or null when it is absent or not stated: a not-stated figure must never read as 0. */
+    private Double dblOrNull(Map<String, Object> m, String k) {
+        Object v = m == null ? null : m.get(k);
+        return v instanceof Number n ? n.doubleValue() : null;
     }
 
     /**

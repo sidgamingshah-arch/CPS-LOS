@@ -352,29 +352,33 @@ if "Staging: " in text or "staging: " in text:
             if seg.startswith(stage_label(k) + " "):
                 segments[k] = seg
 if len(by_ccy) > 1 and consistent:
-    check("a mixed-currency book's provision is not quoted as one figure (no 'Book provision ₹…' sum)",
-          text.startswith("Book provision is not quoted as one figure") and not re.search(r"Book provision [₹$]", text),
-          text)
+    # portfolio-service now states a mixed book's provision as ONE figure, converted into its reporting
+    # currency at limit-service's governed FX (basis FX_CONVERTED), with the per-currency truth beside it.
+    # The copilot quotes that stated figure, names the conversion, and never a raw cross-currency sum.
+    tc = (book or {}).get("totalsCurrency")
+    check("portfolio-service states the mixed book FX_CONVERTED, in one named currency",
+          (book or {}).get("basis") == "FX_CONVERTED" and bool(tc), f"{(book or {}).get('basis')} {tc}")
+    check("a mixed-currency book's provision is quoted as the converted figure, naming the conversion",
+          text.startswith("Book provision ") and f"converted into {tc} at limit-service's governed FX" in text
+          and "without FX conversion" not in text, text)
     check("  ...and names the book's currencies with the exposure count of each, as portfolio's list holds them",
-          all(f"{c} ({n})" in text for c, n in by_ccy.items()) and "without FX conversion" in text, f"{by_ccy} {text}")
-    for k, mix in sorted(by_stage_ccy.items()):
+          all(f"{c} ({n})" in text for c, n in by_ccy.items()), f"{by_ccy} {text}")
+    raw_mix = sum(((book or {}).get("provisionByCurrency") or {}).values())
+    check("  ...the quoted total is the stated (converted) one, not the raw per-currency sum",
+          (book or {}).get("totalReportedProvision") is not None
+          and abs((book or {}).get("totalReportedProvision") - raw_mix) > 1.0, f"{book.get('totalReportedProvision')} vs {raw_mix}")
+    for k in sorted(by_stage):
         seg = segments.get(k, "")
-        if len(mix) > 1:
-            check(f"  ...{stage_label(k)} mixes {', '.join(sorted(mix))}: its count per currency equals the list's "
-                  f"({ccy_counts(mix)}) and no amount is quoted for it",
-                  seg == f"{stage_label(k)} {by_stage[k]} exposure{'s' if by_stage[k] != 1 else ''} ({ccy_counts(mix)})",
-                  f"{seg!r} in {text}")
-        else:
-            only = next(iter(mix))
-            sym_ok = ("₹" in seg) if only == "INR" else (f", {only} " in seg and "₹" not in seg)
-            check(f"  ...{stage_label(k)} is all {only}: its amount is quoted in {only} and says so",
-                  sym_ok and seg.endswith(f"(all {only})"), f"{seg!r} in {text}")
+        sym_ok = ("₹" in seg) if tc == "INR" else (f", {tc} " in seg and "₹" not in seg)
+        check(f"  ...{stage_label(k)} quotes its count and its stated provision in {tc}",
+              seg.startswith(f"{stage_label(k)} {by_stage[k]} exposure") and sym_ok, f"{seg!r} in {text}")
     st, pa = call("POST", "/copilot/api/copilot/ask", {"question": "Give me the portfolio book summary"},
                   actor="portfolio.manager")
     ptxt = (pa or {}).get("answer") or "" if st == 200 else ""
-    check("the book-summary answer quotes no cross-currency EAD / RWA / provision total either",
-          (pa or {}).get("intent") == "PORTFOLIO" and "total EAD" not in ptxt
-          and "EAD, RWA and provision are not quoted as one figure each" in ptxt, ptxt[:300])
+    check("the book-summary answer quotes the converted EAD / RWA / provision and says so, never a raw mix",
+          (pa or {}).get("intent") == "PORTFOLIO" and "total EAD" in ptxt
+          and f"converted into {tc} at limit-service's governed FX" in ptxt
+          and "without FX conversion" not in ptxt, ptxt[:300])
 else:
     print(f"  NOTE  the book holds {sorted(by_ccy) or 'no readable'} currencies "
           f"({'consistent' if consistent else 'list and summary differ'}): the mixed-currency checks need a book "
@@ -1122,7 +1126,34 @@ BOOK_SINGLE = {"exposureCount": 2, "totalEad": 4.0e9, "totalRwa": 2.0e9, "totalR
                "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.5e9}, "openSignals": 0}
 EXPOSURES_SINGLE = [{"applicationReference": "HLX-A", "currency": "INR", "stage": "STAGE_1"},
                     {"applicationReference": "HLX-B", "currency": "INR", "stage": "STAGE_1"}]
+BOOK_CONVERTED = {"exposureCount": 5, "totalEad": 1.5e10, "totalRwa": 7.0e9, "totalReportedProvision": 1.2e9,
+                  "byStage": {"STAGE_1": 3, "STAGE_2": 1, "STAGE_3": 1},
+                  "provisionByStage": {"STAGE_1": 4.0e8, "STAGE_2": 3.0e8, "STAGE_3": 5.0e8}, "openSignals": 0,
+                  "reportingCurrency": "INR", "totalsCurrency": "INR", "basis": "FX_CONVERTED",
+                  "exposureCountByCurrency": {"AED": 2, "INR": 2, "USD": 1},
+                  "fxSnapshot": {"snapshotVersion": 3, "ratesUsed": {"AED": 22.8, "USD": 83.0}, "missingRates": []},
+                  "warnings": []}
+BOOK_UNAVAILABLE = dict(BOOK_CONVERTED, basis="FX_UNAVAILABLE", reportingCurrency="CHF", totalsCurrency="CHF",
+                        totalEad=None, totalRwa=None, totalReportedProvision=None,
+                        provisionByStage={"STAGE_1": None, "STAGE_2": None, "STAGE_3": None},
+                        fxSnapshot={"snapshotVersion": 3, "ratesUsed": {}, "missingRates": ["AED", "INR", "USD"]})
+COMP_CONVERTED = {"exposureCount": 5, "totalEad": 1.5e10, "bySegment": {"MID_CORPORATE": 1.5e10},
+                  "byGrade": {"A": 1.0e10, "BBB": 5.0e9}, "byJurisdiction": {"AE-CBUAE": 6.0e9, "IN-RBI": 9.0e9},
+                  "basis": "FX_CONVERTED", "totalsCurrency": "INR", "reportingCurrency": "INR",
+                  "exposureCountByCurrency": {"AED": 2, "INR": 2, "USD": 1}, "fxSnapshot": {"snapshotVersion": 3}}
+COMP_UNAVAILABLE = dict(COMP_CONVERTED, basis="FX_UNAVAILABLE", totalEad=None,
+                        byGrade={"A": None, "BBB": None}, bySegment={"MID_CORPORATE": None},
+                        byJurisdiction={"AE-CBUAE": None, "IN-RBI": None},
+                        fxSnapshot={"snapshotVersion": 3, "missingRates": ["USD"]})
 BOOK_ROUTES = {
+    "/converted/api/portfolio/summary": (200, BOOK_CONVERTED),
+    "/converted/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/converted/api/portfolio/concentration": (200, {"breaches": []}),
+    "/converted/api/mis/composition": (200, COMP_CONVERTED),
+    "/unavailable/api/portfolio/summary": (200, BOOK_UNAVAILABLE),
+    "/unavailable/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/unavailable/api/portfolio/concentration": (200, {"breaches": []}),
+    "/unavailable/api/mis/composition": (200, COMP_UNAVAILABLE),
     "/mixed/api/portfolio/summary": (200, BOOK_MIXED),
     "/mixed/api/portfolio/exposures": (200, EXPOSURES_MIXED),
     "/mixed/api/portfolio/exposures/HLX-S1-AED": (200, {"applicationReference": "HLX-S1-AED", "currency": "AED"}),
@@ -1169,14 +1200,23 @@ public class CopilotText {
     public static void main(String[] a) throws Exception {
         Method ecl = CopilotService.class.getDeclaredMethod("ecl", String.class);
         Method book = CopilotService.class.getDeclaredMethod("portfolio");
+        Method exposure = CopilotService.class.getDeclaredMethod("portfolioExposure");
         ecl.setAccessible(true);
         book.setAccessible(true);
+        exposure.setAccessible(true);
         CopilotService mixed = svc(a[0] + "/mixed"), single = svc(a[0] + "/single"), broken = svc(a[0] + "/broken");
         System.out.println("RESULT\tcop_mixed\t-\t" + text(ecl.invoke(mixed, (Object) null)));
         System.out.println("RESULT\tcop_deal\t-\t" + text(ecl.invoke(mixed, "HLX-S1-AED")));
         System.out.println("RESULT\tcop_book\t-\t" + text(book.invoke(mixed)));
         System.out.println("RESULT\tcop_single\t-\t" + text(ecl.invoke(single, (Object) null)));
         System.out.println("RESULT\tcop_broken\t-\t" + text(ecl.invoke(broken, (Object) null)));
+        CopilotService conv = svc(a[0] + "/converted"), unav = svc(a[0] + "/unavailable");
+        System.out.println("RESULT\tcop_conv_ecl\t-\t" + text(ecl.invoke(conv, (Object) null)));
+        System.out.println("RESULT\tcop_conv_book\t-\t" + text(book.invoke(conv)));
+        System.out.println("RESULT\tcop_conv_exp\t-\t" + text(exposure.invoke(conv)));
+        System.out.println("RESULT\tcop_unav_ecl\t-\t" + text(ecl.invoke(unav, (Object) null)));
+        System.out.println("RESULT\tcop_unav_book\t-\t" + text(book.invoke(unav)));
+        System.out.println("RESULT\tcop_unav_exp\t-\t" + text(exposure.invoke(unav)));
     }
 }
 """
@@ -1230,6 +1270,35 @@ check("copilot: the mixed book's summary quotes no EAD / RWA / provision total",
 m = gg("cop_single")[1]
 check("copilot: a single-currency (INR) book's provision is quoted, in rupees, stage by stage",
       m == "Book provision ₹250 Cr across 2 exposures (all INR); staging: Stage 1 2 exposures, ₹250 Cr.", m)
+m = gg("cop_conv_ecl")[1]
+check("copilot: an FX_CONVERTED book's provision is quoted as the stated INR figure and names the conversion",
+      m == "Book provision ₹120 Cr across 5 exposures (AED (2), INR (2) and USD (1), converted into INR at "
+           "limit-service's governed FX (rate snapshot v3)); staging: Stage 1 3 exposures, ₹40 Cr · Stage 2 1 "
+           "exposure, ₹30 Cr · Stage 3 1 exposure, ₹50 Cr.", m)
+m = gg("cop_conv_book")[1]
+check("copilot: an FX_CONVERTED book summary quotes the converted EAD / RWA / provision, labelled",
+      m == "Book: 5 exposures (AED (2), INR (2) and USD (1), converted into INR at limit-service's governed FX "
+           "(rate snapshot v3)), total EAD ₹1,500 Cr, RWA ₹700 Cr, provision ₹120 Cr. No concentration limit "
+           "breaches.", m)
+m = gg("cop_conv_exp")[1]
+check("copilot: the MIS composition answer quotes the stated INR figures with their basis",
+      m.startswith("Book exposure: total EAD ₹1,500 Cr across 5 exposure(s) (AED (2), INR (2) and USD (1), "
+                   "converted into INR at limit-service's governed FX (rate snapshot v3)).")
+      and "By jurisdiction: IN-RBI ₹900 Cr, AE-CBUAE ₹600 Cr." in m, m)
+m = gg("cop_unav_ecl")[1]
+check("copilot: an FX_UNAVAILABLE book's provision is not one figure; the missing rates are named, never ₹0",
+      m.startswith("Book provision is not quoted as one figure: the 5 exposures are in AED (2), INR (2) and USD (1), "
+                   "and limit-service's governed FX has no rate converting AED, INR, USD into CHF")
+      and "₹0" not in m and "CHF 0" not in m, m)
+m = gg("cop_unav_book")[1]
+check("copilot: an FX_UNAVAILABLE book summary quotes no total and says why",
+      m.startswith("Book: 5 exposures. EAD, RWA and provision are not quoted as one figure each: the 5 exposures "
+                   "are in AED (2), INR (2) and USD (1), and limit-service's governed FX has no rate converting")
+      and "₹" not in m, m)
+m = gg("cop_unav_exp")[1]
+check("copilot: an FX_UNAVAILABLE composition reads 'not stated', never '₹0'",
+      m.startswith("Book exposure: total EAD not stated as one figure across 5 exposure(s)")
+      and "₹0" not in m and "not stated" in m, m)
 m = gg("cop_broken")[1]
 check("copilot: with the exposure list unreadable, no amount is attributed to a currency (counts only)",
       m == "Book provision is not quoted as one figure: the currency of each of the 5 exposures could not be read "
