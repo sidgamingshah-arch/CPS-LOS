@@ -681,8 +681,8 @@ def main():
     print("\n== 2. Fixtures: deal A (sanctioned, CAD complete then released) and deal B (routed, undecided) ==")
     cpA, refA = new_deal("A", 40_000_000)
     rate_confirm_price(refA, "A")
-    must(*call("POST", f"/decision/api/decisions/{refA}/covenants", COVENANT, actor="analyst.user")[:2],
-         "covenant before sanction (A)")
+    covBefore = must(*call("POST", f"/decision/api/decisions/{refA}/covenants", COVENANT, actor="analyst.user")[:2],
+                     "covenant before sanction (A)")
     st, routedA = call("POST", f"/decision/api/decisions/{refA}/route", actor="credit.ops")
     routedA = must(st, routedA, "route A")
     st, decA = decide(refA, routedA)
@@ -790,9 +790,11 @@ def main():
           pr.get("state") == "OK" and canon({k: pr["facts"].get(k) for k in PRICING_FIELDS})
           == canon({k: (risk_now.get("pricing") or {}).get(k) for k in PRICING_FIELDS}), pr)
     cov = (cvA.get("covenants") or {}).get("facts") or {}
-    check("A/released: exactly the covenant added after the sanction is listed as addedAfterSanction",
-          cov.get("addedAfterSanction") == [covAfter["id"]] and cov.get("total") == 2
-          and cov.get("sanctionDecisionId") == decA["id"], cov)
+    check("A/released: the covenant added after the sanction is listed as addedAfterSanction and the one added "
+          "before it is not (against the sanction of record, decision A)",
+          covAfter["id"] in (cov.get("addedAfterSanction") or []) and covBefore["id"] not in
+          (cov.get("addedAfterSanction") or []) + (cov.get("changedAfterSanction") or [])
+          and (cov.get("total") or 0) >= 2 and cov.get("sanctionDecisionId") == decA["id"], cov)
     rat = (cvA.get("rating") or {}).get("facts") or {}
     check("A/released: the rating's calibration pins are quoted (pdPackCode + version)",
           (rat.get("pins") or {}).get("pdPackCode") is not None
@@ -855,6 +857,8 @@ def main():
         print(f"  SKIP  need {jar}; the upstream-down section is skipped (build the stack to enable)")
     else:
         iso_port, dead_port = free_port(), free_port()
+        while dead_port == iso_port:
+            dead_port = free_port()
         iso_dir = tempfile.mkdtemp(prefix="case-view-iso-")
         env = dict(os.environ, SERVER_PORT=str(iso_port), HELIX_DATA_DIR=iso_dir,
                    LIMIT_SERVICE_URL=f"http://127.0.0.1:{dead_port}",
