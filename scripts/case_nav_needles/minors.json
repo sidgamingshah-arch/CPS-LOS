@@ -1,0 +1,20 @@
+{
+  "_about": "minors-followups (known-defects follow-up 3): a spread CELL is marked SIMULATED by the server's rule, through the ONE frontend helper isSimulatedSource (pages/spread-confirm.ts, mirroring origination SourceMarkers.isSimulated: Cf characters removed, edge whitespace incl. U+00A0 stripped, case-insensitive) - the same rule the DEMO DATA chip and the Confirm block already use. Paths are relative to frontend/src. Every REQUIRED needle fails on 2529d0c (checked with --expect-fail). Live half: frontend/e2e/simulated_cells.mjs.",
+  "min": 4,
+  "required": [
+    ["pages/Spreading.tsx", "import { isSimulatedSource, useSpreadConfirmCheck, versionStatus, type SpreadVersion } from \"./spread-confirm\";",
+     "Spreading imports the ONE SIMULATED helper (spread-confirm's isSimulatedSource), no second copy of the rule"],
+    ["pages/Spreading.tsx", "const isSim = isSimulatedSource(c.sourceDocument);",
+     "Spreading: a cell's simulated marker (ConfDot) follows the server's rule, so SIMULATED + U+00A0 / U+200B cells are marked"],
+    ["pages/DealWorkspace.tsx", "import { isSimulatedSource, useSpreadConfirmCheck } from \"./spread-confirm\";",
+     "Deal Workspace imports the ONE SIMULATED helper (spread-confirm's isSimulatedSource)"],
+    ["pages/DealWorkspace.tsx", ": isSimulatedSource(c.sourceDocument) ? <SimChip label=\"SIMULATED\" />",
+     "Deal Workspace: a cell's SIMULATED chip follows the server's rule, so SIMULATED + trailing space / U+200B cells are chipped"]
+  ],
+  "banned": [
+    ["pages/Spreading.tsx", "sourceDocument === SIMULATED", "Spreading no longer marks a cell by an exact sourceDocument match"],
+    ["pages/Spreading.tsx", "sourceDocument === SIMULATED_SOURCE", "Spreading does not re-implement the match on the exported constant"],
+    ["pages/DealWorkspace.tsx", "sourceDocument === \"SIMULATED\"", "Deal Workspace no longer marks a cell by an exact sourceDocument match"],
+    ["pages/DealWorkspace.tsx", "sourceDocument === SIMULATED_SOURCE", "Deal Workspace does not re-implement the match on the exported constant"]
+  ]
+}

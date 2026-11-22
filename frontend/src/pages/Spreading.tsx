@@ -9,7 +9,7 @@ import {
 import FinExtractPanel from "./FinExtractPanel";
 import { RatioFigure, ratioLabel } from "./ratio-format";
 import { exactLineFigure, isCanonicalLine, lineFigure } from "./statement-lines";
-import { useSpreadConfirmCheck, versionStatus, type SpreadVersion } from "./spread-confirm";
+import { isSimulatedSource, useSpreadConfirmCheck, versionStatus, type SpreadVersion } from "./spread-confirm";
 import { spreadConfirmConsequence } from "./gate-consequence";
 
 /**
@@ -437,7 +437,9 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                               </td>
                             );
                           }
-                          const isSim = c.sourceDocument === SIMULATED;
+                          // The cell marker, the DEMO DATA chip and the Confirm block are ONE rule (origination's
+                          // SourceMarkers.isSimulated): "SIMULATED " / "SIMULATED​" are demo data too.
+                          const isSim = isSimulatedSource(c.sourceDocument);
                           return (
                             <td key={p.periodId} className="num">
                               <div className="row gap-6 nowrap">
