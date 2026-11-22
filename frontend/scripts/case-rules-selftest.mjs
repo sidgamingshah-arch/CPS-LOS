@@ -8,8 +8,10 @@
  * case-stages.ts, role-scope.ts and authz.ts, and builds a REAL Viewer from authz + role-scope, so a
  * stance asserted here is the stance the UI computes. It covers every §5.4 cell it can state, the pill,
  * the readiness rows, every §7.1 step it can reach, the viewer stances (YOU / YOU_SCOPE / WAITING /
- * UNKNOWN / CLOSED / NONE, router self-vote, maker complete, requester authorise, see-all without the
- * role), resolveNavMode (collections → case, per-actor precedence), the stage partition (75 registry keys
+ * UNKNOWN / CLOSED / NONE, router self-vote (a committee round only — a single-signatory decide has no router
+ * exclusion, DecisionService.decide), maker complete / release (CadService.requireNotAMaker: whoever complied an
+ * item or raised an approved waiver, never the case opener), requester authorise, see-all without the
+ * role), codeLead (a quoted code is never doubled), resolveNavMode (collections → case, per-actor precedence), the stage partition (75 registry keys
  * + 5 hubs, each exactly once) and the "no runtime import" rule on the two pure files.
  *
  * Section 4 covers the ONE-read path: case-view-facts.ts maps the server case view (GET /decision/api/case/{ref},
