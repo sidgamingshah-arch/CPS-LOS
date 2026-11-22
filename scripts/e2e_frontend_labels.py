@@ -1657,6 +1657,27 @@ for _u, _name, _ok, _detail in _cnn.run(SRC):
 _st = _sp.run(["node", str(ROOT / "frontend" / "scripts" / "case-rules-selftest.mjs")], capture_output=True, text=True, timeout=120)
 _last = (_st.stdout.strip().splitlines() or [""])[-1]
 check("case-rules selftest runs under node and exits 0 (>= 60 cases)", _st.returncode == 0 and "0 failed" in _last, _last or _st.stderr[-300:])
+# U2 (case-nav-my-work): My Workspace's queue rules (pages/work-items.ts) have their own table-driven selftest.
+_wt = _sp.run(["node", str(ROOT / "frontend" / "scripts" / "work-items-selftest.mjs")], capture_output=True, text=True, timeout=120)
+_wlast = (_wt.stdout.strip().splitlines() or [""])[-1]
+check("work-items selftest runs under node and exits 0 (>= 60 cases)", _wt.returncode == 0 and "0 failed" in _wlast, _wlast or _wt.stderr[-300:])
+# Integration (the Wave-B follow-ups): the owner rules mirror the server (no single-signatory router exclusion;
+# the CAD maker is whoever complied an item or raised an approved waiver, never the opener), and both pure
+# selftests are runnable by name. Its needles live in scripts/case_nav_needles/integration.json (run above).
+check("the case-nav needle files include the integration unit", "integration" in _units, str(sorted(_units)))
+_pkg = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+check("package.json runs both pure selftests by name (case:selftest, work:selftest)",
+      '"case:selftest": "node scripts/case-rules-selftest.mjs"' in _pkg and '"work:selftest": "node scripts/work-items-selftest.mjs"' in _pkg,
+      "a selftest script is missing from frontend/package.json")
+_cr = read("case-rules.ts")
+check("NBA #15: a single-signatory decide carries no router exclusion (only the committee vote excludes the router)",
+      'basis: "DoA authority; the router is excluded", excludes: [routerX]' not in _cr
+      and re.search(r'step\(16, "committeeVote"[\s\S]{0,600}excludes: \[routerX\]', _cr) is not None
+      and re.search(r'step\(15, "decide"[\s\S]{0,700}?excludes:', _cr) is None,
+      "decide still excludes the router, or committeeVote lost its exclusion")
+check("NBA #21 / #23: the CAD maker exclusion never reads the case opener (createdBy)",
+      "actor: cad.createdBy" not in _cr and "cadMakerExcludes(cad," in _cr,
+      "an exclusion still names cad.createdBy")
 
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
@@ -1716,7 +1737,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 352   # case navigator foundation +44 (section 4l: 42 needle checks, the unit-files check, the selftest) on 308; UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 540   # case-nav integration +30 (section 4l: 25 integration.json needle checks, the work-items selftest, 4 integration checks) on 510; the Wave-B unit files mywork / hubs_pre / hubs_post / case_view +158 (their needle checks, loaded by section 4l but never counted here at their merge) on 352; case navigator foundation +44 (section 4l: 42 needle checks, the unit-files check, the selftest) on 308; UI-truth follow-ups +16 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

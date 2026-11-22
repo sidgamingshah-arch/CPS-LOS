@@ -13,7 +13,8 @@
     "ui:inline-styles": "node scripts/ui-contract-lint.mjs --inline-styles",
     "e2e:fixtures": "node e2e/contract_fixtures.mjs",
     "e2e:contract": "node e2e/ui_contract_sweep.mjs",
-    "case:selftest": "node scripts/case-rules-selftest.mjs"
+    "case:selftest": "node scripts/case-rules-selftest.mjs",
+    "work:selftest": "node scripts/work-items-selftest.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

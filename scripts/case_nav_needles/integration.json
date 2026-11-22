@@ -1,0 +1,32 @@
+{
+  "_about": "Extra integration unit (the Wave-B follow-ups recorded in files their units did not own). Paths are relative to frontend/src (../ reaches frontend/, ../../ the repo root). Every REQUIRED needle fails on the base b7fa652 (checked with --expect-fail).",
+  "min": 19,
+  "required": [
+    ["case-rules.ts", "a single-signatory decision has no router exclusion — the router is excluded only from a committee round", "#15 decide: no router exclusion on a single signatory (DecisionService.decide :501-544)"],
+    ["case-rules.ts", "LEGACY_SINGLE_SIGNATORY_COMMITTEE", "#15 decide: a committee-class single signatory quotes the server's own refusal"],
+    ["case-rules.ts", "export type CadMakerFact = { actor: string; act: \"COMPLIED\" | \"RAISED_APPROVED_WAIVER\"; item: string };", "CadMakerFact: the maker as CadService.requireNotAMaker defines it"],
+    ["case-rules.ts", "export function cadMakerExcludes(cad: CadFact, what: string)", "cadMakerExcludes: one exclusion per maker the source lists"],
+    ["case-rules.ts", "excludes: cadMakerExcludes(cad, \"complete it\")", "#21 completeCad excludes the makers the server checks"],
+    ["case-rules.ts", "excludes: cadMakerExcludes(cad, \"release its limits\")", "#23 limitRelease excludes the makers the server checks"],
+    ["case-rules.ts", "CadService.initiate requires a named actor (the sanction is checked at limit release)", "#18 openCad: a named actor only at open"],
+    ["case-rules.ts", "export function codeLead(code: string | null | undefined, text: string | null | undefined): string | null {", "codeLead: a code is quoted once"],
+    ["case-frame.tsx", "{codeLead(s.code, s.detail) ? <b>{codeLead(s.code, s.detail)}: </b> : null}{s.detail}", "StageSummaryPlaceholder never doubles a quoted code"],
+    ["case-frame.tsx", "data-case-source=\"FAN_OUT\"", "the case head names the per-endpoint fallback read path"],
+    ["../e2e/ui_contract_sweep.mjs", "const c8key = cpScreens.find((k) => inScope(k)) ?? null;", "sweep C8 follows the viewer's scope"],
+    ["../e2e/ui_contract_sweep.mjs", "add(\"S0 scope-bounce\"", "sweep S0: an out-of-scope route must bounce"],
+    ["../e2e/ui_contract_sweep.mjs", "const CASE_ONLY = (ref) => [`/api/case/${ref}`,", "sweep M2 counts the case-view read as case-only"],
+    ["../e2e/ui_contract_sweep.mjs", "which this stack does not hold — using the first sanctioned deal", "sweep replaces a stale fixtures sample"],
+    ["../package.json", "\"work:selftest\": \"node scripts/work-items-selftest.mjs\"", "npm run work:selftest"],
+    ["../../docs/UI-CONTRACT.md", "`case-view-facts.ts` (pure): `factsFromCaseView` maps GET /decision/api/case/{ref} into CaseFacts", "contract §16.5a names case-view-facts.ts"],
+    ["../../docs/UI-CONTRACT.md", "the router may not vote in a committee round — a single-signatory decision has no router exclusion", "contract §17.d states the router rule as the server checks it"],
+    ["../../CLAUDE.md", "**Case navigator** (`docs/CASE-NAV-PLAN.md`; contract §12.1 / §17)", "CLAUDE.md names the case navigator"],
+    ["../scripts/case-rules-selftest.mjs", "completeCad: the case opener who complied nothing may complete (YOU, no SoD)", "the selftest pins the server's maker rule"]
+  ],
+  "banned": [
+    ["case-rules.ts", "basis: \"DoA authority; the router is excluded\"", "the false single-signatory router exclusion"],
+    ["case-rules.ts", "You opened this CAD case; a maker of the case may not", "the case opener treated as the maker"],
+    ["case-rules.ts", "CadService.initiate requires a named actor and an approved decision", "openCad's false claim that the sanction is checked at open"],
+    ["case-frame.tsx", "{s.code ? <b>{s.code}: </b> : null}", "the doubling code prefix"],
+    ["../e2e/ui_contract_sweep.mjs", "await page.goto(`${BASE}/#/limits?cp=", "C8's fixed Limits route (out of scope for credit.officer / rm.user)"]
+  ]
+}

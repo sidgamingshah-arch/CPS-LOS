@@ -188,13 +188,6 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         <span>Group: {group}</span>
         <span>Structure {structure}</span>
         <span>KYC {String(kyc).replace(/_/g, " ")}</span>
-        {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
-            "Derived from" line names the path either way); the one-read path adds nothing here. */}
-        {cs && cs.source.via === "FAN_OUT" && (
-          <span className="case-source" data-case-source="FAN_OUT">
-            Case state read per endpoint (fallback) <InfoDot title="How the case state was read" align="right" text={cs.source.reason} />
-          </span>
-        )}
       </div>
       {deal && <CaseCards reference={frame.ref} deal={deal} cs={cs} />}
     </div>
@@ -232,7 +225,15 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
   return (
     <details className="case-cards" open={open}
       onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; setOpen(o); lsSet(CARDS_KEY, o ? "open" : "closed"); }}>
-      <summary>Case facts</summary>
+      <summary>
+        Case facts
+        {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
+            "Derived from" line names the path either way; the one-read path adds nothing here). It rides on the
+            cards' summary line, which has the room, so the frame grows no line (C6). */}
+        {cs && cs.source.via === "FAN_OUT" && (
+          <span className="case-source muted" data-case-source="FAN_OUT" title={cs.source.reason}>{" · read per endpoint (fallback)"}</span>
+        )}
+      </summary>
       <div className="case-facts" data-case-facts={reference}>
         <div className="case-card">
           <div className="case-card-k">Existing → proposed</div>
