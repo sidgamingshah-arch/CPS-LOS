@@ -537,8 +537,10 @@ try:
     rec = must(st, rec, "C2: submit the CAD_OPS + AI_AGENT ACTOR_ROLE probe")
     must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
          "C2: approve the CAD_OPS + AI_AGENT ACTOR_ROLE probe")
-    call("POST", "/decision/api/governance/rbac/cache/invalidate")
-    call("POST", "/limits/api/governance/rbac/cache/invalidate")
+    st_d, _ = call("POST", "/decision/api/governance/rbac/cache/invalidate")
+    st_l, _ = call("POST", "/limits/api/governance/rbac/cache/invalidate")
+    if st_d != 200 or st_l != 200:
+        time.sleep(6)   # the ACTOR_ROLE snapshot's TTL (helix.rbac.cache-ttl-seconds, 5s) lets the probe in anyway
     st, r403 = call("POST", f"/decision/api/cad/cases/{r_case}/limit-release", RELEASE_BODY, actor=ai_rel)
     check("C2: limit-service's refusal SURFACES through CAD: 403 naming AI_AGENT (the old unfreeze returned 200)",
           st == 403 and "AI_AGENT" in json.dumps(r403), f"{st} {r403}")

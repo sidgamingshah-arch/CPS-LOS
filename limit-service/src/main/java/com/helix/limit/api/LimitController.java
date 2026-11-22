@@ -193,7 +193,12 @@ public class LimitController {
         return limits.releaseApplication(applicationRef, req == null ? null : req.reason(), actor);
     }
 
-    /** Read-only release posture of a deal's limit tree (nodes awaiting release, by status, released by). */
+    /**
+     * Read-only release posture of a deal's limit tree: nodes awaiting release, by status, released by, the
+     * latest {@code releasedAt}, and a per-node row ({@code releaseRequired} / {@code releasedBy} /
+     * {@code releasedAt}, NULL where not stored). decision-service's CAD limit release reads it to decide
+     * whether there is anything to release.
+     */
     @GetMapping("/by-application/{applicationRef}/release-status")
     public java.util.Map<String, Object> releaseStatus(@PathVariable String applicationRef) {
         return limits.releaseStatus(applicationRef);
