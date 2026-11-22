@@ -170,6 +170,9 @@ export type CaseRating = {
   sanctioned: boolean; sanctionGrade: string | null;
   /** The sanction grade differs from the grade of record (or the sanction states none). */
   sanctionDiffers: boolean;
+  /** Who confirmed the grade of record (only when it is confirmed) and the calibration it is pinned to (risk V109.15). */
+  confirmedBy: string | null;
+  pins: string[];
 };
 
 /**
@@ -182,10 +185,19 @@ export function caseRating(summary: any, d: CaseDecision | null | undefined): Ca
   const grade = typeof r?.finalGrade === "string" && r.finalGrade ? r.finalGrade : null;
   const sanctioned = isSanctioned(d);
   const sanctionGrade = sanctioned && typeof d?.finalGrade === "string" && d.finalGrade ? d.finalGrade : null;
+  const pin = (label: string, code: unknown, version: unknown) =>
+    typeof code === "string" && code ? `${label} ${code}${version != null ? ` v${version}` : ""}` : null;
+  const pins = [
+    pin("model", r?.modelKey, r?.modelVersion),
+    pin("scorecard", r?.scorecardPackCode, r?.scorecardPackVersion),
+    pin("PD map", r?.pdPackCode, r?.pdPackVersion),
+  ].filter((x): x is string => !!x);
   return {
     grade, confirmed: !!r?.confirmed, ratingId: num(r?.id), pd: num(r?.pd),
     sanctioned, sanctionGrade,
     sanctionDiffers: sanctioned && (sanctionGrade == null || sanctionGrade !== grade),
+    confirmedBy: r?.confirmed && typeof r?.confirmedBy === "string" && r.confirmedBy ? r.confirmedBy : null,
+    pins,
   };
 }
 

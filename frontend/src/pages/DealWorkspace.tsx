@@ -389,6 +389,12 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
               ? <span className="row gap-6"><GradeBadge grade={rating.grade} />{rating.pd != null && <span className="num">PD {fmt.pct(rating.pd, 2)}</span>}
                   <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING"} label={rating.confirmed ? "CONFIRMED" : "NOT CONFIRMED"} /></span>
               : <span className="muted">Not rated yet</span>}
+            {rating.grade && (rating.confirmedBy || rating.pins.length > 0) && (
+              <span className="case-basis">
+                {rating.confirmedBy && <>Confirmed by <span className="ref">{rating.confirmedBy}</span>. </>}
+                {rating.pins.length > 0 && <>Pinned to {rating.pins.join(" · ")}.</>}
+              </span>
+            )}
           </CaseRow>
           <CaseRow k="Approved at sanction" fig="sanction-grade">
             {h.decision.loading ? loading : !rating.sanctioned
