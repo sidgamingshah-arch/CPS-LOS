@@ -461,6 +461,11 @@ def _ask(question, ref=None, persona="credit.officer"):
     return a, a.get("answer") or ""
 
 
+def _a(code):
+    """'an AED' / 'an INR' / 'a USD' — the article as the code is read aloud."""
+    return "an" if code[:1] in "AEIO" else "a"
+
+
 def _joined_and(parts):
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
@@ -486,7 +491,7 @@ for c, (ref, ci, rs) in sorted(money_deals.items()):
     rt, cap, pr = rs["rating"], rs["capital"], rs["pricing"]
     a, t = _ask("Summarise this deal", ref)
     req = _money(c, ci.get("requestedAmount"))
-    check(f"a{'n' if c[:1] in 'AEIOU' else ''} {c} deal's summary ({ref}) quotes its requested amount as '{req}', "
+    check(f"{_a(c)} {c} deal's summary ({ref}) quotes its requested amount as '{req}', "
           "never with '₹'",
           a.get("intent") == "SUMMARY" and t.startswith(f"{ref} — {ci.get('facilityType') or '—'} {req} for ")
           and "₹" not in t, t)
@@ -541,6 +546,41 @@ if lt:
               f"Utilisation and headroom are carried in the ledger's base currency ({base}): {segs}." in t, t)
 else:
     print("  NOTE  no non-INR deal with a non-INR limit line: the limit-tree currency check needs one")
+
+# A non-INR deal's peer benchmark: its EAD in its own currency, the cohort median beside it only when the cohort (rebuilt
+# from the exposure list the way portfolio draws it) is all in that currency. It read 'EAD: subject 600000 vs cohort
+# median 489000000' for a USD subject among INR peers.
+peer = None
+for c, (ref, _ci, _rs) in sorted(money_deals.items()):
+    st, pv = call("GET", f"/portfolio/api/peers/{ref}", actor=None)
+    ead_m = next((x for x in (pv or {}).get("metrics") or [] if x.get("metric") == "ead"), None) \
+        if st == 200 and isinstance(pv, dict) else None
+    if ead_m is not None and ead_m in ((pv.get("metrics") or [])[:5]) and isinstance(ead_m.get("subjectValue"), (int, float)):
+        peer = (c, ref, pv, ead_m)
+        break
+if peer:
+    c, ref, pv, ead_m = peer
+    seg, sec, basis = str(pv.get("segment") or "").strip(), str(pv.get("sector") or ""), pv.get("basis")
+    cohort = [e for e in exl if str(e.get("status") or "ACTIVE").upper() == "ACTIVE" and e.get("applicationReference") != ref
+              and (basis == "ALL_BOOKED" or str(e.get("segment")).lower() == seg.lower()
+                   and (basis == "SEGMENT" or not sec.strip() or str(e.get("sector")).lower() == sec.lower()))]
+    pmix = {}
+    for e in cohort:
+        pmix[_ccy(e.get("currency"))] = pmix.get(_ccy(e.get("currency")), 0) + 1
+    if len(cohort) == pv.get("cohortSize") and "" not in pmix and basis in ("SEGMENT+SECTOR", "SEGMENT", "ALL_BOOKED"):
+        a, t = _ask("Benchmark this deal against its peers", ref, persona="portfolio.manager")
+        want = (f"EAD: subject {_money(c, ead_m['subjectValue'])} vs cohort median {_money(c, ead_m.get('p50'))}"
+                if set(pmix) == {c} else
+                f"EAD: subject {_money(c, ead_m['subjectValue'])}; the cohort median is not compared (the cohort's "
+                f"exposures are in {ccy_counts(pmix)}, and portfolio-service ranks EAD without FX conversion)")
+        check(f"{_a(c)} {c} deal's peer benchmark ({ref}) quotes its EAD in {c} and compares it only with {_a(c)} "
+              f"{c}-only cohort "
+              f"(cohort: {ccy_counts(pmix)})", a.get("intent") == "PEER_COMPARE" and want in t and "₹" not in t,
+              f"{want!r} in {t!r}")
+    else:
+        print(f"  NOTE  {ref}'s peer cohort could not be rebuilt from the exposure list: the peer EAD check is skipped")
+else:
+    print("  NOTE  no USD / AED deal with a peer EAD metric: the peer currency check needs one")
 
 # Book-wide answers over a mixed-currency book: the composition gives EAD per currency and each bucket's count per
 # currency (an amount only for a bucket in one currency); the concentration view quotes no unconverted total, share
@@ -1467,6 +1507,16 @@ BOOK_ROUTES.update({
         "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.0e7}, "openSignals": 0}),
     "/cm1/api/portfolio/concentration": (200, {"breaches": [
         "Single-name limit breached: Stub Steel LLC at ₹200 Cr vs limit ₹45 Cr"]}),
+    # Peer cohorts: a USD subject among SME peers in INR and USD; an AED subject whose whole-book cohort is AED.
+    "/cm/api/portfolio/exposures/HLX-CM-USD": (200, {"applicationReference": "HLX-CM-USD", "currency": "USD"}),
+    "/cm/api/peers/HLX-CM-USD": (200, {
+        "subjectRef": "HLX-CM-USD", "basis": "SEGMENT", "segment": "SME", "sector": "TRADE", "cohortSize": 2,
+        "metrics": [{"metric": "pd", "label": "PD", "p50": 0.01, "subjectValue": 0.02},
+                    {"metric": "ead", "label": "EAD", "p50": 500300000.0, "subjectValue": 600000.0}]}),
+    "/cm1/api/portfolio/exposures/HLX-CM1-E1": (200, {"applicationReference": "HLX-CM1-E1", "currency": "AED"}),
+    "/cm1/api/peers/HLX-CM1-E1": (200, {
+        "subjectRef": "HLX-CM1-E1", "basis": "ALL_BOOKED", "segment": "LARGE_CORPORATE", "sector": "STEEL",
+        "cohortSize": 1, "metrics": [{"metric": "ead", "label": "EAD", "p50": 1.0e9, "subjectValue": 2.0e9}]}),
 })
 
 
@@ -1564,6 +1614,8 @@ public class CopilotMoney {
         run("cm_conc_one", one, "concentrationDim", none);
         run("cm_book_mix", d, "portfolio", none);
         run("cm_book_one", one, "portfolio", none);
+        run("cm_peer_mix", d, "peerCompare", s1, "HLX-CM-USD");
+        run("cm_peer_one", one, "peerCompare", s1, "HLX-CM1-E1");
     }
 }
 """
@@ -1702,6 +1754,15 @@ COPILOT_MONEY = [
      "Book: 2 exposures (all AED), total EAD AED 3 bn, RWA AED 1.5 bn, provision AED 20 Mn. Concentration breaches (1): "
      "Single-name Stub Steel LLC. Their amounts are not quoted: portfolio-service prints them as rupees although every "
      "exposure is in AED."),
+    ("cm_peer_mix", "a USD subject's peer EAD in USD, its INR + USD cohort's median not compared (it read 'subject "
+                    "600000 vs cohort median 500300000')",
+     "Peer benchmark for HLX-CM-USD (SME / TRADE; cohort of 2): PD: subject 0.02 vs cohort median 0.01; EAD: subject "
+     "USD 600,000; the cohort median is not compared (the cohort's exposures are in INR 1, USD 1, and portfolio-service "
+     "ranks EAD without FX conversion). Advisory statistical view over the booked book — never an authoritative "
+     "figure."),
+    ("cm_peer_one", "  ...an AED subject's against an all-AED cohort: both in AED",
+     "Peer benchmark for HLX-CM1-E1 (LARGE_CORPORATE / STEEL; cohort of 1): EAD: subject AED 2 bn vs cohort median AED "
+     "1 bn. Advisory statistical view over the booked book — never an authoritative figure."),
 ]
 for key, what, want in COPILOT_MONEY:
     stc, m = gg(key)
