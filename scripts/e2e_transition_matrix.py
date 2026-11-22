@@ -205,6 +205,34 @@ check("MIS composition and the exposure list describe the same population",
       comp_before["exposureCount"] == len(exposures),
       f"mis={comp_before['exposureCount']} list={len(exposures)}")
 
+# The book holds INR, AED and USD exposures. The matrix states every amount in ONE currency (the book
+# reporting currency, INR by default), each EAD converted at limit-service's governed FX, as the MIS
+# composition does; the cells used to add the three currencies as one unit. The expected amounts here are
+# converted the same way, at the rates read from limit-service itself.
+st, fx = call("GET", "/limits/api/limits/eod/fx")
+fx = must(st, fx, "limit-service FX table")
+RATES = {k.upper(): float(v) for k, v in (fx.get("rates") or {}).items()}
+MCCY = "INR"
+
+
+def ccy_of(e):
+    return (e.get("currency") or "").strip().upper() or "UNSTATED"
+
+
+def conv_ead(e):
+    """The exposure's EAD in the matrix currency, at the governed cross-rate (None when no rate)."""
+    c = ccy_of(e)
+    if c == MCCY:
+        return float(e.get("ead") or 0.0)
+    if c not in RATES or MCCY not in RATES:
+        return None
+    return float(e.get("ead") or 0.0) * RATES[c] / RATES[MCCY]
+
+
+no_fx = [e.get("applicationReference") for e in exposures if conv_ead(e) is None]
+if no_fx:
+    must(0, no_fx, "precondition: limit-service governs a rate for every book currency")
+
 
 # ------------------------------------------------------ 3. ladder-ordered axes
 
@@ -236,7 +264,7 @@ exp_counts, exp_amounts = {}, {}
 no_orig_count, no_orig_ead = 0, 0.0
 off_ladder_count, off_ladder_ead = 0, 0.0
 for e in exposures:
-    ead = e.get("ead") or 0.0
+    ead = conv_ead(e)
     og, fg = e.get("originationGrade"), e.get("finalGrade")
     if og is None or str(og).strip() == "":
         no_orig_count += 1
@@ -260,7 +288,19 @@ for frm in LADDER:
         if abs(c["exposure"] - want_e) > 0.5:
             ead_mismatch.append(f"{frm}->{to}: server={c['exposure']:.2f} expected={want_e:.2f}")
 check("every cell COUNT reconciles to the exposure rows", not count_mismatch, "; ".join(count_mismatch[:4]))
-check("every cell EXPOSURE reconciles to the exposure rows", not ead_mismatch, "; ".join(ead_mismatch[:4]))
+check("every cell EXPOSURE reconciles to the exposure rows (each EAD converted into the matrix currency)",
+      not ead_mismatch, "; ".join(ead_mismatch[:4]))
+book_ccys = {ccy_of(e) for e in exposures}
+raw_by_ccy = {}
+for e in exposures:
+    raw_by_ccy[ccy_of(e)] = raw_by_ccy.get(ccy_of(e), 0.0) + float(e.get("ead") or 0.0)
+check(f"the matrix names its one currency ({MCCY}) and its currency basis",
+      m.get("currency") == MCCY and m.get("currencyBasis") == ("FX_CONVERTED" if book_ccys - {MCCY} else "SINGLE_CURRENCY"),
+      f"{m.get('currency')} {m.get('currencyBasis')} over {sorted(book_ccys)}")
+check("  ...and carries the raw, unconverted EAD per currency of the scoped book",
+      set(m.get("exposureByCurrency") or {}) == set(raw_by_ccy)
+      and all(abs((m.get("exposureByCurrency") or {}).get(c, -1) - v) < 0.01 * len(exposures) + 0.01
+              for c, v in raw_by_ccy.items()), f"{m.get('exposureByCurrency')} vs {raw_by_ccy}")
 
 check("scannedCount == the exposure population",
       m["scannedCount"] == len(exposures), f"{m['scannedCount']} vs {len(exposures)}")
@@ -286,7 +326,7 @@ for e in exposures:
     gridded = og is not None and str(og).strip() != "" and og in LADDER and fg in LADDER
     if not gridded:
         key = fg if fg else "UNKNOWN"
-        excluded_by_current[key] = excluded_by_current.get(key, 0.0) + (e.get("ead") or 0.0)
+        excluded_by_current[key] = excluded_by_current.get(key, 0.0) + conv_ead(e)
 col_bad = []
 for t in m["columnTotals"]:
     want = mis_by_grade.get(t["grade"], 0.0) - excluded_by_current.get(t["grade"], 0.0)
@@ -341,16 +381,16 @@ aaa_to_b = cell(m, "AAA", "B")
 check("deal A's AAA -> B migration is in the AAA->B cell",
       aaa_to_b["count"] >= 1, str(aaa_to_b))
 check("AAA->B cell exposure includes deal A's EAD",
-      aaa_to_b["exposure"] + 0.5 >= exp_a["ead"],
-      f"cell={aaa_to_b['exposure']} dealA ead={exp_a['ead']}")
+      aaa_to_b["exposure"] + 0.5 >= conv_ead(exp_a),
+      f"cell={aaa_to_b['exposure']} dealA ead={exp_a['ead']} {ccy_of(exp_a)} = {conv_ead(exp_a)} {MCCY}")
 check("AAA->B is recorded as a 5-notch DOWNGRADE",
       aaa_to_b["notches"] == 5, str(aaa_to_b["notches"]))
 check("notch summary counts the downgrade",
       m["notchSummary"]["downgradedCount"] >= 1
       and m["notchSummary"]["maxDowngradeNotches"] >= 5, str(m["notchSummary"]))
 check("the downgraded bucket carries deal A's exposure",
-      m["notchSummary"]["downgradedExposure"] + 0.5 >= exp_a["ead"],
-      f"downgradedExposure={m['notchSummary']['downgradedExposure']} dealA ead={exp_a['ead']}")
+      m["notchSummary"]["downgradedExposure"] + 0.5 >= conv_ead(exp_a),
+      f"downgradedExposure={m['notchSummary']['downgradedExposure']} dealA ead={conv_ead(exp_a)} {MCCY}")
 check(f"deal B's unchanged grade is on the {b_grade} diagonal",
       cell(m, b_grade, b_grade)["count"] >= 1, str(cell(m, b_grade, b_grade)))
 notable = m["notableMigrations"]
@@ -372,6 +412,9 @@ check("the NO_ORIGINATION_GRADE bucket is ALWAYS present (even at count 0)",
       "NO_ORIGINATION_GRADE" in buckets, str(list(buckets)))
 check("the OFF_LADDER_GRADE bucket is ALWAYS present (even at count 0)",
       "OFF_LADDER_GRADE" in buckets, str(list(buckets)))
+check("the NO_GOVERNED_FX_RATE bucket is ALWAYS present, and empty when every currency has a governed rate",
+      buckets.get("NO_GOVERNED_FX_RATE", {}).get("count") == 0
+      and buckets.get("NO_GOVERNED_FX_RATE", {}).get("exposure") == 0.0, str(buckets.get("NO_GOVERNED_FX_RATE")))
 check("every excluded bucket carries a human-readable label",
       all(b.get("label") for b in m.get("excluded", [])), str(m.get("excluded")))
 check("NO_ORIGINATION_GRADE count == the exposure rows with a null/blank originationGrade",

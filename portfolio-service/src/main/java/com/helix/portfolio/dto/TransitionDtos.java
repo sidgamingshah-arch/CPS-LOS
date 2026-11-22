@@ -1,6 +1,7 @@
 package com.helix.portfolio.dto;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * DTOs for the deterministic rating-transition matrices ({@code /api/rating-transitions} and
@@ -72,9 +73,11 @@ public final class TransitionDtos {
      * An exposure row that is in scope but cannot be placed on the grid, kept as an explicit,
      * labelled excluded bucket rather than being silently dropped. Always present in the response
      * (count 0 when nothing was excluded) so a caller can assert the reconciliation identity
-     * {@code scannedCount == totalCount + Σ excluded.count}.
+     * {@code scannedCount == totalCount + Σ excluded.count}. {@code exposure} is in the matrix's
+     * {@code currency}; it is null (not stated) for a non-empty {@code NO_GOVERNED_FX_RATE} bucket, whose
+     * amounts have no governed rate into that currency.
      */
-    public record ExcludedBucket(String reason, String label, int count, double exposure) {
+    public record ExcludedBucket(String reason, String label, int count, Double exposure) {
     }
 
     /**
@@ -98,6 +101,13 @@ public final class TransitionDtos {
      * @param rows             one row per ladder grade (empty rows included, so the grid is square)
      * @param columnTotals     one entry per ladder grade, ladder-ordered
      * @param excluded         labelled excluded buckets (always present, may be count 0)
+     * @param currency         ORIGINATION_TO_CURRENT: the one currency every exposure amount is in (the book
+     *                         reporting currency, each EAD converted at limit-service's governed FX).
+     *                         PERIOD_OVER_PERIOD: null, because the rating history names no currency
+     * @param currencyBasis    SINGLE_CURRENCY / FX_CONVERTED / FX_UNAVAILABLE (some exposure in the
+     *                         NO_GOVERNED_FX_RATE bucket; scanned and excluded exposure then null), or
+     *                         CURRENCY_NOT_CARRIED on the period basis (amounts add deal currencies)
+     * @param exposureByCurrency the raw, unconverted scoped EAD per currency (origination basis only)
      */
     public record RatingTransitionMatrix(
             String basis,
@@ -112,7 +122,7 @@ public final class TransitionDtos {
             List<TransitionRow> rows,
             List<GradeTotal> columnTotals,
             int scannedCount,
-            double scannedExposure,
+            Double scannedExposure,
             int totalCount,
             double totalExposure,
             double stableShare,
@@ -120,8 +130,13 @@ public final class TransitionDtos {
             List<TransitionCell> notableMigrations,
             List<ExcludedBucket> excluded,
             int excludedCount,
-            double excludedExposure,
+            Double excludedExposure,
             boolean deterministic,
-            String computedAt) {
+            String computedAt,
+            String currency,
+            String currencyBasis,
+            Map<String, Double> exposureByCurrency,
+            Map<String, Object> fxSnapshot,
+            List<String> warnings) {
     }
 }
