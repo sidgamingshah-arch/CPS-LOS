@@ -83,6 +83,12 @@ function skip(name, why) {
   console.log(`SKIP  [${section}] ${name}  — ${why}`);
 }
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** Run one section; an error it throws (a screen that never renders, a selector that never appears) is a FAIL, and the run goes on. */
+async function guarded(name, fn) {
+  section = name;
+  try { await fn(); } catch (e) { check(`${name}: the section ran to completion`, false, String(e?.message ?? e).split("\n")[0]); }
+  for (const c of browser.contexts()) await c.close().catch(() => {});
+}
 
 /* ================================================================== the gateway (GETs only) */
 
@@ -365,7 +371,7 @@ function compareCase(tag, got, exp, path) {
   check(`${tag}: framed in its active stage's hub (data-stage ${exp.active})`, got.framed && got.stage === exp.active, `${got.framed} ${got.stage}`);
 }
 
-if (on("shapes")) {
+if (on("shapes")) await guarded("shapes", async () => {
   section = "shapes";
   const demo = await newContext("shapes-fallback", { caseView: "fallback" });
   await signIn(demo.page, "demo.user", "case");
@@ -450,7 +456,7 @@ if (on("shapes")) {
     /the credit decision/.test(await fc.page.evaluate(() => document.querySelector(".case-frame")?.textContent ?? "")) && !/not routed yet/i.test(f.rowText.sanction ?? ""),
     (f.rowText.sanction ?? "").slice(0, 200));
   await fc.context.close();
-}
+});
 
 /* ================================================================== persona × stage × stance */
 
@@ -473,7 +479,7 @@ function flagsOf(c) {
 }
 const RECORD_ID = /#\d+/;
 
-if (on("personas")) {
+if (on("personas")) await guarded("personas", async () => {
   section = "personas";
   const draftBase = FOUND.released ?? FOUND.monitoringAttention;
   for (const actor of PERSONAS) {
@@ -577,14 +583,14 @@ if (on("personas")) {
     }
     await pc.context.close();
   }
-}
+});
 
 /* ================================================================== defaults, landing, deep link before sign-in */
 
 const BASELINE = (() => { try { return JSON.parse(fs.readFileSync(path.join(FRONTEND, "e2e", "fixtures", "nav-baseline.json"), "utf8")); } catch { return null; } })();
 const DEAL_LANE_ROLES = new Set(["RM", "RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE", "CRO", "CREDIT_OPS", "LEGAL", "ANALYST", "CAD_OPS", "LOAN_OPS", "TREASURY_OPS", "LIE", "COLLECTIONS_OPS", "COLLECTIONS_HEAD"]);
 
-if (on("defaults")) {
+if (on("defaults")) await guarded("defaults", async () => {
   section = "defaults";
   const roleRows = list(await body("/config/api/masters/ACTOR_ROLE"));
   const rolesOf = (a) => (roleRows.find((r) => r.recordKey === a)?.payload?.roles ?? []).map(up);
@@ -610,7 +616,7 @@ if (on("defaults")) {
       got.view === "cad" && (nav === "case" ? got.framed && got.stage === "release" : !got.framed), JSON.stringify({ view: got.view, framed: got.framed, stage: got.stage }));
     await dc.context.close();
   }
-}
+});
 
 /* ================================================================== per-actor storage, Reset, ?nav= */
 
@@ -620,7 +626,7 @@ async function logout(page) {
   await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
 }
 
-if (on("storage")) {
+if (on("storage")) await guarded("storage", async () => {
   section = "storage";
   const sc = await newContext("storage");
   const page = sc.page;
@@ -663,11 +669,11 @@ if (on("storage")) {
   check("?nav= opened on the Login screen is stripped and saved for the next actor who signs in (credit.officer)",
     !/nav=/.test(search2) && (await navModeOf(page)) === "modules" && st?.["credit.officer"] === "modules" && st?.["rm.user"] === "modules", JSON.stringify({ search2, st }));
   await sc.context.close();
-}
+});
 
 /* ================================================================== every key as a deep link, in both modes */
 
-if (on("links")) {
+if (on("links")) await guarded("links", async () => {
   section = "links";
   const dealCp = BY_REF.get(SAMPLE)?.counterpartyRef ?? null;
   const OTHER_CP = list(await body("/counterparty/api/counterparties")).map((c) => c.reference).find((r) => r && r !== dealCp) ?? null;
@@ -750,11 +756,11 @@ if (on("links")) {
     }
     await lc.context.close();
   }
-}
+});
 
 /* ================================================================== Back / Forward and Switch deal */
 
-if (on("history")) {
+if (on("history")) await guarded("history", async () => {
   section = "history";
   const hc = await newContext("history");
   const page = hc.page;
@@ -795,11 +801,11 @@ if (on("history")) {
   check(`Switch deal ${SAMPLE} → ${other} on CAD: the frame follows, the URL is replaced (no new history entry), no "Switched to" line (Switch deal was the cause)`,
     after.ref === other && after.hash.startsWith(`#/cad/${other}`) && after.len === len0 && after.view === "cad" && !after.status, JSON.stringify({ len0, ...after }));
   await hc.context.close();
-}
+});
 
 /* ================================================================== framing never remounts the page */
 
-if (on("remount")) {
+if (on("remount")) await guarded("remount", async () => {
   section = "remount";
   const rc = await newContext("remount");
   const page = rc.page;
@@ -853,7 +859,7 @@ if (on("remount")) {
       after.framed && after.ref === SAMPLE && after.connected && after.same && after.pickers === 0, JSON.stringify(after));
   }
   await nc.context.close();
-}
+});
 
 /* ================================================================== GET count */
 
@@ -880,7 +886,7 @@ const tally = (log, from, to, ref) => {
   return m;
 };
 
-if (on("getcount")) {
+if (on("getcount")) await guarded("getcount", async () => {
   section = "getcount";
   const SEQ = ["cad", "docgen", "limits", "disbursement", "docversions"];   // 4 tab changes inside Documentation & release
   const run = async (mode, caseView) => {
@@ -913,6 +919,7 @@ if (on("getcount")) {
     const caseEps = [...new Set([...Object.keys(cs.counts), ...Object.keys(mod.counts)])].filter(isCaseState).sort();
     const over = caseEps.map((e) => ({ e, c: cs.counts[e] ?? 0, m: mod.counts[e] ?? 0 })).filter((x) => x.c - x.m > 1);
     const pathName = caseView === "fallback" ? "fallback (per-endpoint reads)" : "case view";
+    console.log(`  [${pathName}] case-state GETs over the sequence (case / modules): ${caseEps.map((e) => `${e.replace(/^\/\w+\/api\//, "")} ${cs.counts[e] ?? 0}/${mod.counts[e] ?? 0}`).join(" · ")}`);
     check(`[${pathName}] across ${SEQ.length - 1} tab changes, case GETs − module GETs ≤ 1 per case-state endpoint`, over.length === 0,
       over.map((x) => `${x.e}: case ${x.c} vs modules ${x.m}`).join("; "));
     if (caseView === "fallback") {
@@ -941,7 +948,7 @@ if (on("getcount")) {
     check(`[${pathName}] a second focus within 15 s re-reads nothing (throttled)`, again.length === 0, JSON.stringify(Object.fromEntries(again)));
     await cs.gc.context.close();
   }
-}
+});
 
 /* ================================================================== zero writes, then the report */
 
