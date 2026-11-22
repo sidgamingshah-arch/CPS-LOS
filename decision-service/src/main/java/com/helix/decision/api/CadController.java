@@ -54,9 +54,14 @@ public class CadController {
         return v;
     }
 
+    /**
+     * CAD cases: book-wide (optionally by {@code status}), or — with {@code applicationRef} — only that
+     * deal's cases, oldest first. Without {@code applicationRef} the answer is byte-identical to before.
+     */
     @GetMapping("/cases")
-    public List<CadCase> inbox(@RequestParam(required = false) String status) {
-        return cad.inbox(status);
+    public List<CadCase> inbox(@RequestParam(required = false) String status,
+                               @RequestParam(required = false) String applicationRef) {
+        return cad.inbox(status, applicationRef);
     }
 
     @GetMapping("/cases/{id}")

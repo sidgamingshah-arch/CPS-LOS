@@ -490,6 +490,24 @@ public class CadService {
         return status == null ? cases.findAll() : cases.findByStatusOrderByCreatedAtAsc(status.toUpperCase());
     }
 
+    /**
+     * The CAD cases of ONE deal (oldest first), optionally narrowed to a status. A blank
+     * {@code applicationRef} is the book-wide {@link #inbox(String)}, byte-identical. A deal with no case
+     * answers an empty list — "none opened yet", never a 404. Read-only.
+     */
+    @Transactional(readOnly = true)
+    public List<CadCase> inbox(String status, String applicationRef) {
+        if (applicationRef == null || applicationRef.isBlank()) {
+            return inbox(status);
+        }
+        List<CadCase> rows = cases.findByApplicationRefOrderByIdAsc(applicationRef.trim());
+        if (status == null) {
+            return rows;
+        }
+        String wanted = status.toUpperCase();
+        return rows.stream().filter(c -> wanted.equals(c.getStatus())).toList();
+    }
+
     @Transactional(readOnly = true)
     public CadCaseView view(Long caseId) {
         CadCase c = getCase(caseId);
