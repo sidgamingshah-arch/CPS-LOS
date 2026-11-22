@@ -114,8 +114,10 @@ public class DoaRouter {
      * engine's multi-actor gate for it. The authority, committee flag and quorum {@link #route} resolves
      * are unchanged for its other callers (ICR country review, notings, collections write-offs, facility
      * amendments): those flows have no committee gate yet, and moving them onto one is its own deferred
-     * item (P0-3b). The one change every caller does see is the rule TEXT of the open-ended top tier
-     * ({@link #amountClause}). Individual tiers
+     * item (P0-3b). What every caller of {@link #route} does see: the rule TEXT of the open-ended top tier
+     * ({@link #amountClause}), the refusal of an authority off the ladder ({@link #refuseUnknownAuthority}), and
+     * the committee floor on a level that itself DECLARES {@code committee: true} ({@link #committeeQuorum}) —
+     * a pack-declared committee, unlike a committee-class authority the pack left undeclared. Individual tiers
      * ({@code RM_HEAD}, {@code CREDIT_OFFICER}) are returned untouched, and so are the named-tier label and
      * composition — the invariant relabels nothing in the pack.</p>
      */
