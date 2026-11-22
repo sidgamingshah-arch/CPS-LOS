@@ -894,10 +894,9 @@ public class DecisionService {
      * <h2>Transaction boundary</h2>
      * <p>Runs OUTSIDE any transaction ({@link #decide} holds {@link #routeLock}, not the connection): the gate
      * read, {@code recordApproval} and — for a pre-engine committee — {@code convene} and origination's credit
-     * inputs are HTTP calls no connection waits on. Every local write is in a short {@link #txTemplate}
-     * transaction that first re-checks the decision ({@link #requireStillPending}): the gate-stage pin of a
-     * pre-engine committee in one, and the vote's projection + its audit + (at quorum) the finalisation in
-     * another, so a quorum-meeting vote's local record and the finalisation commit together, as they did when the
+     * inputs are HTTP calls no connection waits on. Every local write is in ONE short {@link #txTemplate}
+     * transaction that first re-checks the decision ({@link #currentForWrite}): a pre-engine committee's gate-stage
+     * pin, the vote's projection, its audit and (at quorum) the finalisation commit together, as they did when the
      * whole method was one transaction. A finalisation's refusals ({@link #admitFinalisation}) all run before
      * that write, so a refused finalisation still leaves nothing local — the engine's vote stands, as it always
      * did, and the convergence branch finalises from it on the next call.</p>
@@ -917,24 +916,15 @@ public class DecisionService {
             requireNoPreEngineVotes(decision);
             // Nothing is on the local ledger, so arming the gate now drops no vote and lets nobody
             // vote twice — it is the gate today's routing would have armed. Convened outside any
-            // transaction; the stage key is pinned on the decision in a short one that re-checks it.
+            // transaction; the stage key is pinned on the decision in the SAME short write transaction
+            // as the vote's projection (as it used to commit with it), so a vote the engine then
+            // refuses leaves the decision exactly as it was.
             CreditInputsDto inputs = upstream.creditInputs(reference);
-            String convened = convene(reference, inputs.jurisdiction(), inputs.segment(),
+            stageKey = convene(reference, inputs.jurisdiction(), inputs.segment(),
                     decision.getQuorumRequired(), decision.getRoutedBy(), actor);
-            CreditDecision snapshot = decision;
-            decision = txTemplate.execute(status -> {
-                CreditDecision current = requireStillPending(reference, snapshot, null);
-                if (votes.countByDecisionId(current.getId()) > 0) {
-                    throw ApiException.conflict("DECISION_MOVED: decision #" + current.getId() + " gained a vote on"
-                            + " the local ledger while its committee gate was being convened — nothing was recorded"
-                            + " here; re-route the deal to convene the committee in the engine");
-                }
-                current.setApprovalGateStageKey(convened);
-                return decisions.save(current);
-            });
-            stageKey = convened;
         }
         final String gateStage = stageKey;
+        final boolean pinStage = decision.getApprovalGateStageKey() == null;
         final CreditDecision admitted = decision;
 
         ApprovalGateClient.GateView before = gates.gate(reference, stageKey);
@@ -957,8 +947,8 @@ public class DecisionService {
             }
             DecisionOutcome finalOutcome = admitFinalisation(reference, admitted, before, outcome, true);
             return txTemplate.execute(status -> finaliseFromGate(reference,
-                    requireStillPending(reference, admitted, gateStage), before, finalOutcome, outcome, null, actor,
-                    true));
+                    currentForWrite(reference, admitted, gateStage, pinStage), before, finalOutcome, outcome, null,
+                    actor, true));
         }
 
         ApprovalGateClient.GateView gate = gates.recordApproval(reference, stageKey, outcome.name(),
@@ -970,7 +960,7 @@ public class DecisionService {
         DecisionOutcome finalOutcome = gate.satisfied() ? admitFinalisation(reference, admitted, gate, outcome, false)
                 : null;
         CreditDecision result = txTemplate.execute(status -> {
-            CreditDecision current = requireStillPending(reference, admitted, gateStage);
+            CreditDecision current = currentForWrite(reference, admitted, gateStage, pinStage);
             CommitteeVote mine = projectAcceptedVote(reference, current, gate, outcome, qualifyingRole, req, actor);
             audit.human(actor, "COMMITTEE_VOTE_CAST", "Application", reference,
                     "%s vote by %s (%s)".formatted(outcome, actor, qualifyingRole),
@@ -1008,6 +998,24 @@ public class DecisionService {
      * decision that moved in between is caught: 409, nothing written. (Routes and committee decides share
      * {@link #routeLock}, so in this service only something outside both can move it.)
      */
+    private CreditDecision currentForWrite(String reference, CreditDecision admitted, String gateStage,
+                                           boolean pinStage) {
+        if (!pinStage) {
+            return requireStillPending(reference, admitted, gateStage);
+        }
+        // A pre-engine committee convened by this decide: the row must still carry NO stage key and still hold no
+        // local vote (the round requireNoPreEngineVotes admitted), and it is pinned to the gate just convened, in
+        // this transaction, together with whatever the vote writes.
+        CreditDecision current = requireStillPending(reference, admitted, null);
+        if (votes.countByDecisionId(current.getId()) > 0) {
+            throw ApiException.conflict("DECISION_MOVED: decision #" + current.getId() + " gained a vote on the local"
+                    + " ledger while its committee gate was being convened — nothing was recorded here; re-route the"
+                    + " deal to convene the committee in the engine");
+        }
+        current.setApprovalGateStageKey(gateStage);
+        return decisions.save(current);
+    }
+
     private CreditDecision requireStillPending(String reference, CreditDecision admitted, String stageKey) {
         CreditDecision current = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
         if (current == null || !current.getId().equals(admitted.getId())) {
