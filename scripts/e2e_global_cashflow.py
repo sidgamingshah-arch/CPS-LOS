@@ -26,6 +26,8 @@ Proves: combined DSCR = combined CFO ÷ combined debt service (hand-computed 2.8
 revenue = sum of members; per-member contributions are the exact confirmed-spread figures;
 GLOBAL_CASHFLOW_CONSOLIDATED stamped SYSTEM (deterministic, never AI); GET-by-ref + list; and
 the INVARIANT — each member's authoritative spread is BYTE-IDENTICAL after the consolidation.
+Section 5b: a group with an INR and an AED member is combined in ONE currency (the book reporting
+currency, INR) at limit-service's governed FX, the rate recorded; it used to add them as one unit.
 """
 import json
 import sys
@@ -78,9 +80,9 @@ def line(v):
     return {"value": v, "sourceDocument": "gcf.pdf", "sourcePage": "P1", "coordinates": "x", "confidence": 0.95}
 
 
-def period(label, rev, cogs, opex, intexp, cpltd, cfo):
+def period(label, rev, cogs, opex, intexp, cpltd, cfo, currency="INR"):
     """Latest-period spread with explicit lines so the hand-computation is exact."""
-    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+    return {"label": label, "gaap": "IND_AS", "currency": currency, "lines": {
         "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex),
         "DEPRECIATION": line(rev * 0.04), "INTEREST_EXPENSE": line(intexp), "TAX": line(rev * 0.02),
         "TOTAL_ASSETS": line(rev * 1.2), "CURRENT_ASSETS": line(rev * 0.5), "CASH": line(rev * 0.1),
@@ -89,7 +91,7 @@ def period(label, rev, cogs, opex, intexp, cpltd, cfo):
         "NET_WORTH": line(rev * 0.5), "CFO": line(cfo)}}
 
 
-def member(suffix, rev, cogs, opex, intexp, cpltd, cfo):
+def member(suffix, rev, cogs, opex, intexp, cpltd, cfo, currency="INR"):
     """cp -> app -> spread (latest = the KNOWN period) -> confirm. Returns (id, ref)."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"GCF {suffix} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"GCF{suffix}",
@@ -100,13 +102,13 @@ def member(suffix, rev, cogs, opex, intexp, cpltd, cfo):
     st, app = call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
-        "requestedAmount": 1_000_000_000, "currency": "INR", "tenorMonths": 60, "purpose": "WC",
+        "requestedAmount": 1_000_000_000, "currency": currency, "tenorMonths": 60, "purpose": "WC",
         "collateralType": "PROPERTY", "collateralValue": 1_500_000_000, "secured": True}, actor="rm.alice")
     ref = must(st, app, "app")["reference"]
     # FY2024 (ordinal 0) is the latest, KNOWN period; FY2023 is filler and does not affect `latest`.
     must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
-        period("FY2024", rev, cogs, opex, intexp, cpltd, cfo),
-        period("FY2023", rev * 0.9, cogs * 0.9, opex * 0.9, intexp * 1.1, cpltd * 1.1, cfo * 0.9),
+        period("FY2024", rev, cogs, opex, intexp, cpltd, cfo, currency),
+        period("FY2023", rev * 0.9, cogs * 0.9, opex * 0.9, intexp * 1.1, cpltd * 1.1, cfo * 0.9, currency),
     ]}, actor="analyst.user")[:2], "spread")
     must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2], "confirm")
     return cp["id"], ref
@@ -194,6 +196,47 @@ check("GLOBAL_CASHFLOW_CONSOLIDATED present + SYSTEM (engine), never AI",
 print("\n== 5. INVARIANT: each member's authoritative spread is byte-identical after the consolidation ==")
 check("member A spread unchanged", json.dumps(latest_fin(a_ref), sort_keys=True) == fin_before[a_ref], "member A spread moved")
 check("member B spread unchanged", json.dumps(latest_fin(b_ref), sort_keys=True) == fin_before[b_ref], "member B spread moved")
+
+# ============================================================ 5b. a two-currency group
+print("\n== 5b. A group whose members report in INR and AED is combined in ONE currency at governed FX ==")
+# The combined figures used to add the AED member's spread to the INR member's as if both were rupees,
+# under a MIXED label. Now each member is converted into the book reporting currency (INR) at
+# limit-service's governed rate before it is added, the rate is recorded, and nothing is assumed.
+x_id, x_ref = member("FXA", 5.0e9, 3.0e9, 0.8e9, 0.12e9, 0.18e9, 0.9e9)                   # INR
+y_id, y_ref = member("FXY", 2.0e8, 1.2e8, 0.3e8, 0.05e8, 0.05e8, 0.4e8, currency="AED")   # AED
+st, grp2 = call("POST", "/counterparty/api/initiation/groups",
+                {"name": "GlobalCashflow Two-Currency Group", "groupRmId": "rm.group", "country": "IN",
+                 "multiCountry": True}, actor="rm.alice")
+grp2 = must(st, grp2, "group (two currencies)")
+for cid in (x_id, y_id):
+    must(*call("POST", f"/counterparty/api/initiation/counterparties/{cid}/group/{grp2['id']}", actor="rm.alice")[:2], "tag")
+y_fin_before = json.dumps(latest_fin(y_ref), sort_keys=True)
+st, fxt = call("GET", "/limits/api/limits/eod/fx")
+fxt = must(st, fxt, "limit-service FX table")
+aed_inr = float(fxt["rates"]["AED"]) / float(fxt["rates"]["INR"])
+st, g2 = call("POST", "/portfolio/api/portfolio/global-cashflow", {"groupReference": grp2["reference"]},
+              actor="portfolio.manager")
+g2 = must(st, g2, "consolidate (two currencies)")
+by2 = {m["applicationRef"]: m for m in g2.get("members") or []}
+check("the two-currency group is stated in INR (the reporting currency), never 'MIXED'",
+      g2.get("currency") == "INR" and g2.get("membersIncluded") == 2, f"{g2.get('currency')} {g2.get('membersIncluded')}")
+check("combinedRevenue = INR member + AED member × the governed AED→INR rate (not the raw sum)",
+      approx(g2["combinedRevenue"], 5.0e9 + 2.0e8 * aed_inr, 5.0) and not approx(g2["combinedRevenue"], 5.2e9, 5.0),
+      f"{g2['combinedRevenue']} vs {5.0e9 + 2.0e8 * aed_inr:.2f}")
+check("combinedCfo and combinedDebtService convert the AED member the same way; DSCR is their ratio",
+      approx(g2["combinedCfo"], 0.9e9 + 0.4e8 * aed_inr, 5.0)
+      and approx(g2["combinedDebtService"], 0.30e9 + 0.10e8 * aed_inr, 5.0)
+      and approx(g2["combinedDscr"], g2["combinedCfo"] / g2["combinedDebtService"], 1e-6),
+      f"{g2['combinedCfo']} / {g2['combinedDebtService']} = {g2['combinedDscr']}")
+my = by2.get(y_ref) or {}
+check("the AED member keeps its own-currency figures and records the rate and its INR contribution",
+      my.get("currency") == "AED" and approx(my.get("revenue"), 2.0e8) and approx(my.get("fxRate"), aed_inr, 1e-9)
+      and my.get("combinedCurrency") == "INR" and approx(my.get("revenueCombined"), 2.0e8 * aed_inr, 1.0), str(my))
+check("the conversion is stated in the warnings (source, snapshot, rate)",
+      any("Combined in INR at limit-service's governed FX" in w and "1 AED = " in w for w in g2.get("warnings") or []),
+      str(g2.get("warnings")))
+check("INVARIANT: the AED member's authoritative spread is byte-identical after the consolidation",
+      json.dumps(latest_fin(y_ref), sort_keys=True) == y_fin_before, "member spread moved")
 
 # ============================================================ 6. guardrails
 print("\n== 6. Guardrails ==")
