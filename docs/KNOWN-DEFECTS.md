@@ -543,6 +543,9 @@ report's commit message).
   unguarded status PATCH (P0-1a), REFER not locking, `initiate` holding the connection, `hurdle_grade`
   unread, and P0-3b not built.
 * **ROUND-5-VERIFICATION majors** — unchanged (the three R3 majors, `prev_` money lines).
+* **FX writes still use the name rule and the AI_AGENT role only.** limit-service's
+  `FxRefreshAuthority` does not read the declared kind. Whether a declared-SERVICE market-data feed may
+  write a governed rate is an owner call, so it was not changed with the limit release.
 * **Case header residue.** INCREMENTAL exposure is never computed, because there is no request type or
   parent yet. Engine stage items are counted, not used as the owner (P0-1b).
 * **Not yet gated.** The case view (`ebc07ac`…`991f959`) and this unit have no regression report. The
