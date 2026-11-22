@@ -56,7 +56,9 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
   0l. A route holds no database connection across its upstream reads (DecisionService.initiate is reads
      outside any transaction, then one short re-check + write): on a route made slow by 120 planted live
      siblings (one origination envelope read each), a probe reading decision-service in a tight loop never
-     waits for the route; the route still aggregates every sibling. The planted rows are removed afterwards.
+     waits for the route; the route still aggregates every sibling; and (b) a sibling DECIDED while the route
+     is in flight makes its write 409 ROUTING_MOVED (the write re-checks the aggregate the held connection used
+     to freeze), nothing written, and a re-route then routes. The planted rows are removed afterwards.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED in a finally block. Since P0-3a a v1-shaped pack (no declared
@@ -1203,6 +1205,49 @@ def run_route_holds_no_connection_section():
                                  .get("otherLiveExposure") or 0))) < 0.01,
               str((xd.get("status"), xd.get("routedExposure"), (xd.get("routingBasis") or {}).get("routedOn"))))
         check_figures_unchanged("0l", x_before, figures_of_record(xref))
+
+        # ---- 0l (b): what the route was formed on is RE-CHECKED at its write ----
+        # The held connection used to freeze decision-service's own state for the length of a route. Without
+        # it, a sibling decided mid-route must not slip under the aggregate: the write re-checks every sibling's
+        # latest decision and refuses (409 ROUTING_MOVED, nothing written). The decide is sent well inside the
+        # route (after the aggregate's read, before its write); old code: the decide waited for the route's
+        # commit, so the route wrote on the pre-decide aggregate (200) — the assertion below fails on it.
+        first_id = xd["id"]
+        res2 = {}
+
+        def route2():
+            res2["route"] = _timed_call("POST", f"/decision/api/decisions/{xref}/route")
+
+        th2 = threading.Thread(target=route2)
+        th2.start()
+        time.sleep(0.4 * dur)
+        dsend = time.monotonic()
+        st_d, dd = call("POST", f"/decision/api/decisions/{tref}/decide",
+                        {"outcome": "APPROVE", "role": tdec["requiredAuthority"],
+                         "rationale": "0l: a sibling decided while the obligor's other deal is being routed"},
+                        actor="credit.officer")
+        th2.join()
+        st2, r2, a2, z2 = res2["route"]
+        d2 = z2 - a2
+        if not (a2 + 0.2 * d2 <= dsend <= z2 - 0.3 * d2):
+            print(f"  SKIP  0l (b) the sibling's decide was sent at {dsend - a2:.3f}s of a {d2:.3f}s route, outside its"
+                  " middle — the mid-route re-check is NOT asserted on this run")
+        else:
+            check("0l (b) non-vacuity: the sibling's decide succeeded while the route was in flight",
+                  st_d == 200 and (dd or {}).get("status") == "DECIDED", f"{st_d} {dd}")
+            check("0l (b) a sibling decided while the route read its inputs -> 409 ROUTING_MOVED naming the sibling"
+                  " (the write re-checks the aggregate; the held connection used to freeze it)",
+                  st2 == 409 and "ROUTING_MOVED" in str(r2) and tref in str(r2), f"{st2} {str(r2)[:400]}")
+            st, xl = call("GET", f"/decision/api/decisions/{xref}")
+            check("0l (b) ...and nothing was written: the deal's latest decision is still the first route's",
+                  st == 200 and xl.get("id") == first_id, str((st, (xl or {}).get("id"), first_id)))
+            st, x3 = call("POST", f"/decision/api/decisions/{xref}/route", actor="credit.ops")
+            check("0l (b) BOTH DIRECTIONS: routed again on the moved aggregate, it routes (a new decision, the decided"
+                  " sibling still counted as live exposure)",
+                  st == 200 and x3.get("id") != first_id and x3.get("status") == "PENDING_APPROVAL"
+                  and any(m.get("applicationReference") == tref and m.get("decisionStatus") == "DECIDED"
+                          for m in ((x3.get("routingBasis") or {}).get("obligorAggregate") or {}).get("members") or []),
+                  f"{st} {str(x3)[:300]}")
     finally:
         if planted_ids:
             conn = sqlite3.connect(DECISION_DB, timeout=30)
