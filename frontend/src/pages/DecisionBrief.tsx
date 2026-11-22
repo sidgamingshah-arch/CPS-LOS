@@ -198,11 +198,13 @@ export function DecisionBrief({ reference, cs }: { reference: string; cs: CaseSt
                   : pricing.belowHurdle === false ? <><StatusChip status="MEETS_HURDLE" label="MEETS_HURDLE" tone="ok" /> RAROC {pricing.raroc != null ? fmt.pct(pricing.raroc, 2) : "—"} vs hurdle {pricing.hurdleRaroc != null ? fmt.pct(pricing.hurdleRaroc, 2) : "—"}.</>
                   : <NotStated why="the pricing row states no hurdle comparison" />}
               </li>
-              <li data-risk="override">
-                {rating?.overridden && up(rating.approvalStatus) === "PENDING_APPROVAL"
-                  ? <>A rating override is pending approval{rating.requiredAuthority ? ` at ${human(rating.requiredAuthority)}` : ""}.</>
-                  : rating?.overridden ? "The rating was overridden (recorded as a deviation at routing)." : rating ? "No pending rating override." : "—"}
-              </li>
+              {rating && (
+                <li data-risk="override">
+                  {rating.overridden && up(rating.approvalStatus) === "PENDING_APPROVAL"
+                    ? <>A rating override is pending approval{rating.requiredAuthority ? ` at ${human(rating.requiredAuthority)}` : ""}.</>
+                    : rating.overridden ? "The rating was overridden (routing records an override as a deviation)." : "No pending rating override."}
+                </li>
+              )}
               <li data-risk="concessions">
                 {f.pricingExceptions.s === "failed" ? <NotStated why="the pricing concessions could not be read" />
                   : pendingPex.length ? <>{pendingPex.length} pricing concession{pendingPex.length === 1 ? "" : "s"} pending ({pendingPex.map((x) => `#${x.id} ${human(x.status)}`).join(", ")}).</> : "No pending pricing concession."}
