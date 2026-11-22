@@ -347,15 +347,18 @@ public class CopilotService {
         BookCurrencies mix = BookCurrencies.of(books.exposuresOrNull(), book);
         Map<String, Object> byStage = sub(book, "byStage");
         Map<String, Object> provisionByStage = sub(book, "provisionByStage");
+        // portfolio-service now states provisionByStage in ONE currency (its basis / totalsCurrency) and the
+        // per-currency truth beside it; a single-currency stage is quoted from the latter, in its own currency.
+        Map<String, Object> provisionByStageCcy = sub(book, "provisionByStageCurrency");
         String text;
         if (mix.single() != null) {
             text = "Book provision %s across %s exposures (all %s); staging: %s.".formatted(
                     money(mix.single(), dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
-                    mix.single(), stagingSentence(byStage, provisionByStage, mix));
+                    mix.single(), stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
         } else {
             text = ("Book provision is not quoted as one figure: %s, and portfolio-service adds their provisions "
                     + "without FX conversion. Staging: %s.").formatted(mix.describe(num(dbl(book, "exposureCount"))),
-                    stagingSentence(byStage, provisionByStage, mix));
+                    stagingSentence(byStage, provisionByStage, provisionByStageCcy, mix));
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary",
@@ -373,7 +376,7 @@ public class CopilotService {
      * that handed the count map itself to the formatter ({@code {STAGE_1=141, ...}}).
      */
     private String stagingSentence(Map<String, Object> countByStage, Map<String, Object> provisionByStage,
-                                   BookCurrencies mix) {
+                                   Map<String, Object> provisionByStageCcy, BookCurrencies mix) {
         java.util.LinkedHashSet<String> stages = new java.util.LinkedHashSet<>();
         if (countByStage != null) stages.addAll(countByStage.keySet());
         if (provisionByStage != null) stages.addAll(provisionByStage.keySet());
@@ -387,6 +390,11 @@ public class CopilotService {
             }
             String only = mix.singleIn(stage);
             Object v = provisionByStage == null ? null : provisionByStage.get(stage);
+            if (only != null && provisionByStageCcy != null) {
+                // The stage's own-currency figure; the legacy value is converted when the book is mixed.
+                Object perStage = provisionByStageCcy.get(stage);
+                v = perStage instanceof Map<?, ?> pm ? pm.get(only) : null;
+            }
             Map<String, Long> inStage = mix.known() ? mix.byStage().get(stage) : null;
             if (only != null && v instanceof Number amt) {
                 p.append(n instanceof Number ? ", " : " ").append(money(only, amt.doubleValue()));
