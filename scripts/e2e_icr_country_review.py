@@ -59,6 +59,10 @@ Asserts:
      renews / re-prices / declines the rest, leaves every blocked and declined line of record
      untouched, and lands PARTIAL (never COMPLETED). A REPRICE states explicitly what it did
      NOT apply, so `applied` can never overstate what moved.
+ 12b. ONE FI's own band OFF the Authorities ladder (planted on its review line in the live
+     decision.db) blocks THAT FI only — BLOCKED on its own line naming UNKNOWN_AUTHORITY, not
+     applied, its line of record untouched — while its sibling renews and the review lands PARTIAL.
+     (rank -1 used to let the CRO renew it.) SKIPPED, and said so, when decision.db is unreachable.
  13. the audit trail is unambiguous PER FI (one ICR_FI_RENEWAL_<status> event per institution)
      and every ICR_* write is stamped HUMAN or AI — never an anonymous SYSTEM.
 """
@@ -726,6 +730,61 @@ check("every FI's rating of record is STILL untouched after the renewal (a renew
       all(rating_of(f["appRef"])["rating"]["finalGrade"]
           == json.loads(before_hk)[f["cpRef"]]["rating"]["rating"]["finalGrade"] for f in HK_FIS),
       "a rating of record moved during a renewal")
+
+
+# =========================================================================== 12b. one FI's band off the ladder
+
+print("\n== 12b. ONE FI's own band OFF the Authorities ladder blocks THAT FI only — its sibling proceeds (planted) ==")
+if not offl.available():
+    offl.skip("12b", "one FI line of a proposed country renewal")
+else:
+    OFF = offl.OFF_LADDER
+    st, cl = call("POST", "/limits/api/limits/country",
+                  {"country": "MY", "overallLimit": 20_000_000_000, "currency": "INR", "externalRating": "A"},
+                  actor="credit.ops")
+    must(st, cl, "country limit MY")
+    FI_M1 = make_fi("Klang Valley Commercial Bank", "ICR-MY-M01", "MY")
+    FI_M2 = make_fi("Penang Straits Trade Bank", "ICR-MY-M02", "MY")
+    st, v3 = call("POST", "/decision/api/icr/reviews", {"country": "MY"}, actor="credit.ops")
+    v3 = must(st, v3, "create MY review")
+    R3 = v3["review"]["reviewRef"]
+    st, v3 = call("POST", f"/decision/api/icr/reviews/{R3}/renewal/propose", {
+        "lines": outcomes_for(v3, {
+            FI_M1["cpRef"]: {"outcome": "RENEW", "proposedExpiryDate": RENEWAL_EXPIRY},
+            FI_M2["cpRef"]: {"outcome": "RENEW", "proposedExpiryDate": RENEWAL_EXPIRY},
+        }), "note": "MY FI book — 12b"}, actor="rm.head")
+    v3 = must(st, v3, "propose MY renewal")
+    m2 = line_for(v3, FI_M2["cpRef"])
+    planted = offl.execute("UPDATE icr_review_lines SET required_authority = ? WHERE review_ref = ?"
+                           " AND counterparty_ref = ? AND application_reference = ? AND outcome_status = 'PENDING'"
+                           " AND required_authority = ?",
+                           (OFF, R3, FI_M2["cpRef"], FI_M2["appRef"], m2["requiredAuthority"]))
+    st, pv = call("GET", f"/decision/api/icr/reviews/{R3}")
+    pv = must(st, pv, "re-read the MY review after the plant")
+    check(f"12b non-vacuity: {FI_M2['name']}'s OWN band now reads '{OFF}' while the combined band"
+          f" ({pv['review']['requiredAuthority']}) and its sibling's band stay on the ladder",
+          planted == 1 and line_for(pv, FI_M2["cpRef"])["requiredAuthority"] == OFF
+          and rank(pv["review"]["requiredAuthority"]) >= 0
+          and rank(line_for(pv, FI_M1["cpRef"])["requiredAuthority"]) >= 0,
+          str((planted, line_for(pv, FI_M2["cpRef"])["requiredAuthority"], pv["review"]["requiredAuthority"])))
+    m2_expiry_before = root_of(FI_M2["appRef"])["expiryDate"]
+    st, v3 = call("POST", f"/decision/api/icr/reviews/{R3}/renewal/decide",
+                  {"note": "MY FI book renewed — 12b"}, actor="cro")
+    v3 = must(st, v3, "decide MY renewal")
+    l1, l2 = line_for(v3, FI_M1["cpRef"]), line_for(v3, FI_M2["cpRef"])
+    check(f"12b the FI whose own band is '{OFF}' is BLOCKED on its own line, naming UNKNOWN_AUTHORITY and the"
+          " authority, and not applied (rank -1 used to let the CRO renew it)",
+          l2["outcomeStatus"] == "BLOCKED" and "UNKNOWN_AUTHORITY" in (l2["decisionNote"] or "")
+          and OFF in (l2["decisionNote"] or "") and l2["applied"] is False,
+          str((l2["outcomeStatus"], l2["decisionNote"], l2["applied"])))
+    check("12b ...and its line of record is untouched",
+          root_of(FI_M2["appRef"])["expiryDate"] == m2_expiry_before, str(root_of(FI_M2["appRef"])["expiryDate"]))
+    check("12b its sibling proceeds: APPROVED, applied, its line of record rolled to the renewal date",
+          l1["outcomeStatus"] == "APPROVED" and l1["applied"] is True
+          and root_of(FI_M1["appRef"])["expiryDate"] == RENEWAL_EXPIRY,
+          str((l1["outcomeStatus"], l1["applied"], root_of(FI_M1["appRef"])["expiryDate"])))
+    check("12b the review lands PARTIAL, never COMPLETED", v3["review"]["status"] == "PARTIAL",
+          v3["review"]["status"])
 
 
 # =========================================================================== 13. audit
