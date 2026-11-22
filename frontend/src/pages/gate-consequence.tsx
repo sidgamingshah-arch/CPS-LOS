@@ -13,16 +13,18 @@
  *   - decide           single signatory: decide() records the outcome at once. Committee: a vote is routed
  *                      into the engine's approval gate; only an APPROVING vote counts, and the decision is
  *                      recorded (decidedBy COMMITTEE, Approve — or Approve with conditions when any approving
- *                      vote of the round carried conditions) only when the approving votes reach the quorum.
+ *                      vote of the round is one) only when the approving votes reach the quorum.
  *                      A dissent (Decline / Refer back) never records a decision; on a round whose quorum is
  *                      already met, a dissent is refused and an approving request finalises from the round.
  *   - CAD complete     CadService.complete: refused unless every mandatory item is complied / waived, and
  *                      refused to a maker of the case; limit release needs a CAD checker under a sanction.
  *   - limit release    CadService.limitRelease → limit-service releaseApplication; whether that is what makes
  *                      the line usable is the deal's release posture (LimitReleaseStatus), never assumed.
- *   - drawdown         authorise: the CP gate (and a PF milestone) is checked, nothing is booked; release: FX
- *                      re-quoted, then utilised on the facility's limit node (a reversal undoes it); request,
- *                      authorise and release are three different people.
+ *   - drawdown         authorise: the CP gate (and a PF milestone) is checked, nothing is booked; release: a
+ *                      cross-currency draw is re-quoted at live FX, then utilised on the facility's limit node (a
+ *                      reversal undoes it); request, authorise and release are three different people.
+ *   - conditions       a conditional approval's free-text conditions are recorded on the decision; only
+ *                      structured conditions of sanction (not sent by this UI) feed the CP register.
  *
  * The browser decides nothing here: every count and state is quoted from the read the page already holds.
  */
@@ -101,7 +103,7 @@ export function decideConsequence(outcome: string, d: any, round?: RoundRead): C
   if (!d?.committeeMode) {
     if (outcome === "APPROVE" || outcome === "CONDITIONAL_APPROVE") {
       return {
-        consequence: `a binding credit decision — ${label(outcome)} — at ${authority}, in your name: the deal is sanctioned${outcome === "CONDITIONAL_APPROVE" ? " on these conditions, which enter the conditions-precedent register" : ""}`,
+        consequence: `a binding credit decision — ${label(outcome)} — at ${authority}, in your name: the deal is sanctioned${outcome === "CONDITIONAL_APPROVE" ? " on these conditions, recorded on the decision (free-text conditions do not create conditions-precedent register items)" : ""}`,
         nextOwner: "CAD · documentation checklist, then limit release",
       };
     }
@@ -109,7 +111,8 @@ export function decideConsequence(outcome: string, d: any, round?: RoundRead): C
       return { consequence: `a binding credit decision — Decline — at ${authority}, in your name: nothing is sanctioned and this decision is closed`,
         nextOwner: "Relationship manager · only a re-route makes a new credit decision" };
     }
-    return { consequence: `a credit decision — Refer back — at ${authority}, in your name: nothing is sanctioned and the deal returns for rework`,
+    // REFER is recorded as a DECIDED outcome; nothing server-side moves the deal back a stage.
+    return { consequence: `a credit decision — Refer back — at ${authority}, in your name: nothing is sanctioned and this decision is closed (the deal is not moved back automatically)`,
       nextOwner: "Relationship manager / credit analyst · rework, then re-route" };
   }
   // Committee mode: this is ONE member's vote.
@@ -137,7 +140,7 @@ export function decideConsequence(outcome: string, d: any, round?: RoundRead): C
   const after = approvals + 1;
   if (after >= quorum) {
     return {
-      consequence: `${vote}. The round reads ${approvals} of ${quorum} approving, so if the engine accepts this vote it meets the quorum and records the committee's credit decision (decided by COMMITTEE: Approve, or Approve with conditions if any approving vote of the round carries conditions) — the deal is sanctioned`,
+      consequence: `${vote}. The round reads ${approvals} of ${quorum} approving, so if the engine accepts this vote it meets the quorum and records the committee's credit decision (decided by COMMITTEE: Approve, or Approve with conditions if any approving vote of the round is one) — the deal is sanctioned`,
       nextOwner: "CAD · documentation checklist, then limit release",
     };
   }
@@ -189,10 +192,11 @@ export function drawdownAuthorizeConsequence(d: any, amount: string, facilityRef
 
 export function drawdownReleaseConsequence(d: any, amount: string, facilityRef: string, rs?: LimitReleaseStatus | null, failed?: boolean): Consequence {
   const p = releasePosture(rs, failed);
-  const gate = p === "REQUIRED_AWAITING" ? " — limit-service refuses it while this deal's SANCTIONED nodes await their release"
+  const gate = p === "REQUIRED_AWAITING"
+    ? ` — limit-service refuses it if ${facilityRef}'s node is still SANCTIONED (${rs!.awaitingRelease} of ${plural(rs!.totalNodes, "node")} on this deal await their release)`
     : p === "UNKNOWN" ? " — whether a limit release gates it is not known (the release-status read did not answer)" : "";
   return {
-    consequence: `the release of drawdown #${d?.drawdownNo} (${amount}), in your name — FX is re-quoted, then it is booked as utilisation on ${facilityRef}'s limit node; only a reversal undoes it${gate}`,
+    consequence: `the release of drawdown #${d?.drawdownNo} (${amount}), in your name — a cross-currency draw is re-quoted at live FX first — booked as utilisation on ${facilityRef}'s limit node; only a reversal undoes it${gate}`,
     nextOwner: "Loan operations · repayments against the schedule",
   };
 }

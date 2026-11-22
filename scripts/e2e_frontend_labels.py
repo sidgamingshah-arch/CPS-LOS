@@ -1587,7 +1587,8 @@ check("Disbursement: authorise / release state the CP gate, the ledger booking a
       "consequence={authorizeConsequence(d).consequence} nextOwner={authorizeConsequence(d).nextOwner}" in dis4k
       and "consequence={releaseConsequence(d).consequence} nextOwner={releaseConsequence(d).nextOwner}" in dis4k
       and "...authorizeConsequence(d)," in dis4k and "...releaseConsequence(d)," in dis4k
-      and "limit-service refuses it while this deal's SANCTIONED nodes await their release" in gc4k
+      and "limit-service refuses it if ${facilityRef}'s node is still SANCTIONED" in gc4k
+      and "free-text conditions do not create conditions-precedent register items" in gc4k
       and "nothing is booked on the limit ledger yet" in gc4k,
       "a drawdown gate states no consequence of its own")
 

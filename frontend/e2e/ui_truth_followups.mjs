@@ -345,7 +345,7 @@ for (const width of WIDTHS) {
       states(r?.consequence, "your authorisation of drawdown #1", "checks the CP gate", "nothing is booked on the limit ledger yet", "a third person"), r?.consequence);
     r = await dialogOf(page, page.locator('button:has-text("Release…")').first(), t, "drawdown release");
     check(`${t} disbursement Release: booked as utilisation; refused while SANCTIONED nodes await release`,
-      states(r?.consequence, "the release of drawdown #2", "booked as utilisation", "refuses it while this deal's SANCTIONED nodes await their release"), r?.consequence);
+      states(r?.consequence, "the release of drawdown #2", "booked as utilisation", `refuses it if ${FAC.reference}'s node is still SANCTIONED (2 of 3 nodes`), r?.consequence);
     check(`${t} disbursement: no page overflow`, await noOverflow(page));
 
     // (3) Spreading: a live unconfirmed spread open to the signed-in actor (no fixture; skipped if none)
