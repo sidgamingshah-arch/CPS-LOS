@@ -7,11 +7,11 @@
  * named human releases them, SANCTIONED → ACTIVE). With it off — the default — every node is built
  * ACTIVE and already passes utilisation validation, so a CAD limit release is a record for the audit
  * trail, not what makes the line usable. This module says which of those is true for THIS deal, and
- * never claims more than the read states: the read names the releasers but carries no release time.
+ * never claims more than the read states: the read names the releasers and, from limit-service with releasedAt, the latest release time.
  * Read-only; it never flips the flag (an owner decision).
  */
 import { type ReactNode } from "react";
-import { limits, type LimitReleaseStatus } from "../api";
+import { fmt, limits, type LimitReleaseStatus } from "../api";
 import { DeterministicBadge, KeyValue, Notice, StatusChip, useAsync, type AsyncResult } from "../ui";
 
 export type ReleasePosture =
@@ -99,7 +99,7 @@ export function releaseRows(rs: LimitReleaseStatus): Array<[ReactNode, ReactNode
     ...(required ? [["Awaiting release", rs.awaitingRelease > 0 ? nodes(rs.awaitingRelease) : "none"] as [ReactNode, ReactNode]] : []),
     ["Released by", rs.releasedBy.length ? rs.releasedBy.join(", ") : <span className="muted">{required ? "not released yet" : "no release recorded (none needed)"}</span>],
     // The read carries no timestamp: say so rather than leave a blank that reads as "never".
-    ["Released at", <span className="muted">not stated by the release-status read</span>],
+    ["Released at", rs.releasedAt === undefined ? <span className="muted">not stated by the release-status read</span> : rs.releasedAt ? fmt.dateTime(rs.releasedAt) : <span className="muted">{required ? "not released yet" : "no node release (none needed)"}</span>],
   ];
 }
 

@@ -19,7 +19,7 @@
  *   proposal         CreditProposal generate: versioned, read-only over the record; routing does not require it.
  *   committeeVote    WorkflowEngine.recordApproval (COMMITTEE_VOTE, router excluded); without the round read the
  *                    tally is not stated here.
- *   openCad          CadService.initiate: a named actor and an approved (sanctioning) decision of record.
+ *   openCad          CadService.initiate: a named actor only — the sanction is checked at limit release (CadService.limitRelease).
  *   deviationApproval CadService.decideDeviation: raiser ≠ approver, L1 ≠ L2 (no verified role gate yet).
  *   workChecklist    CadService.updateItem: CAD_ITEM_UPDATE soft gate (CadService.java:577-586).
  *   buildLimitTree   limit-service build: the tree is built from the deal's facilities; release_required_for_utilisation
@@ -83,7 +83,7 @@ export const NON_GATE: Record<string, Consequence> = {
     nextOwner: "Credit analyst / credit officer · route for approval" },
   committeeVote: { consequence: "one committee member's vote — the committee's round could not be read here, so the tally is not stated; only approving votes reaching the quorum record the decision",
     nextOwner: "The committee · the Committee Room shows the round" },
-  openCad: { consequence: "a CAD case with its checklist from the master — the server requires a named actor and an approved decision of record",
+  openCad: { consequence: "a CAD case with its checklist from the master — the server requires a named actor; the sanction is checked at limit release, not when the case opens",
     nextOwner: "CAD operations · work the checklist" },
   deviationApproval: { consequence: "a decision on the waiver / deviation — the raiser may not approve it and level 2 differs from level 1",
     nextOwner: "CAD operations · the checklist" },

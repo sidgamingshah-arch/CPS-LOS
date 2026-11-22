@@ -1440,10 +1440,10 @@ check("release meaning: required keeps the claim; not required says audit trail 
       and "Release is recorded for the audit trail. Utilisation is not gated by it under the current limit pack:" in lrs_src
       and "this screen cannot say whether utilisation is gated by the release." in lrs_src,
       "a posture sentence is missing")
-check("release facts: node status counts, releasedBy, and a release time the read does not carry is 'not stated'",
+check("release facts: node status counts, releasedBy, and the release time quoted from releasedAt — 'not stated' only when an older read omits it",
       '<StatusChip key={s} status={s} tone={s === "SANCTIONED" ? "warn" : undefined}' in lrs_src
       and '["Released by", rs.releasedBy.length ? rs.releasedBy.join(", ")' in lrs_src
-      and '["Released at", <span className="muted">not stated by the release-status read</span>],' in lrs_src,
+      and '["Released at", rs.releasedAt === undefined ? <span className="muted">not stated by the release-status read</span> : rs.releasedAt ? fmt.dateTime(rs.releasedAt)' in lrs_src,
       "the release facts are not shown")
 check("release-status is read-only: the module calls only the release-status GET (the flag is an owner decision)",
       "limits.releaseStatus(reference)" in lrs_src and "limits.build" not in lrs_src and "rulepack" not in lrs_src.lower()
