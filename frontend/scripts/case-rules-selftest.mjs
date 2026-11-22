@@ -549,7 +549,8 @@ t("caseViewProblem: a case view of this deal is usable; another deal's, a non-ob
   deal.notStated = [why, why.replace(/^structureLock/, "financialsLock"), why.replace(/^structureLock/, "lockReasons"), why.replace(/^structureLock/, "lockBasis")];
   const r = runV(caseViewOf({ deal }));
   t("lock read failed: the lock facts are failed with the server's own words; state.failed names them",
-    r.m.facts.structureLock.s === "failed" && r.m.facts.structureLock.error === why && r.cs.failed.some((x) => x.source === "structureLock") && r.cs.failed.some((x) => x.source === "financialsLock"));
+    r.m.facts.structureLock.s === "failed" && r.m.facts.structureLock.error === why.replace(/^structureLock: /, "")
+    && r.cs.failed.some((x) => x.source === "structureLock") && r.cs.failed.some((x) => x.source === "financialsLock"));
   t("…routing still locks the structure (decision-derived), the detail names the missing verdict; readiness Locked NOT STATED",
     r.s.request.label === "DONE · LOCKED" && /lock verdict is not stated/.test(r.s.request.detail) && r.rd.request.facts.some((x) => x.k === "Locked" && x.v === "NOT STATED"));
 }

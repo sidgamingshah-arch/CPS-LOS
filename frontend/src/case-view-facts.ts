@@ -167,8 +167,9 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
     if (dealS.state !== "OK") return { s: "failed", error: `the deal section is not stated, so the lock verdict is unknown — ${dealS.reason ?? "no reason given"}` };
     const locked = bool(dealS.facts[field]);
     if (locked == null) {
-      const why = dealS.notStated.find((x) => x.startsWith(`${field}:`));
-      return { s: "failed", error: why ?? `${field}: the case view's deal section carries no lock verdict` };
+      // The server's own "field: why" entry, without the field name (the source label already names the lock).
+      const why = dealS.notStated.find((x) => x.startsWith(`${field}:`))?.slice(field.length + 1).trim();
+      return { s: "failed", error: why || "the case view's deal section carries no lock verdict" };
     }
     const all = arr(dealS.facts.lockReasons).map(String);
     // The write guards' own texts: a FINANCIALS_LOCKED reason is the financials lock's; every other reason is the
