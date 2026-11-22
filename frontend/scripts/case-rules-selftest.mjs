@@ -32,6 +32,8 @@ const R = await import(path.join(SRC, "case-rules.ts"));
 const S = await import(path.join(SRC, "case-stages.ts"));
 const RS = await import(path.join(SRC, "role-scope.ts"));
 const AZ = await import(path.join(SRC, "authz.ts"));
+/** An export a case pins: absent (an older base), every case that uses it FAILS by name instead of crashing the run. */
+const fn = (name) => (typeof R[name] === "function" ? R[name] : () => `${name} is not exported`);
 
 let pass = 0, fail = 0;
 const t = (name, cond, detail = "") => {
@@ -203,8 +205,13 @@ console.log("\n== 2. stage rules (§5.4), pill (§5.5), readiness (§8) ==");
   t("next action decide on the cockpit", r.first.key === "decide" && r.first.screen === "cockpit");
   t("a credit officer meets the authority (YOU); an RM waits", R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"])).stance === "YOU"
     && R.viewerStance(r.first, viewer("rm.user", ["RM"])).stance === "WAITING");
-  t("router excluded from deciding (SoD, unconditional)", R.viewerStance(r.first, viewer("credit.ops", ["CREDIT_OFFICER"])).stance === "WAITING"
-    && /router may not vote/.test(R.viewerStance(r.first, viewer("credit.ops", ["CREDIT_OFFICER"])).text));
+  // DecisionService.decide (:501-544): a single-signatory decision has NO router exclusion — only a committee
+  // round excludes the router (the engine gate's excludedActor; DecisionService :700 on the convergence path).
+  const routerSt = R.viewerStance(r.first, viewer("credit.ops", ["CREDIT_OFFICER"]));
+  t("single signatory: the router who holds the authority may record it (YOU, no SoD)", routerSt.stance === "YOU" && !routerSt.sod, JSON.stringify(routerSt));
+  t("single signatory: decide claims no router exclusion (no excludes; the basis says the router is excluded only from a committee round)",
+    !(r.first.owner.excludes ?? []).length && /no router exclusion/.test(r.first.owner.basis) && /only from a committee round/.test(r.first.owner.basis), r.first.owner.basis);
+  t("single signatory: no blockedBy on a non-committee authority", !r.first.blockedBy);
   t("readiness sanction NOT_MET: pending approval, waiting on the authority", r.rd.sanction.state === "NOT_MET" && /waiting on CREDIT OFFICER/.test(r.rd.sanction.reason));
 }
 {
@@ -214,6 +221,14 @@ console.log("\n== 2. stage rules (§5.4), pill (§5.5), readiness (§8) ==");
   t("next action committeeVote in the Committee Room", r.first.key === "committeeVote" && r.first.screen === "committee");
   t("committee member votes (YOU); the router may not (SoD)", R.viewerStance(r.first, viewer("credit.committee", ["CREDIT_COMMITTEE"])).stance === "YOU"
     && R.viewerStance(r.first, viewer("gate.convener", ["CREDIT_COMMITTEE"])).sod);
+  t("committee: the router's SoD text names the committee round", /committee round/.test(R.viewerStance(r.first, viewer("gate.convener", ["CREDIT_COMMITTEE"])).text));
+}
+{
+  // decide() refuses a committee-class authority routed as a single signatory (LEGACY_SINGLE_SIGNATORY_COMMITTEE, 409).
+  const r = run(base({ decision: dec({ requiredAuthority: "CREDIT_COMMITTEE", committeeMode: false, decisionMode: null }) }));
+  t("legacy committee-class single signatory: decide is blockedBy LEGACY_SINGLE_SIGNATORY_COMMITTEE", r.first.key === "decide" && r.first.blockedBy?.code === "LEGACY_SINGLE_SIGNATORY_COMMITTEE", JSON.stringify(r.first.blockedBy));
+  const r2 = run(base({ decision: dec({ requiredAuthority: "CREDIT_COMMITTEE", committeeMode: null }) }));
+  t("committee-class with committeeMode not stated: no refusal is claimed", !r2.first.blockedBy);
 }
 {
   const r = run(base({ decision: dec({ legacy: true, hasRoutingBasis: false, facilityCount: null }) }));
@@ -267,8 +282,24 @@ console.log("\n== 2. stage rules (§5.4), pill (§5.5), readiness (§8) ==");
 {
   const r = run(post({ cad: cad("IN_PROGRESS") }));
   t("CAD IN_PROGRESS, all resolved: next action completeCad (CAD checker)", r.first.key === "completeCad" && r.first.owner.kind === "CAD_CHECKER");
-  t("the CAD maker may not complete (SoD)", R.viewerStance(r.first, viewer("cad.maker", ["CAD_OPS"])).sod);
+  // CadService.requireNotAMaker (:549-561) never reads createdBy: the case OPENER is not a maker by that alone.
+  t("makers not listed: no SoD hint for anyone, and the owner text says the server checks", !(r.first.owner.excludes ?? []).length
+    && !R.viewerStance(r.first, viewer("cad.maker", ["CAD_OPS"])).sod && /the server checks/.test(r.first.owner.label), r.first.owner.label);
   t("another CAD checker may (YOU); a credit officer waits", R.viewerStance(r.first, viewer("cad.ops", ["CAD_OPS"])).stance === "YOU" && R.viewerStance(r.first, viewer("credit.officer", ["CREDIT_OFFICER"])).stance === "WAITING");
+}
+{
+  // The server's maker rule: whoever COMPLIED an item (updatedBy) or RAISED an APPROVED waiver — not the opener.
+  const makers = [{ actor: "cad.doc", act: "COMPLIED", item: "Board resolution" }, { actor: "cad.waiver", act: "RAISED_APPROVED_WAIVER", item: "#41" }];
+  const r = run(post({ cad: cad("IN_PROGRESS", { createdBy: "cad.maker", makers }) }));
+  const opener = R.viewerStance(r.first, viewer("cad.maker", ["CAD_OPS"]));
+  t("completeCad: the case opener who complied nothing may complete (YOU, no SoD)", r.first.key === "completeCad" && opener.stance === "YOU" && !opener.sod, JSON.stringify(opener));
+  const complier = R.viewerStance(r.first, viewer("cad.doc", ["CAD_OPS"]));
+  t("completeCad: an actor who complied an item waits (SoD naming the item)", complier.stance === "WAITING" && /complied checklist item 'Board resolution'/.test(complier.sod ?? ""), JSON.stringify(complier));
+  const raiser = R.viewerStance(r.first, viewer("cad.waiver", ["CAD_HEAD"]));
+  t("completeCad: the raiser of an approved waiver waits (SoD naming the item)", raiser.stance === "WAITING" && /approved waiver \/ deviation on checklist item #41/.test(raiser.sod ?? ""), JSON.stringify(raiser));
+  t("completeCad: makers listed → the owner label claims no server check gap", !/the server checks/.test(r.first.owner.label) && /complied no item, raised no approved waiver/.test(r.first.owner.label));
+  t("completeCad: no exclusion names the opener (createdBy)", !(r.first.owner.excludes ?? []).some((x) => x.actor === "cad.maker"));
+  t("cadMakerExcludes: one exclusion per listed maker, never the opener", [].concat(fn("cadMakerExcludes")({ id: 4, status: "COMPLETED", createdBy: "cad.maker", mandatoryTotal: 1, mandatoryResolved: 1, pendingDeviations: [], viewError: null, makers }, "release its limits")).map((x) => x.actor).join(",") === "cad.doc,cad.waiver");
 }
 {
   const r = run(post({ cad: cad("DEVIATION", { mandatoryResolved: 4, pendingDeviations: [{ id: 9, status: "PENDING_L2" }] }) }));
@@ -280,7 +311,31 @@ console.log("\n== 2. stage rules (§5.4), pill (§5.5), readiness (§8) ==");
   t("CAD COMPLETED: pill DOCS_COMPLETE; readiness 'limit release not yet triggered'", r.cs.pill.state === "DOCS_COMPLETE" && /limit release not yet triggered/.test(r.rd.release.reason));
   t("CAD COMPLETED + no tree: buildLimitTree comes before limitRelease", r.first.key === "buildLimitTree" && r.steps.length >= 1);
   const r2 = run(post({ cad: cad("COMPLETED"), release: rel("NOT_REQUIRED") }));
-  t("CAD COMPLETED with a tree: next action limitRelease (CAD checker, maker excluded)", r2.first.key === "limitRelease" && r2.first.owner.excludes[0].actor === "cad.maker");
+  t("CAD COMPLETED with a tree: next action limitRelease (CAD checker); the opener is not excluded", r2.first.key === "limitRelease" && r2.first.owner.kind === "CAD_CHECKER"
+    && !(r2.first.owner.excludes ?? []).some((x) => x.actor === "cad.maker") && R.viewerStance(r2.first, viewer("cad.maker", ["CAD_OPS"])).stance === "YOU");
+  const r3 = run(post({ cad: cad("COMPLETED", { makers: [{ actor: "cad.doc", act: "COMPLIED", item: "Facility agreement" }] }), release: rel("NOT_REQUIRED") }));
+  const rs = R.viewerStance(r3.first, viewer("cad.doc", ["CAD_OPS"]));
+  t("limitRelease: an actor who complied an item waits (SoD 'may not release its limits')", r3.first.key === "limitRelease" && rs.stance === "WAITING" && /may not release its limits/.test(rs.sod ?? ""), JSON.stringify(rs));
+  t("limitRelease: the basis names requireNotAMaker and NO_APPROVED_DECISION", /requireNotAMaker/.test(r3.first.owner.basis) && /NO_APPROVED_DECISION/.test(r3.first.owner.basis));
+}
+{
+  // CadService.initiate (:146-157) checks a named actor only; the sanction is checked at limit release (:813-823).
+  const r = run(post());
+  t("openCad: the convention says the sanction is checked at limit release, not 'an approved decision' at open",
+    r.first.key === "openCad" && /checked at limit release/.test(r.first.owner.basis) && !/approved decision/.test(r.first.owner.basis), r.first.owner.basis);
+}
+{
+  // codeLead: a renderer never doubles a code the text already quotes.
+  t("codeLead: a detail that already quotes its code gets no lead", fn("codeLead")("STRUCTURE_LOCKED", "Structure locked after routing — STRUCTURE_LOCKED: Structure locked after routing") === null);
+  t("codeLead: a detail that does not quote its code is led by it", fn("codeLead")("REQUIRED_AWAITING", "Release recorded, yet 3 of 4 nodes are still SANCTIONED") === "REQUIRED_AWAITING");
+  t("codeLead: no code → no lead", fn("codeLead")(undefined, "x") === null && fn("codeLead")("", "x") === null);
+  const r = run(base({ decision: dec(), envelope: { s: "skipped", why: "PRE_SANCTION" },
+    structureLock: okf({ locked: true, reasons: ["STRUCTURE_LOCKED: deal HLX-T has credit decision #7 (PENDING_APPROVAL, routed exposure 100) — the facility / collateral / sublimit structure is locked once a deal is routed for approval"], basis: "DECISION" }) }));
+  t("the routed structure lock detail quotes the code once and codeLead does not add it again",
+    r.s.request.code === "STRUCTURE_LOCKED" && fn("codeLead")(r.s.request.code, r.s.request.detail) === null
+    && (r.s.request.detail.match(/STRUCTURE_LOCKED/g) ?? []).length === 1, r.s.request.detail);
+  const r2 = run(base({ analysis: ana(2, false, 3) }));
+  t("readiness BLOCKED SIMULATED_SPREAD: its reason already quotes the code (no lead)", r2.rd.evidence.code === "SIMULATED_SPREAD" && fn("codeLead")(r2.rd.evidence.code, r2.rd.evidence.reason) === null);
 }
 {
   const r = run(post({ cad: cad("LIMIT_RELEASED"), release: rel("NOT_REQUIRED") }));

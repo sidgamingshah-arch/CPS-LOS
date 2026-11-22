@@ -105,7 +105,15 @@ export type CommentaryFact = { total: number; byStatus: Record<string, number> }
 export type PricingExceptionFact = { id: number; status: string; requiredAuthority: string | null; proposedBy: string | null; approverL1: string | null };
 export type RoundFact = { approvals: number; quorum: number; satisfied: boolean | null };
 export type ScoringApprovalFact = { requiredAuthority: string | null };
+/**
+ * One maker of a CAD case as CadService.requireNotAMaker (CadService.java:549-561) defines it — the server's
+ * rule, not the case opener: whoever COMPLIED a checklist item (the item's updatedBy), and whoever RAISED a
+ * waiver / deviation that was APPROVED (it waived the item). Either may not complete the case or release its
+ * limits (403 maker-checker). `item` is the item's description (complied) or its id (#n, waived).
+ */
+export type CadMakerFact = { actor: string; act: "COMPLIED" | "RAISED_APPROVED_WAIVER"; item: string };
 export type CadFact = {
+  /** createdBy is who OPENED the case — quoted as a fact; the server's maker rule does not read it (see `makers`). */
   id: number; status: string; createdBy: string | null;
   /** From the case view; null when the view could not be read (viewError says why). */
   mandatoryTotal: number | null; mandatoryResolved: number | null;
@@ -116,6 +124,12 @@ export type CadFact = {
    * case view's cad.latest.pendingDeviations): `pendingDeviations` is then null and no id is invented.
    */
   pendingDeviationCount?: number | null;
+  /**
+   * The case's makers (CadMakerFact), read from the CAD case view's items (COMPLIED + updatedBy) and deviations
+   * (APPROVED + raisedBy). null / absent = the source does not list them (the server case view counts the items
+   * but names no complier): no maker SoD hint is then shown and the owner text says so — the server refuses a maker.
+   */
+  makers?: CadMakerFact[] | null;
 };
 export type ReleasePostureFact = "UNKNOWN" | "NO_TREE" | "REQUIRED_AWAITING" | "REQUIRED_RELEASED" | "NOT_REQUIRED";
 export type ReleaseFact = {
@@ -311,6 +325,16 @@ function pendingDevCount(cad: CadFact): number {
 function codeOf(reason: string | null | undefined): string | null {
   const m = /^([A-Z][A-Z0-9_]{3,}):/.exec(String(reason ?? ""));
   return m ? m[1] : null;
+}
+/**
+ * The refusal code to lead a quoted reason with — or null when the reason already names it, so a renderer
+ * never doubles it ("STRUCTURE_LOCKED: Structure locked after routing — STRUCTURE_LOCKED: …"). Every place
+ * that shows a stage `code` beside its `detail`, or a readiness `code` beside its `reason`, goes through this.
+ */
+export function codeLead(code: string | null | undefined, text: string | null | undefined): string | null {
+  const c = String(code ?? "").trim();
+  if (!c) return null;
+  return String(text ?? "").includes(c) ? null : c;
 }
 /**
  * The reason a lock quotes. Origination lists each lock's reasons status half first, then decision half
@@ -887,6 +911,26 @@ export const ROLE_SETS = {
   CAD_ITEM_UPDATE: ["CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "CREDIT_OPS"],
   CAD_CHECKER: ["CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"],
 } as const;
+/** decision-service Authorities.COMMITTEE_CLASS (mirrored): authorities decided by a committee, never one signature. */
+export const COMMITTEE_CLASS: ReadonlySet<string> = new Set(["CREDIT_COMMITTEE", "BOARD_COMMITTEE"]);
+
+/**
+ * The SoD exclusions of CadService.requireNotAMaker for one act ("complete the case" / "release its limits"):
+ * one per maker the source lists — never the case opener (createdBy), whom the server does not check.
+ */
+export function cadMakerExcludes(cad: CadFact, what: string): { actor: string | null; why: string }[] {
+  return (cad.makers ?? []).map((m) => ({
+    actor: m.actor,
+    why: m.act === "COMPLIED"
+      ? `You complied checklist item '${m.item}'; a maker of the case may not ${what} (SoD, maker-checker)`
+      : `You raised the approved waiver / deviation on checklist item ${m.item}; a maker of the case may not ${what} (SoD, maker-checker)`,
+  }));
+}
+/** The CAD checker owner label: the server's maker rule, and whether the source names the makers. */
+function cadCheckerLabel(cad: CadFact, extra = ""): string {
+  const who = `CAD checker, not a maker of the case (complied no item, raised no approved waiver)${extra}`;
+  return cad.makers ? who : `${who} — the read names no complier, so the server checks`;
+}
 
 const conv = (lanes: string[], label: string, basis: string): OwnerRule => ({ kind: "CONVENTION", lanes, label, basis });
 
@@ -1005,22 +1049,33 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
     }
     if (ana?.spreadConfirmed && rating?.confirmed) {
       add(step(14, "route", "review", outcome === "REFER" ? "Re-route for approval (a new credit decision)" : "Route for approval (DoA)", "workspace",
-        conv(["RISK", "CREDIT"], "Credit analyst or credit officer (the router cannot vote)", "DecisionService.initiate"),
+        conv(["RISK", "CREDIT"], "Credit analyst or credit officer (in a committee round the router cannot vote)", "DecisionService.initiate"),
         { focus: "section:approval", ref: { decisionId: d?.id ?? null } }));
     }
   }
   if (status === "PENDING_APPROVAL") {
     const auth = d!.requiredAuthority;
-    const routerX = { actor: d!.routedBy, why: "You routed this decision; the router may not vote (SoD)" };
     if (d!.committeeMode) {
+      // The router is excluded ONLY from a committee round: the engine's gate carries the router as its
+      // excludedActor (WorkflowEngine.recordApproval), and the convergence path re-applies it (DecisionService
+      // castCommitteeVote, :700). A single-signatory decide() has no router exclusion (below).
+      const routerX = { actor: d!.routedBy, why: "You routed this decision; the router may not vote in its committee round (SoD)" };
       add(step(16, "committeeVote", "review", "Vote in the committee", "committee",
         { kind: "DOA_AUTHORITY", authority: auth, alsoRoles: ROLE_SETS.COMMITTEE_VOTE, label: `${human(auth) || "The committee"} (committee)`,
-          basis: "DoA authority + PROTECTED_ACTION COMMITTEE_VOTE (ProtectedAction.java:67-69); the router is excluded", excludes: [routerX] },
+          basis: "DoA authority + PROTECTED_ACTION COMMITTEE_VOTE (ProtectedAction.java:67-69); the router is excluded from the round (the engine gate's excludedActor; DecisionService :700)", excludes: [routerX] },
         { ref: { decisionId: d!.id } }));
     } else {
+      // DecisionService.decide (:501-544), single signatory: the authority is the actor's ACTOR_ROLE rank against
+      // requiredAuthority (requireAuthorityRank), plus the COI attestation when the decision requires one — and NO
+      // router exclusion, so a router who holds the authority may record it. A committee-class authority routed
+      // as a single signatory (a pre-invariant legacy row) is refused outright (LEGACY_SINGLE_SIGNATORY_COMMITTEE, 409).
+      const legacyCommittee = d!.committeeMode === false && COMMITTEE_CLASS.has(up(auth));
       add(step(15, "decide", "review", "Record the credit decision", "cockpit",
-        { kind: "DOA_AUTHORITY", authority: auth, label: human(auth) || "the routed authority", basis: "DoA authority; the router is excluded", excludes: [routerX] },
-        { ref: { decisionId: d!.id } }));
+        { kind: "DOA_AUTHORITY", authority: auth, label: human(auth) || "the routed authority",
+          basis: `DoA authority: the actor's ACTOR_ROLE rank against the required authority (DecisionService.decide requireAuthorityRank)${d!.requireCoiAttestation ? ", with a cleared COI attestation" : ""}; a single-signatory decision has no router exclusion — the router is excluded only from a committee round` },
+        { ref: { decisionId: d!.id },
+          ...(legacyCommittee ? { blockedBy: { code: "LEGACY_SINGLE_SIGNATORY_COMMITTEE",
+            text: `${human(auth)} is a committee authority routed as a single signatory before the committee-class invariant — decide() records no single signature on it; re-route the deal to convene the committee` } } : {}) }));
     }
   }
   if (status === "DECIDED" && outcome === "DECLINE") {
@@ -1032,7 +1087,7 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
     const cad = ok(f.cad);
     const rel = ok(f.release);
     if (f.cad.s === "none") {
-      add(step(18, "openCad", "release", "Open the CAD case", "cad", conv(["CAD"], "CAD operations", "CadService.initiate requires a named actor and an approved decision")));
+      add(step(18, "openCad", "release", "Open the CAD case", "cad", conv(["CAD"], "CAD operations", "CadService.initiate requires a named actor (the sanction is checked at limit release)")));
     }
     if (cad) {
       const cs4 = up(cad.status);
@@ -1053,8 +1108,9 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
             { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
         } else if (!pendingDevCount(cad)) {
           add(step(21, "completeCad", "release", "Complete the CAD checklist", "cad",
-            { kind: "CAD_CHECKER", roles: ROLE_SETS.CAD_CHECKER, label: "CAD checker, not a maker of the case", basis: "CAD_CHECKER_ROLES (CadService.java:84)",
-              excludes: [{ actor: cad.createdBy, why: "You opened this CAD case; a maker of the case may not complete it (SoD)" }] },
+            { kind: "CAD_CHECKER", roles: ROLE_SETS.CAD_CHECKER, label: cadCheckerLabel(cad),
+              basis: "CAD_CHECKER_ROLES (CadService.java:84) + requireNotAMaker (:549-561): whoever complied an item or raised an approved waiver may not complete the case",
+              excludes: cadMakerExcludes(cad, "complete it") },
             { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
         }
       }
@@ -1063,8 +1119,9 @@ export function nextSteps(f: CaseFacts, cs: CaseState): NbaStep[] {
       }
       if (cs4 === "COMPLETED") {
         add(step(23, "limitRelease", "release", "Trigger the limit release", "cad",
-          { kind: "CAD_CHECKER", roles: ROLE_SETS.CAD_CHECKER, label: "CAD checker, not a maker, under an approved sanction", basis: "CadService.limitRelease",
-            excludes: [{ actor: cad.createdBy, why: "You opened this CAD case; a maker of the case may not release it (SoD)" }] },
+          { kind: "CAD_CHECKER", roles: ROLE_SETS.CAD_CHECKER, label: cadCheckerLabel(cad, ", under an approved sanction"),
+            basis: "CadService.limitRelease (:803-823): CAD_CHECKER_ROLES, COMPLETED, requireNotAMaker (whoever complied an item or raised an approved waiver), then NO_APPROVED_DECISION unless the decision of record is DECIDED APPROVE / CONDITIONAL_APPROVE",
+            excludes: cadMakerExcludes(cad, "release its limits") },
           { focus: `case:${cad.id}`, ref: { cadCaseId: cad.id } }));
       }
       if (cs4 === "LIMIT_RELEASED" && f.drawdowns.s === "ok" && totalIn(f, "drawdowns") === 0) {

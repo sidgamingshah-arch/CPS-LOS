@@ -29,7 +29,7 @@ import {
   useCaseTasks, validityText,
 } from "./case-header";
 import {
-  SOURCE_LABEL, STAGE_LABELS, STAGE_TONE, stageInScope, waitingOnFor, type StageState,
+  SOURCE_LABEL, STAGE_LABELS, STAGE_TONE, codeLead, stageInScope, waitingOnFor, type StageState,
 } from "./case-rules";
 import type { CaseStateResult } from "./case-state";
 import { buildViewer, describeStep, firstClause, RULE_DERIVED_LABEL } from "./case-next-action";
@@ -188,6 +188,13 @@ function CaseHead({ frame }: { frame: CaseFrameValue }) {
         <span>Group: {group}</span>
         <span>Structure {structure}</span>
         <span>KYC {String(kyc).replace(/_/g, " ")}</span>
+        {/* The read path, said on the head when the case state could not use its ONE case-view read (the hub's
+            "Derived from" line names the path either way); the one-read path adds nothing here. */}
+        {cs && cs.source.via === "FAN_OUT" && (
+          <span className="case-source" data-case-source="FAN_OUT">
+            Case state read per endpoint (fallback) <InfoDot title="How the case state was read" align="right" text={cs.source.reason} />
+          </span>
+        )}
       </div>
       {deal && <CaseCards reference={frame.ref} deal={deal} cs={cs} />}
     </div>
@@ -464,7 +471,8 @@ export function StageSummaryPlaceholder({ stage, cs, inScope }: { stage: StageKe
           {/* tone override: the stage status tone is the case rules' (STAGE_TONE) */}
           <StatusChip status={s.status} tone={STAGE_TONE[s.status]} label={s.label} />
         </div>
-        <div className="small">{s.code ? <b>{s.code}: </b> : null}{s.detail}</div>
+        {/* codeLead: the code leads the detail only when the detail does not already quote it (never "X: … — X: …") */}
+        <div className="small">{codeLead(s.code, s.detail) ? <b>{codeLead(s.code, s.detail)}: </b> : null}{s.detail}</div>
         <div className="small muted">Derived from: {cs.state.derivedFrom.filter((x) => x.stage === stage).map((x) => x.text).join(" · ") || "the records named above"}</div>
       </div>
     </Card>
