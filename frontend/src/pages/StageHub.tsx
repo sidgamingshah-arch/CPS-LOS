@@ -99,14 +99,14 @@ function NextActionCard({ cs }: { cs: CaseStateResult }) {
         {scoped ? (
           <>
             <div className="nba-card-head"><b>{step.headline}</b></div>
-            <KeyValue keyPrefix="nba" items={[
+            <div className="case-kv"><KeyValue keyPrefix="nba" items={[
               ["Owner", <span key="o">{step.owner.label}{step.owner.kind === "CONVENTION" ? " (by convention; the server does not gate this role)" : ""}</span>],
               ["You", <span key="s">{t.stance.text}</span>],
               ...(step.terminal ? [] : [["This records", <span key="c">{t.consequence.consequence}</span>] as [string, JSX.Element]]),
               ...(t.consequence.nextOwner && !step.terminal ? [["Then", <span key="n">{t.consequence.nextOwner}</span>] as [string, JSX.Element]] : []),
               ...(t.blockedBy ? [["Blocked", <span key="b"><StatusChip status="BLOCKED" label={`BLOCKED · ${t.blockedBy.code}`} /> {t.blockedBy.text}</span>] as [string, JSX.Element]] : []),
               ["Owner rule", <span key="r" className="small">{step.owner.basis}</span>],
-            ]} />
+            ]} /></div>
             {t.link && (
               <div className="btnrow">
                 {t.stance.control === "action"
@@ -183,10 +183,10 @@ function ReadinessRowView({ r, open, onToggle, scoped, waiting }: { r: Readiness
         {scoped ? (
           <div className="stack">
             <div className="small">{r.code ? <b>{r.code}: </b> : null}{r.reason}</div>
-            <KeyValue keyPrefix={`rd-${r.key}`} items={r.facts.map((f) => [
+            <div className="case-kv"><KeyValue keyPrefix={`rd-${r.key}`} items={r.facts.map((f) => [
               f.k,
               <span key={f.k}>{f.v}<span className="muted small"> · {f.source === "rule" ? "rule" : SOURCE_LABEL[f.source]}</span>{f.note ? <span className="muted small"> — {f.note}</span> : null}</span>,
-            ])} />
+            ])} /></div>
           </div>
         ) : (
           <div className="small muted">

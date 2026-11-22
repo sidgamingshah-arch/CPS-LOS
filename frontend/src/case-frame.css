@@ -3,8 +3,8 @@
    Compact by design: at 1460 px with the cards closed the page's h1 starts within 380 px of the top. */
 
 .case-frame {
-  display: flex; flex-direction: column; gap: 8px; min-width: 0;
-  margin: -8px 0 18px; padding: 10px 14px 6px;
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  margin: -14px 0 12px; padding: 8px 12px 4px;
   border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft);
 }
 
@@ -37,9 +37,9 @@
 }
 .stage-bar > li { flex: 1 1 0; min-width: 132px; display: flex; }
 .stage-seg {
-  flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 9px;
+  flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; padding: 3px 8px;
   border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--canvas);
-  color: var(--ink); text-decoration: none; font-size: 12px; line-height: 1.25;
+  color: var(--ink); text-decoration: none; font-size: 11.5px; line-height: 1.2;
 }
 .stage-seg:hover { border-color: var(--ocean-6); text-decoration: none; }
 .stage-seg[aria-current="step"] { border-color: var(--ocean-8); box-shadow: inset 0 -2px 0 var(--ocean-8); background: var(--light-blue-soft); }
@@ -54,25 +54,32 @@
 .stage-seg.tone-warn .stage-seg-n { background: var(--warn-soft); color: var(--warn); }
 .stage-seg-text { display: flex; flex-direction: column; min-width: 0; }
 .stage-seg-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stage-seg-status { font-size: 10.5px; letter-spacing: .03em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-seg-status { font-size: 10px; letter-spacing: .03em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-seg.tone-bad .stage-seg-status { color: var(--bad); }
 .stage-seg.tone-ok .stage-seg-status { color: var(--ok); }
 
 /* ---- the next-action strip ---- */
 .nba-strip {
   display: flex; align-items: center; gap: 4px 10px; min-width: 0; flex-wrap: wrap;
-  padding: 5px 10px; border-radius: var(--r-sm); background: var(--canvas); border: 1px solid var(--hairline-soft);
+  padding: 3px 10px; border-radius: var(--r-sm); background: var(--canvas); border: 1px solid var(--hairline-soft);
   font-size: 13px;
 }
 .nba-k { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ocean-8); flex: 0 0 auto; }
 .nba-text { flex: 1 1 280px; min-width: 0; color: var(--ink); }
 .nba-blocked { color: var(--bad); font-weight: 600; }
 .nba-control { flex: 0 0 auto; margin-left: auto; }
-a.navlink-action {
+a.navlink.navlink-action {
   background: var(--ocean-8); color: var(--on-primary); border: 1px solid var(--ocean-8);
   border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-a.navlink-action:hover { background: var(--ocean-active); border-color: var(--ocean-active); color: var(--on-primary); text-decoration: none; }
+a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: var(--ocean-active); color: var(--on-primary); text-decoration: none; }
+/* The ghost "View on <screen>" link (NavLink kind="button") in the frame and the hub. */
+.nba-control a.navlink.navlink-btn:not(.navlink-action), .nba-card a.navlink.navlink-btn:not(.navlink-action) {
+  border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 4px 12px; font-size: 12px; font-weight: 600; background: var(--canvas);
+}
+/* Prose facts (the Next-action card, the readiness rows): left-aligned body text, not right-aligned figures. */
+.case-kv .kv .v { font-family: var(--font-sans); text-align: left; }
+.case-kv .kv { grid-template-columns: minmax(90px, auto) 1fr; }
 
 /* ---- stage tabs (P inline, S under More, Deal Workspace last) ---- */
 .stage-tabs {
@@ -80,14 +87,14 @@ a.navlink-action:hover { background: var(--ocean-active); border-color: var(--oc
   border-top: 1px solid var(--hairline-soft); padding-top: 4px;
 }
 .stage-tab {
-  display: inline-flex; align-items: center; white-space: nowrap; padding: 5px 10px; border-radius: var(--r-sm);
+  display: inline-flex; align-items: center; white-space: nowrap; padding: 3px 10px; border-radius: var(--r-sm);
   color: var(--body); font-size: 13px; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent;
 }
 .stage-tab:hover { background: var(--canvas); color: var(--ink); text-decoration: none; }
 .stage-tab.current { color: var(--ocean-8); font-weight: 600; border-bottom-color: var(--ocean-8); background: var(--canvas); }
 .stage-more { position: relative; }
 .stage-more > summary {
-  display: inline-flex; align-items: center; height: 100%; cursor: pointer; white-space: nowrap; padding: 5px 10px;
+  display: inline-flex; align-items: center; height: 100%; cursor: pointer; white-space: nowrap; padding: 3px 10px;
   border-radius: var(--r-sm); color: var(--body); font-size: 13px; font-weight: 500;
 }
 .stage-more.current > summary { color: var(--ocean-8); font-weight: 600; }

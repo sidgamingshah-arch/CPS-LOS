@@ -219,7 +219,7 @@ function CaseCards({ reference, deal, cs }: { reference: string; deal: any; cs: 
   const nba = cs?.steps[0];
   const ownerText = t.loading ? "…"
     : owner ? `${owner.assignee ?? `Unclaimed · ${owner.queueKey ?? "queue"}`} · ${String(owner.taskType ?? "item").replace(/_/g, " ")}`
-    : nba && !nba.terminal ? `${nba.owner.label}, from ${nba.owner.basis}: no queue item names a person`
+    : nba && !nba.terminal ? `${nba.owner.label} (role, from the next action): no queue item names a person`
     : "Owner not tracked yet";
   const ownerTitle = owner ? `Open queue item ${owner.taskRef} on this deal.` : OWNER_NOT_TRACKED;
   return (

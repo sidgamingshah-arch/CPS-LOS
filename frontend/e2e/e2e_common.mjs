@@ -21,14 +21,22 @@ export const BASE = process.env.E2E_BASE_URL || "http://localhost:5173";
 export const GW = process.env.E2E_GATEWAY_URL || "http://localhost:8080";
 export const ACTOR = process.env.E2E_ACTOR || "demo.user";
 
-/** Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts. */
-export function registry() {
+/** The registry group of the five case-navigator stage hubs (screens.ts CASE_GROUP). */
+export const CASE_GROUP = "Case";
+
+/**
+ * Parse S("key", "Label", "Group", <scope>, "context", …, { nav: false }) entries of screens.ts.
+ * `hubs` (default false) also returns the five stage hubs (group "Case"); every pre-existing suite
+ * (ui_chains' S.modules, case_header, the module-mode sweep) keeps today's 75 screens by default.
+ */
+export function registry({ hubs = false } = {}) {
   const src = fs.readFileSync(path.join(FRONTEND, "src", "screens.ts"), "utf8");
   const out = [];
   const re = /\bS\(\s*"([\w-]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(\w+),\s*"([\w-]+)",[\s\S]*?\)(?=,\s*\n)/g;
   let m;
   while ((m = re.exec(src))) {
     const body = m[0];
+    if (!hubs && m[3] === CASE_GROUP) continue;
     out.push({
       key: m[1], label: m[2], group: m[3], context: m[5],
       nav: !/nav:\s*false/.test(body),
@@ -37,6 +45,15 @@ export function registry() {
   }
   if (out.length < 60) throw new Error(`registry(): parsed only ${out.length} screens from src/screens.ts`);
   return out;
+}
+
+/**
+ * The stage map (case-stages.ts has no imports, so node loads it directly with type stripping):
+ * { STAGES, JOURNEY, stageOf, isHubKey, ... }. Async — `const S = await stageMap()`.
+ */
+export async function stageMap() {
+  process.removeAllListeners("warning");
+  return import(path.join(FRONTEND, "src", "case-stages.ts"));
 }
 
 export function chromePath() {
@@ -74,8 +91,13 @@ export async function launch(viewport = { width: 1440, height: 900 }) {
   return { browser, context, page };
 }
 
-export async function login(page, actor = ACTOR) {
-  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+/**
+ * Sign in. `nav` (default "modules") boots with the `?nav=` override, so the actor signs in with that
+ * navigation mode stored as their choice: every pre-existing suite keeps today's module shell, and a
+ * case-mode pass passes { nav: "case" }. The app strips ?nav= from the URL on load.
+ */
+export async function login(page, actor = ACTOR, { nav = "modules" } = {}) {
+  await page.goto(`${BASE}/?nav=${encodeURIComponent(nav)}`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
   try { await page.selectOption("select", actor); } catch { /* SSO / single persona */ }
   await page.click('button:has-text("Sign in")');

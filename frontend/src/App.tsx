@@ -252,6 +252,8 @@ const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
    helix.nav.mode = JSON {[actor]: "case" | "modules"}. Deliberately NOT in SESSION_KEYS: an actor's choice
    survives that actor's logout and never applies to another actor. Every read and write is best-effort. */
 const NAV_MODE_KEY = "helix.nav.mode";
+/** A ?nav= opened on the Login screen, held for whoever signs in next (consumed at that sign-in). */
+const NAV_PENDING_KEY = "helix.nav.mode.next";
 /** The "All modules" disclosure in case mode (a UI preference, identity-free). */
 const NAV_ALL_MODULES_KEY = "helix.nav.allModules";
 function readNavModes(): Record<string, NavMode> {
@@ -373,9 +375,12 @@ function InternalApp() {
     if (!o) return stored;
     const who = lsGet("helix.actor", "");
     if (who && lsGet("helix.token", "")) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
+    // Held for the next sign-in — persisted, so a reload of the Login screen keeps it.
     pendingNav.current = o;
+    lsSet(NAV_PENDING_KEY, o);
     return stored;
   });
+  useState(() => { if (!pendingNav.current) { const p = lsGet(NAV_PENDING_KEY, ""); if (isNavMode(p)) pendingNav.current = p; } return 0; });
   const [view, setView] = useState(boot.view);
   const [unknownKey, setUnknownKey] = useState<string | undefined>(boot.unknownKey);
   const [ref, setRef] = useState<string | undefined>(boot.ref);
@@ -652,6 +657,7 @@ function InternalApp() {
     if (pendingNav.current) {
       choices = { ...readNavModes(), [who]: pendingNav.current };
       pendingNav.current = null;
+      lsDel(NAV_PENDING_KEY);
       writeNavModes(choices);
       setNavChoices(choices);
     }
