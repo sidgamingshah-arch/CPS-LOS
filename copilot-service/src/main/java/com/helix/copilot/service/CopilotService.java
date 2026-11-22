@@ -1000,13 +1000,67 @@ public class CopilotService {
         if (pv == null) return notFound(ref);
         List<Map<String, Object>> metrics = list(pv, "metrics");
         String m = metrics.stream().limit(5)
-                .map(x -> "%s: subject %s vs cohort median %s".formatted(str(x, "label"),
+                .map(x -> "ead".equals(x.get("metric")) ? peerEad(ref, pv, x)
+                        : "%s: subject %s vs cohort median %s".formatted(str(x, "label"),
                         num(dbl(x, "subjectValue")), num(dbl(x, "p50"))))
                 .collect(Collectors.joining("; "));
         return Composed.of(("Peer benchmark for %s (%s / %s; cohort of %s): %s. Advisory statistical view over the "
                 + "booked book — never an authoritative figure.").formatted(ref, str(pv, "segment"), str(pv, "sector"),
                 num(dbl(pv, "cohortSize")), m.isEmpty() ? "no comparable metrics" : m), true,
-                List.of(new Citation("portfolio-service", "/api/peers/" + ref, "cohortSize,metrics")));
+                List.of(new Citation("portfolio-service", "/api/peers/" + ref, "cohortSize,metrics"),
+                        new Citation("portfolio-service", "/api/portfolio/exposures", "currency,segment,sector,status")));
+    }
+
+    /**
+     * The peer EAD metric is an amount: the subject's in its own exposure's currency, and the cohort median beside it
+     * only when every cohort exposure is in that same currency — portfolio-service ranks EAD across currencies without
+     * FX conversion (a USD 600,000 subject read 'subject 600000 vs cohort median 489000000' against an INR cohort).
+     */
+    private String peerEad(String ref, Map<String, Object> pv, Map<String, Object> x) {
+        String ccy = code(books.currencyOf(ref));
+        String subject = x.get("subjectValue") instanceof Number n ? money(ccy, n.doubleValue()) : "—";
+        Map<String, Long> mix = cohortCurrencies(ref, pv);
+        if (ccy != null && mix != null && mix.size() == 1 && mix.containsKey(ccy)) {
+            return "%s: subject %s vs cohort median %s".formatted(str(x, "label"), subject, money(ccy, dbl(x, "p50")));
+        }
+        String why = ccy == null ? "the deal's currency could not be read"
+                : mix == null ? "the cohort's currencies could not be read from the exposure list"
+                : "the cohort's exposures are in " + counts(mix);
+        return ("%s: subject %s; the cohort median is not compared (%s, and portfolio-service ranks EAD without FX "
+                + "conversion)").formatted(str(x, "label"), subject, why);
+    }
+
+    /**
+     * The currency of each exposure in a booked subject's peer cohort, rebuilt from portfolio-service's exposure list
+     * the way its cohort is drawn (ACTIVE exposures, the subject excluded, filtered by the view's basis — segment and
+     * sector, segment, or the whole book). Null when the list cannot be read, an exposure states no currency, the
+     * basis is not one of those, or the rebuilt cohort's size differs from the view's.
+     */
+    private Map<String, Long> cohortCurrencies(String ref, Map<String, Object> pv) {
+        List<Map<String, Object>> all = books.exposuresOrNull();
+        String basis = pv.get("basis") == null ? "" : String.valueOf(pv.get("basis"));
+        if (all == null || !List.of("SEGMENT+SECTOR", "SEGMENT", "ALL_BOOKED").contains(basis)) return null;
+        String seg = pv.get("segment") == null ? "" : String.valueOf(pv.get("segment")).trim();
+        String sec = pv.get("sector") == null ? "" : String.valueOf(pv.get("sector"));
+        Map<String, Long> mix = new java.util.TreeMap<>();
+        long n = 0;
+        for (Map<String, Object> e : all) {
+            Object status = e.get("status");
+            if (status != null && !"ACTIVE".equalsIgnoreCase(String.valueOf(status))) continue;
+            if (ref.equals(String.valueOf(e.get("applicationReference")))) continue;
+            boolean segOk = seg.equalsIgnoreCase(String.valueOf(e.get("segment")));
+            boolean in = switch (basis) {
+                case "SEGMENT+SECTOR" -> segOk && (sec.isBlank() || sec.equalsIgnoreCase(String.valueOf(e.get("sector"))));
+                case "SEGMENT" -> segOk;
+                default -> true;
+            };
+            if (!in) continue;
+            String c = code(e.get("currency"));
+            if (c == null) return null;
+            mix.merge(c, 1L, Long::sum);
+            n++;
+        }
+        return pv.get("cohortSize") instanceof Number s && s.longValue() == n ? mix : null;
     }
 
     private Composed limits(String q, String ref) {
