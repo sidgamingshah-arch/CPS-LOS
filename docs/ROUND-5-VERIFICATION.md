@@ -186,3 +186,102 @@ R3 majors is not re-verified here.
 
 The report is committed by `4b66b6a`. No migration-harness run over populated rows is recorded for
 decision `V99.1` / `V99.5` or risk `V109.16` (the last recorded run is `03e5e99`, at `595db3e`).
+
+---
+
+# Rounds after the open-items gate (`0a0cfd9` → `991f959`, then principal-locks)
+
+Each round below was built in isolated units, merged, and gated by a full regression on a fresh
+stack after a clean build. The browser checks ran on the same stack. A fix is recorded only where a
+commit names the e2e assertion that pins it. This file did not re-run any suite against the old code.
+The fix units report those assertions as failing there.
+
+## No raw JSON on screen (contract §8A)
+
+* **Finding.** Screens printed `JSON.stringify` dumps, `[object Object]`, Java `Map` / `List`
+  `toString`s and upstream bodies in readouts, refusals, audit summaries and toasts.
+* **Fix.** `ValueView` / `humanizeKey` / `plainText` in `ui.tsx` (`3d963fb`, `fdb5618`). Every
+  readout renders through them. Raw JSON is allowed only behind **Advanced · raw JSON**
+  (`[data-raw-json-editor]`). On the backend, refusals quote the upstream's own message through
+  helix-common `UpstreamErrors`, never its body (`031857a`). Lists and maps go through `HumanText`
+  (`89c65cc`). A plain upstream 404 stays a 404 (`427c75a`).
+* **Guards.** Lint `no-raw-json` (`cc6dbdf`). Sweep **P10** is a failing per-route check, and it
+  also catches a Java List / Set `toString` (`778da7d`, `d2b38f7`). Contract §8A (`4e1b8cf`).
+* **Pinned by.** `e2e_frontend_labels` §4b / §4c / §8A, and `e2e_human_readable_text` (live, built
+  jars and source guards).
+* **Gate.** `20261121T204838` at `3231dc8`: 150 · 9910 · 0, sweep 73 routes / 2250 / 0. After the
+  adversarial fixes: `20261122T014907` at `8e093d0`, 150 · 9983 · 0.
+
+## Figure units
+
+* **Finding.** Units were guessed from key names: `pct` became `%`, revenue read `4500000000.00x`,
+  weeks read as a multiple, and days carried a rupee sign.
+* **Fix.** A unit is shown only where the source declares it (`b45c42c`). Canonical-chart lines are
+  money. FINANCIAL_TEMPLATE lines show a plain number under the template's label. One shared ratio
+  table, `ratio-format.tsx`, is pinned to helix-common `StandardRatios.KEYS`. Unknown ratio codes are
+  `NUMBER` (`3ff692f`).
+* **Pinned by.** `e2e_frontend_labels` §4f (11 needles, all failing on `595e313`), and `1fd4303`
+  (the figures package's ratio units equal the frontend table).
+* **Gate.** In the `8e093d0` gate above.
+
+## Book currency basis
+
+* **Finding.** Book aggregates added INR, AED and USD as one unit. Concentration compared that sum
+  with a capital base in another currency. The copilot formatted every amount in rupees.
+* **Fix.** portfolio keeps every money aggregate per currency. It states one figure with a basis:
+  `SINGLE_CURRENCY`, `FX_CONVERTED` (at limit-service's governed FX, snapshot recorded) or
+  `FX_UNAVAILABLE` (null plus a warning, never 0) (`7fdb223`, `b4504b4`, `68de0b9`, `90e642e`). The
+  copilot quotes the stated figure in its currency and never adds currencies (`9a816ba`, `7614c86`).
+  An unknown basis is never read as 0 (`b885c66`). Every book card carries one basis chip (`052b8f3`).
+* **Pinned by.** `e2e_book_currency` (new) and `e2e_human_readable_text` G5 / G5b.
+  `e2e_frontend_labels` §4h. The book-screen browser checks: 145/0, MIS stress 18/0, cash-flow and
+  exposures 16/0.
+* **Gate.** `20261122T072939` at `b2aaaa2`: 151 · 10192 · 0.
+
+## Queue truth: the SERVICE mirror close
+
+* **Finding.** A queue row did not close when its domain act happened. A decision decided by a
+  non-assignee left its approval row ASSIGNED, behind a swallowed 403. Concession, deviation and
+  IP-note rows never closed. Any person could close an unassigned row by naming its dedupe key.
+* **Fix.** workflow `POST /api/tasks/mirror/close` admits only a SERVICE principal (`f8c5295`).
+  helix-common `TaskClient.closeMirror` closes the domain service's own row as
+  `system.<service>`, on behalf of the human. It closes after commit inside a transaction, and a
+  refusal is `QUEUE_MIRROR_CLOSE_FAILED` on the service's trail, never swallowed (`ee13a1b`,
+  `b376cd3`, `f76602b`). The dedupe-key arm of the person-facing complete requires a named SERVICE
+  principal (`9bdc8e1`). Reconcile retires stale rows (`29fecb5`, `f8ad115`). The same round made the
+  CAD limit release call limit-service's real release (`757984d`).
+* **Pinned by.** `e2e_queue_truth` (new) and `e2e_limit_sanctioned` A2 / C2.
+* **Gate.** `20261122T092835` at `b6ed8bd`: 152 · 10383 · 0. On the populated book, reconcile
+  retired 69 stale rows and 143 stale stage rows.
+
+## Case header and gate consequence
+
+* **Finding.** The deal bar showed the bare requested amount, not the routed or proposed total. A
+  credit-consequential confirm did not say what it records or who acts next.
+* **Fix.** The case header shows PROPOSED (the routed `dealExposure` in the matrix currency, else the
+  envelope total, `NOT STATED` on `FX_UNAVAILABLE`), EXISTING (the obligor aggregate), the grade at
+  sanction, and rating validity. INCREMENTAL is not computed (`57039d7`, `dfccd78`). `GateButton` /
+  `AskSpec` state the consequence and the next owner, read off the endpoint each gate posts
+  (`542f5fa`, `004176e`). Risk Lab no longer calls an unconfirmed grade "of record" (`52b5b7b`,
+  `e7e2c1d`).
+* **Pinned by.** `e2e_frontend_labels` §4i (all 14 needles failing on `56dbffd`) and §4k, `case_header.mjs`
+  187/0, the truth screens 38/0, gate consequences 56/0, and UI-CONTRACT §2.2a / §7.2a.
+* **Gate.** In the `b6ed8bd` gate above.
+
+## The case view read
+
+* **What.** `GET /decision/api/case/{ref}` gives one read of the facts the case-led navigator needs
+  (`ebc07ac`…`17bb92a`): 27 sections, each quoting the existing read it names. It is a pure,
+  fail-soft aggregation: a failed read leaves its section `NOT_STATED` with the upstream's reason, and
+  nothing is derived or written. Alongside it: `GET /api/cad/cases?applicationRef=` (`61f7b08`), the
+  amendment FX pin (`2af5f45`, decision `V99.7.40`), the company-rating peer currency (`1958b68`), and
+  P0-3c in workflow and config sign-off (`0317814`, `a86914a`).
+* **Pinned by.** `e2e_case_view` (new), `e2e_amendment` §1 / §9, `e2e_company_rating` §5,
+  `e2e_workflow` §14 and `e2e_pd_calibration` B5c.
+* **Principal-locks follow-up.** The structure lock was a stated gap in the case view. origination
+  now answers `GET /api/applications/{ref}/locks` with its own verdict, computed by the write guards'
+  own code, and the case view quotes it (`be4709a`). It is pinned by `e2e_case_view` 3a. In the same
+  unit, limit release and the governance-control maker / checker refuse a DECLARED SERVICE /
+  AI_AGENT (`76a215a`, `d3519f9`; `e2e_limit_sanctioned` C, `e2e_governance_posture` §1b(e)).
+* **Gate.** None yet. The case view round and the principal-locks unit are build-verified only. The
+  last gate is `b6ed8bd`.
