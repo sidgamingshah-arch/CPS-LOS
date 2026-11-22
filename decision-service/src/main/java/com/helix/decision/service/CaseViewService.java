@@ -58,7 +58,8 @@ import static com.helix.decision.dto.CaseViewDtos.OK;
  * <p><b>Honest gaps.</b> Each section is independently fail-soft: a read that fails — an upstream down, a
  * 5xx, a 404 from a read that never 404s for a known deal — makes THAT section {@code NOT_STATED} with the
  * upstream's reason and no facts, never a 5xx for the whole view and never a {@code 0} / {@code false}. A
- * fact no existing read carries (the structure lock) is listed in the section's {@code notStated}.</p>
+ * fact a read did not return is listed in the section's {@code notStated}; the deal's structure / financials
+ * lock is origination's own verdict ({@code GET /api/applications/{ref}/locks}), quoted, never re-derived.</p>
  *
  * <p><b>Read-only.</b> No write, no audit event, no X-Actor. Deliberately NOT {@code @Transactional}: the
  * one-connection SQLite pool must not be held across the upstream HTTP calls, so each local read takes and
@@ -141,6 +142,7 @@ public class CaseViewService {
             Future<Read> documentsF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/documents", ref);
             Future<Read> analysisF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/analysis", ref);
             Future<Read> structureF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/structure", ref);
+            Future<Read> locksF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/locks", ref);
             Future<Read> riskF = fetch(pool, Upstream.RISK, "/api/risk/{ref}", ref);
             Future<Read> pricingExF = fetch(pool, Upstream.RISK, "/api/risk/{ref}/pricing/exception", ref);
             Future<Read> scoringF = fetch(pool, Upstream.RISK, "/api/risk/{ref}/scoring-approval", ref);
@@ -171,6 +173,7 @@ public class CaseViewService {
             Read documentsRead = await(documentsF, Upstream.ORIGINATION);
             Read analysisRead = await(analysisF, Upstream.ORIGINATION);
             Read structureRead = await(structureF, Upstream.ORIGINATION);
+            Read locksRead = await(locksF, Upstream.ORIGINATION);
             Read pricingExRead = await(pricingExF, Upstream.RISK);
             Read scoringRead = await(scoringF, Upstream.RISK);
             Read reviewsRead = await(reviewsF, Upstream.RISK);
@@ -178,7 +181,7 @@ public class CaseViewService {
             Read limitsRead = await(limitsF, Upstream.LIMITS);
             Read tasksRead = await(tasksF, Upstream.WORKFLOW);
 
-            deal = section("deal", () -> deal(applicationRead, r));
+            deal = section("deal", () -> deal(applicationRead, locksRead, r));
             proposal = section("proposal", () -> proposal(envelopeRead, r));
             spread = section("spread", () -> spread(spreadRead, ref, r));
             rating = section("rating", () -> rating(riskRead, r));
@@ -241,8 +244,14 @@ public class CaseViewService {
 
     // ------------------------------------------------------------------------------------------ sections
 
-    /** GET /origination/api/applications/{ref}: the deal's stored status, requested amount and currency. */
-    private CaseSection deal(Read read, String r) {
+    /**
+     * GET /origination/api/applications/{ref}: the deal's stored status, requested amount and currency; and
+     * GET /origination/api/applications/{ref}/locks: origination's OWN verdict of its structure / financials
+     * locks (the rule its write guards enforce, evaluated by the same code), quoted — never re-derived here.
+     * The lock read is fail-soft WITHIN the section: when it fails, the four lock facts are null and the gap
+     * is stated with origination's reason, while the application facts still stand.
+     */
+    private CaseSection deal(Read read, Read locks, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the application read");
@@ -251,14 +260,33 @@ public class CaseViewService {
         Map<String, Object> facts = quote(read.body(), notStated, "", "reference", "status", "requestedAmount",
                 "currency", "facilityType", "tenorMonths", "counterpartyRef", "counterpartyName", "jurisdiction",
                 "segment", "spreadConfirmed", "createdAt", "updatedAt");
-        // No existing read states the lock: origination enforces it at WRITE time (409 STRUCTURE_LOCKED /
-        // FINANCIALS_LOCKED) from this deal's decision history. Re-deriving its rule here would be a second
-        // owner of that state, so the fact is stated as a gap — the decision section carries the history.
-        facts.put("structureLock", null);
-        notStated.add("structureLock: origination-service exposes no structure-lock read; it enforces "
-                + "STRUCTURE_LOCKED / FINANCIALS_LOCKED (409) at write time from this deal's decision history "
-                + "(the decision section quotes that history)");
-        return new CaseSection(OK, List.of(src), null, facts, notStated);
+        List<String> sources = new ArrayList<>(List.of(src));
+        String locksSrc = src(Upstream.ORIGINATION, "/api/applications/" + r + "/locks");
+        if (locks.ok()) {
+            sources.add(locksSrc);
+            JsonNode v = locks.body();
+            facts.put("structureLock", quoted(v, "structureLocked", notStated, "structureLock"));
+            facts.put("financialsLock", quoted(v, "financialsLocked", notStated, "financialsLock"));
+            facts.put("lockReasons", quoted(v, "reasons", notStated, "lockReasons"));
+            facts.put("lockBasis", quoted(v, "basis", notStated, "lockBasis"));
+        } else {
+            String why = (locks.notFound() ? "origination-service answered the lock read with " + locks.reason()
+                    : "the lock read failed — origination-service: " + locks.reason()) + " (" + locksSrc + ")";
+            for (String f : List.of("structureLock", "financialsLock", "lockReasons", "lockBasis")) {
+                facts.put(f, null);
+                notStated.add(f + ": " + why);
+            }
+        }
+        return new CaseSection(OK, List.copyOf(sources), null, facts, notStated);
+    }
+
+    /** One field of a read, verbatim; null and listed in {@code notStated} (as {@code name}) when absent. */
+    private static Object quoted(JsonNode node, String field, List<String> notStated, String name) {
+        if (node != null && node.has(field)) {
+            return node.get(field);
+        }
+        notStated.add(name + ": not returned by the source read (" + field + ")");
+        return null;
     }
 
     /** GET /origination/api/applications/{ref}/envelope: the proposed main-line total and its basis. */

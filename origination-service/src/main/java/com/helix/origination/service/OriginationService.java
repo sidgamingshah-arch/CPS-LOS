@@ -39,6 +39,7 @@ import com.helix.origination.dto.Dtos.UpdateCollateralRequest;
 import com.helix.origination.dto.Dtos.UpdateFacilityRequest;
 import com.helix.origination.dto.Dtos.UpdateSublimitRequest;
 import com.helix.origination.dto.Dtos.UploadDocumentRequest;
+import com.helix.origination.dto.LockVerdict;
 import com.helix.origination.entity.Collateral;
 import com.helix.origination.entity.DocExtraction;
 import com.helix.origination.entity.Document;
@@ -762,6 +763,60 @@ public class OriginationService {
         } catch (ApiException e) {
             return "LOCK_UNVERIFIABLE: " + e.getMessage();
         }
+    }
+
+    // ---------------------------------------------------------------- the lock verdict (read)
+
+    /** The rule {@link #locks} states, once — the write guards' own. */
+    private static final String LOCK_RULE = "A structure write (facility / collateral / sublimit) and a financials "
+            + "write (spread, override, doc-intel population) are refused 409 when the deal's status is past "
+            + "PRICING, or when decision-service's history holds a locking credit decision: the latest row "
+            + "PENDING_APPROVAL, or a DECIDED APPROVE / CONDITIONAL_APPROVE / DECLINE anywhere beneath later rows "
+            + "(a DECIDED REFER does not lock; a row whose status or outcome is not recognised does). A history "
+            + "that cannot be read refuses the write 502 — the lock is never assumed open.";
+
+    /**
+     * Origination's OWN verdict of this deal's structure and financials locks — the rules the write guards
+     * enforce, evaluated by the SAME code ({@link #statusLockReason} / {@link #structureStatusLockReason} for
+     * the status half, {@link #lockingDecision} with {@link #financialsLockMessage} /
+     * {@link #structureLockMessage} for the decision half), so there is one owner of the rule and a reader
+     * (the case view) never re-derives it. Read-only; writes nothing.
+     *
+     * <p>Fail-closed exactly as the guards are: when the status alone does not lock and decision-service's
+     * history cannot be read, the verdict cannot be stated and the read is the guards' 502 — never "open".
+     * When the status alone locks, the verdict does not depend on the history: it is still read for its
+     * reason, and {@code decisionRecordRead} is false if it could not be. 404 for an unknown deal. Must be
+     * called outside any transaction (the decision read is HTTP).</p>
+     */
+    public LockVerdict locks(String reference) {
+        LoanApplication app = get(reference);
+        String financialsByStatus = statusLockReason(app);
+        String structureByStatus = structureStatusLockReason(app);
+        boolean statusLocks = financialsByStatus != null || structureByStatus != null;
+        LockingDecision d = null;
+        boolean decisionRead = true;
+        try {
+            d = lockingDecision(reference, "structure / financials");
+        } catch (ApiException e) {
+            if (!statusLocks || e.getStatus() != org.springframework.http.HttpStatus.BAD_GATEWAY) {
+                throw e;   // the guards' own fail-closed 502 (or a non-upstream failure): no verdict
+            }
+            decisionRead = false;
+        }
+        List<String> reasons = new ArrayList<>();
+        if (structureByStatus != null) reasons.add(structureByStatus);
+        if (financialsByStatus != null) reasons.add(financialsByStatus);
+        if (d != null) {
+            reasons.add(structureLockMessage(reference, d));
+            reasons.add(financialsLockMessage(reference, d));
+        }
+        String basis = statusLocks && d != null ? "STATUS_AND_DECISION"
+                : statusLocks ? "STATUS" : d != null ? "DECISION" : "OPEN";
+        return new LockVerdict(app.getReference(), app.getStatus(),
+                structureByStatus != null || d != null, financialsByStatus != null || d != null,
+                List.copyOf(reasons), basis, d == null ? null : d.id(), d == null ? null : d.status(),
+                d == null || d.outcome() == null || "null".equals(d.outcome()) ? null : d.outcome(),
+                decisionRead, LOCK_RULE);
     }
 
     // ---------------------------------------------------------------- spreading
@@ -2556,14 +2611,25 @@ public class OriginationService {
      * facility/collateral/sublimit of record is frozen and changes must go through the amendment path.
      */
     private LoanApplication assertStructureEditable(LoanApplication app) {
-        if (!STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
-            throw ApiException.conflict(
-                    ("Deal %s is %s — the facility / collateral / sublimit structure is frozen after "
-                     + "the structuring phase; a post-sanction change must go through the approved "
-                     + "amendment path (applyAmendment), not a direct edit")
-                            .formatted(app.getReference(), app.getStatus()));
+        String reason = structureStatusLockReason(app);
+        if (reason != null) {
+            throw ApiException.conflict(reason);
         }
         return app;
+    }
+
+    /**
+     * Why this deal's STATUS freezes its structure, or {@code null} when it does not — the status half of the
+     * structure lock, as {@link #assertStructureEditable} refuses it and {@link #locks} reports it.
+     */
+    private static String structureStatusLockReason(LoanApplication app) {
+        if (STRUCTURE_EDITABLE_STATUSES.contains(app.getStatus())) {
+            return null;
+        }
+        return ("Deal %s is %s — the facility / collateral / sublimit structure is frozen after "
+                + "the structuring phase; a post-sanction change must go through the approved "
+                + "amendment path (applyAmendment), not a direct edit")
+                .formatted(app.getReference(), app.getStatus());
     }
 
     private LoanApplication assertStructureEditable(Long applicationId) {
