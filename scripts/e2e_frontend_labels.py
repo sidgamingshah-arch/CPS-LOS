@@ -1591,6 +1591,27 @@ check("Disbursement: authorise / release state the CP gate, the ledger booking a
       and "nothing is booked on the limit ledger yet" in gc4k,
       "a drawdown gate states no consequence of its own")
 
+# (4) A covenant CHANGED after the sanction read exactly like one the approver sanctioned. Once the covenant
+#     read carries updatedAt / updatedBy (decision-service adds them in parallel; optional here) it is marked
+#     CHANGED AFTER SANCTION with who and when; until then the card says changes are NOT STATED rather than
+#     implying there were none, and only additions are marked (4j).
+cs4k = read("pages/covenant-sanction.tsx")
+cov4k = FILES["pages/Covenants.tsx"]
+check("covenant-sanction: 'changed after sanction' is updatedAt strictly after the sanction's decidedAt, naming updatedBy",
+      "const updated = t(cov.updatedAt);" in cs4k
+      and "if (!Number.isFinite(updated) || !Number.isFinite(decided) || updated <= decided) return null;" in cs4k
+      and "if (addedAfterSanction(cov, sanction)) return null;" in cs4k
+      and "return { by: cov.updatedBy ?? null, at: String(cov.updatedAt), sanctionAt: String(sanction.decidedAt), decisionId: sanction.id ?? null };" in cs4k
+      and 'label="CHANGED AFTER SANCTION"' in cs4k and '"changed by — not stated"' in cs4k,
+      "the post-sanction change test or its chip is missing")
+check("Covenants: each row shows CHANGED AFTER SANCTION when the read dates the change; without updatedAt it says NOT STATED",
+      "<ChangedAfterSanctionChip a={changedAfter.get(Number(c.id)) ?? null} />" in cov4k
+      and "const changesStated = statesChanges(covs.data);" in cov4k
+      and 'data-covenant-changes="not-stated"' in cov4k
+      and "Changed after sanction: <b>NOT STATED</b>" in cov4k
+      and 'Object.prototype.hasOwnProperty.call(c, "updatedAt")' in cs4k,
+      "changed covenants are not marked, or their absence is implied rather than stated")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1649,7 +1670,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 303   # UI-truth follow-ups +13 so far (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 305   # UI-truth follow-ups +15 (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
