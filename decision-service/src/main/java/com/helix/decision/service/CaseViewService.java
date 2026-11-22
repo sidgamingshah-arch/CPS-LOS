@@ -12,6 +12,7 @@ import com.helix.decision.dto.CaseViewDtos.CaseView;
 import com.helix.decision.entity.CadCase;
 import com.helix.decision.entity.Covenant;
 import com.helix.decision.entity.CreditDecision;
+import com.helix.decision.entity.Disbursement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -403,15 +404,32 @@ public class CaseViewService {
 
     /** GET /decision/api/disbursement/{ref}: drawdowns by status, and the latest. */
     private CaseSection disbursement(String ref, String r) {
-        JsonNode rows = json.valueToTree(disbursements.historyFor(ref));
+        List<Disbursement> list = disbursements.historyFor(ref);
         Map<String, Object> facts = new LinkedHashMap<>();
-        List<String> notStated = new ArrayList<>();
-        facts.put("total", rows.size());
-        facts.put("byStatus", countBy(rows, "status"));
-        // historyFor answers newest first (id descending).
-        facts.put("latest", rows.isEmpty() ? null : quote(rows.get(0), notStated, "latest.", "id", "facilityRef",
-                "drawdownNo", "status", "amount", "currency", "requestedBy", "requestedAt", "releasedAt"));
-        return new CaseSection(OK, List.of(local("/api/disbursement/" + r)), null, facts, notStated);
+        facts.put("total", list.size());
+        Map<String, Integer> byStatus = new TreeMap<>();
+        for (Disbursement d : list) {
+            byStatus.merge(d.getStatus() == null ? NOT_STATED : d.getStatus(), 1, Integer::sum);
+        }
+        facts.put("byStatus", byStatus);
+        // historyFor answers newest first (id descending). The values are the entity's own (the amount a
+        // BigDecimal), serialised by the same ObjectMapper as GET /api/disbursement/{ref} — never re-typed.
+        Map<String, Object> latest = null;
+        if (!list.isEmpty()) {
+            Disbursement d = list.get(0);
+            latest = new LinkedHashMap<>();
+            latest.put("id", d.getId());
+            latest.put("facilityRef", d.getFacilityRef());
+            latest.put("drawdownNo", d.getDrawdownNo());
+            latest.put("status", d.getStatus());
+            latest.put("amount", d.getAmount());
+            latest.put("currency", d.getCurrency());
+            latest.put("requestedBy", d.getRequestedBy());
+            latest.put("requestedAt", d.getRequestedAt());
+            latest.put("releasedAt", d.getReleasedAt());
+        }
+        facts.put("latest", latest);
+        return new CaseSection(OK, List.of(local("/api/disbursement/" + r)), null, facts, List.of());
     }
 
     /**
@@ -575,16 +593,6 @@ public class CaseViewService {
                 out.put(f, null);
                 notStated.add(prefix + f + ": not returned by the source read");
             }
-        }
-        return out;
-    }
-
-    /** Rows of a JSON list counted by one field's value (a row without the field counts under "NOT_STATED"). */
-    private static Map<String, Integer> countBy(JsonNode rows, String field) {
-        Map<String, Integer> out = new TreeMap<>();
-        for (JsonNode n : rows) {
-            JsonNode v = n.get(field);
-            out.merge(v == null || v.isNull() ? NOT_STATED : v.asText(), 1, Integer::sum);
         }
         return out;
     }
