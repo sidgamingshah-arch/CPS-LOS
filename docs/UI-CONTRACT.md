@@ -488,6 +488,8 @@ Violations are reported on the offending attribute's line (an allow comment ther
 
 It writes a JSON report and exits 1 on any failure (`--foundation-only`: on a foundation failure; `--report-only`: never — a work-list run). A unit's DoD is its own routes passing.
 
+**Case header** (`E2E_BASE_URL=<vite> node e2e/case_header.mjs [--widths=1460,390] [--views=workspace,cockpit,spreading]`, read-only): picks one deal per shape from the gateway (routed multi-facility, routed in a deal currency that is not the matrix's, unrouted single-facility, unrouted FX-converted, FX_UNAVAILABLE, routed on the obligor aggregate, legacy no-basis) and asserts the §2.2a facts' `data-amount` / `data-currency` / `data-value` equal routingBasis / the envelope / the risk summary / RatingValidity, the owner card's state, no overflow, a 40 px InfoDot on touch, and that the one confirm it opens (and cancels — no write may leave the browser) states its §7.2a consequence.
+
 **Browser smoke** (`npm run e2e:browser`): hash navigation; every screenshot must show its own screen (breadcrumb, and the h1 once migrated); the create-modal step asserts it is on Counterparties before clicking (critic 1).
 
 **Cross-module chains** (verify step, critic 5): each chain of §13.2 / §13.3 is checked end-to-end after all units merge — the landing screen preselects the record, applies the filter, or shows the counterparty. A unit's own acceptance asserts only the navigation it EMITS (the resulting hash: view, ref, filter, focus, cp).
