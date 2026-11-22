@@ -7,6 +7,9 @@ import {
 } from "./app-context";
 import { screenMeta, BANNER_SCREENS, isSyndicatedDeal, SANCTIONED_LABEL, SYNDICATED_LABEL } from "./screens";
 import { counterparty as counterpartyApi, fmt, origination, syndication } from "./api";
+import {
+  INCREMENTAL_NOT_STATED, caseRating, existingExposure, proposedExposure, useCaseHeader, validityText, type CaseFigure,
+} from "./case-header";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
 export type Lane = "ai" | "human" | "det" | "source";
@@ -3168,9 +3171,65 @@ export type AskSpec = {
   tone?: "default" | "danger";
   fields?: AskField[];
   wide?: boolean;
+  /**
+   * What confirming RECORDS, rendered as "This records <consequence>" (contract §7.2a). Every
+   * credit-consequential gate states it; a GateButton's own `consequence` fills it when the spec has none.
+   */
+  consequence?: React.ReactNode;
+  /** Who acts next — a role and step, rendered as "Next: <nextOwner>". Never a person nothing tracks. */
+  nextOwner?: React.ReactNode;
 };
 /** checkbox → boolean; number → the string as typed; date → ISO YYYY-MM-DD; others → string. */
 export type AskResult = Record<string, string | boolean>;
+
+/**
+ * The consequence defaults for the credit-consequential confirms that exist today (contract §7.2a), keyed
+ * by the dialog's exact confirmLabel (and title, where a label is shared). They apply only when neither the
+ * spec nor the clicked GateButton states its own. Each line was checked against the endpoint the dialog
+ * posts and the role that acts next (ProtectedAction where one exists). A new credit-consequential gate
+ * passes `consequence` / `nextOwner` itself instead of growing this table.
+ */
+const CONSEQUENCE_DEFAULTS: { label: string; title?: RegExp; consequence: string; nextOwner?: string }[] = [
+  { label: "Confirm spread", consequence: "the spread as the financials of record, in your name — rating, capital and pricing are computed on these figures",
+    nextOwner: "Risk rating on the confirmed spread" },
+  { label: "Confirm rating", consequence: "the grade and PD as the confirmed rating of record, in your name — DoA routing reads it and its validity period starts",
+    nextOwner: "Routing for approval (DoA)" },
+  { label: "Approve score", consequence: "the grade and PD as the confirmed rating of record, in your name — DoA routing reads it and its validity period starts",
+    nextOwner: "Routing for approval (DoA)" },
+  { label: "Re-route", consequence: "a new routing of this deal on its current figures — the DoA authority is resolved again",
+    nextOwner: "The routed DoA authority" },
+  { label: "Record: Approve", consequence: "a binding credit decision — Approve — at the routed authority, in your name: the deal is sanctioned",
+    nextOwner: "CAD · documentation checklist, then limit release" },
+  { label: "Record: Approve with conditions", consequence: "a binding credit decision — Approve with conditions — at the routed authority, in your name: the deal is sanctioned on these conditions",
+    nextOwner: "CAD · documentation checklist, then limit release" },
+  { label: "Record: Decline", consequence: "a binding credit decision — Decline — at the routed authority, in your name" },
+  { label: "Record: Refer back", consequence: "a credit decision — Refer back — in your name: the deal returns for rework, nothing is sanctioned",
+    nextOwner: "Relationship manager / credit analyst · rework, then re-route" },
+  { label: "Complete checklist", consequence: "the CAD checklist as complete, in your name — the server refuses it unless every mandatory item is complied or waived",
+    nextOwner: "CAD checker · limit release" },
+  { label: "Trigger limit release", consequence: "the limit release with your attestations — this deal's limit nodes in limit-service become utilisable",
+    nextOwner: "Credit operations · drawdown requests" },
+  { label: "Authorize", title: /^Authorize drawdown #/, consequence: "your authorisation of this drawdown",
+    nextOwner: "Treasury operations · release (a different person, SoD)" },
+  { label: "Release", title: /^Release drawdown #/, consequence: "the release of this drawdown — it is booked as utilisation on the limit ledger",
+    nextOwner: "Loan operations · repayments against the schedule" },
+];
+function consequenceDefault(spec: AskSpec) {
+  return CONSEQUENCE_DEFAULTS.find((d) => d.label === spec.confirmLabel && (!d.title || d.title.test(spec.title)));
+}
+
+/**
+ * The consequence a GateButton states, handed to the confirm its own click opens. useAction pushes the
+ * confirm synchronously inside the click, so the hand-off is cleared on the next tick and can never
+ * attach to a later, unrelated dialog.
+ */
+let gateHandoff: { consequence?: React.ReactNode; nextOwner?: React.ReactNode } | null = null;
+function withConsequence(spec: AskSpec): AskSpec {
+  const g = gateHandoff;
+  gateHandoff = null;
+  const d = spec.consequence != null || spec.nextOwner != null ? null : g ?? consequenceDefault(spec) ?? null;
+  return d ? { ...spec, consequence: spec.consequence ?? d.consequence, nextOwner: spec.nextOwner ?? d.nextOwner } : spec;
+}
 
 type AskRequest = { id: number; spec: AskSpec; resolve: (r: AskResult | null) => void };
 const askStore = (() => {
@@ -3181,7 +3240,9 @@ const askStore = (() => {
   return {
     current: () => queue[0] ?? null,
     subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
-    push: (spec: AskSpec) => new Promise<AskResult | null>((resolve) => { queue = [...queue, { id: ++seq, spec, resolve }]; emit(); }),
+    push: (spec: AskSpec) => new Promise<AskResult | null>((resolve) => {
+      queue = [...queue, { id: ++seq, spec: withConsequence(spec), resolve }]; emit();
+    }),
     settle: (id: number, r: AskResult | null) => {
       const req = queue.find((q) => q.id === id);
       queue = queue.filter((q) => q.id !== id);
@@ -3254,6 +3315,15 @@ function ConfirmDialog({ spec, onDone }: { spec: AskSpec; onDone: (r: AskResult 
         <Button kind={spec.tone === "danger" ? "danger" : ""} disabled={!valid} onClick={submit}>{spec.confirmLabel ?? "Confirm"}</Button>
       </>}>
       {spec.body != null && <div className="ask-body">{spec.body}</div>}
+      {(spec.consequence != null || spec.nextOwner != null) && (
+        <Notice kind="info">
+          <span className="ask-consequence" data-consequence="">
+            {spec.consequence != null && <><span className="ask-consequence-k">This records</span> {spec.consequence}</>}
+            {spec.consequence != null && spec.nextOwner != null && " · "}
+            {spec.nextOwner != null && <><span className="ask-consequence-k">Next:</span> {spec.nextOwner}</>}
+          </span>
+        </Notice>
+      )}
       {fields.map((f) => {
         const err = touched[f.name] ? errors[f.name] ?? null : null;
         const kind = f.kind ?? "text";
@@ -3383,11 +3453,29 @@ export function useAction(): {
  * button lines up with its neighbours, and the reason takes its own full-width line beneath the row,
  * prefixed with the action it blocks (data-action) — it never wedges a narrow column between buttons.
  */
-export function GateButton({ allowed, reason, ...rest }: ButtonProps & { allowed: boolean; reason?: string | null }) {
+export function GateButton({ allowed, reason, consequence, nextOwner, ...rest }: ButtonProps & {
+  allowed: boolean; reason?: string | null;
+  /**
+   * What the act records ("This records …") and who acts next ("Next: …"), shown in the confirm dialog this
+   * click opens when that dialog's spec states neither (contract §7.2a). Expected on every
+   * credit-consequential gate; lint `gate-consequence` warns when one is missing.
+   */
+  consequence?: React.ReactNode; nextOwner?: React.ReactNode;
+}) {
   const action = typeof rest.children === "string" ? rest.children : rest.ariaLabel;
+  const states = consequence != null || nextOwner != null;
+  const onClick = states && rest.onClick
+    ? () => {
+      const mine = { consequence, nextOwner };
+      gateHandoff = mine;
+      // Cleared on the next tick: only a confirm pushed synchronously by THIS click may take it.
+      window.setTimeout(() => { if (gateHandoff === mine) gateHandoff = null; }, 0);
+      rest.onClick!();
+    }
+    : rest.onClick;
   return (
     <span className={`gate-btn${allowed ? "" : " blocked"}`}>
-      <Button {...rest} disabled={!allowed || rest.disabled} title={!allowed && reason ? reason : rest.title} />
+      <Button {...rest} onClick={onClick} disabled={!allowed || rest.disabled} title={!allowed && reason ? reason : rest.title} />
       {!allowed && reason && <span className="gate-reason" data-action={action || undefined}>{reason}</span>}
     </span>
   );
@@ -3488,7 +3576,6 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
           <div className="deal-bar-facts">
             {deal.counterpartyName && <span className="deal-bar-cp" title="Counterparty">{deal.counterpartyName}</span>}
             <StatusChip status={deal.status} />
-            {deal.requestedAmount != null && <span className="num nowrap" title="Requested amount (captured input)">{fmt.money(deal.requestedAmount, deal.currency)}</span>}
           </div>
         )}
         {ctx.ref && (
@@ -3498,9 +3585,105 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
           </div>
         )}
       </div>
+      {deal && <DealCaseFacts reference={deal.reference} deal={deal} />}
       {error && <DegradedNotice source="Deal list" error={error}>the picker cannot list deals</DegradedNotice>}
       {deal && !eligible && (
         <Notice kind="warn">{ineligibleDealText(deal, filterLabel ?? "eligible deals")}</Notice>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- case header facts (§2.2a) */
+
+/** One label + figure pair; the basis is its title (desktop) and is repeated in the row's InfoDot (touch). */
+function CaseFact({ fact, k, title, tone, children }: {
+  fact: string; k: string; title: string; tone?: string; children: React.ReactNode;
+}) {
+  return (
+    <span className={`case-fact${tone ? ` case-fact-tone-${tone}` : ""}`} data-fact={fact} title={title}>
+      <span className="case-fact-k">{k}</span>
+      {children}
+    </span>
+  );
+}
+
+function figureNode(f: CaseFigure) {
+  if (f.state === "NOT_STATED") return <span className="case-fact-v not-stated">Not stated</span>;
+  return (
+    <span className="case-fact-v num">
+      {fmt.money(f.amount, f.currency)}
+      {f.alt && <span className="case-fact-alt"> · {fmt.money(f.alt.amount, f.alt.currency)}</span>}
+    </span>
+  );
+}
+const figureTitle = (f: CaseFigure) => (f.state === "STATED" ? f.basis : f.reason);
+
+/**
+ * The case header facts under the deal picker (contract §2.2a; REVIEW-ASSESSMENT 4A.5 / 4A.7):
+ * PROPOSED (the deal total as decision routing counts it — the routed basis once routed, else the
+ * envelope's main-line total), EXISTING (the routed obligor aggregate, else Not stated), the grade of
+ * record with the grade approved at sanction where they differ, and the rating validity. Every figure
+ * is quoted in its own currency with its basis; nothing is added across currencies. A failed read says
+ * which source failed — never a guessed figure. One InfoDot carries every basis for touch screens.
+ */
+export function DealCaseFacts({ reference, deal }: { reference: string; deal: any }) {
+  const h = useCaseHeader(reference, deal?.status);
+  const dec = h.decision.data;
+  const rating = caseRating(h.summary.data, dec);
+  const proposedLoading = h.decision.loading || (!dec?.routingBasis && h.envelope.loading);
+  const proposed = proposedLoading ? null : proposedExposure(dec, h.envelope.data, deal, { decision: h.decision.error, envelope: h.envelope.error });
+  const existing = h.decision.loading ? null : existingExposure(dec, h.decision.error);
+  const validity = h.validity.loading ? null : validityText(h.validity.data, rating.ratingId);
+  const failed = [
+    h.decision.error && "credit decision", h.envelope.error && "deal envelope",
+    h.summary.error && "rating", h.validity.error && "rating validity",
+  ].filter(Boolean) as string[];
+  const gradeTitle = rating.grade
+    ? `Grade of record ${rating.grade}${rating.pd != null ? ` · PD ${fmt.pct(rating.pd, 2)}` : ""} — ${rating.confirmed ? "confirmed" : "NOT confirmed yet"}.`
+      + (rating.sanctioned
+        ? rating.sanctionDiffers
+          ? ` The sanction was decided on ${rating.sanctionGrade ?? "a grade the decision does not state"}.`
+          : " The same grade was approved at sanction."
+        : "")
+    : "Not rated yet.";
+  const how: React.ReactNode = (
+    <div className="stack">
+      <div><b>Proposed.</b> {proposed ? figureTitle(proposed) : "Loading…"}
+        {deal?.requestedAmount != null && <> Requested amount (captured input): {fmt.money(deal.requestedAmount, deal.currency ?? "")}.</>}</div>
+      <div><b>Existing.</b> {existing ? figureTitle(existing) : "Loading…"}</div>
+      <div><b>Incremental.</b> {INCREMENTAL_NOT_STATED}</div>
+      <div><b>Rating.</b> {gradeTitle} The sanction grade is the decision&apos;s own grade, pinned when it was routed.</div>
+      <div><b>Validity.</b> {validity ? validity.title || validity.label : "Loading…"}</div>
+    </div>
+  );
+  return (
+    <div className="case-facts" data-case-facts={reference}>
+      <CaseFact fact="proposed" k="Proposed" title={proposed ? figureTitle(proposed) : "Loading"}>
+        {proposed ? figureNode(proposed) : <span className="case-fact-v not-stated">…</span>}
+      </CaseFact>
+      <CaseFact fact="existing" k="Existing" title={existing ? figureTitle(existing) : "Loading"}>
+        {existing ? figureNode(existing) : <span className="case-fact-v not-stated">…</span>}
+      </CaseFact>
+      <CaseFact fact="grade" k="Grade" title={gradeTitle}>
+        {h.summary.loading ? <span className="case-fact-v not-stated">…</span>
+          : rating.grade ? <><GradeBadge grade={rating.grade} />{!rating.confirmed && <span className="case-fact-alt">unconfirmed</span>}</>
+          : <span className="case-fact-v not-stated">Not rated</span>}
+      </CaseFact>
+      {rating.sanctionDiffers && (
+        <CaseFact fact="sanction-grade" k="At sanction" title={gradeTitle}>
+          {rating.sanctionGrade ? <GradeBadge grade={rating.sanctionGrade} /> : <span className="case-fact-v not-stated">NOT STATED</span>}
+        </CaseFact>
+      )}
+      <CaseFact fact="validity" k="Rating" title={validity?.title ?? "Loading"} tone={validity?.tone === "neutral" ? undefined : validity?.tone}>
+        <span className={`case-fact-v${validity && validity.tone === "neutral" ? " not-stated" : ""}`}>{validity?.label ?? "…"}</span>
+        {validity && h.validity.data?.ratingId != null && rating.ratingId != null && h.validity.data.ratingId !== rating.ratingId && (
+          <span className="case-fact-alt">of #{h.validity.data.ratingId}{h.validity.data.grade ? ` · ${h.validity.data.grade}` : ""}</span>
+        )}
+      </CaseFact>
+      <InfoDot title="How these case facts are derived" text={how} align="right" />
+      {failed.length > 0 && (
+        <DegradedNotice source="Case header" error={failed.join(", ")}>these facts are not shown: {failed.join(", ")} could not be read</DegradedNotice>
       )}
     </div>
   );
