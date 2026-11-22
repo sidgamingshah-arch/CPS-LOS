@@ -780,10 +780,14 @@ const ageText = (createdAt: string | null, nowMs: number) => {
  */
 function WorkItemCell({ t }: { t: WorkItemRow }) {
   const deal = dealRefOf(t);
+  const canCasework = useCanOpen("casework");
+  const label = <span className="ref">{humanize(t.taskType) || t.taskRef}</span>;
   return (
     <span>
-      <NavLink to="casework" deal={deal ?? undefined} withoutDeal={!deal} opts={{ focus: `task:${t.taskRef}` }}
-        title="Open this task on Delegation · Casework"><span className="ref">{humanize(t.taskType) || t.taskRef}</span></NavLink>
+      {canCasework
+        ? <NavLink to="casework" deal={deal ?? undefined} withoutDeal={!deal} opts={{ focus: `task:${t.taskRef}` }}
+            title="Open this task on Delegation · Casework">{label}</NavLink>
+        : label}
       <br /><span className="small muted ref">{t.taskRef}</span>
       {/* tone: a returned (rework) item awaits rework — warn, as SENT_BACK does (contract §5 override) */}
       {isReturn(t) && <><br /><StatusChip label={`RETURNED · CYCLE ${t.reworkCycle}`} tone="warn" title="Returned for rework by a send-back" /></>}
