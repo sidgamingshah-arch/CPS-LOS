@@ -1221,6 +1221,15 @@ check("global cash-flow: the governed-FX disclosure is not mislabelled a skipped
       '<Notice kind="warn" title="Members skipped (no confirmed spread)">' not in gcf_src
       and 'w.startsWith("Combined in ")' in gcf_src and "r.cfoCombined, r.combinedCurrency" in gcf_src,
       "every consolidation note is still titled 'Members skipped (no confirmed spread)'")
+cr_src = read("pages/CompanyRating.tsx")
+orl_src = read("pages/obligor-rollup.tsx")
+check("Company Rating's obligor rollup uses the exposure's own currency and never the implicit INR default",
+      "fmt.money(n, ccy || undefined)" not in orl_src and 'fmt.money(n, ccy ?? "")' in orl_src
+      and "(rollup?.limitsAndUtilisation as Record<string, unknown> | undefined)?.currency" in orl_src,
+      "a rollup amount with no stated currency still prints ₹")
+check("Company Rating's peer table reads 'not positioned' for a subject value the service did not place",
+      cr_src.count("m.subjectValue != null && m.subjectPercentile == null") >= 2 and ">not positioned</span>" in cr_src,
+      "a null subject percentile still reads as a bare dash beside the subject's EAD")
 check("api.ts types carry the served currency truth (summary, limit views, transitions, peers), legacy-optional",
       "export type PortfolioSummary = BookTotalsTruth & {" in api_src and "totalEad: number | null;" in api_src
       and "export type BookLimitTruth = {" in api_src and "currencyBasis?: BookCurrencyBasis | \"CURRENCY_NOT_CARRIED\" | null;" in api_src
@@ -1286,7 +1295,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 249   # book currency +13 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 251   # book currency +15 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
