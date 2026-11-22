@@ -336,7 +336,7 @@ public class CaseViewService {
     /** GET /decision/api/cad/cases?applicationRef={ref} (+ /cases/{id} for the latest case's checklist). */
     private CaseSection cad(String ref, String r) {
         List<CadCase> cases = cad.inbox(null, ref);
-        String listSrc = local("/api/cad/cases?applicationRef=" + r);
+        String listSrc = local("/api/cad/cases?applicationRef=" + qp(ref));
         Map<String, Object> facts = new LinkedHashMap<>();
         List<String> notStated = new ArrayList<>();
         facts.put("total", cases.size());
@@ -506,13 +506,13 @@ public class CaseViewService {
         facts.put("openCount", open.size());
         facts.put("openItems", open);
         facts.put("openBasis", "items whose status is OPEN, SUBMITTED, OVERDUE or ESCALATED (not CLEARED / WAIVED)");
-        return new CaseSection(OK, List.of(local("/api/mer/summary?reference=" + r), local("/api/mer/" + r)),
+        return new CaseSection(OK, List.of(local("/api/mer/summary?reference=" + qp(ref)), local("/api/mer/" + r)),
                 null, facts, dedupe(notStated));
     }
 
     /** GET /workflow/api/tasks/subject?ref={ref}: the open WorkItems on the deal, with owner and due date. */
     private CaseSection workItems(String ref, String r) {
-        String src = src(Upstream.WORKFLOW, "/api/tasks/subject?ref=" + r);
+        String src = src(Upstream.WORKFLOW, "/api/tasks/subject?ref=" + qp(ref));
         Read read = upstream.get(Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
         if (!read.ok()) {
             return gap(Upstream.WORKFLOW, src, read, "the work-item subject read");
@@ -607,5 +607,10 @@ public class CaseViewService {
 
     private static String local(String path) {
         return "GET /decision" + path;
+    }
+
+    /** The ref encoded as a query-parameter value (a source path must be re-readable exactly as written). */
+    private static String qp(String ref) {
+        return UriUtils.encodeQueryParam(ref, StandardCharsets.UTF_8);
     }
 }
