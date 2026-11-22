@@ -10,10 +10,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The currency of each booked exposure, read from portfolio-service's own exposure list — so a book-level
- * answer can tell a single-currency sum from one that adds INR, AED and USD without FX conversion
- * ({@code /api/portfolio/summary} returns its totals unconverted and names no currency). GET only; a failed
- * read is {@code null}, never an empty book.
+ * The currency of each booked exposure, read from portfolio-service's own exposure list. portfolio-service now
+ * states its book aggregates ({@code /api/portfolio/summary}, the MIS composition, the concentration views) in ONE
+ * named currency under a basis (SINGLE_CURRENCY / FX_CONVERTED at limit-service's governed FX / FX_UNAVAILABLE),
+ * and the copilot quotes those as stated. This list is the fallback for a legacy upstream that names NO basis —
+ * whose totals added INR, AED and USD without FX conversion — so a book-level answer can still tell a
+ * single-currency sum from a mixed one; and {@link #currencyOf} gives one exposure's own currency (an ECL or peer
+ * answer names it). GET only; a failed read is {@code null}, never an empty book.
  */
 @Component
 public class BookCurrencyReads {
