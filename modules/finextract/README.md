@@ -23,6 +23,11 @@ live in `${HELIX_DATA_DIR:-<repo>/data}/finextract/` (`FINEX_DATABASE_URL`, `FIN
   (comma list; the first that maps through `[cps.role_map]` decides), else `[cps] default_role`
   (`analyst`). A valid FinExtract session still outranks the header, and without `CPS_EMBEDDED` the
   header is ignored. The actor owns its uploads and is recorded on every run and audit entry.
+- **Reachability.** That trust holds only because nothing but CPS can reach the port: the script
+  binds `127.0.0.1`, and under CPS's `docker-compose.yml` the container binds `0.0.0.0` but sits
+  alone on a private `internal` network (`finextract-net`) shared only with CPS's gateway (which
+  removes a client's `X-CPS-Roles` and refuses this module's own login route) and
+  origination-service. Never publish the port or attach the container to a shared network.
 - **Offline defaults.** `config.toml` ships the `stub` LLM (no model call; the deterministic route)
   with TLS verification on, and the `stub` OCR engine (text-layer PDFs only). A real provider is
   switched on only in the gitignored `config.local.toml` (see `config.local.example.toml`).

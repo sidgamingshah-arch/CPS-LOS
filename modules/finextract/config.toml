@@ -452,8 +452,10 @@ prune_unreferenced_notes = true
 # that CPS principal with no session login — the trust CPS's Java services extend to the header
 # (CPS's gateway sets it from a verified token when one is presented, else passes it through). Its
 # role comes from `X-CPS-Roles` (a comma list; the FIRST role that maps decides), else
-# `default_role`; the gateway does not verify that header today, so it is only as trustworthy as
-# whatever sets it. A header
+# `default_role`. That header is only as trustworthy as whatever can reach this process: CPS's
+# gateway REMOVES a client's X-CPS-Roles on /finextract/**, and the process is reachable otherwise
+# only by origination-service (loopback under cps-run.sh; under docker-compose a private network,
+# finextract-net, shared with the gateway and origination-service alone). A header
 # naming no role that maps is refused (403), not given the default. A valid FinExtract session
 # token still outranks X-Actor, and requests without X-Actor authenticate exactly as before
 # (session token, or X-Role when auth.allow_role_header is on).
