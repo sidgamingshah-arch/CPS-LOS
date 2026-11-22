@@ -419,7 +419,7 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
                   <span className="row gap-6">
                     <b>{item.assignee ? <span className="ref">{item.assignee}</span> : <>Unclaimed · queue <span className="ref">{item.queueKey ?? "—"}</span></>}</b>
                     <StatusChip status={item.status ?? undefined} />
-                    {item.slaBreached && <StatusChip status="OVERDUE" label="SLA BREACHED" />}
+                    {item.slaBreached && <StatusChip status="OVERDUE" label="PAST DUE" title="This queue item is past its own due date (its SLA, not the engine stage)" />}
                   </span>
                   <span className="case-basis">
                     {humanizeKey(String(item.taskType ?? "task"))}{item.createdAt ? ` · open since ${fmt.date(item.createdAt)}` : ""}
