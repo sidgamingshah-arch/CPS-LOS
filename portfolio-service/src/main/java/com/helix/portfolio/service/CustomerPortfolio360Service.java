@@ -30,10 +30,12 @@ public class CustomerPortfolio360Service {
     private final EwsSignalRepository signals;
     private final RarocTrackingRepository raroc;
     private final PortfolioUpstreamClient upstream;
+    private final BookCurrencyPolicy currencies;
 
     public CustomerPortfolio360Service(ExposureRecordRepository exposures, EclResultRepository ecl,
                                        EwsSignalRepository signals, RarocTrackingRepository raroc,
-                                       PortfolioUpstreamClient upstream) {
+                                       PortfolioUpstreamClient upstream, BookCurrencyPolicy currencies) {
+        this.currencies = currencies;
         this.exposures = exposures;
         this.ecl = ecl;
         this.signals = signals;
@@ -55,12 +57,14 @@ public class CustomerPortfolio360Service {
         profile.put("jurisdiction", exp.getJurisdiction());
         profile.put("internalRating", exp.getFinalGrade());
 
-        Map<String, Object> limits = Map.of(
-                "ead", exp.getEad(),
-                "rwa", exp.getRwa(),
-                "capitalRequired", exp.getCapitalRequired(),
-                "daysPastDue", exp.getDaysPastDue(),
-                "status", exp.getStatus());
+        // Every amount of one borrower's view is in the exposure's own currency, named beside it.
+        Map<String, Object> limits = new LinkedHashMap<>();
+        limits.put("ead", exp.getEad());
+        limits.put("rwa", exp.getRwa());
+        limits.put("capitalRequired", exp.getCapitalRequired());
+        limits.put("daysPastDue", exp.getDaysPastDue());
+        limits.put("status", exp.getStatus());
+        limits.put("currency", exp.getCurrency());
 
         // Triggers / EWS
         List<EwsSignal> sigs = signals.findByApplicationReferenceOrderByScoreDesc(reference);
@@ -100,9 +104,14 @@ public class CustomerPortfolio360Service {
 
         // Provisioning
         Map<String, Object> ecll = ecl.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
-                .map(e -> Map.<String, Object>of("stage", e.getStage(),
-                        "reportedProvision", e.getReportedProvision(),
-                        "policy", e.getReportedProvisionPolicy()))
+                .map(e -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("stage", e.getStage());
+                    m.put("reportedProvision", e.getReportedProvision());
+                    m.put("policy", e.getReportedProvisionPolicy());
+                    m.put("currency", exp.getCurrency());
+                    return m;
+                })
                 .orElse(Map.of("stage", "—"));
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -124,39 +133,72 @@ public class CustomerPortfolio360Service {
 
     @Transactional(readOnly = true)
     public Map<String, Object> portfolio360(String filterRm) {
+        return portfolio360(filterRm, null);
+    }
+
+    /**
+     * The book-level 360. EAD and RWA are kept per currency first ({@code eadByCurrency}, {@code rwaByCurrency},
+     * and each EAD breakdown as {@code by<Dim>Currency}: bucket → currency → EAD, unconverted). {@code totalEad},
+     * {@code totalRwa} and the legacy {@code byInternalRating} / {@code bySegment} / {@code byJurisdiction} /
+     * {@code byVintageYear} maps are each ONE figure in {@code totalsCurrency} under {@link BookMoney}'s rule
+     * (the book's own currency, else the reporting currency at limit-service's governed FX, else null with a
+     * warning). They used to add INR, AED and USD amounts as one unit. {@code byStatus} is a count.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> portfolio360(String filterRm, String requestedReportingCurrency) {
+        String reporting = currencies.reporting(requestedReportingCurrency);
         List<ExposureRecord> all = exposures.findAll();
         if (filterRm != null && !filterRm.isBlank()) {
             // RM tagging lives in counterparty-service; for now this is a passthrough seam.
         }
-        Map<String, Double> bySegment = new TreeMap<>();
-        Map<String, Double> byGrade = new TreeMap<>();
-        Map<String, Double> byJurisdiction = new TreeMap<>();
+        Map<String, Long> countByCcy = new TreeMap<>();
+        Map<String, Double> eadByCcy = new TreeMap<>();
+        Map<String, Double> rwaByCcy = new TreeMap<>();
+        BookMoney.Buckets bySegment = new BookMoney.Buckets();
+        BookMoney.Buckets byGrade = new BookMoney.Buckets();
+        BookMoney.Buckets byJurisdiction = new BookMoney.Buckets();
+        BookMoney.Buckets byVintageYear = new BookMoney.Buckets();
         Map<String, Long> byStatus = new TreeMap<>();
-        Map<String, Double> byVintageYear = new TreeMap<>();
         for (ExposureRecord e : all) {
-            bySegment.merge(safe(e.getSegment()), e.getEad(), Double::sum);
-            byGrade.merge(safe(e.getFinalGrade()), e.getEad(), Double::sum);
-            byJurisdiction.merge(safe(e.getJurisdiction()), e.getEad(), Double::sum);
+            String ccy = BookMoney.ccyOf(e);
+            countByCcy.merge(ccy, 1L, Long::sum);
+            eadByCcy.merge(ccy, e.getEad(), Double::sum);
+            rwaByCcy.merge(ccy, e.getRwa(), Double::sum);
+            bySegment.add(safe(e.getSegment()), ccy, e.getEad());
+            byGrade.add(safe(e.getFinalGrade()), ccy, e.getEad());
+            byJurisdiction.add(safe(e.getJurisdiction()), ccy, e.getEad());
             byStatus.merge(safe(e.getStatus()), 1L, Long::sum);
             if (e.getCreatedAt() != null) {
                 String year = String.valueOf(e.getCreatedAt().atZone(java.time.ZoneOffset.UTC).getYear());
-                byVintageYear.merge(year, e.getEad(), Double::sum);
+                byVintageYear.add(year, ccy, e.getEad());
             }
         }
-        double totalEad = all.stream().mapToDouble(ExposureRecord::getEad).sum();
-        double totalRwa = all.stream().mapToDouble(ExposureRecord::getRwa).sum();
+        BookMoney.Basis basis = BookMoney.basis(countByCcy.keySet(), reporting, currencies.lazySnapshot());
         long openSigs = signals.findByStatusOrderByScoreDesc("OPEN").size();
 
-        return Map.of(
-                "exposureCount", all.size(),
-                "totalEad", round(totalEad),
-                "totalRwa", round(totalRwa),
-                "openSignals", openSigs,
-                "byInternalRating", byGrade,
-                "bySegment", bySegment,
-                "byJurisdiction", byJurisdiction,
-                "byStatus", byStatus,
-                "byVintageYear", byVintageYear);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("exposureCount", all.size());
+        out.put("totalEad", basis.total(eadByCcy));
+        out.put("totalRwa", basis.total(rwaByCcy));
+        out.put("openSignals", openSigs);
+        out.put("byInternalRating", byGrade.stated(basis));
+        out.put("bySegment", bySegment.stated(basis));
+        out.put("byJurisdiction", byJurisdiction.stated(basis));
+        out.put("byStatus", byStatus);
+        out.put("byVintageYear", byVintageYear.stated(basis));
+        out.put("reportingCurrency", reporting);
+        out.put("totalsCurrency", basis.totalsCurrency());
+        out.put("basis", basis.basis());
+        out.put("exposureCountByCurrency", countByCcy);
+        out.put("eadByCurrency", BookMoney.rounded(eadByCcy));
+        out.put("rwaByCurrency", BookMoney.rounded(rwaByCcy));
+        out.put("byInternalRatingCurrency", byGrade.raw());
+        out.put("bySegmentCurrency", bySegment.raw());
+        out.put("byJurisdictionCurrency", byJurisdiction.raw());
+        out.put("byVintageYearCurrency", byVintageYear.raw());
+        out.put("fxSnapshot", basis.evidence());
+        out.put("warnings", basis.warnings(countByCcy, "the Portfolio-360 totals"));
+        return out;
     }
 
     private String safe(String s) {

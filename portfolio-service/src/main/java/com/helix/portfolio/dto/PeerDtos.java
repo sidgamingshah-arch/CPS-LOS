@@ -20,11 +20,16 @@ public final class PeerDtos {
     /**
      * The peer-cohort benchmark for a subject deal/obligor: which comparable booked exposures it was
      * measured against (basis + size + grade mix) and, per metric, the cohort distribution + the
-     * subject's value and percentile position. Advisory — a statistical view over the real booked
+     * subject's value and percentile position. The EAD metric is in {@code eadCurrency} (the subject's currency,
+     * else the book reporting currency), each peer's EAD converted at limit-service's governed FX
+     * ({@code eadBasis}, {@code fxSnapshot}); a peer with no governed rate is left out of it ({@code warnings}).
+     * Advisory — a statistical view over the real booked
      * book; it never becomes an authoritative figure.
      */
     public record PeerBenchmarkView(String subjectRef, String basis, String segment, String sector,
                                     int cohortSize, List<GradeShare> gradeMix, List<MetricStat> metrics,
-                                    boolean advisory, String note) {
+                                    boolean advisory, String note,
+                                    String eadCurrency, String eadBasis, java.util.Map<String, Object> fxSnapshot,
+                                    List<String> warnings) {
     }
 }
