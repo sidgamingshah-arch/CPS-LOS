@@ -67,7 +67,7 @@ const LINE_COLS: Col<LineRow>[] = [
     value: (r) => r.amount ?? 0 },
   { key: "tenor", header: "Tenor", nowrap: true, render: (r) => (r.tenor != null ? `${r.tenor} months` : <span className="muted">not stated</span>), value: (r) => r.tenor ?? 0 },
   { key: "parent", header: "Sublimit of", nowrap: true, render: (r) => (r.parent ? <span className="ref">{r.parent}</span> : <span className="muted">main line</span>), value: (r) => r.parent ?? "" },
-  { key: "group", header: "Interchangeable group", render: (r) => (r.group ? <span className="ref">{r.group}</span> : <span className="muted">none</span>), value: (r) => r.group ?? "" },
+  { key: "group", header: "Group", title: "Interchangeable group: a pool of sublimits sharing one combined cap", render: (r) => (r.group ? <span className="ref">{r.group}</span> : <span className="muted">none</span>), value: (r) => r.group ?? "" },
 ];
 
 function RequestBody({ reference, deal, cs }: { reference: string; deal: any; cs: StageSummaryProps["cs"] }) {

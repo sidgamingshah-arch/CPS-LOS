@@ -94,7 +94,7 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
       <div className="stack" data-stage-summary="evidence">
         <StageLine stage="evidence" cs={cs} />
         <div className="hub-sections hub-two">
-          <Panel title="Documents and spread">
+          <Panel title="Documents and spread" className="hub-wide">
             <Facts id="evidence-spread" items={[
               ["Documents", docs ? String(docs.count) : f.documents.s === "failed" ? <NotStated why={`the deal's documents could not be read (${f.documents.error})`} /> : f.documents.s === "none" ? "0" : <Reading />],
               ["Spread", spreadValue],
@@ -106,7 +106,7 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
               <NavLink to="docintel" kind="chip">Doc Intelligence</NavLink>
             </div>
           </Panel>
-          <Panel title="Rating">
+          <Panel title="Rating" className="hub-wide">
             {sumErr ? <NotStated why={`the rating, capital and pricing summary could not be read (${sumErr})`} />
               : f.summary.s === "loading" ? <Reading />
               : !rating ? <span className="muted" data-fact-value="not-rated">Not rated yet.</span> : (

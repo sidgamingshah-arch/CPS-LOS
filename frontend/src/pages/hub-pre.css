@@ -13,7 +13,9 @@
 .hub-sections > * { min-width: 0; }
 .hub-wide { grid-column: 1 / -1; }
 
-/* Prose facts: values wrap instead of overflowing a narrow panel. */
+/* Prose facts: the label column never squeezes the value; values wrap instead of overflowing a panel. */
+.hub-facts .kv { grid-template-columns: fit-content(40%) minmax(0, 1fr); }
+.hub-facts .kv .k { overflow-wrap: anywhere; min-width: 0; }
 .hub-facts .kv .v { overflow-wrap: anywhere; min-width: 0; }
 .hub-ns { font-weight: 600; color: var(--muted); }
 

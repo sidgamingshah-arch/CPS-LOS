@@ -45,21 +45,30 @@ const outcomeText = (o: unknown) => (str(o) ? outcomeLabel(String(o)) : "");
 
 type CovRow = { id: number; row: any; added: ReturnType<typeof addedAfterSanction>; changed: ReturnType<typeof changedAfterSanction> };
 const COV_COLS: Col<CovRow>[] = [
-  { key: "covenant", header: "Covenant", render: (c) => <span>{human(c.row.metric) || "metric not stated"}<span className="small muted"> · {human(c.row.covenantType) || "type not stated"}</span></span>,
-    value: (c) => String(c.row.metric ?? "") },
-  { key: "test", header: "Test", nowrap: true, render: (c) => <span className="mono">{str(c.row.operator) ?? "?"} {c.row.threshold ?? "?"}</span>, value: (c) => Number(c.row.threshold ?? 0) },
-  { key: "frequency", header: "Frequency", render: (c) => (c.row.testFrequency ? human(c.row.testFrequency) : <span className="muted">not stated</span>), value: (c) => String(c.row.testFrequency ?? "") },
-  { key: "since", header: "Since the sanction", render: (c) => (c.added ? <AddedAfterSanctionChip a={c.added} /> : c.changed ? <ChangedAfterSanctionChip a={c.changed} />
+  { key: "covenant", header: "Covenant", render: (c) => (
+    <span className="stack">
+      <span>{human(c.row.metric) || "metric not stated"} <span className="mono">{str(c.row.operator) ?? "?"} {c.row.threshold ?? "?"}</span></span>
+      <span className="small muted">{human(c.row.covenantType) || "type not stated"} · {c.row.testFrequency ? human(c.row.testFrequency) : "frequency not stated"}</span>
+    </span>
+  ), value: (c) => String(c.row.metric ?? "") },
+  { key: "since", header: "Since the sanction", render: (c) => (c.added ? <AddedAfterSanctionChip a={c.added} showDate={false} /> : c.changed ? <ChangedAfterSanctionChip a={c.changed} />
     : <span className="muted small">as of record</span>), value: (c) => (c.added ? "ADDED" : c.changed ? "CHANGED" : "") },
 ];
 
 type VoteRow = any;
 const VOTE_COLS: Col<VoteRow>[] = [
-  { key: "voter", header: "Voter", nowrap: true, render: (v) => <span className="ref">{v.voter ?? "not stated"}</span> },
-  { key: "voterRole", header: "Role", render: (v) => (v.voterRole ? human(v.voterRole) : <span className="muted">not stated</span>) },
-  { key: "voteOutcome", header: "Vote", render: (v) => (v.voteOutcome ? <StatusChip status={v.voteOutcome} label={outcomeText(v.voteOutcome).toUpperCase()} /> : <span className="muted">not stated</span>) },
-  { key: "dissent", header: "Dissent", render: (v) => (v.dissent === true ? "yes" : v.dissent === false ? "no" : <span className="muted">not stated</span>) },
-  { key: "castAt", header: "Cast", nowrap: true, render: (v) => (v.castAt ? fmt.dateTime(v.castAt) : <span className="muted">not stated</span>) },
+  { key: "voter", header: "Voter", render: (v) => (
+    <span className="stack">
+      <span className="ref">{v.voter ?? "not stated"}</span>
+      <span className="small muted">{v.voterRole ? human(v.voterRole) : "role not stated"}</span>
+    </span>
+  ), value: (v) => String(v.voter ?? "") },
+  { key: "voteOutcome", header: "Vote", render: (v) => (
+    <span className="stack">
+      {v.voteOutcome ? <StatusChip status={v.voteOutcome} label={outcomeText(v.voteOutcome).toUpperCase()} /> : <span className="muted">not stated</span>}
+      <span className="small muted">{v.castAt ? fmt.dateTime(v.castAt) : "cast time not stated"}{v.dissent === true ? " · dissent" : v.dissent === false ? " · no dissent" : ""}</span>
+    </span>
+  ), value: (v) => String(v.voteOutcome ?? "") },
 ];
 
 /** The decision mode as recorded; a legacy row with none reads LEGACY · SINGLE SIGNATORY unless it was a committee round. */

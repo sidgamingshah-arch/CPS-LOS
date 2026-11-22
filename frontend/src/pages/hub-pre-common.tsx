@@ -18,7 +18,7 @@ import { caseKey, maybe, useBump, useRead, type CaseFigure, type CaseRead } from
 import { STAGE_LABELS, STAGE_TONE, type Fact } from "../case-rules";
 import type { CaseStateResult } from "../case-state";
 import type { StageKey } from "../screens";
-import { KeyValue, StatusChip } from "../ui";
+import { InfoDot, KeyValue, StatusChip } from "../ui";
 
 /** A fact's value, or null (none yet / failed / loading / skipped). */
 export const okv = <T,>(f: Fact<T> | undefined): T | null => (f && f.s === "ok" ? f.v : null);
@@ -76,7 +76,7 @@ export function StageLine({ stage, cs }: { stage: StageKey; cs: CaseStateResult 
     <div className="hub-stage-line" data-stage-line={stage} data-status={s.status}>
       {/* tone override: the stage status tone is the case rules' (STAGE_TONE), not the label word's */}
       <StatusChip status={s.status} tone={STAGE_TONE[s.status]} label={s.label} title={`${STAGE_LABELS[stage]}: ${s.detail}`} />
-      <span className="small">{s.code ? <b>{s.code}: </b> : null}{s.detail}</span>
+      <span className="small">{s.code && !s.detail.includes(s.code) ? <b>{s.code}: </b> : null}{s.detail}</span>
     </div>
   );
 }
@@ -104,10 +104,12 @@ export function FigureText({ f }: { f: CaseFigure }) {
       </span>
     );
   }
+  // The basis is prose: it sits behind one InfoDot (title on desktop, tap on a phone), as the case cards do.
   return (
-    <span className="stack">
-      <span><b className="num">{fmt.money(f.amount, f.currency)}</b>{f.alt ? <span className="muted"> · {fmt.money(f.alt.amount, f.alt.currency)} in the deal currency</span> : null}</span>
-      <span className="hub-note">{f.basis}</span>
+    <span className="row gap-6" data-figure-source={f.source}>
+      <b className="num">{fmt.money(f.amount, f.currency)}</b>
+      {f.alt ? <span className="muted">{fmt.money(f.alt.amount, f.alt.currency)} in the deal currency</span> : null}
+      <InfoDot title="Basis" text={f.basis} align="right" />
     </span>
   );
 }
