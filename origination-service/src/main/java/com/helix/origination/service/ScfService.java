@@ -169,7 +169,7 @@ public class ScfService {
         List<String> reasons = new ArrayList<>();
         if (!allowed.isEmpty() && !allowed.contains(p.getProgramType())) {
             reasons.add("Programme type %s is not eligible per SCF_ELIGIBILITY (allowed: %s)"
-                    .formatted(p.getProgramType(), allowed));
+                    .formatted(p.getProgramType(), HumanText.list(allowed)));
         }
         if (requested < min) {
             reasons.add("Requested %.0f is below the minimum spoke amount %.0f".formatted(requested, min));

@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.web.HumanText;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.audit.AuditService;
@@ -521,7 +522,7 @@ public class FinExtractService {
             Set<?> labels = (Set<?>) meta.get("moduleLabels");
             if (labels.size() > 1) {
                 warnings.add(("The module labelled figures of one period (%s) as %s; they are grouped by the period "
-                        + "end the module stated, not by its labels.").formatted(meta.get("periodKey"), labels));
+                        + "end the module stated, not by its labels.").formatted(meta.get("periodKey"), HumanText.list(labels)));
             }
             p.put("moduleLabels", new ArrayList<>(labels));
             p.put("periodDisplays", new ArrayList<>((Set<?>) meta.get("periodDisplays")));

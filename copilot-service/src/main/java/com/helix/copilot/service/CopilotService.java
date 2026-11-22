@@ -4,6 +4,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
+import com.helix.copilot.client.BookCurrencyReads;
 import com.helix.copilot.client.CopilotUpstreamClient;
 import com.helix.copilot.dto.Dtos.AskRequest;
 import com.helix.copilot.dto.Dtos.Citation;
@@ -48,14 +49,16 @@ public class CopilotService {
     }
 
     private final CopilotUpstreamClient up;
+    private final BookCurrencyReads books;
     private final AuditService audit;
     private final com.helix.common.governance.AiGovernanceClient governance;
     private final LlmClient llm;
 
-    public CopilotService(CopilotUpstreamClient up, AuditService audit,
+    public CopilotService(CopilotUpstreamClient up, BookCurrencyReads books, AuditService audit,
                           com.helix.common.governance.AiGovernanceClient governance,
                           LlmClient llm) {
         this.up = up;
+        this.books = books;
         this.audit = audit;
         this.governance = governance;
         this.llm = llm;
@@ -329,28 +332,48 @@ public class CopilotService {
         if (ref != null) {
             Map<String, Object> e = up.ecl(ref);
             if (e != null) {
-                return Composed.of(("%s: stage %s, ECL %s, IRAC %s, reported %s (%s).").formatted(ref, str(e, "stage"),
-                        money(dbl(e, "ecl")), money(dbl(e, "iracProvision")), money(dbl(e, "reportedProvision")),
-                        str(e, "reportedProvisionPolicy")), true,
-                        List.of(new Citation("portfolio-service", "/api/portfolio/exposures/" + ref + "/ecl/latest", "stage,reportedProvision")));
+                // EclResult names no currency: the exposure's own currency is read beside it, so an AED
+                // deal's provision never reads in rupees.
+                String ccy = books.currencyOf(ref);
+                return Composed.of(("%s: stage %s, ECL %s, IRAC %s, reported %s (%s)%s.").formatted(ref,
+                        str(e, "stage"), money(ccy, dbl(e, "ecl")), money(ccy, dbl(e, "iracProvision")),
+                        money(ccy, dbl(e, "reportedProvision")), str(e, "reportedProvisionPolicy"),
+                        ccy == null ? "; amounts in the deal currency, which could not be read" : ""), true,
+                        List.of(new Citation("portfolio-service", "/api/portfolio/exposures/" + ref + "/ecl/latest", "stage,reportedProvision"),
+                                new Citation("portfolio-service", "/api/portfolio/exposures/" + ref, "currency")));
             }
         }
         if (book == null) return Composed.of("Couldn't retrieve portfolio provisioning.", false, List.of());
-        return Composed.of("Book provision %s across %s exposures; staging: %s.".formatted(
-                money(dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
-                stagingSentence(sub(book, "byStage"), sub(book, "provisionByStage"))),
-                true, List.of(new Citation("portfolio-service", "/api/portfolio/summary",
-                        "totalReportedProvision,byStage,provisionByStage")));
+        BookCurrencies mix = BookCurrencies.of(books.exposuresOrNull(), book);
+        Map<String, Object> byStage = sub(book, "byStage");
+        Map<String, Object> provisionByStage = sub(book, "provisionByStage");
+        String text;
+        if (mix.single() != null) {
+            text = "Book provision %s across %s exposures (all %s); staging: %s.".formatted(
+                    money(mix.single(), dbl(book, "totalReportedProvision")), num(dbl(book, "exposureCount")),
+                    mix.single(), stagingSentence(byStage, provisionByStage, mix));
+        } else {
+            text = ("Book provision is not quoted as one figure: %s, and portfolio-service adds their provisions "
+                    + "without FX conversion. Staging: %s.").formatted(mix.describe(num(dbl(book, "exposureCount"))),
+                    stagingSentence(byStage, provisionByStage, mix));
+        }
+        return Composed.of(text, true, List.of(
+                new Citation("portfolio-service", "/api/portfolio/summary",
+                        "exposureCount,totalReportedProvision,byStage,provisionByStage"),
+                new Citation("portfolio-service", "/api/portfolio/exposures", "currency,stage")));
     }
 
     /**
-     * The book's staging for a human reader: {@code "Stage 1 141 exposures, ₹83.66 Cr · Stage 2 9 exposures,
-     * ₹9.66 Cr · Stage 3 6 exposures, ₹157.33 Cr"}. {@code byStage} is the portfolio summary's exposure COUNT
-     * per stage and {@code provisionByStage} its reported provision per stage; both are quoted verbatim. The
-     * answer used to hand the count map itself to the formatter, which printed Java's
-     * {@code {STAGE_1=141, ...}}. A stage present in only one of the two maps is still shown.
+     * The book's staging for a human reader: {@code "Stage 1 141 exposures (INR 124, AED 15, USD 2) · Stage 3 6
+     * exposures, ₹157.33 Cr (all INR)"}. {@code byStage} is the portfolio summary's exposure COUNT per stage,
+     * quoted verbatim; {@code provisionByStage} its reported provision per stage, which portfolio-service sums
+     * WITHOUT FX conversion — so a stage's amount is quoted (in that currency) only when every exposure in the
+     * stage is in one currency, and a stage that mixes currencies shows its count per currency instead. The
+     * answer used to quote every stage's mixed sum as rupees ({@code "Stage 1 …, ₹83.66 Cr"}), and before
+     * that handed the count map itself to the formatter ({@code {STAGE_1=141, ...}}).
      */
-    private String stagingSentence(Map<String, Object> countByStage, Map<String, Object> provisionByStage) {
+    private String stagingSentence(Map<String, Object> countByStage, Map<String, Object> provisionByStage,
+                                   BookCurrencies mix) {
         java.util.LinkedHashSet<String> stages = new java.util.LinkedHashSet<>();
         if (countByStage != null) stages.addAll(countByStage.keySet());
         if (provisionByStage != null) stages.addAll(provisionByStage.keySet());
@@ -362,13 +385,89 @@ public class CopilotService {
             if (n instanceof Number c) {
                 p.append(' ').append(num(c.doubleValue())).append(c.doubleValue() == 1 ? " exposure" : " exposures");
             }
+            String only = mix.singleIn(stage);
             Object v = provisionByStage == null ? null : provisionByStage.get(stage);
-            if (v instanceof Number amt) {
-                p.append(n instanceof Number ? ", " : " ").append(money(amt.doubleValue()));
+            Map<String, Long> inStage = mix.known() ? mix.byStage().get(stage) : null;
+            if (only != null && v instanceof Number amt) {
+                p.append(n instanceof Number ? ", " : " ").append(money(only, amt.doubleValue()));
+                if (mix.single() == null) p.append(" (all ").append(only).append(')');
+            } else if (inStage != null && inStage.size() > 1) {
+                p.append(" (").append(counts(inStage)).append(')');
             }
             parts.add(p.toString());
         }
         return String.join(" · ", parts);
+    }
+
+    /** {@code "INR 124, AED 15, USD 2"} — most exposures first, then by code. */
+    private static String counts(Map<String, Long> byCurrency) {
+        return byCurrency.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .map(en -> en.getKey() + " " + en.getValue())
+                .collect(Collectors.joining(", "));
+    }
+
+    /**
+     * The currency composition of the book, from portfolio-service's exposure list: currency → count, and per
+     * computed stage, currency → count. {@code known} is false when the list could not be read, an exposure
+     * states no currency or stage, or the list does not match the summary's own counts (the two are read at
+     * different moments) — then no amount is attributed to a single currency.
+     */
+    private record BookCurrencies(boolean known, Map<String, Long> byCurrency, Map<String, Map<String, Long>> byStage) {
+
+        static BookCurrencies of(List<Map<String, Object>> exposures, Map<String, Object> summary) {
+            Map<String, Long> byCcy = new java.util.TreeMap<>();
+            Map<String, Map<String, Long>> byStage = new java.util.TreeMap<>();
+            if (exposures == null) return new BookCurrencies(false, byCcy, byStage);
+            boolean known = true;
+            for (Map<String, Object> e : exposures) {
+                Object c = e.get("currency");
+                Object st = e.get("stage");
+                if (c == null || String.valueOf(c).isBlank() || st == null) {
+                    known = false;
+                    continue;
+                }
+                String ccy = String.valueOf(c).trim().toUpperCase(Locale.ROOT);
+                byCcy.merge(ccy, 1L, Long::sum);
+                byStage.computeIfAbsent(String.valueOf(st), k -> new java.util.TreeMap<>()).merge(ccy, 1L, Long::sum);
+            }
+            Object total = summary == null ? null : summary.get("exposureCount");
+            if (!(total instanceof Number t) || t.longValue() != exposures.size()) known = false;
+            Object stages = summary == null ? null : summary.get("byStage");
+            if (stages instanceof Map<?, ?> m) {
+                for (Map.Entry<?, ?> en : m.entrySet()) {
+                    Map<String, Long> inStage = byStage.get(String.valueOf(en.getKey()));
+                    long listed = inStage == null ? 0 : inStage.values().stream().mapToLong(Long::longValue).sum();
+                    if (!(en.getValue() instanceof Number n) || n.longValue() != listed) known = false;
+                }
+            }
+            return new BookCurrencies(known, byCcy, byStage);
+        }
+
+        /** The book's one currency, or null when it holds several (or its composition is unknown). */
+        String single() {
+            return known && byCurrency.size() == 1 ? byCurrency.keySet().iterator().next() : null;
+        }
+
+        /** The one currency every exposure of {@code stage} is in, or null. */
+        String singleIn(String stage) {
+            Map<String, Long> m = known ? byStage.get(stage) : null;
+            return m != null && m.size() == 1 ? m.keySet().iterator().next() : null;
+        }
+
+        /** {@code "the 156 exposures are in INR (137), AED (17) and USD (2)"} — or why the mix is unknown. */
+        String describe(String exposureCount) {
+            if (!known || byCurrency.isEmpty()) {
+                return "the currency of each of the " + exposureCount + " exposures could not be read from the "
+                        + "exposure list";
+            }
+            List<String> parts = byCurrency.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .map(en -> en.getKey() + " (" + en.getValue() + ")").toList();
+            String joined = parts.size() == 1 ? parts.get(0)
+                    : String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.get(parts.size() - 1);
+            return "the " + exposureCount + " exposures are in " + joined;
+        }
     }
 
     /** {@code STAGE_1} → {@code Stage 1}; any other stage code is humanised the same way. */
@@ -391,9 +490,16 @@ public class CopilotService {
         Map<String, Object> s = up.portfolioSummary();
         Map<String, Object> conc = up.concentration("IN-RBI");
         if (s == null) return Composed.of("Couldn't retrieve the portfolio summary.", false, List.of());
-        String text = "Book: %s exposures, total EAD %s, RWA %s, provision %s.".formatted(
-                num(dbl(s, "exposureCount")), money(dbl(s, "totalEad")), money(dbl(s, "totalRwa")),
-                money(dbl(s, "totalReportedProvision")));
+        // The summary's EAD / RWA / provision totals add every deal currency without FX conversion: they are
+        // quoted only for a single-currency book, in that currency.
+        BookCurrencies mix = BookCurrencies.of(books.exposuresOrNull(), s);
+        String text = mix.single() != null
+                ? "Book: %s exposures (all %s), total EAD %s, RWA %s, provision %s.".formatted(
+                        num(dbl(s, "exposureCount")), mix.single(), money(mix.single(), dbl(s, "totalEad")),
+                        money(mix.single(), dbl(s, "totalRwa")), money(mix.single(), dbl(s, "totalReportedProvision")))
+                : ("Book: %s exposures. EAD, RWA and provision are not quoted as one figure each: %s, and "
+                        + "portfolio-service adds them without FX conversion.").formatted(
+                        num(dbl(s, "exposureCount")), mix.describe(num(dbl(s, "exposureCount"))));
         if (conc != null) {
             List<?> breaches = (List<?>) conc.get("breaches");
             text += breaches != null && !breaches.isEmpty()
@@ -402,6 +508,7 @@ public class CopilotService {
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary", "totalEad,totalRwa,totalReportedProvision"),
+                new Citation("portfolio-service", "/api/portfolio/exposures", "currency"),
                 new Citation("portfolio-service", "/api/portfolio/concentration", "breaches")));
     }
 
@@ -939,6 +1046,22 @@ public class CopilotService {
         if (abs >= 1e7) return sign + "₹" + trim(abs / 1e7) + " Cr";
         if (abs >= 1e5) return sign + "₹" + trim(abs / 1e5) + " L";
         return sign + "₹" + String.format(Locale.UK, "%,.0f", abs);
+    }
+
+    /**
+     * An amount in a named currency: INR in the rupee form above ({@code ₹83.66 Cr}); any other currency by
+     * its ISO code on the international scale ({@code AED 1.2 Mn}, {@code USD 3.4 bn}) — never a rupee symbol
+     * on a non-INR amount. A null currency is the plain grouped number, with no symbol.
+     */
+    private String money(String ccy, Double v) {
+        if (v == null) return "—";
+        if (ccy != null && "INR".equalsIgnoreCase(ccy.trim())) return money(v);
+        double abs = Math.abs(v);
+        String sign = v < 0 ? "-" : "";
+        String amount = abs >= 1e9 ? trim(abs / 1e9) + " bn"
+                : abs >= 1e6 ? trim(abs / 1e6) + " Mn"
+                : String.format(Locale.UK, "%,.0f", abs);
+        return ccy == null || ccy.isBlank() ? sign + amount : sign + ccy.trim().toUpperCase(Locale.ROOT) + " " + amount;
     }
 
     /** Group with up to two decimals, dropping trailing zeros ("26,084.60" -> "26,084.6"). */

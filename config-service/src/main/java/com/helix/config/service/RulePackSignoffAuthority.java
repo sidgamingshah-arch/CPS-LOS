@@ -3,6 +3,7 @@ package com.helix.config.service;
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.security.AuthContext;
+import com.helix.common.web.HumanText;
 import com.helix.config.entity.MasterRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,7 +114,7 @@ public class RulePackSignoffAuthority {
         Set<String> permitted = allowedRolesFor(action);
         if (roles.stream().anyMatch(permitted::contains)) return Optional.empty();
         return Optional.of("Actor '" + actor + "' does not hold a role permitted to perform " + action.key()
-                + " (needs one of " + permitted + ", has " + roles + ") — see the ACTOR_ROLE master (for rule-pack "
+                + " (needs one of " + HumanText.sorted(permitted) + "; has " + HumanText.sorted(roles) + ") — see the ACTOR_ROLE master (for rule-pack "
                 + "sign-off the permitted roles are the ProtectedAction catalogue's; an ACTION_ROLE override is not "
                 + "honoured)");
     }

@@ -15,10 +15,16 @@ toString in front of a user; this suite holds each one shut:
      export and an obligor approval are produced here and their summaries asserted exactly; then the
      recent window of every service's /api/audit is scanned for toString artifacts and embedded JSON.
      Registered late in run_regression.py so the earlier suites have filled that window.
-  C. COPILOT. The book-provision answer handed the byStage map to the formatter ("{STAGE_1=141, …}").
+  C. COPILOT. The book-provision answer handed the byStage map to the formatter ("{STAGE_1=141, …}"),
+     then quoted portfolio-service's per-stage and book provision as rupees although portfolio sums INR,
+     AED and USD provisions without FX ('Book provision ₹250.65 Cr …; Stage 1 141 exposures, ₹83.66 Cr').
+     Asserted against portfolio's own exposure list: a mixed-currency total or stage is never quoted as one
+     figure (its count per currency is, equal to the list's), a single-currency stage is quoted in its own
+     currency, and an AED deal's ECL answer carries no '₹'.
   D. REFUSAL MESSAGES. AiCamClient / FinExtractClient put the module's whole body in the error, and
      UpstreamClient appended RestClientResponseException.getMessage(), which Spring builds with the
-     upstream's JSON body inside. The shared stack's base URLs are Spring properties (changing one
+     upstream's JSON body inside. An upstream's plain 404 is a 404 'origination-service has no application
+     HLX-…' (it was 502 'origination-service unavailable: 404 Not Found — …'); a 5xx stays 502. The shared stack's base URLs are Spring properties (changing one
      means a restart), so the CLIENT CLASSES THEMSELVES are exercised instead: the built service jars
      are unpacked to a temp dir and a small Java harness constructs AiCamClient, FinExtractClient and
      UpstreamClient against a private stub HTTP server on an OS-assigned free port that answers with
@@ -37,10 +43,18 @@ toString in front of a user; this suite holds each one shut:
      template resolve (a config 404 now names the deal's selector), the rating-modifier structure read,
      Auto-scoring's answers request in FastAPI's validation shape, the workflow engine's spread-maker
      read, the decision approval gate on an HTML 403, the ICR expiry refusal, and HumanText itself.
+  G. ROLE / GRADE / VALUE LISTS, live where a read reaches them, else built jars. The Rule Packs sign-off
+     readiness reasons ('needs one of [POLICY_APPROVER], has [RM]'), a refused RATING_PD_MAP draft ('missing
+     grade(s) [CC] — … ladder [AAA, …]'), the DOA_MATRIX dry-run ('not an Authorities value [ANALYST, …]'),
+     an unknown application through decision (404, not 502); then the governance-control approval refusal,
+     the PD source / grade-map problems, the CP config overlap, a template's formula cycle, the external
+     rating scope and a rating-modifier coverage rung through their own classes; and source guards on the
+     sweep sites no read or harness reaches.
 
-Every assertion fails on the code before its change. The java harnesses need the built jars
-(decision-, origination-, counterparty-, risk-, workflow-service) — `mvn -DskipTests clean package`
-first (helix-common changed).
+Every assertion fails on the code before its change (C's two NOTE lines say when the live book holds a single
+currency, so the live mixed-currency checks cannot run; the copilot harness in G5 asserts them regardless).
+The java harnesses need the built jars (config-, copilot-, decision-, origination-, counterparty-, risk-,
+workflow-service) — `mvn -DskipTests clean package` first (helix-common changed).
 HELIX_HRT_JAR_ROOT points the harness at another checkout's jars; HELIX_HRT_SINCE (ISO-8601) bounds the
 audit scan (default: the last 4 hours).
 """
@@ -305,6 +319,90 @@ if by_stage:
           f"{label} {int(n) if float(n).is_integer() else n} exposure" in text, text)
 
 
+# C2. No cross-currency sum, no rupee on a non-INR amount. portfolio-service's summary adds every exposure's
+# provision WITHOUT FX conversion and names no currency; the answer quoted it as rupees ('Book provision
+# ₹250.65 Cr …; Stage 1 141 exposures, ₹83.66 Cr') over INR, AED and USD exposures. The currency mix is read
+# here from portfolio's OWN exposure list (currency + computed stage), as the copilot now reads it.
+st, exl = call("GET", "/portfolio/api/portfolio/exposures", actor=None)
+exl = exl if st == 200 and isinstance(exl, list) else []
+by_ccy, by_stage_ccy = {}, {}
+for e in exl:
+    c, sg = (e.get("currency") or "").strip().upper(), e.get("stage")
+    if c and sg:
+        by_ccy[c] = by_ccy.get(c, 0) + 1
+        by_stage_ccy.setdefault(sg, {})
+        by_stage_ccy[sg][c] = by_stage_ccy[sg].get(c, 0) + 1
+consistent = (bool(exl) and len(exl) == (book or {}).get("exposureCount")
+              and all(sum(by_stage_ccy.get(k, {}).values()) == v for k, v in by_stage.items()))
+
+
+def stage_label(code):
+    return code.replace("_", " ").capitalize()
+
+
+def ccy_counts(mix):
+    return ", ".join(f"{c} {n}" for c, n in sorted(mix.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+segments = {}
+if "Staging: " in text or "staging: " in text:
+    staging = re.split(r"[Ss]taging: ", text, maxsplit=1)[1].rstrip(".")
+    for seg in staging.split(" · "):
+        for k in by_stage:
+            if seg.startswith(stage_label(k) + " "):
+                segments[k] = seg
+if len(by_ccy) > 1 and consistent:
+    check("a mixed-currency book's provision is not quoted as one figure (no 'Book provision ₹…' sum)",
+          text.startswith("Book provision is not quoted as one figure") and not re.search(r"Book provision [₹$]", text),
+          text)
+    check("  ...and names the book's currencies with the exposure count of each, as portfolio's list holds them",
+          all(f"{c} ({n})" in text for c, n in by_ccy.items()) and "without FX conversion" in text, f"{by_ccy} {text}")
+    for k, mix in sorted(by_stage_ccy.items()):
+        seg = segments.get(k, "")
+        if len(mix) > 1:
+            check(f"  ...{stage_label(k)} mixes {', '.join(sorted(mix))}: its count per currency equals the list's "
+                  f"({ccy_counts(mix)}) and no amount is quoted for it",
+                  seg == f"{stage_label(k)} {by_stage[k]} exposure{'s' if by_stage[k] != 1 else ''} ({ccy_counts(mix)})",
+                  f"{seg!r} in {text}")
+        else:
+            only = next(iter(mix))
+            sym_ok = ("₹" in seg) if only == "INR" else (f", {only} " in seg and "₹" not in seg)
+            check(f"  ...{stage_label(k)} is all {only}: its amount is quoted in {only} and says so",
+                  sym_ok and seg.endswith(f"(all {only})"), f"{seg!r} in {text}")
+    st, pa = call("POST", "/copilot/api/copilot/ask", {"question": "Give me the portfolio book summary"},
+                  actor="portfolio.manager")
+    ptxt = (pa or {}).get("answer") or "" if st == 200 else ""
+    check("the book-summary answer quotes no cross-currency EAD / RWA / provision total either",
+          (pa or {}).get("intent") == "PORTFOLIO" and "total EAD" not in ptxt
+          and "EAD, RWA and provision are not quoted as one figure each" in ptxt, ptxt[:300])
+else:
+    print(f"  NOTE  the book holds {sorted(by_ccy) or 'no readable'} currencies "
+          f"({'consistent' if consistent else 'list and summary differ'}): the mixed-currency checks need a book "
+          "with more than one currency")
+    if len(by_ccy) == 1 and consistent:
+        only = next(iter(by_ccy))
+        check(f"a single-currency ({only}) book's provision is quoted in {only}",
+              text.startswith("Book provision ") and f"(all {only})" in text
+              and (("₹" in text) if only == "INR" else ("₹" not in text)), text)
+
+# A deal's ECL in a non-INR currency: the answer read 'ECL ₹1.88 L' for an AED exposure.
+probe = None
+for e in [x for x in exl if (x.get("currency") or "INR").strip().upper() not in ("", "INR")][:25]:
+    st, el = call("GET", f"/portfolio/api/portfolio/exposures/{e['applicationReference']}/ecl/latest", actor=None)
+    if st == 200 and isinstance(el, dict):
+        probe = (e["applicationReference"], e["currency"].strip().upper())
+        break
+if probe:
+    st, da = call("POST", "/copilot/api/copilot/ask", {"question": "What is the ECL provision?",
+                                                       "reference": probe[0]}, actor="portfolio.manager")
+    dtxt = (da or {}).get("answer") or "" if st == 200 else ""
+    check(f"a {probe[1]} deal's ECL answer ({probe[0]}) quotes its amounts in {probe[1]}, never with '₹'",
+          (da or {}).get("intent") == "ECL" and "₹" not in dtxt and f"ECL {probe[1]} " in dtxt
+          and f"reported {probe[1]} " in dtxt, dtxt)
+else:
+    print("  NOTE  no non-INR exposure with a computed ECL on the book: the per-deal currency check needs one")
+
+
 # ===================================================================== D. refusal messages
 print("\n== D. Refusal messages quote the upstream's own message, never its body ==")
 
@@ -330,6 +428,10 @@ class Stub(http.server.BaseHTTPRequestHandler):
             code, ctype, body = 422, "application/json", json.dumps(FX_BODY).encode()
         elif p.startswith("/cps/"):
             code, ctype, body = 404, "application/json", json.dumps(CPS_BODY).encode()
+        elif p.startswith("/cps5/"):
+            code, ctype, body = 500, "application/json", json.dumps(
+                {"timestamp": "2026-11-21T00:00:00Z", "status": 500, "error": "Internal Server Error",
+                 "message": "Ledger store unavailable", "details": None}).encode()
         else:
             code, ctype, body = 418, "application/json", json.dumps(FASTAPI_BODY).encode()
         n = int(self.headers.get("Content-Length") or 0)
@@ -369,6 +471,9 @@ public class DecisionRefusals {
         UpstreamClient up = new UpstreamClient(base + "/cps", base + "/cps", base + "/cps", base + "/cps", null);
         try { up.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_404\tNO_ERROR\t"); }
         catch (Throwable t) { out("cps_404", t); }
+        UpstreamClient five = new UpstreamClient(base + "/cps5", base + "/cps5", base + "/cps5", base + "/cps5", null);
+        try { five.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_500\tNO_ERROR\t"); }
+        catch (Throwable t) { out("cps_500", t); }
         UpstreamClient down = new UpstreamClient(dead, dead, dead, dead, null);
         try { down.creditInputs("HLX-STUB-1"); System.out.println("RESULT\tcps_down\tNO_ERROR\t"); }
         catch (Throwable t) { out("cps_down", t); }
@@ -459,7 +564,7 @@ try:
     if djar.exists():
         dcp = unpack(djar, f"{work}/decision")
         res, log, rc = run_harness(dcp, work, "DecisionRefusals", HARNESS_DECISION, [base, dead])
-        check("the decision harness ran", {"aicam_422", "aicam_html", "cps_404", "cps_down"} <= set(res),
+        check("the decision harness ran", {"aicam_422", "aicam_html", "cps_404", "cps_500", "cps_down"} <= set(res),
               f"rc={rc} {log[-600:]}")
         stc, m = res.get("aicam_422", ("", ""))
         check("AI CAM 422 passes through as 422", stc == "422", stc)
@@ -476,11 +581,15 @@ try:
               stc == "502" and "AI CAM refused to read run r1 (503 Service Unavailable)" in m and "<" not in m,
               f"{stc} {m}")
         stc, m = res.get("cps_404", ("", ""))
-        check("a CPS upstream's 404 reads 'origination-service unavailable: 404 Not Found — <its message>'",
-              stc == "502" and "origination-service unavailable: 404 Not Found — Application HLX-STUB-1 not found" in m,
-              f"{stc} {m}")
+        check("a reachable CPS upstream's plain 404 is a 404 'origination-service has no application HLX-STUB-1'"
+              " (not 'unavailable' / 502; its message only restates that, so it is not repeated)",
+              stc == "404" and m == "origination-service has no application HLX-STUB-1", f"{stc} {m}")
         check("  ...with no ApiError JSON, timestamp or request URL in it",
               clean(m) and "timestamp" not in m and "http://" not in m, m)
+        stc, m = res.get("cps_500", ("", ""))
+        check("a CPS upstream's 5xx stays 502 'origination-service unavailable: 500 Internal Server Error — <its "
+              "message>'", stc == "502" and m == "origination-service unavailable: 500 Internal Server Error — "
+                                                 "Ledger store unavailable", f"{stc} {m}")
         stc, m = res.get("cps_down", ("", ""))
         check("an upstream that is down reads 'not reachable'", stc == "502" and "not reachable" in m and clean(m),
               f"{stc} {m}")
@@ -819,6 +928,372 @@ check("HumanText.pairs reads a map as 'Key value' pairs", got("ht_pairs")[1] == 
 check("HumanText.list of nothing is 'none'", got("ht_empty")[1] == "none", str(got("ht_empty")))
 check("HumanText.lines is one 'Label: value' line per variable",
       got("ht_lines")[1] == "Counterparty name: Acme | Limits: Sanctioned 100, Utilised 50", str(got("ht_lines")))
+
+# ============================================== G. role / grade / value lists (live, then built jars)
+print("\n== G. Role, grade and value lists read 'A, B' — sign-off gates, PD / DOA problems, upstream 404s ==")
+
+# G1. The Rule Packs sign-off gate: the readiness GET the screen calls, for a persona who may not sign.
+# It printed 'needs one of [POLICY_APPROVER], has [BOARD_COMMITTEE, CAD_OPS, …]' on the GateButton.
+st, drafts = call("GET", "/config/api/rulepacks/drafts", actor=None)
+pid = drafts[0].get("id") if st == 200 and isinstance(drafts, list) and drafts else None
+if pid is None:
+    st, hist = call("GET", "/config/api/rulepacks/history?jurisdiction=IN-RBI&type=DOA_MATRIX", actor=None)
+    pid = hist[0].get("id") if st == 200 and isinstance(hist, list) and hist else 1
+st, rd = call("GET", f"/config/api/rulepacks/{pid}/readiness", actor="rm.user")
+rd = must(st, rd, f"rule-pack {pid} readiness for rm.user")
+pol = " | ".join((rd.get("policy") or {}).get("reasons") or [])
+mrk = " | ".join((rd.get("modelRisk") or {}).get("reasons") or [])
+check("the policy sign-off reason for an RM reads '(needs one of POLICY_APPROVER; has RM)'",
+      "(needs one of POLICY_APPROVER; has RM)" in pol and "[" not in pol, pol)
+check("  ...and the model-risk reason '(needs one of MODEL_RISK; has RM)'",
+      "(needs one of MODEL_RISK; has RM)" in mrk and "[" not in mrk, mrk)
+st, rd2 = call("GET", f"/config/api/rulepacks/{pid}/readiness", actor="demo.user")
+reasons = ((rd2 or {}).get("policy") or {}).get("reasons", []) + ((rd2 or {}).get("modelRisk") or {}).get("reasons", []) \
+    if st == 200 and isinstance(rd2, dict) else []
+check("  ...and a many-role persona's reasons (demo.user) list its roles joined, sorted, with no [..]",
+      bool(reasons) and any("(needs one of POLICY_APPROVER; has " in r for r in reasons)
+      and all("[" not in r and clean(r) for r in reasons), " | ".join(reasons)[:400])
+ladder = rd.get("ladder") or ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
+ladder_text = ", ".join(ladder)
+
+# G2. PD calibration. The status read the RATING_PD_MAP tab shows, then a refused hand draft (400: nothing is
+# written) carrying four problems — it read 'missing grade(s) [CC] — … ladder [AAA, AA, …]'.
+st, pds = call("GET", "/config/api/rulepacks/pd-calibration/status?jurisdiction=IN-RBI", actor=None)
+check("the PD-calibration status read answers, and any problem it lists carries no [..] or JSON",
+      st == 200 and isinstance(pds, dict) and all("[" not in x and clean(x) for x in pds.get("problems") or []),
+      f"{st} {pds}")
+pd_payload, prev = {}, 0.0002
+for g in ladder:
+    prev = 1.0 if g == "D" else min(0.9, prev * 2.5)
+    pd_payload[g] = round(prev, 6)
+pd_payload.pop("CC", None)
+pd_payload["AAA+"] = 0.0001
+pd_payload["BB"] = [0.01]
+pd_payload["B"] = "0.035"
+st, b = call("POST", "/config/api/rulepacks",
+             {"jurisdiction": f"HRT-{NONCE}"[:20], "type": "RATING_PD_MAP", "payload": pd_payload,
+              "rationale": "readable-text probe (refused: nothing is drafted)"}, actor="e2e.hrt")
+m = msg(b)
+check("a malformed RATING_PD_MAP draft is refused 400 (nothing drafted)", st == 400, f"{st} {m}")
+check("  ...a missing grade reads 'missing grade(s) CC — … the ladder (AAA, AA, …, D)'",
+      f"missing grade(s) CC — a RATING_PD_MAP must price every grade of the ladder ({ladder_text})" in m, m)
+check("  ...an unknown key reads 'unknown key(s) AAA+ — not grades of the ladder (…)'",
+      f"unknown key(s) AAA+ — not grades of the ladder ({ladder_text})" in m, m)
+check("  ...a list PD reads 'got a list (0.01)' and a text PD \"got '0.035' (text)\" — never a toString",
+      "grade BB: PD must be a number, got a list (0.01)" in m and "grade B: PD must be a number, got '0.035' (text)" in m,
+      m)
+check("  ...and nothing in the refusal reads [..] or JSON", "[" not in m and clean(m) and '"' not in m, m)
+
+# G3. The DOA_MATRIX dry-run (no write, no actor): it read 'not an Authorities value [ANALYST, …]' and
+# 'min_grade "ZZ" is not a grade of the ladder [AAA, …]', and 'got null' for an absent committee flag.
+st, dv = call("POST", "/config/api/rulepacks/doa-matrix/validate",
+              {"currency": "INR", "levels": [
+                  {"max_amount": 10_000_000, "min_grade": "ZZ", "authority": "SUPER_APPROVER"},
+                  {"max_amount": 1e300, "min_grade": "D", "authority": "BOARD_COMMITTEE"}]}, actor=None)
+probs = (dv or {}).get("problems") or [] if st == 200 and isinstance(dv, dict) else []
+joined = " | ".join(probs)
+check("the DOA_MATRIX dry-run lists an unknown authority's alternatives joined, sorted: '(ANALYST, BOARD_COMMITTEE, …)'",
+      re.search(r"unknown authority 'SUPER_APPROVER' — not an Authorities value \(ANALYST, BOARD_COMMITTEE, [A-Z_, ]+\)",
+                joined) is not None, joined[:500])
+check("  ...an off-ladder min_grade as \"'ZZ' (text) is not a grade of the ladder (AAA, …)\"",
+      re.search(r"min_grade 'ZZ' \(text\) is not a grade of the ladder \(AAA, AA, A, [A-Z, ]+\)", joined) is not None,
+      joined[:500])
+check("  ...an absent committee flag as 'got nothing', and no problem reads [..], \"null\" or JSON",
+      "(got nothing)" in joined and bool(probs) and all("[" not in x and "got null" not in x and clean(x) for x in probs),
+      joined[:500])
+
+# G4. An application no service holds, through decision (read-only): it was 502 'origination-service unavailable:
+# 404 Not Found — No application: …' although origination answered.
+ghost = f"HLX-HRT-{NONCE}"
+st, b = call("GET", f"/decision/api/cps/{ghost}/config?facilityRef=FAC-1", actor=None)
+check("an unknown application through decision is 404 'origination-service has no application …', not 502",
+      st == 404 and msg(b) == f"origination-service has no application {ghost}", f"{st} {msg(b)}")
+
+# G5. The refusals no read reaches, through their own classes (built jars; no service is touched).
+HARNESS_CONFIG_TEXT = r"""
+import com.helix.common.ingest.Canonical;
+import com.helix.config.entity.MasterRecord;
+import com.helix.config.repo.MasterRecordRepository;
+import com.helix.config.service.CpConfigValidator;
+import com.helix.config.service.GovernanceControlAuthority;
+import com.helix.config.service.PdCalibrationValidator;
+import com.helix.config.service.TemplateFormulaValidator;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.*;
+
+public class ConfigText {
+""" + HARNESS_OUT + r"""
+    static void val(String k, Object v) {
+        System.out.println("RESULT\t" + k + "\t-\t" + String.valueOf(v).replace('\n', ' ').replace('\t', ' '));
+    }
+    public static void main(String[] a) throws Exception {
+        MasterRecord grant = new MasterRecord();
+        grant.setMasterType("ACTOR_ROLE"); grant.setRecordKey("hrt.maker"); grant.setStatus("ACTIVE");
+        grant.setPayload(new LinkedHashMap<>(Map.of("roles", List.of("RM"))));
+        MasterRecordRepository repo = (MasterRecordRepository) Proxy.newProxyInstance(
+                MasterRecordRepository.class.getClassLoader(), new Class<?>[]{MasterRecordRepository.class},
+                (px, m, args) -> {
+                    if (m.getName().equals("findByMasterTypeAndStatusOrderByRecordKeyAsc")) return List.of(grant);
+                    if (m.getName().equals("hashCode")) return 1;
+                    if (m.getName().equals("equals")) return false;
+                    if (m.getName().equals("toString")) return "stub-repo";
+                    if (m.getReturnType() == Optional.class) return Optional.empty();
+                    if (List.class.isAssignableFrom(m.getReturnType())) return List.of();
+                    return null;
+                });
+        MasterRecord pending = new MasterRecord();
+        pending.setMasterType("ACTION_ROLE"); pending.setRecordKey("hrt-action"); pending.setVersion(2);
+        pending.setMaker("hrt.maker"); pending.setStatus("PENDING_APPROVAL");
+        try { new GovernanceControlAuthority(repo).requireApprovableMaker(pending); none("gca_maker"); }
+        catch (Throwable t) { out("gca_maker", t); }
+
+        PdCalibrationValidator v = new PdCalibrationValidator(null);
+        List<Canonical.PdCalibration.Grade> grades = List.of(new Canonical.PdCalibration.Grade("AAA", 0.0003, null),
+                new Canonical.PdCalibration.Grade("CCC", null, null));
+        Canonical.PdCalibration src = new Canonical.PdCalibration("CORP_V1", "MCFG-hrt", 1, "rh", "ch", "published",
+                false, null, null, true, grades, List.of(), "a", "b", "2026-01-01", null);
+        Canonical.PdCalibration none = new Canonical.PdCalibration("SME_V1", "MCFG-hrt2", 1, "rh", "ch", "published",
+                false, null, null, false, List.of(), List.of(), "a", "b", "2026-01-01", null);
+        val("pd_source", String.join(" | ", v.sourceProblems(src)));
+        val("pd_source_empty", String.join(" | ", v.sourceProblems(none)));
+        Map<String, String> gm = new LinkedHashMap<>();
+        gm.put("AAA", "AAA"); gm.put("AA", "ZZZ"); gm.put("NR", "AAA");
+        val("pd_gradeMap", String.join(" | ", v.gradeMapProblems(gm, src)));
+
+        Method ov = CpConfigValidator.class.getDeclaredMethod("overlapText", Set.class, Set.class);
+        ov.setAccessible(true);
+        val("cp_overlap", ov.invoke(null, new TreeSet<>(Set.of("SME", "CORPORATE")), new TreeSet<>(Set.of("FI", "SME", "CORPORATE"))));
+
+        Map<String, Object> tpl = new LinkedHashMap<>();
+        tpl.put("templateKey", "HRT_CYCLE");
+        tpl.put("extraDerivedLines", List.of(Map.of("key", "HRT_A", "formula", "HRT_B + 1"),
+                Map.of("key", "HRT_B", "formula", "HRT_A + 1")));
+        try { new TemplateFormulaValidator().validate("FINANCIAL_TEMPLATE", "HRT_CYCLE", tpl); none("tpl_cycle"); }
+        catch (Throwable t) { out("tpl_cycle", t); }
+    }
+}
+"""
+
+HARNESS_COUNTERPARTY_TEXT = r"""
+import com.helix.counterparty.dto.ExternalRatingDtos.RawExternalRatingPayload;
+import com.helix.counterparty.service.ExternalRatingConnector;
+import java.util.Map;
+
+public class CounterpartyText {
+    public static void main(String[] a) {
+        RawExternalRatingPayload raw = new RawExternalRatingPayload("SP", "S&P", "Acme", "S-1", "BBB", "SECTOR",
+                null, null, null, null, "2026-01-01", true, "2026-01-01T00:00:00Z", Map.of());
+        System.out.println("RESULT\trating_scope\t-\t" + String.join(" | ", new ExternalRatingConnector().validate(raw)));
+    }
+}
+"""
+
+HARNESS_RISK_TEXT = r"""
+import com.helix.risk.service.RatingModifierEngine;
+import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Map;
+
+public class RiskText {
+""" + HARNESS_OUT + r"""
+    public static void main(String[] a) throws Exception {
+        Method th = RatingModifierEngine.class.getDeclaredMethod("thresholds", Object.class);
+        th.setAccessible(true);
+        try { th.invoke(new RatingModifierEngine(), List.of(Map.of("notches", 1))); none("rung"); }
+        catch (java.lang.reflect.InvocationTargetException t) { out("rung", t.getCause()); }
+        catch (Throwable t) { out("rung", t); }
+    }
+}
+"""
+
+# The copilot's book answers against a private portfolio stub: a mixed-currency book (INR, AED, USD), a
+# single-currency one, and one whose exposure list cannot be read — the ECL / book-summary handlers are
+# invoked directly (no audit, no governance read), so the text is the handler's own.
+BOOK_MIXED = {"exposureCount": 5, "totalEad": 1.0e10, "totalRwa": 5.0e9, "totalReportedProvision": 9.0e8,
+              "byStage": {"STAGE_1": 3, "STAGE_2": 1, "STAGE_3": 1},
+              "provisionByStage": {"STAGE_1": 3.0e8, "STAGE_2": 1.0e8, "STAGE_3": 5.0e8}, "openSignals": 0}
+EXPOSURES_MIXED = [{"applicationReference": "HLX-S1-INR", "currency": "INR", "stage": "STAGE_1"},
+                   {"applicationReference": "HLX-S1-AED", "currency": "AED", "stage": "STAGE_1"},
+                   {"applicationReference": "HLX-S1-USD", "currency": "USD", "stage": "STAGE_1"},
+                   {"applicationReference": "HLX-S2-AED", "currency": "AED", "stage": "STAGE_2"},
+                   {"applicationReference": "HLX-S3-INR", "currency": "INR", "stage": "STAGE_3"}]
+BOOK_SINGLE = {"exposureCount": 2, "totalEad": 4.0e9, "totalRwa": 2.0e9, "totalReportedProvision": 2.5e9,
+               "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.5e9}, "openSignals": 0}
+EXPOSURES_SINGLE = [{"applicationReference": "HLX-A", "currency": "INR", "stage": "STAGE_1"},
+                    {"applicationReference": "HLX-B", "currency": "INR", "stage": "STAGE_1"}]
+BOOK_ROUTES = {
+    "/mixed/api/portfolio/summary": (200, BOOK_MIXED),
+    "/mixed/api/portfolio/exposures": (200, EXPOSURES_MIXED),
+    "/mixed/api/portfolio/exposures/HLX-S1-AED": (200, {"applicationReference": "HLX-S1-AED", "currency": "AED"}),
+    "/mixed/api/portfolio/exposures/HLX-S1-AED/ecl/latest": (200, {
+        "stage": "STAGE_1", "ecl": 188000.0, "iracProvision": 0.0, "reportedProvision": 188000.0,
+        "reportedProvisionPolicy": "ecl"}),
+    "/mixed/api/portfolio/concentration": (200, {"breaches": []}),
+    "/single/api/portfolio/summary": (200, BOOK_SINGLE),
+    "/single/api/portfolio/exposures": (200, EXPOSURES_SINGLE),
+    "/broken/api/portfolio/summary": (200, BOOK_MIXED),
+    "/broken/api/portfolio/exposures": (500, {"status": 500, "error": "Internal Server Error", "message": "down"}),
+}
+
+
+class BookStub(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code, body = BOOK_ROUTES.get(self.path.split("?")[0], (404, {"status": 404, "message": "no route"}))
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+HARNESS_COPILOT_TEXT = r"""
+import com.helix.copilot.client.BookCurrencyReads;
+import com.helix.copilot.client.CopilotUpstreamClient;
+import com.helix.copilot.service.CopilotService;
+import java.lang.reflect.Method;
+
+public class CopilotText {
+    static CopilotService svc(String b) {
+        return new CopilotService(new CopilotUpstreamClient(b, b, b, b, b, b, b, b), new BookCurrencyReads(b), null, null, null);
+    }
+    static String text(Object composed) throws Exception {
+        Method t = composed.getClass().getDeclaredMethod("text");
+        t.setAccessible(true);
+        return String.valueOf(t.invoke(composed));
+    }
+    public static void main(String[] a) throws Exception {
+        Method ecl = CopilotService.class.getDeclaredMethod("ecl", String.class);
+        Method book = CopilotService.class.getDeclaredMethod("portfolio");
+        ecl.setAccessible(true);
+        book.setAccessible(true);
+        CopilotService mixed = svc(a[0] + "/mixed"), single = svc(a[0] + "/single"), broken = svc(a[0] + "/broken");
+        System.out.println("RESULT\tcop_mixed\t-\t" + text(ecl.invoke(mixed, (Object) null)));
+        System.out.println("RESULT\tcop_deal\t-\t" + text(ecl.invoke(mixed, "HLX-S1-AED")));
+        System.out.println("RESULT\tcop_book\t-\t" + text(book.invoke(mixed)));
+        System.out.println("RESULT\tcop_single\t-\t" + text(ecl.invoke(single, (Object) null)));
+        System.out.println("RESULT\tcop_broken\t-\t" + text(ecl.invoke(broken, (Object) null)));
+    }
+}
+"""
+
+G_SETS = {
+    "copilot": ("copilot-service", "CopilotText", HARNESS_COPILOT_TEXT),
+    "config": ("config-service", "ConfigText", HARNESS_CONFIG_TEXT),
+    "counterparty": ("counterparty-service", "CounterpartyText", HARNESS_COUNTERPARTY_TEXT),
+    "risk": ("risk-service", "RiskText", HARNESS_RISK_TEXT),
+}
+work3 = tempfile.mkdtemp(prefix="hrt-g-")
+gres = {}
+port3 = _free_port()
+server3 = http.server.ThreadingHTTPServer(("127.0.0.1", port3), BookStub)
+threading.Thread(target=server3.serve_forever, daemon=True).start()
+try:
+    Path(work3, "logback.xml").write_text(LOGBACK)
+    for key, (svc, name, source) in G_SETS.items():
+        jar = JAR_ROOT / svc / "target" / f"{svc}.jar"
+        check(f"{svc} jar is built (the G harness runs its classes)", jar.exists(), str(jar))
+        if not jar.exists():
+            continue
+        cp = unpack(jar, f"{work3}/{key}")
+        r, log, rc = run_harness(cp, work3, name, source, [f"http://127.0.0.1:{port3}"])
+        check(f"the G {key} harness ran", bool(r), f"rc={rc} {log[-600:]}")
+        gres.update(r)
+        shutil.rmtree(f"{work3}/{key}", ignore_errors=True)
+finally:
+    server3.shutdown()
+    shutil.rmtree(work3, ignore_errors=True)
+
+
+def gg(k):
+    return gres.get(k, ("", ""))
+
+
+m = gg("cop_mixed")[1]
+check("copilot: a mixed INR / AED / USD book's provision is never one figure — counts per currency, a "
+      "single-currency stage in its own currency",
+      m == "Book provision is not quoted as one figure: the 5 exposures are in AED (2), INR (2) and USD (1), and "
+           "portfolio-service adds their provisions without FX conversion. Staging: Stage 1 3 exposures (AED 1, "
+           "INR 1, USD 1) · Stage 2 1 exposure, AED 100 Mn (all AED) · Stage 3 1 exposure, ₹50 Cr (all INR).", m)
+m = gg("cop_deal")[1]
+check("copilot: an AED deal's ECL reads 'AED 188,000', never '₹1.88 L'",
+      m == "HLX-S1-AED: stage STAGE_1, ECL AED 188,000, IRAC AED 0, reported AED 188,000 (ecl).", m)
+m = gg("cop_book")[1]
+check("copilot: the mixed book's summary quotes no EAD / RWA / provision total",
+      m == "Book: 5 exposures. EAD, RWA and provision are not quoted as one figure each: the 5 exposures are in "
+           "AED (2), INR (2) and USD (1), and portfolio-service adds them without FX conversion. No concentration "
+           "limit breaches.", m)
+m = gg("cop_single")[1]
+check("copilot: a single-currency (INR) book's provision is quoted, in rupees, stage by stage",
+      m == "Book provision ₹250 Cr across 2 exposures (all INR); staging: Stage 1 2 exposures, ₹250 Cr.", m)
+m = gg("cop_broken")[1]
+check("copilot: with the exposure list unreadable, no amount is attributed to a currency (counts only)",
+      m == "Book provision is not quoted as one figure: the currency of each of the 5 exposures could not be read "
+           "from the exposure list, and portfolio-service adds their provisions without FX conversion. Staging: "
+           "Stage 1 3 exposures · Stage 2 1 exposure · Stage 3 1 exposure.", m)
+stc, m = gg("gca_maker")
+check("a governance-control approval whose maker lacks the role is 409 'holds none of ACCESS_ADMIN (holds RM)'",
+      stc == "409" and "its maker 'hrt.maker' holds none of ACCESS_ADMIN (holds RM)" in m and "[" not in m, f"{stc} {m}")
+m = gg("pd_source")[1]
+check("an Auto-scoring revision with a PD-less grade reads 'publishes no PD for grade(s) CCC'",
+      "CORP_V1 r1 publishes no PD for grade(s) CCC — " in m and "[" not in m, m)
+m = gg("pd_source_empty")[1]
+check("  ...and an empty scale 'publishes no PD for the whole scale' (it read '[the whole scale]')",
+      "SME_V1 r1 publishes no PD for the whole scale — " in m and "[" not in m, m)
+m = gg("pd_gradeMap")[1]
+check("a partial grade map lists the missing and unknown grades and the source's own, joined in ladder order",
+      "gradeMap is missing CPS grade(s) A, BBB, BB, B, CCC, CC, C, D — the map must be total over the ladder "
+      "(AAA, AA, A, BBB, BB, B, CCC, CC, C, D)" in m and "gradeMap has unknown CPS grade(s) NR" in m
+      and "(its grades are AAA, CCC)" in m and "[" not in m, m)
+m = gg("cp_overlap")[1]
+check("a CP config duplicate names the overlapping counterparty types 'CORPORATE, SME'",
+      m == "counterparty type(s) CORPORATE, SME", m)
+stc, m = gg("tpl_cycle")
+check("a template whose derived lines form a cycle names them joined: 'extraDerivedLines HRT_A, HRT_B form …'",
+      stc == "400" and re.search(r"extraDerivedLines HRT_[AB], HRT_[AB] form a circular dependency", m) is not None
+      and "extraDerivedLines [" not in m, f"{stc} {m}")
+m = gg("rating_scope")[1]
+check("an unsupported external rating scope lists the supported ones 'ISSUER, ISSUE'",
+      "unsupported ratingScope 'SECTOR' — must be one of ISSUER, ISSUE" in m and "[" not in m, m)
+stc, m = gg("rung")
+check("a rating-modifier coverage rung with no minCoverage quotes the rung as 'Notches 1', not '{notches=1}'",
+      stc == "409" and "carries no usable minCoverage (Notches 1)" in m and "{" not in m, f"{stc} {m}")
+
+# G6. Source guards for the sweep sites no read or harness reaches (each needs a write, a module run or a
+# policy in force): the user-facing text must join its collection with HumanText, never print it raw.
+SOURCE_GUARDS = [
+    ("origination-service/src/main/java/com/helix/origination/service/ScfService.java",
+     ".formatted(p.getProgramType(), HumanText.list(allowed))", ".formatted(p.getProgramType(), allowed)",
+     "SCF eligibility: 'allowed: A, B'"),
+    ("origination-service/src/main/java/com/helix/origination/service/FinExtractService.java",
+     'formatted(meta.get("periodKey"), HumanText.list(labels))', 'formatted(meta.get("periodKey"), labels)',
+     "FinExtract period-label warning"),
+    ("risk-service/src/main/java/com/helix/risk/service/ProjectionDepthService.java",
+     "HumanText.list(s.unparsedDeltas())", "t.templateKey(), s.unparsedDeltas())",
+     "projection scenario: a non-numeric delta"),
+    ("risk-service/src/main/java/com/helix/risk/service/ProjectionDepthService.java",
+     "t.templateKey(), HumanText.list(declaredDrivers))", "t.templateKey(), declaredDrivers)",
+     "projection scenario: an undeclared driver"),
+    ("risk-service/src/main/java/com/helix/risk/service/RatingModifierEngine.java",
+     'str(p.get("method"), ""), HumanText.sorted(METHODS))', 'str(p.get("method"), ""), METHODS)',
+     "rating-modifier parentSupport.method"),
+    ("decision-service/src/main/java/com/helix/decision/service/SrmService.java",
+     "refs.size(), HumanText.list(refs))", "refs.size(), refs)", "SRM renewal audit summary"),
+    ("counterparty-service/src/main/java/com/helix/counterparty/service/ScreeningIngestionService.java",
+     "HumanText.list(h.matchedAttributes())", "prov.sourceReference(), h.matchedAttributes())",
+     "screening ingestion rationale (matched fields)"),
+    ("counterparty-service/src/main/java/com/helix/counterparty/service/ExternalRatingService.java",
+     "HumanText.list(ctx.ladder())", "mapped, ctx.ladder())", "external rating: an off-ladder equivalence"),
+    ("config-service/src/main/java/com/helix/config/service/CpConfigValidator.java",
+     "HumanText.value(raw)", "declares targetDays '\" + raw", "CP config: a non-integer targetDays"),
+]
+for rel, needle, old, what in SOURCE_GUARDS:
+    src = (ROOT / rel).read_text() if (ROOT / rel).exists() else ""
+    check(f"source guard — {what} joins its values with HumanText", needle in src and old not in src, rel)
 
 print(f"\n== human-readable text: {PASS} passed, {FAIL} failed ==")
 sys.exit(1 if FAIL else 0)

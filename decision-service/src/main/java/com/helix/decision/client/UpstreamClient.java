@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -311,7 +312,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
                     .retrieve().body(CreditInputsDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
@@ -320,7 +321,7 @@ public class UpstreamClient {
             return origination.get().uri("/api/applications/{ref}/envelope", reference)
                     .retrieve().body(DealEnvelopeDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
@@ -331,30 +332,28 @@ public class UpstreamClient {
         try {
             return origination.get().uri("/api/applications/{ref}/envelope", reference)
                     .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
-        } catch (HttpClientErrorException.NotFound e) {
-            throw ApiException.notFound("No application " + reference);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
-    /** The risk summary (rating / capital / pricing) as risk-service wrote it; 502 on failure. */
+    /** The risk summary (rating / capital / pricing) as risk-service wrote it; 404 passes through, else 502. */
     public com.fasterxml.jackson.databind.JsonNode riskSummaryJson(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference)
                     .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("risk-service", "risk summary for " + reference, e);
         }
     }
 
-    /** The spread version chain (versionNo, confirmed, confirmedBy, confirmedAt, source); 502 on failure. */
+    /** The spread version chain (versionNo, confirmed, confirmedBy, confirmedAt, source); 404 passes through, else 502. */
     public com.fasterxml.jackson.databind.JsonNode spreadVersionsJson(String reference) {
         try {
             return origination.get().uri("/api/applications/{ref}/spread/versions", reference)
                     .retrieve().body(com.fasterxml.jackson.databind.JsonNode.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("origination-service", "application " + reference, e);
         }
     }
 
@@ -362,7 +361,7 @@ public class UpstreamClient {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service unavailable: " + UpstreamErrors.reason(e));
+            throw readFailure("risk-service", "risk summary for " + reference, e);
         }
     }
 
@@ -487,9 +486,34 @@ public class UpstreamClient {
                     .body(body)
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
+            if (status(e) == 404) throw readFailure("origination-service",
+                    "facility " + facilityRef + " on application " + reference, e);
             throw new ApiException(HttpStatus.BAD_GATEWAY,
                     "origination-service could not apply the amendment: " + UpstreamErrors.reason(e));
         }
+    }
+
+    /**
+     * The refusal for a failed read of an application-scoped upstream. A plain 404 from a REACHABLE upstream
+     * is a 404 naming what it does not hold — {@code "origination-service has no application HLX-…"} (with the
+     * upstream's own message when it says more than that) — never "unavailable": the service answered. A 5xx,
+     * any other status, a connection failure or an unreadable answer stays {@code 502 "<service> unavailable:
+     * <reason>"}.
+     */
+    static ApiException readFailure(String service, String subject, Exception e) {
+        if (status(e) == 404) {
+            String said = UpstreamErrors.refusal(service, (RestClientResponseException) e).message();
+            String plain = said == null ? "" : said.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            String what = subject.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            boolean restates = plain.isEmpty() || plain.equals("no" + what) || plain.equals(what + "notfound");
+            return ApiException.notFound(service + " has no " + subject + (restates ? "" : " — " + said));
+        }
+        return new ApiException(HttpStatus.BAD_GATEWAY, service + " unavailable: " + UpstreamErrors.reason(service, e));
+    }
+
+    /** The HTTP status an upstream answered with, or -1 when it did not answer (unreachable, unreadable). */
+    private static int status(Exception e) {
+        return e instanceof RestClientResponseException r ? r.getStatusCode().value() : -1;
     }
 
     // ---- group / counterparty / per-counterparty applications lookup ----

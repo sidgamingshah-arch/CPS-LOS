@@ -1,5 +1,6 @@
 package com.helix.config.service;
 
+import com.helix.common.web.HumanText;
 import com.helix.common.formula.FormulaEvaluator;
 import com.helix.common.formula.FormulaGraph;
 import com.helix.common.taxonomy.CanonicalChart;
@@ -217,7 +218,7 @@ public class TemplateFormulaValidator {
         // forward reference is fine; a cycle can never be evaluated and is rejected.
         FormulaGraph.Order order = FormulaGraph.order(deps);
         if (!order.acyclic()) {
-            errors.add("extraDerivedLines " + order.cyclic() + " form a circular dependency — no "
+            errors.add("extraDerivedLines " + HumanText.list(order.cyclic()) + " form a circular dependency — no "
                     + "evaluation order exists, so every line in the cycle would resolve to 0");
         }
 
@@ -403,7 +404,7 @@ public class TemplateFormulaValidator {
         }
         FormulaGraph.Order order = FormulaGraph.order(deps);
         if (!order.acyclic()) {
-            errors.add("lines " + order.cyclic() + " form a circular dependency within the projected "
+            errors.add("lines " + HumanText.list(order.cyclic()) + " form a circular dependency within the projected "
                     + "year — reference '" + PREV_PREFIX + "<LINE>' to depend on the prior year instead");
         }
         return errors;

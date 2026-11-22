@@ -2,6 +2,7 @@ package com.helix.config.service;
 
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.ingest.Canonical;
+import com.helix.common.web.HumanText;
 import com.helix.config.entity.RulePack;
 import org.springframework.stereotype.Component;
 
@@ -69,8 +70,8 @@ public class PdCalibrationValidator {
         List<String> governed = governedLadder();
         List<String> figure = ladder();
         if (governed.equals(figure)) return List.of();
-        return List.of("ladder drift: CODE_VALUE/GRADE_SCALE " + governed + " differs from the rating "
-                + "engine's ladder " + figure + " — a RATING_PD_MAP is validated against the ladder risk "
+        return List.of("ladder drift: CODE_VALUE/GRADE_SCALE (" + HumanText.list(governed) + ") differs from the "
+                + "rating engine's ladder (" + HumanText.list(figure) + ") — a RATING_PD_MAP is validated against the ladder risk "
                 + "prices on, so drafts and sign-offs are refused until GRADE_SCALE is restored");
     }
 
@@ -96,13 +97,14 @@ public class PdCalibrationValidator {
         List<String> missing = new ArrayList<>();
         for (String g : ladder) if (!keys.contains(g)) missing.add(g);
         if (!missing.isEmpty()) {
-            out.add("missing grade(s) " + missing + " — a RATING_PD_MAP must price every grade of the ladder "
-                    + ladder);
+            out.add("missing grade(s) " + HumanText.list(missing) + " — a RATING_PD_MAP must price every grade of "
+                    + "the ladder (" + HumanText.list(ladder) + ")");
         }
         List<String> unknown = new ArrayList<>();
         for (String k : keys) if (!ladder.contains(k)) unknown.add(k);
         if (!unknown.isEmpty()) {
-            out.add("unknown key(s) " + unknown + " — not grades of the ladder " + ladder);
+            out.add("unknown key(s) " + HumanText.list(unknown) + " — not grades of the ladder ("
+                    + HumanText.list(ladder) + ")");
         }
         // Per value, then the monotonic walk over the values that ARE valid PDs.
         String prevGrade = null;
@@ -111,7 +113,7 @@ public class PdCalibrationValidator {
             if (!keys.contains(g)) continue;
             Object v = p.get(g);
             if (!(v instanceof Number n)) {
-                out.add("grade " + g + ": PD must be a number, got " + json(v));
+                out.add("grade " + g + ": PD must be a number, got " + shown(v));
                 continue;
             }
             double pd = n.doubleValue();
@@ -152,7 +154,8 @@ public class PdCalibrationValidator {
         List<Canonical.PdCalibration.Grade> grades = s.grades() == null ? List.of() : s.grades();
         for (Canonical.PdCalibration.Grade g : grades) if (g.pd() == null) noPd.add(g.grade());
         if (grades.isEmpty() || !s.publishesPd() || !noPd.isEmpty()) {
-            out.add(who + " publishes no PD for grade(s) " + (grades.isEmpty() ? "[the whole scale]" : noPd)
+            out.add(who + " publishes no PD for " + (grades.isEmpty() || noPd.isEmpty() ? "the whole scale"
+                    : "grade(s) " + HumanText.list(noPd))
                     + " — a model without PDs (e.g. an SME scale) cannot calibrate RATING_PD_MAP. Nothing is "
                     + "imported; the jurisdiction's active RATING_PD_MAP, which is jurisdiction-wide and prices "
                     + "every segment (SME included), stays in force");
@@ -180,12 +183,12 @@ public class PdCalibrationValidator {
         List<String> missing = new ArrayList<>();
         for (String g : ladder) if (!map.containsKey(g)) missing.add(g);
         if (!missing.isEmpty()) {
-            out.add("gradeMap is missing CPS grade(s) " + missing + " — the map must be total over the ladder "
-                    + ladder);
+            out.add("gradeMap is missing CPS grade(s) " + HumanText.list(missing) + " — the map must be total over "
+                    + "the ladder (" + HumanText.list(ladder) + ")");
         }
         List<String> unknown = new ArrayList<>();
         for (String k : map.keySet()) if (!ladder.contains(k)) unknown.add(k);
-        if (!unknown.isEmpty()) out.add("gradeMap has unknown CPS grade(s) " + unknown);
+        if (!unknown.isEmpty()) out.add("gradeMap has unknown CPS grade(s) " + HumanText.list(unknown));
         List<String> sourceGrades = sourceGradeNames(s);
         for (String g : ladder) {
             if (!map.containsKey(g)) continue;
@@ -194,7 +197,7 @@ public class PdCalibrationValidator {
                 out.add("gradeMap " + g + " → '' is blank");
             } else if (!sourceGrades.contains(v)) {
                 out.add("gradeMap " + g + " → '" + v + "': '" + v + "' is not a grade of " + s.modelCode() + " r"
-                        + s.revision() + " (its grades are " + sourceGrades + ")");
+                        + s.revision() + " (its grades are " + HumanText.list(sourceGrades) + ")");
             }
         }
         return out;
@@ -239,7 +242,7 @@ public class PdCalibrationValidator {
             Double expected = sourcePd(refetched, map.get(g));
             Object actual = payload.get(g);
             if (expected == null || !(actual instanceof Number n) || Double.compare(n.doubleValue(), expected) != 0) {
-                out.add("grade " + g + ": the draft prices " + json(actual) + " but " + refetched.modelCode()
+                out.add("grade " + g + ": the draft prices " + shown(actual) + " but " + refetched.modelCode()
                         + " grade '" + map.get(g) + "' now publishes " + (expected == null ? "no PD" : fmt(expected)));
             }
         }
@@ -297,9 +300,15 @@ public class PdCalibrationValidator {
         return BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
     }
 
-    private static String json(Object v) {
-        if (v == null) return "null";
-        if (v instanceof String s) return "\"" + s + "\"";
+    /**
+     * A non-number PD as a person reads it: {@code nothing}, the text in quotes, or a list / object's values
+     * joined ({@link HumanText#value}) — never a Java toString or a JSON dump.
+     */
+    private static String shown(Object v) {
+        if (v == null) return "nothing";
+        if (v instanceof String s) return "'" + s + "' (text)";
+        if (v instanceof java.util.Collection<?> c) return "a list (" + HumanText.list(c) + ")";
+        if (v instanceof Map<?, ?> m) return "an object (" + HumanText.pairs(m) + ")";
         return String.valueOf(v);
     }
 }

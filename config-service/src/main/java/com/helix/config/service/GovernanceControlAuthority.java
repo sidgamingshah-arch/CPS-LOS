@@ -152,7 +152,8 @@ public class GovernanceControlAuthority {
             if (roles.contains(RulePackSignoffAuthority.AI_AGENT_ROLE)) {
                 why = "its maker '" + maker + "' holds the " + RulePackSignoffAuthority.AI_AGENT_ROLE + " role";
             } else if (roles.stream().noneMatch(MAKER_ROLES::contains)) {
-                why = "its maker '" + maker + "' does not hold " + MAKER_ROLES + " (has " + roles + ")";
+                why = "its maker '" + maker + "' holds none of " + HumanText.sorted(MAKER_ROLES) + " (holds "
+                        + HumanText.sorted(roles) + ")";
             } else if (isSubject(type, record.getRecordKey(), maker)) {
                 why = "its maker '" + maker + "' is the actor whose roles it changes";
             }
