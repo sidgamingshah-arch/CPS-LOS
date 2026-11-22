@@ -124,9 +124,20 @@ public final class Dtos {
      * same value as the CDD pack states it (10.0), {@code uboThresholdSource} {@code CDD_TIERS}
      * (read from the active CDD_TIERS pack's {@code ubo_threshold_pct}) or {@code BUILT_IN} (config
      * unreachable or no usable value — 10% applied, and logged), and {@code jurisdiction} the
-     * jurisdiction whose pack was asked. It is the threshold in force NOW: the stored flags were
-     * classified when the structure was last resolved, and the {@code UBO_RESOLVED} audit event
-     * records the threshold and source used then.</p>
+     * jurisdiction whose pack was asked. It is the threshold in force NOW.</p>
+     *
+     * <p>The stored {@code ubo} flags were classified when the structure was last resolved, which may
+     * predate a change of the pack, so the graph ALSO states the threshold THOSE flags were classified
+     * at, read back from the last {@code UBO_RESOLVED} event (which records it): {@code classifiedThreshold}
+     * / {@code classifiedThresholdPct} / {@code classifiedThresholdSource} / {@code classifiedJurisdiction}
+     * and {@code classifiedAt} (that resolve's time). {@code classificationBasis} says where they come from:
+     * {@code RESOLVE_EVENT} (the last resolve recorded its threshold), {@code RESOLVE_EVENT_NO_THRESHOLD}
+     * (a resolve recorded before the threshold was — the flags may predate a threshold change; only the
+     * resolve time is stated), {@code NO_RESOLVE_EVENT} (nodes exist but no resolve is on the trail) or
+     * {@code NOT_RESOLVED} (no nodes). {@code thresholdChangedSinceResolve} is true when the percentage or
+     * the jurisdiction in force now differs from the one the flags were classified at, false when they
+     * agree, and null when the classification threshold is not stated; {@code classificationNote} says the
+     * same in words. The flags themselves are never re-classified by a read.</p>
      *
      * <p>It also carries the resolution NARRATIVE of the last resolve and that narrative's own
      * provenance, read back from the {@code UBO_RESOLVED} event the resolve stamped (no column holds
@@ -141,7 +152,11 @@ public final class Dtos {
     public record UboGraph(List<UboNode> nodes, List<UboEdgeView> edges,
                            double uboThreshold, double uboThresholdPct, String uboThresholdSource,
                            String jurisdiction,
-                           String narrative, Boolean narrativeLlmDrafted, String narrativeAt) {
+                           String narrative, Boolean narrativeLlmDrafted, String narrativeAt,
+                           Double classifiedThreshold, Double classifiedThresholdPct,
+                           String classifiedThresholdSource, String classifiedJurisdiction,
+                           String classifiedAt, String classificationBasis,
+                           Boolean thresholdChangedSinceResolve, String classificationNote) {
     }
 
     /** A persisted directed ownership edge: {@code parentKey} owns {@code childKey} by {@code ownershipPct} (0..1). */
