@@ -1529,6 +1529,68 @@ check("useAction: a successful write invalidates the case header of the deal it 
       and "invalidateCaseHeader, proposedExposure, useCaseHeader" in ui4k,
       "useAction does not re-read the case header after a write")
 
+# (3) Each credit-consequential gate states its OWN consequence and next owner (contract §7.2a) instead of
+#     ui.tsx's per-label default — which said "the nodes become utilisable" on a CAD release whatever the
+#     deal's release posture, and had nothing at all for the first route (which opened no confirm) or a
+#     committee vote. The sentences live in gate-consequence.tsx, each read off the endpoint it posts.
+gc4k = read("pages/gate-consequence.tsx")
+do4k = read("pages/DecisionOutcome.tsx")
+ws4k = FILES["pages/DealWorkspace.tsx"]
+sp4k = FILES["pages/Spreading.tsx"]
+dc4k = FILES["pages/DecisionCockpit.tsx"]
+cm4k = FILES["pages/Committee.tsx"]
+cad4k = read("pages/Cad.tsx")
+dis4k = FILES["pages/Disbursement.tsx"]
+check("committee vote: a vote alone records no decision below quorum; the quorum-meeting approving vote records "
+      "the committee's decision; a dissent never counts (DecisionService.castCommitteeVote / finaliseFromGate)",
+      "a vote alone records no decision until the approving votes reach the quorum, so the decision stays pending approval" in gc4k
+      and "if the engine accepts this vote it meets the quorum and records the committee's credit decision (decided by COMMITTEE" in gc4k
+      and "a dissent does not count toward the quorum" in gc4k
+      and "so a ${label(outcome)} is refused and will not be turned into the committee's approval" in gc4k
+      and "const after = approvals + 1;" in gc4k and "if (after >= quorum) {" in gc4k,
+      "the vote dialog does not say whether the vote records the decision")
+check("the outcome control takes the page's consequence; the Committee Room, Cockpit and Workspace pass the engine's round",
+      "...(consequenceFor?.(o.code) ?? {})," in do4k
+      and "consequenceFor={(o) => decideConsequence(o, d, gate)}" in cm4k
+      and "consequenceFor={(o) => decideConsequence(o, d, roundA.error ? null : roundA.data)}" in dc4k
+      and "workflow.gate(reference, stageKey)" in dc4k
+      and "consequenceFor={(o) => decideConsequence(o, d, committee && !gateA.error ? gateA.data : null)}" in ws4k,
+      "a decision / vote dialog still relies on the label default (or none for a vote)")
+check("the first route opens a confirm, and route / re-route state what they record (a NEW pending decision, matrix currency, committee quorum)",
+      '{ title: "Route for approval?", body: "Resolves the DoA authority from the deal total and the confirmed rating, and opens the credit decision.", confirmLabel: "Route for approval" }' in ws4k
+      and "consequence={routing.consequence} nextOwner={routing.nextOwner}" in ws4k
+      and "const routing = routeConsequence(rating, d ?? null);" in ws4k
+      and "a committee-class authority convenes a committee (quorum of at least 2) in which you, the router, may not vote" in gc4k
+      and "the deal's latest decision becomes the new, pending one — CAD limit release reads the latest" in gc4k,
+      "the first route still posts with no confirm, or the routing consequence is not stated")
+check("spread confirm and rating confirm state their consequence at the call site (Spreading, Workspace, Risk Lab)",
+      "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in sp4k
+      and "consequence={spreadConsequence.consequence} nextOwner={spreadConsequence.nextOwner}" in ws4k
+      and "consequence={ratingConsequence?.consequence} nextOwner={ratingConsequence?.nextOwner}" in ws4k
+      and "consequence={consequence.consequence} nextOwner={consequence.nextOwner}" in FILES["pages/RiskLab.tsx"]
+      and "const consequence = ratingConfirmConsequence(rating, latestDecision);" in FILES["pages/RiskLab.tsx"]
+      and "keeps that grade unless the deal is re-routed" in gc4k,
+      "a spread / rating confirm gate states no consequence of its own")
+check("the Workspace rating confirm no longer calls the grade it is confirming 'Grade of record'; the decide summary follows the state",
+      "body: `Grade of record ${rating.finalGrade}" not in ws4k
+      and "Proposed grade ${rating.finalGrade} · PD ${fmt.pct(rating.pd, 2)} (pending approval)." in ws4k
+      and '[rating ? currentGrade(rating).label : "Current grade", rating?.finalGrade' in ws4k
+      and '["Grade of record", rating?.finalGrade ? <GradeBadge grade={rating.finalGrade} /> : "—"],' not in ws4k,
+      "a Workspace dialog still calls an unconfirmed grade 'of record'")
+check("CAD: complete and limit release state their own consequence; the release's follows the real release posture",
+      "...cadCompleteConsequence() }," in cad4k and "...limitReleaseConsequence(releaseQ.data, !!releaseQ.error)," in cad4k
+      and "release is NOT required for this deal: its ${plural(rs!.totalNodes, \"node\")} were built ACTIVE" in gc4k
+      and "release is required here, so this is what makes them utilisable" in gc4k
+      and "whether release is required for this deal is not known (the release-status read did not answer)" in gc4k,
+      "the CAD release dialog still states the label default whatever the posture")
+check("Disbursement: authorise / release state the CP gate, the ledger booking and the release posture at the call site",
+      "consequence={authorizeConsequence(d).consequence} nextOwner={authorizeConsequence(d).nextOwner}" in dis4k
+      and "consequence={releaseConsequence(d).consequence} nextOwner={releaseConsequence(d).nextOwner}" in dis4k
+      and "...authorizeConsequence(d)," in dis4k and "...releaseConsequence(d)," in dis4k
+      and "limit-service refuses it while this deal's SANCTIONED nodes await their release" in gc4k
+      and "nothing is booked on the limit ledger yet" in gc4k,
+      "a drawdown gate states no consequence of its own")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1587,7 +1649,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 296   # UI-truth follow-ups +6 so far (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 303   # UI-truth follow-ups +13 so far (section 4k) on 290; rating / release / covenant truth +23 (section 4j) on 267; case header + gate consequence +15 (section 4i) on 252; book currency +16 (section 4h) on 236; proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

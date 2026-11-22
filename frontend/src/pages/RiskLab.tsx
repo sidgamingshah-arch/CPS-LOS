@@ -38,6 +38,7 @@ import { useCodes } from "../code-values";
 import { bandTone } from "./rating-bands";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor } from "../authz";
 import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
+import { ratingConfirmConsequence } from "./gate-consequence";
 
 const CAP_RAG = CAPABILITY_CONTROLS["risklab.rag"];
 const CAP_MACRO = CAPABILITY_CONTROLS["risklab.macro"];
@@ -100,8 +101,10 @@ function CapabilityOff({ capability }: { capability: string }) {
  * Configurable, parameter-routed scoring approval. The score is computed deterministically; a named
  * human holding the routed authority CONFIRMS it. Approval is a gate — it never moves the grade / PD.
  */
-function ScoringApproval({ refValue, rating, approval, onDone }: {
-  refValue: string; rating: any; approval: { data: any; error: string | null; reload: () => void }; onDone: () => void;
+function ScoringApproval({ refValue, rating, approval, latestDecision, onDone }: {
+  refValue: string; rating: any; approval: { data: any; error: string | null; reload: () => void };
+  /** The deal's latest credit decision: null when never routed, undefined while unread. */
+  latestDecision: any | null | undefined; onDone: () => void;
 }) {
   const { actor, roles } = useApp();
   const { run, busy, refusal } = useAction();
@@ -123,6 +126,8 @@ function ScoringApproval({ refValue, rating, approval, onDone }: {
     : sod ? sod.reason
     : !mayApprove ? `Requires ${authorityLabel(authority)} authority — your roles: ${(roles ?? []).join(", ") || "none"}`
     : null;
+  // What confirming records, and who acts next given the deal's routing (gate-consequence.tsx).
+  const consequence = ratingConfirmConsequence(rating, latestDecision);
   return (
     <div className="mt-16">
       <div className="row">
@@ -137,6 +142,7 @@ function ScoringApproval({ refValue, rating, approval, onDone }: {
       )}
       <div className="row mt-8">
         <GateButton busy={busy} allowed={!decided && !reason} reason={reason}
+          consequence={consequence.consequence} nextOwner={consequence.nextOwner}
           onClick={() => run(() => risk.confirmRating(refValue, actor), {
             confirm: {
               title: `Approve the score on ${refValue}`,
@@ -342,7 +348,8 @@ export default function RiskLab() {
                         <span className="small muted">Calibration of record</span>
                         <CalibrationChip rating={rating} />
                       </div>
-                      <ScoringApproval refValue={r} rating={rating} approval={approvalAsync} onDone={ratingAsync.reload} />
+                      <ScoringApproval refValue={r} rating={rating} approval={approvalAsync} onDone={ratingAsync.reload}
+                        latestDecision={decisionHist.loading || decisionHist.error ? undefined : decisionHist.data?.[0] ?? null} />
 
                       {scorecardFactors.length > 0 && (
                         <div className="mt-16">

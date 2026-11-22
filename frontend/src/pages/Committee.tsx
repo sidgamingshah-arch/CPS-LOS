@@ -9,6 +9,7 @@ import {
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { decideConsequence } from "./gate-consequence";
 
 /**
  * Committee Room — quorum voting on a committee-routed decision (D9 / committee mode) and the
@@ -195,6 +196,9 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
             <span className="muted">Your vote is recorded as <b className="ref">{actor}</b>, the signed-in identity; the server resolves your qualifying role.</span>
             <DecisionOutcome verb="vote" allowed={!voteBlock} reason={voteBlock} rule={ROUTER_RULE}
               reload={reloadAll}
+              // A vote records the committee's decision only when approving votes reach the quorum —
+              // said from the engine's own approvals / quorum read (DecisionService.castCommitteeVote).
+              consequenceFor={(o) => decideConsequence(o, d, gate)}
               success={(o) => `Vote recorded: ${outcomeLabel(o)}`}
               summary={
                 <KeyValue items={[
