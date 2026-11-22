@@ -3,7 +3,7 @@ import { copilot } from "./api";
 import { useApp } from "./app-context";
 import { SCREENS } from "./screens";
 import {
-  Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SubjectLink, Tabs,
+  Badge, Button, Field, GovFlow, Notice, NavLink, Panel, ProvenanceBadge, SubjectLink, Tabs, humanizeKey,
 } from "./ui";
 import { readableProse } from "./pages/readable-prose";
 
@@ -32,6 +32,21 @@ function CitationRef({ endpoint }: { endpoint: string }) {
   const m = DEAL_REF.exec(endpoint || "");
   if (m) return <SubjectLink type="Application" id={m[0]} label={endpoint} />;
   return <span className="ref">{endpoint}</span>;
+}
+
+/**
+ * A citation's `field` — one or more comma-joined response field paths ("totalReportedProvision,byStage",
+ * "rating.finalGrade") — as readable chips ("Total reported provision", "By stage", "Rating · Final grade").
+ * The raw paths stay in the title, so the exact fields quoted remain checkable.
+ */
+export function CitationFields({ field }: { field?: string | null }) {
+  const parts = String(field ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return <span className="muted">—</span>;
+  return (
+    <span className="vv-chips" title={parts.join(", ")}>
+      {parts.map((p, i) => <span key={`${p}-${i}`} className="badge neutral">{humanizeKey(p)}</span>)}
+    </span>
+  );
 }
 
 /** A suggested action that names a screen becomes a link to it; otherwise plain text. */
@@ -121,7 +136,7 @@ export default function CopilotPanel({ reference, compact }: { reference?: strin
               <small className="muted">Sources:</small>
               <ul>
                 {ans.citations.map((c: any, i: number) => (
-                  <li key={i}><small><span className="mono">{c.source}</span> <CitationRef endpoint={c.endpoint} /> — {c.field}</small></li>
+                  <li key={i}><small><span className="mono">{c.source}</span> <CitationRef endpoint={c.endpoint} /> — <CitationFields field={c.field} /></small></li>
                 ))}
               </ul>
             </div>

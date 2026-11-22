@@ -130,9 +130,12 @@ function PolicyChip({ policy }: { policy: Record<string, any> }) {
     policy.jurisdiction || "default line",
     policy.version != null ? `v${policy.version}` : "",
   ].filter(Boolean).join(" · ") + (policy.recordKey ? ` (${policy.recordKey})` : "");
+  // The PackChip pattern: a short label is the chip and the record id is plain mono text beside it, so a long
+  // id wraps on a phone instead of being cut by the chip's nowrap ellipsis.
   return (
-    <span className="row gap-6">
-      <span className="badge neutral mono" title={text}>{text}</span>
+    <span className="row gap-6" title={text}>
+      <span className="badge neutral">Policy record</span>
+      <span className="ref ref-wrap">{text}</span>
       {Object.keys(rest).length > 0 && <ValueView value={rest} compact />}
     </span>
   );

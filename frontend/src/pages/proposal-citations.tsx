@@ -1,8 +1,8 @@
 /**
  * Credit-proposal citations, read for a human (contract §8A). A proposal's `citations` map names the
  * platform read each section quoted ("rating" → "risk-service GET /api/risk/HLX-…/rating"): the label
- * says WHAT was read ("Rating of record"), the service is the short detail, and the exact endpoint
- * rides in a title. Any other entry — the AI CAM weave {narrativeIds, memoIds, packageSha256s}, a
+ * says WHAT was read ("Rating of record"), and the detail names the service with the exact endpoint as
+ * small mono text beside it (visible, not hover-only, so an examiner can retrace the read on any device). Any other entry — the AI CAM weave {narrativeIds, memoIds, packageSha256s}, a
  * document reference, a nested object — goes through the shared normalizeCitations, which never
  * dumps JSON ("Narrative 19 · Memo 1 · Package b1225e…ef90").
  *
@@ -44,7 +44,7 @@ function citationFor(key: string, value: unknown): XaiCitation[] {
     const m = ENDPOINT_RE.exec(value.trim());
     if (m) {
       const label = KEY_LABEL[key] ?? labelFromPath(m[3]) ?? humanizeKey(key);
-      const detail: ReactNode = <span title={value}>read from {m[1]}</span>;
+      const detail: ReactNode = <span>read from {m[1]} · <span className="ref ref-wrap small">{m[2].toUpperCase()} {m[3]}</span></span>;
       return [{ source: label, labelled: true, detail }];
     }
   }

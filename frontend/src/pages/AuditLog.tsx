@@ -25,6 +25,18 @@ function dealOfEvent(e: AuditRow): string | undefined {
 }
 type AuditRead = { rows: AuditRow[]; failed: { svc: string; error: string }[] };
 
+/**
+ * A summary as a person reads it. When that reading differs from the stored text, the cell says so in its
+ * title. The stored text itself is not put in the tooltip: the difference IS a Java list / map toString, which
+ * no read view shows (§8A). Export CSV and the filter use the stored summary verbatim, so it is still there.
+ */
+function SummaryCell({ text }: { text?: string | null }) {
+  const stored = text ?? "";
+  const shown = readableProse(stored);
+  return shown === stored ? <>{shown}</>
+    : <span data-summary-reworded title="Shown with the stored text's list / map punctuation unwrapped for reading. Export CSV carries the stored summary verbatim.">{shown}</span>;
+}
+
 export default function AuditLog() {
   const { ref: activeDeal } = useDeal();
   const [svc, setSvc] = useState<string>("risk");
@@ -111,8 +123,10 @@ export default function AuditLog() {
       value: (e) => `${e.subjectType ?? ""} ${e.subjectId ?? ""}`,
     },
     // Rows are append-only: one written before a service stopped embedding a Java List / Map toString
-    // still carries it, so the summary is shown through readableProse (same text, collections unwrapped).
-    { key: "summary", header: "Summary", value: (e) => readableProse(e.summary), render: (e) => readableProse(e.summary) },
+    // still carries it, so the summary is DISPLAYED through readableProse (same text, collections unwrapped).
+    // The trail itself is never rewritten: the filter and the CSV export read the stored summary verbatim,
+    // and a cell whose display differs carries the stored text in its title.
+    { key: "summary", header: "Summary", value: (e) => e.summary ?? "", render: (e) => <SummaryCell text={e.summary} /> },
   ];
 
   const where = svc === ALL ? `all ${AUDIT_SERVICES.length} services` : svc;
