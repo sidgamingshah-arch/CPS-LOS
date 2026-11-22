@@ -787,6 +787,21 @@ export const docIntel = {
 };
 
 // ---- decision ----
+/**
+ * GET /api/decisions/doa/ladder — the active DOA_MATRIX as decision-service routes on it. `matrixCurrency` /
+ * `matrixCurrencySource` are the currency the tiers are compared in, resolved by routing's own
+ * DoaExposure.matrixCurrency (PACK · JURISDICTION_DEFAULT · FX_BASE; UNRESOLVED with `matrixCurrencyProblem` when
+ * the FX base cannot be read). Other pack fields pass through as the pack states them.
+ */
+export type DoaLadder = {
+  jurisdiction: string; pack: string | null; tiers: Record<string, any>[]; committeeLadder: Record<string, any>[];
+  escalationMatrix: Record<string, any>[]; linesOfDefence: Record<string, any>; hurdleGrade?: string | null;
+  deviationEscalatesOneLevel: boolean; belowHurdleRequiresEscalation: boolean;
+  matrixCurrency: string | null;
+  matrixCurrencySource: "PACK" | "JURISDICTION_DEFAULT" | "FX_BASE" | "UNRESOLVED";
+  matrixCurrencyProblem?: string;
+};
+
 export const decision = {
   route: (ref: string, actor: string) => call<any>(`/decision/api/decisions/${ref}/route`, "POST", undefined, actor),
   decide: (ref: string, body: any, actor: string) =>
@@ -840,9 +855,9 @@ export const decision = {
     }>(`/decision/api/decisions/${ref}/credit-proposal/preview${format ? `?format=${encodeURIComponent(format)}` : ""}`, "GET"),
   // ---- [UI foundation] decision history + DoA ladder ----
   history: (ref: string) => call<any[]>(`/decision/api/decisions/${ref}/history`, "GET"),
-  /** The DoA ladder for a jurisdiction (server default IN-RBI when omitted). */
+  /** The DoA ladder for a jurisdiction (server default IN-RBI when omitted), with the currency its tiers are in. */
   doaLadder: (jurisdiction?: string) =>
-    call<Record<string, any>>(`/decision/api/decisions/doa/ladder${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
+    call<DoaLadder>(`/decision/api/decisions/doa/ladder${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
 };
 
 // ---- conflict-of-interest (COI) attestations ----

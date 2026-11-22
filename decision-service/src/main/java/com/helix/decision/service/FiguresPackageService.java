@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.helix.common.taxonomy.StandardRatios;
 import com.helix.common.web.ApiException;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.dto.AiCamDtos.FigureRow;
@@ -579,9 +580,37 @@ public class FiguresPackageService {
         return "NUMBER";
     }
 
+    /**
+     * The declared unit of each STANDARD ratio ({@link StandardRatios#KEYS}, origination's ratio engine) — the
+     * only ratio codes whose unit CPS itself defines. FRACTION reads "0.2 (20%)"; MULTIPLE reads "2.04x".
+     * Exactly the standard keys: the static check below fails this class's load the moment StandardRatios gains
+     * or loses a key without this table following, so a new standard ratio can never silently fall to NUMBER.
+     */
+    static final Map<String, String> STANDARD_RATIO_UNITS = Map.ofEntries(
+            Map.entry("EBITDA_MARGIN", "FRACTION"), Map.entry("NET_MARGIN", "FRACTION"),
+            Map.entry("GROSS_LEVERAGE", "MULTIPLE"), Map.entry("NET_LEVERAGE", "MULTIPLE"),
+            Map.entry("INTEREST_COVERAGE", "MULTIPLE"), Map.entry("DSCR", "MULTIPLE"),
+            Map.entry("CURRENT_RATIO", "MULTIPLE"), Map.entry("GEARING", "MULTIPLE"),
+            Map.entry("RETURN_ON_EQUITY", "FRACTION"), Map.entry("CFO_DSCR", "MULTIPLE"),
+            Map.entry("CFO_TO_DEBT", "FRACTION"), Map.entry("CASH_CONVERSION", "FRACTION"),
+            Map.entry("FCF_TO_DEBT", "FRACTION"));
+
+    static {
+        if (!STANDARD_RATIO_UNITS.keySet().equals(Set.copyOf(StandardRatios.KEYS))) {
+            throw new IllegalStateException("FiguresPackageService.STANDARD_RATIO_UNITS "
+                    + new TreeSet<>(STANDARD_RATIO_UNITS.keySet()) + " must name exactly StandardRatios.KEYS "
+                    + new TreeSet<>(StandardRatios.KEYS));
+        }
+    }
+
+    /**
+     * A ratio's unit: the declared unit of a standard ratio, else NUMBER (a plain number, no unit). An authored
+     * FINANCIAL_TEMPLATE ratio carries only key / label / formula — "Stock cover (months)", "Asset turnover (x)",
+     * "Debtor days" — so its unit is NOT known here and is never inferred from the code's prefix or suffix: the
+     * old default quoted every such ratio to the memo drafter as a multiple ("6.08x" for a months figure).
+     */
     static String ratioUnit(String k) {
-        return k.endsWith("_MARGIN") || k.startsWith("RETURN_ON_") || k.equals("CFO_TO_DEBT")
-                || k.equals("CASH_CONVERSION") || k.equals("FCF_TO_DEBT") ? "FRACTION" : "MULTIPLE";
+        return STANDARD_RATIO_UNITS.getOrDefault(k, "NUMBER");
     }
 
     private static String label(String k) {

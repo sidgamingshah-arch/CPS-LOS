@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { config, fmt, pdCalibration, RulePackReadiness } from "../api";
+import { config, decision, DoaLadder, fmt, pdCalibration, RulePackReadiness } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
@@ -8,7 +8,7 @@ import {
   StatusChip, Tabs, useAction, useAsync,
 } from "../ui";
 import { ADVANCED_RAW_TAB, JsonDiff, NumberInput, PayloadEditor, RationaleBox } from "../config-forms";
-import { PackReadout } from "../config-readouts";
+import { DoaMatrixCurrency, PackReadout } from "../config-readouts";
 import PdCalibrationImport, { ImpactPreviewModal } from "./PdCalibrationImport";
 import { openCalibrationPreview } from "./CalibrationPreview";
 
@@ -62,6 +62,9 @@ export default function RulePacks() {
     ))).then((entries) => Object.fromEntries(entries))), [active, rev]);
   const packs = packsQ.data || {};
   const pdStatusQ = useAsync<any>(() => (active ? pdCalibration.pdStatus(active) : Promise.resolve(null)), [active, rev]);
+  // The currency a DOA_MATRIX's tiers are compared in, as decision-service routes on it (DoaExposure.matrixCurrency),
+  // served on the DoA ladder — the readout names the served value rather than mirroring decision-service's config.
+  const ladderQ = useAsync<DoaLadder | null>(() => (active && sel === "DOA_MATRIX" ? decision.doaLadder(active) : Promise.resolve(null)), [active, sel, rev]);
 
   // Sign-off readiness for the CURRENT actor, per draft: the buttons are gated with the server's own
   // reasons (importer, upstream author, missing role, missing preview, STALE) rather than a guess.
@@ -83,6 +86,18 @@ export default function RulePacks() {
   const shownDrafts = draftScope === "all" ? allDrafts : allDrafts.filter((p) => p.jurisdiction === active);
   const draft = allDrafts.find((p) => p.id === selectedDraft) || null;
   const packErrors = Object.entries(packs).filter(([, r]) => r.error);
+  // decision-service's answer, only for the pack the ladder was read for; otherwise why there is none (the readout
+  // then names the mirrored default, labelled as the offline fallback).
+  const doaMatrixCurrency = ((): DoaMatrixCurrency | undefined => {
+    if (sel !== "DOA_MATRIX" || !pack) return undefined;
+    const l = ladderQ.data;
+    if (ladderQ.error) return { unavailable: `the DoA ladder could not be read: ${ladderQ.error}` };
+    if (!l) return { unavailable: ladderQ.loading ? "the DoA ladder is still loading" : "the DoA ladder was not read" };
+    if (l.jurisdiction !== active || l.pack !== `${pack.code} v${pack.version}`) {
+      return { unavailable: ladderQ.loading ? "the DoA ladder is still loading" : `the DoA ladder describes ${l.pack ?? "no pack"}, not this one` };
+    }
+    return { currency: l.matrixCurrency, source: l.matrixCurrencySource, problem: l.matrixCurrencyProblem ?? null };
+  })();
 
   // A hand-authored RATING_PD_MAP drafted after an imported calibration is the offline fallback path.
   const importedBefore = (p: any) => allDrafts.some((d) => d.type === "RATING_PD_MAP" && d.jurisdiction === p.jurisdiction
@@ -272,7 +287,7 @@ export default function RulePacks() {
                     )}
                     <div>
                       <div className="sub mb-8">Pack parameters</div>
-                      <PackReadout type={sel} payload={pack.payload} jurisdiction={active} />
+                      <PackReadout type={sel} payload={pack.payload} jurisdiction={active} matrixCurrency={doaMatrixCurrency} />
                     </div>
                     <div className="row small">
                       <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }} kind="chip">Pack history in the Audit Trail →</NavLink>

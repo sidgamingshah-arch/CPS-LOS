@@ -990,6 +990,18 @@ check("C11: a DOA matrix with no currency states the routing currency (jurisdict
       and '"AE-CBUAE": "AED"' in rd_src and "helix.decision.doa.jurisdiction-currency" in rd_src
       and "limit-service&apos;s FX" in rd_src and "jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency" in rd_src,
       "config-readouts still says a currency-less matrix compares in the deal's own currency")
+check("C11 follow-up: the DOA readout names decision-service's SERVED matrix currency (GET /doa/ladder, routing's own"
+      " DoaExposure.matrixCurrency); the mirrored default map is only an offline fallback, labelled on screen",
+      "decision.doaLadder(active)" in rulepacks_src
+      and "matrixCurrency={doaMatrixCurrency}" in rulepacks_src
+      and "l.pack !== `${pack.code} v${pack.version}`" in rulepacks_src
+      and 'matrixCurrencySource: "PACK" | "JURISDICTION_DEFAULT" | "FX_BASE" | "UNRESOLVED";' in api_src
+      and "call<DoaLadder>(`/decision/api/decisions/doa/ladder" in api_src
+      and 'served?.source === "JURISDICTION_DEFAULT"' in rd_src and 'served.source === "UNRESOLVED"' in rd_src
+      and "the jurisdiction&apos;s default; the pack states no currency." in rd_src
+      and "Offline fallback — decision-service&apos;s resolved currency is not available" in rd_src
+      and "OFFLINE FALLBACK ONLY: decision-service's DEFAULT" in rd_src,
+      "RulePacks does not pass the ladder's currency / config-readouts still names the mirrored map as the answer")
 check("M10: the unrated risk-weight table is headed 'Exposure class' and the readouts keep SME / CRM / RW / MPBF",
       '["unrated_risk_weights", "Segment", "Risk weight"]' not in rd_src
       and '["unrated_risk_weights", "Exposure class", "Risk weight"]' in rd_src
@@ -1090,6 +1102,19 @@ check("ONE explicit ratio table = StandardRatios.KEYS + the three growth trends;
       and 'endsWith("_MARGIN")' not in rf_src and ': `${n.toFixed(2)}x`' not in rf_src
       and 'if (unit === "multiple") return `${n.toFixed(2)}x`;' in rf_src and "return plainNumber(n);" in rf_src,
       f"table {[k for k, _ in std_rows]} vs StandardRatios {std_keys}")
+# The AI CAM figures package (decision-service FiguresPackageService) quotes the SAME units to the memo drafter:
+# an explicit table over exactly StandardRatios.KEYS, and an unknown (template) ratio code is NUMBER, never 'x'.
+fps_src = (ROOT / "decision-service" / "src" / "main" / "java" / "com" / "helix" / "decision" / "service"
+           / "FiguresPackageService.java").read_text(encoding="utf-8")
+fps_units = dict(re.findall(r'Map\.entry\("([A-Z_]+)", "(FRACTION|MULTIPLE)"\)',
+                            region(fps_src, "STANDARD_RATIO_UNITS = Map.ofEntries(", ");") or ""))
+check("the figures package's ratio units are the SAME table (StandardRatios.KEYS, fraction / multiple as ratio-format);"
+      " an unknown ratio code is NUMBER, not MULTIPLE",
+      std_keys is not None and sorted(fps_units) == sorted(std_keys)
+      and all(fps_units[k].lower() == u for k, u in std_rows if k in fps_units)
+      and 'return STANDARD_RATIO_UNITS.getOrDefault(k, "NUMBER");' in fps_src
+      and '? "FRACTION" : "MULTIPLE"' not in fps_src,
+      f"FiguresPackageService units {fps_units} vs ratio-format {dict(std_rows)}")
 check("the SAME ratio table drives Spreading, Deal Workspace, Commentary and Company Rating (C13)",
       'from "./ratio-format"' in sp_src and "<RatioFigure code={k} v={v} />" in sp_src
       and "fmt.num(v); }" not in sp_src and "<RatioFigure code={k} v={v} />" in dw_src
