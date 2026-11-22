@@ -277,6 +277,8 @@ def exp_rating(ref):
     notes = []
     facts = pick(r, RATING_FIELDS, "", notes)
     facts["pins"] = pick(r, PIN_FIELDS, "pins.", notes)
+    facts.update(pick(r, ["overriddenBy"], "", notes))
+    facts["scoreBreakdown"] = pick(r.get("scoreBreakdown"), ["gradeSource"], "scoreBreakdown.", notes)
     return "OK", facts, None, notes
 
 
@@ -1287,6 +1289,15 @@ def main():
     check("A/released: the rating's calibration pins are quoted (pdPackCode + version)",
           (rat.get("pins") or {}).get("pdPackCode") is not None
           and (rat.get("pins") or {}).get("pdPackVersion") is not None, rat)
+    rRow = (risk_now or {}).get("rating") or {}
+    check("A/released: the rating quotes overriddenBy and the score breakdown's gradeSource exactly as the risk "
+          "summary states them (the grade rows' 'model of record' / 'scorecard' label; old code: not quoted, so the "
+          "case-view path labelled every model result 'scorecard')",
+          "overriddenBy" in rat and rat.get("overriddenBy") == rRow.get("overriddenBy")
+          and isinstance(rat.get("scoreBreakdown"), dict)
+          and rat["scoreBreakdown"].get("gradeSource") == (rRow.get("scoreBreakdown") or {}).get("gradeSource")
+          and rat["scoreBreakdown"].get("gradeSource") is not None, (rat.get("scoreBreakdown", "absent"), rRow.get(
+              "scoreBreakdown", {}).get("gradeSource") if isinstance(rRow.get("scoreBreakdown"), dict) else None))
     prop = (cvA.get("proposal") or {}).get("facts") or {}
     check("A/released: proposal quotes the envelope's total, its basis and the main-line facility count",
           prop.get("totalProposedBasis") is not None and isinstance(prop.get("mainLineFacilityCount"), int), prop)

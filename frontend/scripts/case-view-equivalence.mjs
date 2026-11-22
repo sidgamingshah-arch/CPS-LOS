@@ -106,11 +106,11 @@ const H = (() => {
     ["pages/LimitReleaseStatus.tsx", ["releasePosture", "nodes", "releaseMeaning"]],
     ["pages/spread-confirm.ts", ["SIMULATED_SOURCE"]],
     ["pages/covenant-sanction.tsx", ["t", "addedAfterSanction", "changedAfterSanction"]],
-    ["pages/rating-grades.tsx", ["APPROVING_OUTCOMES", "isSanction", "sanctionOf"]],
+    ["pages/rating-grades.tsx", ["APPROVING_OUTCOMES", "isSanction", "sanctionOf", "modelResultLabel"]],
     ["case-header.ts", ["maybe", "caseKey"]],
   ];
   const ts = parts.map(([f, names]) => names.map((n) => cut(read(f), n, f)).join("\n")).join("\n");
-  return new Function(`${strip(ts)}\nreturn { releasePosture, releaseMeaning, SIMULATED_SOURCE, addedAfterSanction, changedAfterSanction, sanctionOf, maybe, caseKey };`)();
+  return new Function(`${strip(ts)}\nreturn { releasePosture, releaseMeaning, SIMULATED_SOURCE, addedAfterSanction, changedAfterSanction, sanctionOf, modelResultLabel, maybe, caseKey };`)();
 })();
 
 /* ================================================================== the fan-out: case-state.ts useFanOut, hooks replaced */
@@ -250,6 +250,8 @@ function caseViewOf(ref, r) {
         "confirmedAt", "approvalRequired", "requiredAuthority", "approvalStatus", "createdAt");
       f.pins = quote(sum.rating, ns, "pins.", "pdPackId", "pdPackCode", "pdPackVersion", "lgdPackCode", "lgdPackVersion", "scorecardPackCode",
         "scorecardPackVersion", "modelKey", "modelVersion", "calibrationSource", "calibrationRef", "pinBasis");
+      Object.assign(f, quote(sum.rating, ns, "", "overriddenBy"));
+      f.scoreBreakdown = quote(sum.rating.scoreBreakdown, ns, "scoreBreakdown.", "gradeSource");
       view.rating = sOK(s, f, ns);
     }
     if (!sum.pricing) view.pricing = sNONE(s, "No pricing of record (the risk summary's pricing is null)");
@@ -638,7 +640,8 @@ const fac = (ref, i, type, amount, currency) => ({ id: 100 + i, reference: `FAC-
 const ratingRow = (o = {}) => ({ id: 31, applicationReference: "x", finalGrade: "A", modelGrade: "A", pd: 0.012, lgd: 0.4, overridden: false, overriddenBy: null,
   escalated: false, confirmed: true, confirmedBy: "credit.officer", confirmedAt: T0, approvalRequired: false, requiredAuthority: null, approvalStatus: null,
   createdAt: T0, pdPackId: 7, pdPackCode: "rbi_pd_map", pdPackVersion: 2, lgdPackCode: "rbi_lgd", lgdPackVersion: 1, scorecardPackCode: "rbi_scorecard",
-  scorecardPackVersion: 3, modelKey: "corporate", modelVersion: 1, calibrationSource: "HAND_AUTHORED", calibrationRef: null, pinBasis: "pinned at rating", ...o });
+  scorecardPackVersion: 3, modelKey: "corporate", modelVersion: 1, calibrationSource: "HAND_AUTHORED", calibrationRef: null, pinBasis: "pinned at rating",
+  scoreBreakdown: { factors: [{ key: "DSCR", score: 7 }], totalScore: 71, gradeSource: "MODEL_OF_RECORD", pdSource: "PACK" }, ...o });
 const capitalRow = (o = {}) => ({ id: 41, applicationReference: "x", jurisdiction: "IN-RBI", exposureClass: "CORPORATE", ead: 9.5e8, baseRiskWeight: 1.0,
   appliedRiskWeight: 1.0, dueDiligenceUpliftApplied: false, collateralHaircut: 0.4, securedPortion: 3.6e8, unsecuredPortion: 5.9e8, rwa: 6.2e8,
   capitalRequired: 5.58e7, capitalRatio: 0.09, capitalPackCode: "rbi_sa_directions_2026", capitalPackVersion: 1, ecraPackCode: "rbi_ecra_2026",
@@ -866,6 +869,12 @@ if (snapshot) {
     && s.cv.raw.summary.capital.capitalRatio === 0.09 && s.cv.raw.summary.capital.exposureClass === "CORPORATE"
     && s.cv.raw.summary.pricing?.capitalCharge === 6.7e6 && s.cv.raw.summary.rating?.pdPackCode === "rbi_pd_map" && s.fan.raw.summary.rating?.pdPackCode === "rbi_pd_map",
     JSON.stringify(s.cv.raw.summary));
+  t("rating row: the Evidence hub's grade label reads 'model of record' on both paths (the score breakdown's gradeSource), not a defaulted 'scorecard'",
+    H.modelResultLabel(s.cv.raw.summary?.rating) === "Model result (model of record)" && H.modelResultLabel(s.fan.raw.summary?.rating) === "Model result (model of record)",
+    JSON.stringify({ cv: s.cv.raw.summary?.rating?.scoreBreakdown, fan: s.fan.raw.summary?.rating?.scoreBreakdown?.gradeSource }));
+  t("rating row: an overridden rating names who overrode it on both paths (credit.officer)",
+    p.cv.raw.summary?.rating?.overriddenBy === "credit.officer" && p.fan.raw.summary?.rating?.overriddenBy === "credit.officer",
+    JSON.stringify({ cv: p.cv.raw.summary?.rating?.overriddenBy, fan: p.fan.raw.summary?.rating?.overriddenBy }));
   t("capital: a deal never projected reads 'not projected' on both paths (capital null, no capitalNotStated) — never NOT STATED, never a 0 RWA",
     p.F.summary.v?.capital === null && p.C.summary.v?.capital === null && !p.C.summary.v?.capitalNotStated, JSON.stringify(p.C.summary));
   const stepsU = (x) => R.nextSteps(x, R.deriveCase(x)).map((y) => y.key);

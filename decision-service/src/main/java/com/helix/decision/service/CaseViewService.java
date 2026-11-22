@@ -348,7 +348,10 @@ public class CaseViewService {
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
-    /** GET /risk/api/risk/{ref} → rating: the latest rating row, its confirmation and its calibration pins. */
+    /**
+     * GET /risk/api/risk/{ref} → rating: the latest rating row, its confirmation, its calibration pins, who overrode
+     * it and its score breakdown's gradeSource.
+     */
     private CaseSection rating(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r);
         if (!read.ok()) {
@@ -366,6 +369,11 @@ public class CaseViewService {
         facts.put("pins", quote(rating, notStated, "pins.", "pdPackId", "pdPackCode", "pdPackVersion", "lgdPackCode",
                 "lgdPackVersion", "scorecardPackCode", "scorecardPackVersion", "modelKey", "modelVersion",
                 "calibrationSource", "calibrationRef", "pinBasis"));
+        // Who overrode the grade, and which engine graded it (the score breakdown's gradeSource: MODEL_OF_RECORD or
+        // the scorecard) — the two facts the navigator's grade rows label the grades by; the rest of the breakdown
+        // is not quoted.
+        facts.putAll(quote(rating, notStated, "", "overriddenBy"));
+        facts.put("scoreBreakdown", quote(rating.get("scoreBreakdown"), notStated, "scoreBreakdown.", "gradeSource"));
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
 
