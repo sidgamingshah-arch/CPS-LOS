@@ -43,6 +43,14 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      from a governed pack) and the active pack is unchanged by the refusal. Every deal's figures of record
      (GET /risk/api/risk/{ref}: grade, PD, LGD, recommended rate, RAROC) are byte-identical before the
      route and after the decision.
+  0j/0k. The two refute minors a governed pack can no longer produce, PLANTED on a transient active pack in
+     the live config.db (and a PENDING row in decision.db), because an already-active legacy pack is never
+     re-judged by DoaMatrixValidator: (0j) a tier the pack DECLARES committee: true at quorum 1 routes as a
+     committee of two (DoaRouter's committee floor max(2, declared, committee_default_quorum)), not of one;
+     (0k) an authority off the Authorities ladder (rank -1, which every role used to satisfy) is refused at
+     route (409 UNKNOWN_AUTHORITY, no row) and at decide (409, for the lowest role and a CRO alike, nothing
+     recorded), and the same deal re-routed under the governed pack decides normally. SKIPPED, and said so,
+     when the live databases are not reachable from the harness.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED in a finally block. Since P0-3a a v1-shaped pack (no declared
@@ -221,10 +229,10 @@ def expected_routing(payload, amount, grade, has_deviation):
             declared_quorum = int(lv.get("quorum") or 0)
             break
     default_q = int(payload.get("committee_default_quorum") or 2)
-    if final in COMMITTEE_CLASS:
+    # One committee formula for a committee-class authority AND for any level declaring committee: true
+    # (DoaRouter.committeeQuorum, refute minor 2): a committee is never a quorum of one.
+    if final in COMMITTEE_CLASS or declared_committee:
         return final, rule, True, max(2, declared_quorum, default_q)
-    if declared_committee:
-        return final, rule, True, max(1, declared_quorum or default_q)
     return final, rule, False, 1
 
 
@@ -883,8 +891,220 @@ def run_doa_total_section():
           str(((before_pk or {}).get("version"), (after_pk or {}).get("version"))))
 
 
+CONFIG_DB = os.path.join(os.path.dirname(DECISION_DB), "config.db")
+OFF_LADDER = "SUPER_APPROVER"
+
+
+def _plant_active_doa(pack_id, mutate):
+    """Rewrite the payload of the ACTIVE IN-RBI DOA_MATRIX row `pack_id` in the live config.db (a state the API
+    refuses to author: DoaMatrixValidator 400s it at draft and 409s it at sign-off, and an already-active pack
+    is never re-judged). Returns the row's previous payload text, for the restore."""
+    conn = sqlite3.connect(f"file:{CONFIG_DB}?mode=rw", uri=True, timeout=30)
+    try:
+        row = conn.execute("SELECT payload FROM rule_packs WHERE id = ? AND active = 1 AND type = 'DOA_MATRIX'"
+                           " AND jurisdiction = 'IN-RBI'", (pack_id,)).fetchone()
+        if row is None:
+            return None
+        before = row[0]
+        p = json.loads(before)
+        mutate(p)
+        n = conn.execute("UPDATE rule_packs SET payload = ? WHERE id = ? AND active = 1",
+                         (json.dumps(p), pack_id)).rowcount
+        conn.commit()
+        return before if n == 1 else None
+    finally:
+        conn.close()
+
+
+def _restore_active_doa(pack_id, text):
+    conn = sqlite3.connect(f"file:{CONFIG_DB}?mode=rw", uri=True, timeout=30)
+    try:
+        conn.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (text, pack_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def run_off_ladder_and_declared_committee_section():
+    """0j / 0k — the two refute minors on routing and deciding authority, each PLANTED because a governed pack
+    can no longer produce it (DoaMatrixValidator refuses both at draft and at sign-off; an already-active
+    legacy pack is never re-judged, so the router and decide() must hold on their own):
+
+      0j (refute minor 2) an individual tier an active pack declares `committee: true` at quorum 1 used to route
+         a "committee" of ONE (DoaRouter.route took max(1, declared)); it is now a committee at
+         max(2, declared, committee_default_quorum) — one vote leaves it pending, a second decides it.
+      0k (refute minor 1) an authority off the Authorities ladder ranks -1, so `rank(role) >= -1` let ANY role
+         decide it: (i) the router refuses to route onto one (409 UNKNOWN_AUTHORITY naming it, no row written);
+         (ii) decide() refuses a PENDING row that already carries one (409 naming it) for every actor — the
+         lowest role and a role that does outrank every real tier alike — and nothing is recorded; (iii) a
+         re-route under the governed pack decides normally (the refusal is about the authority, not the deal).
+
+    The figures of record of every deal routed here are byte-identical before the route and after the decision
+    (or the refusal)."""
+    print("\n== 0j. A tier an active pack DECLARES a committee at quorum 1 is a committee of two, not one ==")
+    if not (os.path.exists(CONFIG_DB) and os.path.exists(DECISION_DB)):
+        print(f"  SKIP  0j / 0k need the live config.db and decision.db beside {DECISION_DB} to plant a legacy"
+              " active pack; the declared-committee floor and the off-ladder refusals are NOT asserted on this run")
+        return
+    # (k-ii)'s fixture is routed FIRST, under the governed pack: a single-signatory CREDIT_OFFICER decision.
+    kref, _ = rated_deal("OFLD", officer_amount, priced=True)
+    k_before = figures_of_record(kref)
+    kd = must(*call("POST", f"/decision/api/decisions/{kref}/route", actor="credit.ops"),
+              "route the off-ladder decide fixture (single signatory, governed pack)")
+
+    # A transient governed version is authored and the plant is made on IT, so the seeded row is never touched
+    # (the finally block re-authors the original either way).
+    author_doa(governed(original_payload), "the transient pack 0j / 0k plant on")
+    st, tpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    tpk = must(st, tpk, "the transient DOA_MATRIX")
+    tid = tpk["id"]
+
+    def declare_officer_committee_of_one(p):
+        for lv in p.get("levels") or []:
+            if lv.get("authority") == "CREDIT_OFFICER":
+                lv["committee"] = True
+                lv["quorum"] = 1
+        p.pop("committee_default_quorum", None)
+
+    # The validator refuses to AUTHOR this shape — so only a legacy active pack can carry it.
+    refused_shape = governed(original_payload)
+    declare_officer_committee_of_one(refused_shape)
+    st, r = call("POST", "/config/api/rulepacks",
+                 {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": refused_shape},
+                 actor="pack.author.alice")
+    check("0j non-vacuity: a draft declaring CREDIT_OFFICER a committee at quorum 1 is refused 400 (validator) —"
+          " the state below exists only on a legacy active pack", st == 400 and "quorum" in str(r), f"{st} {r}")
+    saved = _plant_active_doa(tid, declare_officer_committee_of_one)
+    try:
+        st, spk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+        so = next((lv for lv in (spk or {}).get("payload", {}).get("levels") or []
+                   if lv.get("authority") == "CREDIT_OFFICER"), {})
+        check("0j non-vacuity: config serves the planted active pack — CREDIT_OFFICER committee: true, quorum 1,"
+              " no committee_default_quorum",
+              saved is not None and st == 200 and spk.get("id") == tid and so.get("committee") is True
+              and so.get("quorum") == 1 and "committee_default_quorum" not in (spk.get("payload") or {}),
+              str((saved is not None, so)))
+        jref, _ = rated_deal("DCQ1", officer_amount, priced=True)
+        j_before = figures_of_record(jref)
+        st, jd = call("POST", f"/decision/api/decisions/{jref}/route", actor="credit.ops")
+        jd = must(st, jd, "route a CREDIT_OFFICER-band deal under the planted pack")
+        exp = expected_routing(spk["payload"], officer_amount, jd.get("finalGrade"), bool(jd.get("deviations")))
+        check("0j non-vacuity: the deal routed to the declared-committee tier (CREDIT_OFFICER), no deviation",
+              jd["requiredAuthority"] == "CREDIT_OFFICER" == exp[0] and not jd.get("deviations"),
+              str((jd.get("requiredAuthority"), jd.get("deviations"))))
+        check("0j a tier DECLARED committee at quorum 1 routes as a committee of TWO (max(2, declared, default)),"
+              " never a committee of one",
+              jd["committeeMode"] is True and jd["quorumRequired"] == 2 == exp[3]
+              and jd.get("decisionMode") == "COMMITTEE",
+              str((jd.get("committeeMode"), jd.get("quorumRequired"), jd.get("decisionMode"))))
+        st, jg = gate_of(jref)
+        check("0j the engine gate is armed at quorum 2 with the router excluded",
+              st == 200 and jg["armed"] is True and jg["quorum"] == 2 and jg["excludedActor"] == "credit.ops",
+              str({k: (jg or {}).get(k) for k in ("armed", "quorum", "excludedActor")}))
+        members = committee_members("CREDIT_OFFICER", "credit.ops", 2)
+        check("0j non-vacuity: two distinct CREDIT_OFFICER-rank members (router excluded) are on ACTOR_ROLE",
+              len(members) == 2, str(members))
+        st, j1 = call("POST", f"/decision/api/decisions/{jref}/decide",
+                      {"outcome": "APPROVE", "role": "CREDIT_OFFICER", "rationale": "0j first member"},
+                      actor=members[0])
+        j1 = must(st, j1, "0j first vote")
+        check("0j ONE vote does not decide it — still PENDING_APPROVAL (a committee of one used to close here)",
+              j1["status"] == "PENDING_APPROVAL" and j1.get("outcome") is None, str((j1.get("status"), j1.get("outcome"))))
+        st, j2 = call("POST", f"/decision/api/decisions/{jref}/decide",
+                      {"outcome": "APPROVE", "role": "CREDIT_OFFICER", "rationale": "0j second member"},
+                      actor=members[1])
+        j2 = must(st, j2, "0j second vote")
+        check("0j BOTH DIRECTIONS: the second distinct member decides it, by COMMITTEE",
+              j2["status"] == "DECIDED" and j2["decidedBy"] == "COMMITTEE" and j2["outcome"] == "APPROVE",
+              str((j2.get("status"), j2.get("decidedBy"), j2.get("outcome"))))
+        check_figures_unchanged("0j", j_before, figures_of_record(jref))
+
+        # ---- 0k (i): the router refuses an authority off the ladder ----
+        print("\n== 0k. An authority off the Authorities ladder is refused at route and at decide — by anyone ==")
+
+        def officer_off_ladder(p):
+            for lv in p.get("levels") or []:
+                if lv.get("authority") == "CREDIT_OFFICER":
+                    lv["authority"] = OFF_LADDER
+                    lv.pop("committee", None)
+                    lv.pop("quorum", None)
+
+        refused_auth = governed(original_payload)
+        officer_off_ladder(refused_auth)
+        st, r = call("POST", "/config/api/rulepacks",
+                     {"jurisdiction": "IN-RBI", "type": "DOA_MATRIX", "code": pack_code, "payload": refused_auth},
+                     actor="pack.author.alice")
+        check(f"0k non-vacuity: a draft naming '{OFF_LADDER}' is refused 400 'unknown authority' (validator)",
+              st == 400 and f"unknown authority '{OFF_LADDER}'" in str(r), f"{st} {r}")
+        _restore_active_doa(tid, saved)
+        _plant_active_doa(tid, officer_off_ladder)
+        st, apk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+        check(f"0k non-vacuity: config serves the planted active pack — the CREDIT_OFFICER band names '{OFF_LADDER}'",
+              st == 200 and apk.get("id") == tid
+              and any(lv.get("authority") == OFF_LADDER for lv in (apk.get("payload") or {}).get("levels") or [])
+              and not any(lv.get("authority") == "CREDIT_OFFICER" for lv in (apk.get("payload") or {}).get("levels") or []),
+              str([lv.get("authority") for lv in (apk or {}).get("payload", {}).get("levels") or []]))
+        uref, _ = rated_deal("OFLR", officer_amount, priced=True)
+        u_before = figures_of_record(uref)
+        st, r = call("POST", f"/decision/api/decisions/{uref}/route", actor="credit.ops")
+        check(f"0k (i) routing onto an authority off the ladder is refused 409 UNKNOWN_AUTHORITY naming '{OFF_LADDER}'"
+              " and the pack", st == 409 and "UNKNOWN_AUTHORITY" in str(r) and OFF_LADDER in str(r)
+              and pack_code in str(r), f"{st} {r}")
+        st, uh = call("GET", f"/decision/api/decisions/{uref}/history")
+        check("0k (i) ...and no decision row was written (history empty)", st == 200 and uh == [], f"{st} {uh}")
+        check_figures_unchanged("0k (i)", u_before, figures_of_record(uref))
+    finally:
+        if saved is not None:
+            _restore_active_doa(tid, saved)
+    st, rpk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
+    check("0j / 0k the transient pack's planted payload is restored (the governed form, byte-for-byte as served)",
+          st == 200 and rpk.get("id") == tid and rpk.get("payload") == tpk.get("payload"),
+          str([(lv.get("authority"), lv.get("committee"), lv.get("quorum")) for lv in (rpk or {}).get("payload", {}).get("levels") or []]))
+
+    # ---- 0k (ii): decide() refuses a PENDING row that already carries an off-ladder authority ----
+    conn = sqlite3.connect(DECISION_DB, timeout=30)
+    try:
+        planted = conn.execute(
+            "UPDATE credit_decisions SET required_authority = ? WHERE id = ? AND application_reference = ?"
+            " AND status = 'PENDING_APPROVAL' AND committee_mode = 0 AND approval_gate_stage_key IS NULL",
+            (OFF_LADDER, kd["id"], kref)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    held = actor_roles()
+    st, kd1 = call("GET", f"/decision/api/decisions/{kref}")
+    check(f"0k (ii) non-vacuity: the planted single-signatory row requires '{OFF_LADDER}', PENDING, no gate — and"
+          " rm.user holds only a rank-0 role, so a refusal of a HIGHER role below is not an authority-rank refusal",
+          planted == 1 and st == 200 and kd1["requiredAuthority"] == OFF_LADDER and kd1["status"] == "PENDING_APPROVAL"
+          and kd1["committeeMode"] is False and kd1.get("approvalGateStageKey") is None
+          and set(held.get("rm.user") or []) <= {"RM", "ANALYST"} and "CRO" in (held.get("cro") or []),
+          str((planted, kd1.get("requiredAuthority"), held.get("rm.user"), held.get("cro"))))
+    for who in ("rm.user", "credit.officer", "cro"):
+        st, r = call("POST", f"/decision/api/decisions/{kref}/decide",
+                     {"outcome": "APPROVE", "role": OFF_LADDER, "rationale": f"0k decide by {who}"}, actor=who)
+        check(f"0k (ii) '{who}' cannot decide a decision requiring '{OFF_LADDER}' -> 409 UNKNOWN_AUTHORITY naming it"
+              " (rank -1 used to let ANY role through)",
+              st == 409 and "UNKNOWN_AUTHORITY" in str(r) and OFF_LADDER in str(r), f"{st} {r}")
+    st, kd2 = call("GET", f"/decision/api/decisions/{kref}")
+    check("0k (ii) ...and nothing was recorded: still PENDING_APPROVAL, no outcome, no decider",
+          st == 200 and kd2["status"] == "PENDING_APPROVAL" and kd2.get("outcome") is None
+          and kd2.get("decidedBy") is None, str((kd2.get("status"), kd2.get("outcome"), kd2.get("decidedBy"))))
+    # ---- 0k (iii): BOTH DIRECTIONS — re-routed under the governed pack, the same deal decides normally ----
+    kr = must(*call("POST", f"/decision/api/decisions/{kref}/route", actor="credit.ops"),
+              "re-route the off-ladder fixture under the governed pack")
+    check("0k (iii) the re-route is a NEW single-signatory decision on the ladder (CREDIT_OFFICER)",
+          kr["id"] != kd["id"] and kr["requiredAuthority"] == "CREDIT_OFFICER" and kr["committeeMode"] is False,
+          str((kr.get("id"), kr.get("requiredAuthority"), kr.get("committeeMode"))))
+    st, kfin = call("POST", f"/decision/api/decisions/{kref}/decide",
+                    {"outcome": "APPROVE", "role": "CREDIT_OFFICER", "rationale": "0k re-routed"}, actor="credit.officer")
+    check("0k (iii) ...and credit.officer decides it (the refusal was the authority's, not the deal's or the actor's)",
+          st == 200 and kfin["status"] == "DECIDED" and kfin["decidedBy"] == "credit.officer", f"{st} {kfin}")
+    check_figures_unchanged("0k (ii)/(iii)", k_before, figures_of_record(kref))
+
+
 try:
     run_doa_total_section()
+    run_off_ladder_and_declared_committee_section()
     author_committee_pack()
     st, chk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
     chk = must(st, chk, "committee pack active")

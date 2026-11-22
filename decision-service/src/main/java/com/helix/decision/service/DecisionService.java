@@ -505,6 +505,7 @@ public class DecisionService {
         }
         DecisionOutcome outcome = parseOutcome(req.outcome());
         refuseLegacySingleSignatoryCommittee(decision);
+        refuseUnknownRequiredAuthority(decision);
 
         // AUTHORITY is resolved from the ACTOR_ROLE master, never the request body (G1).
         // req.role() is an advisory claim — recorded for the trail but never rank-checked.
@@ -543,6 +544,27 @@ public class DecisionService {
                         "claimedRole", req.role() == null ? "" : req.role(),
                         "conditions", saved.getConditions(), "amount", decision.getAmount()));
         return saved;
+    }
+
+    /**
+     * AN AUTHORITY OFF THE LADDER IS SATISFIABLE BY NOBODY (refute minor 1). {@link Authorities#rank} reads an
+     * authority it does not know as {@code -1}, so {@link #requireAuthorityRank}'s {@code rank(role) >= required}
+     * accepted ANY role — the lowest, or one the ladder has never heard of — on a decision whose routed authority
+     * was off the {@link Authorities} ladder. Today's router refuses to route onto one
+     * ({@code DoaRouter.refuseUnknownAuthority}), but a row routed before that (under an active pack the validator
+     * never re-judged) still carries it. Refused (409, naming it) on the single-signatory AND the committee path,
+     * before any actor is ranked: nothing is recorded and the decision stays PENDING_APPROVAL until the deal is
+     * re-routed under a pack whose authorities are on the ladder.
+     */
+    private static void refuseUnknownRequiredAuthority(CreditDecision decision) {
+        if (Authorities.isKnown(decision.getRequiredAuthority())) {
+            return;
+        }
+        throw ApiException.conflict("UNKNOWN_AUTHORITY: decision #" + decision.getId() + " requires '"
+                + decision.getRequiredAuthority() + "', which is not an authority of the delegated-authority ladder ("
+                + HumanText.sorted(Authorities.known()) + ") — no role can be ranked against it, so no actor can"
+                + " decide it and nothing is recorded; the decision stays " + decision.getStatus()
+                + ". Re-route the deal under a DOA_MATRIX whose authorities are on the ladder");
     }
 
     /**
@@ -1188,6 +1210,13 @@ public class DecisionService {
     private String requireAuthorityRank(String actor, String requiredAuthority) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to decide");
+        }
+        // An unknown REQUIRED authority ranks -1, which every role satisfies: never rank against one (this
+        // also covers the committee path's re-rank of every round approval, requireRoundHonoursDecision).
+        if (!Authorities.isKnown(requiredAuthority)) {
+            throw ApiException.conflict("UNKNOWN_AUTHORITY: '" + requiredAuthority + "' is not an authority of the"
+                    + " delegated-authority ladder (" + HumanText.sorted(Authorities.known()) + ") — no role can be"
+                    + " ranked against it, so '" + actor + "' cannot be shown to hold it");
         }
         int required = Authorities.rank(requiredAuthority);
         Set<String> actorRoles = roles.rolesFor(actor);

@@ -52,6 +52,20 @@ public final class Authorities {
         return RANK.getOrDefault(authority == null ? "" : authority.toUpperCase(), -1);
     }
 
+    /**
+     * True only for an authority of the rank table. {@link #rank} reads anything else as {@code -1}, which every
+     * {@code rank(role) >= rank(required)} check then lets ANY role satisfy — so a REQUIRED authority must be
+     * known before it is ranked against (see {@code DoaRouter.refuseUnknownAuthority}).
+     */
+    public static boolean isKnown(String authority) {
+        return rank(authority) >= 0;
+    }
+
+    /** The authorities of the rank table (for naming them in a refusal). */
+    public static Set<String> known() {
+        return RANK.keySet();
+    }
+
     /** Escalate an authority one rung up the ladder (capped at the top). */
     public static String escalateOneLevel(String authority) {
         int i = LADDER.indexOf(authority);
