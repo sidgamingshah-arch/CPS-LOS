@@ -59,9 +59,14 @@ export default function Exposures() {
     { key: "sector", header: "Sector", value: (r) => r.sector ?? "" },
     { key: "jurisdiction", header: "Jurisdiction", value: (r) => r.jurisdiction ?? "" },
     { key: "finalGrade", header: "Grade of record", render: (r) => <GradeBadge grade={r.finalGrade} />, value: (r) => r.finalGrade ?? "" },
-    { key: "ead", header: "EAD", align: "right", nowrap: true, render: (r) => fmt.money(r.ead, r.currency), value: (r) => r.ead ?? 0 },
-    { key: "rwa", header: "RWA", align: "right", nowrap: true, render: (r) => fmt.money(r.rwa, r.currency), value: (r) => r.rwa ?? 0 },
-    { key: "currency", header: "Ccy", value: (r) => r.currency ?? "" },
+    // Each row in its OWN currency; a row that states none prints no symbol (fmt.money's default is INR,
+    // so an undefined currency must never reach it — contract §8.4).
+    { key: "ead", header: "EAD · own currency", align: "right", nowrap: true, render: (r) => fmt.money(r.ead, r.currency || ""), value: (r) => r.ead ?? 0 },
+    { key: "rwa", header: "RWA · own currency", align: "right", nowrap: true, render: (r) => fmt.money(r.rwa, r.currency || ""), value: (r) => r.rwa ?? 0 },
+    {
+      key: "currency", header: "Ccy", value: (r) => r.currency ?? "",
+      render: (r) => (r.currency ? <span className="ref">{r.currency}</span> : <span className="muted" title="The exposure states no currency; none is assumed">not stated</span>),
+    },
     { key: "stage", header: "Stage", render: (r) => <StatusChip status={r.stage} />, value: (r) => r.stage ?? "" },
     { key: "status", header: "Status", render: (r) => <StatusChip status={r.status} />, value: (r) => r.status ?? "" },
     { key: "daysPastDue", header: "DPD", align: "right", value: (r) => r.daysPastDue ?? 0 },

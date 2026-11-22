@@ -71,7 +71,11 @@ function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; referenc
   const prov = c.provisioning || {};
   const cov = c.covenants || {};
   const bench: Record<string, number> = c.externalOutlook?.industryBenchmark || {};
-  const money = (v: number | null | undefined) => (v == null ? "—" : fmt.money(v, ccy ?? ""));
+  // The exposure's OWN currency (portfolio-service names it beside its figures), else the deal currency;
+  // never the implicit INR default.
+  const expCcy: string | undefined = limits.currency || prov.currency || undefined;
+  const figCcy = expCcy ?? ccy ?? "";
+  const money = (v: number | null | undefined) => (v == null ? "—" : fmt.money(v, figCcy));
   const stmt = (v: number) => fmt.money(v, "");
   const ratio = (k: string, v: number) => (PCT_RATIOS.has(k) ? fmt.pct(v, 2) : fmt.num(v, 2) + "×");
   const dpd = limits.daysPastDue ?? null;
@@ -108,7 +112,7 @@ function CustomerView({ c, reference, ccy, spreadConfirmed }: { c: any; referenc
           ["Segment", profile.segment || "—"],
           ["Jurisdiction", profile.jurisdiction || "—"],
           ["Exposure status", <StatusChip status={limits.status} />],
-          ["Currency", ccy ? `${ccy} (deal currency)` : <StatusChip status="UNKNOWN" label="CURRENCY NOT STATED" />],
+          ["Currency", expCcy ? `${expCcy} (exposure currency)` : ccy ? `${ccy} (deal currency)` : <StatusChip status="UNKNOWN" label="CURRENCY NOT STATED" />],
         ]} />
         <div className="mt-12">
           <StatGrid>

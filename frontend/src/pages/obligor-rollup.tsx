@@ -64,7 +64,8 @@ const FIN_LABEL: Record<string, string> = {
 function money(v: unknown, ccy?: string): ReactNode {
   const n = Number(v);
   if (v == null || v === "" || !Number.isFinite(n)) return <span className="muted">—</span>;
-  return <span className="num" title={fmt.moneyFull(n, ccy ?? "").trim()}>{fmt.money(n, ccy || undefined)}</span>;
+  // No stated currency prints no symbol: fmt.money's default is INR, so undefined must never reach it (§8.4).
+  return <span className="num" title={fmt.moneyFull(n, ccy ?? "").trim()}>{fmt.money(n, ccy ?? "")}</span>;
 }
 
 /** One rollup value, formatted by what its key names. */
@@ -190,7 +191,11 @@ function Group({ k, v, ccy }: { k: string; v: unknown; ccy?: string }) {
 }
 
 /** The rollup: top-level scalars first, then one labelled section per group. */
-export function ObligorRollup({ rollup, ccy }: { rollup: Record<string, unknown>; ccy?: string }) {
+export function ObligorRollup({ rollup, ccy: dealCcy }: { rollup: Record<string, unknown>; ccy?: string }) {
+  // portfolio-service names the exposure's OWN currency beside its figures (limitsAndUtilisation.currency);
+  // it wins over the deal currency the host passes.
+  const own = (rollup?.limitsAndUtilisation as Record<string, unknown> | undefined)?.currency;
+  const ccy = (typeof own === "string" && own.trim()) || dealCcy;
   const entries = Object.entries(rollup).filter(([, v]) => v !== undefined);
   const isGroup = (v: unknown) => v != null && typeof v === "object";
   const head = entries.filter(([, v]) => !isGroup(v));

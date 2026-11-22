@@ -310,7 +310,8 @@ function buildPrintHtml(r: CompanyRatingReport): string {
         [ph("Metric"), ph("P25", true), ph("Median", true), ph("P75", true), ph("Subject", true), ph("Percentile (0–100)", true)],
         r.peers.metrics.map((m) => [
           pc(m.label), pc(num(m.p25, 4), true), pc(num(m.p50, 4), true), pc(num(m.p75, 4), true),
-          pc(num(m.subjectValue, 4), true), pc(percentile(m.subjectPercentile), true),
+          pc(num(m.subjectValue, 4), true),
+          pc(m.subjectValue != null && m.subjectPercentile == null ? "not positioned" : percentile(m.subjectPercentile), true),
         ]),
       ),
     );
@@ -406,7 +407,11 @@ const PEER_COLS: Col<CompanyRatingPeerMetric>[] = [
   },
   {
     key: "percentile", header: "Percentile (0–100)", align: "right",
-    render: (m) => percentile(m.subjectPercentile),
+    // A subject value with no percentile was deliberately NOT positioned (portfolio-service takes EAD
+    // percentiles in one currency and does not place an EAD whose currency it was not told) — say so.
+    render: (m) => (m.subjectValue != null && m.subjectPercentile == null
+      ? <span className="muted" title="The service did not position this obligor on this metric — an EAD whose currency is not stated is not placed among the peers' EAD in another currency">not positioned</span>
+      : percentile(m.subjectPercentile)),
     value: (m) => m.subjectPercentile ?? -1,
   },
 ];
