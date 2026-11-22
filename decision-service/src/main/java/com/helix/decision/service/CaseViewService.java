@@ -417,11 +417,7 @@ public class CaseViewService {
         facts.put("latest", l);
         facts.put("historyCount", d.history().size());
 
-        CreditDecision sanction = d.history().stream()
-                .filter(c -> "DECIDED".equals(c.getStatus()) && c.getOutcome() != null
-                        && APPROVING.contains(c.getOutcome().toUpperCase(Locale.ROOT)) && c.getDecidedAt() != null)
-                .max(Comparator.comparing(CreditDecision::getDecidedAt))
-                .orElse(null);
+        CreditDecision sanction = sanctionOf(d.history());
         facts.put("approvingOfRecord", sanction == null ? null
                 : quote(json.valueToTree(sanction), notStated, "approvingOfRecord.", "id", "status", "outcome",
                 "requiredAuthority", "decisionMode", "finalGrade", "routedExposure", "currency", "decidedBy",
@@ -541,11 +537,7 @@ public class CaseViewService {
         List<String> notStated = new ArrayList<>();
         facts.put("total", list.size());
         facts.put("active", list.stream().filter(Covenant::isActive).count());
-        CreditDecision sanction = d.history() == null ? null : d.history().stream()
-                .filter(c -> "DECIDED".equals(c.getStatus()) && c.getOutcome() != null
-                        && APPROVING.contains(c.getOutcome().toUpperCase(Locale.ROOT)) && c.getDecidedAt() != null)
-                .max(Comparator.comparing(CreditDecision::getDecidedAt))
-                .orElse(null);
+        CreditDecision sanction = sanctionOf(d.history());
         if (d.failure() != null) {
             facts.put("addedAfterSanction", null);
             facts.put("changedAfterSanction", null);
@@ -1014,6 +1006,21 @@ public class CaseViewService {
             notStated.add(field + ": " + unstated + " row(s) of the source read do not state it");
         }
         return yes;
+    }
+
+    /**
+     * The approving decision of record: the most recently decided (decidedAt) DECIDED APPROVE /
+     * CONDITIONAL_APPROVE row of the history — the navigator's rating-grades.tsx sanctionOf. Null when none.
+     */
+    private static CreditDecision sanctionOf(List<CreditDecision> history) {
+        if (history == null) {
+            return null;
+        }
+        return history.stream()
+                .filter(c -> "DECIDED".equals(c.getStatus()) && c.getOutcome() != null
+                        && APPROVING.contains(c.getOutcome().toUpperCase(Locale.ROOT)) && c.getDecidedAt() != null)
+                .max(Comparator.comparing(CreditDecision::getDecidedAt))
+                .orElse(null);
     }
 
     /** Issues one upstream read on the pool. */
