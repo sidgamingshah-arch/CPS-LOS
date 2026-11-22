@@ -1,0 +1,421 @@
+/**
+ * case-view-facts.ts — the server case view (GET /decision/api/case/{ref}; decision CaseViewService /
+ * CaseViewDtos) mapped into the case navigator's `CaseFacts` (docs/CASE-NAV-PLAN.md §5.2, §13), so ONE read
+ * replaces the per-endpoint fan-out.
+ *
+ * The mapping is exact, never inventive:
+ *  - a section the server states NOT_STATED is the fact's `failed` form, carrying the server's own reason;
+ *  - a section it states NONE is `none` (absent), with the server's reason;
+ *  - an OK section's `notStated` entries ("field: why") ride on the ok fact, and a field the case view does
+ *    not carry at all (the decision's conditions / deviations / COI flag, the risk summary's capital, a
+ *    drawdown's authoriser) is null with a "field: why" of its own — never 0 / false / a guessed value;
+ *  - where the case view COUNTS rows by status instead of listing them (covenant schedules, collections cases,
+ *    rating reviews, drawdowns beyond the latest, pending CAD deviations, CP-gate blockers), the counts go into
+ *    the facts' tally additions and no row or id is made up.
+ *  - the case state's gating (§5.2) is kept: a fact the per-endpoint path would not have read (post-sanction
+ *    facts before sanction, the envelope of a routed deal) is `skipped` with the same reason, so both paths hand
+ *    the rules the same facts.
+ *
+ * Pure and node-loadable (the selftest imports it): `import type` for the API shapes; the one runtime import is
+ * the dependency-free case-rules.ts (with its extension, so node resolves it); the release-posture helpers live
+ * in a React module and are INJECTED.
+ */
+import type { CaseView, CaseViewSection, CaseViewSectionName } from "./api";
+import {
+  isPostSanction,
+  type AnalysisFact, type CadFact, type CaseFacts, type CaseReadPath, type CollectionsFact, type CommentaryFact,
+  type CounterpartyFact, type CountedSource, type CovenantsFact, type CpGatesFact, type DealFact, type DecisionFact,
+  type DocumentsFact, type DrawdownFact, type EnvelopeFact, type Fact, type LockFact, type MerFact, type PerfectionFact,
+  type PricingExceptionFact, type ProposalsFact, type RatingFact, type RatingReviewFact, type ReleaseFact,
+  type ReleasePostureFact, type RoundFact, type ScheduleFact, type ScoringApprovalFact, type StructureFact,
+  type SummaryFact, type TallyFact, type TaskFact, type ValidityFact,
+} from "./case-rules.ts";
+
+/** The release-posture helpers of pages/LimitReleaseStatus.tsx (a React module), injected. */
+export type CaseViewDeps = {
+  releasePosture(rs: any): ReleasePostureFact;
+  releaseMeaning(rs: any): string;
+};
+
+/** Where the case state's facts came from (CaseStateResult.source). */
+export type CaseStateSource =
+  | { via: "CASE_VIEW"; read: string; asOf: string | null; notStatedSections: string[]; text: string }
+  | { via: "FAN_OUT"; read: string; reason: string; text: string };
+
+export type CaseViewMapped = {
+  facts: CaseFacts;
+  /** The deal row as the case view quotes it (a subset of the application) — the frame prefers the deal cache's row. */
+  deal: any | null;
+  /** The latest decision as the case view quotes it (a subset of GET /decision/api/decisions/{ref}). */
+  decisionRow: any | null;
+  /** Rows shaped like the API reads the gate-consequence sentences take, built from the quoted facts only. */
+  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null };
+  source: CaseStateSource;
+};
+
+/** Every section the case view declares (CaseViewDtos.CaseView). */
+export const CASE_VIEW_SECTIONS: readonly CaseViewSectionName[] = [
+  "deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement", "covenants", "mer",
+  "workItems", "documents", "analysis", "proposals", "commentary", "pricingExceptions", "schedules", "collections",
+  "ratingReviews", "structure", "validity", "scoringApproval", "perfection", "cpGates", "round", "counterparty",
+];
+
+/** The case view's own path for a deal (what the source and the fallback reason name). */
+export const caseViewRead = (ref: string) => `GET /decision/api/case/${ref}`;
+
+/* ------------------------------------------------------------------ the read path */
+
+/**
+ * Why a case-view answer cannot be used (then the case state falls back to the per-endpoint reads), or null.
+ * A 200 that is not a case view of THIS deal is not used: it is never mapped into facts.
+ */
+export function caseViewProblem(view: unknown, ref: string): string | null {
+  if (!view || typeof view !== "object" || Array.isArray(view)) return "it answered something that is not a case view";
+  const v = view as Record<string, unknown>;
+  if (typeof v.applicationRef !== "string") return "it answered no applicationRef, so it is not a case view";
+  if (v.applicationRef !== ref) return `it answered for ${v.applicationRef}, not ${ref}`;
+  const d = v.deal as Record<string, unknown> | undefined;
+  if (!d || typeof d !== "object" || typeof d.state !== "string") return "it answered no deal section, so it is not a case view";
+  return null;
+}
+
+/**
+ * The fallback's reason, as the state's source states it: the case view read's own failure (a 404 is a
+ * decision-service without the case view), and that each source is then read on its own.
+ */
+export function caseViewFallbackReason(ref: string, error: string): string {
+  const e = String(error ?? "").trim() || "read failed";
+  const notFound = /^HTTP 404\b/.test(e);
+  return `the case view read (${caseViewRead(ref)}) ${notFound ? `answered ${e} — a decision-service without the case view` : `failed — ${e}`}; `
+    + "the case state reads each source on its own instead (the per-endpoint reads)";
+}
+
+/** The source of a fan-out (fallback) state. */
+export function fanOutSource(ref: string, error: string): CaseStateSource {
+  const reason = caseViewFallbackReason(ref, error);
+  return { via: "FAN_OUT", read: caseViewRead(ref), reason, text: `per-endpoint reads (fallback): ${reason}` };
+}
+
+/* ------------------------------------------------------------------ narrowing helpers */
+
+const up = (v: unknown) => String(v ?? "").trim().toUpperCase();
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const obj = (v: unknown): Record<string, any> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : null);
+const counts = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(obj(v) ?? {})) if (typeof n === "number" && Number.isFinite(n)) out[k] = n;
+  return out;
+};
+
+/** A fact the section cannot state (thrown by a narrower): the fact becomes `failed` with this reason. */
+class Gap extends Error {}
+const gap = (why: string): never => { throw new Gap(why); };
+
+type Sec = { name: CaseViewSectionName; state: "OK" | "NONE" | "NOT_STATED"; facts: Record<string, any>; reason: string | null; notStated: string[] };
+
+/** One section, normalised: a missing / malformed section, or one in an unknown state, is NOT_STATED saying so. */
+function sec(view: CaseView, name: CaseViewSectionName): Sec {
+  const s = obj((view as any)[name]) as CaseViewSection | null;
+  const notStated = arr(s?.notStated).map(String);
+  if (!s) return { name, state: "NOT_STATED", facts: {}, notStated, reason: `the case view carries no ${name} section` };
+  const reason = str(s.reason);
+  if (s.state === "NOT_STATED") return { name, state: "NOT_STATED", facts: {}, notStated, reason: reason ?? `the case view states ${name} NOT_STATED without a reason` };
+  if (s.state === "NONE") return { name, state: "NONE", facts: obj(s.facts) ?? {}, notStated, reason };
+  if (s.state === "OK") {
+    const facts = obj(s.facts);
+    if (!facts) return { name, state: "NOT_STATED", facts: {}, notStated, reason: `the case view states ${name} OK but quotes no facts` };
+    return { name, state: "OK", facts, notStated, reason };
+  }
+  return { name, state: "NOT_STATED", facts: {}, notStated, reason: `the case view states ${name} as ${String((s as any).state)}` };
+}
+
+/** A section → a fact: NOT_STATED → failed (the server's reason), NONE → none, OK → the narrowed value. */
+function toFact<T>(s: Sec, narrow: (facts: Record<string, any>, gaps: string[]) => T, extraGaps: string[] = []): Fact<T> {
+  if (s.state === "NOT_STATED") return { s: "failed", error: s.reason ?? `${s.name}: not stated` };
+  if (s.state === "NONE") return s.reason ? { s: "none", reason: s.reason } : { s: "none" };
+  const gaps = [...s.notStated, ...extraGaps];
+  try {
+    const v = narrow(s.facts, gaps);
+    return gaps.length ? { s: "ok", v, notStated: gaps } : { s: "ok", v };
+  } catch (e) {
+    if (e instanceof Gap) return { s: "failed", error: `${s.name}: ${e.message}` };
+    return { s: "failed", error: `${s.name}: unreadable (${String((e as any)?.message ?? e)})` };
+  }
+}
+
+const PRE = { s: "skipped", why: "PRE_SANCTION" } as const;
+
+/* ------------------------------------------------------------------ the mapping */
+
+/**
+ * The case view → CaseFacts (+ the raw-shaped rows and the source). `ref` is the deal the view was read for;
+ * `caseViewProblem(view, ref)` must be null.
+ */
+export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDeps): CaseViewMapped {
+  const S = (n: CaseViewSectionName) => sec(view, n);
+  const dealS = S("deal"), decS = S("decision"), ratingS = S("rating"), pricingS = S("pricing");
+
+  // ---- deal (+ origination's own lock verdict, quoted by the deal section)
+  const deal: Fact<DealFact> = toFact(dealS, (f) => ({
+    reference: str(f.reference) ?? view.applicationRef, status: str(f.status),
+    counterpartyRef: str(f.counterpartyRef), counterpartyName: str(f.counterpartyName),
+  }));
+  const lock = (field: "structureLock" | "financialsLock"): Fact<LockFact> => {
+    if (dealS.state !== "OK") return { s: "failed", error: `the deal section is not stated, so the lock verdict is unknown — ${dealS.reason ?? "no reason given"}` };
+    const locked = bool(dealS.facts[field]);
+    if (locked == null) {
+      const why = dealS.notStated.find((x) => x.startsWith(`${field}:`));
+      return { s: "failed", error: why ?? `${field}: the case view's deal section carries no lock verdict` };
+    }
+    const all = arr(dealS.facts.lockReasons).map(String);
+    // The write guards' own texts: a FINANCIALS_LOCKED reason is the financials lock's; every other reason is the
+    // structure lock's (OriginationService.locks lists the status half first, then the decision half).
+    const fin = all.filter((r) => /^FINANCIALS_LOCKED\b/.test(r));
+    return { s: "ok", v: { locked, reasons: field === "financialsLock" ? fin : all.filter((r) => !fin.includes(r)), basis: str(dealS.facts.lockBasis) } };
+  };
+
+  // ---- decision (the latest; the approving decision of record is quoted in the raw row)
+  const NOT_CARRIED = (f: string) => `${f}: the case view does not carry it (read the decision on its own screen)`;
+  const decision: Fact<DecisionFact> = toFact(decS, (f) => {
+    const l = obj(f.latest) ?? gap("the decision section quotes no latest decision");
+    const rb = obj(l.routingBasis);
+    return {
+      id: num(l.id), status: str(l.status), outcome: str(l.outcome), requiredAuthority: str(l.requiredAuthority),
+      committeeMode: bool(l.committeeMode), quorumRequired: num(l.quorumRequired), requireCoiAttestation: null,
+      routedBy: str(l.routedBy), decidedBy: str(l.decidedBy), deciderRole: str(l.deciderRole), decidedAt: str(l.decidedAt), createdAt: str(l.createdAt),
+      finalGrade: str(l.finalGrade), decisionMode: str(l.decisionMode), committeeLabel: str(l.committeeLabel), ruleApplied: str(l.ruleApplied),
+      doaPackCode: str(l.doaPackCode), doaPackVersion: num(l.doaPackVersion), approvalGateStageKey: str(l.approvalGateStageKey),
+      deviations: null, conditions: null, hasRoutingBasis: !!rb, facilityCount: num(rb?.facilityCount),
+    };
+  }, ["requireCoiAttestation", "deviations", "conditions"].map(NOT_CARRIED));
+  const d = decision.s === "ok" ? decision.v : null;
+  const dealStatus = deal.s === "ok" ? deal.v.status : null;
+  // The case state's gating (§5.2): post-sanction facts only once sanctioned (or CR-01's stored status).
+  const post = decision.s === "ok" || decision.s === "none" ? isPostSanction(d, dealStatus) : false;
+  const decRead = decision.s === "ok" || decision.s === "none";
+  const needEnv = decRead && (!d?.hasRoutingBasis || post);
+
+  // ---- rating + pricing (one risk summary read) → the summary fact; the case view carries no capital
+  const CAPITAL = "capital: the case view carries no capital section (the risk summary's capital is not quoted)";
+  const ratingOf = (r: Record<string, any>): RatingFact => ({
+    id: num(r.id), finalGrade: str(r.finalGrade), modelGrade: str(r.modelGrade), confirmed: r.confirmed === true,
+    approvalStatus: str(r.approvalStatus), requiredAuthority: str(r.requiredAuthority), overridden: r.overridden === true,
+  });
+  const summary: Fact<SummaryFact> = ratingS.state === "NOT_STATED" ? { s: "failed", error: ratingS.reason ?? "rating: not stated" }
+    : pricingS.state === "NOT_STATED" ? { s: "failed", error: pricingS.reason ?? "pricing: not stated" }
+    : {
+      s: "ok",
+      v: {
+        rating: ratingS.state === "OK" ? ratingOf(ratingS.facts) : null,
+        capital: null,
+        pricing: pricingS.state === "OK" ? { raroc: num(pricingS.facts.raroc), hurdleRaroc: num(pricingS.facts.hurdleRaroc), belowHurdle: bool(pricingS.facts.belowHurdle) } : null,
+        capitalNotStated: CAPITAL,
+      },
+      notStated: [CAPITAL, ...ratingS.notStated.map((x) => `rating.${x}`), ...pricingS.notStated.map((x) => `pricing.${x}`)],
+    };
+
+  const validity: Fact<ValidityFact> = toFact(S("validity"), (f) => ({
+    confirmed: f.confirmed === true, configured: f.configured === true, dueDate: str(f.dueDate), expired: f.expired === true,
+  }));
+
+  // ---- the open work items: the payload key the case view quotes as ownerRole is put back under its own name
+  const tasks: Fact<TaskFact[]> = toFact(S("workItems"), (f) => arr(f.openItems).map((t): TaskFact => {
+    const key = str(t?.ownerRoleKey);
+    const payload = key === "payload.requiredAuthority" ? { requiredAuthority: t.ownerRole }
+      : key === "payload.authority" ? { authority: t.ownerRole } : null;
+    return {
+      taskRef: String(t?.taskRef ?? ""), taskType: str(t?.taskType), status: str(t?.status), assignee: str(t?.assignee),
+      createdBy: str(t?.createdBy), subjectType: str(t?.subjectType), queueKey: str(t?.queueKey), payload,
+      reworkCycle: num(t?.reworkCycle), dueAt: str(t?.dueAt), slaBreached: bool(t?.slaBreached),
+    };
+  }));
+
+  // ---- the envelope (the proposal section) — gated as the per-endpoint path gates it
+  const proposalS = S("proposal");
+  const envelope: Fact<EnvelopeFact> = !decRead ? PRE : !needEnv ? PRE : toFact(proposalS, (f) => {
+    const n = num(f.mainLineFacilityCount);
+    if (n == null) gap(proposalS.notStated.find((x) => x.startsWith("facilities")) ?? "the envelope states no facility list");
+    return {
+      mainLine: n!, facilityRefs: arr(f.facilities).map((x) => str(x?.reference)).filter((x): x is string => !!x),
+      totalProposedBasis: str(f.totalProposedBasis), totalProposedReason: str(f.totalProposedReason), currency: str(f.currency),
+    };
+  });
+
+  const structureS = S("structure");
+  const structure: Fact<StructureFact> = toFact(structureS, (f) => ({ structureType: str(f.structureType) }));
+  const counterparty: Fact<CounterpartyFact> = toFact(S("counterparty"), (f) => ({
+    reference: str(f.reference) ?? gap("the counterparty read states no reference"),
+    kycStatus: str(f.kycStatus), groupId: typeof f.groupId === "number" || typeof f.groupId === "string" ? f.groupId : null, verifiedAt: str(f.verifiedAt),
+  }));
+  const documents: Fact<DocumentsFact> = toFact(S("documents"), (f) => ({ count: num(f.total) ?? gap("the document list states no total") }));
+  const analysis: Fact<AnalysisFact> = toFact(S("analysis"), (f) => {
+    const confirmed = bool(f.spreadConfirmed);
+    if (confirmed == null) gap("spreadConfirmed: not returned by the source read, so whether the spread is confirmed is not stated");
+    return {
+      periods: num(f.periodCount) ?? gap("the analysis states no period count"),
+      simulatedCells: num(f.simulatedLineCount) ?? gap("the analysis states no SIMULATED line count"),
+      spreadConfirmed: confirmed!,
+    };
+  });
+  const proposals: Fact<ProposalsFact> = toFact(S("proposals"), (f) => ({
+    count: num(f.versionCount) ?? gap("the proposal versions state no count"), latestVersion: num(obj(f.latest)?.version),
+  }));
+  const commentary: Fact<CommentaryFact> = toFact(S("commentary"), (f) => ({
+    total: num(f.total) ?? gap("the commentary states no total"), byStatus: Object.fromEntries(Object.entries(counts(f.byStatus)).map(([k, n]) => [up(k), n])),
+  }));
+  // Only the PENDING_L1 / L2 requests are listed (the rules read only those); the rest are counted by status.
+  const pricingExceptions: Fact<PricingExceptionFact[]> = toFact(S("pricingExceptions"), (f) => arr(f.pending)
+    .filter((x) => num(x?.id) != null)
+    .map((x) => ({ id: x.id, status: up(x.status), requiredAuthority: str(x.requiredAuthority), proposedBy: str(x.proposedBy), approverL1: str(x.approverL1) })),
+  ["rows: only the pending (PENDING_L1 / PENDING_L2) requests are listed; the others are counted by status"]);
+  const round: Fact<RoundFact> = toFact(S("round"), (f) => ({
+    approvals: num(f.approvals) ?? gap("approvals: not stated by the approval-gate read"),
+    quorum: num(f.quorum) ?? gap("quorum: not stated by the approval-gate read"),
+    satisfied: bool(f.satisfied),
+  }));
+  const scoringApproval: Fact<ScoringApprovalFact> = toFact(S("scoringApproval"), (f) => ({ requiredAuthority: str(f.requiredAuthority) }));
+
+  // ---- post-sanction (gated on sanction, never on release)
+  const counted: Partial<Record<CountedSource, TallyFact>> = {};
+  const tally = (src: CountedSource, s: Sec, total: unknown, byStatus: unknown, listed: string) => {
+    if (!post || s.state !== "OK") return;
+    const t = num(total);
+    if (t != null) counted[src] = { total: t, byStatus: counts(byStatus), listed };
+  };
+
+  const cadS = S("cad");
+  const cad: Fact<CadFact> = !post ? PRE : (() => {
+    if (cadS.state !== "OK") return toFact<CadFact>(cadS, () => gap("unreachable"));
+    const l = obj(cadS.facts.latest);
+    if (!l) return { s: "none", reason: `No CAD case for ${ref} (the case view's cad section lists none)` } as Fact<CadFact>;
+    return toFact<CadFact>(cadS, () => ({
+      id: num(l.id) ?? gap("the latest CAD case states no id"),
+      status: up(l.status) || gap("the latest CAD case states no status"),
+      createdBy: str(l.createdBy), mandatoryTotal: num(l.mandatoryTotal), mandatoryResolved: num(l.mandatoryResolved),
+      pendingDeviations: null, pendingDeviationCount: num(l.pendingDeviations), viewError: null,
+    }), ["pendingDeviations: counted by the case view (latest.pendingDeviations); the deviation ids and levels are not listed"]);
+  })();
+
+  const limitsS = S("limits");
+  let releaseRaw: any = null;
+  const release: Fact<ReleaseFact> = !post ? PRE : toFact(limitsS, (f) => {
+    const rs = {
+      applicationRef: ref,
+      totalNodes: num(f.totalNodes) ?? gap("totalNodes: not stated by the release-status read"),
+      releaseRequiredNodes: num(f.releaseRequiredNodes) ?? gap("releaseRequiredNodes: not stated by the release-status read"),
+      awaitingRelease: num(f.awaitingRelease) ?? gap("awaitingRelease: not stated by the release-status read"),
+      released: f.released === true, byStatus: counts(f.byStatus), releasedBy: arr(f.releasedBy).map(String),
+    };
+    releaseRaw = rs;
+    return {
+      posture: deps.releasePosture(rs), totalNodes: rs.totalNodes, active: num(rs.byStatus.ACTIVE) ?? 0,
+      awaitingRelease: rs.awaitingRelease, releasedBy: rs.releasedBy, meaning: deps.releaseMeaning(rs),
+    };
+  });
+
+  const ddS = S("disbursement");
+  const drawdowns: Fact<DrawdownFact[]> = !post ? PRE : toFact(ddS, (f) => {
+    const l = obj(f.latest);
+    const rows: DrawdownFact[] = l && num(l.id) != null ? [{
+      id: l.id, drawdownNo: num(l.drawdownNo), status: up(l.status), facilityRef: str(l.facilityRef), amount: num(l.amount), currency: str(l.currency),
+      requestedBy: str(l.requestedBy), authorizedBy: null, milestoneSequence: null,
+      notStated: ["authorizedBy: the case view quotes no authoriser for the latest drawdown", "milestoneSequence: the case view quotes no PF milestone"],
+    }] : [];
+    return rows;
+  }, ["rows: the case view quotes only the latest drawdown; the others are counted by status"]);
+  tally("drawdowns", ddS, ddS.facts.total, ddS.facts.byStatus, "the latest drawdown only");
+
+  const perfection: Fact<PerfectionFact> = !post ? PRE : toFact(S("perfection"), (f) => ({
+    total: num(f.total) ?? gap("the perfection cases state no total"), byStatus: Object.fromEntries(Object.entries(counts(f.byStatus)).map(([k, n]) => [up(k), n])),
+  }));
+
+  const cpS = S("cpGates");
+  const cpGates: Fact<CpGatesFact> = !post ? PRE : toFact(cpS, (f) => {
+    const gates = arr(f.gates).map((g) => ({
+      facilityRef: str(g?.facilityRef) ?? "facility not stated", canDrawdown: bool(g?.canDrawdown),
+      mandatoryOpen: num(g?.mandatoryOpen), mandatoryTotal: num(g?.mandatoryTotal), blockers: [] as { code: string; title: string }[],
+      blockerCount: num(g?.blockerCount),
+    }));
+    const facilities = num(f.facilityCount);
+    return { gates, notRead: facilities != null ? Math.max(0, facilities - gates.length) : 0, failed: [] };
+  }, ["gates[].blockers: counted by the case view (blockerCount); the blocker codes are not listed"]);
+
+  const covenants: Fact<CovenantsFact> = !post ? PRE : toFact(S("covenants"), (f) => {
+    const added = Array.isArray(f.addedAfterSanction) ? f.addedAfterSanction.map(Number).filter(Number.isFinite) : null;
+    const changed = Array.isArray(f.changedAfterSanction) ? f.changedAfterSanction.map(Number).filter(Number.isFinite) : null;
+    const covS = S("covenants");
+    const why = added && changed ? undefined
+      : covS.notStated.find((x) => x.startsWith("addedAfterSanction")) ?? "addedAfterSanction / changedAfterSanction: not stated by the case view";
+    return {
+      count: num(f.total) ?? gap("the covenants state no total"),
+      addedAfterSanction: added?.length ?? 0, changedAfterSanction: changed?.length ?? 0,
+      ...(why ? { afterSanctionNotStated: why } : { addedIds: added!, changedIds: changed! }),
+    };
+  });
+
+  const schedS = S("schedules");
+  const schedules: Fact<ScheduleFact[]> = !post ? PRE : toFact(schedS, () => [], ["rows: the case view counts the covenant test schedules by status; it lists none"]);
+  tally("schedules", schedS, schedS.facts.total, schedS.facts.byStatus, "none (counted by status)");
+
+  const merS = S("mer");
+  const mer: Fact<MerFact[]> = !post ? PRE : toFact(merS, (f) => arr(f.openItems).filter((x) => num(x?.id) != null)
+    .map((x) => ({ id: x.id, status: up(x.status), owner: str(x.owner), itemType: str(x.itemType), dueDate: str(x.dueDate) })),
+  ["rows: only the open MER items (OPEN · SUBMITTED · OVERDUE · ESCALATED) are listed; every item is counted in the summary"]);
+  tally("mer", merS, obj(merS.facts.summary)?.total, obj(merS.facts.summary)?.byStatus, "the open items only");
+
+  const collS = S("collections");
+  const collections: Fact<CollectionsFact[]> = !post ? PRE : toFact(collS, () => [], ["rows: the case view counts the collections cases by status; it lists none"]);
+  tally("collections", collS, collS.facts.total, collS.facts.byStatus, "none (counted by status)");
+
+  const rrS = S("ratingReviews");
+  const ratingReviews: Fact<RatingReviewFact[]> = !post ? PRE : toFact(rrS, () => [], ["rows: the case view counts the rating reviews by status; it lists none"]);
+  tally("ratingReviews", rrS, rrS.facts.total, rrS.facts.byStatus, "none (counted by status)");
+
+  // ---- the read path
+  const nsSections = arr(view.notStatedSections).map(String);
+  const asOf = str(view.asOf);
+  const text = `one case-view read (${caseViewRead(ref)}${asOf ? `, as of ${asOf}` : ""})${nsSections.length ? ` · not stated there: ${nsSections.join(", ")}` : ""}`;
+  const via: CaseReadPath = { kind: "CASE_VIEW", text };
+
+  const facts: CaseFacts = {
+    ref, deal, decision, summary, validity, tasks, envelope, structure, counterparty, documents, analysis, proposals,
+    commentary, pricingExceptions, round, scoringApproval, cad, release, drawdowns, perfection, cpGates, covenants,
+    schedules, mer, collections, ratingReviews,
+    structureLock: lock("structureLock"), financialsLock: lock("financialsLock"),
+    ...(Object.keys(counted).length ? { counted } : {}),
+    via,
+  };
+
+  // ---- raw-shaped rows from the quoted facts only (the gate-consequence sentences and the hubs read them)
+  const latest = decS.state === "OK" ? obj(decS.facts.latest) : null;
+  return {
+    facts,
+    deal: dealS.state === "OK" ? { ...dealS.facts } : null,
+    decisionRow: latest ? { ...latest, applicationReference: ref, approvingOfRecord: decS.facts.approvingOfRecord ?? null } : null,
+    raw: {
+      summary: ratingS.state === "NOT_STATED" ? null
+        : { applicationReference: ref, rating: ratingS.state === "OK" ? { ...ratingS.facts } : null, pricing: pricingS.state === "OK" ? { ...pricingS.facts } : null },
+      release: post ? releaseRaw : null,
+      round: S("round").state === "OK" ? { ...S("round").facts } : null,
+      structure: structureS.state === "OK"
+        ? { structure: { structureType: structureS.facts.structureType ?? null, islamic: structureS.facts.islamic ?? null }, valid: structureS.facts.valid ?? null,
+            findingCount: structureS.facts.findingCount ?? null, participantCount: structureS.facts.participantCount ?? null }
+        : null,
+    },
+    source: { via: "CASE_VIEW", read: caseViewRead(ref), asOf, notStatedSections: nsSections, text },
+  };
+}
+
+/** Every fact still being read (the case view is in flight). */
+export function loadingFacts(ref: string): CaseFacts {
+  const L = { s: "loading" } as const;
+  return {
+    ref, deal: L, decision: L, summary: L, validity: L, tasks: L, envelope: L, structure: L, counterparty: L, documents: L,
+    analysis: L, proposals: L, commentary: L, pricingExceptions: L, round: L, scoringApproval: L, cad: L, release: L,
+    drawdowns: L, perfection: L, cpGates: L, covenants: L, schedules: L, mer: L, collections: L, ratingReviews: L,
+    via: { kind: "CASE_VIEW", text: `reading the case view (${caseViewRead(ref)})` },
+  };
+}

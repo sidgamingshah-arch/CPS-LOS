@@ -4,6 +4,17 @@
  * the pure rules (case-rules.ts). One instance lives in App; the sidebar, the case frame and the stage
  * hub read it through context. It never writes.
  *
+ * ONE READ. The facts come from the server case view, GET /decision/api/case/{ref} (decision CaseViewService:
+ * a pure, fail-soft aggregation of exactly the reads below, each section OK / NONE / NOT_STATED), mapped
+ * exactly by case-view-facts.ts — so a case page issues one case-view read (plus the case header's own reads,
+ * unchanged) instead of ~24. It goes through the same `shared()` de-dup (key `case|<ref>|<deal status>|<bump>`),
+ * is re-read by invalidateCaseHeader(ref) and by the throttled focus re-read, exactly as the reads it replaces.
+ *
+ * FALLBACK. Only when the case-view read itself fails — or answers 404 (a decision-service without the case
+ * view) or something that is not a case view of this deal — does the hook fall back to the per-endpoint reads
+ * below, unchanged, and the state's `source` (and the hub's "Derived from" line) says so and why.
+ *
+ * The per-endpoint reads (the fallback):
  *  - Every read goes through case-header.ts `shared()` (a 5 s de-dup) under the SAME keys the case header
  *    builds (`dec|<ref>|<deal status>|<bump>`, `sum|…`, `val|…`, `env|…`, `tasks|…`), so the frame cards,
  *    the header and this hook share one read per deal. A 404 is "none yet"; any other failure is a failed
@@ -23,9 +34,12 @@
  */
 import { useEffect, useMemo, useRef } from "react";
 import {
-  cad as cadApi, collections, commentary, cps, decision, disbursement, mer, optimiser, origination, perfection,
-  ratingReview, risk, structure as structureApi, tasks as tasksApi, tracking, workflow, limits,
+  cad as cadApi, caseView, collections, commentary, cps, decision, disbursement, mer, optimiser, origination, perfection,
+  ratingReview, risk, structure as structureApi, tasks as tasksApi, tracking, workflow, limits, type CaseView,
 } from "./api";
+import {
+  caseViewProblem, caseViewRead, factsFromCaseView, fanOutSource, loadingFacts, type CaseStateSource,
+} from "./case-view-facts";
 import { caseKey, invalidateCaseHeader, maybe, shared, useBump, useInboxEpoch, useRead, type CaseRead } from "./case-header";
 import {
   deriveCase, isPostSanction, isRouted, nextSteps,
@@ -53,8 +67,14 @@ export type CaseStateResult = {
   deal: any | null;
   /** The raw decision row (the Review hub and the conditional tabs read it). */
   decisionRow: any | null;
-  /** Raw rows the gate-consequence sentences quote (they take the API shapes, not the narrowed facts). */
-  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null };
+  /**
+   * Raw rows the gate-consequence sentences quote (they take the API shapes, not the narrowed facts). From the
+   * case view they are built from its quoted facts only (a subset of each read: a field it does not quote is
+   * absent, never filled in); `view` is the whole case view when it was the source.
+   */
+  raw: { summary: any | null; release: any | null; round: any | null; structure: any | null; view?: CaseView | null };
+  /** Where the facts came from: ONE case-view read, or the per-endpoint reads (the fallback) and why. */
+  source: CaseStateSource;
   /** Re-read every fact (invalidateCaseHeader(ref)). */
   reload: () => void;
 };
@@ -164,12 +184,87 @@ function latestCadCase(rows: any, ref: string): any | null {
 
 /* ------------------------------------------------------------------ the hook */
 
+/** The injected React-module helpers the pure case-view mapping needs. */
+const VIEW_DEPS = { releasePosture: (rs: any) => releasePosture(rs), releaseMeaning: (rs: any) => releaseMeaning(rs) };
+
+/** The case view read; its failure message names the HTTP status ("HTTP 404 — …"), which the fallback reason quotes. */
+const readCaseView = (ref: string) => caseView(ref).catch((e: any) => {
+  throw new Error(`HTTP ${e?.status ?? "error"} — ${String(e?.message ?? e ?? "read failed")}`);
+});
+
 /**
  * The case state of `ref`. Returns null while inactive (no reads at all). `active` is App's
  * `ref && (navMode === "case" || isHubKey(view))`.
+ *
+ * ONE case-view read; the per-endpoint reads run only when that read fails (see the header comment).
  */
 export function useCaseState(ref: string | undefined, o: { active: boolean }): CaseStateResult | null {
   const on = !!ref && o.active;
+  const bump = useBump(on ? ref : undefined);
+  // The deal cache (session-wide, shared with the frame's own deal reads): its row and its status are the
+  // read key's version, exactly as the per-endpoint keys use it, so a status change re-reads.
+  const { deals, loading: dealsLoading } = useDeals({ passive: !on });
+  const cached = on ? deals.find((d) => d?.reference === ref) ?? null : null;
+  const listSettled = on && (!!cached || !dealsLoading);
+  const version: string | undefined = cached?.status ?? undefined;
+  const viewKey = listSettled ? caseKey("case", ref!, version, bump) : null;
+  const viewR = useRead<CaseView>(viewKey, listSettled ? `case|${ref}` : null, () => readCaseView(ref!));
+  const problem = viewR.loading ? null : viewR.error ?? (viewR.data ? caseViewProblem(viewR.data, ref!) : null);
+  // A 200 that is not a case view of this deal is a failure of the read, stated as such.
+  const fallbackError = !problem ? null : viewR.error ? problem : `HTTP 200 — ${problem}`;
+  const fallback = on && listSettled && !!fallbackError;
+  const fan = useFanOut(ref, fallback, fallbackError);
+
+  // ---- the throttled focus re-read (graft): the header and this hook re-read together through shared keys
+  const lastRead = useRef(Date.now());
+  useEffect(() => { lastRead.current = Date.now(); }, [bump, ref]);
+  useEffect(() => {
+    if (!on) return;
+    const onFocus = () => {
+      if (document.visibilityState === "hidden" || Date.now() - lastRead.current < FOCUS_REREAD_MS) return;
+      lastRead.current = Date.now();
+      invalidateCaseHeader(ref!);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
+  }, [on, ref]);
+
+  return useMemo<CaseStateResult | null>(() => {
+    if (!on) return null;
+    if (fallback) return fan;
+    const reload = () => invalidateCaseHeader(ref!);
+    const view = viewR.data && !problem ? viewR.data : null;
+    if (!view) {
+      // The case view is in flight: every fact reads "Reading the case" (never a guessed state).
+      const facts = loadingFacts(ref!);
+      const state = deriveCase(facts);
+      return {
+        ref: ref!, facts, state, steps: nextSteps(facts, state), loading: true, failed: [], deal: cached, decisionRow: null, reload,
+        raw: { summary: null, release: null, round: null, structure: null, view: null },
+        source: { via: "CASE_VIEW", read: caseViewRead(ref!), asOf: null, notStatedSections: [], text: facts.via!.text },
+      };
+    }
+    const m = factsFromCaseView(ref!, view, VIEW_DEPS);
+    const state = deriveCase(m.facts);
+    return {
+      ref: ref!, facts: m.facts, state, steps: nextSteps(m.facts, state), loading: false, failed: state.failed.map((x) => x.source),
+      // The deal cache's full row when it holds the deal; else the application as the case view quotes it.
+      deal: cached ?? m.deal, decisionRow: m.decisionRow && isRouted(m.decisionRow) ? m.decisionRow : null, reload,
+      raw: { ...m.raw, view }, source: m.source,
+    };
+    // useRead returns a fresh wrapper each render; its data / error / loading are the stable parts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on, ref, fallback, fan, cached, problem, viewR.data, viewR.error, viewR.loading]);
+}
+
+/**
+ * The per-endpoint reads — the FALLBACK, active only when the case-view read failed (`fallbackError` says how).
+ * Inactive it reads nothing. Unchanged from the reads the case view replaced, except that its state's source
+ * names the fallback and why.
+ */
+function useFanOut(ref: string | undefined, active: boolean, fallbackError: string | null): CaseStateResult | null {
+  const on = !!ref && active;
   const bump = useBump(on ? ref : undefined);
   const epoch = useInboxEpoch();
   const { deals, loading: dealsLoading, error: dealsError } = useDeals({ passive: !on });
@@ -249,21 +344,7 @@ export function useCaseState(ref: string | undefined, o: { active: boolean }): C
   const merR = useRead<any>(pk("mer"), ps("mer"), () => maybe(mer.forApp(ref!)));
   const collR = useRead<any>(pk("coll"), ps("coll"), () => maybe(collections.list(ref!)));
   const rrevR = useRead<any>(pk("rrev"), ps("rrev"), () => maybe(ratingReview.list({ reference: ref! })));
-
-  // ---- the throttled focus re-read (graft): the header and this hook re-read together through shared keys
-  const lastRead = useRef(Date.now());
-  useEffect(() => { lastRead.current = Date.now(); }, [bump, ref]);
-  useEffect(() => {
-    if (!on) return;
-    const onFocus = () => {
-      if (document.visibilityState === "hidden" || Date.now() - lastRead.current < FOCUS_REREAD_MS) return;
-      lastRead.current = Date.now();
-      invalidateCaseHeader(ref!);
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
-  }, [on, ref]);
+  // (The throttled focus re-read lives in useCaseState: one listener for either path.)
 
   const cpRef = dealRow?.counterpartyRef ? String(dealRow.counterpartyRef) : null;
   const cpRow = cpRef ? counterparties.find((c) => c?.reference === cpRef) ?? null : null;
@@ -327,17 +408,20 @@ export function useCaseState(ref: string | undefined, o: { active: boolean }): C
       collections: fact(collR, post, PRE, narrowCollections),
       ratingReviews: fact(rrevR, post, PRE, narrowReviews),
     };
+    const source = fanOutSource(ref!, fallbackError ?? "read failed");
+    facts.via = { kind: "FAN_OUT", text: source.text };
     const state = deriveCase(facts);
     const steps = nextSteps(facts, state);
     const loadingAny = Object.values(facts).some((x) => typeof x === "object" && (x as Fact<unknown>).s === "loading");
     return {
       ref: ref!, facts, state, steps, loading: loadingAny, failed: state.failed.map((x) => x.source),
       deal: dealRow, decisionRow: decRow && isRouted(decRow) ? decRow : null, reload: () => invalidateCaseHeader(ref!),
-      raw: { summary: sumR.data ?? null, release: relR.data ?? null, round: roundR.data ?? null, structure: structR.data ?? null },
+      raw: { summary: sumR.data ?? null, release: relR.data ?? null, round: roundR.data ?? null, structure: structR.data ?? null, view: null },
+      source,
     };
     // useRead returns a fresh wrapper each render; its data / error / loading are the stable parts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, ref, settled, post, needEnv, needRound, needScoring, dealFact.s, dealRow, single.error, cpRow, cpsLoading, cpsError, cadRow,
+  }, [on, ref, fallbackError, settled, post, needEnv, needRound, needScoring, dealFact.s, dealRow, single.error, cpRow, cpsLoading, cpsError, cadRow,
       ...[decR, sumR, valR, tasksR, structR, docsR, anaR, propR, commR, pexR, envR, roundR, scoringR, inboxR, cadvR, relR, ddR, perfR, cpgR, covR, schedR, merR, collR, rrevR]
         .flatMap((r) => [r.data, r.error, r.loading])]);
 }
