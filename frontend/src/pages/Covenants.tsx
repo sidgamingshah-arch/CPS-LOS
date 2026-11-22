@@ -207,7 +207,7 @@ function CovenantsBody({ reference, deal, focusSchedule, onScheduleFocused, focu
                   render: (c: any) => (
                     <div>
                       <span className="nowrap">{c.createdAt ? fmt.dateTime(c.createdAt) : "—"}</span>
-                      <AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} />
+                      <AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} showDate={false} />
                     </div>
                   ),
                 },

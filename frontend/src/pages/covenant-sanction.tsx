@@ -25,7 +25,11 @@ export function addedAfterSanction(cov: any, sanction: any | null): AfterSanctio
 }
 
 /** The chip: ADDED AFTER SANCTION, with who added it and when, against which decision. */
-export function AddedAfterSanctionChip({ a }: { a: AfterSanction | null }) {
+export function AddedAfterSanctionChip({ a, showDate = true }: {
+  a: AfterSanction | null;
+  /** False where the row already shows the covenant's createdAt beside the chip. */
+  showDate?: boolean;
+}) {
   if (!a) return null;
   const title = `Added ${fmt.dateTime(a.at)}${a.by ? ` by ${a.by}` : ""} — after the sanction of record`
     + `${a.decisionId != null ? ` (decision #${a.decisionId}` : " ("}decided ${fmt.dateTime(a.sanctionAt)}).`;
@@ -33,7 +37,7 @@ export function AddedAfterSanctionChip({ a }: { a: AfterSanction | null }) {
     <span className="row gap-6" data-chip="added-after-sanction">
       {/* tone override: a covenant the approver did not sanction — a caution, not a failure */}
       <StatusChip status="ADDED_AFTER_SANCTION" tone="warn" label="ADDED AFTER SANCTION" title={title} />
-      <span className="small muted">{a.by ? `by ${a.by}` : "added by — not stated"} · {fmt.dateTime(a.at)}</span>
+      <span className="small muted">{a.by ? `by ${a.by}` : "added by — not stated"}{showDate ? ` · ${fmt.dateTime(a.at)}` : ""}</span>
     </span>
   );
 }

@@ -21,7 +21,7 @@ import { useApp } from "../app-context";
 import { AUTHORITY_RANK, authorityLabel, meetsAuthority, sameActor, sodReason } from "../authz";
 import { ChargePostureChip, CollectionsChip, CommitteeGateChip, ReRateBanner } from "../governed";
 import { RatingValidityFor } from "./RatingValidityPanel";
-import { CurrentGradeValue, GradeDivergence, currentGrade, gradeRows, sanctionGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
+import { CurrentGradeValue, GradeDivergence, GradeTriad, currentGrade, sanctionGrade, sanctionOf, useDecisionHistory } from "./rating-grades";
 import { AddedAfterSanctionChip, addedAfterSanction } from "./covenant-sanction";
 import {
   Badge, Button, Card, DataTable, DegradedNotice, DeterministicBadge, DocumentFrame, EmptyState, ErrorState, GovSplit, GradeBadge, HumanBadge,
@@ -184,9 +184,9 @@ function CockpitBody({ reference, deal, sumA, decA, covsA, testsA, propA, commA,
               action={<NavLink to="risklab" kind="chip">Open Risk Lab →</NavLink>} />
           ) : (
             <div className="stack">
-              <KeyValue keyPrefix="cockpit-grades" items={[
-                // Model result · current / proposed (with its approval state) · approved at sanction.
-                ...gradeRows(rating, sanction),
+              {/* Model result · current / proposed (with its approval state) · approved at sanction. */}
+              <GradeTriad rating={rating} s={sanction} />
+              <KeyValue keyPrefix="cockpit-rating" items={[
                 ["PD", fmt.pct(rating.pd, 2)],
                 ["LGD", fmt.pct(rating.lgd, 2)],
                 ["EAD", fmt.money(rating.ead, ccy)],

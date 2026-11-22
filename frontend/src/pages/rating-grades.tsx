@@ -150,6 +150,24 @@ export function gradeRows(rating: any, s: SanctionGrade): Array<[ReactNode, Reac
 }
 
 /**
+ * The three grades as a stacked block — label above value — for a narrow card (the Decision
+ * Cockpit's rating card sits in a three-column grid, where a right-aligned KeyValue cell clips the
+ * state chip and wraps the sanction note word by word).
+ */
+export function GradeTriad({ rating, s }: { rating: any; s: SanctionGrade }) {
+  return (
+    <div data-grade-triad="">
+      {gradeRows(rating, s).map(([label, value], i) => (
+        <div key={i} className={i ? "mt-8" : undefined}>
+          <div className="small muted" data-grade-label="">{label}</div>
+          <div className="mt-4">{value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Says plainly when the grade on screen is not the grade of record, or not the grade the sanction
  * approved. Renders nothing when the three agree and the current grade is confirmed.
  */

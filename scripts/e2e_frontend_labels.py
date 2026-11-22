@@ -1279,7 +1279,8 @@ check("Decision Cockpit: the unconfirmed grade is no longer labelled 'Grade of r
       and '["Status", <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} />],' not in dc_src,
       "the cockpit still calls finalGrade 'Grade of record' whatever its state")
 check("Decision Cockpit: the rating card shows the three grades, the divergence notice and the approved-at-sanction grade",
-      "...gradeRows(rating, sanction)," in dc_src and "<GradeDivergence rating={rating} s={sanction} />" in dc_src
+      "<GradeTriad rating={rating} s={sanction} />" in dc_src and "export function GradeTriad(" in rg_src
+      and "<GradeDivergence rating={rating} s={sanction} />" in dc_src
       and "sanctionGrade(sanctionOf(histA.data, decA.data), decA.data ?? null)" in dc_src
       and "const histA = useDecisionHistory(reference);" in dc_src,
       "the cockpit does not read the sanction of record")
@@ -1349,7 +1350,7 @@ check("release-status is read-only: the module calls only the release-status GET
 check("Limits and Disbursement show the deal's release status; Limits marks a SANCTIONED node awaiting release",
       "{activeHere && <DealReleaseStatus reference={activeHere} reloadKey={tree.data} />}" in lim_src
       and '<StatusChip status="SANCTIONED" tone="warn" label="SANCTIONED · AWAITING RELEASE" />' in lim_src
-      and "<LimitReleaseCard reference={reference} reloadKey={history.data} />" in dis_src
+      and "<LimitReleaseCard reference={reference} reloadKey={facs.data} />" in dis_src
       and "<ReleaseStatusBlock reference={reference} q={q} />" in dis_src,
       "Limits / Disbursement do not state the release posture")
 
@@ -1364,12 +1365,12 @@ check("covenant-sanction: 'added after sanction' is createdAt strictly after the
       and 'label="ADDED AFTER SANCTION"' in cs_src,
       "the post-sanction test or the chip is gone")
 check("covenant-sanction: the chip names who added it, and the module neither locks nor writes",
-      '{a.by ? `by ${a.by}` : "added by — not stated"}' in cs_src
+      '{a.by ? `by ${a.by}` : "added by — not stated"}{showDate ?' in cs_src
       and "from \"../api\"" in cs_src and "import { fmt } from \"../api\";" in cs_src and "call<" not in cs_src,
       "the chip no longer names the adder, or the module acts on the covenant")
 check("Covenants: the sanction of record is read and each covenant row shows when it was added and the chip",
       "const sanction = useMemo(() => sanctionOf(hist.data), [hist.data]);" in cov_src
-      and "<AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} />" in cov_src
+      and "<AddedAfterSanctionChip a={afterSanction.get(Number(c.id)) ?? null} showDate={false} />" in cov_src
       and 'key: "createdAt", header: "Added"' in cov_src
       and "afterSanction={afterSanction} />" in cov_src,
       "the covenants of record do not mark post-sanction additions")

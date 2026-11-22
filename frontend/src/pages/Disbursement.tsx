@@ -88,6 +88,8 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
       {() => (
         <>
           {missing && <Notice kind="warn">Record {missing} not found on {reference}.</Notice>}
+          {/* Deal-level, so it shows before a facility is picked as well as after. */}
+          <LimitReleaseCard reference={reference} reloadKey={facs.data} />
           {facility
             ? <FacilityWorkspace key={facility.reference} reference={reference} facility={facility} facilities={facilities} onFacility={setFacilityRef} />
             : (
@@ -152,7 +154,6 @@ function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
       <CpRegisterCard reference={reference} facility={facility} register={register} highlight={highlightCp} />
       {isPf && <MilestonesCard milestones={milestones} />}
       {isPf && (reserves.data ?? []).length > 0 && <ReservesCard reserves={reserves} />}
-      <LimitReleaseCard reference={reference} reloadKey={history.data} />
       <DrawdownsCard reference={reference} facility={facility} history={history} milestones={milestones.data ?? []} isPf={isPf} />
       {isPf && released && <WaterfallCard reference={reference} facilityRef={facilityRef} currency={ccy} />}
       {released && <RepaymentsCard reference={reference} facility={facility} history={history} />}
