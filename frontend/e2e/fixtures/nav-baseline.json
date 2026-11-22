@@ -1,0 +1,1812 @@
+{
+  "_about": "Module-mode sidebar of record, captured on 3b086af (374ef8e + docs/CASE-NAV-PLAN.md) BEFORE any case-navigation change, with the stack's ROLE_WORKSPACE master empty (role-scope.ts FALLBACK in force), at 1460 px. items = every .sidebar .nav-group a.nav-item[data-view] in DOM order (collapsed groups included); landing = .content[data-view] right after sign-in with no hash. The sweep's module-mode pass asserts the live sidebar equals items + deltas.",
+  "capturedOn": "3b086af",
+  "capturedAt": "2026-11-22",
+  "viewport": {
+    "width": 1460,
+    "height": 900
+  },
+  "deltas": {
+    "_about": "Owner default decided by the integrator (reversible): Disbursement · CPs joins the CREDIT_OFFICER and CREDIT_OPS fallback scopes (role-scope.ts FALLBACK items) because those roles hold DISBURSEMENT_AUTHORIZE / DISBURSEMENT_REQUEST (ProtectedAction.java:18,21). The key is inserted at its registry position, inside the 'Document & Disburse' group.",
+    "credit.officer": {
+      "add": [
+        "disbursement"
+      ]
+    },
+    "credit.ops": {
+      "add": [
+        "disbursement"
+      ]
+    }
+  },
+  "personas": {
+    "rm.user": {
+      "roles": [
+        "RM"
+      ],
+      "landing": "home",
+      "count": 19,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "commentary"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        }
+      ]
+    },
+    "analyst.user": {
+      "roles": [
+        "ANALYST"
+      ],
+      "landing": "home",
+      "count": 39,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "covenants"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "covenants"
+          ]
+        }
+      ]
+    },
+    "credit.officer": {
+      "roles": [
+        "CREDIT_OFFICER"
+      ],
+      "landing": "home",
+      "count": 26,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "spreading",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "covenants"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "spreading"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "covenants"
+          ]
+        }
+      ]
+    },
+    "credit.committee": {
+      "roles": [
+        "CREDIT_COMMITTEE"
+      ],
+      "landing": "home",
+      "count": 25,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "covenants"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "covenants"
+          ]
+        }
+      ]
+    },
+    "cad.maker": {
+      "roles": [
+        "CAD_OPS"
+      ],
+      "landing": "home",
+      "count": 46,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "covenants",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection",
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "covenants",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        }
+      ]
+    },
+    "demo.user": {
+      "roles": [
+        "CREDIT_OPS",
+        "CREDIT_OFFICER",
+        "TREASURY_OPS",
+        "LOAN_OPS",
+        "CAD_OPS",
+        "CREDIT_COMMITTEE",
+        "BOARD_COMMITTEE",
+        "LIE",
+        "RM",
+        "COLLECTIONS_OPS",
+        "COLLECTIONS_HEAD",
+        "LEGAL"
+      ],
+      "landing": "dashboard",
+      "count": 73,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "covenants",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports",
+        "rulepacks",
+        "calibrationpreview",
+        "masters",
+        "borrowerprofilepolicy",
+        "modelbuilder",
+        "formulabuilder",
+        "approvalrules",
+        "governance",
+        "llmconfig",
+        "llmusage",
+        "integrationhub",
+        "notifications",
+        "audit"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection",
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "covenants",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        },
+        {
+          "title": "Configure & Govern",
+          "items": [
+            "rulepacks",
+            "calibrationpreview",
+            "masters",
+            "borrowerprofilepolicy",
+            "modelbuilder",
+            "formulabuilder",
+            "approvalrules",
+            "governance",
+            "llmconfig",
+            "llmusage",
+            "integrationhub",
+            "notifications",
+            "audit"
+          ]
+        }
+      ]
+    },
+    "portfolio.manager": {
+      "roles": [
+        "PORTFOLIO"
+      ],
+      "landing": "dashboard",
+      "count": 26,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "commentary",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        }
+      ]
+    },
+    "credit.ops": {
+      "roles": [
+        "CREDIT_OPS"
+      ],
+      "landing": "home",
+      "count": 39,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "covenants"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "covenants"
+          ]
+        }
+      ]
+    },
+    "compliance.officer": {
+      "roles": [
+        "COMPLIANCE"
+      ],
+      "landing": "home",
+      "count": 25,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "commentary",
+        "monitoring",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports",
+        "governance",
+        "notifications",
+        "audit"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        },
+        {
+          "title": "Configure & Govern",
+          "items": [
+            "governance",
+            "notifications",
+            "audit"
+          ]
+        }
+      ]
+    },
+    "loan.ops": {
+      "roles": [
+        "LOAN_OPS"
+      ],
+      "landing": "home",
+      "count": 26,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "commentary",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        }
+      ]
+    },
+    "treasury.ops": {
+      "roles": [
+        "TREASURY_OPS"
+      ],
+      "landing": "home",
+      "count": 26,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "commentary",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        }
+      ]
+    },
+    "lie.engineer": {
+      "roles": [
+        "LIE"
+      ],
+      "landing": "home",
+      "count": 22,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "workspace",
+        "commentary",
+        "monitoring",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "commentary"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        }
+      ]
+    },
+    "cro": {
+      "roles": [
+        "CRO",
+        "CREDIT_COMMITTEE",
+        "BOARD_COMMITTEE"
+      ],
+      "landing": "dashboard",
+      "count": 73,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "covenants",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports",
+        "rulepacks",
+        "calibrationpreview",
+        "masters",
+        "borrowerprofilepolicy",
+        "modelbuilder",
+        "formulabuilder",
+        "approvalrules",
+        "governance",
+        "llmconfig",
+        "llmusage",
+        "integrationhub",
+        "notifications",
+        "audit"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection",
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "covenants",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        },
+        {
+          "title": "Configure & Govern",
+          "items": [
+            "rulepacks",
+            "calibrationpreview",
+            "masters",
+            "borrowerprofilepolicy",
+            "modelbuilder",
+            "formulabuilder",
+            "approvalrules",
+            "governance",
+            "llmconfig",
+            "llmusage",
+            "integrationhub",
+            "notifications",
+            "audit"
+          ]
+        }
+      ]
+    },
+    "policy.officer": {
+      "roles": [
+        "POLICY_APPROVER"
+      ],
+      "landing": "dashboard",
+      "count": 73,
+      "items": [
+        "home",
+        "dashboard",
+        "copilot",
+        "counterparties",
+        "groups",
+        "cpt",
+        "sourcefeeds",
+        "ipnotes",
+        "workspace",
+        "deals",
+        "structuring",
+        "spreading",
+        "docintel",
+        "bankingasr",
+        "collateraljourney",
+        "scf",
+        "syndication",
+        "syndicationim",
+        "risklab",
+        "ratingquestionnaire",
+        "ratingmodifiers",
+        "projections",
+        "risknotes",
+        "pricinglab",
+        "raroccase",
+        "creditproposal",
+        "commentary",
+        "annexures",
+        "doccompare",
+        "cockpit",
+        "committee",
+        "coi",
+        "notings",
+        "cad",
+        "docgen",
+        "docversions",
+        "execution",
+        "perfection",
+        "disbursement",
+        "drawingpower",
+        "limits",
+        "icrcountry",
+        "monitoring",
+        "covenants",
+        "srm",
+        "monitoringartifacts",
+        "escrow",
+        "exceptions",
+        "customer360",
+        "exposures",
+        "globalcashflow",
+        "mis",
+        "reportbuilder",
+        "ratingtransitions",
+        "companyrating",
+        "rarocrollup",
+        "exports",
+        "casework",
+        "workflowtracker",
+        "tatreports",
+        "rulepacks",
+        "calibrationpreview",
+        "masters",
+        "borrowerprofilepolicy",
+        "modelbuilder",
+        "formulabuilder",
+        "approvalrules",
+        "governance",
+        "llmconfig",
+        "llmusage",
+        "integrationhub",
+        "notifications",
+        "audit"
+      ],
+      "groups": [
+        {
+          "title": "Overview",
+          "items": [
+            "home",
+            "dashboard",
+            "copilot"
+          ]
+        },
+        {
+          "title": "Counterparties",
+          "items": [
+            "counterparties",
+            "groups",
+            "cpt",
+            "sourcefeeds",
+            "ipnotes"
+          ]
+        },
+        {
+          "title": "Originate",
+          "items": [
+            "workspace",
+            "deals",
+            "structuring",
+            "spreading",
+            "docintel",
+            "bankingasr",
+            "collateraljourney",
+            "scf",
+            "syndication",
+            "syndicationim"
+          ]
+        },
+        {
+          "title": "Assess",
+          "items": [
+            "risklab",
+            "ratingquestionnaire",
+            "ratingmodifiers",
+            "projections",
+            "risknotes",
+            "pricinglab",
+            "raroccase"
+          ]
+        },
+        {
+          "title": "Decide",
+          "items": [
+            "creditproposal",
+            "commentary",
+            "annexures",
+            "doccompare",
+            "cockpit",
+            "committee",
+            "coi",
+            "notings"
+          ]
+        },
+        {
+          "title": "Document & Disburse",
+          "items": [
+            "cad",
+            "docgen",
+            "docversions",
+            "execution",
+            "perfection",
+            "disbursement",
+            "drawingpower"
+          ]
+        },
+        {
+          "title": "Limits",
+          "items": [
+            "limits",
+            "icrcountry"
+          ]
+        },
+        {
+          "title": "Monitor",
+          "items": [
+            "monitoring",
+            "covenants",
+            "srm",
+            "monitoringartifacts",
+            "escrow",
+            "exceptions",
+            "customer360",
+            "exposures",
+            "globalcashflow"
+          ]
+        },
+        {
+          "title": "Report",
+          "items": [
+            "mis",
+            "reportbuilder",
+            "ratingtransitions",
+            "companyrating",
+            "rarocrollup",
+            "exports"
+          ]
+        },
+        {
+          "title": "Workflow",
+          "items": [
+            "casework",
+            "workflowtracker",
+            "tatreports"
+          ]
+        },
+        {
+          "title": "Configure & Govern",
+          "items": [
+            "rulepacks",
+            "calibrationpreview",
+            "masters",
+            "borrowerprofilepolicy",
+            "modelbuilder",
+            "formulabuilder",
+            "approvalrules",
+            "governance",
+            "llmconfig",
+            "llmusage",
+            "integrationhub",
+            "notifications",
+            "audit"
+          ]
+        }
+      ]
+    }
+  }
+}
