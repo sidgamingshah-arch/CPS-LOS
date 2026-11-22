@@ -1,5 +1,6 @@
 package com.helix.workflow.service;
 
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.web.ApiException;
@@ -10,13 +11,19 @@ import com.helix.workflow.dto.TaskDtos.CreateTaskRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutMember;
 import com.helix.workflow.dto.TaskDtos.FanoutRequest;
 import com.helix.workflow.dto.TaskDtos.FanoutResult;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseRequest;
+import com.helix.workflow.dto.TaskDtos.MirrorCloseResult;
 import com.helix.workflow.dto.TaskDtos.SendBackResult;
 import com.helix.workflow.entity.QueueCursor;
 import com.helix.workflow.entity.WorkItem;
 import com.helix.workflow.entity.WorkItemEvent;
+import com.helix.workflow.entity.WorkflowInstance;
+import com.helix.workflow.entity.WorkflowStageState;
 import com.helix.workflow.repo.QueueCursorRepository;
 import com.helix.workflow.repo.WorkItemEventRepository;
 import com.helix.workflow.repo.WorkItemRepository;
+import com.helix.workflow.repo.WorkflowInstanceRepository;
+import com.helix.workflow.repo.WorkflowStageStateRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,16 +68,24 @@ public class WorkItemService {
     /** Optional — resolves an actor's directory roles for role-based pool gating. */
     private final ActorDirectory actorDirectory;
 
+    /** Read-only here: the deal's stage order, so a system-mirror close can retire its stage-entry rows. */
+    private final WorkflowInstanceRepository instances;
+    private final WorkflowStageStateRepository stageStates;
+
     public WorkItemService(WorkItemRepository items, WorkItemEventRepository events,
                            QueueCursorRepository cursors, WorkflowMasterClient masters,
                            AuditService audit,
-                           @Autowired(required = false) ActorDirectory actorDirectory) {
+                           @Autowired(required = false) ActorDirectory actorDirectory,
+                           WorkflowInstanceRepository instances,
+                           WorkflowStageStateRepository stageStates) {
         this.items = items;
         this.events = events;
         this.cursors = cursors;
         this.masters = masters;
         this.audit = audit;
         this.actorDirectory = actorDirectory;
+        this.instances = instances;
+        this.stageStates = stageStates;
     }
 
     // =============================================================== create
@@ -294,6 +309,178 @@ public class WorkItemService {
             return new CompleteResult(saved, wi.getJoinGroupId(), wi.getJoinPolicy(), completed, total, satisfied);
         }
         return new CompleteResult(saved, null, null, null, null, null);
+    }
+
+    // =============================================================== system-mirror close (domain act)
+
+    /** The stage-entry hook's payload marker (WorkflowEngine.fireStageEntryHook). */
+    static final String STAGE_ENTRY_SOURCE = "WORKFLOW_STAGE_ENTRY";
+    /** Marker written on a row this path closed — what distinguishes it from a person's completion. */
+    public static final String SYSTEM_MIRROR_PATH = "SYSTEM_MIRROR";
+    private static final List<String> MIRROR_CLOSE_AS = List.of("COMPLETED", "WITHDRAWN");
+
+    /**
+     * QUEUE ROWS CLOSE WHEN THE DOMAIN ACT HAPPENS. A domain service closes the mirror task it opened, by
+     * its full mirror identity, because the domain act that task stood for has been performed. This is the
+     * path {@link #complete} could not serve: a mirror task the pool auto-assigned (approval.queue is
+     * ROUND_ROBIN) belongs to a person, so the old mirror-complete — posted as the DECIDER — was refused 403
+     * whenever the decider was not that assignee (a committee, another officer, the CAD checker), the client
+     * swallowed the refusal, and the row sat ASSIGNED forever beside a DECIDED decision.
+     *
+     * <h2>Who may call it</h2>
+     * <ul>
+     *   <li>ONLY a {@link PrincipalKind#SERVICE} principal ({@code system.<service>}, or a principal the
+     *       ACTOR_ROLE master declares {@code principalKind: SERVICE}). A HUMAN or an AI_AGENT is refused 403:
+     *       a person completes a task through {@link #complete} as its assignee or a pool supervisor, and this
+     *       path can never be used to close another person's task on a person's say-so.</li>
+     *   <li>A row whose payload records the service that opened it ({@code mirroredBy}, stamped by
+     *       TaskClient) may be closed only by THAT service — 403 otherwise, nothing mutated. A legacy row with
+     *       no such stamp is matched on its full identity (subjectType + subjectRef + taskType + dedupeKey).</li>
+     *   <li>{@code onBehalfOf} — who performed the domain act — is mandatory and is recorded on the row
+     *       ({@code completedBy} / {@code onBehalfOf} / {@code domainAct} / {@code completionPath}), on its
+     *       timeline event (SYSTEM) and on the audit stamp. The person's own act stays on the domain
+     *       service's trail (DECISION_RECORDED, CAD_COMPLETED, ...); this records its queue consequence.</li>
+     * </ul>
+     *
+     * <p>Idempotent: a second close finds nothing open and answers {@code ALREADY_CLOSED}; an identity with no
+     * row answers {@code NO_TASK} (200 — absence is information, not a refusal).</p>
+     */
+    @Transactional
+    public MirrorCloseResult mirrorClose(MirrorCloseRequest req, String actor) {
+        if (blank(actor)) {
+            throw ApiException.forbiddenAutonomy("The system-mirror close needs a NAMED service principal in"
+                    + " X-Actor (system.<service>) — a blank actor cannot be recorded as the closer");
+        }
+        PrincipalKind kind = principalKindOf(actor);
+        if (kind != PrincipalKind.SERVICE) {
+            throw ApiException.forbiddenAutonomy("The system-mirror close is a domain service closing its own"
+                    + " mirror task after the domain act; '" + actor + "' is "
+                    + (kind == null ? "an UNRESOLVED principal (directory unavailable)" : "a " + kind + " principal")
+                    + ". A person completes a task as its assignee or a pool supervisor via"
+                    + " POST /api/tasks/{ref}/complete");
+        }
+        if (req == null || blank(req.subjectType()) || blank(req.subjectRef()) || blank(req.taskType())
+                || blank(req.dedupeKey())) {
+            throw ApiException.badRequest("subjectType, subjectRef, taskType and dedupeKey (the mirror's full"
+                    + " identity) are required");
+        }
+        if (blank(req.onBehalfOf())) {
+            throw ApiException.badRequest("onBehalfOf — the principal who performed the domain act — is required");
+        }
+        String closeAs = blank(req.closeAs()) ? "COMPLETED" : req.closeAs().trim().toUpperCase(Locale.ROOT);
+        if (!MIRROR_CLOSE_AS.contains(closeAs)) {
+            throw ApiException.badRequest("closeAs must be COMPLETED or WITHDRAWN (got " + req.closeAs() + ")");
+        }
+        String key = req.dedupeKey().trim();
+        String reworkPrefix = key + ":rework:";
+        // The mirror, and any rework rows a send-back opened under it (same subject + task type).
+        List<WorkItem> family = items.findBySubjectTypeAndSubjectRefOrderByIdDesc(req.subjectType(), req.subjectRef())
+                .stream()
+                .filter(w -> req.taskType().equals(w.getTaskType()))
+                .filter(w -> key.equals(w.getDedupeKey())
+                        || (w.getDedupeKey() != null && w.getDedupeKey().startsWith(reworkPrefix)))
+                .toList();
+        List<WorkItem> open = family.stream().filter(w -> OPEN_STATES.contains(w.getStatus())).toList();
+        for (WorkItem w : open) {
+            Object owner = w.getPayload() == null ? null : w.getPayload().get("mirroredBy");
+            if (owner != null && !String.valueOf(owner).isBlank()
+                    && !String.valueOf(owner).equalsIgnoreCase(actor)) {
+                throw ApiException.forbiddenAutonomy("Task " + w.getTaskRef() + " (" + key + ") is the mirror of '"
+                        + owner + "', not of '" + actor + "' — a service closes only its own mirror tasks");
+            }
+        }
+        List<WorkItem> closed = new ArrayList<>();
+        for (WorkItem w : open) {
+            closed.add(closeAsMirror(w, closeAs, actor, req));
+        }
+        List<WorkItem> stageRows = blank(req.stagesThrough())
+                ? List.of() : closeStageRowsThrough(req.subjectRef(), req.stagesThrough().trim(), actor, req);
+        String outcome = !closed.isEmpty() ? closeAs : (family.isEmpty() ? "NO_TASK" : "ALREADY_CLOSED");
+        return new MirrorCloseResult(outcome, actor, req.onBehalfOf(), req.domainAct(), closed, stageRows);
+    }
+
+    /**
+     * The engine's stage-entry rows for this deal whose stage sits at or before {@code throughStageKey} in the
+     * deal's own lifecycle (its instance's stage order). Without an instance — or when the instance has no
+     * such stage — only rows of exactly that stage are eligible. Only rows the engine minted
+     * ({@code payload.source == WORKFLOW_STAGE_ENTRY}) are touched, and the engine's stage state is NOT
+     * moved: the row is the queue's view of the deal; the stage machine stays the engine's.
+     */
+    private List<WorkItem> closeStageRowsThrough(String subjectRef, String throughStageKey, String actor,
+                                                 MirrorCloseRequest req) {
+        Set<String> eligible = new java.util.HashSet<>();
+        eligible.add(throughStageKey);
+        WorkflowInstance wf = instances.findByApplicationReference(subjectRef).orElse(null);
+        if (wf != null) {
+            List<WorkflowStageState> ordered = stageStates.findByInstanceIdOrderByOrdinalAsc(wf.getId());
+            Integer through = ordered.stream().filter(s -> throughStageKey.equals(s.getStageKey()))
+                    .map(WorkflowStageState::getOrdinal).findFirst().orElse(null);
+            if (through != null) {
+                for (WorkflowStageState s : ordered) {
+                    if (s.getOrdinal() <= through) eligible.add(s.getStageKey());
+                }
+            }
+        }
+        List<WorkItem> out = new ArrayList<>();
+        for (WorkItem w : items.findBySubjectTypeAndSubjectRefOrderByIdDesc("WorkflowInstance", subjectRef)) {
+            if (!OPEN_STATES.contains(w.getStatus())) continue;
+            if (w.getTaskType() == null || !w.getTaskType().startsWith("STAGE_")) continue;
+            if (!eligible.contains(w.getTaskType().substring("STAGE_".length()))) continue;
+            Object source = w.getPayload() == null ? null : w.getPayload().get("source");
+            if (!STAGE_ENTRY_SOURCE.equals(source)) continue;
+            out.add(closeAsMirror(w, "COMPLETED", actor, req));
+        }
+        return out;
+    }
+
+    private WorkItem closeAsMirror(WorkItem wi, String closeAs, String actor, MirrorCloseRequest req) {
+        Instant now = Instant.now();
+        if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {
+            wi.setSlaBreached(true);
+        }
+        String priorAssignee = wi.getAssignee();
+        String priorStatus = wi.getStatus();
+        boolean completed = "COMPLETED".equals(closeAs);
+        wi.setStatus(closeAs);
+        Map<String, Object> p = new LinkedHashMap<>(wi.getPayload() == null ? Map.of() : wi.getPayload());
+        p.put("completedBy", actor);
+        p.put("onBehalfOf", req.onBehalfOf());
+        p.put("domainAct", str(req.domainAct()));
+        p.put("completionPath", SYSTEM_MIRROR_PATH);
+        p.put("closedAt", now.toString());
+        wi.setPayload(p);
+        WorkItem saved = items.save(wi);
+        String act = blank(req.domainAct()) ? "the domain act" : req.domainAct();
+        appendEvent(saved.getTaskRef(), closeAs, actor, "SYSTEM",
+                "%s on behalf of %s (%s)%s".formatted(completed ? "Closed" : "Withdrawn", req.onBehalfOf(), act,
+                        blank(req.note()) ? "" : " — " + req.note()));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("subjectRef", str(wi.getSubjectRef()));
+        detail.put("dedupeKey", str(wi.getDedupeKey()));
+        detail.put("completedBy", actor);
+        detail.put("onBehalfOf", req.onBehalfOf());
+        detail.put("domainAct", str(req.domainAct()));
+        detail.put("completionPath", SYSTEM_MIRROR_PATH);
+        detail.put("priorStatus", str(priorStatus));
+        detail.put("priorAssignee", str(priorAssignee));
+        detail.put("slaBreached", wi.isSlaBreached());
+        stampActed("SYSTEM", actor, completed ? "TASK_COMPLETED" : "TASK_WITHDRAWN", "WorkItem", saved.getTaskRef(),
+                "%s %s for %s — %s, closed by %s on behalf of %s".formatted(completed ? "Completed" : "Withdrew",
+                        wi.getTaskType(), wi.getSubjectRef(), act, actor, req.onBehalfOf()),
+                detail);
+        return saved;
+    }
+
+    /**
+     * The principal's KIND: the system-principal name rule first (no directory read), then the governed
+     * ACTOR_ROLE directory. With no directory wired only the name rule can make a service; a fail-open outage
+     * answers {@code null} (unknown), which the caller refuses — an outage never mints a SERVICE.
+     */
+    private PrincipalKind principalKindOf(String actor) {
+        PrincipalKind byName = PrincipalKind.byName(actor);
+        if (byName != null) return byName;
+        if (actorDirectory == null) return PrincipalKind.HUMAN;
+        return actorDirectory.principalKind(actor);
     }
 
     // =============================================================== send-back (rework)
