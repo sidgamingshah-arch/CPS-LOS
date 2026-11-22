@@ -25,8 +25,10 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      3d-3g pin the committee to the ROUND that decides it: a decided committee's /votes is its
      deciding round even after a send-back re-arms the gate (and the re-armed gate is fed by a
      re-route, never by reopening the decided decision); a convergence finalisation (the gate at
-     quorum, the decision still pending) refuses a DECLINE, a withdrawn deal and the router, and
-     takes outcome / rationale / conditions from the engine's round, stamped SYSTEM; every approving
+     quorum, the decision still pending) refuses a DECLINE, a withdrawn deal and the router, refuses an
+     approving request whose outcome is not the round's (409 CONVERGENCE_OUTCOME_MISMATCH, both ways:
+     APPROVE on a conditional round, CONDITIONAL_APPROVE on an unconditional one) rather than replacing
+     it, and takes outcome / rationale / conditions from the engine's round, stamped SYSTEM; every approving
      member's structured conditions of sanction reach the CP register, not only the closer's; and a
      committee round recorded before the engine (planted in the live decision.db, because today's
      API cannot produce one) is never restarted at zero on a fresh gate.
@@ -1614,10 +1616,22 @@ try:
                   "conditions": ["CALLER-ONLY free-text condition"],
                   "conditionsPrecedent": [{"facilityRef": xfac, "code": "COS-CALLER-ONLY",
                                            "title": "A condition only the caller asked for", "mandatory": True}]}
+    # The REQUESTED OUTCOME is respected or refused, never replaced: this round closed CONDITIONAL_APPROVE (one
+    # conditional vote), so an APPROVE request is refused naming the round's outcome — it used to come back
+    # DECIDED CONDITIONAL_APPROVE, a different outcome from the one the caller submitted.
+    st, r = call("POST", f"/decision/api/decisions/{xref}/decide", caller_req, actor="credit.committee")
+    check("an APPROVE submitted on a round that closed CONDITIONAL_APPROVE is REFUSED -> 409"
+          " CONVERGENCE_OUTCOME_MISMATCH naming the round's outcome (not replaced by it)",
+          st == 409 and "CONVERGENCE_OUTCOME_MISMATCH" in str(r) and "as CONDITIONAL_APPROVE" in str(r),
+          f"{st} {r}")
+    xdm = decision_of(xref)
+    check("...the decision is still PENDING_APPROVAL with no outcome (the mismatch recorded nothing)",
+          xdm["status"] == "PENDING_APPROVAL" and xdm.get("outcome") is None, str((xdm.get("status"), xdm.get("outcome"))))
+    caller_req = dict(caller_req, outcome="CONDITIONAL_APPROVE")
     st, xd = call("POST", f"/decision/api/decisions/{xref}/decide", caller_req, actor="credit.committee")
-    xd = must(st, xd, "an approving request finalises the converged round")
-    check("BOTH DIRECTIONS: an approving request finalises it as the COMMITTEE's, outcome from the round"
-          " (one CONDITIONAL vote -> CONDITIONAL_APPROVE)",
+    xd = must(st, xd, "a request in the round's own outcome finalises the converged round")
+    check("BOTH DIRECTIONS: a request in the round's own outcome finalises it as the COMMITTEE's, outcome from"
+          " the round (one CONDITIONAL vote -> CONDITIONAL_APPROVE)",
           xd["status"] == "DECIDED" and xd["decidedBy"] == "COMMITTEE" and xd["outcome"] == "CONDITIONAL_APPROVE",
           str((xd.get("status"), xd.get("decidedBy"), xd.get("outcome"))))
     check("the rationale is the quorum-meeting vote's, from the engine round — not the caller's text",
@@ -1636,7 +1650,7 @@ try:
           " the requester and their request marked not applied",
           len(xmet) == 1 and xmet[0].get("actorType") == "SYSTEM" and xmet[0].get("actor") == "engine"
           and xdet.get("convergence") is True and xdet.get("requestedBy") == "credit.committee"
-          and xdet.get("callerRequestApplied") is False,
+          and xdet.get("callerRequestApplied") is False and xdet.get("requestedOutcome") == "CONDITIONAL_APPROVE",
           str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in xmet]))
     check("no finalisation or vote act is attributed to the caller as a HUMAN on this deal",
           not [e for e in xtrail if e.get("actor") == "credit.committee"
@@ -1647,6 +1661,33 @@ try:
           " so any structured conditions they carried were never recorded)",
           len(xround_ids) == 2 and sorted(xdet.get("approvalsWithoutLocalRecord") or []) == xround_ids,
           str((xdet.get("approvalsWithoutLocalRecord"), xround_ids)))
+
+    # The reverse mismatch, the one that loses a condition: the round closed UNCONDITIONALLY, and a
+    # CONDITIONAL_APPROVE (with the caller's condition) used to come back DECIDED APPROVE, the condition gone.
+    yref, yfac = rated_deal("CMTY", committee_amount)
+    must(*call("POST", f"/decision/api/decisions/{yref}/route", actor="credit.ops"), "route yref")
+    must(*engine_vote_full(yref, "cro", "APPROVE", "cro: approve", []), "cro votes APPROVE at the engine")
+    yg = must(*engine_vote_full(yref, "credit.officer.bot", "APPROVE", "bot: approve (quorum-meeting)", []),
+              "credit.officer.bot votes APPROVE at the engine")
+    check("non-vacuity: yref's engine round is at quorum, every vote APPROVE, the decision PENDING",
+          yg["satisfied"] is True and yg["approvals"] == 2
+          and all(a.get("outcome") == "APPROVE" for a in yg.get("recordedApprovals") or [])
+          and decision_of(yref)["status"] == "PENDING_APPROVAL",
+          str((yg.get("satisfied"), [a.get("outcome") for a in yg.get("recordedApprovals") or []])))
+    st, r = call("POST", f"/decision/api/decisions/{yref}/decide",
+                 {"outcome": "CONDITIONAL_APPROVE", "role": "CREDIT_COMMITTEE", "rationale": "approve, subject to",
+                  "conditions": ["A condition the closed round never carried"]}, actor="credit.committee")
+    check("a CONDITIONAL_APPROVE on a round that closed APPROVE is REFUSED -> 409 CONVERGENCE_OUTCOME_MISMATCH"
+          " naming APPROVE (the caller's condition is not silently dropped under an unconditional sanction)",
+          st == 409 and "CONVERGENCE_OUTCOME_MISMATCH" in str(r) and "as APPROVE" in str(r), f"{st} {r}")
+    yd0 = decision_of(yref)
+    check("...and nothing was recorded: still PENDING_APPROVAL, no outcome",
+          yd0["status"] == "PENDING_APPROVAL" and yd0.get("outcome") is None, str((yd0.get("status"), yd0.get("outcome"))))
+    st, yd = call("POST", f"/decision/api/decisions/{yref}/decide",
+                  {"outcome": "APPROVE", "role": "CREDIT_COMMITTEE", "rationale": "finalise"}, actor="credit.committee")
+    check("BOTH DIRECTIONS: an APPROVE (the round's own outcome) finalises it — DECIDED APPROVE by COMMITTEE",
+          st == 200 and yd["status"] == "DECIDED" and yd["outcome"] == "APPROVE" and yd["decidedBy"] == "COMMITTEE"
+          and yd.get("conditions") == [], f"{st} {yd}")
 
     # A quorum met on a WITHDRAWN deal sanctions nothing.
     wref, _ = rated_deal("CMTW", committee_amount)

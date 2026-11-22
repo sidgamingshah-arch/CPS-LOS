@@ -790,7 +790,9 @@ public class DecisionService {
      * one retrying a vote that timed out — so: the instance must still be live (ACTIVE or COMPLETED;
      * a quorum met on a WITHDRAWN deal sanctions nothing); the router may not trigger it; the round
      * must honour this decision's routing ({@link #requireRoundHonoursDecision}); a non-approving
-     * request is REFUSED rather than turned into the committee's approval; and the outcome, the
+     * request is REFUSED rather than turned into the committee's approval, and so is an approving one
+     * whose outcome is not the round's (a CONDITIONAL_APPROVE on a round that closed unconditionally, or
+     * the reverse — 409 CONVERGENCE_OUTCOME_MISMATCH naming the round's outcome); and the outcome, the
      * rationale, the free-text conditions and the structured conditions of sanction all come from the
      * engine's round, exactly as the lost finalisation would have recorded them. It is stamped as a
      * SYSTEM convergence naming the caller as the requester, never as the caller's human act.</p>
@@ -960,8 +962,9 @@ public class DecisionService {
      * </ul>
      *
      * @param requestedOutcome the outcome the caller asked for. On the vote path it is the vote just
-     *                         recorded; on the convergence path it was never recorded anywhere, and a
-     *                         non-approving one is refused here rather than overridden.
+     *                         recorded; on the convergence path it was never recorded anywhere, and one
+     *                         that is not the round's own outcome (non-approving, or the other approving
+     *                         outcome) is refused here rather than overridden.
      * @param closingVote      the local projection of the quorum-meeting vote (vote path only).
      */
     private CreditDecision finaliseFromGate(String reference, CreditDecision decision,
@@ -985,6 +988,21 @@ public class DecisionService {
                         && DecisionOutcome.CONDITIONAL_APPROVE.name().equals(a.outcome()));
         DecisionOutcome finalOutcome = anyConditional
                 ? DecisionOutcome.CONDITIONAL_APPROVE : DecisionOutcome.APPROVE;
+        if (convergence && requestedOutcome != finalOutcome) {
+            // THE REQUESTED OUTCOME IS RESPECTED OR REFUSED, never silently replaced (R3 convergence major).
+            // An approving request used to finalise whatever the round decided: a CONDITIONAL_APPROVE asked
+            // for on a round that closed unconditionally came back DECIDED APPROVE, the caller's conditionality
+            // gone, and an APPROVE on a conditional round came back CONDITIONAL_APPROVE. The round cannot be
+            // re-voted, so the request is refused, naming what the round decided; submitting THAT outcome
+            // finalises it from the round (and, as on every convergence, takes nothing else from the request).
+            throw ApiException.conflict("CONVERGENCE_OUTCOME_MISMATCH: the committee round on " + gate.stageKey()
+                    + " already closed at an approving quorum (" + gate.approvals() + " of " + gate.quorum()
+                    + ") as " + finalOutcome + " before this " + requestedOutcome + " was submitted — a closed"
+                    + " round is finalised only as what it decided, so this " + requestedOutcome + " will not be"
+                    + " converted into the committee's " + finalOutcome + " and nothing is recorded; the decision"
+                    + " stays PENDING_APPROVAL. Submit " + finalOutcome + " to finalise it from that round (its"
+                    + " rationale and conditions are the round's, not the request's)");
+        }
         List<String> aggregated = new ArrayList<>();
         for (ApprovalDto a : round) {
             if (a.conditions() != null) {
