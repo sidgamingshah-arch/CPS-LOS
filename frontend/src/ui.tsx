@@ -3208,7 +3208,7 @@ const CONSEQUENCE_DEFAULTS: { label: string; title?: RegExp; consequence: string
     nextOwner: "Relationship manager / credit analyst · rework, then re-route" },
   { label: "Complete checklist", consequence: "the CAD checklist as complete, in your name — the server refuses it unless every mandatory item is complied or waived",
     nextOwner: "CAD checker · limit release" },
-  { label: "Trigger limit release", consequence: "the limit release with your attestations — this deal's limit nodes in limit-service become utilisable",
+  { label: "Trigger limit release", consequence: "the CAD limit release with your attestations — limit-service releases any node still awaiting release; under a limit pack that does not require release the nodes were already usable, and the release is recorded for the audit trail",
     nextOwner: "Credit operations · drawdown requests" },
   { label: "Authorize", title: /^Authorize drawdown #/, consequence: "your authorisation of this drawdown",
     nextOwner: "Treasury operations · release (a different person, SoD)" },

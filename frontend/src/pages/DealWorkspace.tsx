@@ -32,7 +32,7 @@ import InboundMailCard from "./InboundMailCard";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
-import { currentGrade } from "./rating-grades";
+import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
 import { RatioFigure, ratioLabel } from "./ratio-format";
@@ -387,7 +387,7 @@ function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; de
         </Panel>
         <Panel title="Rating">
           {h.summary.error && <DegradedNotice source="Risk rating" error={h.summary.error}>the grade of record is not shown</DegradedNotice>}
-          <CaseRow k="Grade of record" fig="grade">
+          <CaseRow k={rating.grade && !rating.confirmed ? "Proposed (pending approval)" : "Grade of record"} fig="grade">
             {h.summary.loading ? loading : rating.grade
               ? <span className="row gap-6"><GradeBadge grade={rating.grade} />{rating.pd != null && <span className="num">PD {fmt.pct(rating.pd, 2)}</span>}
                   <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING"} label={rating.confirmed ? "CONFIRMED" : "NOT CONFIRMED"} /></span>
@@ -1209,7 +1209,7 @@ function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
   return (
     <Card title="Risk rating" sub="Scorecard PD / LGD / EAD with per-factor contributions; overrides are notch-limited and logged."
       right={<span className="row gap-6">
-        <DeterministicBadge label="GRADE OF RECORD" />
+        <DeterministicBadge label={rating && !currentGrade(rating).ofRecord ? "PROPOSED · PENDING APPROVAL" : "GRADE OF RECORD"} />
         <GateButton allowed={!!deal.spreadConfirmed} reason={deal.spreadConfirmed ? null : "Confirm the spread first"} busy={act.busy} onClick={rate}>{rating ? "Re-rate" : "Rate"}</GateButton>
       </span>}>
       <AsyncState q={summary} what="the rating" isEmpty={(s) => !s?.rating}
@@ -1222,7 +1222,7 @@ function RatingCard({ reference, deal, summary, latestDecision, onChange }: {
               <div>
                 <StatGrid>
                   <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
-                  <Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />
+                  {(() => { const g = currentGradeStat(rating); return <Stat label={g.label} value={g.value} />; })()}
                   <Stat label="Score" value={fmt.num(rating.modelScore, 1)} />
                 </StatGrid>
                 <KeyValue keyPrefix="rating" items={[
