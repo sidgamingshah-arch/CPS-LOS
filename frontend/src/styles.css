@@ -2476,6 +2476,8 @@ details.ubo-advanced > summary {
 .grow { flex: 1 1 auto; min-width: 0; }
 .right { text-align: right; }
 .ref { font-family: var(--font-mono); white-space: nowrap; font-size: .95em; }
+/* A long reference (an idempotency key, a record locator) that must stay readable on a phone: it wraps. */
+.ref.ref-wrap { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
