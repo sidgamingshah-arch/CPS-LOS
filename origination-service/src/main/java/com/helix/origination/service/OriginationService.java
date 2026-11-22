@@ -77,6 +77,7 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
@@ -827,11 +828,44 @@ public class OriginationService {
      * {@link #decisionLockReason}), and with 502 when the decision-side lock cannot be verified.
      *
      * <p>The decision read runs BEFORE the write transaction; the status check runs first thing
-     * INSIDE it, before a single period is deleted. Called within a caller's transaction (FinExtract
-     * adoption) the template joins it, so a refusal rolls the caller back too.
+     * INSIDE it, before a single period is deleted. A caller that writes the spread inside its OWN
+     * transaction (FinExtract adoption) must not call this from inside it — the decision read would run
+     * with the single SQLite connection held — but {@link #assertFinancialsLockOpenBeforeWrite} first,
+     * outside it, then {@link #spreadAfterLockRead} inside it.
      */
     public SpreadAnalysis spread(String reference, SpreadRequest req, String actor) {
         assertFinancialsLockOpen(reference);
+        return tx.execute(s -> spreadUnderLock(reference, req, actor));
+    }
+
+    /**
+     * The pre-transaction half of the financials lock for a caller that writes the spread in its own
+     * transaction (FinExtract adoption): the status check, then the decision-service history read —
+     * an HTTP round trip, so it must run with NO transaction open, or the pool's single SQLite connection
+     * stays checked out for the whole call and every other origination request queues behind it
+     * (refute minor 8: adoption used to call {@link #spread} from inside its write transaction).
+     * 409 / 502 exactly as {@link #spread}.
+     *
+     * @return true when the read ran outside any transaction — MEASURED at the call
+     *         ({@link TransactionSynchronizationManager#isActualTransactionActive}), so a caller's audit
+     *         states it rather than assumes it. A read made inside one still runs (and is logged).
+     */
+    public boolean assertFinancialsLockOpenBeforeWrite(String reference) {
+        boolean inTransaction = TransactionSynchronizationManager.isActualTransactionActive();
+        if (inTransaction) {
+            log.warn("The financials lock read for {} is running INSIDE a transaction — the single SQLite "
+                    + "connection is held for the decision-service round trip", reference);
+        }
+        assertFinancialsLockOpen(reference);
+        return !inTransaction;
+    }
+
+    /**
+     * The spread write, joining the caller's transaction, for a caller that has already made the
+     * decision-side read with {@link #assertFinancialsLockOpenBeforeWrite} OUTSIDE it. The status lock is
+     * re-checked inside, before a single period is deleted, so a PATCH racing in between cannot slip past.
+     */
+    public SpreadAnalysis spreadAfterLockRead(String reference, SpreadRequest req, String actor) {
         return tx.execute(s -> spreadUnderLock(reference, req, actor));
     }
 
