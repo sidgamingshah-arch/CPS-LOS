@@ -11,7 +11,7 @@
  * Out-of-scope stages are status-only (§4): the word and "Waiting on <role>", never counts or record ids.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useApp, cannotOpenReason } from "../app-context";
+import { useApp } from "../app-context";
 import { screenMeta, stageDef, stageTabs, type StageKey } from "../screens";
 import { useCaseFrame } from "../case-frame-context";
 import {
@@ -138,7 +138,7 @@ function NextActionCard({ cs }: { cs: CaseStateResult }) {
             </ul>
           </div>
         )}
-        <div className="small muted" data-derived-from="">Derived from: {cs.state.derivedFrom.join(" · ") || "no record yet"}</div>
+        <div className="small muted" data-derived-from="">Derived from: {cs.state.derivedFrom.filter((x) => inScope(x.stage)).map((x) => x.text).join(" · ") || "records outside your workspace scope"}</div>
       </div>
     </Card>
   );
@@ -222,7 +222,6 @@ function tabStatus(key: string, cs: CaseStateResult): string | null {
 }
 
 function StageScreensCard({ stage, cs, scoped }: { stage: StageKey; cs: CaseStateResult; scoped: boolean }) {
-  const ctx = useApp();
   const tabs = stageTabs(stage, stageTabFlags(cs)).filter((t) => !t.caseWide);
   return (
     <Card title="In this stage" sub={`${STAGE_LABELS[stage]} · ${tabs.length} screen(s)`}>
@@ -238,9 +237,7 @@ function StageScreensCard({ stage, cs, scoped }: { stage: StageKey; cs: CaseStat
               <div className="mt-4">
                 <NavLink to={t.key} kind="chip" opts={opts} showDisabled>Open →</NavLink>
               </div>
-              {!ctx.workspace?.seeAll && !scoped && (
-                <div className="small muted">{cannotOpenReason(t.key, ctx)} · worked by {STAGE_OWNER[stage]}</div>
-              )}
+              {!scoped && <div className="small muted">Worked by {STAGE_OWNER[stage]}</div>}
             </Panel>
           );
         })}

@@ -465,7 +465,7 @@ export function StageSummaryPlaceholder({ stage, cs, inScope }: { stage: StageKe
           <StatusChip status={s.status} tone={STAGE_TONE[s.status]} label={s.label} />
         </div>
         <div className="small">{s.code ? <b>{s.code}: </b> : null}{s.detail}</div>
-        <div className="small muted">Derived from: {cs.state.derivedFrom.join(" · ") || "no record yet"}</div>
+        <div className="small muted">Derived from: {cs.state.derivedFrom.filter((x) => x.stage === stage).map((x) => x.text).join(" · ") || "the records named above"}</div>
       </div>
     </Card>
   );

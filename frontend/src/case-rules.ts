@@ -261,8 +261,11 @@ export type CaseState = {
   active: StageKey;
   pill: Pill;
   readiness: ReadinessRow[];
-  /** "credit decision #12 PENDING_APPROVAL · rating #7 CONFIRMED · CAD case #3 CHECKLIST". */
-  derivedFrom: string[];
+  /**
+   * "credit decision #12 PENDING_APPROVAL · rating #7 CONFIRMED · CAD case #3 CHECKLIST" — each entry tagged with the
+   * stage whose record it names, so an out-of-scope stage's record ids are never shown (§4).
+   */
+  derivedFrom: { stage: StageKey; text: string }[];
   /** Sources whose read failed (each named in the frame's DegradedNotice). */
   failed: { source: CaseSource; error: string }[];
   /** CR-01: the stored deal status reads sanctioned but no approving decision of record exists. */
@@ -627,17 +630,18 @@ export function deriveCase(f: CaseFacts): CaseState {
     const x = f[k] as Fact<unknown>;
     if (failed(x)) failedList.push({ source: k as CaseSource, error: x.error });
   }
-  const derivedFrom: string[] = [];
-  if (d && isRouted(d)) derivedFrom.push(`credit decision #${d.id ?? "—"} ${up(d.status)}${d.outcome ? ` ${up(d.outcome)}` : ""}`);
-  else if (f.decision.s === "none") derivedFrom.push("no credit decision yet");
+  const derivedFrom: { stage: StageKey; text: string }[] = [];
+  const from = (stage: StageKey, text: string) => derivedFrom.push({ stage, text });
+  if (d && isRouted(d)) from("review", `credit decision #${d.id ?? "—"} ${up(d.status)}${d.outcome ? ` ${up(d.outcome)}` : ""}`);
+  else if (f.decision.s === "none") from("review", "no credit decision yet");
   const r = ok(f.summary)?.rating;
-  if (r) derivedFrom.push(`rating #${r.id ?? "—"} ${r.confirmed ? "CONFIRMED" : up(r.approvalStatus) || "UNCONFIRMED"}`);
+  if (r) from("evidence", `rating #${r.id ?? "—"} ${r.confirmed ? "CONFIRMED" : up(r.approvalStatus) || "UNCONFIRMED"}`);
   const cad = ok(f.cad);
-  if (cad) derivedFrom.push(`CAD case #${cad.id} ${up(cad.status)}`);
+  if (cad) from("release", `CAD case #${cad.id} ${up(cad.status)}`);
   const rel = ok(f.release);
-  if (rel) derivedFrom.push(`release posture ${rel.posture}`);
+  if (rel) from("release", `release posture ${rel.posture}`);
   const deal = ok(f.deal);
-  if (deal?.status) derivedFrom.push(`deal status ${up(deal.status)} (a fact, not the pill)`);
+  if (deal?.status) from("request", `deal status ${up(deal.status)} (a fact, not the pill)`);
   return {
     stages, active, pill: pillOf(f, stages, d, contradiction, failedList),
     readiness: readinessRows(f, stages, d, sanctioned, declined, contradiction),
