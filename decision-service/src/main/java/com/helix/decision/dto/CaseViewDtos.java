@@ -46,7 +46,8 @@ public final class CaseViewDtos {
      * {@code validity}, {@code pricing}, {@code pricingExceptions}); review and sanction ({@code proposals},
      * {@code commentary}, {@code decision}, the committee {@code round}); documentation and release
      * ({@code cad}, {@code perfection}, {@code cpGates}, {@code limits}, {@code disbursement}); monitoring ({@code covenants}, {@code schedules}, {@code mer},
-     * {@code collections}, {@code ratingReviews}); and the open {@code workItems}.</p>
+     * {@code collections}, {@code ratingReviews}); the open {@code workItems}; and the risk summary's
+     * {@code capital} row (appended last, additively: an older reader that does not know it ignores it).</p>
      *
      * @param notStatedSections the names of the sections that read NOT_STATED (empty when every read answered)
      */
@@ -59,6 +60,6 @@ public final class CaseViewDtos {
                            CaseSection schedules, CaseSection collections, CaseSection ratingReviews,
                            CaseSection structure, CaseSection validity, CaseSection scoringApproval,
                            CaseSection perfection, CaseSection cpGates, CaseSection round,
-                           CaseSection counterparty, List<String> notStatedSections) {
+                           CaseSection counterparty, CaseSection capital, List<String> notStatedSections) {
     }
 }

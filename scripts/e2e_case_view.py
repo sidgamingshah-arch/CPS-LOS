@@ -7,11 +7,23 @@ fan-out. Plus the CAD-cases-by-application read it needed (GET /decision/api/cad
 THE CONTRACT this suite pins, each assertion failing on the old code (the endpoint is absent: 404 —
 section 0 stops the run there, before any fixture is written):
 
-  1. SHAPE: twenty-seven sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
+  1. SHAPE: twenty-eight sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
      covenants, mer, workItems — and the rest of CASE-NAV-PLAN §5.2's reads: documents, analysis, proposals,
      commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity,
-     scoringApproval, perfection, cpGates, round, counterparty), each {state OK|NONE|NOT_STATED,
-     sources, reason, facts, notStated}; readOnly true; notStatedSections names exactly the NOT_STATED ones.
+     scoringApproval, perfection, cpGates, round, counterparty — and capital, appended last), each
+     {state OK|NONE|NOT_STATED, sources, reason, facts, notStated}; readOnly true; notStatedSections names
+     exactly the NOT_STATED ones.
+  1a. COMPLETE AGAINST THE PER-ENDPOINT READS (case-view-completeness): the facts the navigator's fan-out had
+     and the view lacked are quoted too, each equal to a fresh re-read of its endpoint and each failing on
+     the code before it (the field / section was absent): the risk summary's CAPITAL row (section capital —
+     RWA, capital required, capital ratio, exposure class, EAD, risk weights, packs; currency null and listed
+     in notStated because the row states none; NONE for an unpriced deal) and the pricing row's capitalCharge;
+     the decision's conditions[] / deviations[] / requireCoiAttestation (latest) and conditions
+     (approvingOfRecord), and its routingBasis obligorAggregate / fxSnapshot / note / matrixCurrencySource /
+     dealExposureInDealCurrency (deal D routes a USD facility, so its FX snapshot of record is non-empty);
+     every CP gate's blockers[] (code, title, description) beside blockerCount; the rating's overriddenBy and
+     its score breakdown's gradeSource (the grade rows' 'model of record' / 'scorecard' label); and the latest
+     drawdown's authorizedBy / authorizedAt / milestoneSequence (section 6b: deal A drawn, after section 5).
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
      a 4.0E7 that came back 40000000 would differ), and every source path is a real, readable GET.
@@ -43,7 +55,8 @@ Fixtures (fresh, suffixed): deal A rated + confirmed + priced, routed, DECIDED A
 and one after the sanction, limit tree built, CAD opened / complied / COMPLETED (asserted) and then
 LIMIT_RELEASED (asserted); deal B rated, routed, PENDING_APPROVAL (its open approval row's ownerRole is the
 decision's requiredAuthority); deal C whose every spread line is SIMULATED (origination refuses its confirm
-409 SIMULATED_SPREAD; the view counts every line as simulated); an unknown ref; and a sweep of up to six live book deals (pending decisions,
+409 SIMULATED_SPREAD; the view counts every line as simulated); deal D (INR plus a USD facility, rated, routed —
+its routing basis pins an FX snapshot); an unknown ref; and a sweep of up to six live book deals (pending decisions,
 released CAD cases, MER items), so MER open items and drawdowns are compared where the book has them.
 """
 import json
@@ -67,7 +80,7 @@ PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
             "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
             "pricingExceptions", "schedules", "collections", "ratingReviews", "structure", "validity",
-            "scoringApproval", "perfection", "cpGates", "round", "counterparty"]
+            "scoringApproval", "perfection", "cpGates", "round", "counterparty", "capital"]
 # The sections origination answers: an unknown ref is origination's own 404 in each of them.
 ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis", "cpGates", "counterparty"]
 CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
@@ -248,7 +261,12 @@ RATING_FIELDS = ["id", "finalGrade", "modelGrade", "pd", "lgd", "overridden", "e
                  "createdAt"]
 PIN_FIELDS = ["pdPackId", "pdPackCode", "pdPackVersion", "lgdPackCode", "lgdPackVersion", "scorecardPackCode",
               "scorecardPackVersion", "modelKey", "modelVersion", "calibrationSource", "calibrationRef", "pinBasis"]
-PRICING_FIELDS = ["id", "recommendedRate", "raroc", "hurdleRaroc", "belowHurdle", "createdAt"]
+PRICING_FIELDS = ["id", "recommendedRate", "raroc", "hurdleRaroc", "belowHurdle", "capitalCharge", "createdAt"]
+# The risk summary's capital row as the capital section quotes it. currency is named because the navigator
+# would show it if the row stated one; the row states none, so it is null and listed in notStated.
+CAPITAL_FIELDS = ["id", "exposureClass", "jurisdiction", "ead", "baseRiskWeight", "appliedRiskWeight", "rwa",
+                  "capitalRequired", "capitalRatio", "capitalPackCode", "capitalPackVersion", "ecraPackCode",
+                  "ecraPackVersion", "createdAt", "currency"]
 
 
 def exp_rating(ref):
@@ -261,6 +279,8 @@ def exp_rating(ref):
     notes = []
     facts = pick(r, RATING_FIELDS, "", notes)
     facts["pins"] = pick(r, PIN_FIELDS, "pins.", notes)
+    facts.update(pick(r, ["overriddenBy"], "", notes))
+    facts["scoreBreakdown"] = pick(r.get("scoreBreakdown"), ["gradeSource"], "scoreBreakdown.", notes)
     return "OK", facts, None, notes
 
 
@@ -275,14 +295,27 @@ def exp_pricing(ref):
     return "OK", pick(p, PRICING_FIELDS, "", notes), None, notes
 
 
+def exp_capital(ref):
+    st, s = call("GET", f"/risk/api/risk/{q(ref)}")
+    if st != 200:
+        return gap_from(st, s, "risk-service")
+    c = s.get("capital")
+    if c is None:
+        return "NONE", None, "No capital projection", []
+    notes = []
+    return "OK", pick(c, CAPITAL_FIELDS, "", notes), None, notes
+
+
 LATEST_FIELDS = ["id", "status", "outcome", "requiredAuthority", "decisionMode", "committeeMode", "quorumRequired",
                  "committeeLabel", "approvalGateStageKey", "routedBy", "routedExposure", "amount", "currency",
                  "finalGrade", "decidedBy", "deciderRole", "decidedAt", "doaPackCode", "doaPackVersion",
-                 "ruleApplied", "createdAt"]
+                 "ruleApplied", "createdAt", "requireCoiAttestation", "deviations", "conditions"]
+# Every key of the routing basis except its per-facility rows (quoted only where the basis states the key).
 BASIS_SUMMARY = ["basis", "routedOn", "currency", "matrixCurrency", "dealCurrency", "requestedAmount",
-                 "facilityCount", "fxSource", "dealExposure", "routedExposure"]
+                 "facilityCount", "fxSource", "dealExposure", "routedExposure", "matrixCurrencySource", "note",
+                 "dealExposureInDealCurrency", "obligorAggregate", "fxSnapshot"]
 SANCTION_FIELDS = ["id", "status", "outcome", "requiredAuthority", "decisionMode", "finalGrade", "routedExposure",
-                   "currency", "decidedBy", "decidedAt"]
+                   "currency", "decidedBy", "decidedAt", "conditions"]
 
 
 def sanction_of(history):
@@ -366,7 +399,8 @@ def exp_disbursement(ref):
     latest = None
     if rows:
         latest = {k: rows[0].get(k) for k in ["id", "facilityRef", "drawdownNo", "status", "amount", "currency",
-                                              "requestedBy", "requestedAt", "releasedAt"]}
+                                              "requestedBy", "requestedAt", "releasedAt", "authorizedBy",
+                                              "authorizedAt", "milestoneSequence"]}
     return "OK", {"total": len(rows), "byStatus": by, "latest": latest}, None, []
 
 
@@ -581,6 +615,7 @@ def exp_cp_gates(ref):
     if not isinstance(fac, list):
         return "NOT_STATED", None, "no facilities list", []
     gates = []
+    notes = []
     for f in fac:
         fr = f.get("reference")
         if not fr:
@@ -588,10 +623,16 @@ def exp_cp_gates(ref):
         st, g = call("GET", f"/decision/api/cps/gate/{q(ref)}/{q(fr)}")
         if st != 200:
             return "NOT_STATED", None, "cps gate", []
+        bl = g.get("blockers")
         gates.append({"facilityRef": g.get("facilityRef"), "canDrawdown": g.get("canDrawdown"),
                       "mandatoryOpen": g.get("mandatoryOpen"), "mandatoryTotal": g.get("mandatoryTotal"),
-                      "blockerCount": len(g.get("blockers") or [])})
-    return "OK", {"facilityCount": len(fac), "gates": gates}, None, []
+                      "blockerCount": len(bl or []),
+                      "blockers": [pick(b, CP_BLOCKER_FIELDS, "gates[].blockers[].", notes) for b in bl]
+                      if isinstance(bl, list) else None})
+    return "OK", {"facilityCount": len(fac), "gates": gates}, None, notes
+
+
+CP_BLOCKER_FIELDS = ["code", "title", "description"]
 
 
 GATE_FIELDS = ["stageKey", "stageStatus", "armed", "quorum", "approvals", "dissents", "satisfied", "excludedActor",
@@ -646,7 +687,7 @@ ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rat
           "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews,
           "structure": exp_structure, "validity": exp_validity, "scoringApproval": exp_scoring_approval,
           "perfection": exp_perfection, "cpGates": exp_cp_gates, "round": exp_round,
-          "counterparty": exp_counterparty}
+          "counterparty": exp_counterparty, "capital": exp_capital}
 
 
 def comparable(name, facts):
@@ -782,9 +823,10 @@ def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd,
         "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
 
 
-def new_deal(tag, amount, src=None, confirm=True):
+def new_deal(tag, amount, src=None, confirm=True, extra_facilities=()):
     """counterparty -> application -> spread -> confirm (the smoke's healthy financials). With src, every
-    spread line names that sourceDocument; confirm=False leaves the spread unconfirmed."""
+    spread line names that sourceDocument; confirm=False leaves the spread unconfirmed; extra_facilities
+    ((type, amount, currency), ...) adds main-line facilities beside the primary before the spread."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Case View {tag} {SUF} Ltd", "legalForm": "PUBLIC_LTD",
         "registrationNo": f"CV{tag}{SUF}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
@@ -798,6 +840,11 @@ def new_deal(tag, amount, src=None, confirm=True):
         "collateralType": "PROPERTY", "collateralValue": amount * 1.5, "secured": True}, actor="rm.user")
     app = must(st, app, f"application {tag}")
     ref = app["reference"]
+    for ftype, famt, fccy in extra_facilities:
+        must(*call("POST", f"/origination/api/applications/{ref}/facilities",
+                   {"facilityType": ftype, "amount": famt, "currency": fccy, "tenorMonths": 12,
+                    "purpose": f"Case view {tag} additional facility"}, actor="rm.user")[:2],
+             f"add a {fccy} {ftype} facility ({tag})")
     must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
         period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9,
                0.2e9, 2.8e9, 0.7e9, src=src),
@@ -845,8 +892,11 @@ def committee_members(authority, router, quorum):
     return out[:max(2, int(quorum or 2))]
 
 
-def decide(ref, routed, outcome="APPROVE"):
+def decide(ref, routed, outcome="APPROVE", conditions=None):
     body = {"outcome": outcome, "role": routed.get("requiredAuthority"), "rationale": "Case view fixture."}
+    if conditions:
+        # Free-text conditions of sanction: recorded on the decision verbatim (they create no CP register item).
+        body["conditions"] = list(conditions)
     if not routed.get("committeeMode"):
         return call("POST", f"/decision/api/decisions/{ref}/decide", body, actor="credit.officer")
     st, out = 0, None
@@ -907,7 +957,7 @@ def main():
     for name, needle in (("rating", "No rating computed"), ("pricing", "No pricing of record"),
                          ("decision", f"No decision routed for {uref}"),
                          ("scoringApproval", f"No rating for {uref}"), ("structure", f"No structure for {uref}"),
-                         ("round", "No decision routed")):
+                         ("round", "No decision routed"), ("capital", "No capital projection")):
         s = probe.get(name) or {}
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
@@ -930,7 +980,8 @@ def main():
                      "covenant before sanction (A)")
     st, routedA = call("POST", f"/decision/api/decisions/{refA}/route", actor="credit.ops")
     routedA = must(st, routedA, "route A")
-    st, decA = decide(refA, routedA)
+    conditionsA = [f"Maintain DSCR >= 1.25x ({SUF})", f"Charge over plant & machinery ({SUF})"]
+    st, decA = decide(refA, routedA, conditions=conditionsA)
     decA = must(st, decA, "decide A")
     check("A: the fixture is DECIDED APPROVE", decA.get("status") == "DECIDED" and decA.get("outcome") == "APPROVE",
           decA)
@@ -952,6 +1003,16 @@ def main():
     st, refusedC = call("POST", f"/origination/api/applications/{refC}/spread/confirm", actor="credit.officer")
     check("C: origination refuses to confirm the SIMULATED spread (409 SIMULATED_SPREAD) — the fact the view states",
           st == 409 and "SIMULATED_SPREAD" in json.dumps(refusedC), f"{st} {refusedC}")
+
+    # Deal D: an INR deal plus a USD facility, routed — decision routing converts at limit-service FX and pins
+    # the FX snapshot of record on its routing basis (the routingBasis.fxSnapshot the view must quote).
+    _, refD = new_deal("D", 20_000_000, extra_facilities=[("WORKING_CAPITAL", 100_000, "USD")])
+    rate_confirm_price(refD, "D", price=False)
+    st, routedD = call("POST", f"/decision/api/decisions/{refD}/route", actor="credit.ops")
+    routedD = must(st, routedD, "route D (a USD facility on an INR deal)")
+    check("D: the cross-currency route pins an FX snapshot of record on its routing basis (fixture non-vacuity)",
+          isinstance((routedD.get("routingBasis") or {}).get("fxSnapshot"), dict)
+          and (routedD["routingBasis"]["fxSnapshot"].get("snapshotVersion") is not None), routedD.get("routingBasis"))
 
     print("\n== 3. Deal B (routed, undecided): every section equals its endpoint ==")
     cvB = compare_all(refB, "B") or {}
@@ -1043,6 +1104,49 @@ def main():
           (covB.get("facts") or {}).get("addedAfterSanction", "absent") is None
           and any("no approving decision of record" in n for n in covB.get("notStated") or []), covB)
 
+    # ---- completeness (1a): each check FAILS on the code before it — the field / section was absent there ----
+    st, readB = call("GET", f"/decision/api/decisions/{q(refB)}")
+    readB = readB if st == 200 and isinstance(readB, dict) else {}
+    carried = ("conditions", "deviations", "requireCoiAttestation")
+    check("B: decision.latest quotes conditions / deviations / requireCoiAttestation VERBATIM from GET "
+          "/decision/api/decisions/{ref} (keys present; the COI flag a boolean, deviations a list — the old view "
+          "carried none of them, so the COI tab and the brief's conditions read NOT STATED)",
+          readB.get("id") == routedB["id"] and all(k in latestB for k in carried)
+          and canon({k: latestB.get(k) for k in carried}) == canon({k: readB.get(k) for k in carried})
+          and isinstance(latestB.get("requireCoiAttestation"), bool) and isinstance(latestB.get("deviations"), list),
+          ({k: latestB.get(k, "absent") for k in carried}, {k: readB.get(k) for k in carried}))
+    rbB, rbReadB = latestB.get("routingBasis") or {}, readB.get("routingBasis") or {}
+    check("B: routingBasis.obligorAggregate is quoted, equal to the decision read's (the EXISTING exposure the "
+          "case header and the Review brief state; the old view's summary dropped it, so EXISTING read 'a legacy row')",
+          isinstance(rbB.get("obligorAggregate"), dict)
+          and canon(rbB.get("obligorAggregate")) == canon(rbReadB.get("obligorAggregate")), (rbB, rbReadB))
+    check("B: ...and note / matrixCurrencySource / dealExposureInDealCurrency equal the read's (the routed "
+          "figure's stated basis); a single-currency route pins no fxSnapshot, and the view states none either",
+          bool(rbB.get("note")) and all(k in rbB and canon(rbB.get(k)) == canon(rbReadB.get(k))
+                                        for k in ("note", "matrixCurrencySource", "dealExposureInDealCurrency"))
+          and ("fxSnapshot" in rbB) == ("fxSnapshot" in rbReadB) and "facilities" not in rbB, (rbB, rbReadB))
+    capB = cvB.get("capital") or {}
+    _, riskB = call("GET", f"/risk/api/risk/{q(refB)}")
+    check("B (rated, never projected or priced): capital is NONE, facts null, quoting the risk summary's null "
+          "capital — never a 0 RWA (old code: no capital section at all)",
+          capB.get("state") == "NONE" and capB.get("facts") is None
+          and "No capital projection" in (capB.get("reason") or "") and isinstance(riskB, dict)
+          and "capital" in riskB and riskB.get("capital") is None
+          and f"GET /risk/api/risk/{refB}" in (capB.get("sources") or []), capB)
+    gatesB = cpB.get("gates") or []
+    gate_reads = {}
+    for g in gatesB:
+        st, gr = call("GET", f"/decision/api/cps/gate/{q(refB)}/{q(g.get('facilityRef'))}")
+        gate_reads[g.get("facilityRef")] = gr if st == 200 and isinstance(gr, dict) else {}
+    check("B: every CP gate LISTS its blockers (code, title, description), equal to GET /decision/api/cps/gate "
+          "and as many as blockerCount; at least one code is stated (no CP register is seeded pre-sanction) — the "
+          "old view counted them only, so the release hub read 'codes not listed'",
+          bool(gatesB) and all(isinstance(g.get("blockers"), list) and len(g["blockers"]) == g.get("blockerCount")
+                               and canon(g["blockers"]) == canon([{k: b.get(k) for k in CP_BLOCKER_FIELDS}
+                                                                  for b in gate_reads[g.get("facilityRef")]
+                                                                 .get("blockers") or []]) for g in gatesB)
+          and any(b.get("code") for g in gatesB for b in g.get("blockers") or []), (gatesB, gate_reads))
+
     print("\n== 3b. Deal C (a SIMULATED spread, unconfirmed): the analysis section states the demo lines ==")
     cvC = compare_all(refC, "C") or {}
     anaC = (cvC.get("analysis") or {}).get("facts") or {}
@@ -1071,6 +1175,26 @@ def main():
     anaB = (cvB.get("analysis") or {}).get("facts") or {}
     check("B: a real spread states simulatedLineCount 0 beside its own lineCount (not a missing value)",
           anaB.get("simulatedLineCount") == 0 and (anaB.get("lineCount") or 0) > 0, anaB)
+
+    print("\n== 3c. Deal D (a USD facility on an INR deal, routed): the FX snapshot of record is quoted ==")
+    cvD = compare_all(refD, "D") or {}
+    latD = ((cvD.get("decision") or {}).get("facts") or {}).get("latest") or {}
+    rbD = latD.get("routingBasis") or {}
+    st, readD = call("GET", f"/decision/api/decisions/{q(refD)}")
+    rbReadD = (readD or {}).get("routingBasis") or {} if st == 200 and isinstance(readD, dict) else {}
+    check("D: decision.latest.routingBasis.fxSnapshot equals the decision read's FX snapshot of record "
+          "(snapshotVersion, base, every leg) and pins the version the route pinned — the old view dropped it, so "
+          "the routed figure lost its snapshot",
+          isinstance(rbD.get("fxSnapshot"), dict) and rbD["fxSnapshot"].get("snapshotVersion") is not None
+          and canon(rbD.get("fxSnapshot")) == canon(rbReadD.get("fxSnapshot"))
+          and rbD["fxSnapshot"].get("snapshotVersion")
+          == ((routedD.get("routingBasis") or {}).get("fxSnapshot") or {}).get("snapshotVersion"),
+          (rbD.get("fxSnapshot", "absent"), rbReadD.get("fxSnapshot")))
+    check("D: ...and the deal-currency figure beside it (dealExposureInDealCurrency) and the FX source equal the "
+          "routing basis (one quote, no re-conversion)",
+          "dealExposureInDealCurrency" in rbD
+          and canon(rbD.get("dealExposureInDealCurrency")) == canon(rbReadD.get("dealExposureInDealCurrency"))
+          and rbD.get("fxSource") == rbReadD.get("fxSource") and rbD.get("fxSource") is not None, (rbD, rbReadD))
 
     print("\n== 4. Deal A (decided APPROVE): every section equals its endpoint; CAD complete, then released ==")
     st, cad = call("POST", "/decision/api/cad/cases",
@@ -1122,6 +1246,41 @@ def main():
     check("A/released: pricing of record OK and its rate / RAROC / hurdle / belowHurdle byte-identical to risk's",
           pr.get("state") == "OK" and canon({k: pr["facts"].get(k) for k in PRICING_FIELDS})
           == canon({k: (risk_now.get("pricing") or {}).get(k) for k in PRICING_FIELDS}), pr)
+    # ---- completeness (1a) on the sanctioned deal: each check FAILS on the code before it ----
+    check("A/released: pricing quotes the pricing row's capitalCharge, byte-identical to risk's (the Evidence hub's "
+          "'Capital charge (pricing)'; old code: not quoted)",
+          "capitalCharge" in (pr.get("facts") or {}) and isinstance(pr["facts"].get("capitalCharge"), (int, float))
+          and canon(pr["facts"].get("capitalCharge")) == canon((risk_now.get("pricing") or {}).get("capitalCharge")),
+          pr.get("facts"))
+    capA = cvA.get("capital") or {}
+    capRow = (risk_now or {}).get("capital") or {}
+    figs = [k for k in CAPITAL_FIELDS if k != "currency"]
+    check("A/released (capital projected): capital is OK and its RWA / capital required / capital ratio / exposure "
+          "class / EAD / risk weights / packs are byte-identical to the risk summary's capital row (old code: no "
+          "capital section, so 'Project capital' and the Evidence hub read NOT STATED)",
+          capA.get("state") == "OK" and isinstance((capA.get("facts") or {}).get("rwa"), (int, float))
+          and isinstance(capA["facts"].get("capitalRequired"), (int, float))
+          and canon({k: capA["facts"].get(k) for k in figs}) == canon({k: capRow.get(k) for k in figs})
+          and capA["facts"].get("id") == capRow.get("id") and capA["facts"].get("exposureClass"), (capA, capRow))
+    check("A/released: the capital row states no currency of its own, so capital.currency is null and listed in "
+          "notStated — never the deal currency filled in (or, if risk ever states one, quoted as stated)",
+          (("currency" in capRow) and (capA.get("facts") or {}).get("currency") == capRow.get("currency"))
+          or ("currency" not in capRow and (capA.get("facts") or {}).get("currency", "absent") is None
+              and "currency: not returned by the source read" in (capA.get("notStated") or [])), capA)
+    st, decReadA = call("GET", f"/decision/api/decisions/{q(refA)}")
+    decReadA = decReadA if st == 200 and isinstance(decReadA, dict) else {}
+    latA, aorA = dec.get("latest") or {}, dec.get("approvingOfRecord") or {}
+    check("A/released: decision.latest.conditions are the conditions of sanction recorded at decide, verbatim and "
+          "in order (= the decision read); approvingOfRecord quotes the same list (old code: not carried, so the "
+          "Review brief's Conditions read NOT STATED)",
+          latA.get("conditions") == conditionsA and decReadA.get("conditions") == conditionsA
+          and aorA.get("conditions") == conditionsA, (latA.get("conditions", "absent"), decReadA.get("conditions"),
+                                                      aorA.get("conditions", "absent")))
+    check("A/released: deviations[] and requireCoiAttestation equal the decision read (a list and a boolean)",
+          canon([latA.get("deviations"), latA.get("requireCoiAttestation")])
+          == canon([decReadA.get("deviations"), decReadA.get("requireCoiAttestation")])
+          and isinstance(latA.get("deviations"), list) and isinstance(latA.get("requireCoiAttestation"), bool),
+          (latA.get("deviations", "absent"), latA.get("requireCoiAttestation", "absent")))
     cov = (cvA.get("covenants") or {}).get("facts") or {}
     check("A/released: the covenant added after the sanction is listed as addedAfterSanction and the one added "
           "before it is not (against the sanction of record, decision A)",
@@ -1132,6 +1291,15 @@ def main():
     check("A/released: the rating's calibration pins are quoted (pdPackCode + version)",
           (rat.get("pins") or {}).get("pdPackCode") is not None
           and (rat.get("pins") or {}).get("pdPackVersion") is not None, rat)
+    rRow = (risk_now or {}).get("rating") or {}
+    check("A/released: the rating quotes overriddenBy and the score breakdown's gradeSource exactly as the risk "
+          "summary states them (the grade rows' 'model of record' / 'scorecard' label; old code: not quoted, so the "
+          "case-view path labelled every model result 'scorecard')",
+          "overriddenBy" in rat and rat.get("overriddenBy") == rRow.get("overriddenBy")
+          and isinstance(rat.get("scoreBreakdown"), dict)
+          and rat["scoreBreakdown"].get("gradeSource") == (rRow.get("scoreBreakdown") or {}).get("gradeSource")
+          and rat["scoreBreakdown"].get("gradeSource") is not None, (rat.get("scoreBreakdown", "absent"), rRow.get(
+              "scoreBreakdown", {}).get("gradeSource") if isinstance(rRow.get("scoreBreakdown"), dict) else None))
     prop = (cvA.get("proposal") or {}).get("facts") or {}
     check("A/released: proposal quotes the envelope's total, its basis and the main-line facility count",
           prop.get("totalProposedBasis") is not None and isinstance(prop.get("mainLineFacilityCount"), int), prop)
@@ -1180,6 +1348,43 @@ def main():
     st, again = call("GET", "/decision/api/cad/cases")
     check("the book-wide read without applicationRef is unchanged", st == 200 and len(again) == len(book),
           f"{len(again or [])} vs {len(book or [])}")
+
+    print("\n== 6b. Deal A drawn: the latest drawdown names its authoriser; the CP gate opens with no blocker ==")
+    # After section 5 (its audit / figure comparison must not see these writes). The CP register is seeded and its
+    # mandatory conditions cleared, so the gate opens; a drawdown is requested and authorised by a second person.
+    st, envA = call("GET", f"/origination/api/applications/{q(refA)}/envelope")
+    facA = [f.get("reference") for f in ((envA or {}).get("facilities") or [])] if st == 200 else []
+    call("POST", f"/decision/api/cps/{refA}/seed", actor="credit.ops")
+    st, regA = call("GET", f"/decision/api/cps/{q(refA)}")
+    for c in (regA if st == 200 and isinstance(regA, list) else []):
+        if c.get("mandatory") and c.get("status") == "OPEN":
+            call("POST", f"/decision/api/cps/{c['id']}/clear", {"evidenceRef": "DOC-" + str(c.get("code"))},
+                 actor="cad.maker")
+    st, ddA = call("POST", f"/decision/api/disbursement/{refA}/request",
+                   {"facilityRef": facA[0] if facA else None, "amount": 1_000_000, "currency": "INR",
+                    "purpose": "case view tranche"}, actor="credit.ops")
+    check("A: a drawdown is requested on the released deal (fixture)", st == 200 and isinstance(ddA, dict)
+          and ddA.get("id") is not None, f"{st} {ddA}")
+    if st == 200 and isinstance(ddA, dict) and ddA.get("id") is not None:
+        st, authA = call("POST", f"/decision/api/disbursement/{ddA['id']}/authorize", {}, actor="credit.officer")
+        check("A: ...and authorised by a second person (fixture)", st == 200 and (authA or {}).get("status")
+              == "AUTHORIZED" and (authA or {}).get("authorizedBy") == "credit.officer", f"{st} {authA}")
+        cvA2 = compare_all(refA, "A/drawn") or {}
+        ddv = ((cvA2.get("disbursement") or {}).get("facts") or {}).get("latest") or {}
+        _, ddRows = call("GET", f"/decision/api/disbursement/{q(refA)}")
+        newest = (ddRows or [{}])[0] if isinstance(ddRows, list) else {}
+        check("A/drawn: disbursement.latest names the authoriser, authorisedAt and the PF milestone exactly as GET "
+              "/decision/api/disbursement/{ref} does (old code: not quoted, so the release step could not name the "
+              "person it excludes)",
+              ddv.get("id") == ddA["id"] and ddv.get("status") == "AUTHORIZED" and ddv.get("authorizedBy") == "credit.officer"
+              and all(k in ddv and canon(ddv.get(k)) == canon(newest.get(k))
+                      for k in ("authorizedBy", "authorizedAt", "milestoneSequence")), (ddv, newest))
+        gA = [g for g in (((cvA2.get("cpGates") or {}).get("facts") or {}).get("gates") or [])
+              if g.get("facilityRef") == (facA[0] if facA else None)]
+        check("A/drawn: the drawn facility's CP gate reads open with an empty blocker LIST (a stated empty list, "
+              "blockerCount 0 — not an absent one)",
+              len(gA) == 1 and gA[0].get("canDrawdown") is True and gA[0].get("blockers") == []
+              and gA[0].get("blockerCount") == 0, gA)
 
     print("\n== 7. A sweep of live book deals: every section equals its endpoint ==")
     refs = []
@@ -1233,7 +1438,7 @@ def main():
                           f"(never 0 nodes / 0 items)",
                           s.get("state") == "NOT_STATED" and s.get("facts") is None
                           and svc in (s.get("reason") or "") and "not reachable" in (s.get("reason") or ""), s)
-                for name in ("deal", "proposal", "spread", "rating", "pricing"):
+                for name in ("deal", "proposal", "spread", "rating", "pricing", "capital"):
                     ok, detail = section_matches(name, cvE.get(name) or {}, refA)
                     check(f"E: {name} still reads and equals the live endpoint's answer", ok, detail)
                 d = cvE.get("decision") or {}
