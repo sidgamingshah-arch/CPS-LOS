@@ -9,8 +9,9 @@ import {
   useAction, useAsync, useCanOpen,
 } from "../ui";
 import {
-  BandChip, BandSummary, BookCurrencyChip, CountTable, DaysOnBookTable, DistTable, JurisdictionSelect,
-  bookMoney, bookMoneyFull, materialThreshold,
+  BandChip, BandSummary, BookAmount, BookBasisChip, BookBasisLine, type BookTruth, CcyList, CountTable, CurrencyBreakdown,
+  DaysOnBookTable, DistTable, ExcludedExposures, FX_UNAVAILABLE, BookWarnings, JurisdictionSelect, bookMoney,
+  ccyAmount, isMixed, limitTruth, materialThreshold, notStatedReason, totalsTruth, truthCcy,
 } from "./BookShared";
 
 /*
@@ -71,7 +72,7 @@ export default function Dashboard() {
 
   return (
     <div className="stack">
-      <PageHeader lanes={["det", "human"]} status={<BookCurrencyChip />}
+      <PageHeader lanes={["det", "human"]} status={summary.data ? <BookBasisChip t={totalsTruth(summary.data)} /> : undefined}
         context={<div className="form-grid"><JurisdictionSelect value={jur} onChange={setJur} /></div>}
         actions={<>
           <Button busy={busy} onClick={scanAll}>Run EWS scan across book</Button>
@@ -82,17 +83,30 @@ export default function Dashboard() {
       {sweep && <SweepResult rows={sweep} onClose={() => setSweep(null)} />}
 
       <Card title="Book of record" sub={drill ? "Booked exposures and their figures of record — click a tile to list the exposures." : "Booked exposures and their figures of record."}
-        right={<DeterministicBadge label="OF RECORD" />}>
+        right={<span className="row gap-6"><DeterministicBadge label="OF RECORD" />{summary.data && <BookBasisChip t={totalsTruth(summary.data)} />}</span>}>
         <AsyncState q={summary} what="the book summary">
-          {(s: any) => (
-            <StatGrid>
-              <Stat label="Booked exposures" value={s.exposureCount ?? "—"} onClick={drillAll} title={drillTitle} />
-              <Stat label="Total EAD" value={<span title={bookMoneyFull(s.totalEad)}>{bookMoney(s.totalEad)}</span>} onClick={drillAll} title={drillTitle} />
-              <Stat label="Total RWA" value={<span title={bookMoneyFull(s.totalRwa)}>{bookMoney(s.totalRwa)}</span>} onClick={drillAll} title={drillTitle} />
-              <Stat label="Reported provision" value={<span title={bookMoneyFull(s.totalReportedProvision)}>{bookMoney(s.totalReportedProvision)}</span>}
-                onClick={() => scrollTo("dash-staging")} title="Jump to ECL staging" />
-            </StatGrid>
-          )}
+          {(s: any) => {
+            const t = totalsTruth(s);
+            return (
+              <>
+                <StatGrid>
+                  <Stat label="Booked exposures" value={s.exposureCount ?? "—"} onClick={drillAll} title={drillTitle} />
+                  <Stat label="Total EAD" value={<BookAmount v={s.totalEad} t={t} />} onClick={drillAll} title={drillTitle} />
+                  <Stat label="Total RWA" value={<BookAmount v={s.totalRwa} t={t} />} onClick={drillAll} title={drillTitle} />
+                  <Stat label="Reported provision" value={<BookAmount v={s.totalReportedProvision} t={t} />}
+                    onClick={() => scrollTo("dash-staging")} title="Jump to ECL staging" />
+                </StatGrid>
+                <div className="mt-8"><BookBasisLine t={t} /></div>
+                <CurrencyBreakdown id="dash-book-ccy" t={t} counts={s.exposureCountByCurrency}
+                  measures={[
+                    { key: "ead", header: "EAD", map: s.eadByCurrency },
+                    { key: "rwa", header: "RWA", map: s.rwaByCurrency },
+                    { key: "prov", header: "Provision", map: s.provisionByCurrency },
+                  ]} />
+                <BookWarnings t={t} />
+              </>
+            );
+          }}
         </AsyncState>
       </Card>
 
@@ -102,7 +116,7 @@ export default function Dashboard() {
           <AsyncState q={summary} what="ECL staging"
             isEmpty={(s: any) => Object.keys(s?.byStage || {}).length === 0}
             empty={{ title: "No exposures booked yet", sub: "Staging appears once a sanctioned deal is booked." }}>
-            {(s: any) => <StagingTable summary={s} onPick={drill && ((st) => drill(`stage:${st}`))} />}
+            {(s: any) => <StagingTable summary={s} t={totalsTruth(s)} onPick={drill && ((st) => drill(`stage:${st}`))} />}
           </AsyncState>
         </Card>
         <OverrideRateCard />
@@ -114,22 +128,29 @@ export default function Dashboard() {
 
       <CollectionsBookCard q={book} />
 
-      <Card title="Portfolio-360" sub="Book-level roll-up across every booked exposure." right={<DeterministicBadge />}>
+      <Card title="Portfolio-360" sub="Book-level roll-up across every booked exposure."
+        right={<span className="row gap-6"><DeterministicBadge />{p360.data && <BookBasisChip t={totalsTruth(p360.data)} />}</span>}>
         <AsyncState q={p360} what="Portfolio-360"
           isEmpty={(p: any) => !p?.exposureCount}
           empty={{ title: "No exposures booked yet", sub: "The book-level roll-up populates once deals are booked." }}>
-          {(p: any) => (
+          {(p: any) => {
+            const t = totalsTruth(p);
+            return (
             <>
               <StatGrid>
                 <Stat label="Exposures" value={p.exposureCount ?? "—"} onClick={drillAll} title={drillTitle} />
-                <Stat label="Total EAD" value={bookMoney(p.totalEad)} onClick={drillAll} title={drillTitle} />
-                <Stat label="Total RWA" value={bookMoney(p.totalRwa)} onClick={drillAll} title={drillTitle} />
+                <Stat label="Total EAD" value={<BookAmount v={p.totalEad} t={t} />} onClick={drillAll} title={drillTitle} />
+                <Stat label="Total RWA" value={<BookAmount v={p.totalRwa} t={t} />} onClick={drillAll} title={drillTitle} />
                 <Stat label="Open signals" value={p.openSignals ?? 0} onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
               </StatGrid>
+              <div className="mt-8"><BookBasisLine t={t} /></div>
+              <CurrencyBreakdown id="dash-p360-ccy" t={t} counts={p.exposureCountByCurrency}
+                measures={[{ key: "ead", header: "EAD", map: p.eadByCurrency }, { key: "rwa", header: "RWA", map: p.rwaByCurrency }]} />
+              <BookWarnings t={t} />
               <div className="grid cols-2 mt-12">
                 <div>
                   <h4 className="mb-8">EAD by vintage year</h4>
-                  <DistTable id="dash-p360-vintage" keyHeader="Vintage" map={p.byVintageYear} total={p.totalEad} />
+                  <DistTable id="dash-p360-vintage" keyHeader="Vintage" map={p.byVintageYear} total={p.totalEad} t={t} byCcy={p.byVintageYearCurrency} />
                 </div>
                 <div>
                   <h4 className="mb-8">Exposures by status</h4>
@@ -137,7 +158,8 @@ export default function Dashboard() {
                 </div>
               </div>
             </>
-          )}
+            );
+          }}
         </AsyncState>
       </Card>
 
@@ -147,13 +169,16 @@ export default function Dashboard() {
         sub={multi.data
           ? `${multi.data.dimensionCount ?? multi.data.dimensions?.length ?? 0} dimensions · ${multi.data.totalBreaches ?? 0} breach(es) · thresholds from the ${jur} CONCENTRATION_LIMITS pack. The full drill-down is on Book MIS.`
           : "Thresholds from the selected jurisdiction's CONCENTRATION_LIMITS pack."}
-        right={<DeterministicBadge />}>
+        right={<span className="row gap-6"><DeterministicBadge />{multi.data && <BookBasisChip t={limitTruth(multi.data)} />}</span>}>
         <AsyncState q={multi} what="multi-dimensional concentration"
           isEmpty={(m: any) => !m?.dimensions?.length}
           empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
           {(m: any) => (
             <>
+              <div className="mb-8"><BookBasisLine t={limitTruth(m)} what="Shares and limits" /></div>
               <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
+              <ExcludedExposures t={limitTruth(m)} />
+              <BookWarnings t={limitTruth(m)} />
               <div className="row mt-12"><NavLink to="mis" kind="chip">Full concentration view on Book MIS</NavLink></div>
             </>
           )}
@@ -163,11 +188,21 @@ export default function Dashboard() {
       <WatchlistCard q={watch} />
 
       <Card title="Stress testing" sub="Baseline / adverse / severe — PD/LGD stress to ECL and RWA impact."
-        right={<DeterministicBadge label="SCENARIO · NOT OF RECORD" />}>
+        right={<span className="row gap-6"><DeterministicBadge label="SCENARIO · NOT OF RECORD" />{stress.data && <BookBasisChip t={totalsTruth(stress.data)} />}</span>}>
         <AsyncState q={stress} what="the stress scenarios"
           isEmpty={(s: any) => !(s?.outcomes ?? []).length}
           empty={{ title: "No exposures booked yet" }}>
-          {(s: any) => <StressTable outcomes={s.outcomes} />}
+          {(s: any) => {
+            const t = totalsTruth(s);
+            return (
+              <>
+                <StressTable outcomes={s.outcomes} t={t} />
+                <div className="mt-8"><BookBasisLine t={t} /></div>
+                <StressByCurrency t={t} byCcy={s.outcomesByCurrency} />
+                <BookWarnings t={t} />
+              </>
+            );
+          }}
         </AsyncState>
         <div className="row mt-12"><NavLink to="mis" kind="chip">Correlation stress on Book MIS</NavLink></div>
       </Card>
@@ -187,6 +222,8 @@ function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: Drill; scrollTo
   const sev: Record<string, number> = wl.bySeverity || {};
   const threshold = materialThreshold(variance);
   const total = typeof comp.totalEad === "number" ? comp.totalEad : null;
+  const ct = totalsTruth(comp);
+  const compRight = <span className="row gap-6"><DeterministicBadge /><BookBasisChip t={ct} /></span>;
   return (
     <>
       <Card title="Early warning & model fit" right={<DeterministicBadge />}>
@@ -206,16 +243,19 @@ function AnalyticsCards({ d, drill, scrollTo }: { d: any; drill: Drill; scrollTo
       </Card>
 
       <div className="grid cols-3" id="dash-composition">
-        <Card title="Composition by segment" sub={drill ? "EAD per segment — click to list." : "EAD per segment."} right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-segment" keyHeader="Segment" map={comp.bySegment} total={total} onPick={drill && ((k) => drill(`segment:${k}`))} />
+        <Card title="Composition by segment" sub={drill ? "EAD per segment — click to list." : "EAD per segment."} right={compRight}>
+          <DistTable id="dash-comp-segment" keyHeader="Segment" map={comp.bySegment} total={total} t={ct} byCcy={comp.bySegmentCurrency} onPick={drill && ((k) => drill(`segment:${k}`))} />
         </Card>
-        <Card title="Composition by grade of record" sub={drill ? "EAD per internal grade — click to list." : "EAD per internal grade."} right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-grade" keyHeader="Grade" map={comp.byGrade} total={total} onPick={drill && ((k) => drill(`grade:${k}`))} />
+        <Card title="Composition by grade of record" sub={drill ? "EAD per internal grade — click to list." : "EAD per internal grade."} right={compRight}>
+          <DistTable id="dash-comp-grade" keyHeader="Grade" map={comp.byGrade} total={total} t={ct} byCcy={comp.byGradeCurrency} onPick={drill && ((k) => drill(`grade:${k}`))} />
         </Card>
-        <Card title="Composition by jurisdiction" sub={drill ? "EAD per regime — click to list." : "EAD per regime."} right={<DeterministicBadge />}>
-          <DistTable id="dash-comp-jurisdiction" keyHeader="Jurisdiction" map={comp.byJurisdiction} total={total} onPick={drill && ((k) => drill(`jurisdiction:${k}`))} />
+        <Card title="Composition by jurisdiction" sub={drill ? "EAD per regime — click to list." : "EAD per regime."} right={compRight}>
+          <DistTable id="dash-comp-jurisdiction" keyHeader="Jurisdiction" map={comp.byJurisdiction} total={total} t={ct} byCcy={comp.byJurisdictionCurrency} onPick={drill && ((k) => drill(`jurisdiction:${k}`))} />
         </Card>
       </div>
+      {(ct.warnings.length > 0 || ct.basis === FX_UNAVAILABLE) && (
+        <div><BookBasisLine t={ct} what="Composition figures" /><BookWarnings t={ct} title="Composition · currency notes from portfolio-service" /></div>
+      )}
 
       <div className="grid cols-2">
         <Card title="Days on book" sub={drill ? "Average days on book by exposure status — click to list." : "Average days on book by exposure status."} right={<DeterministicBadge />}>
@@ -259,13 +299,26 @@ function RarocVarianceCard({ variance, threshold }: { variance: any; threshold: 
   );
 }
 
-function StagingTable({ summary, onPick }: { summary: any; onPick?: (stage: string) => void }) {
-  const rows = Object.entries(summary.byStage || {}).map(([stage, n]) => ({ stage, n: n as number, prov: (summary.provisionByStage || {})[stage] as number | undefined }));
+function StagingTable({ summary, t, onPick }: { summary: any; t: BookTruth; onPick?: (stage: string) => void }) {
+  const byCcy: Record<string, Record<string, number>> = summary.provisionByStageCurrency || {};
+  const rows = Object.entries(summary.byStage || {}).map(([stage, n]) => ({
+    stage, n: n as number, prov: (summary.provisionByStage || {})[stage] as number | null | undefined, byCcy: byCcy[stage],
+  }));
+  const mixed = isMixed(Object.values(byCcy), t.currency);
+  const ccy = truthCcy(t);
   const cols: Col<typeof rows[number]>[] = [
     { key: "stage", header: "Stage", render: (r) => <StatusChip status={r.stage} />, value: (r) => r.stage },
     { key: "n", header: "Exposures", align: "right", value: (r) => r.n },
-    { key: "prov", header: "Provision", align: "right", nowrap: true, render: (r) => <span title={bookMoneyFull(r.prov)}>{bookMoney(r.prov)}</span>, value: (r) => r.prov ?? 0 },
+    {
+      key: "prov", header: ccy ? `Provision (${ccy})` : "Provision", align: "right", nowrap: true, value: (r) => r.prov ?? -1,
+      render: (r) => (r.prov == null && r.byCcy
+        ? <span title={notStatedReason(t)}><span className="muted">Not stated · </span><CcyList map={r.byCcy} /></span>
+        : <BookAmount v={r.prov} t={t} />),
+    },
   ];
+  if (mixed && rows.some((r) => r.prov != null)) {
+    cols.push({ key: "byccy", header: "By currency", sortable: false, filterable: false, csv: false, render: (r) => <span className="small"><CcyList map={r.byCcy} /></span> });
+  }
   return <DataTable minimal id="dash-staging" columns={cols} rows={rows} rowKey={(r) => r.stage} onRowClick={onPick ? (r) => onPick(r.stage) : undefined} />;
 }
 
@@ -310,15 +363,20 @@ function OverrideRateCard() {
 }
 
 function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string; drill: Drill }) {
+  const qt = q.data ? limitTruth(q.data) : null;
   return (
     <Card title="Concentration vs limits"
-      sub={q.data ? `Total book ${bookMoney(q.data.totalExposure)} · single-name and segment caps from the ${jur} limit pack${drill ? " · click a line to list its exposures" : ""}.` : "Single-name and segment caps from the selected jurisdiction's limit pack."}
-      right={<DeterministicBadge />}>
+      sub={q.data && qt ? `Total book ${bookMoney(q.data.totalExposure, qt)} · single-name and segment caps from the ${jur} limit pack${drill ? " · click a line to list its exposures" : ""}.` : "Single-name and segment caps from the selected jurisdiction's limit pack."}
+      right={<span className="row gap-6"><DeterministicBadge />{qt && <BookBasisChip t={qt} />}</span>}>
       <AsyncState q={q} what="concentration"
         isEmpty={(c: any) => !c || (!(c.singleName ?? []).length && !(c.segment ?? []).length)}
         empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
-        {(c: any) => (
+        {(c: any) => {
+          const t = limitTruth(c);
+          return (
           <>
+            <div className="mb-8"><BookBasisLine t={t} what="Exposures and limits" /></div>
+            <ExcludedExposures t={t} />
             {(c.breaches ?? []).length > 0 && (
               <Notice kind="err" title={`${c.breaches.length} limit breach(es)`}>
                 <ul className="mb-0">{c.breaches.slice(0, 5).map((b: string, i: number) => <li key={i}>{b}</li>)}</ul>
@@ -326,20 +384,23 @@ function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string
               </Notice>
             )}
             <h4 className="mt-12 mb-8">Single-name</h4>
-            <ConcTable id="dash-conc-single" lines={c.singleName ?? []} paged onPick={drill && ((l) => drill(`name:${l.label ?? l.key}`))} />
+            <ConcTable id="dash-conc-single" lines={c.singleName ?? []} t={t} paged onPick={drill && ((l) => drill(`name:${l.label ?? l.key}`))} />
             <h4 className="mt-16 mb-8">By segment</h4>
-            <ConcTable id="dash-conc-segment" lines={c.segment ?? []} onPick={drill && ((l) => drill(`segment:${l.key}`))} />
+            <ConcTable id="dash-conc-segment" lines={c.segment ?? []} t={t} onPick={drill && ((l) => drill(`segment:${l.key}`))} />
+            <BookWarnings t={t} />
           </>
-        )}
+          );
+        }}
       </AsyncState>
     </Card>
   );
 }
 
-function ConcTable({ id, lines, onPick, paged }: { id: string; lines: any[]; onPick?: (line: any) => void; paged?: boolean }) {
+function ConcTable({ id, lines, t, onPick, paged }: { id: string; lines: any[]; t: BookTruth; onPick?: (line: any) => void; paged?: boolean }) {
+  const ccy = truthCcy(t);
   const cols: Col<any>[] = [
     { key: "label", header: "Name", value: (l) => l.label ?? l.key },
-    { key: "exposure", header: "Exposure", align: "right", nowrap: true, render: (l) => bookMoney(l.exposure), value: (l) => l.exposure ?? 0 },
+    { key: "exposure", header: ccy ? `Exposure (${ccy})` : "Exposure", align: "right", nowrap: true, render: (l) => <BookAmount v={l.exposure} t={t} />, value: (l) => l.exposure ?? 0 },
     { key: "share", header: "Share", align: "right", render: (l) => fmt.pct(l.share, 1), value: (l) => l.share ?? 0 },
     {
       key: "utilisation", header: "Utilisation of limit", filterable: false,
@@ -404,14 +465,37 @@ function WatchlistCard({ q }: { q: AsyncResult<any[]> }) {
 
 /** Scenario names are not statuses; their tone is the scenario's severity (§5 override). */
 const SCENARIO_TONE: Record<string, Tone> = { BASELINE: "info", ADVERSE: "warn", SEVERE: "bad" };
-function StressTable({ outcomes }: { outcomes: any[] }) {
+function StressTable({ outcomes, t }: { outcomes: any[]; t: BookTruth }) {
+  const ccy = truthCcy(t);
+  const h = (x: string) => (ccy ? `${x} (${ccy})` : x);
   const cols: Col<any>[] = [
     { key: "scenario", header: "Scenario", render: (o) => <StatusChip status={o.scenario} tone={SCENARIO_TONE[String(o.scenario).toUpperCase()] ?? "neutral"} />, value: (o) => o.scenario },
-    { key: "stressedEcl", header: "ECL", align: "right", nowrap: true, render: (o) => bookMoney(o.stressedEcl), value: (o) => o.stressedEcl ?? 0 },
-    { key: "eclIncrease", header: "Δ ECL", align: "right", nowrap: true, render: (o) => bookMoney(o.eclIncrease), value: (o) => o.eclIncrease ?? 0 },
-    { key: "stressedRwa", header: "RWA", align: "right", nowrap: true, render: (o) => bookMoney(o.stressedRwa), value: (o) => o.stressedRwa ?? 0 },
+    { key: "stressedEcl", header: h("ECL"), align: "right", nowrap: true, render: (o) => <BookAmount v={o.stressedEcl} t={t} />, value: (o) => o.stressedEcl ?? -1 },
+    { key: "eclIncrease", header: h("Δ ECL"), align: "right", nowrap: true, render: (o) => <BookAmount v={o.eclIncrease} t={t} />, value: (o) => o.eclIncrease ?? -1 },
+    { key: "stressedRwa", header: h("RWA"), align: "right", nowrap: true, render: (o) => <BookAmount v={o.stressedRwa} t={t} />, value: (o) => o.stressedRwa ?? -1 },
   ];
   return <DataTable minimal id="dash-stress" columns={cols} rows={outcomes} rowKey={(o) => o.scenario} />;
+}
+
+/** The stress scenarios over each currency's exposures alone, unconverted — the truth when the book mixes. */
+function StressByCurrency({ t, byCcy }: { t: BookTruth; byCcy?: Record<string, any[]> | null }) {
+  const m = byCcy || {};
+  if (!isMixed([m], t.currency) && t.basis !== FX_UNAVAILABLE) return null;
+  const rows = Object.entries(m).flatMap(([c, outs]) => (outs || []).map((o: any) => ({ ...o, ccy: c, _k: `${c}:${o.scenario}` })));
+  if (!rows.length) return null;
+  const cols: Col<any>[] = [
+    { key: "ccy", header: "Currency", render: (o) => <span className="ref">{o.ccy}</span>, value: (o) => o.ccy },
+    { key: "scenario", header: "Scenario", render: (o) => <StatusChip status={o.scenario} tone={SCENARIO_TONE[String(o.scenario).toUpperCase()] ?? "neutral"} />, value: (o) => o.scenario },
+    { key: "stressedEcl", header: "ECL · own currency", align: "right", nowrap: true, render: (o) => ccyAmount(o.stressedEcl, o.ccy), value: (o) => o.stressedEcl ?? 0 },
+    { key: "eclIncrease", header: "Δ ECL", align: "right", nowrap: true, render: (o) => ccyAmount(o.eclIncrease, o.ccy), value: (o) => o.eclIncrease ?? 0 },
+    { key: "stressedRwa", header: "RWA", align: "right", nowrap: true, render: (o) => ccyAmount(o.stressedRwa, o.ccy), value: (o) => o.stressedRwa ?? 0 },
+  ];
+  return (
+    <div className="mt-12">
+      <h4 className="mb-8">By currency · unconverted</h4>
+      <DataTable minimal id="dash-stress-ccy" columns={cols} rows={rows} rowKey={(o) => o._k} />
+    </div>
+  );
 }
 
 /* ---------------------------------------------------------------- collections book */

@@ -945,6 +945,93 @@ export const notings = {
     call<any>(`/decision/api/notings/${ref}/withdraw`, "POST", undefined, actor),
 };
 
+// ---- portfolio book currency (portfolio-service BookMoney / BookConversion) ----
+// Every book aggregate states the ONE currency its single figures are in and how it got there:
+//   SINGLE_CURRENCY — every exposure is in that currency (no FX read; fxSnapshot null)
+//   FX_CONVERTED    — each currency converted into it at limit-service's governed FX (fxSnapshot = evidence)
+//   FX_UNAVAILABLE  — some currency has no governed rate: the book's single figures are NULL (not stated),
+//                     a limit view's figures cover the convertible exposures only and the rest are excluded
+// A response from a service that predates this names no basis at all (every field below is optional, so a
+// legacy response still type-checks and renders as "currency basis not stated by the service").
+export type BookCurrencyBasis = "SINGLE_CURRENCY" | "FX_CONVERTED" | "FX_UNAVAILABLE" | string;
+/** The FX evidence of a converted aggregate: the governed table, its snapshot and the rates used / missing. */
+export type BookFxEvidence = {
+  source?: string | null; available?: boolean | null; base?: string | null;
+  asOf?: string | null; snapshotVersion?: number | string | null; into?: string | null;
+  ratesUsed?: Record<string, number> | null; missingRates?: string[] | null; unavailableReason?: string | null;
+};
+/** The currency truth fields every book aggregate carries (totals responses). */
+export type BookTotalsTruth = {
+  reportingCurrency?: string | null; totalsCurrency?: string | null; basis?: BookCurrencyBasis | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
+};
+/** amount per currency, unconverted (a bucket with no stated currency is keyed "UNSTATED"). */
+export type ByCurrency = Record<string, number>;
+export type PortfolioSummary = BookTotalsTruth & {
+  exposureCount: number;
+  totalEad: number | null; totalRwa: number | null; totalReportedProvision: number | null;
+  byStage: Record<string, number>; provisionByStage: Record<string, number | null>; openSignals: number;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency; rwaByCurrency?: ByCurrency;
+  provisionByCurrency?: ByCurrency; provisionByStageCurrency?: Record<string, ByCurrency>;
+};
+export type StressOutcome = {
+  scenario: string; baselineEcl: number | null; stressedEcl: number | null;
+  eclIncrease: number | null; stressedRwa: number | null;
+};
+export type StressResult = BookTotalsTruth & {
+  outcomes: StressOutcome[]; outcomesByCurrency?: Record<string, StressOutcome[]>;
+};
+/** Composition (also the `composition` block of /mis/dashboard): bucket figures in totalsCurrency, or null. */
+export type BookComposition = BookTotalsTruth & {
+  exposureCount: number; totalEad: number | null;
+  bySegment: Record<string, number | null>; byGrade: Record<string, number | null>;
+  byJurisdiction: Record<string, number | null>; byStatus: Record<string, number | null>;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency;
+  bySegmentCurrency?: Record<string, ByCurrency>; byGradeCurrency?: Record<string, ByCurrency>;
+  byJurisdictionCurrency?: Record<string, ByCurrency>; byStatusCurrency?: Record<string, ByCurrency>;
+};
+export type Portfolio360 = BookTotalsTruth & {
+  exposureCount: number; totalEad: number | null; totalRwa: number | null; openSignals: number;
+  byInternalRating: Record<string, number | null>; bySegment: Record<string, number | null>;
+  byJurisdiction: Record<string, number | null>; byStatus: Record<string, number>;
+  byVintageYear: Record<string, number | null>;
+  exposureCountByCurrency?: Record<string, number>; eadByCurrency?: ByCurrency; rwaByCurrency?: ByCurrency;
+  byInternalRatingCurrency?: Record<string, ByCurrency>; bySegmentCurrency?: Record<string, ByCurrency>;
+  byJurisdictionCurrency?: Record<string, ByCurrency>; byVintageYearCurrency?: Record<string, ByCurrency>;
+};
+export type EclByStage = BookTotalsTruth & {
+  byJurisdictionStage: Record<string, Record<string, number | null>>;
+  byJurisdictionStageCurrency?: Record<string, Record<string, ByCurrency>>;
+};
+/**
+ * A limit view (name / sector / segment concentration, the multi-dimensional view, the correlation stress):
+ * every amount is in `currency` (the jurisdiction's: PACK / JURISDICTION_DEFAULT / FX_BASE), each EAD converted
+ * before aggregating. Under FX_UNAVAILABLE the figures still stand, over `coveredExposureCount` exposures; the
+ * rest are listed in `excludedExposures`. NB a dimension's own `basis` (CAPITAL / PORTFOLIO) is its LIMIT basis.
+ */
+export type BookLimitTruth = {
+  currency?: string | null; currencySource?: string | null; basis?: BookCurrencyBasis | null;
+  exposureByCurrency?: ByCurrency | null; coveredExposureCount?: number | null;
+  excludedExposureCount?: number | null; excludedExposures?: string[] | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
+};
+export type ConcentrationLine = {
+  key: string; label?: string | null; exposure: number; share: number; limitAmount?: number;
+  utilisation: number; breach?: boolean; band?: string | null;
+};
+export type ConcentrationView = BookLimitTruth & {
+  jurisdiction: string; totalExposure: number; capitalBase: number;
+  singleName: ConcentrationLine[]; sector: ConcentrationLine[]; segment: ConcentrationLine[]; breaches: string[];
+};
+export type MultiDimConcentrationView = BookLimitTruth & {
+  jurisdiction: string; totalExposure: number; capitalBase: number; dimensionCount: number; totalBreaches: number;
+  dimensions: any[]; breaches: string[];
+};
+export type ConcentrationStressResult = BookLimitTruth & {
+  shockedSector?: string; baseExpectedLoss: number; stressedExpectedLoss: number; incrementalLoss: number;
+  stressedLossPctOfCapital: number; capitalBreach: boolean; sectors: any[]; alerts: string[];
+};
+
 // ---- portfolio ----
 export const portfolio = {
   exposures: () => call<any[]>("/portfolio/api/portfolio/exposures", "GET"),
@@ -952,12 +1039,12 @@ export const portfolio = {
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/register`, "POST", { daysPastDue }, actor),
   ecl: (ref: string, actor: string) =>
     call<any>(`/portfolio/api/portfolio/exposures/${ref}/ecl`, "POST", undefined, actor),
-  summary: () => call<any>("/portfolio/api/portfolio/summary", "GET"),
-  concentration: (j: string) => call<any>(`/portfolio/api/portfolio/concentration?jurisdiction=${j}`, "GET"),
-  concentrationMulti: (j: string) => call<any>(`/portfolio/api/portfolio/concentration/multi?jurisdiction=${j}`, "GET"),
+  summary: () => call<PortfolioSummary>("/portfolio/api/portfolio/summary", "GET"),
+  concentration: (j: string) => call<ConcentrationView>(`/portfolio/api/portfolio/concentration?jurisdiction=${j}`, "GET"),
+  concentrationMulti: (j: string) => call<MultiDimConcentrationView>(`/portfolio/api/portfolio/concentration/multi?jurisdiction=${j}`, "GET"),
   concentrationStress: (j: string, body: any, actor: string) =>
-    call<any>(`/portfolio/api/portfolio/concentration/stress?jurisdiction=${j}`, "POST", body, actor),
-  stress: () => call<any>("/portfolio/api/portfolio/stress", "GET"),
+    call<ConcentrationStressResult>(`/portfolio/api/portfolio/concentration/stress?jurisdiction=${j}`, "POST", body, actor),
+  stress: () => call<StressResult>("/portfolio/api/portfolio/stress", "GET"),
   scan: (ref: string, actor: string) =>
     call<any[]>(`/portfolio/api/portfolio/exposures/${ref}/ews/scan`, "POST", undefined, actor),
   scanAll: (actor: string) => call<any[]>("/portfolio/api/portfolio/ews/scan-all", "POST", undefined, actor),
@@ -1003,6 +1090,14 @@ export type PeerBenchmarkView = {
   gradeMix: PeerGradeShare[];
   metrics: PeerMetricStat[];
   advisory: boolean; note: string;
+  /**
+   * The EAD metric's ONE currency (the subject's own, else the book reporting currency), each peer's EAD
+   * converted at limit-service's governed FX (`eadBasis`, `fxSnapshot`); a peer with no governed rate is left
+   * out of that metric. Its `subjectPercentile` is null when the subject's currency is unknown, and
+   * `warnings` says why. Absent on a service that predates the rule (currency basis not stated).
+   */
+  eadCurrency?: string | null; eadBasis?: BookCurrencyBasis | null;
+  fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
 };
 // Subject metrics for a PRE-BOOKING (ad-hoc) benchmark. Segment is the only hard requirement;
 // null / undefined / blank / non-finite values are omitted from the query string.
@@ -1048,13 +1143,13 @@ export const peers = {
 // ---- mis / reports / 360 dashboards ----
 export const mis = {
   dashboard: () => call<any>("/portfolio/api/mis/dashboard", "GET"),
-  composition: () => call<any>("/portfolio/api/mis/composition", "GET"),
+  composition: () => call<BookComposition>("/portfolio/api/mis/composition", "GET"),
   rarocVariance: () => call<any>("/portfolio/api/mis/raroc-variance", "GET"),
   pipelineAgeing: () => call<any>("/portfolio/api/mis/pipeline-ageing", "GET"),
-  eclByStage: () => call<any>("/portfolio/api/mis/ecl-by-stage", "GET"),
+  eclByStage: () => call<EclByStage>("/portfolio/api/mis/ecl-by-stage", "GET"),
   watchlist: () => call<any>("/portfolio/api/mis/watchlist", "GET"),
   customer360: (ref: string) => call<any>(`/portfolio/api/mis/customer360/${ref}`, "GET"),
-  portfolio360: () => call<any>("/portfolio/api/mis/portfolio360", "GET"),
+  portfolio360: () => call<Portfolio360>("/portfolio/api/mis/portfolio360", "GET"),
 };
 
 // ---- corrective action plan (CAP) ----
@@ -1706,7 +1801,7 @@ export type TransitionRow = {
   upgradedCount: number; stableCount: number; downgradedCount: number; stableRate: number;
 };
 export type TransitionGradeTotal = { grade: string; count: number; exposure: number };
-export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number };
+export type TransitionExcluded = { reason: string; label: string; count: number; exposure: number | null };
 export type RatingTransitionMatrix = {
   /**
    * ORIGINATION_TO_CURRENT (booked exposure rows, undated) or PERIOD_OVER_PERIOD (risk-service's
@@ -1719,7 +1814,7 @@ export type RatingTransitionMatrix = {
   jurisdiction: string | null; segment: string | null;
   windowOpen: string | null; windowClose: string | null;
   grades: string[]; rows: TransitionRow[]; columnTotals: TransitionGradeTotal[];
-  scannedCount: number; scannedExposure: number;
+  scannedCount: number; scannedExposure: number | null;
   totalCount: number; totalExposure: number; stableShare: number;
   notchSummary: {
     upgradedCount: number; stableCount: number; downgradedCount: number;
@@ -1728,8 +1823,16 @@ export type RatingTransitionMatrix = {
     averageNotchMovement: number; maxDowngradeNotches: number; maxUpgradeNotches: number;
   };
   notableMigrations: TransitionCell[];
-  excluded: TransitionExcluded[]; excludedCount: number; excludedExposure: number;
+  excluded: TransitionExcluded[]; excludedCount: number; excludedExposure: number | null;
   deterministic: boolean; computedAt: string;
+  /**
+   * ORIGINATION_TO_CURRENT: every amount is in `currency` (the book reporting currency, each EAD converted at
+   * governed FX); an exposure with no rate sits in the NO_GOVERNED_FX_RATE excluded bucket, whose exposure is
+   * null, and scanned / excluded exposure are then null (FX_UNAVAILABLE). PERIOD_OVER_PERIOD: `currency` null,
+   * `currencyBasis` CURRENCY_NOT_CARRIED (the history names no currency). Absent on a legacy service.
+   */
+  currency?: string | null; currencyBasis?: BookCurrencyBasis | "CURRENCY_NOT_CARRIED" | null;
+  exposureByCurrency?: ByCurrency | null; fxSnapshot?: BookFxEvidence | null; warnings?: string[] | null;
 };
 export const ratingTransitions = {
   // A named actor is REQUIRED (the run is stamped into the audit trail) and must hold a
