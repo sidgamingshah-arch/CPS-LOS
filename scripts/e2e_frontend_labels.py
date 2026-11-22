@@ -1306,6 +1306,53 @@ check("the cockpit's validity chip is the one that names its rating, fed the rat
       and "grade={rating?.finalGrade} gradeLabel={rating ? currentGrade(rating).label : undefined}" in rl_src,
       "the validity chip still describes an unnamed rating")
 
+# (2) The CAD limit-release dialog said the release is what makes the line usable, but with
+#     limit-service's release_required_for_utilisation OFF (the default) the tree is built ACTIVE and
+#     an unreleased deal already passes utilisation validation. The text now follows release-status.
+cad_src = read("pages/Cad.tsx")
+lrs_src = read("pages/LimitReleaseStatus.tsx")
+lim_src = read("pages/Limits.tsx")
+dis_src = FILES["pages/Disbursement.tsx"]
+api_src2 = read("api.ts")
+check("CAD: the unconditional 'the line becomes utilisable' claims are gone (dialog, toast, notice, footnote)",
+      "Releasing activates this deal's limit nodes in limit-service so the line becomes utilisable." not in cad_src
+      and '"Limit release triggered — the line is utilisable in Limits"' not in cad_src
+      and "The deal&apos;s limit nodes are active." not in cad_src
+      and "feeds limit-service so the line becomes utilisable" not in cad_src,
+      "the CAD screen still claims the release makes the line usable whatever the limit pack says")
+check("CAD: the dialog body, the toast and the footnote follow the deal's release-status read",
+      "const releaseQ = useReleaseStatus(appRef, [view.data]);" in cad_src
+      and "body: <>{releaseMeaning(releaseQ.data, !!releaseQ.error, releaseQ.error)} Tick each attestation yourself.</>," in cad_src
+      and 'posture === "NOT_REQUIRED" ? "Limit release recorded for the audit trail — utilisation was not gated by it"' in cad_src
+      and "<ReleaseStatusBlock reference={c.applicationRef} q={releaseQ} />" in cad_src,
+      "the CAD dialog does not read the real release posture")
+check("release posture: SANCTIONED-built trees gate utilisation; ACTIVE-built ones do not; a failed read is UNKNOWN",
+      'if (failed || !rs) return "UNKNOWN";' in lrs_src and 'if (!rs.totalNodes) return "NO_TREE";' in lrs_src
+      and 'if (rs.releaseRequiredNodes > 0) return rs.awaitingRelease > 0 ? "REQUIRED_AWAITING" : "REQUIRED_RELEASED";' in lrs_src
+      and 'export const releaseGatesUtilisation = (p: ReleasePosture) => p === "REQUIRED_AWAITING" || p === "REQUIRED_RELEASED";' in lrs_src,
+      "the posture no longer follows releaseRequiredNodes / awaitingRelease")
+check("release meaning: required keeps the claim; not required says audit trail only, not gated under the current limit pack",
+      "The release is what makes the line usable." in lrs_src
+      and "Release is recorded for the audit trail. Utilisation is not gated by it under the current limit pack:" in lrs_src
+      and "this screen cannot say whether utilisation is gated by the release." in lrs_src,
+      "a posture sentence is missing")
+check("release facts: node status counts, releasedBy, and a release time the read does not carry is 'not stated'",
+      '<StatusChip key={s} status={s} tone={s === "SANCTIONED" ? "warn" : undefined}' in lrs_src
+      and '["Released by", rs.releasedBy.length ? rs.releasedBy.join(", ")' in lrs_src
+      and '["Released at", <span className="muted">not stated by the release-status read</span>],' in lrs_src,
+      "the release facts are not shown")
+check("release-status is read-only: the module calls only the release-status GET (the flag is an owner decision)",
+      "limits.releaseStatus(reference)" in lrs_src and "limits.build" not in lrs_src and "rulepack" not in lrs_src.lower()
+      and "call<LimitReleaseStatus>(`/limits/api/limits/by-application/${ref}/release-status`, \"GET\")," in api_src2
+      and "export type LimitReleaseStatus = {" in api_src2,
+      "the release-status read is missing, or the module writes")
+check("Limits and Disbursement show the deal's release status; Limits marks a SANCTIONED node awaiting release",
+      "{activeHere && <DealReleaseStatus reference={activeHere} reloadKey={tree.data} />}" in lim_src
+      and '<StatusChip status="SANCTIONED" tone="warn" label="SANCTIONED · AWAITING RELEASE" />' in lim_src
+      and "<LimitReleaseCard reference={reference} reloadKey={history.data} />" in dis_src
+      and "<ReleaseStatusBlock reference={reference} q={q} />" in dis_src,
+      "Limits / Disbursement do not state the release posture")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.

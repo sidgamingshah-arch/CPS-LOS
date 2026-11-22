@@ -17,6 +17,7 @@ import { cps as cpApi, disbursement, fmt, origination, pf as pfApi, repayments a
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
+import { ReleaseStatusBlock, useReleaseStatus } from "./LimitReleaseStatus";
 import {
   AsyncState, Badge, Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue,
   Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, Select, SourceBadge, Stat, StatGrid,
@@ -106,6 +107,22 @@ function DisbursementBody({ reference, focusFacility, onFocusUsed }: {
   );
 }
 
+/**
+ * The deal's LIMIT release posture (limit-service release-status) — not a drawdown release. With
+ * release_required_for_utilisation off (the default) the limit lines were built ACTIVE and a released
+ * drawdown books utilisation without any limit release; the card says which is true for this deal.
+ */
+function LimitReleaseCard({ reference, reloadKey }: { reference: string; reloadKey: unknown }) {
+  const q = useReleaseStatus(reference, [reloadKey]);
+  return (
+    <Card title="Limit release status"
+      sub="Whether this deal's limit lines must be released before a drawdown can book utilisation — read from limit-service."
+      right={<DeterministicBadge label="LIMIT-SERVICE · OF RECORD" />}>
+      <ReleaseStatusBlock reference={reference} q={q} />
+    </Card>
+  );
+}
+
 function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
   reference: string; facility: any; facilities: any[]; onFacility: (f: string) => void;
 }) {
@@ -135,6 +152,7 @@ function FacilityWorkspace({ reference, facility, facilities, onFacility }: {
       <CpRegisterCard reference={reference} facility={facility} register={register} highlight={highlightCp} />
       {isPf && <MilestonesCard milestones={milestones} />}
       {isPf && (reserves.data ?? []).length > 0 && <ReservesCard reserves={reserves} />}
+      <LimitReleaseCard reference={reference} reloadKey={history.data} />
       <DrawdownsCard reference={reference} facility={facility} history={history} milestones={milestones.data ?? []} isPf={isPf} />
       {isPf && released && <WaterfallCard reference={reference} facilityRef={facilityRef} currency={ccy} />}
       {released && <RepaymentsCard reference={reference} facility={facility} history={history} />}

@@ -9,6 +9,7 @@ import {
   useDeal, useDeals, useFocus, type AskSpec, type Tone,
 } from "../ui";
 import { CAD_DOC_CAP, CadDocAiOff, DocVerificationHistory, VerifyDocModal } from "./CadDocVerification";
+import { ReleaseStatusBlock, releaseGatesUtilisation, releaseMeaning, releasePosture, useReleaseStatus } from "./LimitReleaseStatus";
 
 /**
  * CAD · Documentation (contract §2.4: a record-deal screen). The header carries the deal; the body
@@ -168,6 +169,10 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
   const aiOn = useAiCapability(CAD_DOC_CAP);
   const [verifying, setVerifying] = useState<any>(null);
   const [verKey, setVerKey] = useState(0);
+  // The deal's real release posture (limit-service release-status), re-read with the case: whether
+  // a release gates utilisation is fixed when the limit tree is built, not by this screen.
+  const appRef: string | undefined = view.data?.cadCase?.applicationRef ?? undefined;
+  const releaseQ = useReleaseStatus(appRef, [view.data]);
   const reload = () => { view.reload(); onChange(); };
 
   return (
@@ -222,6 +227,11 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
           confirm: { title: "Complete the checklist?", body: "Every mandatory item must be complied or waived. The server refuses otherwise.", confirmLabel: "Complete checklist" },
           success: "Checklist completed", reload,
         });
+        // The dialog says what the release really does for THIS deal (release-status), never the
+        // flat "makes the line utilisable": with release_required_for_utilisation off (the default)
+        // the nodes were built ACTIVE and already pass utilisation validation.
+        const posture = releasePosture(releaseQ.data, !!releaseQ.error);
+        const gated = releaseGatesUtilisation(posture);
         const release = () => run((input) => cad.limitRelease(caseId, {
           processingFeeAmortised: input?.processingFeeAmortised === true,
           lienMarked: input?.lienMarked === true,
@@ -230,7 +240,7 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
         }, ctx.actor), {
           confirm: {
             title: "Trigger the limit release", confirmLabel: "Trigger limit release",
-            body: "Releasing activates this deal's limit nodes in limit-service so the line becomes utilisable. Tick each attestation yourself.",
+            body: <>{releaseMeaning(releaseQ.data, !!releaseQ.error, releaseQ.error)} Tick each attestation yourself.</>,
             fields: [
               { name: "processingFeeAmortised", label: "Processing fee amortised", kind: "checkbox", required: true },
               { name: "lienMarked", label: "Lien marked", kind: "checkbox", required: true },
@@ -238,7 +248,11 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
               { name: "comment", label: "Comment", kind: "textarea", required: true },
             ],
           },
-          success: "Limit release triggered — the line is utilisable in Limits", reload,
+          success: gated ? "Limit release triggered — the release status below is re-read from limit-service"
+            : posture === "NOT_REQUIRED" ? "Limit release recorded for the audit trail — utilisation was not gated by it"
+            : posture === "NO_TREE" ? "Limit release recorded — no limit tree is built for this deal yet"
+            : "Limit release recorded — the release posture could not be read",
+          reload,
         });
         // The proposal print read answers 404 when the deal has no credit proposal yet (18 of the
         // seeded CAD cases): that is a state, not an error body — say so in words. A 403 is a
@@ -357,14 +371,21 @@ function CaseDetail({ caseId, onChange }: { caseId: number; onChange: () => void
                 </Button>
               </div>
               {c.status === "LIMIT_RELEASED" && (
-                <Notice kind="ok" title="Limit released">
-                  The deal&apos;s limit nodes are active. <NavLink to="limits" opts={deal?.counterpartyRef ? { cp: deal.counterpartyRef } : undefined} showDisabled>Open Limits →</NavLink>{" "}
+                // The case status is CAD's record; whether the nodes are usable is limit-service's
+                // release status below — never asserted from the case status alone.
+                <Notice kind="ok" title="CAD limit release recorded">
+                  The CAD case is LIMIT_RELEASED. <NavLink to="limits" opts={deal?.counterpartyRef ? { cp: deal.counterpartyRef } : undefined} showDisabled>Open Limits →</NavLink>{" "}
                   <NavLink to="disbursement" showDisabled>Disbursement · CPs →</NavLink>
                 </Notice>
               )}
+              {c.applicationRef && (
+                <div className="mt-8"><ReleaseStatusBlock reference={c.applicationRef} q={releaseQ} /></div>
+              )}
               <div className="small muted mt-8">
-                On release a LIMIT_RELEASE_TRIGGER event feeds limit-service so the line becomes utilisable. Building the
-                monitoring register carries deferred documents and renewals (insurance, valuation, annual review) into{" "}
+                {gated
+                  ? "On release a LIMIT_RELEASE_TRIGGER event feeds limit-service; this deal's SANCTIONED nodes are usable only once limit-service records them released (the status above)."
+                  : "On release a LIMIT_RELEASE_TRIGGER event is recorded for the audit trail; utilisation of this deal is not gated by it (the status above)."}{" "}
+                Building the monitoring register carries deferred documents and renewals (insurance, valuation, annual review) into{" "}
                 <NavLink to="monitoring" showDisabled>Monitoring · MER</NavLink>.
               </div>
               {refusal && <RefusalNotice message={refusal} kind={refusalKind ?? undefined} />}
