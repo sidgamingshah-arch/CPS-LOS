@@ -460,8 +460,13 @@ else:
         clean = copy.deepcopy(BASE)
         stale_fx = copy.deepcopy(BASE)
         stale_fx["currency"] = "EUR"         # quotable when drafted (live table); the stub no longer quotes it
-        J = {"legacy": "DOAV-L" + TOKEN[-5:], "fx": "DOAV-F" + TOKEN[-5:], "clean": "DOAV-C" + TOKEN[-5:]}
-        rows = {"legacy": legacy_payload, "fx": stale_fx, "clean": clean}
+        # A draft that names an authority off the Authorities ladder but is otherwise clean — planted, since the
+        # draft gate (C, 400) refuses to author it: the SIGN-OFF gate must refuse it on its own (409).
+        off_ladder = copy.deepcopy(BASE)
+        m_unknown_auth(off_ladder)
+        J = {"legacy": "DOAV-L" + TOKEN[-5:], "fx": "DOAV-F" + TOKEN[-5:], "clean": "DOAV-C" + TOKEN[-5:],
+             "offladder": "DOAV-U" + TOKEN[-5:]}
+        rows = {"legacy": legacy_payload, "fx": stale_fx, "clean": clean, "offladder": off_ladder}
         for k, pay in rows.items():
             dst.execute("INSERT INTO rule_packs (active, code, created_at, created_by, effective_from, jurisdiction,"
                         " payload, type, version, based_on_version) VALUES (0, ?, ?, 'doa.legacy.author', ?, ?, ?,"
@@ -521,6 +526,12 @@ else:
         check("E3 a draft whose currency the FX table no longer quotes (EUR) is refused at SIGN-OFF, 409, named",
               st == 409 and "currency EUR is not quotable by limit-service's FX table" in text, f"{st} {text}")
         check("E3 nothing was signed", signed("fx") == (None, None, False), str(signed("fx")))
+        st, b = iso("POST", f"/api/rulepacks/{IDS['offladder']}/signoff?control=policy", actor=POLICY)
+        text = msg(b)
+        check("E3b a draft naming an authority off the Authorities ladder (otherwise clean) is refused at SIGN-OFF,"
+              " 409, naming it", st == 409 and "DOA_MATRIX sign-off refused" in text
+              and "unknown authority 'SUPER_APPROVER'" in text, f"{st} {text}")
+        check("E3b nothing was signed", signed("offladder") == (None, None, False), str(signed("offladder")))
         st, b = iso("POST", f"/api/rulepacks/{IDS['clean']}/signoff?control=policy", actor=POLICY)
         check("E4 a validator-clean draft takes the policy signature (the gate does not over-refuse)",
               st == 200 and (b or {}).get("policySignedOffBy") == POLICY, f"{st} {msg(b)}")
