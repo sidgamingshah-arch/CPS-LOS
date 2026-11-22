@@ -2696,7 +2696,7 @@ const ACRONYMS: Record<string, string> = {
   pd: "PD", pds: "PDs", lgd: "LGD", ead: "EAD", fx: "FX", ccf: "CCF", raroc: "RAROC", rwa: "RWA", ecl: "ECL",
   doa: "DoA", id: "ID", ids: "IDs", cif: "CIF", kyc: "KYC", cdd: "CDD", ubo: "UBO", ubos: "UBOs", pan: "PAN",
   din: "DIN", gst: "GST", sha256: "SHA-256", sha256s: "SHA-256s", ltv: "LTV", dscr: "DSCR", icr: "ICR",
-  ebitda: "EBITDA", mer: "MER", cad: "CAD", cap: "CAP", ews: "EWS", erm: "ERM", gl: "GL", cpr: "CPR",
+  ebitda: "EBITDA", ebit: "EBIT", ebt: "EBT", pbt: "PBT", pat: "PAT", cogs: "COGS", mer: "MER", cad: "CAD", cap: "CAP", ews: "EWS", erm: "ERM", gl: "GL", cpr: "CPR",
   inr: "INR", usd: "USD", aed: "AED", sla: "SLA", tat: "TAT", sod: "SoD", ai: "AI", api: "API", url: "URL",
   urls: "URLs", json: "JSON", aicam: "AI CAM", llm: "LLM", csv: "CSV", pdf: "PDF", rm: "RM", cfo: "CFO", fcf: "FCF",
   // data-code tokens that are acronyms, never words ("CAM_TERM_LOAN" → "CAM term loan", "lcLimit" → "LC limit")

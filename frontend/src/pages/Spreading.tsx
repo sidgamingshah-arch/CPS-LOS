@@ -147,7 +147,8 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     for (const p of periods) {
       const c = cellOf(p, key);
       if (c) {
-        const cellLabel = c.label && c.label !== key ? String(c.label) : "";
+        // a canonical line's own label is kept even when it equals its key ("EBIT" is the chart's label, not a bare key)
+        const cellLabel = c.label && (canonical || c.label !== key) ? String(c.label) : "";
         const label = (canonical ? cellLabel || t?.label : t?.label || cellLabel) || humanizeKey(key);
         return { label, derived: !!c.derived, formula: t?.formula, canonical, template: !!t };
       }

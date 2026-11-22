@@ -279,7 +279,7 @@ export function FtpSentence({ ftp }: { ftp: unknown }) {
   let sentence: string;
   if (source === "FLAT_FALLBACK" || f.baseCurveRate == null) {
     sentence = `${ratioPct(f.ftp)} flat transfer price${s("reason") ? ` — ${s("reason")}` : ""}`
-      + `${source ? ` · source ${ftpSource(source)}` : ""}.`;
+      + `${source ? ` · from ${ftpSource(source)}` : ""}.`;
   } else {
     const curve = [s("curveKey") && `the ${s("curveKey")} curve`, s("curveJurisdiction") && `(${s("curveJurisdiction")})`]
       .filter(Boolean).join(" ");
@@ -298,7 +298,7 @@ export function FtpSentence({ ftp }: { ftp: unknown }) {
     const lpBps = f.liquidityPremium != null && Number.isFinite(Number(f.liquidityPremium)) ? ` (${ratioBps(f.liquidityPremium)} bps)` : "";
     sentence = `${ratioPct(f.ftp)} = ${ratioPct(f.baseCurveRate)} base rate${curve ? ` on ${curve}` : ""}`
       + ` + ${ratioPct(f.liquidityPremium)}${lpBps} liquidity premium${tenor || context ? ` (${[tenor, context].filter(Boolean).join("; ")})` : ""}`
-      + `${source ? ` · source ${ftpSource(source)}` : ""}.`;
+      + `${source ? ` · from ${ftpSource(source)}` : ""}.`;
   }
   // The exact stored fractions, for a reader who wants the engine's own numbers.
   const exact = ["ftp", "baseCurveRate", "liquidityPremium"].filter((k) => f[k] != null && f[k] !== "")

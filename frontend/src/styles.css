@@ -2578,6 +2578,8 @@ td.nowrap, th.nowrap { white-space: nowrap; }
 /* ---- panel: inset grouping inside a Card (§1.9) ---- */
 .panel { background: var(--surface-soft); border: 1px solid var(--hairline-soft); border-radius: var(--r-md); padding: 12px 14px; min-width: 0; }
 .panel + .panel { margin-top: 10px; }
+/* Side-by-side panels in a grid are aligned by the grid gap, not stacked: no stacking margin. */
+.grid > .panel + .panel { margin-top: 0; }
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .panel-title { font-size: 13px; font-weight: 600; color: var(--ink); min-width: 0; }
 

@@ -1108,6 +1108,17 @@ check("no invented figure on the RAROC case or the Workspace capital card (DSCR 
       and "String(capital.dueDiligenceUpliftApplied)" not in dw_src and "explanationWithMoney(" in dw_src,
       "'Assumed DSCR 0' / 'DD uplift applied false' / 'exposure of 800000000' still on screen")
 
+# Found by the before/after proof shots: the side-by-side engine panels sat 10 px apart, the FTP sentence read
+# "source the FTP curve master", and the canonical EBIT row read "Ebit" (its label equals its key).
+_css = read("styles.css"); _sp = read("pages/Spreading.tsx"); _ui = read("ui.tsx")
+check("side-by-side panels in a grid carry no stacking margin (the engine-trace panels line up)",
+      ".grid > .panel + .panel { margin-top: 0; }" in _css, "the second panel of a cols-2 grid still sits 10 px lower")
+check("the FTP build-up sentence names its source as 'from …', not the verb 'source …'",
+      "` · from ${ftpSource(source)}`" in et_src and "` · source ${ftpSource(source)}`" not in et_src,
+      "the FTP sentence still reads '· source the FTP curve master'")
+check("a canonical spread line keeps its own label even when it equals its key (EBIT stays EBIT)",
+      "(canonical || c.label !== key)" in _sp and 'ebit: "EBIT"' in _ui, "the EBIT row still reads 'Ebit'")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1166,7 +1177,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 233   # figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 236   # proof-shot fixes +3 (end of section 4g) on 233; figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
