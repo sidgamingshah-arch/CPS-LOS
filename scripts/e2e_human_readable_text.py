@@ -20,7 +20,15 @@ toString in front of a user; this suite holds each one shut:
      AED and USD provisions without FX ('Book provision ₹250.65 Cr …; Stage 1 141 exposures, ₹83.66 Cr').
      Asserted against portfolio's own exposure list: a mixed-currency total or stage is never quoted as one
      figure (its count per currency is, equal to the list's), a single-currency stage is quoted in its own
-     currency, and an AED deal's ECL answer carries no '₹'.
+     currency, and an AED deal's ECL answer carries no '₹'. C3: every other money answer was rupees-only too
+     ('TERM_LOAN ₹6 L' for a USD 600,000 loan; its EAD, RWA, capital, expected loss and capital charge likewise;
+     'total EAD ₹…' over INR, AED and USD; portfolio's breach lines that print unconverted sums as rupees). Live asks
+     on a USD and an AED deal (found through the gateway) assert each amount as the copilot's formatter renders it in
+     the deal's own currency, the deal's limit tree line by line in each line's currency with its balances in the
+     base currency the tree view names, the composition's EAD per currency (no total), the concentration view with
+     no unconverted total or breach amount, and the book summary's breaches without rupee sums; limit-service rows
+     are asserted when one is not INR. The built-jar harness (G5b) pins all of it, plus a mixed-facility deal, an
+     unreadable deal currency, an all-AED book and three-currency country / override / FI lists, exactly.
   D. REFUSAL MESSAGES. AiCamClient / FinExtractClient put the module's whole body in the error, and
      UpstreamClient appended RestClientResponseException.getMessage(), which Spring builds with the
      upstream's JSON body inside. An upstream's plain 404 is a 404 'origination-service has no application
@@ -51,8 +59,9 @@ toString in front of a user; this suite holds each one shut:
      rating scope and a rating-modifier coverage rung through their own classes; and source guards on the
      sweep sites no read or harness reaches.
 
-Every assertion fails on the code before its change (C's two NOTE lines say when the live book holds a single
-currency, so the live mixed-currency checks cannot run; the copilot harness in G5 asserts them regardless).
+Every assertion fails on the code before its change (C's NOTE lines say when the live book holds a single
+currency, or no USD / AED deal or non-INR limit row, so a live check cannot run; the copilot harness in G5 asserts
+them regardless).
 The java harnesses need the built jars (config-, copilot-, decision-, origination-, counterparty-, risk-,
 workflow-service) — `mvn -DskipTests clean package` first (helix-common changed).
 HELIX_HRT_JAR_ROOT points the harness at another checkout's jars; HELIX_HRT_SINCE (ISO-8601) bounds the
@@ -74,6 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 GW = os.environ.get("HELIX_GATEWAY", "http://localhost:8080")
@@ -403,6 +413,229 @@ else:
     print("  NOTE  no non-INR exposure with a computed ECL on the book: the per-deal currency check needs one")
 
 
+# C3. Every other money answer in its own record's currency, and no answer that adds currencies. The copilot's one
+# formatter was rupees-only: a USD 600,000 term loan's summary read 'TERM_LOAN ₹6 L', its rating 'EAD ₹6 L', its
+# capital 'RWA ₹33,600', its pricing 'Expected loss ₹45'; a deal's limit question answered the country list; the
+# composition read 'total EAD ₹21,994.2 Cr…' over INR, AED and USD; and the book summary passed on portfolio's breach
+# lines, which print every unconverted sum as rupees ('Dubai Steel 072 LLC at ₹755.6 Cr' for an AED exposure). The
+# expected text is built here from the services' own records with the copilot's formatter (_money, below).
+print("\n== C3. Copilot money: each amount in its own currency; no answer adds currencies ==")
+
+
+def _fmt(v, places):
+    """Java's String.format('%,.Nf'): HALF_UP on the shortest decimal form of the double."""
+    d = Decimal(repr(float(v))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    return format(d, f",.{places}f")
+
+
+def _trim(v):
+    s = _fmt(v, 2)
+    if "." in s:
+        s = s.rstrip("0")
+        s = s[:-1] if s.endswith(".") else s
+    return s
+
+
+def _money(ccy, v):
+    """The copilot's money(ccy, v): '₹' + the Indian scale only for INR; ISO code + Mn / bn for any other currency."""
+    v = float(v or 0.0)
+    a, sign = abs(v), "-" if v < 0 else ""
+    if ccy and ccy.strip().upper() == "INR":
+        if a >= 1e7:
+            return f"{sign}₹{_trim(a / 1e7)} Cr"
+        if a >= 1e5:
+            return f"{sign}₹{_trim(a / 1e5)} L"
+        return f"{sign}₹{_fmt(a, 0)}"
+    amt = f"{_trim(a / 1e9)} bn" if a >= 1e9 else f"{_trim(a / 1e6)} Mn" if a >= 1e6 else _fmt(a, 0)
+    return f"{sign}{amt}" if not ccy else f"{sign}{ccy.strip().upper()} {amt}"
+
+
+def _ccy(v):
+    return (v or "").strip().upper() if isinstance(v, str) else ""
+
+
+def _ask(question, ref=None, persona="credit.officer"):
+    st, a = call("POST", "/copilot/api/copilot/ask", dict({"question": question}, **({"reference": ref} if ref else {})),
+                 actor=persona)
+    a = a if st == 200 and isinstance(a, dict) else {}
+    return a, a.get("answer") or ""
+
+
+def _joined_and(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+# A USD and an AED deal (any non-INR currency when one is missing) whose facilities are all in the deal currency,
+# rated, capitalised and priced — found through the gateway, read-only.
+money_deals = {}
+for e in [x for x in exl if _ccy(x.get("currency")) not in ("", "INR")]:
+    c, ref = _ccy(e.get("currency")), e.get("applicationReference")
+    if c not in ("USD", "AED") or c in money_deals:
+        continue
+    st, ci = call("GET", f"/origination/api/applications/{ref}/credit-inputs", actor=None)
+    st2, rs = call("GET", f"/risk/api/risk/{ref}", actor=None)
+    if st != 200 or st2 != 200 or not isinstance(ci, dict) or not isinstance(rs, dict):
+        continue
+    facs = {_ccy(f.get("currency")) or _ccy(ci.get("currency")) for f in ci.get("facilities") or [] if isinstance(f, dict)}
+    if _ccy(ci.get("currency")) != c or facs - {c} or not all(isinstance(rs.get(k), dict) for k in ("rating", "capital", "pricing")):
+        continue
+    money_deals[c] = (ref, ci, rs)
+    if {"USD", "AED"} <= set(money_deals):
+        break
+for c, (ref, ci, rs) in sorted(money_deals.items()):
+    rt, cap, pr = rs["rating"], rs["capital"], rs["pricing"]
+    a, t = _ask("Summarise this deal", ref)
+    req = _money(c, ci.get("requestedAmount"))
+    check(f"a{'n' if c[:1] in 'AEIOU' else ''} {c} deal's summary ({ref}) quotes its requested amount as '{req}', "
+          "never with '₹'",
+          a.get("intent") == "SUMMARY" and t.startswith(f"{ref} — {ci.get('facilityType') or '—'} {req} for ")
+          and "₹" not in t, t)
+    a, t = _ask("What is the rating?", ref)
+    check(f"  ...its rating's EAD reads 'EAD {_money(c, rt.get('ead'))}' (the facilities' one currency), no '₹'",
+          a.get("intent") == "RATING" and f", EAD {_money(c, rt.get('ead'))}. Confirmed: " in t and "₹" not in t, t)
+    a, t = _ask("What is the capital requirement?", ref)
+    check(f"  ...its capital answer reads 'RWA {_money(c, cap.get('rwa'))}, capital "
+          f"{_money(c, cap.get('capitalRequired'))}', no '₹'",
+          a.get("intent") == "CAPITAL" and f", RWA {_money(c, cap.get('rwa'))}, capital "
+          f"{_money(c, cap.get('capitalRequired'))} (pack " in t and "₹" not in t, t)
+    a, t = _ask("What is the pricing?", ref)
+    check(f"  ...its pricing answer reads 'Expected loss {_money(c, pr.get('expectedLoss'))}, capital charge "
+          f"{_money(c, pr.get('capitalCharge'))}', no '₹'",
+          a.get("intent") == "PRICING" and f"Expected loss {_money(c, pr.get('expectedLoss'))}, capital charge "
+          f"{_money(c, pr.get('capitalCharge'))}." in t and "₹" not in t, t)
+if not {"USD", "AED"} <= set(money_deals):
+    print(f"  NOTE  rated, capitalised and priced single-currency deals found in {sorted(money_deals) or 'neither'} of "
+          "USD / AED: the per-deal checks need one of each")
+
+# A non-INR deal's limit tree: each line in its own currency, the balances in the ledger base the view names.
+lt = None
+for e in [x for x in exl if _ccy(x.get("currency")) not in ("", "INR")][:40]:
+    ref = e.get("applicationReference")
+    st, nodes = call("GET", "/limits/api/limits/by-application?applicationRef=" + urllib.parse.quote(ref), actor=None)
+    if st == 200 and isinstance(nodes, list) and nodes and any(_ccy(n.get("currency")) not in ("", "INR") for n in nodes):
+        lt = (ref, nodes)
+        break
+if lt:
+    ref, nodes = lt
+    shown = nodes[:8]
+
+    def _line(n):
+        return f"{n.get('code') or 'line'}" + (f" {n['reference']}" if n.get("reference") is not None else "")
+
+    lines = "; ".join(f"{_line(n)} sanctioned {_money(_ccy(n.get('currency')) or None, n.get('sanctionedAmount'))} "
+                      f"[{n.get('status') or '—'}]" for n in shown)
+    a, t = _ask("Show the limit tree", ref, persona="portfolio.manager")
+    check(f"a non-INR deal's limit question ({ref}) answers ITS tree, each line's sanctioned amount in the line's own "
+          "currency (it answered the country list in rupees)",
+          a.get("intent") == "LIMITS" and t.startswith(f"Limit tree for {ref}: {len(nodes)} line(s) — {lines}."), t)
+    cif = next((n.get("cif") for n in nodes if n.get("cif")), None)
+    st, view = call("GET", "/limits/api/limits/view?cif=" + urllib.parse.quote(str(cif)), actor=None)
+    base = _ccy((view or {}).get("baseCurrency")) if st == 200 and isinstance(view, dict) else ""
+    bal = {str(v.get("reference")): v for v in ((view or {}).get("nodes") or []) if isinstance(v, dict)
+           and v.get("reference") is not None} if base else {}
+    if base and bal:
+        segs = "; ".join(f"{_line(n)} outstanding {_money(base, bal[str(n.get('reference'))].get('outstanding'))}, "
+                         f"available {_money(base, bal[str(n.get('reference'))].get('available'))}"
+                         for n in shown if str(n.get("reference")) in bal)
+        check(f"  ...its utilisation and headroom in the ledger's base currency the tree view names ({base})",
+              f"Utilisation and headroom are carried in the ledger's base currency ({base}): {segs}." in t, t)
+else:
+    print("  NOTE  no non-INR deal with a non-INR limit line: the limit-tree currency check needs one")
+
+# Book-wide answers over a mixed-currency book: the composition gives EAD per currency and each bucket's count per
+# currency (an amount only for a bucket in one currency); the concentration view quotes no unconverted total, share
+# basis or breach amount; the book summary names its breaches without portfolio's rupee sums.
+rows = exl
+known = bool(rows) and all(_ccy(e.get("currency")) for e in rows)
+ead_by, n_by = {}, {}
+for e in rows:
+    c = _ccy(e.get("currency"))
+    ead_by[c] = ead_by.get(c, 0.0) + (float(e["ead"]) if isinstance(e.get("ead"), (int, float)) else 0.0)
+    n_by[c] = n_by.get(c, 0) + 1
+order = sorted(n_by.items(), key=lambda kv: (-kv[1], kv[0]))
+st, comp = call("GET", "/portfolio/api/mis/composition", actor=None)
+comp = comp if st == 200 and isinstance(comp, dict) else {}
+total_list = sum(ead_by.values())
+comp_known = (known and comp.get("exposureCount") == len(rows)
+              and abs(float(comp.get("totalEad") or 0.0) - total_list) <= 1.0)
+
+
+def _buckets(field, amounts, n=6):
+    by = {}
+    for e in rows:
+        k = "UNKNOWN" if e.get(field) is None else str(e.get(field))
+        by.setdefault(k, {})
+        by[k][_ccy(e.get("currency"))] = by[k].get(_ccy(e.get("currency")), 0) + 1
+    parts = []
+    for k, mix in sorted(by.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))[:n]:
+        cnt = sum(mix.values())
+        p = f"{k} {cnt} exposure{'' if cnt == 1 else 's'}"
+        amt = (amounts or {}).get(k)
+        if len(mix) == 1 and isinstance(amt, (int, float)):
+            only = next(iter(mix))
+            p += f", {_money(only, amt)} (all {only})"
+        elif len(mix) > 1:
+            p += f" ({ccy_counts(mix)})"
+        parts.append(p)
+    return " · ".join(parts) or "—"
+
+
+describe = f"the {len(rows)} exposures are in " + _joined_and([f"{c} ({n})" for c, n in order]) if order else ""
+if len(n_by) > 1 and comp_known:
+    a, t = _ask("What is the book composition?", persona="portfolio.manager")
+    want = ("Book exposure is not quoted as one EAD figure: %s, and portfolio-service adds their EAD without FX "
+            "conversion. EAD by currency: %s. By segment: %s. By grade: %s. By jurisdiction: %s.") % (
+        describe, ", ".join(f"{_money(c, ead_by[c])} across {n}" for c, n in order),
+        _buckets("segment", comp.get("bySegment")), _buckets("finalGrade", comp.get("byGrade")),
+        _buckets("jurisdiction", comp.get("byJurisdiction")))
+    check("the book composition over INR / AED / USD quotes EAD per currency, each bucket's count per currency, and "
+          "no 'total EAD' that adds them (it read 'total EAD ₹… across N exposure(s)')",
+          a.get("intent") == "PORTFOLIO_EXPOSURE" and t == want and "total EAD" not in t, f"{t!r} != {want!r}")
+    st, cm = call("GET", "/portfolio/api/portfolio/concentration/multi?jurisdiction=IN-RBI&global=true", actor=None)
+    if st == 200 and isinstance(cm, dict) and abs(float(cm.get("totalExposure") or 0.0) - total_list) <= 1.0:
+        a, t = _ask("What is the concentration by sector?", persona="portfolio.manager")
+        check("the whole-book concentration answer quotes no unconverted EAD total, says its shares are measured on "
+              "it, and names breaches without their amounts",
+              a.get("intent") == "CONCENTRATION_DIM"
+              and f"EAD not quoted as one figure: {describe}, and portfolio-service adds them without FX conversion" in t
+              and "Shares and HHI are portfolio-service's own, measured on EAD added across currencies" in t
+              and not re.search(r" at [\d.,]+ exceeds limit [\d.,]+", t) and "₹" not in t, t)
+    st, sc = call("GET", "/portfolio/api/portfolio/concentration?jurisdiction=IN-RBI", actor=None)
+    br = (sc or {}).get("breaches") if st == 200 and isinstance(sc, dict) else None
+    if br and consistent and len(by_ccy) > 1:
+        check(f"the book summary names its {len(br)} concentration breach(es) without portfolio's rupee sums (it "
+              "passed on 'Dubai Steel 072 LLC at ₹755.6 Cr' for an AED exposure)",
+              f"Concentration breaches ({len(br)}): " in ptxt and "₹" not in ptxt
+              and ptxt.endswith("Their amounts are not quoted: portfolio-service adds EAD across currencies without FX "
+                                "conversion and prints the sums as rupees."), ptxt)
+else:
+    print(f"  NOTE  the book holds {sorted(n_by) or 'no readable'} currencies "
+          f"({'consistent' if comp_known else 'list and composition differ'}): the mixed-currency composition, "
+          "concentration and breach checks need a book with more than one currency")
+
+# Limit-service lists, each row in its own currency: checked when a row is not INR (on an all-INR list the old rupee
+# text and the new one are the same).
+for label, path, question, fmt in [
+    ("country limits", "/limits/api/limits/countries", "Show the country limits",
+     lambda x: f"{x.get('country') or '—'} {_money(_ccy(x.get('currency')) or None, x.get('overallLimit'))} (outstanding "
+               f"{_money(_ccy(x.get('currency')) or None, x.get('outstanding'))}, {x.get('status') or '—'})"),
+    ("limit overrides", "/limits/api/limits/overrides", "Which limit overrides were exercised?",
+     lambda x: f"{x.get('cif') or '—'} {_money(_ccy(x.get('currency')) or None, x.get('amount'))}"),
+    ("pending FI transactions", "/limits/api/limits/fi/transactions/pending", "Show the FI transactions pending",
+     lambda x: f"{x.get('fid') or '—'} {x.get('cif') or '—'} {_money(_ccy(x.get('currency')) or None, x.get('amount'))}"),
+]:
+    st, lst = call("GET", path, actor=None)
+    lst = lst if st == 200 and isinstance(lst, list) else []
+    other = sorted({_ccy(x.get("currency")) for x in lst} - {"", "INR"})
+    if not other:
+        print(f"  NOTE  the {label} hold no non-INR row: their currency check needs one")
+        continue
+    a, t = _ask(question, persona="portfolio.manager")
+    rows_txt = [fmt(x) for x in lst[:10 if label == "country limits" else 8]]
+    check(f"the {label} answer quotes each row in its own currency ({', '.join(other)} by code, never '₹')",
+          all(r in t for r in rows_txt), f"{rows_txt} in {t}")
+
+
 # ===================================================================== D. refusal messages
 print("\n== D. Refusal messages quote the upstream's own message, never its body ==")
 
@@ -539,8 +772,10 @@ def unpack(jar, into):
 def run_harness(cp, workdir, name, source, args):
     src = Path(workdir) / f"{name}.java"
     src.write_text(source)
-    proc = subprocess.run(["java", f"-Dlogback.configurationFile={workdir}/logback.xml", "-cp", cp,
-                           str(src)] + args, capture_output=True, text=True, timeout=180)
+    # stdout.encoding: a POSIX-locale JVM prints '₹' as '?', which would read as a missing rupee sign.
+    proc = subprocess.run(["java", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+                           f"-Dlogback.configurationFile={workdir}/logback.xml", "-cp", cp,
+                           str(src)] + args, capture_output=True, encoding="utf-8", errors="replace", timeout=180)
     results = {}
     for ln in (proc.stdout or "").splitlines():
         if ln.startswith("RESULT\t"):
@@ -1136,10 +1371,110 @@ BOOK_ROUTES = {
     "/broken/api/portfolio/exposures": (500, {"status": 500, "error": "Internal Server Error", "message": "down"}),
 }
 
+# The copilot's other money answers (G5b), against the same stub: '/cm' is a mixed INR / AED / USD book with a USD
+# deal, an AED deal whose facilities are in AED and USD, a deal whose credit-inputs cannot be read, and limit-service
+# lists in three currencies; '/cm1' is an all-AED book. Every amount is in the currency its own record states.
+DOWN = (500, {"status": 500, "error": "Internal Server Error", "message": "down"})
+CM_EXPOSURES = [
+    {"applicationReference": "HLX-CM-E1", "currency": "INR", "ead": 5.0e9, "segment": "LARGE_CORPORATE",
+     "finalGrade": "AA", "jurisdiction": "IN-RBI", "stage": "STAGE_1"},
+    {"applicationReference": "HLX-CM-E2", "currency": "INR", "ead": 1.0e9, "segment": "SME", "finalGrade": "A",
+     "jurisdiction": "IN-RBI", "stage": "STAGE_1"},
+    {"applicationReference": "HLX-CM-E3", "currency": "AED", "ead": 2.0e9, "segment": "LARGE_CORPORATE",
+     "finalGrade": "AA", "jurisdiction": "AE-CBUAE", "stage": "STAGE_1"},
+    {"applicationReference": "HLX-CM-E4", "currency": "USD", "ead": 6.0e5, "segment": "SME", "finalGrade": "A",
+     "jurisdiction": "IN-RBI", "stage": "STAGE_1"}]
+CM1_EXPOSURES = [
+    {"applicationReference": "HLX-CM1-E1", "currency": "AED", "ead": 2.0e9, "segment": "LARGE_CORPORATE",
+     "finalGrade": "AA", "jurisdiction": "AE-CBUAE", "stage": "STAGE_1"},
+    {"applicationReference": "HLX-CM1-E2", "currency": "AED", "ead": 1.0e9, "segment": "SME", "finalGrade": "AA",
+     "jurisdiction": "AE-CBUAE", "stage": "STAGE_1"}]
+BOOK_ROUTES.update({
+    "/cm/api/applications/HLX-CM-USD/credit-inputs": (200, {
+        "facilityType": "TERM_LOAN", "requestedAmount": 600000.0, "currency": "USD", "counterpartyName": "Stub Usd Ltd",
+        "segment": "MID_CORPORATE", "jurisdiction": "IN-RBI", "facilities": [{"currency": "USD", "amount": 600000.0}]}),
+    "/cm/api/risk/HLX-CM-USD": (200, {
+        "rating": {"finalGrade": "AA", "modelGrade": "AA", "modelScore": 85.36, "pd": 0.0005, "lgd": 0.15,
+                   "ead": 600000.0, "confirmed": True},
+        "capital": {"exposureClass": "CORPORATE", "appliedRiskWeight": 0.2, "rwa": 33600.0, "capitalRequired": 3024.0,
+                    "capitalPackCode": "rbi_sa", "capitalPackVersion": 1},
+        "pricing": {"recommendedRate": 0.07, "raroc": 0.15, "hurdleRaroc": 0.15, "belowHurdle": False,
+                    "expectedLoss": 45.0, "capitalCharge": 4032.0}}),
+    "/cm/api/risk/HLX-CM-USD/capital/explain": (200, {"explanation": "RWA is 33600 and the capital requirement 3024."}),
+    "/cm/api/applications/HLX-CM-MIX/credit-inputs": (200, {
+        "facilityType": "TERM_LOAN", "requestedAmount": 3.095e9, "currency": "AED", "counterpartyName": "Stub Steel LLC",
+        "segment": "LARGE_CORPORATE", "jurisdiction": "AE-CBUAE",
+        "facilities": [{"currency": "AED", "amount": 3.0e9}, {"currency": "USD", "amount": 2.5e7}]}),
+    "/cm/api/risk/HLX-CM-MIX": (200, {
+        "rating": {"finalGrade": "A", "modelGrade": "A", "modelScore": 72.5, "pd": 0.001, "lgd": 0.25, "ead": 3.025e9,
+                   "confirmed": False},
+        "capital": {"exposureClass": "CORPORATE", "appliedRiskWeight": 0.2, "rwa": 6.05e8, "capitalRequired": 5.445e7,
+                    "capitalPackCode": "cbuae_sa", "capitalPackVersion": 1},
+        "pricing": {"recommendedRate": 0.0725, "raroc": 0.12, "hurdleRaroc": 0.135, "belowHurdle": True,
+                    "expectedLoss": 756250.0, "capitalCharge": 5.445e7}}),
+    "/cm/api/risk/HLX-CM-MIX/capital/explain": (200, {"explanation": "RWA is 605000000."}),
+    "/cm/api/applications/HLX-CM-NOCI/credit-inputs": DOWN,
+    "/cm/api/risk/HLX-CM-NOCI": (200, {"rating": {"finalGrade": "BBB", "modelGrade": "BBB", "modelScore": 60.0,
+                                                  "pd": 0.004, "lgd": 0.45, "ead": 600000.0, "confirmed": True}}),
+    "/cm/api/limits/by-application?applicationRef=HLX-CM-USD": (200, [
+        {"reference": "LMT-CM-OBL", "code": "OBLIGOR", "currency": "INR", "sanctionedAmount": 49800000,
+         "status": "ACTIVE", "cif": "CIF-CM-USD"},
+        {"reference": "LMT-CM-TL", "code": "TERM_LOAN", "currency": "USD", "sanctionedAmount": 600000,
+         "status": "ACTIVE", "cif": "CIF-CM-USD"}]),
+    "/cm/api/limits/view?cif=CIF-CM-USD": (200, {"cif": "CIF-CM-USD", "baseCurrency": "INR", "nodes": [
+        {"reference": "LMT-CM-OBL", "currency": "INR", "outstanding": 14940000.0, "available": 34860000.0},
+        {"reference": "LMT-CM-TL", "currency": "USD", "outstanding": 14940000.0, "available": 34860000.0}]}),
+    "/cm/api/limits/by-application?applicationRef=HLX-CM-MIX": (200, [
+        {"reference": "LMT-CM-A", "code": "TERM_LOAN", "currency": "AED", "sanctionedAmount": 3.0e9,
+         "status": "SANCTIONED", "cif": "CIF-CM-AED"}]),
+    "/cm/api/limits/view?cif=CIF-CM-AED": DOWN,
+    "/cm/api/limits/countries": (200, [
+        {"country": "IN", "overallLimit": 5.0e10, "outstanding": 2.3e9, "currency": "INR", "status": "ACTIVE"},
+        {"country": "AE", "overallLimit": 2.5e9, "outstanding": 4.0e8, "currency": "AED", "status": "ACTIVE"},
+        {"country": "US", "overallLimit": 3.0e8, "outstanding": 0.0, "currency": "USD", "status": "WATCH"}]),
+    "/cm/api/limits/overrides": (200, [{"cif": "G4-CIF", "amount": 150000, "currency": "INR"},
+                                       {"cif": "AE-CIF", "amount": 2500000, "currency": "AED"}]),
+    "/cm/api/limits/fi/transactions/pending": (200, [{"fid": "FI-CM-1", "cif": "FI-CIF", "amount": 1.2e6,
+                                                      "currency": "USD"}]),
+    "/cm/api/portfolio/exposures": (200, CM_EXPOSURES),
+    "/cm/api/mis/composition": (200, {
+        "exposureCount": 4, "totalEad": 8000600000.0,
+        "bySegment": {"LARGE_CORPORATE": 7.0e9, "SME": 1000600000.0}, "byGrade": {"AA": 7.0e9, "A": 1000600000.0},
+        "byJurisdiction": {"IN-RBI": 6000600000.0, "AE-CBUAE": 2.0e9}}),
+    "/cm/api/portfolio/concentration/multi": (200, {
+        "jurisdiction": "IN-RBI", "totalExposure": 8000600000.0, "dimensionCount": 2, "totalBreaches": 2,
+        "dimensions": [{"dimension": "CURRENCY", "hhi": 0.6, "topBucketShare": 0.75, "breachCount": 1},
+                       {"dimension": "SINGLE_NAME", "hhi": 0.4, "topBucketShare": 0.62, "breachCount": 1}],
+        "breaches": ["SINGLE_NAME: Stub Steel LLC at 5000000000 exceeds limit 1200000000 (15% of basis)",
+                     "CURRENCY: INR at 75% of limit — WARNING band (approaching 60% cap)",
+                     "a line of another shape at 123"]}),
+    "/cm/api/portfolio/summary": (200, {
+        "exposureCount": 4, "totalEad": 8000600000.0, "totalRwa": 4.0e9, "totalReportedProvision": 1.0e8,
+        "byStage": {"STAGE_1": 4}, "provisionByStage": {"STAGE_1": 1.0e8}, "openSignals": 0}),
+    "/cm/api/portfolio/concentration": (200, {"breaches": [
+        "Single-name limit breached: Stub Steel LLC at ₹200 Cr vs limit ₹45 Cr",
+        "Sector limit breached: MANUFACTURING at ₹700 Cr vs limit ₹120 Cr"]}),
+    "/cm1/api/portfolio/exposures": (200, CM1_EXPOSURES),
+    "/cm1/api/mis/composition": (200, {
+        "exposureCount": 2, "totalEad": 3.0e9, "bySegment": {"LARGE_CORPORATE": 2.0e9, "SME": 1.0e9},
+        "byGrade": {"AA": 3.0e9}, "byJurisdiction": {"AE-CBUAE": 3.0e9}}),
+    "/cm1/api/portfolio/concentration/multi": (200, {
+        "jurisdiction": "AE-CBUAE", "totalExposure": 3.0e9, "dimensionCount": 1, "totalBreaches": 1,
+        "dimensions": [{"dimension": "SINGLE_NAME", "hhi": 0.56, "topBucketShare": 0.67, "breachCount": 1}],
+        "breaches": ["SINGLE_NAME: Stub Steel LLC at 2000000000 exceeds limit 450000000 (15% of basis)"]}),
+    "/cm1/api/portfolio/summary": (200, {
+        "exposureCount": 2, "totalEad": 3.0e9, "totalRwa": 1.5e9, "totalReportedProvision": 2.0e7,
+        "byStage": {"STAGE_1": 2}, "provisionByStage": {"STAGE_1": 2.0e7}, "openSignals": 0}),
+    "/cm1/api/portfolio/concentration": (200, {"breaches": [
+        "Single-name limit breached: Stub Steel LLC at ₹200 Cr vs limit ₹45 Cr"]}),
+})
+
 
 class BookStub(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        code, body = BOOK_ROUTES.get(self.path.split("?")[0], (404, {"status": 404, "message": "no route"}))
+        # A route keyed with its query string (limit-service's by-application / view) wins over the bare path.
+        code, body = BOOK_ROUTES.get(urllib.parse.unquote(self.path), BOOK_ROUTES.get(
+            self.path.split("?")[0], (404, {"status": 404, "message": "no route"})))
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -1181,11 +1516,63 @@ public class CopilotText {
 }
 """
 
+# Each handler is called on its own (a failure is that key's ERR, not the harness's end), so on the old rupee-only
+# code every key reports its own wrong text.
+HARNESS_COPILOT_MONEY = r"""
+import com.helix.copilot.client.BookCurrencyReads;
+import com.helix.copilot.client.CopilotUpstreamClient;
+import com.helix.copilot.service.CopilotService;
+import java.lang.reflect.Method;
+
+public class CopilotMoney {
+    static CopilotService svc(String b) {
+        return new CopilotService(new CopilotUpstreamClient(b, b, b, b, b, b, b, b), new BookCurrencyReads(b), null, null, null);
+    }
+    static void run(String key, CopilotService s, String method, Class<?>[] types, Object... args) {
+        try {
+            Method m = CopilotService.class.getDeclaredMethod(method, types);
+            m.setAccessible(true);
+            Object composed = m.invoke(s, args);
+            Method t = composed.getClass().getDeclaredMethod("text");
+            t.setAccessible(true);
+            System.out.println("RESULT\t" + key + "\t-\t" + String.valueOf(t.invoke(composed)).replace('\n', ' ').replace('\t', ' '));
+        } catch (Throwable e) {
+            Throwable c = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
+            System.out.println("RESULT\t" + key + "\tERR\t" + c);
+        }
+    }
+    public static void main(String[] a) {
+        CopilotService d = svc(a[0] + "/cm"), one = svc(a[0] + "/cm1");
+        Class<?>[] s1 = {String.class}, s2 = {String.class, String.class}, none = {};
+        run("cm_sum_usd", d, "summary", s1, "HLX-CM-USD");
+        run("cm_rat_usd", d, "rating", s1, "HLX-CM-USD");
+        run("cm_cap_usd", d, "capital", s1, "HLX-CM-USD");
+        run("cm_pri_usd", d, "pricing", s1, "HLX-CM-USD");
+        run("cm_sum_mix", d, "summary", s1, "HLX-CM-MIX");
+        run("cm_rat_mix", d, "rating", s1, "HLX-CM-MIX");
+        run("cm_cap_mix", d, "capital", s1, "HLX-CM-MIX");
+        run("cm_pri_mix", d, "pricing", s1, "HLX-CM-MIX");
+        run("cm_rat_noci", d, "rating", s1, "HLX-CM-NOCI");
+        run("cm_lt_usd", d, "limits", s2, "show the limit tree", "HLX-CM-USD");
+        run("cm_lt_mix", d, "limits", s2, "show the limit tree", "HLX-CM-MIX");
+        run("cm_country", d, "limits", s2, "show the country limits", null);
+        run("cm_override", d, "limits", s2, "which limit overrides were exercised?", null);
+        run("cm_fi", d, "queues", s1, "show the fi transactions pending");
+        run("cm_comp_mix", d, "portfolioExposure", none);
+        run("cm_comp_one", one, "portfolioExposure", none);
+        run("cm_conc_mix", d, "concentrationDim", none);
+        run("cm_conc_one", one, "concentrationDim", none);
+        run("cm_book_mix", d, "portfolio", none);
+        run("cm_book_one", one, "portfolio", none);
+    }
+}
+"""
+
 G_SETS = {
-    "copilot": ("copilot-service", "CopilotText", HARNESS_COPILOT_TEXT),
-    "config": ("config-service", "ConfigText", HARNESS_CONFIG_TEXT),
-    "counterparty": ("counterparty-service", "CounterpartyText", HARNESS_COUNTERPARTY_TEXT),
-    "risk": ("risk-service", "RiskText", HARNESS_RISK_TEXT),
+    "copilot": ("copilot-service", [("CopilotText", HARNESS_COPILOT_TEXT), ("CopilotMoney", HARNESS_COPILOT_MONEY)]),
+    "config": ("config-service", [("ConfigText", HARNESS_CONFIG_TEXT)]),
+    "counterparty": ("counterparty-service", [("CounterpartyText", HARNESS_COUNTERPARTY_TEXT)]),
+    "risk": ("risk-service", [("RiskText", HARNESS_RISK_TEXT)]),
 }
 work3 = tempfile.mkdtemp(prefix="hrt-g-")
 gres = {}
@@ -1194,15 +1581,16 @@ server3 = http.server.ThreadingHTTPServer(("127.0.0.1", port3), BookStub)
 threading.Thread(target=server3.serve_forever, daemon=True).start()
 try:
     Path(work3, "logback.xml").write_text(LOGBACK)
-    for key, (svc, name, source) in G_SETS.items():
+    for key, (svc, harnesses) in G_SETS.items():
         jar = JAR_ROOT / svc / "target" / f"{svc}.jar"
         check(f"{svc} jar is built (the G harness runs its classes)", jar.exists(), str(jar))
         if not jar.exists():
             continue
         cp = unpack(jar, f"{work3}/{key}")
-        r, log, rc = run_harness(cp, work3, name, source, [f"http://127.0.0.1:{port3}"])
-        check(f"the G {key} harness ran", bool(r), f"rc={rc} {log[-600:]}")
-        gres.update(r)
+        for name, source in harnesses:
+            r, log, rc = run_harness(cp, work3, name, source, [f"http://127.0.0.1:{port3}"])
+            check(f"the G {key} harness {name} ran", bool(r), f"rc={rc} {log[-600:]}")
+            gres.update(r)
         shutil.rmtree(f"{work3}/{key}", ignore_errors=True)
 finally:
     server3.shutdown()
@@ -1235,6 +1623,90 @@ check("copilot: with the exposure list unreadable, no amount is attributed to a 
       m == "Book provision is not quoted as one figure: the currency of each of the 5 exposures could not be read "
            "from the exposure list, and portfolio-service adds their provisions without FX conversion. Staging: "
            "Stage 1 3 exposures · Stage 2 1 exposure · Stage 3 1 exposure.", m)
+# G5b. The copilot's other money answers: each amount in the currency its own record states (the old formatter put
+# '₹' on all of them: 'TERM_LOAN ₹6 L', 'EAD ₹6 L', 'RWA ₹33,600', 'AE ₹250 Cr', 'total EAD ₹800.06 Cr'), and no answer
+# that adds currencies (a mixed-facility deal's aggregates, a mixed book's composition / concentration / breaches).
+MIX_WHY = "the deal's facilities are in AED and USD, and risk-service adds them without FX conversion"
+BOOK_MIX = "the 4 exposures are in INR (2), AED (1) and USD (1)"
+COPILOT_MONEY = [
+    ("cm_sum_usd", "a USD deal's summary quotes 'TERM_LOAN USD 600,000' (it read '₹6 L')",
+     "HLX-CM-USD — TERM_LOAN USD 600,000 for Stub Usd Ltd (MID_CORPORATE, IN-RBI). Grade AA (PD 0.05%). RAROC 15.00%."),
+    ("cm_rat_usd", "  ...its rating 'EAD USD 600,000'",
+     "Final grade AA (model AA, score 85.36). PD 0.05%, LGD 15.00%, EAD USD 600,000. Confirmed: true."),
+    ("cm_cap_usd", "  ...its capital 'RWA USD 33,600, capital USD 3,024', and says risk's own explanation is in USD",
+     "Exposure class CORPORATE, applied risk weight 20.00%, RWA USD 33,600, capital USD 3,024 (pack rbi_sa v1). RWA is "
+     "33600 and the capital requirement 3024. (its amounts are in USD)"),
+    ("cm_pri_usd", "  ...its pricing 'Expected loss USD 45, capital charge USD 4,032'",
+     "Recommended rate 7.00%, RAROC 15.00% vs hurdle 15.00%. Expected loss USD 45, capital charge USD 4,032. Advisory "
+     "only — pricing is the RM/approver's decision."),
+    ("cm_sum_mix", "an AED deal's summary quotes its requested amount in AED ('AED 3.1 bn', it read '₹309.5 Cr')",
+     "HLX-CM-MIX — TERM_LOAN AED 3.1 bn for Stub Steel LLC (LARGE_CORPORATE, AE-CBUAE). Grade A (PD 0.10%). RAROC 12.00% "
+     "(below hurdle)."),
+    ("cm_rat_mix", "  ...with AED and USD facilities, the rating's EAD (risk adds them unconverted) is not one figure",
+     f"Final grade A (model A, score 72.50). PD 0.10%, LGD 25.00%, EAD is not quoted as one figure ({MIX_WHY}). "
+     "Confirmed: false."),
+    ("cm_cap_mix", "  ...nor its RWA / capital (and risk's explanation, which quotes those sums, is not repeated)",
+     f"Exposure class CORPORATE, applied risk weight 20.00% (pack cbuae_sa v1). RWA and capital are not quoted as one "
+     f"figure each: {MIX_WHY}."),
+    ("cm_pri_mix", "  ...nor its expected loss / capital charge",
+     f"Recommended rate 7.25%, RAROC 12.00% vs hurdle 13.50% — BELOW HURDLE, requires escalation. Expected loss and "
+     f"capital charge are not quoted as one figure each: {MIX_WHY}. Advisory only — pricing is the RM/approver's "
+     "decision."),
+    ("cm_rat_noci", "a deal whose currency cannot be read quotes a plain number and says so (no '₹' assumed)",
+     "Final grade BBB (model BBB, score 60). PD 0.40%, LGD 45.00%, EAD 600,000. Confirmed: true. The deal currency could "
+     "not be read, so the amounts carry no currency."),
+    ("cm_lt_usd", "a deal's limit tree: each line in its own currency, balances in the base currency the view names",
+     "Limit tree for HLX-CM-USD: 2 line(s) — OBLIGOR LMT-CM-OBL sanctioned ₹4.98 Cr [ACTIVE]; TERM_LOAN LMT-CM-TL "
+     "sanctioned USD 600,000 [ACTIVE]. Utilisation and headroom are carried in the ledger's base currency (INR): OBLIGOR "
+     "LMT-CM-OBL outstanding ₹1.49 Cr, available ₹3.49 Cr; TERM_LOAN LMT-CM-TL outstanding ₹1.49 Cr, available ₹3.49 "
+     "Cr. Limits are set and released by named humans; this view changes nothing."),
+    ("cm_lt_mix", "  ...and with the tree view unreadable, the balances are not quoted in a guessed currency",
+     "Limit tree for HLX-CM-MIX: 1 line(s) — TERM_LOAN LMT-CM-A sanctioned AED 3 bn [SANCTIONED]. Utilisation and "
+     "headroom are not quoted: limit-service carries them in its ledger's base currency, which could not be read. Limits "
+     "are set and released by named humans; this view changes nothing."),
+    ("cm_country", "country limits, each in its own currency ('AE AED 2.5 bn', it read 'AE ₹250 Cr')",
+     "Country limits (3): IN ₹5,000 Cr (outstanding ₹230 Cr, ACTIVE); AE AED 2.5 bn (outstanding AED 400 Mn, ACTIVE); "
+     "US USD 300 Mn (outstanding USD 0, WATCH)."),
+    ("cm_override", "limit overrides, each in its own currency, never added up",
+     "Limit overrides exercised: 2 utilisation(s) — G4-CIF ₹1.5 L; AE-CIF AED 2.5 Mn. Each override is on the review "
+     "queue."),
+    ("cm_fi", "a pending FI transaction in its own currency ('USD 1.2 Mn', it read '₹12 L')",
+     "FI transactions pending approval: 1 — FI-CM-1 FI-CIF USD 1.2 Mn."),
+    ("cm_comp_mix", "the MIS composition of a mixed book: EAD per currency, each bucket's count per currency, an amount "
+                    "only for a one-currency bucket (it read 'total EAD ₹800.06 Cr' and every bucket in rupees)",
+     f"Book exposure is not quoted as one EAD figure: {BOOK_MIX}, and portfolio-service adds their EAD without FX "
+     "conversion. EAD by currency: ₹600 Cr across 2, AED 2 bn across 1, USD 600,000 across 1. By segment: "
+     "LARGE_CORPORATE 2 exposures (AED 1, INR 1) · SME 2 exposures (INR 1, USD 1). By grade: A 2 exposures (INR 1, USD "
+     "1) · AA 2 exposures (AED 1, INR 1). By jurisdiction: IN-RBI 3 exposures (INR 2, USD 1) · AE-CBUAE 1 exposure, "
+     "AED 2 bn (all AED)."),
+    ("cm_comp_one", "  ...and of an all-AED book: the total and every bucket in AED (moneyMap in the book's currency)",
+     "Book exposure: total EAD AED 3 bn across 2 exposure(s) (all AED). By segment: LARGE_CORPORATE AED 2 bn, SME AED 1 "
+     "bn. By grade: AA AED 3 bn. By jurisdiction: AE-CBUAE AED 3 bn."),
+    ("cm_conc_mix", "the mixed book's concentration: no unconverted total, its shares labelled, breaches named without "
+                    "amounts (an unknown line shape is counted, not quoted)",
+     f"Whole-book concentration (IN-RBI, EAD not quoted as one figure: {BOOK_MIX}, and portfolio-service adds them "
+     "without FX conversion): 2 dimension(s) assessed, 2 breach(es). Highest concentration: CURRENCY (HHI 0.60, top "
+     "75.00%, 1 breach); SINGLE_NAME (HHI 0.40, top 62.00%, 1 breach). Shares and HHI are portfolio-service's own, "
+     "measured on EAD added across currencies without FX conversion. Breaches (amounts not quoted, as they add "
+     "currencies): SINGLE_NAME Stub Steel LLC; CURRENCY INR (warning band); and 1 more."),
+    ("cm_conc_one", "  ...an all-AED book's: its total in AED, and its breach amounts said to be AED",
+     "Whole-book concentration (AE-CBUAE, EAD AED 3 bn, all AED): 1 dimension(s) assessed, 1 breach(es). Highest "
+     "concentration: SINGLE_NAME (HHI 0.56, top 67.00%, 1 breach). Breaches (amounts in AED): SINGLE_NAME: Stub Steel "
+     "LLC at 2000000000 exceeds limit 450000000 (15% of basis)."),
+    ("cm_book_mix", "the mixed book's summary names its breaches without portfolio's rupee sums",
+     f"Book: 4 exposures. EAD, RWA and provision are not quoted as one figure each: {BOOK_MIX}, and portfolio-service "
+     "adds them without FX conversion. Concentration breaches (2): Single-name Stub Steel LLC; Sector MANUFACTURING. "
+     "Their amounts are not quoted: portfolio-service adds EAD across currencies without FX conversion and prints the "
+     "sums as rupees."),
+    ("cm_book_one", "  ...and an all-AED book's: its totals in AED, its breaches without portfolio's '₹' on AED sums",
+     "Book: 2 exposures (all AED), total EAD AED 3 bn, RWA AED 1.5 bn, provision AED 20 Mn. Concentration breaches (1): "
+     "Single-name Stub Steel LLC. Their amounts are not quoted: portfolio-service prints them as rupees although every "
+     "exposure is in AED."),
+]
+for key, what, want in COPILOT_MONEY:
+    stc, m = gg(key)
+    check(f"copilot: {what}", stc == "-" and m == want, f"{stc} {m!r} != {want!r}")
+
 stc, m = gg("gca_maker")
 check("a governance-control approval whose maker lacks the role is 409 'holds none of ACCESS_ADMIN (holds RM)'",
       stc == "409" and "its maker 'hrt.maker' holds none of ACCESS_ADMIN (holds RM)" in m and "[" not in m, f"{stc} {m}")
