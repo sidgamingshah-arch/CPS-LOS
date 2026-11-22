@@ -62,9 +62,20 @@ export interface Workspace {
   groups: string[];
   /** Extra individual nav-keys granted on top of the groups. */
   items: string[];
-  /** Landing nav-key on login / actor change. */
+  /** Landing nav-key on login / actor change (module navigation). */
   landing: string;
+  /**
+   * Landing nav-key on login in CASE navigation (docs/CASE-NAV-PLAN.md §2.5): the ROLE_WORKSPACE
+   * `caseLanding` of the first held role in LANDING_PRIORITY, else `home`. It applies to see-all
+   * identities too (they land on My Workspace in case mode).
+   */
+  caseLanding: string;
 }
+
+/** The two navigation modes (§2.1): case-led (stage hubs, case frame) or today's module tree. */
+export type NavMode = "case" | "modules";
+export const NAV_MODES: readonly NavMode[] = ["case", "modules"];
+export const isNavMode = (v: unknown): v is NavMode => v === "case" || v === "modules";
 
 /** One role's scope fragment (fallback entry or a ROLE_WORKSPACE master payload). */
 export interface RoleScope {
@@ -72,6 +83,10 @@ export interface RoleScope {
   groups?: string[];
   items?: string[];
   landing?: string;
+  /** The role's default navigation mode (ROLE_WORKSPACE only; a bad value is skipped). */
+  navMode?: NavMode;
+  /** The role's case-mode landing (ROLE_WORKSPACE only; a bad value is skipped). */
+  caseLanding?: string;
 }
 
 export type RoleWorkspaceMap = Record<string, RoleScope>;
@@ -86,10 +101,13 @@ export const FALLBACK: RoleWorkspaceMap = {
   RM:               { groups: [GROUP_ORIGINATE], landing: "home" },
   RM_HEAD:          { groups: [GROUP_ORIGINATE], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
-  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
+  // Disbursement · CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
+  // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
+  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement"], landing: "home" },
   // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
   // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading"], landing: "home" },
+  // Disbursement · CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement"], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
@@ -137,6 +155,9 @@ export function parseRoleWorkspaceMaster(records: any[] | null | undefined): Rol
     if (Array.isArray(p.items)) scope.items = p.items.map(String);
     if (typeof p.landing === "string") scope.landing = p.landing;
     if (typeof p.seeAll === "boolean") scope.seeAll = p.seeAll;
+    // Case navigation (§4): accepted only when valid; a bad value is skipped, never thrown.
+    if (isNavMode(p.navMode)) scope.navMode = p.navMode;
+    if (typeof p.caseLanding === "string" && /^[\w-]+$/.test(p.caseLanding)) scope.caseLanding = p.caseLanding;
     out[String(role)] = scope;
   }
   return out;
@@ -183,12 +204,20 @@ function seeAllLanding(list: string[], map: RoleWorkspaceMap): string {
   return "dashboard";
 }
 
+/** The first held role (LANDING_PRIORITY, then any other held role) whose scope states `field`. */
+function firstStated<K extends "navMode" | "caseLanding">(roles: string[], map: RoleWorkspaceMap, field: K): RoleScope[K] | undefined {
+  for (const r of LANDING_PRIORITY) if (roles.includes(r) && map[r]?.[field] != null) return map[r]![field];
+  for (const r of roles) if (map[r]?.[field] != null) return map[r]![field];
+  return undefined;
+}
+
 /** Resolve the effective workspace (scope + landing) for the acting identity. */
 export function resolveWorkspace(actor: string, roles: string[], overrides?: RoleWorkspaceMap): Workspace {
   const map = effectiveMap(overrides);
   const list = roles || [];
+  const caseLanding = firstStated(list, map, "caseLanding") ?? "home";
   if (seesAll(actor, list, overrides)) {
-    return { seeAll: true, groups: [...ALL_GROUPS], items: [], landing: seeAllLanding(list, map) };
+    return { seeAll: true, groups: [...ALL_GROUPS], items: [], landing: seeAllLanding(list, map), caseLanding };
   }
   const groups = new Set<string>([GROUP_OVERVIEW]);
   const items = new Set<string>();
@@ -198,7 +227,7 @@ export function resolveWorkspace(actor: string, roles: string[], overrides?: Rol
     (w.groups || []).forEach((g) => groups.add(g));
     (w.items || []).forEach((i) => items.add(i));
   }
-  return { seeAll: false, groups: [...groups], items: [...items], landing: pickLanding(list, map, "home") };
+  return { seeAll: false, groups: [...groups], items: [...items], landing: pickLanding(list, map, "home"), caseLanding };
 }
 
 /** True iff a nav-group is (at least partly) in scope. */
@@ -264,6 +293,38 @@ export function personasFor(actor: string, roles: string[]): Persona[] {
   const held = new Set<Persona>();
   for (const r of roles ?? []) for (const p of ROLE_LANES[String(r).toUpperCase()] ?? []) held.add(p);
   return PERSONA_ORDER.filter((p) => held.has(p));
+}
+
+/* ---- navigation mode (case navigator, docs/CASE-NAV-PLAN.md §2.1) ---- */
+
+/** The lanes whose holders work a deal: they default to case navigation. */
+export const DEAL_LANES: readonly Persona[] = ["RELATIONSHIP", "CREDIT", "RISK", "CAD"];
+/**
+ * Roles that work a deal's collections case although their lane is PORTFOLIO (plan correction): they
+ * default to case navigation too.
+ */
+export const CASE_MODE_ROLES: ReadonlySet<string> = new Set(["COLLECTIONS_OPS", "COLLECTIONS_HEAD"]);
+
+export type NavModeResolution = { mode: NavMode; source: "explicit" | "role" | "default" };
+
+/**
+ * The effective navigation mode (pure). Precedence:
+ *  1. the actor's explicit choice (stored per actor by the shell, `helix.nav.mode`);
+ *  2. ROLE_WORKSPACE `navMode` for the first held role in LANDING_PRIORITY (then any held role);
+ *  3. the default: `case` when the held roles' lanes include RELATIONSHIP / CREDIT / RISK / CAD, or the
+ *     roles include COLLECTIONS_OPS / COLLECTIONS_HEAD; otherwise `modules` (portfolio, compliance,
+ *     policy / model-risk sign-off, administration, no roles).
+ * See-all is not a reason for either mode: it widens scope, never the default.
+ */
+export function resolveNavMode(actor: string, roles: string[], overrides?: RoleWorkspaceMap,
+                               explicit?: NavMode | null): NavModeResolution {
+  if (isNavMode(explicit)) return { mode: explicit, source: "explicit" };
+  const list = (roles ?? []).map((r) => String(r).toUpperCase());
+  const stated = firstStated(list, effectiveMap(overrides), "navMode");
+  if (isNavMode(stated)) return { mode: stated, source: "role" };
+  const lanes = personasFor(actor, list);
+  const deal = lanes.some((l) => DEAL_LANES.includes(l)) || list.some((r) => CASE_MODE_ROLES.has(r));
+  return { mode: deal ? "case" : "modules", source: "default" };
 }
 
 /** True for the demo super-user identity (badged DEMO SUPER-USER on My Workspace; owner decision (h)7 is open). */

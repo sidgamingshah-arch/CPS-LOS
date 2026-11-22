@@ -27,6 +27,7 @@ import {
   decision, fmt, origination, ratingReview, risk, tasks,
   type CaseDecision, type CaseEnvelope, type RatingValidity, type RoutingBasis, type WorkItemView,
 } from "./api";
+import { isRouted, isSanctioned } from "./case-rules";
 
 /* ------------------------------------------------------------------ derivations (pure) */
 
@@ -41,11 +42,9 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 const ccyOf = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim().toUpperCase() : null);
 const up = (v: unknown) => String(v ?? "").toUpperCase();
 
-/** A decision that has been routed (PENDING_APPROVAL or DECIDED) — what "routed" means on the header. */
-export const isRouted = (d: CaseDecision | null | undefined): d is CaseDecision => !!d && !!d.status;
-/** DECIDED with an approving outcome — a sanction (CAD and limit release require exactly this). */
-export const isSanctioned = (d: CaseDecision | null | undefined): boolean =>
-  !!d && up(d.status) === "DECIDED" && (up(d.outcome) === "APPROVE" || up(d.outcome) === "CONDITIONAL_APPROVE");
+/* isRouted / isSanctioned moved to the dependency-free case-rules.ts (case navigator); re-exported here so
+   no import site changes. */
+export { isRouted, isSanctioned };
 
 function perCurrency(byCcy: Record<string, number> | null | undefined): CaseMoney[] {
   return Object.entries(byCcy ?? {})
@@ -248,7 +247,7 @@ export const OWNER_NOT_TRACKED =
 /** In-flight / 5 s de-dup so the context bar and the workspace card share one read per deal. */
 const CACHE_MS = 5000;
 const cache = new Map<string, { at: number; p: Promise<any> }>();
-function shared<T>(key: string, fn: () => Promise<T>): Promise<T> {
+export function shared<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.p as Promise<T>;
   const p = fn();
@@ -257,7 +256,7 @@ function shared<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return p;
 }
 /** 404 = none yet (no routed decision / not rated); every other failure still surfaces. */
-const maybe = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: any) => { if (e?.status === 404) return null; throw e; });
+export const maybe = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: any) => { if (e?.status === 404) return null; throw e; });
 
 export type CaseRead<T> = { data: T | null; error: string | null; loading: boolean };
 const errText = (e: any) => String(e?.message ?? e ?? "read failed");
@@ -266,7 +265,7 @@ const errText = (e: any) => String(e?.message ?? e ?? "read failed");
  * loading is true from the render the key changes until that key's read settles. A re-read of the SAME
  * subject (a version bump) keeps showing the previous answer meanwhile, so the bar never flashes empty.
  */
-function useRead<T>(key: string | null, subject: string | null, fn: () => Promise<T>): CaseRead<T> {
+export function useRead<T>(key: string | null, subject: string | null, fn: () => Promise<T>): CaseRead<T> {
   const [s, set] = useState<{ key: string | null; subject: string | null; data: T | null; error: string | null }>(
     { key: null, subject: null, data: null, error: null });
   useEffect(() => {
@@ -290,13 +289,33 @@ function useRead<T>(key: string | null, subject: string | null, fn: () => Promis
 const bumps = new Map<string, number>();
 const bumpListeners = new Set<() => void>();
 const subscribeBumps = (l: () => void) => { bumpListeners.add(l); return () => { bumpListeners.delete(l); }; };
+/**
+ * The case navigator reads the CAD inbox book-wide under ONE key for every case (there is no
+ * CAD-by-application read yet, plan §13); this epoch is part of that key, so an invalidation re-reads it.
+ */
+let inboxEpoch = 0;
 /** Re-read the case header of `ref` everywhere it is mounted (call after a write that moves its facts). */
 export function invalidateCaseHeader(ref: string): void {
   bumps.set(ref, (bumps.get(ref) ?? 0) + 1);
+  // The book-wide CAD inbox key is evicted too (a write may have opened or moved this deal's CAD case).
+  inboxEpoch++;
+  for (const k of [...cache.keys()]) if (k.startsWith("cad-inbox")) cache.delete(k);
   bumpListeners.forEach((l) => l());
 }
-function useBump(ref: string | undefined): number {
+export function useBump(ref: string | undefined): number {
   return useSyncExternalStore(subscribeBumps, () => (ref ? bumps.get(ref) ?? 0 : 0), () => 0);
+}
+/** The CAD-inbox epoch (changes on every invalidateCaseHeader), for the book-wide `cad-inbox` key. */
+export function useInboxEpoch(): number {
+  return useSyncExternalStore(subscribeBumps, () => inboxEpoch, () => 0);
+}
+/**
+ * The shared cache key for a case read: `<kind>|<ref>|<version>|<bump>` — the same shape useCaseHeader and
+ * useCaseTasks build (`dec|…`, `sum|…`, `val|…`, `env|…`, `tasks|…`), so the frame cards, the header and the
+ * case state share one read per deal. `version` is the deal's status (what DealContextBar passes).
+ */
+export function caseKey(kind: string, ref: string, version: string | undefined | null, bump: number): string {
+  return `${kind}|${ref}|${version ?? ""}|${bump}`;
 }
 
 export type CaseHeaderData = {
