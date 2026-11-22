@@ -35,7 +35,10 @@ onBehalfOf. This suite proves, every assertion failing on the old code unless ma
   7. reconcile (decision-service and risk-service) closes rows whose domain act already happened (stale rework
      rows here, the live stale rows on a shared book), reports a refused close instead of skipping it, and
      touches no decision / rating / price; afterwards no open approval-queue row of an approval-queue member
-     belongs to a DECIDED decision.
+     belongs to a DECIDED decision. origination-service has the same reconcile for IP notes
+     (POST /origination/api/queue-mirror/reconcile, named X-Actor, close only): stale rows of an APPROVED and a
+     WITHDRAWN note close on behalf of the approver / raiser (WITHDRAWN as WITHDRAWN), a PENDING note's row
+     stays open, every IP note is byte-identical, the run is SYSTEM-audited and idempotent.
 """
 import json
 import sys
@@ -50,6 +53,7 @@ PASS, FAIL = 0, 0
 SUF = str(int(time.time() * 1000))[-7:]
 DECISION_SVC = "system.decision-service"
 RISK_SVC = "system.risk-service"
+ORIGINATION_SVC = "system.origination-service"
 OPEN = ("OPEN", "ASSIGNED")
 MIRROR_PATH = "SYSTEM_MIRROR"
 
@@ -690,6 +694,55 @@ check("risk reconcile closed the stale concession row on behalf of the L2 approv
 st, rsD3 = call("GET", f"/risk/api/risk/{refD}")
 check("INVARIANT: deal D's rating and pricing of record are byte-identical across the risk reconcile",
       canon(rsD2) == canon(rsD3), "")
+
+# origination-service's reconcile (IP notes): stale rework rows of §5c's APPROVED note and WITHDRAWN note close
+# on behalf of the approver / the raiser (the WITHDRAWN one as WITHDRAWN, never COMPLETED); a PENDING note's
+# row is live work and stays open; no IP note moves. There was no origination reconcile at all before (404).
+ipP, tIpP = ip_note("pending")
+st, staleIA = call("POST", "/workflow/api/tasks", {
+    "subjectType": "IpNote", "subjectRef": ipA, "taskType": "IP_NOTE_APPROVAL", "queueKey": f"QT_IPN_{SUF}",
+    "dedupeKey": f"IPN:{ipA}:rework:1"}, actor="rm.user")
+staleIA = must(st, staleIA, "a stale rework row on an APPROVED IP note")
+st, staleIW = call("POST", "/workflow/api/tasks", {
+    "subjectType": "IpNote", "subjectRef": ipW, "taskType": "IP_NOTE_APPROVAL", "queueKey": f"QT_IPN_{SUF}",
+    "dedupeKey": f"IPN:{ipW}:rework:1"}, actor="rm.user")
+staleIW = must(st, staleIW, "a stale rework row on a WITHDRAWN IP note")
+check("non-vacuity: both stale IP-note rows are open beside disposed-of notes, the pending note's row is open",
+      staleIA.get("status") in OPEN and staleIW.get("status") in OPEN and tIpP and task(tIpP).get("status") in OPEN,
+      str([brief(staleIA), brief(staleIW), brief(task(tIpP))]))
+
+
+def ip_notes_of_record():
+    return {r: call("GET", f"/origination/api/ip-notes/{q(r)}") for r in (ipA, ipW, ipP)}
+
+
+notes_before = ip_notes_of_record()
+st, b = call("POST", "/origination/api/queue-mirror/reconcile")
+check("origination reconcile needs a named actor (403; the endpoint did not exist before)", st == 403, f"{st} {b}")
+st, orep = call("POST", "/origination/api/queue-mirror/reconcile", actor="credit.ops")
+ofails = (orep or {}).get("failures") or [] if isinstance(orep, dict) else []
+check("origination reconcile runs (200), examines the disposed-of notes, and no failure is an outage or names "
+      "this suite's notes", st == 200 and isinstance(orep, dict) and orep.get("examined", 0) >= 2
+      and orep.get("rowsClosed", 0) >= 2
+      and not any(f.get("outcome") == "UNREACHABLE" or f.get("subjectRef") in (ipA, ipW, ipP) for f in ofails),
+      f"{st} {orep}")
+check("origination reconcile closed the APPROVED note's stale row on behalf of the approver",
+      mirror_closed(task(staleIA["taskRef"]), ORIGINATION_SVC, "credit.officer")
+      and pl(task(staleIA["taskRef"])).get("domainAct") == "IP_NOTE_APPROVED", str(brief(task(staleIA["taskRef"]))))
+check("...and the WITHDRAWN note's stale row as WITHDRAWN on behalf of the raiser (never COMPLETED)",
+      mirror_closed(task(staleIW["taskRef"]), ORIGINATION_SVC, "rm.user", status="WITHDRAWN")
+      and pl(task(staleIW["taskRef"])).get("domainAct") == "IP_NOTE_WITHDRAWN", str(brief(task(staleIW["taskRef"]))))
+check("...and left the PENDING note's approval row open (it is live work, close-only never guesses)",
+      task(tIpP).get("status") in OPEN, str(brief(task(tIpP))))
+check("INVARIANT: every IP note of record is byte-identical across the origination reconcile",
+      canon(notes_before) == canon(ip_notes_of_record()), "")
+oau = subject_audit("origination", "QueueMirror", "origination-service")
+check("origination reconcile is SYSTEM-audited with its requester",
+      any(e.get("eventType") == "QUEUE_MIRROR_RECONCILED" and e.get("actorType") == "SYSTEM"
+          and (e.get("detail") or {}).get("requestedBy") == "credit.ops" for e in oau), str(oau[-1:] if oau else oau))
+st, orep2 = call("POST", "/origination/api/queue-mirror/reconcile", actor="credit.ops")
+check("a second origination reconcile closes nothing new (idempotent)",
+      st == 200 and (orep2 or {}).get("rowsClosed") == 0, f"{st} {orep2}")
 
 # THE HEADLINE, on whatever book this runs against: no approval-queue member holds an open approval row
 # for a decision that is already DECIDED, and no open STAGE_APPROVAL row belongs to a deal whose latest
