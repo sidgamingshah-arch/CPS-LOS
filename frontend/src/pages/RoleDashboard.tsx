@@ -17,7 +17,7 @@ import { bookMoney } from "./BookShared";
 import {
   type Bucket, type CadViewRead, type CaseWorked, type DealLite, type PricingExceptionRead, type QueueRow, type TaskPlace,
   type TileKey, type WorkItemRow,
-  ENGINE_STAGE_TO_CASE, TILE_KEYS, ageDays, ageing, bucketCounts, casesIWork, classifyTask, dealStageOf, engineStageKey,
+  ENGINE_STAGE_TO_CASE, TILE_KEYS, ageDays, ageing, bucketCounts, casesIWork, classifyTask, dealRefOf, dealStageOf, engineStageKey,
   engineStale, isEngineItem, isOpenItem, isReturn, narrowCadView, narrowWorkItem, pastDueInBrowser, queueMismatches,
   sortQueue, tileCounts,
 } from "./work-items";
@@ -773,10 +773,17 @@ const ageText = (createdAt: string | null, nowMs: number) => {
   return a == null ? "age not stated" : `open ${a} day${a === 1 ? "" : "s"}`;
 };
 
+/**
+ * The task itself, on Delegation · Casework. It carries the row's OWN deal (contract §13.1), never the active
+ * one: Casework pre-filters to that deal, so the focused task is on its first page; an item that names no
+ * deal opens Casework unscoped.
+ */
 function WorkItemCell({ t }: { t: WorkItemRow }) {
+  const deal = dealRefOf(t);
   return (
     <span>
-      <SubjectLink type="Task" id={t.taskRef} label={humanize(t.taskType) || t.taskRef} title="Open this task on Delegation · Casework" />
+      <NavLink to="casework" deal={deal ?? undefined} withoutDeal={!deal} opts={{ focus: `task:${t.taskRef}` }}
+        title="Open this task on Delegation · Casework"><span className="ref">{humanize(t.taskType) || t.taskRef}</span></NavLink>
       <br /><span className="small muted ref">{t.taskRef}</span>
       {/* tone: a returned (rework) item awaits rework — warn, as SENT_BACK does (contract §5 override) */}
       {isReturn(t) && <><br /><StatusChip label={`RETURNED · CYCLE ${t.reworkCycle}`} tone="warn" title="Returned for rework by a send-back" /></>}
