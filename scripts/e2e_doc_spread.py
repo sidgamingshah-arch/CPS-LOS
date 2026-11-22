@@ -399,6 +399,11 @@ check("A2: the skip is on the trail, SYSTEM/engine, reason SYNTHETIC",
       len(skip_ev) == 1 and skip_ev[0].get("actorType") == "SYSTEM"
       and (skip_ev[0].get("detail") or {}).get("reason") == "SYNTHETIC",
       str([(e.get("actorType"), e.get("detail")) for e in skip_ev]))
+check("A2: ...and it names WHY: syntheticCause NO_SOURCE_TEXT, sourceStatus NO_SOURCE_TEXT, '(no source text)'",
+      len(skip_ev) == 1 and (skip_ev[0].get("detail") or {}).get("syntheticCause") == "NO_SOURCE_TEXT"
+      and (skip_ev[0].get("detail") or {}).get("sourceStatus") == "NO_SOURCE_TEXT"
+      and "(no source text)" in (skip_ev[0].get("summary") or ""),
+      str([(e.get("summary"), e.get("detail")) for e in skip_ev]))
 conf_ev = [e for e in aud2 if e.get("eventType") == "DOC_EXTRACTION_CONFIRMED"
            and (e.get("detail") or {}).get("extractionId") == syn["id"]]
 check("A2: the HUMAN confirm names it a synthetic placeholder, not a 'deterministic' extraction",
@@ -426,6 +431,34 @@ else:
           unp.get("model") == "doc-intel-synthetic" and unp.get("synthetic") is True
           and unp.get("sourceStatus") == "TEXT" and unp.get("overallConfidence") is None,
           str({k: unp.get(k) for k in ("model", "synthetic", "sourceStatus", "overallConfidence", "aiStatus")}))
+    # The document HAS text; the parser read no field from it. The review and routing events used to
+    # call every synthetic row "(no source text)" — false here. They now name the cause.
+    st, cunp = call("POST", f"/origination/api/doc-intel/extractions/{unp['id']}/confirm", {"note": "reviewed"},
+                    actor="analyst.user")
+    must(st, cunp, "confirm the unparseable-text synthetic extraction")
+    aud2b = audit_of(refA)
+    conf2b = [e for e in aud2b if e.get("eventType") == "DOC_EXTRACTION_CONFIRMED"
+              and (e.get("detail") or {}).get("extractionId") == unp["id"]]
+    check("A2b: the HUMAN confirm says the document HAS text no field could be read from — never '(no source text)'",
+          len(conf2b) == 1 and conf2b[0].get("actorType") == "HUMAN"
+          and "the document has text, but no field could be read from it" in (conf2b[0].get("summary") or "")
+          and "(no source text)" not in (conf2b[0].get("summary") or "")
+          and (conf2b[0].get("detail") or {}).get("syntheticCause") == "UNREADABLE_SOURCE_TEXT",
+          str([(e.get("summary"), e.get("detail")) for e in conf2b]))
+    skip2b = [e for e in aud2b if e.get("eventType") == "DOC_ROUTING_SKIPPED"
+              and (e.get("detail") or {}).get("extractionId") == unp["id"]]
+    check("A2b: the routing skip names the cause UNREADABLE_SOURCE_TEXT (sourceStatus TEXT), not '(no source text)'",
+          len(skip2b) == 1 and skip2b[0].get("actorType") == "SYSTEM"
+          and (skip2b[0].get("detail") or {}).get("reason") == "SYNTHETIC"
+          and (skip2b[0].get("detail") or {}).get("syntheticCause") == "UNREADABLE_SOURCE_TEXT"
+          and (skip2b[0].get("detail") or {}).get("sourceStatus") == "TEXT"
+          and "the parser could not read any field from it" in (skip2b[0].get("summary") or "")
+          and "(no source text)" not in (skip2b[0].get("summary") or ""),
+          str([(e.get("summary"), e.get("detail")) for e in skip2b]))
+    after2b = snapshot(refA)
+    check("A2b INVARIANT: the CONFIRMED spread and the authoritative figures are byte-identical after the confirm",
+          after2b["analysis"] == after["analysis"] and after2b["figures"] == after["figures"]
+          and after2b["spreadConfirmed"] is True, f"{after['figures']} -> {after2b['figures']}")
 
 # ============================================================ C. guards
 print("\n== C. Guards: cross-deal / unknown id / non-financial extraction ==")

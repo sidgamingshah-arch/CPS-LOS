@@ -433,8 +433,8 @@ public class DocIntelligenceService {
                 // record; what produced the extraction is the producer event's business, and it is
                 // named here only when it is true.
                 "Confirmed %s extraction #%d (review — figures stay a human-confirmed spread)"
-                        .formatted(producerLabel(e), extractionId),
-                Map.of("extractionId", extractionId, "synthetic", e.isSynthetic()));
+                        .formatted(producerLabel(saved), extractionId),
+                reviewDetail(saved, extractionId));
         // NOTE: the advisory auto-draft is intentionally NOT done here (inside confirm()'s transaction).
         // It runs top-level from the controller AFTER this transaction commits — see
         // autoDraftAfterConfirm() — because spreadFromExtraction is itself @Transactional and the
@@ -569,16 +569,30 @@ public class DocIntelligenceService {
      */
     private void skipRouting(DocExtraction ext, String type) {
         markRouted(ext.getId(), "NONE", "skipped:SYNTHETIC");
+        // The row routing reloaded by id carries no resolved source status; read it from the document so
+        // the reason names WHY nothing was read (no text, or text the parser could not read a field from).
+        resolveSourceStatus(ext);
+        String cause = syntheticCause(ext);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("extractionId", ext.getId());
         detail.put("classifiedType", type);
         detail.put("reason", "SYNTHETIC");
+        detail.put("syntheticCause", cause);
+        detail.put("sourceStatus", ext.getSourceStatus());
         detail.put("advisory", true);
         detail.put("capability", "document-intelligence");
         detail.put("modelCall", false);
+        String why = switch (cause == null ? CAUSE_NOT_STATED : cause) {
+            case CAUSE_NO_SOURCE_TEXT -> "the document has no source text, so nothing was read from it";
+            case CAUSE_UNREADABLE_SOURCE_TEXT ->
+                    "the document has text, but the parser could not read any field from it, so nothing was read";
+            case CAUSE_LEGACY_TEMPLATE ->
+                    "its values are legacy doc-intel-v1 template output, never read from the document";
+            default -> "nothing was read from the document (whether it had text is not stated)";
+        };
         audit.engine("DOC_ROUTING_SKIPPED", "Application", ext.getApplicationReference(),
-                "Confirmed extraction #%d (%s) not routed: synthetic placeholder (no source text) — nothing "
-                        .formatted(ext.getId(), type) + "was read from the document, so nothing is suggested",
+                "Confirmed extraction #%d (%s) not routed: %s — %s, so nothing is suggested"
+                        .formatted(ext.getId(), type, producerLabel(ext), why),
                 detail);
     }
 
@@ -814,8 +828,8 @@ public class DocIntelligenceService {
         resolveSourceStatus(saved);
         audit.human(actor, "DOC_EXTRACTION_REJECTED", "Application", e.getApplicationReference(),
                 "Rejected %s extraction #%d: %s"
-                        .formatted(producerLabel(e), extractionId, reason),
-                Map.of("extractionId", extractionId, "synthetic", e.isSynthetic()));
+                        .formatted(producerLabel(saved), extractionId, reason),
+                reviewDetail(saved, extractionId));
         return saved;
     }
 
@@ -828,12 +842,58 @@ public class DocIntelligenceService {
         return list;
     }
 
-    /** What produced an extraction, for a human review event — named only as far as it is true. */
+    /**
+     * What produced an extraction, for a human review event — named only as far as it is true. A
+     * synthetic row is named by WHY it is synthetic ({@link #syntheticCause}): it used to say "(no source
+     * text)" for every one, including a document that DID carry text the parser could read no field from.
+     * The extraction's {@code sourceStatus} must already be resolved ({@link #resolveSourceStatus}).
+     */
     private static String producerLabel(DocExtraction e) {
         if (e.isSynthetic()) {
-            return "synthetic placeholder (no source text)";
+            return switch (syntheticCause(e)) {
+                case CAUSE_NO_SOURCE_TEXT -> "synthetic placeholder (no source text)";
+                case CAUSE_UNREADABLE_SOURCE_TEXT ->
+                        "synthetic placeholder (the document has text, but no field could be read from it)";
+                case CAUSE_LEGACY_TEMPLATE ->
+                        "legacy doc-intel-v1 template output (per-deal template values, never read from the document)";
+                default -> "synthetic placeholder (whether the document had text is not stated)";
+            };
         }
         return wasModelDrafted(e) ? "model-drafted" : "deterministic";
+    }
+
+    /** {@link #syntheticCause}: the document carries no text at all. */
+    static final String CAUSE_NO_SOURCE_TEXT = DocExtraction.SOURCE_NO_TEXT;
+    /** {@link #syntheticCause}: the document carries text, and none of it was read as a field. */
+    static final String CAUSE_UNREADABLE_SOURCE_TEXT = "UNREADABLE_SOURCE_TEXT";
+    /** {@link #syntheticCause}: a pre-5.3.10 {@code doc-intel-v1} row — template values, whatever the document held. */
+    static final String CAUSE_LEGACY_TEMPLATE = "LEGACY_TEMPLATE";
+    /** {@link #syntheticCause}: the source document can no longer be read, so its text cannot be stated. */
+    static final String CAUSE_NOT_STATED = "SOURCE_NOT_STATED";
+
+    /**
+     * Why a synthetic extraction is synthetic, from the persisted model and the source document's own
+     * row (its resolved {@code sourceStatus}): {@value #CAUSE_NO_SOURCE_TEXT} when the document has no
+     * text, {@value #CAUSE_UNREADABLE_SOURCE_TEXT} when it has text the content parser read no field
+     * from, {@value #CAUSE_LEGACY_TEMPLATE} for a legacy {@code doc-intel-v1} row, and
+     * {@value #CAUSE_NOT_STATED} when the document row is gone. Null for a non-synthetic row.
+     */
+    static String syntheticCause(DocExtraction e) {
+        if (e == null || !e.isSynthetic()) return null;
+        if (DocExtraction.MODEL_LEGACY_TEMPLATE.equals(e.getModel())) return CAUSE_LEGACY_TEMPLATE;
+        String status = e.getSourceStatus();
+        if (DocExtraction.SOURCE_NO_TEXT.equals(status)) return CAUSE_NO_SOURCE_TEXT;
+        if (DocExtraction.SOURCE_TEXT.equals(status)) return CAUSE_UNREADABLE_SOURCE_TEXT;
+        return CAUSE_NOT_STATED;
+    }
+
+    /** The confirm / reject event detail: the id, the synthetic flag and, for a synthetic row, why. */
+    private static Map<String, Object> reviewDetail(DocExtraction e, Long extractionId) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("extractionId", extractionId);
+        d.put("synthetic", e.isSynthetic());
+        if (e.isSynthetic()) d.put("syntheticCause", syntheticCause(e));
+        return d;
     }
 
     /** NO_SOURCE_TEXT / TEXT for a document row (its text is written once, at upload). */
