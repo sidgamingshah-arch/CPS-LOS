@@ -95,9 +95,11 @@ export function limitTruth(r: any): BookTruth {
 /** The rating-transition grid: currency + currencyBasis (CURRENCY_NOT_CARRIED on the period basis). */
 export function transitionTruth(m: any): BookTruth {
   const basis = code(m?.currencyBasis);
+  // The exposures with no governed rate are counted in the NO_GOVERNED_FX_RATE excluded bucket.
+  const noFx = Array.isArray(m?.excluded) ? m.excluded.find((b: any) => b?.reason === "NO_GOVERNED_FX_RATE") : null;
   return {
     basis, currency: basis === CURRENCY_NOT_CARRIED ? null : code(m?.currency), fx: m?.fxSnapshot ?? null,
-    warnings: strs(m?.warnings), scope: "limit", excluded: [], excludedCount: null, coveredCount: null,
+    warnings: strs(m?.warnings), scope: "limit", excluded: [], excludedCount: count(noFx?.count), coveredCount: null,
   };
 }
 
