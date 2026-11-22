@@ -13,7 +13,8 @@
  */
 import { type ReactNode } from "react";
 import "./hub-pre.css";
-import { caseKey, maybe, useBump, useRead, type CaseRead } from "../case-header";
+import { fmt } from "../api";
+import { caseKey, maybe, useBump, useRead, type CaseFigure, type CaseRead } from "../case-header";
 import { STAGE_LABELS, STAGE_TONE, type Fact } from "../case-rules";
 import type { CaseStateResult } from "../case-state";
 import type { StageKey } from "../screens";
@@ -90,4 +91,23 @@ export function countBy(rows: any[], key: (r: any) => string): { k: string; n: n
 /** A read that failed, named — what is not shown because of it. */
 export function failedText(f: Fact<unknown> | undefined): string | null {
   return f && f.s === "failed" ? f.error : null;
+}
+
+/** A quoted figure (case-header CaseFigure) with its basis; NOT STATED with the reason and the per-currency totals. */
+export function FigureText({ f }: { f: CaseFigure }) {
+  if (f.state === "NOT_STATED") {
+    return (
+      <span className="stack">
+        <span className="hub-ns">NOT STATED</span>
+        <span className="hub-note">{f.reason}{f.perCurrency && f.perCurrency.length > 0
+          ? ` Per currency: ${f.perCurrency.map((m) => fmt.money(m.amount, m.currency)).join(" · ")}.` : ""}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="stack">
+      <span><b className="num">{fmt.money(f.amount, f.currency)}</b>{f.alt ? <span className="muted"> · {fmt.money(f.alt.amount, f.alt.currency)} in the deal currency</span> : null}</span>
+      <span className="hub-note">{f.basis}</span>
+    </span>
+  );
 }

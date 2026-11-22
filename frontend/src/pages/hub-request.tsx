@@ -19,10 +19,10 @@ import { fmt, origination } from "../api";
 import type { StageSummaryProps } from "../case-state";
 import { StageSummaryPlaceholder } from "../case-frame";
 import { isRouted } from "../case-rules";
-import { proposedExposure, type CaseFigure } from "../case-header";
+import { proposedExposure } from "../case-header";
 import { Card, DataTable, DegradedNotice, NavLink, Panel, StatusChip, type Col } from "../ui";
 import {
-  Facts, NotStated, Reading, StageLine, arr, countBy, dealVersion, decisionRowOf, failedText, human, num, okv as okFact, str, up, useHubRead,
+  FigureText, Facts, NotStated, Reading, StageLine, arr, countBy, dealVersion, decisionRowOf, failedText, human, num, okv as okFact, str, up, useHubRead,
 } from "./hub-pre-common";
 
 export default function RequestSummary({ reference, deal, cs, inScope }: StageSummaryProps) {
@@ -69,24 +69,6 @@ const LINE_COLS: Col<LineRow>[] = [
   { key: "parent", header: "Sublimit of", nowrap: true, render: (r) => (r.parent ? <span className="ref">{r.parent}</span> : <span className="muted">main line</span>), value: (r) => r.parent ?? "" },
   { key: "group", header: "Interchangeable group", render: (r) => (r.group ? <span className="ref">{r.group}</span> : <span className="muted">none</span>), value: (r) => r.group ?? "" },
 ];
-
-function FigureText({ f }: { f: CaseFigure }) {
-  if (f.state === "NOT_STATED") {
-    return (
-      <span className="stack">
-        <span className="hub-ns">NOT STATED</span>
-        <span className="hub-note">{f.reason}{f.perCurrency && f.perCurrency.length > 0
-          ? ` Per currency: ${f.perCurrency.map((m) => fmt.money(m.amount, m.currency)).join(" · ")}.` : ""}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="stack">
-      <span><b className="num">{fmt.money(f.amount, f.currency)}</b>{f.alt ? <span className="muted"> · {fmt.money(f.alt.amount, f.alt.currency)} in the deal currency</span> : null}</span>
-      <span className="hub-note">{f.basis}</span>
-    </span>
-  );
-}
 
 function RequestBody({ reference, deal, cs }: { reference: string; deal: any; cs: StageSummaryProps["cs"] }) {
   const version = dealVersion(cs, deal);
