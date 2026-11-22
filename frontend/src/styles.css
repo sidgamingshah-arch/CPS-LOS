@@ -1585,7 +1585,10 @@ button.btn.small { padding: 3px 10px; font-size: 12px; }
 .xai-cite-src { color: var(--ink); font-weight: 600; }
 .xai-cite-loc {
   font-size: 11px; color: var(--ocean-7); background: var(--det-soft);
-  padding: 1px 7px; border-radius: var(--r-pill); font-weight: 600; white-space: nowrap;
+  padding: 1px 7px; border-radius: var(--r-sm); font-weight: 600;
+  /* A locator is a long record path (service · table#id · deal · decision …): it wraps inside the card instead of
+     running past it at 390 px (html/body clip horizontal overflow, so a nowrap pill silently lost its tail). */
+  white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%;
 }
 .xai-cite-detail { color: var(--muted); }
 .xai-cite-empty { font-size: 12.5px; }

@@ -39,6 +39,40 @@ type Precedent = {
 };
 type Excluded = { applicationReference: string; decisionId: number; failedCriteria?: string[] };
 
+/**
+ * The subject's value for one selection criterion, for a reader. The engine states two of them in a machine
+ * form: the exposure band as `<floor>..<ceiling> <CCY>` (each end is a money figure in the deal currency, so
+ * each goes through fmt.money) and the grade band as `<grade> -> <BAND_CODE>`. Every other value is already
+ * prose or a code and is shown as stated, its `->` resolution drawn as an arrow. The engine's exact text stays
+ * in the chip's title (subjectValueTitle), so nothing is lost.
+ */
+export function subjectValueLabel(criterion: string, value: unknown): string {
+  const raw = value == null ? "" : String(value);
+  if (raw === "") return "—";
+  if (criterion === "EXPOSURE_BAND_MISMATCH") {
+    const m = /^\s*(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?)\s+(\S+)\s*$/.exec(raw);
+    if (m) {
+      const lo = Number(m[1]), hi = Number(m[2]);
+      return m[3] === "(unstated)"
+        ? `${lo.toLocaleString("en-IN")} to ${hi.toLocaleString("en-IN")} (currency unstated)`
+        : `${fmt.money(lo, m[3])} to ${fmt.money(hi, m[3])}`;
+    }
+  }
+  if (criterion === "GRADE_BAND_MISMATCH") {
+    const m = /^\s*(\S+)\s*->\s*(.+?)\s*$/.exec(raw);
+    if (m) return `${m[1]} → ${m[2] === "(unstated)" ? "band unstated" : humanize(m[2])}`;
+  }
+  // SAME_OBLIGOR's note names the response field ("excludedCount is how many …"): the chip shows that count as "N excluded".
+  return raw.replace(/\s->\s/g, " → ").replace(/\bexcludedCount\b/g, "the excluded figure");
+}
+
+/** The chip's title: the published rule, plus the engine's exact value whenever the label reformatted it. */
+function subjectValueTitle(r: { criterion: string; rule?: string; subjectValue?: unknown }): string {
+  const raw = r.subjectValue == null ? "" : String(r.subjectValue);
+  const reformatted = raw !== "" && subjectValueLabel(r.criterion, r.subjectValue) !== raw;
+  return reformatted ? `${r.rule ? `${r.rule}\n\n` : ""}As the engine states it: ${raw}` : (r.rule ?? "");
+}
+
 export default function PrecedentsCard({ reference, readOnly = false }: { reference: string; readOnly?: boolean }) {
   const q = useAsync<any>(() => rationale.precedents(reference), [reference]);
   const [open, setOpen] = useState<string | null>(null);
@@ -79,8 +113,8 @@ export default function PrecedentsCard({ reference, readOnly = false }: { refere
               <Panel title="Published selection rule" right={<span className="muted small">{set.candidatesConsidered} decision record(s) considered · {set.matched} matched</span>}>
                 <div className="row">
                   {(set.selectionRule ?? []).map((r: any) => (
-                    <span key={r.criterion} className="badge info" title={r.rule}>
-                      {humanize(r.criterion)} = {String(r.subjectValue)} · {r.excludedCount} excluded
+                    <span key={r.criterion} className="badge info" title={subjectValueTitle(r)}>
+                      {humanize(r.criterion)} = {subjectValueLabel(r.criterion, r.subjectValue)} · {r.excludedCount} excluded
                     </span>
                   ))}
                 </div>
