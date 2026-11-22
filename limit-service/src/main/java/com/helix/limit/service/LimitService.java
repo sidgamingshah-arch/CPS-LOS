@@ -519,7 +519,13 @@ public class LimitService {
         }
     }
 
-    /** Read-only release posture of a deal's tree: how many nodes await their release, by status. */
+    /**
+     * Read-only release posture of a deal's tree: how many nodes await their release, by status, who
+     * released them and when. {@code releasedAt} is the LATEST release instant on the tree (ISO-8601; NULL
+     * when nothing has been released — always so on a tree built ACTIVE); {@code nodes} carries each node's
+     * own {@code releaseRequired} / {@code releasedBy} / {@code releasedAt} as stored (NULL where not
+     * stored). Additive: every earlier key is unchanged.
+     */
     @Transactional(readOnly = true)
     public Map<String, Object> releaseStatus(String applicationRef) {
         List<LimitNode> all = nodesByApplication(applicationRef);
@@ -536,6 +542,21 @@ public class LimitService {
         out.put("byStatus", byStatus);
         out.put("releasedBy", all.stream().map(LimitNode::getReleasedBy).filter(java.util.Objects::nonNull)
                 .distinct().toList());
+        out.put("releasedAt", all.stream().map(LimitNode::getReleasedAt).filter(java.util.Objects::nonNull)
+                .max(java.util.Comparator.naturalOrder()).map(java.time.Instant::toString).orElse(null));
+        List<Map<String, Object>> perNode = new ArrayList<>();
+        for (LimitNode n : all) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("reference", n.getReference());
+            row.put("level", n.getLevel());
+            row.put("code", n.getCode());
+            row.put("status", n.getStatus());
+            row.put("releaseRequired", n.getReleaseRequired());
+            row.put("releasedBy", n.getReleasedBy());
+            row.put("releasedAt", n.getReleasedAt() == null ? null : n.getReleasedAt().toString());
+            perNode.add(row);
+        }
+        out.put("nodes", perNode);
         return out;
     }
 
@@ -817,7 +838,9 @@ public class LimitService {
                 round(Money.asDouble(n.getBaseAmount())), round(Money.asDouble(n.getOutstanding())), round(Money.asDouble(n.getReserved())), round(Money.asDouble(n.available())),
                 n.isFungible(), n.getInterchangeableGroup(), n.getStatus(), n.getTenorMonths(),
                 n.getExpiryDate() == null ? null : n.getExpiryDate().toString(), n.getSeniority(),
-                n.getRevolvingSource(), n.isRevolvingDetermined());
+                n.getRevolvingSource(), n.isRevolvingDetermined(),
+                n.getReleaseRequired(), n.getReleasedBy(),
+                n.getReleasedAt() == null ? null : n.getReleasedAt().toString());
     }
 
     // --------------------------------------------------------- maintenance

@@ -55,6 +55,16 @@ public class CovenantService {
         return saved;
     }
 
+    /**
+     * Stamps a change to an EXISTING covenant ({@code updatedAt} / {@code updatedBy}, decision V99.6.7). Every
+     * write to a covenant after its creation goes through here — today the deactivation — so a reader can mark
+     * a covenant CHANGED after the sanction. The creation itself is not a "change": it is createdAt / createdBy.
+     */
+    private static void stampChange(Covenant c, String actor) {
+        c.setUpdatedAt(java.time.Instant.now());
+        c.setUpdatedBy(actor);
+    }
+
     @Transactional(readOnly = true)
     public List<Covenant> list(String reference) {
         return covenants.findByApplicationReference(reference);
@@ -70,6 +80,7 @@ public class CovenantService {
             return;                             // already inactive — idempotent, nothing written
         }
         c.setActive(false);
+        stampChange(c, actor);
         covenants.save(c);
         // Every write is audited: deactivating a covenant stops its monitoring (run-due skips it),
         // so who did it and when must be on the append-only trail.

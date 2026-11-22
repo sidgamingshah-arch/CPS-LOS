@@ -651,6 +651,9 @@ public class CadService {
         return saved;
     }
 
+    /** The deviation statuses still awaiting a decision at their level — the only ones a rejection may dispose of. */
+    static final java.util.Set<String> PENDING_DEVIATION_STATUSES = java.util.Set.of("PENDING_L1", "PENDING_L2");
+
     @Transactional
     public Deviation decideDeviation(Long devId, boolean approve, String comment, String actor) {
         requireNamedActor(actor, "decide a CAD deviation");
@@ -658,14 +661,25 @@ public class CadService {
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");
         }
-        d.setDecisionComment(comment);
         if (!approve) {
+            // A rejection disposes of a deviation that is still PENDING its level (L1 or L2) — nothing else.
+            // There used to be no status guard here: an L2-APPROVED deviation (its item already WAIVED) could
+            // be "rejected" afterwards, leaving a REJECTED deviation beside a WAIVED item and re-closing its
+            // mirror; a REJECTED one could be rejected again, overwriting the first rejection's comment.
+            if (!PENDING_DEVIATION_STATUSES.contains(d.getStatus())) {
+                throw ApiException.conflict("CAD deviation #" + devId + " is " + d.getStatus() + " — only a deviation"
+                        + " still pending its level-1 or level-2 decision can be rejected"
+                        + ("APPROVED".equals(d.getStatus())
+                        ? " (it was approved at both levels and its checklist item is WAIVED)" : ""));
+            }
+            d.setDecisionComment(comment);
             d.setStatus("REJECTED");
             audit.human(actor, "CAD_DEVIATION_REJECTED", "CadDeviation", String.valueOf(devId), "Rejected", Map.of());
             Deviation rejected = deviations.save(d);
             closeDeviationMirror(rejected, actor);
             return rejected;
         }
+        d.setDecisionComment(comment);
         switch (d.getStatus()) {
             case "PENDING_L1" -> {
                 d.setApproverL1(actor);
@@ -730,7 +744,44 @@ public class CadService {
         return view(caseId);
     }
 
-    @Transactional
+    /**
+     * CAD limit release: the checker's act that lets a sanctioned deal's limits be drawn.
+     *
+     * <h3>It calls limit-service's REAL release</h3>
+     * It used to call limit-service's application {@code /unfreeze}, which never moves a SANCTIONED node
+     * (an unfreeze is not a release, P0-1d) — so with {@code release_required_for_utilisation} on, a CAD
+     * limit release left every node SANCTIONED, the deal undrawable, while the case read LIMIT_RELEASED
+     * and the trail said the limits were released. Now, in this order:
+     * <ol>
+     *   <li>Every CAD guard — checker role, COMPLETED, maker ≠ checker, the APPROVED sanction of record,
+     *       the release checklist, the optional perfection gate — exactly as before.</li>
+     *   <li>The tree's release posture is read ({@code GET /by-application/{ref}/release-status}):
+     *     <ul>
+     *       <li><b>Built SANCTIONED</b> → {@code POST /by-application/{ref}/release} AS THE CAD ACTOR.
+     *           limit-service applies its own authority (a named human, not a system principal, holding a
+     *           release role, never an AI_AGENT holder; the sanction re-read now). A refusal (4xx)
+     *           SURFACES to the CAD caller with the same status and limit-service's own reason, and nothing
+     *           is recorded here: the case stays COMPLETED. A replay is idempotent on limit-service's side.</li>
+     *       <li><b>Built ACTIVE</b> (the flag off — every seeded pack) → there is nothing to release, so the
+     *           release is an idempotent no-op recorded on the trail as {@code outcome = NOT_REQUIRED}.
+     *           limit-service's release would 409 NOT_SANCTIONED on such a tree, so it is not called.</li>
+     *       <li><b>No tree yet</b> → {@code outcome = NO_TREE}, a no-op as it always was.</li>
+     *     </ul></li>
+     *   <li>The application UNFREEZE, explicitly: the behaviour the old call had (a FROZEN node goes back
+     *       to ACTIVE; one still awaiting its release goes back to SANCTIONED, never ACTIVE). It runs AFTER
+     *       the release, so a refused release lifts no freeze.</li>
+     *   <li>One short transaction records the case LIMIT_RELEASED, the human act and the engine outcome —
+     *       re-checking that the case is still COMPLETED (a concurrent release is a 409).</li>
+     * </ol>
+     *
+     * <p><b>No transaction is held across the HTTP calls.</b> limit-service's release re-reads the credit
+     * decision of record FROM THIS SERVICE; holding this service's single-connection SQLite pool across
+     * that call (as the old {@code @Transactional} did around its unfreeze) would starve that read until
+     * the pool timed out.</p>
+     *
+     * <p>An OUTAGE (limit-service unreachable, or a 5xx) keeps the established behaviour: the CAD release
+     * stands, the trail says LIMIT_RELEASE_SKIPPED with the reason, and a retry notification goes out.</p>
+     */
     public CadCaseView limitRelease(Long caseId, LimitReleaseRequest req, String actor) {
         requireCadChecker(actor, "release limits");
         CadCase c = getCase(caseId);
@@ -763,16 +814,90 @@ public class CadService {
             throw ApiException.conflict("MOE security perfection required before limit release — "
                     + "no COMPLETED PerfectionCase for " + c.getApplicationRef());
         }
+        // The limit-service side FIRST, outside any transaction (see the javadoc). A refusal throws from
+        // here, before anything is recorded.
+        LimitReleaseOutcome released = releaseLimits(c.getApplicationRef(), actor);
+        return txTemplate.execute(status -> recordLimitRelease(caseId, req, actor, released));
+    }
+
+    /**
+     * What the limit-service side of a CAD limit release did. {@code outcome} is RELEASED (the tree was built
+     * SANCTIONED and limit-service's release ran), NOT_REQUIRED (built ACTIVE: nothing to release, a recorded
+     * no-op), NO_TREE (no tree built yet) or SKIPPED (limit-service unavailable). {@code unfrozenCount} is -1
+     * when the explicit unfreeze could not reach limit-service; {@code awaitingRelease} is -1 when the
+     * posture after the release could not be re-read.
+     */
+    record LimitReleaseOutcome(String outcome, int releasedCount, int unfrozenCount, int totalNodes,
+                               long releaseRequiredNodes, long awaitingRelease, List<String> stillAwaiting,
+                               String skipReason) {
+
+        static LimitReleaseOutcome skipped(String reason) {
+            return new LimitReleaseOutcome("SKIPPED", 0, 0, 0, 0, -1, List.of(), reason);
+        }
+
+        boolean limitsActive() {
+            return !"SKIPPED".equals(outcome);
+        }
+    }
+
+    /** The limit-service side of {@link #limitRelease}: release-status → release (when SANCTIONED) → unfreeze. */
+    private LimitReleaseOutcome releaseLimits(String applicationRef, String actor) {
+        LimitClient.ReleaseStatusDto before;
+        try {
+            before = limits.releaseStatus(applicationRef);
+        } catch (LimitClient.LimitServiceUnavailable e) {
+            return LimitReleaseOutcome.skipped(e.getMessage());
+        }
+        if (before.totalNodes() == 0) {
+            return new LimitReleaseOutcome("NO_TREE", 0, 0, 0, 0, 0, List.of(), null);
+        }
+        String outcome;
+        int releasedCount = 0;
+        if (before.releaseRequiredNodes() > 0) {
+            try {
+                // THROWS a 4xx refusal (ApiException, same status, limit-service's reason): never swallowed.
+                releasedCount = limits.releaseSanctioned(applicationRef, "CAD limit release", actor).affectedCount();
+            } catch (LimitClient.LimitServiceUnavailable e) {
+                return LimitReleaseOutcome.skipped(e.getMessage());
+            }
+            outcome = "RELEASED";
+        } else {
+            outcome = "NOT_REQUIRED";
+        }
+        // Kept explicitly: a CAD limit release has always lifted an application freeze. After the release,
+        // so a node FROZEN while it awaited its release goes back to SANCTIONED (never straight to ACTIVE).
+        int unfrozen = limits.unfreezeApplication(applicationRef, "CAD limit release", actor).affectedCount();
+        long awaiting = Math.max(0, before.awaitingRelease() - releasedCount);
+        List<String> stillAwaiting = List.of();
+        try {
+            LimitClient.ReleaseStatusDto after = limits.releaseStatus(applicationRef);
+            awaiting = after.awaitingRelease();
+            if (after.nodes() != null) {
+                stillAwaiting = after.nodes().stream()
+                        .filter(n -> Boolean.TRUE.equals(n.releaseRequired()) && n.releasedAt() == null)
+                        .map(n -> n.reference() + ":" + n.status())
+                        .toList();
+            }
+        } catch (LimitClient.LimitServiceUnavailable e) {
+            awaiting = -1;
+        }
+        return new LimitReleaseOutcome(outcome, releasedCount, unfrozen, before.totalNodes(),
+                before.releaseRequiredNodes(), awaiting, stillAwaiting, null);
+    }
+
+    /** The CAD side of {@link #limitRelease}, in one short transaction once limit-service has answered. */
+    private CadCaseView recordLimitRelease(Long caseId, LimitReleaseRequest req, String actor,
+                                           LimitReleaseOutcome released) {
+        CadCase c = getCase(caseId);
+        if (!"COMPLETED".equals(c.getStatus())) {
+            throw ApiException.conflict("CAD case #" + caseId + " is " + c.getStatus() + " — it moved while its"
+                    + " limits were being released (a concurrent limit release?); nothing further was recorded");
+        }
         c.setStatus("LIMIT_RELEASED");
         cases.save(c);
         audit.human(actor, "CAD_LIMIT_RELEASE", "Application", c.getApplicationRef(),
                 "Limit-release checklist complete", Map.of("lienMarked", req.lienMarked()));
-        // REAL feed to limit-service: release (activate) the application's limit nodes so
-        // disbursement can proceed. Governance SIDE-EFFECT of the already-committed CAD
-        // release — a limit-service outage or a not-yet-built tree must never roll it back.
-        LimitClient.AppStatusResultDto released =
-                limits.releaseApplication(c.getApplicationRef(), "CAD limit release", actor);
-        // THE NOTIFICATION IS SENT AFTER THIS CALL, AND SAYS WHAT ACTUALLY HAPPENED.
+        // THE NOTIFICATION SAYS WHAT ACTUALLY HAPPENED.
         //
         // It used to be enqueued BEFORE the release, with the fixed text "the limit release trigger
         // has fired ... disbursement can proceed". On a limit-service outage that mail went out while
@@ -787,11 +912,10 @@ public class CadService {
         // carries the CASE id, not just the application: cpType=RENEWAL means several CAD cases per
         // application are expected, and keying on the application alone silently suppressed the
         // second case's mail entirely.
-        boolean limitsActive = released.affectedCount() >= 0;
-        if (!limitsActive) {
+        if (!released.limitsActive()) {
             audit.engine("LIMIT_RELEASE_SKIPPED", "Application", c.getApplicationRef(),
-                    "limit-service unavailable; limits NOT released for %s (CAD stands, retry release)"
-                            .formatted(c.getApplicationRef()),
+                    "limit-service unavailable (%s); limits NOT released for %s (CAD stands, retry release)"
+                            .formatted(released.skipReason(), c.getApplicationRef()),
                     Map.of("applicationRef", c.getApplicationRef(), "outcome", "SKIPPED"));
             safeNotify(new NotificationService.Enqueue(
                     "CAD_LIMIT_RELEASE_RETRY", "CAD_LIMIT_RELEASE_RETRY",
@@ -801,27 +925,44 @@ public class CadService {
                             "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
                             "caseId", String.valueOf(caseId)),
                     null), actor);
-        } else {
-            safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
-                    "Application", c.getApplicationRef(),
-                    "cad-limit-release:" + caseId, null,
-                    Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
-                            "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
-                            "lienMarked", String.valueOf(req.lienMarked()),
-                            // Supplied because the shipped template consumes it. A declared-but-absent
-                            // token renders as empty text ("( facility/ies)") and no `{{` guard can
-                            // catch it, because the token IS consumed — it just has nothing to say.
-                            "facilityCount", String.valueOf(released.totalNodes())),
-                    null), actor);
+            return view(caseId);
         }
-        if (limitsActive) {
-            audit.engine("LIMIT_RELEASE_TRIGGER", "Application", c.getApplicationRef(),
-                    "CAD released %d/%d limit node(s) for %s -> limit-service".formatted(
-                            released.affectedCount(), released.totalNodes(), c.getApplicationRef()),
-                    Map.of("applicationRef", c.getApplicationRef(),
-                            "releasedCount", released.affectedCount(),
-                            "totalNodes", released.totalNodes()));
-        }
+        safeNotify(new NotificationService.Enqueue("CAD_LIMIT_RELEASE", "CAD_LIMIT_RELEASE",
+                "Application", c.getApplicationRef(),
+                "cad-limit-release:" + caseId, null,
+                Map.of("borrower", c.getCounterpartyName() == null ? "" : c.getCounterpartyName(),
+                        "reference", c.getApplicationRef() == null ? "" : c.getApplicationRef(),
+                        "lienMarked", String.valueOf(req.lienMarked()),
+                        // Supplied because the shipped template consumes it. A declared-but-absent
+                        // token renders as empty text ("( facility/ies)") and no `{{` guard can
+                        // catch it, because the token IS consumed — it just has nothing to say.
+                        "facilityCount", String.valueOf(released.totalNodes())),
+                null), actor);
+        String ref = c.getApplicationRef();
+        String unfroze = released.unfrozenCount() < 0 ? "the unfreeze could not reach limit-service"
+                : "unfroze " + released.unfrozenCount();
+        String text = switch (released.outcome()) {
+            case "RELEASED" -> "CAD released %d SANCTIONED limit node(s) of %d for %s to ACTIVE through limit-service's release; %s%s"
+                    .formatted(released.releasedCount(), released.totalNodes(), ref, unfroze,
+                            released.awaitingRelease() > 0
+                                    ? "; %d still awaiting release (%s)".formatted(released.awaitingRelease(),
+                                    String.join(", ", released.stillAwaiting()))
+                                    : "");
+            case "NOT_REQUIRED" -> ("The limit tree for %s was built ACTIVE (release_required_for_utilisation off): "
+                    + "nothing to release, recorded as a no-op; %s of %d node(s)")
+                    .formatted(ref, unfroze, released.totalNodes());
+            default -> "No limit tree is built for %s yet — nothing to release (0/0)".formatted(ref);
+        };
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("applicationRef", ref);
+        detail.put("outcome", released.outcome());
+        detail.put("releasedCount", released.releasedCount());
+        detail.put("unfrozenCount", released.unfrozenCount());
+        detail.put("totalNodes", released.totalNodes());
+        detail.put("releaseRequiredNodes", released.releaseRequiredNodes());
+        detail.put("awaitingRelease", released.awaitingRelease());
+        if (!released.stillAwaiting().isEmpty()) detail.put("stillAwaiting", released.stillAwaiting());
+        audit.engine("LIMIT_RELEASE_TRIGGER", "Application", ref, text, detail);
         return view(caseId);
     }
 
