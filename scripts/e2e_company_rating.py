@@ -371,6 +371,24 @@ if peers_s["status"] == "AVAILABLE":
     check("peer cohort is keyed on the rating's own segment",
           doc["peers"]["segment"] == before["segment"],
           f"{doc['peers'].get('segment')} vs {before.get('segment')}")
+    # EAD is the one money metric. portfolio-service converts the peers' EADs into ONE currency and positions
+    # the subject among them only when told the subject's currency; risk-service's ad-hoc read used to pass
+    # none, so the subject's EAD had no unit, its EAD percentile was null and the section carried portfolio's
+    # "states no currency" warning. It now passes the deal's own currency (the rating's EAD is the requested
+    # amount, in the application's currency).
+    ead_metric = next((m for m in doc["peers"]["metrics"] if m["metric"] == "ead"), None)
+    deal_ccy = (doc.get("obligor") or {}).get("currency")
+    check("the peer EAD benchmark is stated in the DEAL's own currency (eadCurrency = the credit inputs' currency,"
+          " the metric labelled so) — risk-service passes currency= to portfolio's /api/peers",
+          bool(deal_ccy) and doc["peers"].get("eadCurrency") == deal_ccy and ead_metric is not None
+          and ead_metric.get("label") == f"EAD ({deal_ccy})",
+          json.dumps({"eadCurrency": doc["peers"].get("eadCurrency"), "deal": deal_ccy, "ead": ead_metric}))
+    check("...so the subject IS positioned on EAD: its subject value is the authoritative EAD, it has a percentile"
+          " whenever a peer EAD was convertible, and the 'states no currency' warning is gone",
+          ead_metric is not None and ead_metric.get("subjectValue") == before["ead"]
+          and (ead_metric.get("count") == 0 or ead_metric.get("subjectPercentile") is not None)
+          and not any("states no currency" in str(w) for w in (doc["peers"].get("warnings") or [])),
+          json.dumps({"ead": ead_metric, "warnings": doc["peers"].get("warnings")}))
 else:
     check("a non-AVAILABLE peer section has a NULL payload and a reason",
           doc["peers"] is None and peers_s["detail"], json.dumps(peers_s))
