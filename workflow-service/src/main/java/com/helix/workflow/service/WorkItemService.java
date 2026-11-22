@@ -276,13 +276,22 @@ public class WorkItemService {
         }
         PoolSpec pool = resolvePool(wi.getQueueKey());
         boolean isAssignee = !blank(wi.getAssignee()) && wi.getAssignee().equalsIgnoreCase(actor);
+        boolean mayComplete = isAssignee || isSupervisor(pool, actor);
         // A mirror task holds no human assignee; when it is resolved via its dedupeKey (the
         // originating SYSTEM/TaskClient mirror-complete path) closing it carries no ownership,
-        // so a pool role is not required. A CLAIMED task keeps its assignee/supervisor gate.
-        boolean systemMirror = resolvedByDedupe && blank(wi.getAssignee());
-        if (!isAssignee && !isSupervisor(pool, actor) && !systemMirror) {
+        // so a pool role is not required — but it IS the system-mirror path, so only a SERVICE
+        // principal may take it (queue-closes-on-domain-act). It used to admit anybody: a person who
+        // was neither a pool member nor a supervisor could close a queue's unassigned work by naming
+        // its dedupe key. A CLAIMED task keeps its assignee/supervisor gate. Domain services now close
+        // their mirrors through mirrorClose(); this arm remains for an unassigned task named by key.
+        if (!mayComplete && resolvedByDedupe && blank(wi.getAssignee())) {
+            mayComplete = principalKindOf(actor) == PrincipalKind.SERVICE;
+        }
+        if (!mayComplete) {
             throw ApiException.forbiddenAutonomy(
-                    "Only the current assignee or a pool supervisor may complete task " + ref);
+                    "Only the current assignee or a pool supervisor may complete task " + ref
+                    + (resolvedByDedupe && blank(wi.getAssignee())
+                    ? " (an unassigned mirror task closes by its dedupe key only for a SERVICE principal)" : ""));
         }
         Instant now = Instant.now();
         if (wi.getDueAt() != null && now.isAfter(wi.getDueAt())) {

@@ -229,6 +229,21 @@ st, b = call("POST", "/workflow/api/tasks/mirror/close", {**PROBE, "onBehalfOf":
 check("onBehalfOf (who performed the domain act) is mandatory (400)", st == 400, f"{st} {b}")
 st, b = call("POST", "/workflow/api/tasks/mirror/close", {**PROBE, "closeAs": "APPROVED"}, actor=DECISION_SVC)
 check("closeAs outside COMPLETED / WITHDRAWN is 400 (the mirror never approves anything)", st == 400, f"{st} {b}")
+# The person-facing complete's dedupe-key arm IS a system-mirror path too: an UNASSIGNED row named by its
+# dedupe key used to close for anybody who asked.
+UKEY = f"QT-UNASSIGNED:{SUF}"
+st, urow = call("POST", "/workflow/api/tasks", {"subjectType": "QueueTruth", "subjectRef": f"QT-{SUF}",
+                                                "taskType": "QT_PROBE", "queueKey": f"QT_NOPOOL_{SUF}",
+                                                "dedupeKey": UKEY}, actor="rm.user")
+urow = must(st, urow, "an unassigned probe row")
+check("non-vacuity: the probe row is OPEN with no assignee", urow.get("status") == "OPEN" and not urow.get("assignee"),
+      str(brief(urow)))
+st, b = call("POST", f"/workflow/api/tasks/{q(UKEY)}/complete", {"note": "not my queue"}, actor="credit.officer")
+check("a HUMAN who is neither assignee nor supervisor cannot close an unassigned row by its dedupe key (403; "
+      "was 200)", st == 403 and task(urow["taskRef"]).get("status") == "OPEN", f"{st} {b}")
+st, b = call("POST", f"/workflow/api/tasks/{q(UKEY)}/complete", {"note": "system close"}, actor="system")
+check("PRESERVED: a system principal still closes it by its dedupe key",
+      st == 200 and ((b or {}).get("task") or {}).get("status") == "COMPLETED", f"{st} {b}")
 
 
 print("== 2. Single-signatory decision decided by a NON-ASSIGNEE closes its approval row ==")
