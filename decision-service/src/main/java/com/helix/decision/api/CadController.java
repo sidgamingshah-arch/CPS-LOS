@@ -86,14 +86,23 @@ public class CadController {
     public CadCaseView complete(@PathVariable Long id,
                                 @RequestHeader(value = "X-Actor", required = false) String actor) {
         CadCaseView v = cad.complete(id, actor);
-        queue.onCadCompleted(id, actor);
+        // complete()'s transaction has committed: the cad.queue row closes as this service, on behalf of
+        // the checker (who is never the cad.queue maker the pool assigned it to).
+        queue.onCadClosed(id, applicationRefOf(v), "CAD_COMPLETED", actor);
         return v;
     }
 
     @PostMapping("/cases/{id}/limit-release")
     public CadCaseView limitRelease(@PathVariable Long id, @Valid @RequestBody LimitReleaseRequest req,
                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return cad.limitRelease(id, req, actor);
+        CadCaseView v = cad.limitRelease(id, req, actor);
+        // Idempotent backstop: a LIMIT_RELEASED case must never leave its documentation row open.
+        queue.onCadClosed(id, applicationRefOf(v), "CAD_LIMIT_RELEASED", actor);
+        return v;
+    }
+
+    private static String applicationRefOf(CadCaseView v) {
+        return v != null && v.cadCase() instanceof CadCase c ? c.getApplicationRef() : null;
     }
 
     // ---- CAD document-AI (advisory signature + title/property-doc verification) ----

@@ -185,8 +185,11 @@ public class NotingService {
         n.setStatus(toCad ? Status.PENDING_CAD : Status.APPROVED);
         Noting saved = notings.save(n);
 
+        // The approval task closes when the noting is disposed of — here, unless CAD authorisation is still
+        // owed (then at cadAuthorize). As THIS service on behalf of the approver: completing it AS the approver
+        // was refused whenever the queue had assigned it to someone else, and the refusal was swallowed.
         if (taskClient != null && !toCad) {
-            taskClient.complete("NTG:" + saved.getNotingRef(), "approved", actor);
+            taskClient.closeMirror(DecisionQueueMirror.notingClose(saved, actor, "NOTING_APPROVED"));
         }
         audit.human(actor, "NOTING_APPROVED", "Noting", saved.getNotingRef(),
                 "%s approved by %s%s".formatted(saved.getNotingType(), actor,
@@ -211,6 +214,11 @@ public class NotingService {
         }
         n.setStatus(Status.AUTHORIZED);
         Noting saved = notings.save(n);
+        // A CAD-required noting's approval task stayed open after approve (rightly — CAD was still owed) and
+        // then forever: nothing closed it on authorisation. It closes now, on behalf of the CAD authoriser.
+        if (taskClient != null) {
+            taskClient.closeMirror(DecisionQueueMirror.notingClose(saved, actor, "NOTING_AUTHORIZED"));
+        }
         audit.human(actor, "NOTING_AUTHORIZED", "Noting", saved.getNotingRef(),
                 "%s CAD-authorised by %s".formatted(saved.getNotingType(), actor),
                 Map.of("authorisedBy", actor, "status", saved.getStatus().name()));
@@ -232,6 +240,10 @@ public class NotingService {
         n.setDecidedAt(Instant.now());
         n.setDecisionNote(reason);
         Noting saved = notings.save(n);
+        // A rejection disposes of the approval as surely as an approval does; the row used to stay open.
+        if (taskClient != null) {
+            taskClient.closeMirror(DecisionQueueMirror.notingClose(saved, actor, "NOTING_REJECTED"));
+        }
         audit.human(actor, "NOTING_REJECTED", "Noting", saved.getNotingRef(),
                 "%s rejected by %s: %s".formatted(saved.getNotingType(), actor, reason),
                 Map.of("reason", reason));
@@ -274,8 +286,14 @@ public class NotingService {
             throw ApiException.forbiddenAutonomy(
                     "Only the raiser ('" + n.getRaisedBy() + "') can withdraw this noting");
         }
+        boolean wasPending = n.getStatus() == Status.PENDING_APPROVAL;
         n.setStatus(Status.WITHDRAWN);
         Noting saved = notings.save(n);
+        // A withdrawn noting no longer awaits anybody: its approval row is WITHDRAWN (not COMPLETED) on behalf
+        // of the raiser. A DRAFT was never submitted, so it has no row.
+        if (taskClient != null && wasPending) {
+            taskClient.closeMirror(DecisionQueueMirror.notingClose(saved, actor, "NOTING_WITHDRAWN").withdrawn());
+        }
         audit.human(actor, "NOTING_WITHDRAWN", "Noting", saved.getNotingRef(),
                 "%s withdrawn by raiser %s".formatted(saved.getNotingType(), actor), Map.of());
         return saved;
