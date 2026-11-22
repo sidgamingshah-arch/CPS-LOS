@@ -8,7 +8,7 @@ import { useState, type ReactNode } from "react";
 import { risk, models, peers, audit, fmt, withdrawalNotice, autoscoringAnswers } from "../api";
 import { useApp } from "../app-context";
 import {
-  Badge, Button, Card, CodeSelect, DataTable, DeterministicBadge, EmptyState, ErrorState, FallbackBadge, Field,
+  Badge, Button, Card, CodeSelect, DataTable, DegradedNotice, DeterministicBadge, EmptyState, ErrorState, FallbackBadge, Field,
   GateButton, GovFlow, GovSplit, GradeBadge, HumanBadge, LoadingState, ModuleFlow, ModuleStatus, NavLink, Notice,
   PageHeader, ProvenanceBadge, RefusalNotice, RequireDeal, Select, Stat, StatGrid, StatusChip, TableScroll, Tabs,
   Unchanged, humanizeKey, isOpaqueId, shortId, useAction, useAiCapability, useAsync, useDeal, useFocus, type Col,
@@ -28,6 +28,10 @@ import { PeerBenchmark } from "../PeerBenchmark";
 import { CitationList, ExplainCard, type XaiCitation, type XaiFactor } from "../xai";
 import { RatingExplainPanel } from "./RatingExplain";
 import { RatingValidityPanel } from "./RatingValidityPanel";
+import {
+  CurrentGradeValue, GradeDivergence, SanctionGradeValue, currentGrade, modelResultLabel, sanctionGrade, sanctionOf,
+  useDecisionHistory,
+} from "./rating-grades";
 import { EcraReadout } from "./EcraReadout";
 import { useCodes } from "../code-values";
 import { bandTone } from "./rating-bands";
@@ -168,6 +172,10 @@ export default function RiskLab() {
   // The scoring model — shared so the override card can echo the composite as read-only context.
   const modelAsync = useAsync(() => (ref ? models.render(ref) : Promise.resolve(null)), [ref]);
   const approvalAsync = useAsync(() => (ref ? risk.scoringApproval(ref) : Promise.resolve(null)), [ref]);
+  // The grade the sanction of record approved (decision history, newest first) — shown beside the
+  // current grade on the rating card, never in its place.
+  const decisionHist = useDecisionHistory(ref);
+  const sanctionAt = sanctionGrade(sanctionOf(decisionHist.data), decisionHist.data?.[0] ?? null);
   // Fetched lazily (only while the trail tab is open), in a result envelope: a failure is an
   // in-panel state, never a page-level error.
   const trailAsync = useAsync<{ ok: boolean; source?: TrailSource; data?: any; error?: string } | null>(
@@ -184,7 +192,7 @@ export default function RiskLab() {
 
   const reloadAll = () => {
     ratingAsync.reload(); ragAsync.reload(); macroAsync.reload(); modelAsync.reload();
-    approvalAsync.reload(); trailAsync.reload();
+    approvalAsync.reload(); trailAsync.reload(); decisionHist.reload();
   };
 
   const ccy: string | undefined = deal?.currency ?? undefined;
@@ -313,15 +321,22 @@ export default function RiskLab() {
             {tab === "rating" && (
               <div role="tabpanel" id="tabpanel-rating" aria-labelledby="tab-rating" className="grid">
                 <ReRateBanner reference={r} />
-                <Card title="Rating of record" sub={dealTitle} right={<DeterministicBadge label="OF RECORD" />}>
+                <Card title={rating && !currentGrade(rating).ofRecord ? "Rating · proposed, pending approval" : "Rating of record"} sub={dealTitle}
+                  right={<DeterministicBadge label={rating && !currentGrade(rating).ofRecord ? "DETERMINISTIC · PENDING APPROVAL" : "OF RECORD"} />}>
                   {ratingGate("the rating") ?? (
                     <>
+                      {/* The three grades kept apart (rating-grades.tsx): the model result, the current
+                          grade with its approval state (never "of record" while unconfirmed), and the
+                          grade the sanction of record approved. */}
                       <StatGrid>
-                        <Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />
-                        <Stat label="Model grade" value={<GradeBadge grade={rating.modelGrade} />} />
+                        <Stat label={modelResultLabel(rating)} value={<GradeBadge grade={rating.modelGrade} />} />
+                        <Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />
+                        <Stat label={sanctionAt.label} value={<SanctionGradeValue s={sanctionAt} />} />
                         <Stat label="PD" value={fmt.pct(rating.pd, 2)} />
                         {rating.overridden && <Stat label="Override" value={fmt.notchMovement(rating)} />}
                       </StatGrid>
+                      <div className="mt-8"><GradeDivergence rating={rating} s={sanctionAt} /></div>
+                      {decisionHist.error && <DegradedNotice source="Decision history" error={decisionHist.error}>the grade approved at sanction is not shown</DegradedNotice>}
                       <div className="row mt-8">
                         <span className="small muted">Calibration of record</span>
                         <CalibrationChip rating={rating} />
@@ -355,7 +370,8 @@ export default function RiskLab() {
                     </>
                   )}
                 </Card>
-                <RatingValidityPanel reference={r} confirmer={rating?.confirmedBy} ratingId={rating?.id} />
+                <RatingValidityPanel reference={r} confirmer={rating?.confirmedBy} ratingId={rating?.id}
+                  grade={rating?.finalGrade} gradeLabel={rating ? currentGrade(rating).label : undefined} />
               </div>
             )}
 

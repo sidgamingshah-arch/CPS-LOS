@@ -1241,6 +1241,71 @@ check("api.ts types carry the served currency truth (summary, limit views, trans
       and 'summary: () => call<PortfolioSummary>("/portfolio/api/portfolio/summary", "GET"),' in api_src,
       "the portfolio response types still describe the pre-rule shape")
 
+print("\n== 4i. rating / release / covenant truth: no proposed grade 'of record', no ungated release claim ==")
+# The prototype-alignment audit found three live UI-truth defects; every needle below fails on 56dbffd.
+# (1) The Decision Cockpit labelled an UNCONFIRMED CCC override "Grade of record" and never showed the
+#     AA the sanction approved (HLX-2026-BQS73W). An override re-opens the confirmation gate
+#     (RiskService.overrideRating sets confirmed=false), so the grade is "of record" only once confirmed.
+rg_src = read("pages/rating-grades.tsx")
+dc_src = FILES["pages/DecisionCockpit.tsx"]
+rl_src = FILES["pages/RiskLab.tsx"]
+rv_src = read("pages/RatingValidityPanel.tsx")
+check("rating-grades: a grade is 'of record' only when confirmed; otherwise 'Proposed (pending approval)'",
+      'if (rating?.confirmed) {\n    return { label: "Grade of record", status: "CONFIRMED"' in rg_src
+      and 'label: "Proposed (pending approval)",' in rg_src and "ofRecord: false," in rg_src,
+      "the current-grade label no longer follows rating.confirmed")
+check("rating-grades: the sanction grade is a DECIDED APPROVE / CONDITIONAL_APPROVE decision's own finalGrade",
+      'export const APPROVING_OUTCOMES = new Set(["APPROVE", "CONDITIONAL_APPROVE"]);' in rg_src
+      and 'return !!d && d.status === "DECIDED" && APPROVING_OUTCOMES.has(String(d.outcome ?? ""));' in rg_src
+      and 'label: "Approved at sanction", grade: gradeOf(sanction)' in rg_src
+      and 'label: "Routed for decision", grade: gradeOf(latest)' in rg_src,
+      "the sanction grade is not read from the decision of record")
+check("rating-grades: a decision read with no grade reads NOT STATED, never the rating's grade",
+      '<StatusChip status="NOT_STATED" label="NOT STATED" tone="neutral" title="The decision read carries no grade" />' in rg_src
+      and 'const gradeOf = (d: any) => (d?.finalGrade ? String(d.finalGrade) : null);' in rg_src,
+      "a missing decision grade would be filled from elsewhere")
+check("rating-grades: the three rows are model result, current (with state) and the decision's grade",
+      "[modelResultLabel(rating), <span data-grade=\"model\"><GradeBadge grade={rating?.modelGrade} /></span>]," in rg_src
+      and "[currentGrade(rating).label, <CurrentGradeValue rating={rating} />]," in rg_src
+      and "[s.label, <SanctionGradeValue s={s} />]," in rg_src,
+      "a grade row is missing")
+check("rating-grades: a proposed grade, or one that differs from the sanction, is said plainly",
+      'title={title}' in rg_src and '"The grade on screen is proposed, not of record"' in rg_src
+      and '"The grade of record differs from the grade approved at sanction"' in rg_src,
+      "the divergence notice is gone")
+check("Decision Cockpit: the unconfirmed grade is no longer labelled 'Grade of record' (rating card and decision bar)",
+      '["Grade of record", <GradeBadge grade={rating.finalGrade} />],' not in dc_src
+      and '["Grade of record", <GradeBadge grade={rating?.finalGrade} />],' not in dc_src
+      and '["Status", <StatusChip status={rating.confirmed ? "CONFIRMED" : "PENDING_CONFIRMATION"} />],' not in dc_src,
+      "the cockpit still calls finalGrade 'Grade of record' whatever its state")
+check("Decision Cockpit: the rating card shows the three grades, the divergence notice and the approved-at-sanction grade",
+      "...gradeRows(rating, sanction)," in dc_src and "<GradeDivergence rating={rating} s={sanction} />" in dc_src
+      and "sanctionGrade(sanctionOf(histA.data, decA.data), decA.data ?? null)" in dc_src
+      and "const histA = useDecisionHistory(reference);" in dc_src,
+      "the cockpit does not read the sanction of record")
+check("Decision Cockpit: the governance split and the decision bar follow the approval state",
+      'authLabel={cur && !cur.ofRecord ? "Proposed grade (pending approval) · pricing" : "Grade of record · pricing of record"}' in dc_src
+      and '["Routed on grade", d.finalGrade ? <GradeBadge grade={d.finalGrade} />' in dc_src
+      and "[rating ? currentGrade(rating).label : \"Grade of record\", rating ? <CurrentGradeValue rating={rating} />" in dc_src,
+      "the split or the decision bar still labels a proposed grade 'of record'")
+check("Risk Lab: the rating card shows model result / current (with state) / approved at sanction",
+      '<Stat label="Grade of record" value={<GradeBadge grade={rating.finalGrade} />} />' not in rl_src
+      and "<Stat label={currentGrade(rating).label} value={<CurrentGradeValue rating={rating} />} />" in rl_src
+      and "<Stat label={sanctionAt.label} value={<SanctionGradeValue s={sanctionAt} />} />" in rl_src
+      and "<Stat label={modelResultLabel(rating)} value={<GradeBadge grade={rating.modelGrade} />} />" in rl_src
+      and "const decisionHist = useDecisionHistory(ref);" in rl_src,
+      "Risk Lab still shows finalGrade as 'Grade of record'")
+check("validity names the rating id and grade it applies to, and flags a different rating on screen",
+      "export function validityMismatch(" in rv_src and "<span className=\"badge neutral nowrap\">{appliesTo(v)}</span>" in rv_src
+      and 'data-validity-mismatch="true"' in rv_src and "export function RatingValidityFor(" in rv_src
+      and "const mismatch = validityMismatch(v, { ratingId, grade, label: gradeLabel });" in rv_src,
+      "the validity panel / chip does not say which rating it describes")
+check("the cockpit's validity chip is the one that names its rating, fed the rating on screen",
+      "RatingValidityChip" not in dc_src and "<RatingValidityFor reference={reference}" in dc_src
+      and "onScreen={{ ratingId: rating.id ?? null, grade: rating.finalGrade ?? null, label: cur?.label }}" in dc_src
+      and "grade={rating?.finalGrade} gradeLabel={rating ? currentGrade(rating).label : undefined}" in rl_src,
+      "the validity chip still describes an unnamed rating")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
