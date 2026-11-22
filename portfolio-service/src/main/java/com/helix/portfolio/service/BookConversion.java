@@ -118,7 +118,7 @@ public final class BookConversion {
     public List<String> warnings(String what) {
         List<String> out = new ArrayList<>();
         if (into == null) {
-            out.add("The currency " + what + "'s limits are stated in cannot be established (the pack names none,"
+            out.add("The currency the " + what + " is stated in cannot be established (the limit pack names none,"
                     + " no default is configured for the jurisdiction, and limit-service's FX base could not be"
                     + " read), so no exposure is converted and none is assessed.");
             return out;
