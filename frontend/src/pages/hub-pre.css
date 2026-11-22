@@ -1,0 +1,25 @@
+/* hub-pre.css — the pre-sanction stage-hub summaries (Request, Evidence, Review) and the Decision brief
+   (docs/CASE-NAV-PLAN.md §6.3; unit U3). Layout only, tokens only: no colour that is not a token. */
+
+/* The stage's own status line at the top of a summary. */
+.hub-stage-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; min-width: 0; }
+.hub-stage-line > .small { min-width: 0; overflow-wrap: anywhere; }
+
+/* Panels of a summary: one column, two from 980 px. */
+.hub-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+@media (min-width: 980px) {
+  .hub-sections.hub-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.hub-sections > * { min-width: 0; }
+.hub-wide { grid-column: 1 / -1; }
+
+/* Prose facts: values wrap instead of overflowing a narrow panel. */
+.hub-facts .kv .v { overflow-wrap: anywhere; min-width: 0; }
+.hub-ns { font-weight: 600; color: var(--muted); }
+
+/* Verbatim lists (deviations, conditions, risks, preconditions). */
+.hub-quote-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.hub-quote-list > li { overflow-wrap: anywhere; min-width: 0; }
+.hub-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.hub-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hub-note { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
