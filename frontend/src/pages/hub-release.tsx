@@ -83,7 +83,8 @@ function sanctionedLine(cs: CaseStateResult): Line {
       // tone override: a sanction is the decision's approving outcome of record (SANCTIONED is ok)
       chip: <StatusChip status="SANCTIONED" tone="ok" label={`SANCTIONED · ${human(outcome)}`} />,
       text: <>Credit decision #{d.id ?? "—"} · {human(outcome)} · decided {fmt.date(d.decidedAt)}
-        {d.decidedBy ? <> by {d.decidedBy}{d.deciderRole ? ` (${human(d.deciderRole)})` : ""}</> : " · decided by not stated"} · {authority} · {mode}
+        {d.decidedBy ? <> by {d.decidedBy}{d.deciderRole ? ` (${human(d.deciderRole)})` : ""}</> : " · decided by not stated"} · authority {authority}
+        {" "}· {mode} mode{d.committeeLabel ? ` (${d.committeeLabel})` : ""}
         {d.finalGrade ? <> · grade at sanction {d.finalGrade}</> : null}.</>,
       link,
     };
@@ -186,7 +187,7 @@ function releaseRecordedLine(cs: CaseStateResult, declined: boolean): Line {
     const when = !at.stated ? "the release time is not stated by the release-status read" : at.at ? `at ${fmt.dateTime(at.at)}` : "no release time (nothing released)";
     limitPart = rel.posture === "REQUIRED_RELEASED" ? `limit-service released its SANCTIONED nodes${rel.releasedBy.length ? ` (by ${rel.releasedBy.join(", ")})` : ""}, ${when}.`
       : rel.posture === "REQUIRED_AWAITING" ? `limit-service: ${rel.awaitingRelease} of ${plural(rel.totalNodes, "node")} still await their release${rel.releasedBy.length ? ` (released so far by ${rel.releasedBy.join(", ")}, ${when})` : ""}.`
-      : rel.posture === "NOT_REQUIRED" ? `limit-service: no node needed a release (built ACTIVE), so the release is a record for the audit trail${rel.releasedBy.length ? `; a node release by ${rel.releasedBy.join(", ")} is recorded, ${when}` : ""}.`
+      : rel.posture === "NOT_REQUIRED" ? `limit-service: the tree was built ACTIVE, so no node needs a release — a CAD limit release is a record for the audit trail${rel.releasedBy.length ? `; a node release by ${rel.releasedBy.join(", ")} is recorded, ${when}` : ""}.`
       : rel.posture === "NO_TREE" ? "limit-service: no limit tree is built for this deal yet."
       : rel.meaning;
   }
