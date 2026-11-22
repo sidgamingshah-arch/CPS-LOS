@@ -2,7 +2,14 @@
 /**
  * case_header.mjs — the live half of e2e_frontend_labels section 4i (REVIEW-ASSESSMENT 4A.5 / 4A.6 / 4A.7 / 4C).
  *
- *   E2E_BASE_URL=<vite> [E2E_GATEWAY_URL=http://localhost:8080] node e2e/case_header.mjs [--widths=1460,390]
+ *   E2E_BASE_URL=<vite> [E2E_GATEWAY_URL=http://localhost:8080] node e2e/case_header.mjs [--widths=1460,390] [--nav=modules|case|case,modules]
+ *
+ * --nav (default modules — today's DealContextBar, unchanged): a `case` pass signs in with the case navigator on
+ * and asserts the SAME facts on the case frame's three cards (contract §2.2a): exactly one `.deal-bar` in `.content`,
+ * the frame's `.deal-bar.case-head[data-deal][data-locked]`, and one `.case-facts` inside it carrying the same
+ * `[data-fact]` / data-* as the bar's; at a touch width the cards' disclosure is opened before the InfoDot is
+ * measured; on the Deal Workspace the owner is the frame's `[data-fact=owner]` (the workspace's own case-header
+ * card is not rendered inside a frame).
  *
  * READ-ONLY against a running stack + a Vite: it picks its deals from the gateway (GETs only), opens the deal
  * screens, and the one confirm it opens it CANCELS — and then asserts that no write left the browser.
@@ -29,6 +36,7 @@ const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
 const WIDTHS = (opt("widths") || "1460,390").split(",").map(Number);
 const VIEWS = (opt("views") || "workspace,cockpit,spreading").split(",");
+const NAVS = (opt("nav") || "modules").split(",").filter((x) => x === "modules" || x === "case");
 const LABEL = Object.fromEntries(registry().map((r) => [r.key, r.label]));
 
 let PASS = 0, FAIL = 0;
@@ -98,7 +106,14 @@ async function expected(x) {
 }
 
 /* ---------------------------------------------------------------- the bar and the card, per shape × view × width */
-async function readFacts(page) {
+async function readFacts(page, nav = "modules") {
+  if (nav === "case") {
+    // The frame's cards start closed at a touch width (a <details>, helix.case.cards): open them as a user would.
+    await page.waitForSelector(".content > .case-frame details.case-cards", { timeout: 20000 }).catch(() => {});
+    if (await page.evaluate(() => !document.querySelector(".content > .case-frame details.case-cards")?.open)) {
+      await page.click(".content > .case-frame details.case-cards > summary").catch(() => {});
+    }
+  }
   await page.waitForFunction(() => {
     const el = document.querySelector(".case-facts");
     if (!el) return false;
@@ -115,6 +130,12 @@ async function readFacts(page) {
       scrollW: document.body.scrollWidth, innerW: window.innerWidth,
       dotH: dot ? dot.getBoundingClientRect().height : 0, dotW: dot ? dot.getBoundingClientRect().width : 0,
       requestedOnly: !!document.querySelector('.deal-bar [title="Requested amount (captured input)"]'),
+      // the case navigator: where the facts live, and the one deal context
+      bars: document.querySelectorAll(".content .deal-bar").length,
+      head: (() => { const h = document.querySelector(".content > .case-frame .deal-bar.case-head"); return h ? { deal: h.getAttribute("data-deal"), locked: h.getAttribute("data-locked") } : null; })(),
+      factsIn: document.querySelectorAll(".content .case-facts").length,
+      factsInHead: !!document.querySelector(".content > .case-frame .case-head .case-facts[data-case-facts]"),
+      owner: (() => { const el = document.querySelector('.case-facts [data-fact="owner"]'); return el ? { value: el.dataset.value ?? null, text: el.textContent.trim() } : null; })(),
     };
   });
 }
@@ -125,15 +146,20 @@ const sameFigure = (got, exp) => got && got.state === exp.state
 console.log("\n== 2. the case facts equal what the services state, on every deal screen, at every width ==");
 const exp = {};
 for (const [k, x] of Object.entries(shapes)) exp[k] = await expected(x);
-for (const w of WIDTHS) {
+for (const nav of NAVS) for (const w of WIDTHS) {
   const { browser, page } = await launch({ width: w, height: w < 600 ? 844 : 900 });
-  await login(page);
+  await login(page, undefined, { nav });
   for (const [k, x] of Object.entries(shapes)) {
     const ref = x.a.reference, e = exp[k];
     for (const v of VIEWS) {
       await gotoView(page, v, LABEL[v], ref);
-      const r = await readFacts(page);
-      const tag = `${w}px ${v} ${k} ${ref}`;
+      const r = await readFacts(page, nav);
+      const tag = `${NAVS.length > 1 || nav !== "modules" ? `[${nav}] ` : ""}${w}px ${v} ${k} ${ref}`;
+      if (nav === "case") {
+        check(`${tag}: the facts are the case frame's cards — one .deal-bar (the case head, data-deal ${ref}, locked) holding the one .case-facts`,
+          r.bars === 1 && r.head?.deal === ref && r.head?.locked === "true" && r.factsIn === 1 && r.factsInHead,
+          JSON.stringify({ bars: r.bars, head: r.head, factsIn: r.factsIn, factsInHead: r.factsInHead }));
+      }
       check(`${tag}: PROPOSED ${e.proposed.state === "STATED" ? `${e.proposed.amount} ${e.proposed.currency} (${e.proposed.source})` : "NOT_STATED"}`,
         sameFigure(r.proposed, e.proposed), JSON.stringify(r.proposed));
       check(`${tag}: EXISTING ${e.existing.state === "STATED" ? `${e.existing.amount} ${e.existing.currency}` : "NOT_STATED"}`,
@@ -144,7 +170,16 @@ for (const w of WIDTHS) {
       check(`${tag}: no horizontal overflow, no bare requested-amount chip${w < 980 ? ", InfoDot ≥ 40 px" : ""}`,
         r.scrollW <= r.innerW + 1 && !r.requestedOnly && (w >= 980 || (r.dotH >= 40 && r.dotW >= 40)),
         JSON.stringify({ scrollW: r.scrollW, innerW: r.innerW, dot: [r.dotW, r.dotH], requestedOnly: r.requestedOnly }));
-      if (v === "workspace") {
+      if (v === "workspace" && nav === "case") {
+        // Inside the frame the workspace's own case-header card is not rendered (U3): the owner is the frame card's.
+        await page.waitForFunction(() => { const el = document.querySelector('.case-facts [data-fact="owner"]'); return !!el && !!el.dataset.value; }, null, { timeout: 20000 }).catch(() => {});
+        const o = (await readFacts(page, nav)).owner;
+        const cardGone = await page.evaluate(() => !document.querySelector("[data-case-header]"));
+        const tracked = !!o?.value && !["ROLE", "NOT_TRACKED"].includes(o.value);
+        check(`${tag}: frame owner card ${e.owner}${e.owner === "not-tracked" ? " — no queue item names a person (a role from the next action, or 'Owner not tracked yet')" : ""}; no second case-header card`,
+          cardGone && (e.owner === "tracked" ? tracked : !tracked && (/no queue item names a person/.test(o?.text ?? "") || /Owner not tracked yet/.test(o?.text ?? ""))),
+          JSON.stringify({ o, cardGone }));
+      } else if (v === "workspace") {
         await page.waitForSelector("[data-case-header] [data-owner]:not([data-owner=loading])", { timeout: 20000 }).catch(() => {});
         const o = await page.evaluate(() => {
           const el = document.querySelector("[data-case-header] [data-owner]");
@@ -169,9 +204,9 @@ for (const a of apps) {
 if (!spreadRef) {
   console.log("  SKIP  no unconfirmed spread with periods in this book — the confirm check needs one");
 } else {
-  for (const w of WIDTHS) {
+  for (const nav of NAVS) for (const w of WIDTHS) {
     const { browser, page } = await launch({ width: w, height: w < 600 ? 844 : 900 });
-    await login(page);
+    await login(page, undefined, { nav });
     const writes = [];
     page.on("request", (r) => { if (r.method() !== "GET" && !/\/auth\/login\b/.test(r.url())) writes.push(`${r.method()} ${r.url()}`); });
     await gotoView(page, "spreading", LABEL.spreading, spreadRef);
@@ -185,9 +220,10 @@ if (!spreadRef) {
       await page.locator('.modal button:has-text("Cancel")').first().click().catch(() => {});
       await page.waitForTimeout(600);
     }
-    check(`${w}px Spreading ${spreadRef}: the Confirm spread dialog reads 'This records … · Next: …'`,
+    const nt = NAVS.length > 1 || nav !== "modules" ? `[${nav}] ` : "";
+    check(`${nt}${w}px Spreading ${spreadRef}: the Confirm spread dialog reads 'This records … · Next: …'`,
       !!text && text.startsWith("This records the spread as the financials of record") && text.includes("Next:"), String(text));
-    check(`${w}px Spreading ${spreadRef}: Cancel sent no write`, writes.length === 0, writes.join(", "));
+    check(`${nt}${w}px Spreading ${spreadRef}: Cancel sent no write`, writes.length === 0, writes.join(", "));
     await browser.close();
   }
 }
