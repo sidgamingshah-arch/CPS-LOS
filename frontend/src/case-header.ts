@@ -21,7 +21,7 @@
  * already done (a decision approval on a DECIDED decision, a rating approval on a confirmed rating) has
  * outlived it — domain services do not close their own items yet (4A.6) — and is never shown as the owner.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import "./case-header.css";
 import {
   decision, fmt, origination, ratingReview, risk, tasks,
@@ -151,7 +151,7 @@ export function existingExposure(d: CaseDecision | null | undefined, decisionErr
   return {
     state: "STATED", amount, currency, source: "ROUTING_BASIS",
     basis: `The obligor's other live credit decisions${at}: ${counted} counted${notCounted ? `, ${notCounted} not counted` : ""}`
-      + " — other applications whose latest decision is PENDING_APPROVAL or DECIDED Approve / Approve with conditions,"
+      + " — other applications whose latest decision is pending approval, or decided Approve / Approve with conditions,"
       + " not withdrawn or declined. Booked exposure without a live decision and group members are not counted."
       + (up(rb.routedOn) === "OBLIGOR_AGGREGATE" && num(rb.routedExposure) != null
         ? ` The DoA matrix was evaluated on the aggregate, ${fmt.money(rb.routedExposure as number, currency)}.`
@@ -250,22 +250,41 @@ const maybe = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: any) => { if
 export type CaseRead<T> = { data: T | null; error: string | null; loading: boolean };
 const errText = (e: any) => String(e?.message ?? e ?? "read failed");
 
-/** loading is true from the render the key changes until that key's read settles (no stale flash). */
-function useRead<T>(key: string | null, fn: () => Promise<T>): CaseRead<T> {
-  const [s, set] = useState<{ key: string | null; data: T | null; error: string | null }>({ key: null, data: null, error: null });
+/**
+ * loading is true from the render the key changes until that key's read settles. A re-read of the SAME
+ * subject (a version bump) keeps showing the previous answer meanwhile, so the bar never flashes empty.
+ */
+function useRead<T>(key: string | null, subject: string | null, fn: () => Promise<T>): CaseRead<T> {
+  const [s, set] = useState<{ key: string | null; subject: string | null; data: T | null; error: string | null }>(
+    { key: null, subject: null, data: null, error: null });
   useEffect(() => {
     if (!key) return;
     let alive = true;
     shared(key, fn).then(
-      (data) => { if (alive) set({ key, data, error: null }); },
-      (e) => { if (alive) set({ key, data: null, error: errText(e) }); },
+      (data) => { if (alive) set({ key, subject, data, error: null }); },
+      (e) => { if (alive) set({ key, subject, data: null, error: errText(e) }); },
     );
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   if (!key) return { data: null, error: null, loading: false };
-  if (s.key !== key) return { data: null, error: null, loading: true };
+  if (s.key !== key) {
+    return s.subject === subject && s.key != null ? { data: s.data, error: s.error, loading: false } : { data: null, error: null, loading: true };
+  }
   return { data: s.data, error: s.error, loading: false };
+}
+
+/* A per-deal re-read counter: invalidateCaseHeader(ref) makes every mounted header for that deal read again. */
+const bumps = new Map<string, number>();
+const bumpListeners = new Set<() => void>();
+const subscribeBumps = (l: () => void) => { bumpListeners.add(l); return () => { bumpListeners.delete(l); }; };
+/** Re-read the case header of `ref` everywhere it is mounted (call after a write that moves its facts). */
+export function invalidateCaseHeader(ref: string): void {
+  bumps.set(ref, (bumps.get(ref) ?? 0) + 1);
+  bumpListeners.forEach((l) => l());
+}
+function useBump(ref: string | undefined): number {
+  return useSyncExternalStore(subscribeBumps, () => (ref ? bumps.get(ref) ?? 0 : 0), () => 0);
 }
 
 export type CaseHeaderData = {
@@ -276,21 +295,25 @@ export type CaseHeaderData = {
 };
 
 /**
- * The header's four reads for one deal. `version` (the deal's status) re-reads after a lifecycle move.
- * The envelope is read only when the decision states no routing basis.
+ * The header's four reads for one deal. They re-read when `version` changes (the deal's status /
+ * updatedAt) and on invalidateCaseHeader(ref). The envelope is read only when the decision states no
+ * routing basis.
  */
 export function useCaseHeader(ref: string | undefined, version?: string): CaseHeaderData {
-  const k = ref ? `${ref}|${version ?? ""}` : null;
-  const dec = useRead<CaseDecision | null>(k && `dec|${k}`, () => maybe(decision.latest(ref!) as Promise<CaseDecision>));
+  const bump = useBump(ref);
+  const k = ref ? `${ref}|${version ?? ""}|${bump}` : null;
+  const sub = (kind: string) => (ref ? `${kind}|${ref}` : null);
+  const dec = useRead<CaseDecision | null>(k && `dec|${k}`, sub("dec"), () => maybe(decision.latest(ref!) as Promise<CaseDecision>));
   const needEnv = !!k && !dec.loading && !dec.error && !dec.data?.routingBasis;
-  const env = useRead<CaseEnvelope | null>(needEnv ? `env|${k}` : null, () => maybe(origination.envelope(ref!) as Promise<CaseEnvelope>));
-  const summary = useRead<any>(k && `sum|${k}`, () => maybe(risk.summary(ref!)));
-  const validity = useRead<RatingValidity>(k && `val|${k}`, () => ratingReview.validity({ reference: ref! }));
+  const env = useRead<CaseEnvelope | null>(needEnv ? `env|${k}` : null, sub("env"), () => maybe(origination.envelope(ref!) as Promise<CaseEnvelope>));
+  const summary = useRead<any>(k && `sum|${k}`, sub("sum"), () => maybe(risk.summary(ref!)));
+  const validity = useRead<RatingValidity>(k && `val|${k}`, sub("val"), () => ratingReview.validity({ reference: ref! }));
   return { decision: dec, envelope: env, summary, validity };
 }
 
 /** The deal's WorkItems (the same rows the My Workspace inbox reads), filtered by subject. */
 export function useCaseTasks(ref: string | undefined, version?: string): CaseRead<WorkItemView[]> {
-  const k = ref ? `tasks|${ref}|${version ?? ""}` : null;
-  return useRead<WorkItemView[]>(k, () => tasks.subject(ref!) as Promise<WorkItemView[]>);
+  const bump = useBump(ref);
+  const k = ref ? `tasks|${ref}|${version ?? ""}|${bump}` : null;
+  return useRead<WorkItemView[]>(k, ref ? `tasks|${ref}` : null, () => tasks.subject(ref!) as Promise<WorkItemView[]>);
 }

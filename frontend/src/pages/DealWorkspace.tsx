@@ -7,7 +7,7 @@
  * stated in advance; every write goes through useAction (typed dialogs, no canned payloads, the
  * verified actor). Advisory and source-lane outputs say which lane produced them, per object.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { collateralRegistry, config, decision, origination, portfolio, risk, tracking as covTracking, workflow, fmt, withdrawalNotice, type WorkflowGateView, type WorkflowView } from "../api";
 import { canOpen, focusTarget, useApp } from "../app-context";
 import { authorityLabel, sameActor } from "../authz";
@@ -22,8 +22,8 @@ import {
 } from "../ui";
 import { ExplainCard, type XaiFactor } from "../xai";
 import {
-  INCREMENTAL_NOT_STATED, OWNER_NOT_TRACKED, caseRating, caseTasks, existingExposure, proposedExposure, useCaseHeader,
-  useCaseTasks, validityText, type CaseFigure,
+  INCREMENTAL_NOT_STATED, OWNER_NOT_TRACKED, caseRating, caseTasks, existingExposure, invalidateCaseHeader, proposedExposure,
+  useCaseHeader, useCaseTasks, validityText, type CaseFigure,
 } from "../case-header";
 import { useCodes } from "../code-values";
 import CopilotPanel from "../CopilotPanel";
@@ -226,9 +226,17 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
   useSectionPin(focusAnchor, focusSeq);
   const focusIdFor = (name: string) => (focusName === name ? focusId : undefined);
 
+  // The case header (card + the DealContextBar's facts) re-reads when one of the facts it quotes moves on
+  // this screen: the deal's status, the decision, the rating of record or a facility amount. Tracked only
+  // once every read has settled, so the first load does not read twice.
+  const caseKey = docs.loading || summary.loading || dec.loading || facs.loading ? null : [
+    a.status, a.updatedAt, d?.id, d?.status, d?.outcome, rating?.id, rating?.confirmed, rating?.finalGrade,
+    (facs.data ?? []).map((f: any) => `${f.id}:${f.amount}:${f.currency}`).join(","),
+  ].join("|");
+
   return (
     <>
-      <CaseHeaderCard reference={reference} deal={a} />
+      <CaseHeaderCard reference={reference} deal={a} refreshKey={caseKey} />
 
       <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction} />
 
@@ -346,9 +354,15 @@ function CaseRow({ k, fig, children }: { k: string; fig: string; children: React
  * compact facts (case-header.ts). The owner is named only by an open queue item for this deal; nothing
  * else records who holds it until domain events drive the workflow engine (P0-1b).
  */
-function CaseHeaderCard({ reference, deal }: { reference: string; deal: any }) {
+function CaseHeaderCard({ reference, deal, refreshKey }: { reference: string; deal: any; refreshKey: string | null }) {
   const h = useCaseHeader(reference, deal.status);
   const tq = useCaseTasks(reference, deal.status);
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    if (refreshKey == null) return;
+    if (seen.current != null && seen.current !== refreshKey) invalidateCaseHeader(reference);
+    seen.current = refreshKey;
+  }, [refreshKey, reference]);
   const dec = h.decision.data;
   const rating = caseRating(h.summary.data, dec);
   const proposedLoading = h.decision.loading || (!dec?.routingBasis && h.envelope.loading);
@@ -378,7 +392,9 @@ function CaseHeaderCard({ reference, deal }: { reference: string; deal: any }) {
           </CaseRow>
           <CaseRow k="Approved at sanction" fig="sanction-grade">
             {h.decision.loading ? loading : !rating.sanctioned
-              ? <span className="muted">{dec ? "Not sanctioned (no approving decision recorded)" : "Not sanctioned (not routed yet)"}</span>
+              ? <span className="muted">{!dec ? "Not sanctioned (not routed yet)"
+                : String(dec.status).toUpperCase() === "PENDING_APPROVAL" ? "Not sanctioned yet (the decision is pending approval)"
+                : `Not sanctioned (decided ${outcomeLabel(dec.outcome)})`}</span>
               : rating.sanctionGrade == null
                 ? <><b>NOT STATED</b><span className="case-basis">The approving decision records no grade.</span></>
                 : <><span className="row gap-6"><GradeBadge grade={rating.sanctionGrade} />
