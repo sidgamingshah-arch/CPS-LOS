@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { copilot } from "./api";
 import { useApp } from "./app-context";
 import { Badge, GovFlow, Notice, ProvenanceBadge, providerIsLive } from "./ui";
-import { CREDIT_INTEL_FLOW, answerDrafted } from "./CopilotPanel";
+import { CREDIT_INTEL_FLOW, CitationFields, answerDrafted } from "./CopilotPanel";
 
 /**
  * CopilotDock — the persistent, floating chatbot present on EVERY screen.
@@ -89,7 +89,7 @@ function MessageBubble({ msg }: { msg: Msg }) {
             <ul>
               {meta.citations.map((c, i) => (
                 <li key={i}>
-                  <small className="muted"><span className="mono">{c.source}</span> {c.endpoint} — {c.field}</small>
+                  <small className="muted"><span className="mono">{c.source}</span> {c.endpoint} — <CitationFields field={c.field} /></small>
                 </li>
               ))}
             </ul>

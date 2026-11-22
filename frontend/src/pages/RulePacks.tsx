@@ -272,7 +272,7 @@ export default function RulePacks() {
                     )}
                     <div>
                       <div className="sub mb-8">Pack parameters</div>
-                      <PackReadout type={sel} payload={pack.payload} />
+                      <PackReadout type={sel} payload={pack.payload} jurisdiction={active} />
                     </div>
                     <div className="row small">
                       <NavLink to="audit" opts={{ focus: `subject:RulePack:${pack.id}` }} kind="chip">Pack history in the Audit Trail →</NavLink>
