@@ -40,6 +40,13 @@
  *   writes    zero non-GET requests from the browser across the whole run (the sign-in POST and named page
  *             read-POSTs excepted).
  *
+ * Widths: the shape, persona, defaults, storage, history, remount and GET-count sections and the every-key deep-link
+ * pass run at the FIRST width; at EVERY width the legacy URLs (?focus=row:, #/limits?cp=<other>) and the frame's fit
+ * (framed, no horizontal page overflow) are asserted.
+ *
+ * Personas sign in through the real Login screen; one outside its list (collections.ops) is added to the persona
+ * select as an option, and the sign-in itself is the real one.
+ *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef, else HLX-2026-3BMCCB when the book holds it, else the first
  * sanctioned deal. Exit 1 on any FAIL; a SKIP never fails the run, but fewer than 8 core shapes present does.
  */
