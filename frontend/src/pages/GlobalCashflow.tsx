@@ -140,6 +140,14 @@ function Coverage({ run }: { run: any }) {
   const ccy = mixed ? "" : (run.currency ?? "");
   const quoted = (v: number) => (mixed ? "not quoted" : fmt.money(v, ccy));
   const warnings = (run.warnings ?? []) as string[];
+  // portfolio-service now combines in ONE currency: a member in another currency is converted at
+  // limit-service's governed FX (its combinedCurrency / fxRate / *Combined figures), and a member with no
+  // rate — or no currency while others state one — is EXCLUDED and named. The FX disclosure sentence
+  // ("Combined in X at limit-service's governed FX …") is a fact of the run, not a skipped member.
+  const fxNotes = warnings.filter((w) => w.startsWith("Combined in "));
+  const memberNotes = warnings.filter((w) => !w.startsWith("Combined in "));
+  const members = (run.members ?? []) as any[];
+  const converted = members.filter((m) => m.combinedCurrency && m.fxRate != null);
 
   const memberCols: Col<any>[] = [
     { key: "ref", header: "Member", nowrap: true, render: (r) => <SubjectLink type="Counterparty" id={r.ref} />, value: (r) => r.ref ?? "" },
@@ -151,6 +159,16 @@ function Coverage({ run }: { run: any }) {
     { key: "cfo", header: "CFO", align: "right", nowrap: true, render: (r) => fmt.money(r.cfo, r.currency ?? ""), value: (r) => r.cfo ?? 0 },
     { key: "debtService", header: "Debt service", align: "right", nowrap: true, render: (r) => fmt.money(r.debtService, r.currency ?? ""), value: (r) => r.debtService ?? 0 },
     { key: "dscr", header: "DSCR (CFO ÷ debt service)", align: "right", nowrap: true, render: (r) => ratio(r.dscr), value: (r) => r.dscr ?? 0 },
+    ...(converted.length > 0 ? [{
+      key: "combined", header: `CFO · debt service in ${ccy || "the combined currency"}`, align: "right" as const, nowrap: true,
+      sortable: false, filterable: false,
+      render: (r: any) => (r.combinedCurrency && r.fxRate != null
+        ? <span title={`Converted at limit-service's governed FX: 1 ${r.currency} = ${r.fxRate} ${r.combinedCurrency}`}>
+            {fmt.money(r.cfoCombined, r.combinedCurrency)} · {fmt.money(r.debtServiceCombined, r.combinedCurrency)}
+            <span className="small muted"> at {r.fxRate}</span>
+          </span>
+        : <span className="muted" title="Already in the combined currency; added as reported">as reported</span>),
+    }] : []),
     { key: "links", header: "Open", sortable: false, filterable: false, csv: false, render: (r) => (r.applicationRef ? (
       <div className="row gap-6 nowrap">
         <NavLink to="spreading" deal={r.applicationRef}>Spreading</NavLink>
@@ -183,9 +201,14 @@ function Coverage({ run }: { run: any }) {
             Debt service = interest expense + current-portion LTD. The response states no DSCR threshold, so coverage is shown untoned.
           </div>
         )}
-        {warnings.length > 0 && (
-          <Notice kind="warn" title="Members skipped (no confirmed spread)">
-            <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        {fxNotes.length > 0 && (
+          <Notice kind="info" lane="det" laneLabel="GOVERNED FX" title={`Combined in ${ccy} at governed FX`}>
+            {fxNotes.join(" ")} Each converted member shows its rate and its converted CFO and debt service below.
+          </Notice>
+        )}
+        {memberNotes.length > 0 && (
+          <Notice kind="warn" title="Members skipped or excluded from the combined figures">
+            <ul>{memberNotes.map((w, i) => <li key={i}>{w}</li>)}</ul>
           </Notice>
         )}
         <DataTable id="gcf-members" columns={memberCols} rows={run.members ?? []} rowKey={(r: any) => String(r.ref)}

@@ -25,6 +25,9 @@ import {
   AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Field, InfoDot, NavLink, Notice,
   PageHeader, Select, Stat, StatGrid, TableScroll, useAsync,
 } from "../ui";
+import {
+  BookBasisChip, BookBasisLine, BookWarnings, CURRENCY_NOT_CARRIED, CcyList, isLegacy, transitionTruth, truthCcy,
+} from "./BookShared";
 
 /** Which measure the grid cells show. */
 type Measure = "rate" | "count" | "exposure";
@@ -36,12 +39,13 @@ const MEASURES: { code: Measure; label: string }[] = [
 ];
 
 /**
- * Book-wide EAD is a CROSS-CURRENCY aggregate summed by the server (exactly like
- * /api/mis/composition), and the response states no currency. It is therefore quoted WITHOUT a
- * currency symbol (fmt.money with an empty code scales the figure and prints no currency) —
- * labelling it as one currency would be false (contract §8.6). The page says so in a Notice.
+ * EAD currency. portfolio-service now states the ONE currency every amount of the origination grid is in
+ * (`currency`, the book reporting currency, each EAD converted at limit-service's governed FX) and how
+ * (`currencyBasis`: SINGLE_CURRENCY / FX_CONVERTED / FX_UNAVAILABLE). An exposure with no governed rate sits
+ * in the NO_GOVERNED_FX_RATE excluded bucket, whose amount — and so the in-scope / excluded totals — is
+ * null: "Not stated", never 0. A legacy response names no basis: its EAD was summed across currencies by
+ * the server, so it is quoted WITHOUT a currency symbol and the page says so (contract §8.6).
  */
-const ead = (v: number) => fmt.money(v, "");
 
 function notchBadge(notches: number) {
   if (notches === 0) return <Badge kind="ok">STABLE</Badge>;
@@ -59,7 +63,8 @@ function GradeLink({ grade, title, children }: { grade: string; title?: string; 
   );
 }
 
-type PopulationRow = { key: string; label: ReactNode; count: number | null; exposure: number | null; flag?: boolean };
+/** `notStated`: the service returned this amount as null — the reason, shown instead of a dash. */
+type PopulationRow = { key: string; label: ReactNode; count: number | null; exposure: number | null; flag?: boolean; notStated?: string };
 
 export default function RatingTransitions() {
   const { actor } = useApp();
@@ -90,6 +95,13 @@ export default function RatingTransitions() {
     [composition.data],
   );
 
+  // The currency truth of the DISPLAYED matrix (from the response, never the inputs).
+  const t = transitionTruth(matrixAsync.data);
+  const ccy = truthCcy(t);
+  const ead = (v: number | null | undefined) => (v == null ? "Not stated" : fmt.money(v, ccy));
+  const eadHeader = ccy ? `EAD (${ccy})`
+    : t.basis === CURRENCY_NOT_CARRIED ? "EAD (currency not carried)" : "EAD (currency not stated)";
+
   const cellText = (c: TransitionCell) => {
     if (measure === "count") return String(c.count);
     if (measure === "exposure") return ead(c.exposure);
@@ -108,7 +120,7 @@ export default function RatingTransitions() {
     },
     { key: "notches", header: "Direction", render: (r) => notchBadge(r.notches), value: (r) => r.notches },
     { key: "count", header: "Deals", align: "right", value: (r) => r.count },
-    { key: "exposure", header: "EAD (currency not stated)", align: "right", render: (r) => ead(r.exposure), value: (r) => r.exposure },
+    { key: "exposure", header: eadHeader, align: "right", render: (r) => ead(r.exposure), value: (r) => r.exposure },
     { key: "rate", header: "Share of row", align: "right", render: (r) => fmt.pct(r.rate, 1), value: (r) => r.rate },
   ];
 
@@ -120,8 +132,10 @@ export default function RatingTransitions() {
       value: (r) => r.count ?? 0,
     },
     {
-      key: "exposure", header: "EAD (currency not stated)", align: "right", sortable: false,
-      render: (r) => (r.exposure == null ? <span className="muted">—</span> : ead(r.exposure)),
+      key: "exposure", header: eadHeader, align: "right", sortable: false,
+      render: (r) => (r.exposure != null ? ead(r.exposure)
+        : r.notStated ? <span className="muted" title={r.notStated}>Not stated</span>
+          : <span className="muted" title="This bucket is not returned by the service">—</span>),
       value: (r) => r.exposure ?? 0,
     },
   ];
@@ -160,6 +174,7 @@ export default function RatingTransitions() {
         status={
           <span className="row gap-6">
             <Badge kind="info">{matrixAsync.data?.basisLabel ?? "ORIGINATION → CURRENT"}</Badge>
+            {matrixAsync.data && <BookBasisChip t={t} />}
             <span className="small muted nowrap">
               Not period-over-period
               <InfoDot
@@ -195,8 +210,13 @@ export default function RatingTransitions() {
           const byReason = (r: string): TransitionExcluded | undefined => (m.excluded ?? []).find((b) => b.reason === r);
           const noOrigination = byReason("NO_ORIGINATION_GRADE");
           const offLadder = byReason("OFF_LADDER_GRADE");
+          const noFx = byReason("NO_GOVERNED_FX_RATE");
+          const noFxReason = `Not stated — the excluded exposures have no governed limit-service FX rate into ${m.currency ?? "the matrix currency"}`;
           const population: PopulationRow[] = [
-            { key: "scope", label: "In scope (after filters)", count: m.scannedCount, exposure: m.scannedExposure },
+            {
+              key: "scope", label: "In scope (after filters)", count: m.scannedCount, exposure: m.scannedExposure,
+              notStated: m.scannedExposure == null && !isLegacy(t) ? noFxReason : undefined,
+            },
             { key: "grid", label: "Placed on the grid", count: m.totalCount, exposure: m.totalExposure },
             {
               key: "noorig", flag: true, count: noOrigination?.count ?? null, exposure: noOrigination?.exposure ?? null,
@@ -209,6 +229,16 @@ export default function RatingTransitions() {
               ),
             },
             { key: "offladder", flag: true, label: "Grade off the AAA..D master ladder", count: offLadder?.count ?? null, exposure: offLadder?.exposure ?? null },
+            ...(noFx ? [{
+              key: "nofx", flag: true, count: noFx.count, exposure: noFx.exposure,
+              notStated: noFx.exposure == null ? noFxReason : undefined,
+              label: (
+                <span>
+                  No governed FX rate into {m.currency ?? "the matrix currency"}
+                  <InfoDot title="Excluded — no governed FX rate" text={noFx.label} />
+                </span>
+              ),
+            } as PopulationRow] : []),
           ];
           return (
             <>
@@ -320,13 +350,25 @@ export default function RatingTransitions() {
                 >
                   <DataTable minimal id="ratingtransitions.population" columns={populationCols} rows={population} rowKey={(r) => r.key} />
                   <p className="small muted mt-8">{m.population}</p>
+                  {m.exposureByCurrency && Object.keys(m.exposureByCurrency).length > 1 && (
+                    <p className="small mt-8">In-scope EAD by currency, unconverted: <CcyList map={m.exposureByCurrency} /></p>
+                  )}
                 </Card>
               </div>
 
+              <BookWarnings t={t} />
               <Notice kind="info" lane="det" laneLabel="DETERMINISTIC · REPORT">
-                {m.note} EAD is summed by the server across every exposure in scope, whatever its
-                currency, and the response states no currency — so it is shown without one and is not a
-                single-currency figure. Computed {fmt.dateTime(m.computedAt)}.
+                {m.note}{" "}
+                {isLegacy(t)
+                  ? <>Currency basis not stated by the service: EAD is summed by the server across every exposure in
+                    scope, whatever its currency, and the response states no currency — so it is shown without one
+                    and is not a single-currency figure.</>
+                  : t.basis === CURRENCY_NOT_CARRIED
+                    ? <>The source names no currency per transition, so the EAD amounts add deal currencies unconverted —
+                      read the counts and rates, and quote no amount as one currency.</>
+                    : <>Every EAD amount is in {m.currency}.</>}{" "}
+                Computed {fmt.dateTime(m.computedAt)}.
+                <div className="mt-8"><BookBasisLine t={t} what="EAD amounts" /></div>
               </Notice>
             </>
           );
