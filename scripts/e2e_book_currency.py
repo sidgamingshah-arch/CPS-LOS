@@ -503,6 +503,61 @@ check("an AED borrower's limitsAndUtilisation states currency AED beside its EAD
       c360.get("limitsAndUtilisation"))
 
 
+# ------------------------------------------------------------------ 10. peer EAD benchmark
+print("\n== 10. Peer benchmark: the EAD percentiles are taken over one currency ==")
+
+
+def peer_cohort(subject_ref, segment, sector):
+    """PeerCohortService's cohort: ACTIVE peers, segment+sector, broadened to segment, then the whole book."""
+    pool = [e for e in ex if (e.get("status") or "ACTIVE").upper() == "ACTIVE"
+            and e.get("applicationReference") != subject_ref]
+    c = [e for e in pool if (e.get("segment") or "").lower() == (segment or "").lower()
+         and (not sector or (e.get("sector") or "").lower() == sector.lower())]
+    if len(c) < 5:
+        c = [e for e in pool if (e.get("segment") or "").lower() == (segment or "").lower()]
+    if len(c) < 5:
+        c = pool
+    return c
+
+
+def nearest_rank(vals, q):
+    if not vals:
+        return 0.0
+    i = int(q * (len(vals) - 1) + 0.5)
+    return vals[max(0, min(len(vals) - 1, i))]
+
+
+st, pb = call("GET", f"/portfolio/api/peers/{aed['applicationReference']}", actor="portfolio.manager")
+pb = must(st, pb, "peer benchmark of a booked AED exposure")
+cohort = peer_cohort(aed["applicationReference"], aed.get("segment"), aed.get("sector"))
+conv = sorted(float(e.get("ead") or 0) * rate(ccy(e), "AED") for e in cohort)
+em = next((m for m in pb.get("metrics") or [] if m.get("metric") == "ead"), {})
+check("a booked AED subject's peer EAD is stated in AED (its own currency), the metric labelled so",
+      pb.get("eadCurrency") == "AED" and em.get("label") == "EAD (AED)" and pb.get("cohortSize") == len(cohort),
+      {k: pb.get(k) for k in ("eadCurrency", "eadBasis", "cohortSize")} | {"label": em.get("label"), "expected": len(cohort)})
+check("  ...the peers' EAD median and mean are their EADs converted into AED at the governed rates",
+      em.get("count") == len(conv) and close(em.get("p50"), nearest_rank(conv, 0.5), tol_for(nearest_rank(conv, 0.5)))
+      and close(em.get("mean"), sum(conv) / len(conv) if conv else 0.0, tol_for(sum(conv) / max(1, len(conv)))),
+      f"{em} vs p50 {nearest_rank(conv, 0.5):.2f} mean {sum(conv) / max(1, len(conv)):.2f}")
+subj_pct = round(sum(1 for v in conv if v <= float(aed.get("ead") or 0)) / len(conv) * 100.0, 4) if conv else None
+check("  ...and the subject's AED EAD is positioned among those AED amounts",
+      em.get("subjectPercentile") is not None and abs(em["subjectPercentile"] - subj_pct) <= 1e-3,
+      f"{em.get('subjectPercentile')} vs {subj_pct}")
+seg = aed.get("segment")
+st, pa = call("GET", f"/portfolio/api/peers?segment={seg}&ead=25000000", actor="portfolio.manager")
+pa = must(st, pa, "ad-hoc peer benchmark without a currency")
+eam = next((m for m in pa.get("metrics") or [] if m.get("metric") == "ead"), {})
+check("an ad-hoc subject whose EAD names no currency is NOT positioned on EAD, and a warning says so",
+      pa.get("eadCurrency") == "INR" and eam.get("subjectPercentile") is None and eam.get("subjectValue") == 25000000
+      and any("states no currency" in w for w in pa.get("warnings") or []),
+      {"eadCurrency": pa.get("eadCurrency"), "ead": eam, "warnings": pa.get("warnings")})
+st, pc = call("GET", f"/portfolio/api/peers?segment={seg}&ead=25000000&currency=AED", actor="portfolio.manager")
+pc = must(st, pc, "ad-hoc peer benchmark in AED")
+ecm = next((m for m in pc.get("metrics") or [] if m.get("metric") == "ead"), {})
+check("  ...with currency=AED it is positioned among the peers' EAD converted into AED",
+      pc.get("eadCurrency") == "AED" and ecm.get("subjectPercentile") is not None, {"eadCurrency": pc.get("eadCurrency"), "ead": ecm})
+
+
 # ------------------------------------------------------------------ 4. deterministic
 print("\n== 4. The book reads are deterministic ==")
 st, s2 = call("GET", "/portfolio/api/portfolio/summary", actor=None)
