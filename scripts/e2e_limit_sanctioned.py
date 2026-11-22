@@ -12,6 +12,10 @@ Asserted:
      utilisation books at once — and the release op has nothing to release (409 NOT_SANCTIONED).
      A deal with NO decision at all still builds (the legacy path the other suites use), labelled
      NONE_ROUTED on the trail.
+  A2. CAD limit release (decision-service) of a flag-off tree is an idempotent no-op RECORDED on the
+     CAD trail (LIMIT_RELEASE_TRIGGER outcome NOT_REQUIRED, 0 released): no node moves, the release
+     columns stay NULL, limit-service's release is not called, and release-status reads releasedAt NULL
+     with a per-node row for every node.
   B. THE GUARD (unconditional): a deal whose decision of record is routed but undecided
      (PENDING_APPROVAL) or DECLINED is refused 409 NO_APPROVED_DECISION and no tree is created.
   C. FLAG ON (a transient EXPOSURE_LIMITS revision for IN-RBI carrying
@@ -24,6 +28,15 @@ Asserted:
        - a named human releases every node to ACTIVE (releasedBy recorded, audit.human);
        - the replay is idempotent (0 moved), then utilisation books normally.
        - EOD revalues a SANCTIONED foreign-currency node (old code skipped every non-ACTIVE node).
+  C2. THE CAD DEFECT (flag on): CadService.limitRelease called limit-service's /unfreeze, which never
+     moves a SANCTIONED node, so a CAD limit release left the deal undrawable while the case read
+     LIMIT_RELEASED. Now:
+       - the tree view / line view (NodeView) carry releaseRequired / releasedBy / releasedAt;
+       - a refusal by limit-service SURFACES through CAD (a CAD_OPS + AI_AGENT probe: 403 naming
+         AI_AGENT and limit-service), the case stays COMPLETED, no node moves, no trigger recorded;
+       - the CAD checker's release moves every node SANCTIONED -> ACTIVE with releasedBy = the CAD actor,
+         release-status reads released with releasedAt + per-node rows, limit-service's trail has the
+         HUMAN LIMIT_SANCTION_RELEASED, the CAD trail outcome RELEASED, and utilisation then books.
   D. The authoritative grade / PD / pricing of record are byte-identical across the whole run.
   E. FAIL-CLOSED: a private limit-service (OS-assigned port, empty data dir) whose decision-service
      is unreachable refuses even an APPROVED deal's build with 502 and persists no node.
@@ -208,6 +221,45 @@ def utilise(cif, line_id, amount, txn):
                               "transactionRef": txn}]}, actor="product.processor")
 
 
+# ---- the CAD path (decision-service): CAD limit release must call limit-service's REAL release ----
+RELEASE_BODY = {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
+                "comment": "P0-1d CAD release"}
+
+
+def cad_case_completed(ref, tag):
+    """Opens a CAD case for `ref`, complies every item (cad.officer, the maker) and completes it (RELEASER,
+    the checker — who complied nothing, so maker-checker lets it release). Returns the case id."""
+    st, cad = call("POST", "/decision/api/cad/cases",
+                   {"applicationRef": ref, "counterpartyName": f"Sanctioned {tag} Ltd {SUFFIX}", "cpType": "NEW"},
+                   actor="cad.officer")
+    cad = must(st, cad, f"CAD case {tag}")
+    for it in cad["items"]:
+        must(*call("POST", f"/decision/api/cad/items/{it['id']}",
+                   {"status": "COMPLIED", "docRef": f"DMS-SNCT-{tag}"}, actor="cad.officer"), f"comply {tag}")
+    case_id = cad["cadCase"]["id"]
+    st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor=RELEASER)
+    comp = must(st, comp, f"CAD complete {tag}")
+    check(f"CAD-{tag}: the CAD case is COMPLETED (non-vacuity: {len(cad['items'])} item(s) complied)",
+          comp["cadCase"]["status"] == "COMPLETED" and len(cad["items"]) >= 1, str(comp.get("cadCase")))
+    return case_id
+
+
+def cad_case_status(case_id):
+    st, v = call("GET", f"/decision/api/cad/cases/{case_id}")
+    return ((v or {}).get("cadCase") or {}).get("status") if st == 200 else f"HTTP {st}"
+
+
+def cad_triggers(ref):
+    """decision-service's LIMIT_RELEASE_TRIGGER events for the deal (the CAD side of the release)."""
+    st, ev = call("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+    return [e for e in (ev if isinstance(ev, list) else []) if e.get("eventType") == "LIMIT_RELEASE_TRIGGER"]
+
+
+def limit_events(ref, event_type):
+    st, ev = call("GET", f"/limits/api/audit/subject?type=Application&id={ref}")
+    return [e for e in (ev if isinstance(ev, list) else []) if e.get("eventType") == event_type]
+
+
 # ============================================================ A. flag off — byte-identical build
 print("== A. Flag OFF (no pack carries release_required_for_utilisation): build exactly as before ==")
 A_REF, A_CIF = new_deal("A")
@@ -263,6 +315,33 @@ check("A: the APPROVED build's trail cites the decision of record (decisionBasis
       isinstance(a_audit, list) and any(e.get("eventType") == "LIMIT_TREE_BUILT"
                                         and "DECIDED APPROVE" in json.dumps(e.get("detail")) for e in a_audit),
       f"{st} {json.dumps(a_audit)[:300]}")
+
+print("\n== A2. CAD limit release of a flag-OFF tree: an idempotent no-op, recorded on the trail ==")
+a_case = cad_case_completed(A_REF, "A")
+a_before_rel = {n.get("reference"): (n.get("status"), n.get("releasedBy"), n.get("releasedAt")) for n in nodes_of(A_REF)}
+st, a_cad = call("POST", f"/decision/api/cad/cases/{a_case}/limit-release", RELEASE_BODY, actor=RELEASER)
+check("A2: CAD limit release of the flag-off deal succeeds (LIMIT_RELEASED)",
+      st == 200 and ((a_cad or {}).get("cadCase") or {}).get("status") == "LIMIT_RELEASED", f"{st} {a_cad}")
+a_trig = cad_triggers(A_REF)
+check("A2: the CAD trail records it as a no-op — LIMIT_RELEASE_TRIGGER outcome NOT_REQUIRED, 0 released, "
+      "every node counted (the old unfreeze call recorded no outcome at all)",
+      any((e.get("detail") or {}).get("outcome") == "NOT_REQUIRED"
+          and (e.get("detail") or {}).get("releasedCount") == 0
+          and (e.get("detail") or {}).get("totalNodes") == len(a_before_rel) for e in a_trig),
+      json.dumps([e.get("detail") for e in a_trig]))
+a_after_rel = {n.get("reference"): (n.get("status"), n.get("releasedBy"), n.get("releasedAt")) for n in nodes_of(A_REF)}
+check("A2: ...and no node moved: still ACTIVE, release columns still NULL (the flag is not flipped)",
+      a_after_rel == a_before_rel and all(v == ("ACTIVE", None, None) for v in a_after_rel.values()),
+      f"{a_before_rel} -> {a_after_rel}")
+check("A2: limit-service's release was NOT called for a tree that needed none (no LIMIT_SANCTION_RELEASED)",
+      limit_events(A_REF, "LIMIT_SANCTION_RELEASED") == [],
+      json.dumps(limit_events(A_REF, "LIMIT_SANCTION_RELEASED"))[:300])
+st, a_rs2 = call("GET", f"/limits/api/limits/by-application/{A_REF}/release-status")
+check("A2: release-status on a flag-off tree: releasedAt NULL, and a per-node row for every node with NULL "
+      "release columns", st == 200 and (a_rs2 or {}).get("releasedAt") is None
+      and len((a_rs2 or {}).get("nodes") or []) == len(a_after_rel)
+      and all(r.get("releaseRequired") is None and r.get("releasedBy") is None and r.get("releasedAt") is None
+              for r in (a_rs2 or {}).get("nodes") or []), f"{st} {a_rs2}")
 
 # ============================================================ B. the guard — unconditional
 print("\n== B. The approving-decision guard: routed-but-undecided and DECLINED deals are refused ==")
@@ -428,6 +507,89 @@ try:
           st == 200 and (b_ur2 or {}).get("success") is True, f"{st} {b_ur2}")
     check("D: deal B grade / PD / pricing of record byte-identical across build + release + utilise",
           figures_of_record(B_REF) == b_fig_before, f"{b_fig_before} -> {figures_of_record(B_REF)}")
+
+    # ---- C2. THE DEFECT: CAD limit release called /unfreeze, which never moves a SANCTIONED node ----
+    print("\n== C2. CAD limit release (decision-service) runs limit-service's REAL release ==")
+    R_REF, R_CIF = new_deal("R")
+    st, r_dec = decide(R_REF, "APPROVE")
+    check("C2: deal R APPROVED", st == 200 and (r_dec or {}).get("status") == "DECIDED", f"{st} {r_dec}")
+    r_fig_before = figures_of_record(R_REF)
+    st, r_tree = call("POST", f"/limits/api/limits/build/{R_REF}", actor="credit.ops")
+    check("C2: build of the APPROVED deal succeeds", st == 200, f"{st} {r_tree}")
+    r_nodes = nodes_of(R_REF)
+    check("C2: every node is SANCTIONED before the CAD release",
+          len(r_nodes) >= 3 and all(n.get("status") == "SANCTIONED" for n in r_nodes),
+          str([n.get("status") for n in r_nodes]))
+    tv_nodes = (r_tree or {}).get("nodes") or []
+    check("C2: the tree view (NodeView) now carries releaseRequired = true and NULL releasedBy / releasedAt",
+          len(tv_nodes) == len(r_nodes) and all(n.get("releaseRequired") is True and n.get("releasedBy") is None
+                                                and n.get("releasedAt") is None for n in tv_nodes),
+          json.dumps([{k: n.get(k) for k in ("reference", "releaseRequired", "releasedBy")} for n in tv_nodes]))
+    r_case = cad_case_completed(R_REF, "R")
+
+    # A refusal by limit-service must SURFACE. A probe actor holding CAD_OPS (so the CAD checker gate
+    # passes) AND AI_AGENT (so limit-service's release authority refuses it): the old /unfreeze call had no
+    # authority check at all, so the CAD case went LIMIT_RELEASED with every node still SANCTIONED.
+    ai_rel = f"cad.ai.releaser.{SUFFIX}"
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": ai_rel, "payload": {"displayName": "CAD release AI probe",
+                                                     "roles": ["CAD_OPS", "AI_AGENT"]}}, actor="config.admin")
+    rec = must(st, rec, "C2: submit the CAD_OPS + AI_AGENT ACTOR_ROLE probe")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         "C2: approve the CAD_OPS + AI_AGENT ACTOR_ROLE probe")
+    call("POST", "/decision/api/governance/rbac/cache/invalidate")
+    call("POST", "/limits/api/governance/rbac/cache/invalidate")
+    st, r403 = call("POST", f"/decision/api/cad/cases/{r_case}/limit-release", RELEASE_BODY, actor=ai_rel)
+    check("C2: limit-service's refusal SURFACES through CAD: 403 naming AI_AGENT (the old unfreeze returned 200)",
+          st == 403 and "AI_AGENT" in json.dumps(r403), f"{st} {r403}")
+    check("C2: ...the refusal names limit-service as the refuser", "limit-service" in json.dumps(r403), json.dumps(r403))
+    check("C2: ...the CAD case is still COMPLETED (nothing recorded) and every node still SANCTIONED",
+          cad_case_status(r_case) == "COMPLETED" and all(n.get("status") == "SANCTIONED" for n in nodes_of(R_REF)),
+          f"{cad_case_status(r_case)} {[n.get('status') for n in nodes_of(R_REF)]}")
+    check("C2: ...and the refused attempt left no LIMIT_RELEASE_TRIGGER on the CAD trail", cad_triggers(R_REF) == [],
+          json.dumps([e.get("detail") for e in cad_triggers(R_REF)]))
+
+    st, r_cad = call("POST", f"/decision/api/cad/cases/{r_case}/limit-release", RELEASE_BODY, actor=RELEASER)
+    check("C2: CAD limit release by the CAD checker succeeds (LIMIT_RELEASED)",
+          st == 200 and ((r_cad or {}).get("cadCase") or {}).get("status") == "LIMIT_RELEASED", f"{st} {r_cad}")
+    r_after = nodes_of(R_REF)
+    check("C2: THE DEFECT: every node moved SANCTIONED -> ACTIVE, releasedBy = the CAD actor, releasedAt stamped "
+          "(the old /unfreeze call moved none)",
+          len(r_after) == len(r_nodes) and all(n.get("status") == "ACTIVE" and n.get("releasedBy") == RELEASER
+                                               and n.get("releasedAt") for n in r_after),
+          str([(n.get("status"), n.get("releasedBy")) for n in r_after]))
+    st, r_rs = call("GET", f"/limits/api/limits/by-application/{R_REF}/release-status")
+    rows = (r_rs or {}).get("nodes") or []
+    check("C2: release-status reads released, 0 awaiting, releasedAt stamped and releasedBy = [the CAD actor]",
+          st == 200 and (r_rs or {}).get("released") is True and (r_rs or {}).get("awaitingRelease") == 0
+          and (r_rs or {}).get("releasedAt") and (r_rs or {}).get("releasedBy") == [RELEASER], f"{st} {r_rs}")
+    check("C2: ...with a per-node row for every node carrying its own releasedBy / releasedAt",
+          len(rows) == len(r_after) and all(r.get("releaseRequired") is True and r.get("releasedBy") == RELEASER
+                                            and r.get("releasedAt") for r in rows), json.dumps(rows)[:400])
+    check("C2: release-status releasedAt is the latest per-node releasedAt",
+          (r_rs or {}).get("releasedAt") == max((r.get("releasedAt") or "") for r in rows) if rows else False,
+          f"{(r_rs or {}).get('releasedAt')} vs {[r.get('releasedAt') for r in rows]}")
+    r_leg = next((n for n in r_after if n.get("level") == 1), {})
+    st, r_line = call("GET", f"/limits/api/limits/line/{r_leg.get('reference', '')}")
+    check("C2: the line view (NodeView) carries releasedBy / releasedAt after the release",
+          st == 200 and (r_line or {}).get("status") == "ACTIVE" and (r_line or {}).get("releasedBy") == RELEASER
+          and (r_line or {}).get("releasedAt") and (r_line or {}).get("releaseRequired") is True, f"{st} {r_line}")
+    check("C2: limit-service's trail has the release as the CAD actor's HUMAN act (LIMIT_SANCTION_RELEASED)",
+          any(e.get("actor") == RELEASER and e.get("actorType") == "HUMAN"
+              for e in limit_events(R_REF, "LIMIT_SANCTION_RELEASED")),
+          json.dumps(limit_events(R_REF, "LIMIT_SANCTION_RELEASED"))[:300])
+    r_trig = cad_triggers(R_REF)
+    check("C2: the CAD trail records outcome RELEASED with every node released and none awaiting",
+          any((e.get("detail") or {}).get("outcome") == "RELEASED"
+              and (e.get("detail") or {}).get("releasedCount") == len(r_nodes)
+              and (e.get("detail") or {}).get("awaitingRelease") == 0 for e in r_trig),
+          json.dumps([e.get("detail") for e in r_trig]))
+    r_line_ref = r_leg.get("reference", "?")
+    st, r_ur = utilise(R_CIF, r_line_ref, 1_000_000, f"SNCT-R1-{SUFFIX}")
+    check("C2: after the CAD release, utilisation books normally",
+          st == 200 and (r_ur or {}).get("success") is True, f"{st} {r_ur}")
+    check("D: deal R grade / PD / pricing of record byte-identical across build + CAD release + utilise",
+          figures_of_record(R_REF) == r_fig_before, f"{r_fig_before} -> {figures_of_record(R_REF)}")
 finally:
     st, restored = author_exposure_pack(ORIGINAL, "restore")
     if st != 200:
