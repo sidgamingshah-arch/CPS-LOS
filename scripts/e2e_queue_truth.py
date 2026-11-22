@@ -15,7 +15,9 @@ THE FIX. A domain service closes ITS OWN mirror on workflow-service's system-mir
 onBehalfOf. This suite proves, every assertion failing on the old code unless marked as a preserved guard:
 
   1. the system-mirror path admits ONLY a service principal: a HUMAN, an AI_AGENT and a blank actor are 403;
-     an identity with no row is 200 NO_TASK; onBehalfOf is mandatory;
+     an identity with no row is 200 NO_TASK; onBehalfOf is mandatory; and the person-facing complete's
+     dedupe-key arm (an UNASSIGNED row named by its key) no longer closes for a person who is neither
+     assignee nor supervisor;
   2. a single-signatory decision decided by a NON-ASSIGNEE closes its CREDIT_DECISION_APPROVAL row
      COMPLETED, completedBy system.decision-service, onBehalfOf the decider — while a person still gets 403
      completing someone else's row on the normal path (preserved), a person gets 403 on the mirror path, and
@@ -26,11 +28,14 @@ onBehalfOf. This suite proves, every assertion failing on the old code unless ma
   4. CAD: a decided deviation closes its CAD_DEVIATION_APPROVAL row; CAD complete by a non-assignee checker
      closes CAD_DOCUMENTATION and the STAGE_DOCUMENTATION row; limit release is an idempotent re-close;
   5. notings: reject, CAD-authorise and withdraw (WITHDRAWN, not COMPLETED) close the NOTING_APPROVAL row;
+     concessions: L1 reject and L2 approve close PRICING_EXCEPTION_APPROVAL (an L1-approved two-level one
+     stays open), pricing of record byte-identical; IP notes: approve closes, withdraw is WITHDRAWN;
   6. a refusal is never silent: a row pre-squatted under a foreign mirroredBy is refused 403 and risk-service
      stamps QUEUE_MIRROR_CLOSE_FAILED on its own trail — the rating confirm itself is unaffected;
-  7. reconcile closes rows whose domain act already happened (a stale rework row here, the live stale rows on
-     a shared book) and touches no decision record; afterwards no open approval-queue row of an approval-queue
-     member belongs to a DECIDED decision.
+  7. reconcile (decision-service and risk-service) closes rows whose domain act already happened (stale rework
+     rows here, the live stale rows on a shared book), reports a refused close instead of skipping it, and
+     touches no decision / rating / price; afterwards no open approval-queue row of an approval-queue member
+     belongs to a DECIDED decision.
 """
 import json
 import sys
