@@ -52,6 +52,77 @@ want a single persona that can reach every screen: it is badged **DEMO SUPER-USE
 Workspace shows the lanes of the roles it holds. Every screen carries the **DEMO ENVIRONMENT**
 banner (fictional data, demo logins, the gateway's auth mode as reported).
 
+### Two ways to navigate: By case (default for deal workers) and By module
+- **Anyone who works a deal** — rm.user, analyst.user, credit.officer, credit.committee, credit.ops,
+  cad.maker, loan.ops, treasury.ops, lie.engineer, demo.user, cro, and the collections roles — signs
+  in **By case** and lands on **My Workspace**. The sidebar reads *My Workspace · Case* (the active
+  deal, then its five stages) *· All modules ▸*. **portfolio.manager**, **compliance.officer**, the
+  rule-pack signers and administrators sign in **By module** (today's sidebar).
+- **Every screen path in this script** (*Section → Item*) is the module tree. In case mode it is
+  under **All modules ▸** — the same tree, the same items, nothing removed — or switch with the
+  **By case / By module** buttons at the sidebar foot. The choice is remembered **per login**
+  (not shared with the next presenter) until **Reset to my role's default**.
+- **To present exactly as before** (module navigation), open the UI with `?nav=modules`, e.g.
+  `http://localhost:5173/?nav=modules` — on the Login screen it applies to whoever signs in next;
+  `?nav=case` does the reverse. The parameter is removed from the address bar once applied.
+- Every deep link (`#/<screen>/<deal>`) keeps its meaning in both modes; in case mode a deal screen
+  simply opens inside its case.
+
+---
+
+## Case-mode walkthrough (By case — what a deal worker sees first)
+
+Sign in as **demo.user** (or **credit.officer**) without `?nav=`. Use **Showcase-1** (the golden
+deal) for stages 3–5 and any SPREADING-stage deal from the seeded funnel for stages 1–2.
+
+1. **My Workspace → "What needs my attention?"** — the queue with its tabs **Needs my action ·
+   Waiting on others · Blocked · All open**, each row naming its *Case* (deal + stage), *Blocked by*,
+   *Next action* and *Age* ("calendar days · checked in browser; business-day SLA not stated").
+   The stage tiles filter the queue; **Cases I am working** lists the deals behind it; **Returned
+   for rework** and **Ageing & blockers** follow. Click a row's next action: it opens the screen
+   that owns the act, **on that row's own deal**, inside its case.
+2. **The case frame** (on every case screen, above the page):
+   - the **case head** — counterparty, deal ref and the **case status** pill (e.g. *Sanctioned ·
+     documentation pending*, *Facility released · not drawn*), then *Deal status (origination)*,
+     proposal version, group, structure and KYC as facts on line 2; **Full case file →**,
+     **Customer-360** and **Switch deal** (the only deal picker in a case);
+   - the **case facts** cards — *Existing → proposed*, *Current owner · task*, *Rating · validity*;
+   - the **stage bar** — *1 Request & structure · 2 Evidence & appraisal · 3 Review & sanction ·
+     4 Documentation & release · 5 Monitoring*, each with its status (DONE, IN PROGRESS, BLOCKED,
+     SANCTIONED, NOT STARTED, NOT STATED …) read from the records;
+   - the **Next action** strip — who acts next and what it records. *Talking point:* it is badged
+     **RULE-DERIVED · NOT A RECORD**; it never acts. Its one button opens the owning screen, where the
+     human gate and the server decide. A role the server does not gate reads *(by convention; the
+     server does not gate this role)*.
+   - the **stage tabs** — the stage's screens the viewer may open, *More (n)* for the rest, then
+     *Deal Workspace*.
+3. **Stage hubs** (click a stage in the bar or the sidebar). Each hub opens with its summary, *In
+   this stage*, the **Next action** card and **Case readiness** — four rows: *Request definition ·
+   Financial verification · Sanction · Facility release*, each with its facts and sources.
+   - **Request & structure** — *Request definition*, *Proposed total and structure*, *Security offered*,
+     *Counterparty* ("KYC is not a routing precondition in this deployment").
+   - **Evidence & appraisal** — *Documents and spread*, *Rating* (grade of record vs model grade),
+     *Capital and pricing of record* (MEETS_HURDLE / BELOW_HURDLE), *What routing requires*.
+   - **Review & sanction** — the **Decision brief** comes before the memo: *What changed*, *Key risks*,
+     *Deviations*, *Conditions*, the **Routing record** (authority, decision mode, quorum, DoA pack and
+     rule, routed exposure) and the *Memo* links.
+   - **Documentation & release** — **Sanction to draw**: *Sanctioned · Documentation complete ·
+     Security perfection · Release recorded · Available to draw · CP gate · First drawdown* on
+     separate lines. *Talking point:* sanction, documentation complete, release recorded, available
+     to draw and drawn are five different facts, and the screen never merges them.
+   - **Monitoring** — *Obligations*: covenants of record and their tests, MER items, conditions of
+     sanction, collections, rating reviews, early-warning signals.
+4. **Scope is honest.** Sign in as **rm.user** and open Showcase-1's *Documentation & release* stage:
+   the status shows, the details do not — "Details are on …, outside your workspace scope". As
+   **treasury.ops** on a sanctioned deal with no CAD case the next action reads "You hold the
+   authority …; your workspace scope does not include CAD · Documentation".
+5. **Nothing is lost.** Open **All modules ▸**: the module tree is unchanged, and any screen opened
+   from it that belongs to a stage opens inside the case.
+
+*Verified, read-only, by* `node frontend/e2e/case_nav.mjs` (every stage status, pill, readiness row and
+next action against the suite's own re-derivation from the records, per persona), `node frontend/e2e/ui_chains.mjs --nav=case`
+and `node frontend/e2e/case_header.mjs --nav=case,modules`.
+
 ---
 
 ## The 10 client capabilities
