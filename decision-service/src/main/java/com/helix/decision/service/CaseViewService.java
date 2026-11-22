@@ -144,7 +144,7 @@ public class CaseViewService {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r);
         Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}", ref);
         if (!read.ok()) {
-            return gap(src, read, "the application read");
+            return gap(Upstream.ORIGINATION, src, read, "the application read");
         }
         List<String> notStated = new ArrayList<>();
         Map<String, Object> facts = quote(read.body(), notStated, "", "reference", "status", "requestedAmount",
@@ -165,7 +165,7 @@ public class CaseViewService {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/envelope");
         Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
         if (!read.ok()) {
-            return gap(src, read, "the deal envelope read");
+            return gap(Upstream.ORIGINATION, src, read, "the deal envelope read");
         }
         JsonNode env = read.body();
         List<String> notStated = new ArrayList<>();
@@ -195,7 +195,7 @@ public class CaseViewService {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/spread/versions");
         Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/spread/versions", ref);
         if (!read.ok()) {
-            return gap(src, read, "the spread version read");
+            return gap(Upstream.ORIGINATION, src, read, "the spread version read");
         }
         JsonNode rows = read.body();
         if (!rows.isArray()) {
@@ -223,7 +223,7 @@ public class CaseViewService {
     private CaseSection rating(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r);
         if (!read.ok()) {
-            return gap(src, read, "the risk summary read");
+            return gap(Upstream.RISK, src, read, "the risk summary read");
         }
         JsonNode rating = read.body().get("rating");
         if (rating == null || rating.isNull()) {
@@ -244,7 +244,7 @@ public class CaseViewService {
     private CaseSection pricing(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r);
         if (!read.ok()) {
-            return gap(src, read, "the risk summary read");
+            return gap(Upstream.RISK, src, read, "the risk summary read");
         }
         JsonNode pricing = read.body().get("pricing");
         if (pricing == null || pricing.isNull()) {
@@ -393,7 +393,7 @@ public class CaseViewService {
         Read read = upstream.get(Upstream.LIMITS, "/api/limits/by-application/{ref}/release-status", ref);
         if (!read.ok()) {
             // The read answers an empty tree as 200 totalNodes 0 — a 404 here is a gap, not "no tree".
-            return gap(src, read, "the limit release-status read");
+            return gap(Upstream.LIMITS, src, read, "the limit release-status read");
         }
         List<String> notStated = new ArrayList<>();
         Map<String, Object> facts = quote(read.body(), notStated, "", "totalNodes", "releaseRequiredNodes",
@@ -497,7 +497,7 @@ public class CaseViewService {
         String src = src(Upstream.WORKFLOW, "/api/tasks/subject?ref=" + r);
         Read read = upstream.get(Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
         if (!read.ok()) {
-            return gap(src, read, "the work-item subject read");
+            return gap(Upstream.WORKFLOW, src, read, "the work-item subject read");
         }
         JsonNode rows = read.body();
         if (!rows.isArray()) {
@@ -549,10 +549,11 @@ public class CaseViewService {
      * deal answers 200 (an empty list, a null record, a zero-node tree), so a 404 means the upstream does not
      * know the deal, which is a gap, not "none yet".
      */
-    private static CaseSection gap(String src, Read read, String what) {
+    private static CaseSection gap(Upstream u, String src, Read read, String what) {
+        String svc = CaseReadClient.serviceName(u);
         String why = read.notFound()
-                ? what + " answered 404 (" + read.reason() + ")"
-                : what + " failed: " + read.reason();
+                ? svc + " answered " + what + " with " + read.reason()
+                : what + " failed — " + svc + ": " + read.reason();
         return new CaseSection(NOT_STATED, List.of(src), why, null, List.of());
     }
 
