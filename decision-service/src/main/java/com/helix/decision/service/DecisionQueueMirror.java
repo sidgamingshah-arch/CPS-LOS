@@ -197,6 +197,7 @@ public class DecisionQueueMirror {
                         (a, b) -> newer(a, b), LinkedHashMap::new));
         Set<Long> latestIds = latest.values().stream().map(CreditDecision::getId).collect(Collectors.toSet());
         for (CreditDecision d : decisions.findByStatusOrderByCreatedAtDesc("DECIDED")) {
+            if (d.getApplicationReference() == null || d.getId() == null) continue;
             // Stage rows only up to the decision's own time: a row a later re-entry opened is live work. With no
             // recorded decidedAt (a legacy row) that bound is unknown, so no stage row is swept at all.
             boolean sweepStages = latestIds.contains(d.getId()) && d.getDecidedAt() != null;
