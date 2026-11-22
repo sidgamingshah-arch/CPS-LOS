@@ -1337,7 +1337,11 @@ export const srm = {
  * release posture of a deal's limit tree. `releaseRequiredNodes` > 0 only when the tree was built
  * SANCTIONED because the limit pack's release_required_for_utilisation was on; with it off (the
  * default) every node is built ACTIVE and utilisation is not gated by a release. `releasedBy` lists
- * the distinct releasers; the read carries NO release timestamp.
+ * the distinct releasers. limit-service now also returns `releasedAt` (the LATEST node release instant,
+ * NULL when nothing was released — always so on a tree built ACTIVE) and `nodes` (each node's own
+ * releaseRequired / releasedBy / releasedAt as stored); both are optional here, so a read from an older
+ * limit-service — which carries no release time — still types, and a reader must treat an absent key as
+ * NOT STATED, never as "never released".
  */
 export type LimitReleaseStatus = {
   applicationRef: string;
@@ -1348,6 +1352,20 @@ export type LimitReleaseStatus = {
   released: boolean;
   byStatus: Record<string, number>;
   releasedBy: string[];
+  /** ISO-8601 latest node release; null = no node released; absent = not stated by this limit-service. */
+  releasedAt?: string | null;
+  /** Per node, as stored (null where not stored); absent = not stated by this limit-service. */
+  nodes?: LimitReleaseNode[];
+};
+/** One node of the release-status read's `nodes` (LimitService.releaseStatus). */
+export type LimitReleaseNode = {
+  reference: string;
+  level: number;
+  code: string;
+  status: string;
+  releaseRequired: boolean | null;
+  releasedBy: string | null;
+  releasedAt: string | null;
 };
 
 export const limits = {
