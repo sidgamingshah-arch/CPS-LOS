@@ -580,9 +580,11 @@ check("it still states the BOOKED-exposure population",
 check("it carries NO window (the exposure row has no as-of dating)",
       oc1.get("windowOpen") is None and oc1.get("windowClose") is None,
       f"{oc1.get('windowOpen')} / {oc1.get('windowClose')}")
-check("its axes are still ladder-ordered and its excluded buckets are the ORIGINAL two",
+# The book-currency round added a third, always-present excluded bucket: exposures with no governed FX rate
+# into the matrix currency (NO_GOVERNED_FX_RATE). The two grading buckets are unchanged.
+check("its axes are still ladder-ordered and its excluded buckets are the two grading ones plus NO_GOVERNED_FX_RATE",
       oc1["grades"] == LADDER
-      and {b["reason"] for b in oc1["excluded"]} == {"NO_ORIGINATION_GRADE", "OFF_LADDER_GRADE"},
+      and {b["reason"] for b in oc1["excluded"]} == {"NO_ORIGINATION_GRADE", "OFF_LADDER_GRADE", "NO_GOVERNED_FX_RATE"},
       str([b["reason"] for b in oc1["excluded"]]))
 oc2 = matrix()
 check("the booked-book grid is byte-identical across runs (a read never moves the book)",

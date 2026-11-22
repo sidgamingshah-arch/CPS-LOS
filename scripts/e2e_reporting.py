@@ -245,10 +245,26 @@ ad_by_segment = {row[0]: row[1] for row in ad["rows"]}
 check("ad-hoc and MIS produced segments for the same set of keys",
       set(mis_by_segment.keys()) == set(ad_by_segment.keys()),
       f"MIS={set(mis_by_segment.keys())} adhoc={set(ad_by_segment.keys())}")
-for seg, mis_v in mis_by_segment.items():
+# The MIS composition now states bySegment as ONE figure per segment in its reporting currency, converted at
+# limit-service's governed FX, and keeps the per-currency truth in bySegmentCurrency. The ad-hoc ReportEngine's
+# SUM(ead) still adds a segment's exposures in their own currencies, unconverted (the self-service engine has
+# no currency rule yet: an open owner decision, recorded in the PR). So the ad-hoc total reconciles to the MIS
+# per-currency truth summed the same unconverted way, never to the converted figure; and for a segment held
+# in ONE currency the converted figure itself must match too (the conversion of a single currency into itself
+# or at one rate is checked by e2e_book_currency).
+mis_raw_by_segment = {sg: sum((m or {}).values()) for sg, m in (mis.get("bySegmentCurrency") or {}).items()}
+check("MIS states its per-currency truth per segment (bySegmentCurrency)",
+      set(mis_raw_by_segment.keys()) == set(mis_by_segment.keys()),
+      f"bySegmentCurrency keys={set(mis_raw_by_segment.keys())}")
+for seg in mis_by_segment:
     ad_v = ad_by_segment.get(seg, -1)
-    check(f"  segment {seg} totals match  (MIS={mis_v:,.0f} · ad-hoc={ad_v:,.0f})",
-          abs(mis_v - ad_v) < 0.5)
+    raw_v = mis_raw_by_segment.get(seg, -2)
+    check(f"  segment {seg} ad-hoc total = MIS per-currency EAD summed unconverted  (MIS raw={raw_v:,.0f} · ad-hoc={ad_v:,.0f})",
+          abs(raw_v - ad_v) < 0.5)
+    ccys = [c for c, v in ((mis.get("bySegmentCurrency") or {}).get(seg) or {}).items() if v]
+    if len(ccys) == 1 and ccys[0] == mis.get("totalsCurrency"):
+        check(f"  segment {seg} is all {ccys[0]}: the stated figure equals the raw sum",
+              abs((mis_by_segment.get(seg) or 0) - raw_v) < 0.5, f"stated={mis_by_segment.get(seg)}")
 
 
 print("== 6. Filter + sort + limit ==")
