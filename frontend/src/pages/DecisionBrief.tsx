@@ -104,7 +104,7 @@ export function DecisionBrief({ reference, cs }: { reference: string; cs: CaseSt
   const votes = useHubRead<any[]>("votes", reference, version, routed && committee, () => decision.votes(reference));
   const covs = useHubRead<any[]>("cov", reference, version, true, () => decision.covenants(reference));
   const needEnv = !routed || (dec ? !dec.hasRoutingBasis : true);
-  const env = useHubRead<any>("env", reference, version, needEnv && f.decision.s !== "loading", () => origination.envelope(reference));
+  const env = useHubRead<any>("env", reference, version, needEnv && (f.decision.s === "ok" || f.decision.s === "none"), () => origination.envelope(reference));
 
   // ---- 1 request
   const rb = latest?.routingBasis && typeof latest.routingBasis === "object" ? latest.routingBasis : null;
@@ -155,7 +155,8 @@ export function DecisionBrief({ reference, cs }: { reference: string; cs: CaseSt
               <Facts id="brief-request" items={[
                 ["Main-line facilities", routed && rb
                   ? (num(rb.facilityCount) != null ? `${rb.facilityCount} as routed` : <NotStated why="the routing basis states no facility count" />)
-                  : env.loading ? <Reading /> : env.error ? <NotStated why="the deal envelope could not be read" /> : `${envMain} on the envelope (not routed yet)`],
+                  : decErr ? <NotStated why="the credit decision could not be read, so whether the deal is routed is not stated" />
+                  : env.loading || !env.data ? (env.error ? <NotStated why="the deal envelope could not be read" /> : <Reading />) : `${envMain} on the envelope (not routed yet)`],
                 ["Existing", existing ? <FigureText f={existing} /> : <Reading />],
                 ["Proposed", proposed ? <FigureText f={proposed} /> : <Reading />],
                 ...(rb && str(rb.routedOn) ? [["Routed on", <span key="ro">{human(rb.routedOn)}{num(rb.routedExposure) != null && rbCcy ? <> · <span className="num">{fmt.money(rb.routedExposure, rbCcy)}</span></> : null}</span>] as [string, JSX.Element]] : []),

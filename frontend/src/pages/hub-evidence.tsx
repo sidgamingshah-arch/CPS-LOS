@@ -139,6 +139,7 @@ function EvidenceBody({ deal, cs }: { deal: any; cs: StageSummaryProps["cs"] }) 
                     ["RWA", sum?.capital ? (sum.capital.rwa != null && ccy ? <span className="num">{fmt.money(sum.capital.rwa, ccy)}</span> : <NotStated why="the capital row states no RWA" />) : <span className="muted">no capital projection yet</span>],
                     ["Capital required", sum?.capital ? (sum.capital.capitalRequired != null && ccy ? <span className="num">{fmt.money(sum.capital.capitalRequired, ccy)}</span> : <NotStated why="the capital row states no capital required" />) : <span className="muted">—</span>],
                     ...(rawCapital?.capitalPackCode ? [["Capital pack", <span key="cp" className="mono">{rawCapital.capitalPackCode} v{rawCapital.capitalPackVersion ?? "?"}</span>] as [string, JSX.Element]] : []),
+                    ...(typeof rawSummary?.pricing?.capitalCharge === "number" && ccy ? [["Capital charge (pricing)", <span key="cc" className="num">{fmt.money(rawSummary.pricing.capitalCharge, ccy)}</span>] as [string, JSX.Element]] : []),
                     ["RAROC vs hurdle", pricing ? (
                       <span className="row gap-6" data-fact-value="hurdle">
                         <span className="num">{pricing.raroc != null ? fmt.pct(pricing.raroc, 2) : "—"} vs {pricing.hurdleRaroc != null ? fmt.pct(pricing.hurdleRaroc, 2) : "—"}</span>
