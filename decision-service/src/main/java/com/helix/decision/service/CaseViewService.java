@@ -11,13 +11,13 @@ import com.helix.decision.dto.CaseViewDtos.CaseSection;
 import com.helix.decision.dto.CaseViewDtos.CaseView;
 import com.helix.decision.entity.CadCase;
 import com.helix.decision.entity.CollectionsCase;
+import com.helix.decision.entity.Covenant;
 import com.helix.decision.entity.CovenantSchedule;
+import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.entity.CreditProposal;
+import com.helix.decision.entity.Disbursement;
 import com.helix.decision.entity.PerfectionCase;
 import com.helix.decision.entity.ProposalCommentary;
-import com.helix.decision.entity.Covenant;
-import com.helix.decision.entity.CreditDecision;
-import com.helix.decision.entity.Disbursement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -34,6 +34,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Supplier;
 
 import static com.helix.decision.dto.CaseViewDtos.NONE;
@@ -58,7 +62,8 @@ import static com.helix.decision.dto.CaseViewDtos.OK;
  *
  * <p><b>Read-only.</b> No write, no audit event, no X-Actor. Deliberately NOT {@code @Transactional}: the
  * one-connection SQLite pool must not be held across the upstream HTTP calls, so each local read takes and
- * returns the connection on its own.</p>
+ * returns the connection on its own — all of them on the request thread, one after another, while the
+ * independent upstream reads are in flight together on virtual threads.</p>
  */
 @Service
 public class CaseViewService {
@@ -120,41 +125,77 @@ public class CaseViewService {
         String asOf = Instant.now().toString();
         String r = UriUtils.encodePathSegment(ref, StandardCharsets.UTF_8);
 
-        // The application is read ONCE: it serves the deal section and names the counterparty.
-        Read applicationRead = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}", ref);
-        CaseSection deal = section("deal", () -> deal(applicationRead, r));
-        // The envelope is read ONCE: it serves the proposal section and the facility list of the CP gates.
-        Read envelopeRead = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
-        CaseSection proposal = section("proposal", () -> proposal(envelopeRead, r));
-        CaseSection spread = section("spread", () -> spread(ref, r));
-        Read riskRead = upstream.get(Upstream.RISK, "/api/risk/{ref}", ref);
-        CaseSection rating = section("rating", () -> rating(riskRead, r));
-        CaseSection pricing = section("pricing", () -> pricing(riskRead, r));
-        // The decision history is read ONCE and serves the decision section and the covenant comparison.
-        DecisionFacts dec = decisionFacts(ref);
-        CaseSection decision = section("decision", () -> decision(dec, r));
-        CaseSection cadSection = section("cad", () -> cad(ref, r));
-        CaseSection limits = section("limits", () -> limits(ref, r));
-        CaseSection disbursement = section("disbursement", () -> disbursement(ref, r));
-        CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
-        CaseSection merSection = section("mer", () -> mer(ref, r));
-        CaseSection workItems = section("workItems", () -> workItems(ref, r));
-        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7-#15, #20, #21, #23, #25, #26).
-        CaseSection documents = section("documents", () -> documents(ref, r));
-        CaseSection analysis = section("analysis", () -> analysis(ref, r));
-        CaseSection proposalVersions = section("proposals", () -> proposals(ref, r));
-        CaseSection commentarySection = section("commentary", () -> commentary(ref, r));
-        CaseSection pricingExceptions = section("pricingExceptions", () -> pricingExceptions(ref, r));
-        CaseSection scheduleSection = section("schedules", () -> schedules(ref, r));
-        CaseSection collectionsSection = section("collections", () -> collections(ref, r));
-        CaseSection ratingReviews = section("ratingReviews", () -> ratingReviews(ref));
-        CaseSection structure = section("structure", () -> structure(ref, r));
-        CaseSection validity = section("validity", () -> validity(ref));
-        CaseSection scoringApproval = section("scoringApproval", () -> scoringApproval(ref, r));
-        CaseSection perfection = section("perfection", () -> perfection(ref));
-        CaseSection cpGates = section("cpGates", () -> cpGates(envelopeRead, ref, r));
-        CaseSection round = section("round", () -> round(dec, ref, r));
-        CaseSection counterparty = section("counterparty", () -> counterparty(applicationRead, r));
+        // The independent upstream reads are issued TOGETHER (one virtual thread each — the same reads the
+        // navigator used to fan out from the browser), while this thread takes the local reads one at a time.
+        // Each upstream read is made once and shared: the application serves the deal and names the
+        // counterparty; the envelope serves the proposal and the CP gates' facility list; the risk summary
+        // serves rating and pricing. CaseReadClient never throws, so every future resolves to a Read.
+        CaseSection deal, proposal, spread, rating, pricing, limits, workItems, documents, analysis,
+                pricingExceptions, ratingReviews, structure, validity, scoringApproval, cpGates, counterparty;
+        CaseSection decision, cadSection, disbursement, covenantSection, merSection, proposalVersions,
+                commentarySection, scheduleSection, collectionsSection, perfection, round;
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Read> applicationF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}", ref);
+            Future<Read> envelopeF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
+            Future<Read> spreadF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/spread/versions", ref);
+            Future<Read> documentsF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/documents", ref);
+            Future<Read> analysisF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/analysis", ref);
+            Future<Read> structureF = fetch(pool, Upstream.ORIGINATION, "/api/applications/{ref}/structure", ref);
+            Future<Read> riskF = fetch(pool, Upstream.RISK, "/api/risk/{ref}", ref);
+            Future<Read> pricingExF = fetch(pool, Upstream.RISK, "/api/risk/{ref}/pricing/exception", ref);
+            Future<Read> scoringF = fetch(pool, Upstream.RISK, "/api/risk/{ref}/scoring-approval", ref);
+            Future<Read> reviewsF = fetch(pool, Upstream.RISK, "/api/rating-review?reference={ref}", ref);
+            Future<Read> validityF = fetch(pool, Upstream.RISK, "/api/rating-review/validity?reference={ref}", ref);
+            Future<Read> limitsF = fetch(pool, Upstream.LIMITS, "/api/limits/by-application/{ref}/release-status", ref);
+            Future<Read> tasksF = fetch(pool, Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
+
+            // Local reads (this service's own records), meanwhile. The decision history is read ONCE: it serves
+            // the decision section, the covenant comparison and the committee round.
+            DecisionFacts dec = decisionFacts(ref);
+            decision = section("decision", () -> decision(dec, r));
+            cadSection = section("cad", () -> cad(ref, r));
+            disbursement = section("disbursement", () -> disbursement(ref, r));
+            covenantSection = section("covenants", () -> covenants(ref, r, dec));
+            merSection = section("mer", () -> mer(ref, r));
+            proposalVersions = section("proposals", () -> proposals(ref, r));
+            commentarySection = section("commentary", () -> commentary(ref, r));
+            scheduleSection = section("schedules", () -> schedules(ref, r));
+            collectionsSection = section("collections", () -> collections(ref, r));
+            perfection = section("perfection", () -> perfection(ref));
+            round = section("round", () -> round(dec, ref, r));
+
+            Read applicationRead = await(applicationF, Upstream.ORIGINATION);
+            Read envelopeRead = await(envelopeF, Upstream.ORIGINATION);
+            Read riskRead = await(riskF, Upstream.RISK);
+            Read spreadRead = await(spreadF, Upstream.ORIGINATION);
+            Read documentsRead = await(documentsF, Upstream.ORIGINATION);
+            Read analysisRead = await(analysisF, Upstream.ORIGINATION);
+            Read structureRead = await(structureF, Upstream.ORIGINATION);
+            Read pricingExRead = await(pricingExF, Upstream.RISK);
+            Read scoringRead = await(scoringF, Upstream.RISK);
+            Read reviewsRead = await(reviewsF, Upstream.RISK);
+            Read validityRead = await(validityF, Upstream.RISK);
+            Read limitsRead = await(limitsF, Upstream.LIMITS);
+            Read tasksRead = await(tasksF, Upstream.WORKFLOW);
+
+            deal = section("deal", () -> deal(applicationRead, r));
+            proposal = section("proposal", () -> proposal(envelopeRead, r));
+            spread = section("spread", () -> spread(spreadRead, ref, r));
+            rating = section("rating", () -> rating(riskRead, r));
+            pricing = section("pricing", () -> pricing(riskRead, r));
+            limits = section("limits", () -> limits(limitsRead, r));
+            workItems = section("workItems", () -> workItems(tasksRead, ref));
+            documents = section("documents", () -> documents(documentsRead, r));
+            analysis = section("analysis", () -> analysis(analysisRead, r));
+            pricingExceptions = section("pricingExceptions", () -> pricingExceptions(pricingExRead, r));
+            ratingReviews = section("ratingReviews", () -> ratingReviews(reviewsRead, ref));
+            structure = section("structure", () -> structure(structureRead, r));
+            validity = section("validity", () -> validity(validityRead, ref));
+            scoringApproval = section("scoringApproval", () -> scoringApproval(scoringRead, r));
+            // The CP gates need the envelope's facility list; the counterparty needs the application's ref.
+            cpGates = section("cpGates", () -> cpGates(envelopeRead, ref, r));
+            counterparty = section("counterparty", () -> counterparty(applicationRead, r));
+        }
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
         all.put("deal", deal);
@@ -250,9 +291,8 @@ public class CaseViewService {
     }
 
     /** GET /origination/api/applications/{ref}/spread/versions: the latest spread version and its confirmation. */
-    private CaseSection spread(String ref, String r) {
+    private CaseSection spread(Read read, String ref, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/spread/versions");
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/spread/versions", ref);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the spread version read");
         }
@@ -447,9 +487,8 @@ public class CaseViewService {
     }
 
     /** GET /limits/api/limits/by-application/{ref}/release-status: the limit tree's release posture. */
-    private CaseSection limits(String ref, String r) {
+    private CaseSection limits(Read read, String r) {
         String src = src(Upstream.LIMITS, "/api/limits/by-application/" + r + "/release-status");
-        Read read = upstream.get(Upstream.LIMITS, "/api/limits/by-application/{ref}/release-status", ref);
         if (!read.ok()) {
             // The read answers an empty tree as 200 totalNodes 0 — a 404 here is a gap, not "no tree".
             return gap(Upstream.LIMITS, src, read, "the limit release-status read");
@@ -569,9 +608,8 @@ public class CaseViewService {
     }
 
     /** GET /workflow/api/tasks/subject?ref={ref}: the open WorkItems on the deal, with owner and due date. */
-    private CaseSection workItems(String ref, String r) {
+    private CaseSection workItems(Read read, String ref) {
         String src = src(Upstream.WORKFLOW, "/api/tasks/subject?ref=" + qp(ref));
-        Read read = upstream.get(Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
         if (!read.ok()) {
             return gap(Upstream.WORKFLOW, src, read, "the work-item subject read");
         }
@@ -608,9 +646,8 @@ public class CaseViewService {
     }
 
     /** GET /origination/api/applications/{ref}/documents: how many documents, verified, awaiting review. */
-    private CaseSection documents(String ref, String r) {
+    private CaseSection documents(Read read, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/documents");
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/documents", ref);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the document list read");
         }
@@ -631,9 +668,8 @@ public class CaseViewService {
      * GET /origination/api/applications/{ref}/analysis: how many spread periods and lines, and how many lines
      * carry sourceDocument SIMULATED — the cells origination refuses to confirm (409 SIMULATED_SPREAD).
      */
-    private CaseSection analysis(String ref, String r) {
+    private CaseSection analysis(Read read, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/analysis");
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/analysis", ref);
         if (!read.ok()) {
             return gap(Upstream.ORIGINATION, src, read, "the spread analysis read");
         }
@@ -694,9 +730,8 @@ public class CaseViewService {
     }
 
     /** GET /risk/api/risk/{ref}/pricing/exception: the deal's concession requests, and the pending ones. */
-    private CaseSection pricingExceptions(String ref, String r) {
+    private CaseSection pricingExceptions(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r + "/pricing/exception");
-        Read read = upstream.get(Upstream.RISK, "/api/risk/{ref}/pricing/exception", ref);
         if (!read.ok()) {
             return gap(Upstream.RISK, src, read, "the pricing-exception read");
         }
@@ -742,9 +777,8 @@ public class CaseViewService {
     }
 
     /** GET /risk/api/rating-review?reference={ref}: the deal's rating reviews by status. */
-    private CaseSection ratingReviews(String ref) {
+    private CaseSection ratingReviews(Read read, String ref) {
         String src = src(Upstream.RISK, "/api/rating-review?reference=" + qp(ref));
-        Read read = upstream.get(Upstream.RISK, "/api/rating-review?reference={ref}", ref);
         if (!read.ok()) {
             return gap(Upstream.RISK, src, read, "the rating-review read");
         }
@@ -762,9 +796,8 @@ public class CaseViewService {
      * GET /origination/api/applications/{ref}/structure: the specialised deal structure, if one is set. The read
      * answers 404 when none is — a standard deal — so here (and only here) a 404 is NONE, quoting origination.
      */
-    private CaseSection structure(String ref, String r) {
+    private CaseSection structure(Read read, String r) {
         String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/structure");
-        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/structure", ref);
         if (read.notFound()) {
             return new CaseSection(NONE, List.of(src), "origination-service answered the structure read with "
                     + read.reason() + " — no specialised structure is set (a standard deal)", null, List.of());
@@ -790,9 +823,8 @@ public class CaseViewService {
     }
 
     /** GET /risk/api/rating-review/validity?reference={ref}: whether the rating of record is still valid. */
-    private CaseSection validity(String ref) {
+    private CaseSection validity(Read read, String ref) {
         String src = src(Upstream.RISK, "/api/rating-review/validity?reference=" + qp(ref));
-        Read read = upstream.get(Upstream.RISK, "/api/rating-review/validity?reference={ref}", ref);
         if (!read.ok()) {
             return gap(Upstream.RISK, src, read, "the rating-validity read");
         }
@@ -807,9 +839,8 @@ public class CaseViewService {
      * GET /risk/api/risk/{ref}/scoring-approval: whether the rating needs an approver, whose, and where it
      * stands. The read answers 404 while the deal is unrated, so a 404 is NONE, quoting risk-service.
      */
-    private CaseSection scoringApproval(String ref, String r) {
+    private CaseSection scoringApproval(Read read, String r) {
         String src = src(Upstream.RISK, "/api/risk/" + r + "/scoring-approval");
-        Read read = upstream.get(Upstream.RISK, "/api/risk/{ref}/scoring-approval", ref);
         if (read.notFound()) {
             return new CaseSection(NONE, List.of(src), "risk-service answered the scoring-approval read with "
                     + read.reason(), null, List.of());
@@ -983,6 +1014,23 @@ public class CaseViewService {
             notStated.add(field + ": " + unstated + " row(s) of the source read do not state it");
         }
         return yes;
+    }
+
+    /** Issues one upstream read on the pool. */
+    private Future<Read> fetch(ExecutorService pool, Upstream u, String path, String ref) {
+        return pool.submit(() -> upstream.get(u, path, ref));
+    }
+
+    /** The read a future resolved to; an interrupted wait is a FAILED read naming the service, never a throw. */
+    private static Read await(Future<Read> f, Upstream u) {
+        try {
+            return f.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Read("FAILED", null, null, "interrupted while reading " + CaseReadClient.serviceName(u));
+        } catch (ExecutionException e) {
+            return new Read("FAILED", null, null, UpstreamErrors.reason(CaseReadClient.serviceName(u), e.getCause()));
+        }
     }
 
     /** Runs one section; any failure of a LOCAL read becomes that section's NOT_STATED, never the view's 5xx. */
