@@ -645,6 +645,29 @@ st, rep2 = call("POST", "/decision/api/queue-mirror/reconcile", actor="credit.op
 check("a second reconcile closes nothing new (idempotent)",
       st == 200 and rep2.get("rowsClosed") == 0 and rep2.get("stageRowsClosed") == 0, f"{st} {rep2}")
 
+# risk-service's reconcile: a stale rework row of deal D's L2-approved concession closes on behalf of the L2
+# approver; deal C's pre-squatted rating row (§6) is REFUSED again and reported, never silently skipped.
+st, staleP = call("POST", "/workflow/api/tasks", {
+    "subjectType": "PricingException", "subjectRef": refD, "taskType": "PRICING_EXCEPTION_APPROVAL",
+    "queueKey": f"QT_PE_{SUF}", "dedupeKey": f"PE:{pe2['id']}:rework:1"}, actor="rm.user")
+staleP = must(st, staleP, "a stale rework row on an APPROVED concession")
+st, rsD2 = call("GET", f"/risk/api/risk/{refD}")
+st, b = call("POST", "/risk/api/queue-mirror/reconcile")
+check("risk reconcile needs a named actor (403)", st == 403, f"{st} {b}")
+st, rrep = call("POST", "/risk/api/queue-mirror/reconcile", actor="credit.ops")
+rfails = (rrep or {}).get("failures") or []
+check("risk reconcile runs (200) and REPORTS the pre-squatted rating row as REFUSED 403 (every failure is a "
+      "refusal of a foreign-owned row, none an outage)",
+      st == 200 and any(f.get("dedupeKey") == f"RATING:{refC}" and f.get("outcome") == "REFUSED"
+                        and f.get("httpStatus") == 403 for f in rfails)
+      and all(f.get("outcome") == "REFUSED" and str(f.get("dedupeKey", "")).startswith("RATING:") for f in rfails),
+      f"{st} {rrep}")
+check("risk reconcile closed the stale concession row on behalf of the L2 approver",
+      mirror_closed(task(staleP["taskRef"]), RISK_SVC, "credit.committee"), str(brief(task(staleP["taskRef"]))))
+st, rsD3 = call("GET", f"/risk/api/risk/{refD}")
+check("INVARIANT: deal D's rating and pricing of record are byte-identical across the risk reconcile",
+      canon(rsD2) == canon(rsD3), "")
+
 # THE HEADLINE, on whatever book this runs against: no approval-queue member holds an open approval row
 # for a decision that is already DECIDED, and no open STAGE_APPROVAL row belongs to a deal whose latest
 # decision is DECIDED.
