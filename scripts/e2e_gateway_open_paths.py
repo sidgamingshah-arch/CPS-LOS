@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""
+Gateway open paths — e2e (docs/KNOWN-DEFECTS.md, refute minor 11).
+
+The gateway's AuthGlobalFilter lets a short list of paths bypass it. The rule used to be
+`path.contains("/actuator/")`, so ANY path with an `/actuator/` segment was open: under
+HELIX_AUTH_MODE=ENFORCED, `POST /config/api/masters/actuator/bulk` (the master engine's bulk upsert
+for a master type named "actuator") passed token-less with its client X-Actor intact and persisted
+PENDING masters under a forged maker. The open set is now EXACT, matched on the raw path that is
+forwarded: the login, the gateway's own /auth/mode, and a GET / HEAD of `/<route>/actuator/health`
+or `/<route>/actuator/info` — nothing by prefix or fragment, no escaped / parameterised / dot-segment
+form, no write.
+
+The shared stack runs PERMISSIVE (token-less writes pass by design there, so the defect has no extra
+effect in that posture). The defect matters where auth is ENFORCED, so this suite boots a PRIVATE
+gateway — the built gateway-service jar on an OS-assigned free port, HELIX_AUTH_MODE=ENFORCED, the
+HMAC branch (HELIX_SECURITY_MODE unset). It never restarts or reconfigures the shared stack.
+  * /config/** routes to the shared config-service (HELIX_CONFIG_URL, default :8081): the literal
+    defect request is sent to the real master engine, and "persists nothing" is read back from it;
+    login (the token) and a real service's health probe go the same way.
+  * every other route points at a recording STUB upstream on its own free port, so whether a request
+    reached a service, and with which X-Actor, is observed directly.
+
+Proves:
+  1. the private gateway is ENFORCED;
+  2. THE DEFECT: the forged token-less POST /config/api/masters/actuator/bulk is 401 and the config
+     master engine holds nothing under that key (history and pending queue); the same shape against
+     another service, a write to an actuator path itself, and the %2F-escaped form are 401 and never
+     reach the upstream;
+  3. NEAR-MISSES ARE NOT OPEN: with an invalid bearer, a trailing slash, a sub-path, another actuator
+     endpoint, a path parameter, an escaped slash and an /actuator/ segment deeper in the path are all
+     401 (the token is verified), never forwarded;
+  4. a VALID token on an /actuator/-bearing path carries the token's subject, not the forged X-Actor;
+  5. HEALTH STILL WORKS: the gateway's own /actuator/health, a real service's
+     /config/actuator/health (GET and HEAD) and /info through the gateway, and every route's
+     /actuator/health even with an invalid bearer (open: the token is not verified for a probe);
+  6. the rest of the rule is unchanged: login is open, a token-less write elsewhere is 401, the same
+     write with a token carries the subject, a token-less read passes.
+Fails on the old code at 2, 3 and 4.
+"""
+import http.server
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_URL = os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081").rstrip("/")
+GW_JAR = Path(os.environ.get("HELIX_GATEWAY_JAR", str(ROOT / "gateway-service" / "target" / "gateway-service.jar")))
+DEMO_PASSWORD = "Helix@2026"
+NONCE = str(int(time.time() * 1000))
+FORGED = "credit.head"
+PASS, FAIL = 0, 0
+
+# Never through a proxy: every call here is loopback.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _free_port():
+    """An OS-assigned free port (8080-8093 / 8101-8110 / 5173 belong to the stack and its modules)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def hcall(method, url, body=None, headers=None, timeout=30):
+    """(status, text). The URL's path is sent byte-for-byte as written (escapes and ';' included)."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            return r.status, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+
+
+def as_json(txt):
+    try:
+        return json.loads(txt) if txt else None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- recording stub upstream
+SEEN = []           # (method, path, x-actor, authorization) of every request that reached the stub
+SEEN_LOCK = threading.Lock()
+
+
+class Stub(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"     # one request per connection: an unread body can never desync
+
+    def _answer(self, with_body=True):
+        with SEEN_LOCK:
+            SEEN.append((self.command, self.path, self.headers.get("X-Actor"), self.headers.get("Authorization")))
+        payload = json.dumps({"stub": True, "method": self.command, "path": self.path,
+                              "actor": self.headers.get("X-Actor"), "status": "UP"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if with_body:
+            self.wfile.write(payload)
+
+    def do_GET(self):
+        self._answer()
+
+    def do_HEAD(self):
+        self._answer(with_body=False)
+
+    def do_POST(self):
+        self._answer()
+
+    def do_PUT(self):
+        self._answer()
+
+    def do_PATCH(self):
+        self._answer()
+
+    def do_DELETE(self):
+        self._answer()
+
+    def log_message(self, *a):
+        pass
+
+
+def seen_paths(marker):
+    with SEEN_LOCK:
+        return [s for s in SEEN if marker in s[1]]
+
+
+# ---------------------------------------------------------------- preconditions
+st, hb = hcall("GET", CONFIG_URL + "/actuator/health", timeout=10)
+if st != 200:
+    print(f"  ERROR config-service not answering at {CONFIG_URL}/actuator/health (HTTP {st}) — start the stack first")
+    print(f"\ngateway-open-paths e2e: {PASS} passed, 1 failed")
+    sys.exit(1)
+if not GW_JAR.exists():
+    print(f"  ERROR gateway-service jar not present at {GW_JAR} — build the reactor first")
+    print(f"\ngateway-open-paths e2e: {PASS} passed, 1 failed")
+    sys.exit(1)
+
+STUB_PORT = _free_port()
+stub = http.server.ThreadingHTTPServer(("127.0.0.1", STUB_PORT), Stub)
+threading.Thread(target=stub.serve_forever, daemon=True).start()
+STUB = f"http://127.0.0.1:{STUB_PORT}"
+
+GW_PORT = _free_port()
+GWB = f"http://127.0.0.1:{GW_PORT}"
+gw_env = dict(os.environ, SERVER_PORT=str(GW_PORT), HELIX_AUTH_MODE="ENFORCED",
+              CONFIG_SERVICE_URL=CONFIG_URL,
+              COUNTERPARTY_SERVICE_URL=STUB, ORIGINATION_SERVICE_URL=STUB, RISK_SERVICE_URL=STUB,
+              DECISION_SERVICE_URL=STUB, PORTFOLIO_SERVICE_URL=STUB, COPILOT_SERVICE_URL=STUB,
+              LIMIT_SERVICE_URL=STUB, WORKFLOW_SERVICE_URL=STUB, FINEXTRACT_SERVICE_URL=STUB,
+              AICAM_SERVICE_URL=STUB, AUTOSCORING_SERVICE_URL=STUB)
+gw_env.pop("HELIX_SECURITY_MODE", None)      # the HMAC branch, not the oidc/ldap resource server
+gw_env.pop("SPRING_PROFILES_ACTIVE", None)
+gw_proc = None
+KEY = f"gw-open-paths-{NONCE}"
+created_ids = []
+
+
+def master_history(key):
+    s, t = hcall("GET", f"{CONFIG_URL}/api/masters/actuator/{key}/history")
+    rows = as_json(t)
+    return rows if s == 200 and isinstance(rows, list) else []
+
+
+def master_pending(key):
+    s, t = hcall("GET", f"{CONFIG_URL}/api/masters/queue/pending")
+    rows = as_json(t)
+    return [r for r in (rows if s == 200 and isinstance(rows, list) else [])
+            if str(r.get("masterType", "")).upper() == "ACTUATOR" and r.get("recordKey") == key]
+
+
+try:
+    gw_proc = subprocess.Popen(["java", "-jar", str(GW_JAR)], env=gw_env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    up = False
+    for _ in range(120):
+        try:
+            s, _t = hcall("GET", GWB + "/actuator/health", timeout=2)
+            if s == 200:
+                up = True
+                break
+        except Exception:
+            pass
+        if gw_proc.poll() is not None:
+            break
+        time.sleep(1)
+    if not up:
+        print("  ERROR the private gateway never answered /actuator/health")
+        FAIL += 1
+        raise SystemExit
+
+    # ============================================================ 1. posture
+    print("== 1. the private gateway enforces")
+    st, t = hcall("GET", GWB + "/auth/mode")
+    mode = as_json(t) or {}
+    check("GET /auth/mode on the private gateway reports ENFORCED (HMAC branch, securityMode none)",
+          st == 200 and mode.get("enforced") is True and mode.get("mode") == "ENFORCED"
+          and str(mode.get("securityMode", "none")).lower() == "none", f"{st} {t[:200]}")
+
+    # A token, minted through the private gateway (login is open under ENFORCED).
+    st, t = hcall("POST", GWB + "/config/api/auth/login", {"username": "treasury.ops", "password": DEMO_PASSWORD})
+    login = as_json(t) or {}
+    TOKEN = login.get("token")
+    check("login stays open under ENFORCED: a token-less POST /config/api/auth/login mints a token",
+          st == 200 and bool(TOKEN) and login.get("actor") == "treasury.ops", f"{st} {t[:200]}")
+    SUBJECT = login.get("actor") or "treasury.ops"
+
+    # ============================================================ 2. the defect
+    print("== 2. the defect: a token-less write with an /actuator/ segment is NOT open")
+    check("precondition: the master engine holds nothing under the probe key yet",
+          master_history(KEY) == [] and master_pending(KEY) == [], str(master_history(KEY)))
+    st, t = hcall("POST", GWB + "/config/api/masters/actuator/bulk",
+                 [{"recordKey": KEY, "payload": {"note": "forged through an open path"}}],
+                 headers={"X-Actor": FORGED})
+    rows = as_json(t)
+    if st == 200 and isinstance(rows, list):
+        created_ids.extend(r.get("id") for r in rows if isinstance(r, dict) and r.get("id") is not None)
+    check("the forged token-less POST /config/api/masters/actuator/bulk is refused by the gateway (401)",
+          st == 401, f"HTTP {st} {t[:200]}")
+    hist, pend = master_history(KEY), master_pending(KEY)
+    check("...and config-service persisted NOTHING under that key (history and pending queue empty)",
+          hist == [] and pend == [],
+          f"history={[(r.get('status'), r.get('maker') or r.get('createdBy')) for r in hist]} pending={len(pend)}")
+
+    for i, (label, method, path) in enumerate((
+            ("the same shape on another service", "POST", "/risk/api/masters/actuator/bulk"),
+            ("a PUT with an /actuator/ segment", "PUT", "/limits/api/limits/actuator/x"),
+            ("a DELETE with an /actuator/ segment", "DELETE", "/decision/api/actuator/info/x"),
+            ("a write to an actuator path itself", "POST", "/risk/actuator/health"),
+            ("a write to /actuator/info", "POST", "/portfolio/actuator/info"),
+            ("the %2F-escaped form", "POST", "/risk/api%2Factuator%2Fbulk"),
+            ("an escaped segment after /actuator/", "POST", "/risk/actuator/%68ealth"))):
+        marker = f"w{i}-{NONCE}"
+        st, t = hcall(method, f"{GWB}{path}?{marker}", [{"recordKey": KEY}] if method in ("POST", "PUT") else None,
+                     headers={"X-Actor": FORGED})
+        check(f"token-less {method} — {label} — is refused (401/400), never open",
+              st in (400, 401), f"HTTP {st} {t[:160]}")
+        check(f"...and it never reached the upstream ({label})", seen_paths(marker) == [], str(seen_paths(marker)))
+
+    # ============================================================ 3. near-misses are not open
+    print("== 3. only the EXACT probe paths are open: near-misses verify the token")
+    for i, (label, path) in enumerate((
+            ("a trailing slash", "/risk/actuator/health/"),
+            ("a health sub-path", "/risk/actuator/health/db"),
+            ("another actuator endpoint (env)", "/risk/actuator/env"),
+            ("another actuator endpoint (loggers)", "/risk/actuator/loggers"),
+            ("the actuator root", "/risk/actuator"),
+            ("a path parameter", "/risk/actuator/health;x=1"),
+            ("an escaped slash", "/risk/actuator%2Fhealth"),
+            ("an /actuator/ segment deeper in the path", "/risk/api/actuator/health"),
+            ("an escaped 'health'", "/risk/actuator/%68ealth"))):
+        marker = f"nm{i}-{NONCE}"
+        st, t = hcall("GET", f"{GWB}{path}?{marker}", headers={"Authorization": "Bearer not.a.valid.token",
+                                                              "X-Actor": FORGED})
+        check(f"GET {label} with an invalid bearer is 401 (the token is verified: not an open path)",
+              st == 401, f"HTTP {st} {t[:160]}")
+        check(f"...and it never reached the upstream ({label})", seen_paths(marker) == [], str(seen_paths(marker)))
+
+    # ============================================================ 4. a valid token drives the actor
+    print("== 4. a valid token on an /actuator/-bearing path carries the token subject")
+    if TOKEN:
+        marker = f"tok-{NONCE}"
+        st, t = hcall("POST", f"{GWB}/risk/api/masters/actuator/bulk?{marker}", [{"recordKey": KEY}],
+                     headers={"Authorization": "Bearer " + TOKEN, "X-Actor": FORGED})
+        hits = seen_paths(marker)
+        check("the write reaches the service (200 at the stub)", st == 200 and len(hits) == 1, f"HTTP {st} {hits}")
+        check("...under the TOKEN's subject: the forged client X-Actor is replaced, not passed through",
+              len(hits) == 1 and hits[0][2] == SUBJECT, f"forwarded X-Actor={hits[0][2] if hits else None!r}")
+    else:
+        check("a token was minted for the valid-token checks", False, "login failed above")
+
+    # ============================================================ 5. health still works
+    print("== 5. the probes the platform reads still work")
+    st, t = hcall("GET", GWB + "/actuator/health")
+    check("the gateway's own GET /actuator/health is 200 UP", st == 200 and (as_json(t) or {}).get("status") == "UP",
+          f"{st} {t[:160]}")
+    st, t = hcall("GET", GWB + "/config/actuator/health")
+    check("GET /config/actuator/health through the ENFORCED gateway reaches config-service (200 UP)",
+          st == 200 and (as_json(t) or {}).get("status") == "UP", f"{st} {t[:160]}")
+    st, t = hcall("HEAD", GWB + "/config/actuator/health")
+    check("HEAD /config/actuator/health is 200", st == 200, f"{st}")
+    st, t = hcall("GET", GWB + "/config/actuator/info")
+    check("GET /config/actuator/info is 200", st == 200, f"{st} {t[:160]}")
+    st, t = hcall("GET", GWB + "/config/actuator/health", headers={"Authorization": "Bearer not.a.valid.token"})
+    check("a probe carrying an invalid bearer is still answered (open: a probe's token is not verified)",
+          st == 200 and (as_json(t) or {}).get("status") == "UP", f"{st} {t[:160]}")
+    for prefix in ("counterparty", "origination", "risk", "decision", "portfolio", "copilot", "limits",
+                   "workflow"):
+        before = len(seen_paths("/actuator/health"))
+        st, t = hcall("GET", f"{GWB}/{prefix}/actuator/health", headers={"Authorization": "Bearer stale.token.x"})
+        after = seen_paths("/actuator/health")
+        check(f"GET /{prefix}/actuator/health is open (200, forwarded as /actuator/health)",
+              st == 200 and len(after) == before + 1 and after[-1][1] == "/actuator/health",
+              f"HTTP {st} {after[-1:] if after else None}")
+
+    # ============================================================ 6. the rest of the rule
+    print("== 6. the rest of the rule is unchanged")
+    marker = f"plain-{NONCE}"
+    st, t = hcall("POST", f"{GWB}/risk/api/risk/x?{marker}", {"a": 1}, headers={"X-Actor": FORGED})
+    check("a token-less write on an ordinary path is 401", st == 401 and seen_paths(marker) == [], f"HTTP {st}")
+    if TOKEN:
+        marker = f"plaintok-{NONCE}"
+        st, t = hcall("POST", f"{GWB}/risk/api/risk/x?{marker}", {"a": 1},
+                     headers={"Authorization": "Bearer " + TOKEN, "X-Actor": FORGED})
+        hits = seen_paths(marker)
+        check("...the same write with a token passes, carrying the token subject",
+              st == 200 and len(hits) == 1 and hits[0][2] == SUBJECT, f"HTTP {st} {hits}")
+    marker = f"read-{NONCE}"
+    st, t = hcall("GET", f"{GWB}/risk/api/risk/x?{marker}", headers={"X-Actor": "rm.user"})
+    check("a token-less read on an ordinary path still passes under ENFORCED (200)",
+          st == 200 and len(seen_paths(marker)) == 1, f"HTTP {st}")
+    st, t = hcall("GET", GWB + "/actuator/gateway/routes")
+    check("guard: the gateway publishes no route-admin actuator endpoint (/actuator/gateway/routes 404)",
+          st == 404, f"HTTP {st} {t[:120]}")
+
+except SystemExit:
+    pass
+finally:
+    # Never leave a probe PENDING on the shared master engine: an OLD gateway lets the forged bulk
+    # through, and a run against it must not leave the forged record in the queue. Only ids this run
+    # created are touched.
+    try:
+        live = {r.get("id") for r in master_pending(KEY)}
+        for rid in [i for i in created_ids if i in live] + [i for i in live if i not in created_ids]:
+            hcall("POST", f"{CONFIG_URL}/api/masters/records/{rid}/reject?comment=gw-open-paths-probe-cleanup",
+                 headers={"X-Actor": "config.checker"})
+    except Exception as e:
+        print(f"  WARN  probe cleanup failed: {e}")
+    if gw_proc is not None:
+        gw_proc.send_signal(signal.SIGTERM)
+        try:
+            gw_proc.wait(timeout=20)
+        except Exception:
+            gw_proc.kill()
+    stub.shutdown()
+
+print(f"\ngateway-open-paths e2e: {PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)

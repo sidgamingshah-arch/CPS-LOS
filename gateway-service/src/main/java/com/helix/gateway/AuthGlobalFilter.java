@@ -34,8 +34,10 @@ import java.util.Set;
  *       token is rejected with {@code 401}.</li>
  * </ul>
  *
- * <p>Auth endpoints and actuator are always open. The gateway is the single ingress, so
- * service-to-service calls (inside the trust boundary) are unaffected.</p>
+ * <p>A short list of EXACT paths is open: the login, the gateway's own mode endpoint, and a read
+ * ({@code GET} / {@code HEAD}) of a routed service's {@code /actuator/health} or {@code /actuator/info}
+ * — see {@link #isOpen}. Nothing is open by a prefix or a path fragment. The gateway is the single
+ * ingress, so service-to-service calls (inside the trust boundary) are unaffected.</p>
  *
  * <h2>The customer portal ({@value #PORTAL_PREFIX})</h2>
  * <p>An external party answering an RFI never authenticates: the one-time token in the PATH is the
@@ -67,6 +69,19 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     /** RFC 3986 unreserved characters plus '/': all a URL-safe-base64 portal token and its suffix need. */
     private static final java.util.regex.Pattern PORTAL_RAW_PATH =
             java.util.regex.Pattern.compile("[A-Za-z0-9._~/-]+");
+    /** The same character class: an open path is never escaped, parameterised or back-slashed. */
+    private static final java.util.regex.Pattern SAFE_RAW_PATH = PORTAL_RAW_PATH;
+    /** Login: the one write that is open, because it is how a caller gets a token. */
+    static final String LOGIN_PATH = "/config/api/auth/login";
+    /** The gateway's own mode endpoint ({@link GatewayAuthController}). */
+    static final String MODE_PATH = "/auth/mode";
+    /**
+     * The probe reads that are open: one route segment, then exactly {@code /actuator/health} or
+     * {@code /actuator/info} (the only actuator endpoints the services expose). No sub-path, no
+     * trailing slash, no other endpoint.
+     */
+    private static final java.util.regex.Pattern OPEN_PROBE_PATH =
+            java.util.regex.Pattern.compile("/[A-Za-z0-9-]+/actuator/(?:health|info)");
 
     private final String secret;
     private final boolean enforced;
@@ -87,8 +102,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
-        String path = req.getURI().getPath();
-        if (isOpen(path)) {
+        if (isOpen(req.getMethod(), req.getURI().getRawPath(), req.getURI().getPath())) {
             return chain.filter(exchange);
         }
 
@@ -149,20 +163,39 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     }
 
     /**
-     * Only login (no token yet), the gateway's own mode endpoint, and actuator bypass
-     * the filter. {@code /me} and {@code /whoami} deliberately flow THROUGH it so an
-     * invalid token is rejected and a valid one drives the injected {@code X-Actor}.
+     * The paths that bypass this filter, matched EXACTLY on the path that is forwarded:
      *
-     * <p>A path carrying a dot-segment is never open: {@code contains("/actuator/")} alone would
-     * wave {@code /counterparty/actuator/../api/counterparties} through the filter with its client
-     * {@code X-Actor} intact, to be resolved downstream to an endpoint that is not open at all. No
-     * legitimate login, mode or actuator call has a dot-segment, so it falls to the ordinary rules.</p>
+     * <ul>
+     *   <li>{@value #LOGIN_PATH} — login, which has no token yet;</li>
+     *   <li>{@value #MODE_PATH} — the gateway's own mode endpoint (served by the gateway itself, so in
+     *       practice no routed request carries it; listed so the rule states the whole open set);</li>
+     *   <li>{@code GET} / {@code HEAD} of {@code /<route>/actuator/health} or
+     *       {@code /<route>/actuator/info} — the probes the launchers, the compose health checks and the
+     *       suites read. The gateway's OWN {@code /actuator/health} is served by the gateway's actuator,
+     *       not routed, and never reaches this filter.</li>
+     * </ul>
+     *
+     * <p>{@code /me} and {@code /whoami} deliberately flow THROUGH the filter so an invalid token is
+     * rejected and a valid one drives the injected {@code X-Actor}.</p>
+     *
+     * <p>Nothing is open by prefix or fragment. The rule used to open ANY path containing an
+     * {@code /actuator/} segment, so {@code POST /config/api/masters/actuator/bulk} — the master
+     * engine's bulk upsert for a master type named "actuator" — passed an {@code ENFORCED} gateway
+     * token-less with its client {@code X-Actor} intact and persisted PENDING masters under a forged
+     * maker. A write to an actuator path is not open either: only the two reads above are.</p>
+     *
+     * <p>The match is on the RAW path, and only a raw path that is already its own decoded form is
+     * considered: an escape ({@code %2F}, {@code %2e}), a {@code ;} path parameter, a backslash or a
+     * dot-segment makes a path not open, whatever it decodes or normalises to. The path forwarded
+     * downstream is the raw path ({@code StripPrefix} works on it), so what is opened is exactly what
+     * the service receives. No legitimate login, mode or probe path carries any of those.</p>
      */
-    private boolean isOpen(String path) {
-        if (hasDotSegment(path)) return false;
-        return path.equals("/config/api/auth/login")
-                || path.startsWith("/auth/")
-                || path.contains("/actuator/");
+    static boolean isOpen(HttpMethod method, String rawPath, String decodedPath) {
+        if (rawPath == null || decodedPath == null || !rawPath.equals(decodedPath)) return false;
+        if (!SAFE_RAW_PATH.matcher(rawPath).matches() || hasDotSegment(rawPath)) return false;
+        if (rawPath.equals(LOGIN_PATH) || rawPath.equals(MODE_PATH)) return true;
+        return (HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method))
+                && OPEN_PROBE_PATH.matcher(rawPath).matches();
     }
 
     /** True when any segment of the (decoded) path is {@code .} or {@code ..}, ignoring {@code ;} parameters. */
