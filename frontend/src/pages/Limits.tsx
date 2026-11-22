@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { fmt, limits as L } from "../api";
 import { focusTarget, useApp } from "../app-context";
+import { useCaseFrame } from "../case-frame-context";
 import { useCodes } from "../code-values";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
@@ -218,12 +219,16 @@ function BuildFromDeal() {
   const act = useAction();
   const { cpRef } = useCounterparty();
   const { deals, loading } = useDeals();
+  // Inside the case frame the deal is the case (case navigation, docs/CASE-NAV-PLAN.md §6.1, unit U4): no Deal
+  // picker, the case's own deal read-only, with the same eligibility check the picker applied.
+  const frame = useCaseFrame();
+  const { deal: caseDeal } = useDeal();
   const [picked, setPicked] = useState<string | null>(null);
   const eligible = useMemo(() => deals.filter((d) => isSanctionedDeal(d) && (!cpRef || d.counterpartyRef === cpRef)), [deals, cpRef]);
   const items = eligible.map((d) => ({ id: d.reference, label: d.reference, sublabel: d.counterpartyName ?? undefined, meta: String(d.status ?? "").replace(/_/g, " ") }));
   // The active deal is the default when it is eligible here; the human may pick another.
   const activeEligible = ctx.ref && eligible.some((d) => d.reference === ctx.ref) ? ctx.ref : null;
-  const ref = picked ?? activeEligible;
+  const ref = frame ? activeEligible : picked ?? activeEligible;
 
   const build = () => {
     if (!ref) return;
@@ -238,6 +243,39 @@ function BuildFromDeal() {
       onDone: (t: any) => { if (t?.cif) ctx.setCounterparty(t.cif); },
     });
   };
+
+  if (frame) {
+    const caseRef = frame.ref;
+    const row = deals.find((d) => d.reference === caseRef) ?? (caseDeal?.reference === caseRef ? caseDeal : null);
+    const status = row?.status ? String(row.status).replace(/_/g, " ") : null;
+    const rel = frame.state?.ref === caseRef ? frame.state.facts.release : null;
+    return (
+      <Card title="Build a limit tree from this case" sub={`Builds only from ${SANCTIONED_LABEL}.`}>
+        <div className="stack" data-build-from-case={caseRef}>
+          {act.refusal && <RefusalNotice message={act.refusal} />}
+          <div className="small">
+            Builds the limit tree from <span className="ref">{caseRef}</span> (this case)
+            {row?.counterpartyName ? <> · {row.counterpartyName}</> : null}
+            {status ? <> · deal status (origination) {status}</> : null}.
+          </div>
+          {!ref && (loading && !row
+            ? <div className="small muted">Reading the deal&apos;s status…</div>
+            : <Notice kind="info">
+              {caseRef} {status ? <>reads {status}</> : <>states no status</>}: a limit tree is built only from an approved deal.{" "}
+              <NavLink to="stage-review">Review &amp; sanction</NavLink> shows where its decision stands.
+            </Notice>)}
+          {rel?.s === "ok" && rel.v.totalNodes > 0 && (
+            <div className="small muted">
+              limit-service already holds a tree of {rel.v.totalNodes} node{rel.v.totalNodes === 1 ? "" : "s"} for {caseRef}; a deal&apos;s tree is built once (a second build is refused).
+            </div>
+          )}
+          <div className="row">
+            <Button kind="ghost" onClick={build} disabled={!ref} busy={act.busy}>Build tree</Button>
+          </div>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <Card title="Build a limit tree from a deal" sub={`Lists ${SANCTIONED_LABEL}${cpRef ? ` of ${cpRef}` : ""}.`}>

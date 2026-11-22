@@ -2,11 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { cad, fmt, mer, printing } from "../api";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
+import { useCaseFrame } from "../case-frame-context";
+import { isSanctioned } from "../case-rules";
+import type { CaseStateResult } from "../case-state";
 import { isSanctionedDeal, SANCTIONED_LABEL } from "../screens";
 import {
   AsyncState, Button, Card, classifyRefusal, DataTable, DeterministicBadge, EmptyState, GateButton, HumanBadge, NavLink, Notice,
   PageHeader, RefusalNotice, RequireDeal, StatusChip, SubjectLink, DealInboxTabs, useAction, useAiCapability, useAsync,
-  useDeal, useDeals, useFocus, type AskSpec, type Tone,
+  useDeal, useDeals, useFocus, type AskField, type AskSpec, type Tone,
 } from "../ui";
 import { CAD_DOC_CAP, CadDocAiOff, DocVerificationHistory, VerifyDocModal } from "./CadDocVerification";
 import { ReleaseStatusBlock, releaseGatesUtilisation, releaseMeaning, releasePosture, useReleaseStatus } from "./LimitReleaseStatus";
@@ -17,10 +20,16 @@ import { cadCompleteConsequence, limitReleaseConsequence } from "./gate-conseque
  * shows that deal's CAD case (auto-selected when it has one) with Tabs "This deal | CAD inbox".
  * Comply / waive / deviation per item with the server's two-level SoD, complete, then the
  * limit-release trigger with explicit human attestations. Nothing here is pre-filled for the human.
+ *
+ * Inside the case frame (case navigation, docs/CASE-NAV-PLAN.md §6.1, unit U4) the deal IS the case: "+ Open
+ * case" asks no Deal and names the case's deal instead, and is held (GateButton) while the case state STATES
+ * that the credit decision of record does not sanction it. An unknown decision (reading / failed) leaves it
+ * allowed — the browser never guesses a refusal. Outside a frame the page is exactly as before.
  */
 export default function Cad() {
   const ctx = useApp();
-  const { ref } = useDeal();
+  const { ref, deal } = useDeal();
+  const frame = useCaseFrame();
   const { deals } = useDeals();
   const { run, busy } = useAction();
   const inbox = useAsync(() => cad.inbox(), []);
@@ -45,28 +54,40 @@ export default function Cad() {
   }, [pendingFocus, inbox.data, cases, ref, ctx]);
 
   const sanctioned = useMemo(() => deals.filter(isSanctionedDeal), [deals]);
+  // Framed: the case's own deal, never re-asked (contract §2.2); its counterparty name comes from the deal row.
+  const caseRef = frame ? frame.ref : null;
+  const caseCp: string | null = !caseRef ? null
+    : deal?.reference === caseRef ? (deal?.counterpartyName ?? null) : (frame?.state?.deal?.counterpartyName ?? null);
   const openCase = (defaultRef?: string) => {
-    const spec: AskSpec = {
-      title: "Open a CAD case",
-      body: "Opens the post-approval documentation checklist from the CHECKLIST_MASTER for one approved deal.",
-      confirmLabel: "Open case",
-      fields: [
-        {
-          name: "deal", label: "Deal", kind: "select", required: true,
-          initial: defaultRef && sanctioned.some((d) => d.reference === defaultRef) ? defaultRef : "",
-          options: sanctioned.map((d) => ({ code: d.reference, label: `${d.reference} · ${d.counterpartyName ?? "—"} · ${d.status}` })),
-          hint: sanctioned.length === 0 ? "No approved deals yet — a CAD case opens only on an approved deal." : undefined,
-        },
-        {
-          name: "cpType", label: "Case type", kind: "select", required: true,
-          options: [{ code: "NEW", label: "New sanction" }, { code: "RENEWAL", label: "Renewal" }, { code: "AMENDMENT", label: "Amendment" }],
-        },
-      ],
+    const cpTypeField: AskField = {
+      name: "cpType", label: "Case type", kind: "select", required: true,
+      options: [{ code: "NEW", label: "New sanction" }, { code: "RENEWAL", label: "Renewal" }, { code: "AMENDMENT", label: "Amendment" }],
     };
+    const spec: AskSpec = caseRef
+      ? {
+        title: "Open a CAD case",
+        body: `Opens a CAD case for ${caseRef} · ${caseCp ?? "counterparty not stated"}: the post-approval documentation checklist from the CHECKLIST_MASTER.`,
+        confirmLabel: "Open case",
+        fields: [cpTypeField],
+      }
+      : {
+        title: "Open a CAD case",
+        body: "Opens the post-approval documentation checklist from the CHECKLIST_MASTER for one approved deal.",
+        confirmLabel: "Open case",
+        fields: [
+          {
+            name: "deal", label: "Deal", kind: "select", required: true,
+            initial: defaultRef && sanctioned.some((d) => d.reference === defaultRef) ? defaultRef : "",
+            options: sanctioned.map((d) => ({ code: d.reference, label: `${d.reference} · ${d.counterpartyName ?? "—"} · ${d.status}` })),
+            hint: sanctioned.length === 0 ? "No approved deals yet — a CAD case opens only on an approved deal." : undefined,
+          },
+          cpTypeField,
+        ],
+      };
     return run(async (input) => {
-      const dealRef = String(input?.deal ?? "");
-      const d = sanctioned.find((x) => x.reference === dealRef);
-      return cad.initiate({ applicationRef: dealRef, counterpartyName: d?.counterpartyName, cpType: String(input?.cpType ?? "") }, ctx.actor);
+      const dealRef = caseRef ?? String(input?.deal ?? "");
+      const name = caseRef ? (caseCp ?? undefined) : sanctioned.find((x) => x.reference === dealRef)?.counterpartyName;
+      return cad.initiate({ applicationRef: dealRef, counterpartyName: name, cpType: String(input?.cpType ?? "") }, ctx.actor);
     }, {
       confirm: spec,
       success: (r: any) => `CAD case opened for ${r?.cadCase?.applicationRef ?? "the deal"}`,
@@ -84,7 +105,9 @@ export default function Cad() {
     <div className="grid">
       <PageHeader lanes={["ai", "human", "det"]} aiCapability={CAD_DOC_CAP} context="deal"
         dealFilter={isSanctionedDeal} dealFilterLabel={SANCTIONED_LABEL}
-        actions={<Button busy={busy} onClick={() => openCase(ref)}>+ Open case</Button>} />
+        actions={frame
+          ? <OpenCaseGate frameRef={frame.ref} cs={frame.state} busy={busy} onClick={() => openCase(ref)} />
+          : <Button busy={busy} onClick={() => openCase(ref)}>+ Open case</Button>} />
       <DealInboxTabs inboxKey="inbox" active={tab} onChange={setTab} count={inbox.data ? openCases.length : null} />
       {focusMissing && <Notice kind="warn">Record {focusMissing} not found.</Notice>}
       {tab === "inbox" ? (
@@ -118,7 +141,9 @@ export default function Cad() {
                     <Card>
                       <EmptyState glyph="◰" title={`No CAD case for ${dealRef}`}
                         sub="Open the post-approval documentation checklist for this deal."
-                        action={<Button kind="ghost" busy={busy} onClick={() => openCase(dealRef)}>+ Open case</Button>} />
+                        action={frame
+                          ? <OpenCaseGate frameRef={frame.ref} cs={frame.state} kind="ghost" busy={busy} onClick={() => openCase(dealRef)} />
+                          : <Button kind="ghost" busy={busy} onClick={() => openCase(dealRef)}>+ Open case</Button>} />
                     </Card>
                   );
                 }
@@ -148,6 +173,29 @@ export default function Cad() {
       )}
     </div>
   );
+}
+
+/**
+ * "+ Open case" inside the case frame. Held only when the case state STATES that the credit decision of
+ * record does not sanction the deal (none routed, pending, referred back or declined); a decision still being
+ * read, or whose read failed, leaves it allowed — the server answers, the browser does not guess.
+ * CadService.initiate itself checks only a named actor; the sanction is enforced at limit release
+ * (CadService.limitRelease: "limits are released for disbursement only under an APPROVED sanction"), so the
+ * reason says where it is enforced. Module navigation keeps its deal picker, which lists approved deals only.
+ */
+function OpenCaseGate({ frameRef, cs, kind, busy, onClick }: {
+  frameRef: string; cs: CaseStateResult | null; kind?: "ghost"; busy: boolean; onClick: () => void;
+}) {
+  const f = cs && cs.ref === frameRef ? cs.facts.decision : null;
+  const word = (v: string | null | undefined) => String(v ?? "").replace(/_/g, " ").trim();
+  const stated = f?.s === "none" ? "no credit decision is routed yet"
+    : f?.s === "ok" && !isSanctioned(f.v)
+      ? `its credit decision of record #${f.v.id ?? "—"} reads ${word(f.v.status) || "not stated"}${f.v.outcome ? ` · ${word(f.v.outcome)}` : ""}`
+      : null;
+  const reason = stated
+    ? `A CAD case opens only on an approved deal (the server checks the sanction at limit release): ${frameRef} is not sanctioned — ${stated}.`
+    : null;
+  return <GateButton kind={kind} allowed={!reason} reason={reason} busy={busy} onClick={onClick}>+ Open case</GateButton>;
 }
 
 const OPEN_STATUSES = ["CHECKLIST", "IN_PROGRESS", "DEVIATION"];
