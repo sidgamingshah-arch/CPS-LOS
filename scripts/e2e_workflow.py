@@ -963,5 +963,92 @@ check("...the instance is still WITHDRAWN at KYC_CDD, KYC_CDD not completed, and
       f"{[t.get('kind') for t in lv2['transitions']]}")
 
 
+print("== 14. ONE principal kind platform-wide: a DECLARED principalKind decides the workflow actorType ==")
+# workflow-service's ActorTypeResolver kept its own copy of the name heuristics (system.* / engine.* ->
+# SYSTEM, the AI_AGENT role -> AI, else HUMAN) while helix-common's ActorDirectory.principalKind also reads
+# the ACTOR_ROLE record's DECLARED payload.principalKind. The two disagreed for an identity whose declared
+# kind contradicts its name. The resolver now delegates to PrincipalKind, so both identities below are
+# classified here exactly as every other service classifies them. On the old resolver both were HUMAN —
+# with no role, refused WORKFLOW_ADVANCE (403) — so every assertion in this block fails on the old code.
+import urllib.parse as _up
+SVC_DECL = f"recon.feed.wf{SUF}"          # a human-looking name, DECLARED a SERVICE integration
+AI_DECL = f"triage.assist.wf{SUF}"        # DECLARED an AI agent, holding NO AI_AGENT role
+for _key, _payload in ((SVC_DECL, {"displayName": f"Recon feed {SUF}", "roles": [], "principalKind": "SERVICE"}),
+                       (AI_DECL, {"displayName": f"Triage assistant {SUF}", "roles": [],
+                                  "principalKind": "AI_AGENT"})):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+                   {"recordKey": _key, "payload": _payload}, actor="config.admin")
+    rec = must(st, rec, f"submit the declared-kind ACTOR_ROLE record {_key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve the declared-kind ACTOR_ROLE record {_key}")
+must(*call("POST", "/workflow/api/governance/rbac/cache/invalidate"), "invalidate the workflow ACTOR_ROLE cache")
+
+
+def _wf_kind(actor):
+    s, b = call("GET", f"/workflow/api/governance/rbac/principal?actor={_up.quote(actor)}")
+    return s, (b or {})
+
+
+st, k = _wf_kind(SVC_DECL)
+check("non-vacuity: helix-common reads the declared SERVICE identity as SERVICE (the name rule alone would say"
+      " nothing) and it holds no role at all",
+      st == 200 and k.get("principalKind") == "SERVICE" and k.get("rule") == "ACTOR_ROLE directory"
+      and (k.get("roles") or []) == [], f"{st} {k}")
+st, k = _wf_kind(AI_DECL)
+check("non-vacuity: the declared AI_AGENT identity is AI_AGENT although it holds no AI_AGENT role",
+      st == 200 and k.get("principalKind") == "AI_AGENT" and "AI_AGENT" not in (k.get("roles") or []), f"{st} {k}")
+
+KREF = f"WF-KIND-{SUF}"
+materialise(KREF)
+st, adv = call("POST", f"/workflow/api/workflow/instances/{KREF}/advance",
+               {"stageKey": "INTAKE", "note": "feed intake"}, actor=SVC_DECL)
+check("the declared SERVICE identity advances the ORDINARY INTAKE stage as a SYSTEM principal (old resolver:"
+      " HUMAN with no role -> 403 WORKFLOW_ADVANCE)", st == 200, f"{st} {adv}")
+kin = stage_of(KREF, "INTAKE")
+check("...the stage row records SYSTEM and names the declared principal",
+      kin["status"] == "COMPLETE" and kin.get("completedByType") == "SYSTEM" and kin.get("completedBy") == SVC_DECL,
+      f"{kin.get('status')} {kin.get('completedByType')} {kin.get('completedBy')}")
+kadv = [t for t in transitions_of(KREF, "ADVANCED") if t.get("actor") == SVC_DECL]
+kev = [e for e in wf_audit(KREF) if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"]
+check("...the transition row and the audit stamp agree: SYSTEM, the principal carried on the engine stamp's detail",
+      len(kadv) == 1 and kadv[0].get("actorType") == "SYSTEM"
+      and len(kev) == 1 and kev[0]["actorType"] == "SYSTEM" and kev[0]["detail"].get("principal") == SVC_DECL,
+      str(([(t.get("actor"), t.get("actorType")) for t in kadv],
+           [(e.get("actor"), e.get("actorType"), e.get("detail")) for e in kev])))
+st, err = call("POST", f"/workflow/api/workflow/instances/{KREF}/advance",
+               {"stageKey": "KYC_CDD", "actorType": "HUMAN", "note": "claims to be a person"}, actor=SVC_DECL)
+check("the declared SERVICE identity may not CLAIM HUMAN in the body (403, naming its SERVICE kind)",
+      st == 403 and "SERVICE" in str(err), f"{st} {err}")
+kgated = next(s for s in must(*call("GET", f"/workflow/api/workflow/instances/{KREF}"),
+                              "view the declared-kind instance")["stages"] if s.get("humanGate"))
+st, err = call("POST", f"/workflow/api/workflow/instances/{KREF}/advance",
+               {"stageKey": kgated["stageKey"], "note": "feed tries the gate"}, actor=SVC_DECL)
+check(f"...and, being non-human, it still cannot satisfy the humanGate stage {kgated['stageKey']} (403)",
+      st == 403, f"{st} {err}")
+
+K2REF = f"WF-KINDAI-{SUF}"
+materialise(K2REF)
+st, adv = call("POST", f"/workflow/api/workflow/instances/{K2REF}/advance",
+               {"stageKey": "INTAKE", "note": "assistant intake"}, actor=AI_DECL)
+check("the declared AI_AGENT identity advances INTAKE (old resolver: HUMAN with no role -> 403)",
+      st == 200, f"{st} {adv}")
+k2 = stage_of(K2REF, "INTAKE")
+k2ev = [e for e in wf_audit(K2REF) if e["eventType"] == "WORKFLOW_STAGE_ADVANCED"]
+check("...recorded AI on the stage row and the audit trail, with the narrower aiAgentPrincipal claim",
+      k2.get("completedByType") == "AI" and k2.get("completedBy") == AI_DECL
+      and len(k2ev) == 1 and k2ev[0]["actorType"] == "AI" and k2ev[0]["actor"] == AI_DECL
+      and k2ev[0]["detail"].get("aiAgentPrincipal") is True and k2ev[0]["detail"].get("observedModelCall") is False,
+      str((k2.get("completedByType"), k2.get("completedBy"), [(e.get("actorType"), e.get("detail")) for e in k2ev])))
+k2gated = next(s for s in must(*call("GET", f"/workflow/api/workflow/instances/{K2REF}"),
+                               "view the declared-AI instance")["stages"] if s.get("humanGate"))
+st, err = call("POST", f"/workflow/api/workflow/instances/{K2REF}/advance",
+               {"stageKey": k2gated["stageKey"], "note": "assistant tries the gate"}, actor=AI_DECL)
+check("...and a declared AI agent cannot satisfy a humanGate stage either (403)", st == 403, f"{st} {err}")
+# The unchanged arms: a plain named human and a name-rule system principal resolve exactly as before.
+st, k = _wf_kind("rm.user")
+check("unchanged: rm.user (no declared kind) is still HUMAN", st == 200 and k.get("principalKind") == "HUMAN",
+      f"{st} {k}")
+
+
 print(f"\n== workflow engine e2e: {PASS} passed, {FAIL} failed ==")
 sys.exit(0 if FAIL == 0 else 1)
