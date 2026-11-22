@@ -426,7 +426,10 @@ function classifyCadDoc(t: WorkItemRow, place: TaskPlace, viewer: Viewer, cadVie
       stance: `Blocked: waiver #${d.id} awaits its level-${level} decision`,
       blockedBy: { code: "409", text: `Waiver #${d.id} awaiting level ${level}${v.pendingDeviations.length > 1 ? ` (+${v.pendingDeviations.length - 1} more)` : ""} — CAD complete refuses (409 "mandatory item(s) not complied/waived") until it is decided` } };
   }
-  return { ...base(holdsMaker), blockedBy: { text: `${plural(unresolved, "mandatory item")} unresolved (${of}) — CAD complete refuses until every one is complied or waived` } };
+  const waiver = v.pendingDeviations.length
+    ? `; waiver #${v.pendingDeviations[0].id} awaits its level-${v.pendingDeviations[0].status === "PENDING_L2" ? 2 : 1} decision${v.pendingDeviations.length > 1 ? ` (+${v.pendingDeviations.length - 1} more)` : ""}`
+    : "";
+  return { ...base(holdsMaker), blockedBy: { text: `${plural(unresolved, "mandatory item")} unresolved (${of})${waiver} — CAD complete refuses until every one is complied or waived` } };
 }
 
 function classifyCadDeviation(t: WorkItemRow, place: TaskPlace, viewer: Viewer, maker: string | null, cadView?: CadViewRead): TaskClass {
@@ -535,9 +538,11 @@ export type CaseWorked = { ref: string; counterpartyName: string | null; status:
 
 /**
  * The distinct deals among my open DOMAIN items (engine stage items excluded: their stage does not follow the
- * deal), then the live deals of counterparties I own as RM — at most `limit` (plan §9 item 4).
+ * deal), then the live deals of counterparties I own as RM — at most `limit` (plan §9 item 4). With
+ * `dealsKnown` (the deal list was read), an item whose subject is not on the deal list is not a case and is
+ * left out; without it, every named deal is kept (nothing is dropped on a failed read).
  */
-export function casesIWork(items: WorkItemRow[], deals: DealLite[], myCounterpartyRefs: ReadonlySet<string>, limit = 12): CaseWorked[] {
+export function casesIWork(items: WorkItemRow[], deals: DealLite[], myCounterpartyRefs: ReadonlySet<string>, limit = 12, dealsKnown = true): CaseWorked[] {
   const byRef = new Map(deals.map((d) => [d.reference, d]));
   const out = new Map<string, CaseWorked>();
   for (const t of items) {
@@ -545,6 +550,7 @@ export function casesIWork(items: WorkItemRow[], deals: DealLite[], myCounterpar
     const ref = dealRefOf(t);
     if (!ref) continue;
     const d = byRef.get(ref);
+    if (!d && dealsKnown) continue;
     const cur = out.get(ref);
     if (cur) { cur.items++; continue; }
     out.set(ref, { ref, counterpartyName: d?.counterpartyName ?? str(t.payload.counterpartyName), status: d?.status ?? null,

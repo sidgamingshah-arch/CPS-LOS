@@ -257,7 +257,7 @@ export default function RoleDashboard() {
     reference: String(d?.reference), counterpartyRef: d?.counterpartyRef ?? null, counterpartyName: d?.counterpartyName ?? null,
     status: d?.status ?? null, updatedAt: d?.updatedAt ?? null,
   })), [dealStore.deals]);
-  const worked = casesIWork(selfItems, dealLites, myCpRefs);
+  const worked = casesIWork(selfItems, dealLites, myCpRefs, 12, dealsRead);
   const returns = sortQueue(rows.filter((r) => isReturn(r.item)));
 
   return (
@@ -854,7 +854,7 @@ function EnginePanel({ items, dealsByRef, dealsRead, nowMs }: { items: WorkItemR
       <DataTable minimal id="home-engine-summary" rows={summary} rowKey={(g) => g.key} columns={[
         { key: "key", header: "Engine stage", render: (g) => <span>{String(g.rows[0]?.t.payload.stageLabel ?? humanize(g.key))}<br /><span className="small muted ref">{g.key}</span></span>, value: (g) => g.key },
         { key: "case", header: "Case stage", render: (g) => <StageChip stage={ENGINE_STAGE_TO_CASE[g.key] ?? null} title="ENGINE_STAGE_TO_CASE (the seeded WORKFLOW_DEFINITION's stage keys)" />, value: (g) => ENGINE_STAGE_TO_CASE[g.key] ?? "" },
-        { key: "n", header: "Items", align: "right", value: (g) => g.rows.length },
+        { key: "n", header: "Items", align: "right", render: (g) => g.rows.length, value: (g) => g.rows.length },
         { key: "stale", header: "STALE", align: "right", render: (g) => { const n = g.rows.filter((r) => r.stale).length; return n ? <StatusChip status="STALE" label={`${n} STALE`} /> : <span className="muted">0</span>; }, value: (g) => g.rows.filter((r) => r.stale).length },
         { key: "oldest", header: "Oldest", render: (g) => { const o = g.rows[0]; return o ? <span><TaskSubject t={o.t} /><br /><span className="small muted">{ageText(o.t.createdAt, nowMs)}</span></span> : <span className="muted">—</span>; }, value: (g) => g.rows[0]?.t.createdAt ?? "" },
       ]} />
