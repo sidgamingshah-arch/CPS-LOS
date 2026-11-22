@@ -13,6 +13,7 @@ import com.helix.decision.entity.CadCase;
 import com.helix.decision.entity.CollectionsCase;
 import com.helix.decision.entity.CovenantSchedule;
 import com.helix.decision.entity.CreditProposal;
+import com.helix.decision.entity.PerfectionCase;
 import com.helix.decision.entity.ProposalCommentary;
 import com.helix.decision.entity.Covenant;
 import com.helix.decision.entity.CreditDecision;
@@ -87,13 +88,14 @@ public class CaseViewService {
     private final CommentaryService commentary;
     private final CovenantWorkflowService schedules;
     private final CollectionsService collections;
+    private final PerfectionService perfections;
     private final ObjectMapper json;
 
     public CaseViewService(CaseReadClient upstream, DecisionService decisions, CadService cad,
                            DisbursementService disbursements, CovenantService covenants, MerService mer,
                            CreditProposalService proposals, CommentaryService commentary,
                            CovenantWorkflowService schedules, CollectionsService collections,
-                           ObjectMapper json) {
+                           PerfectionService perfections, ObjectMapper json) {
         this.upstream = upstream;
         this.decisions = decisions;
         this.cad = cad;
@@ -104,6 +106,7 @@ public class CaseViewService {
         this.commentary = commentary;
         this.schedules = schedules;
         this.collections = collections;
+        this.perfections = perfections;
         this.json = json;
     }
 
@@ -130,7 +133,7 @@ public class CaseViewService {
         CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
         CaseSection merSection = section("mer", () -> mer(ref, r));
         CaseSection workItems = section("workItems", () -> workItems(ref, r));
-        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #9-#13, #23, #25, #26).
+        // The remaining case-state facts (CASE-NAV-PLAN §5.2 #4, #7, #9-#13, #15, #20, #23, #25, #26).
         CaseSection documents = section("documents", () -> documents(ref, r));
         CaseSection analysis = section("analysis", () -> analysis(ref, r));
         CaseSection proposalVersions = section("proposals", () -> proposals(ref, r));
@@ -139,6 +142,10 @@ public class CaseViewService {
         CaseSection scheduleSection = section("schedules", () -> schedules(ref, r));
         CaseSection collectionsSection = section("collections", () -> collections(ref, r));
         CaseSection ratingReviews = section("ratingReviews", () -> ratingReviews(ref));
+        CaseSection structure = section("structure", () -> structure(ref, r));
+        CaseSection validity = section("validity", () -> validity(ref));
+        CaseSection scoringApproval = section("scoringApproval", () -> scoringApproval(ref, r));
+        CaseSection perfection = section("perfection", () -> perfection(ref));
 
         Map<String, CaseSection> all = new LinkedHashMap<>();
         all.put("deal", deal);
@@ -161,6 +168,10 @@ public class CaseViewService {
         all.put("schedules", scheduleSection);
         all.put("collections", collectionsSection);
         all.put("ratingReviews", ratingReviews);
+        all.put("structure", structure);
+        all.put("validity", validity);
+        all.put("scoringApproval", scoringApproval);
+        all.put("perfection", perfection);
         List<String> notStatedSections = all.entrySet().stream()
                 .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
 
@@ -171,7 +182,8 @@ public class CaseViewService {
                         + "its section NOT_STATED with the reason — never 0 / false.",
                 deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
                 covenantSection, merSection, workItems, documents, analysis, proposalVersions, commentarySection,
-                pricingExceptions, scheduleSection, collectionsSection, ratingReviews, notStatedSections);
+                pricingExceptions, scheduleSection, collectionsSection, ratingReviews, structure, validity,
+                scoringApproval, perfection, notStatedSections);
     }
 
     // ------------------------------------------------------------------------------------------ sections
@@ -734,6 +746,81 @@ public class CaseViewService {
         facts.put("total", rows.size());
         facts.put("byStatus", countBy(rows, "status"));
         return new CaseSection(OK, List.of(src), null, facts, List.of());
+    }
+
+    /**
+     * GET /origination/api/applications/{ref}/structure: the specialised deal structure, if one is set. The read
+     * answers 404 when none is — a standard deal — so here (and only here) a 404 is NONE, quoting origination.
+     */
+    private CaseSection structure(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/structure");
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/structure", ref);
+        if (read.notFound()) {
+            return new CaseSection(NONE, List.of(src), "origination-service answered the structure read with "
+                    + read.reason() + " — no specialised structure is set (a standard deal)", null, List.of());
+        }
+        if (!read.ok()) {
+            return gap(Upstream.ORIGINATION, src, read, "the structure read");
+        }
+        JsonNode v = read.body();
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(v.path("structure"), notStated, "structure.", "structureType", "islamic");
+        facts.putAll(quote(v, notStated, "", "valid"));
+        JsonNode findings = v.get("findings");
+        JsonNode participants = v.get("participants");
+        facts.put("findingCount", findings != null && findings.isArray() ? findings.size() : null);
+        facts.put("participantCount", participants != null && participants.isArray() ? participants.size() : null);
+        if (findings == null || !findings.isArray()) {
+            notStated.add("findingCount: the structure read returned no findings list");
+        }
+        if (participants == null || !participants.isArray()) {
+            notStated.add("participantCount: the structure read returned no participants list");
+        }
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /risk/api/rating-review/validity?reference={ref}: whether the rating of record is still valid. */
+    private CaseSection validity(String ref) {
+        String src = src(Upstream.RISK, "/api/rating-review/validity?reference=" + qp(ref));
+        Read read = upstream.get(Upstream.RISK, "/api/rating-review/validity?reference={ref}", ref);
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the rating-validity read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "configured", "ratingId", "confirmed", "grade",
+                "dueDate", "daysToExpiry", "expired", "rung", "reviewItemId", "reviewStatus", "policyKey",
+                "policyVersion", "note");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /**
+     * GET /risk/api/risk/{ref}/scoring-approval: whether the rating needs an approver, whose, and where it
+     * stands. The read answers 404 while the deal is unrated, so a 404 is NONE, quoting risk-service.
+     */
+    private CaseSection scoringApproval(String ref, String r) {
+        String src = src(Upstream.RISK, "/api/risk/" + r + "/scoring-approval");
+        Read read = upstream.get(Upstream.RISK, "/api/risk/{ref}/scoring-approval", ref);
+        if (read.notFound()) {
+            return new CaseSection(NONE, List.of(src), "risk-service answered the scoring-approval read with "
+                    + read.reason(), null, List.of());
+        }
+        if (!read.ok()) {
+            return gap(Upstream.RISK, src, read, "the scoring-approval read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "finalGrade", "approvalRequired",
+                "requiredAuthority", "approvalStatus", "confirmed");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /decision/api/perfection/cases?subjectRef={ref}: the security-perfection cases by status. */
+    private CaseSection perfection(String ref) {
+        List<PerfectionCase> list = perfections.list(ref, null);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", list.size());
+        facts.put("byStatus", countStatuses(list.stream().map(PerfectionCase::getStatus).toList()));
+        return new CaseSection(OK, List.of(local("/api/perfection/cases?subjectRef=" + qp(ref))), null, facts,
+                List.of());
     }
 
     // ------------------------------------------------------------------------------------------ helpers

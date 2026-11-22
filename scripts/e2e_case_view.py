@@ -7,9 +7,10 @@ fan-out. Plus the CAD-cases-by-application read it needed (GET /decision/api/cad
 THE CONTRACT this suite pins, each assertion failing on the old code (the endpoint is absent: 404 —
 section 0 stops the run there, before any fixture is written):
 
-  1. SHAPE: twenty sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
+  1. SHAPE: twenty-four sections (deal, proposal, spread, rating, pricing, decision, cad, limits, disbursement,
      covenants, mer, workItems — and the rest of CASE-NAV-PLAN §5.2's reads: documents, analysis, proposals,
-     commentary, pricingExceptions, schedules, collections, ratingReviews), each {state OK|NONE|NOT_STATED,
+     commentary, pricingExceptions, schedules, collections, ratingReviews, structure, validity,
+     scoringApproval, perfection), each {state OK|NONE|NOT_STATED,
      sources, reason, facts, notStated}; readOnly true; notStatedSections names exactly the NOT_STATED ones.
   2. A PURE AGGREGATION: for every section of every deal below, the facts EQUAL what the existing endpoint
      named in its sources answers when re-read now (canonical JSON, so a quoted figure is byte-for-byte —
@@ -56,7 +57,8 @@ SUF = str(int(time.time() * 1000))[-7:]
 PASS, FAIL = 0, 0
 SECTIONS = ["deal", "proposal", "spread", "rating", "pricing", "decision", "cad", "limits", "disbursement",
             "covenants", "mer", "workItems", "documents", "analysis", "proposals", "commentary",
-            "pricingExceptions", "schedules", "collections", "ratingReviews"]
+            "pricingExceptions", "schedules", "collections", "ratingReviews", "structure", "validity",
+            "scoringApproval", "perfection"]
 # The sections origination answers: an unknown ref is origination's own 404 in each of them.
 ORIGINATION_SECTIONS = ["deal", "proposal", "spread", "documents", "analysis"]
 CONCESSION_PENDING = {"PENDING_L1", "PENDING_L2"}
@@ -510,12 +512,59 @@ def exp_rating_reviews(ref):
     return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
 
 
+def exp_structure(ref):
+    st, v = call("GET", f"/origination/api/applications/{q(ref)}/structure")
+    if st == 404:
+        return "NONE", None, (v.get("message") if isinstance(v, dict) else None) or "structure", []
+    if st != 200:
+        return gap_from(st, v, "origination-service")
+    notes = []
+    facts = pick(v.get("structure") if isinstance(v.get("structure"), dict) else {}, ["structureType", "islamic"],
+                 "structure.", notes)
+    facts.update(pick(v, ["valid"], "", notes))
+    facts["findingCount"] = len(v["findings"]) if isinstance(v.get("findings"), list) else None
+    facts["participantCount"] = len(v["participants"]) if isinstance(v.get("participants"), list) else None
+    return "OK", facts, None, notes
+
+
+VALIDITY_FIELDS = ["configured", "ratingId", "confirmed", "grade", "dueDate", "daysToExpiry", "expired", "rung",
+                   "reviewItemId", "reviewStatus", "policyKey", "policyVersion", "note"]
+
+
+def exp_validity(ref):
+    st, v = call("GET", f"/risk/api/rating-review/validity?reference={q(ref)}")
+    if st != 200:
+        return gap_from(st, v, "risk-service")
+    notes = []
+    return "OK", pick(v, VALIDITY_FIELDS, "", notes), None, notes
+
+
+def exp_scoring_approval(ref):
+    st, v = call("GET", f"/risk/api/risk/{q(ref)}/scoring-approval")
+    if st == 404:
+        return "NONE", None, (v.get("message") if isinstance(v, dict) else None) or "scoring", []
+    if st != 200:
+        return gap_from(st, v, "risk-service")
+    notes = []
+    return "OK", pick(v, ["finalGrade", "approvalRequired", "requiredAuthority", "approvalStatus", "confirmed"], "",
+                      notes), None, notes
+
+
+def exp_perfection(ref):
+    st, rows = call("GET", f"/decision/api/perfection/cases?subjectRef={q(ref)}")
+    if st != 200:
+        return "NOT_STATED", None, "perfection", []
+    return "OK", {"total": len(rows), "byStatus": count_by(rows, "status")}, None, []
+
+
 ORACLE = {"deal": exp_deal, "proposal": exp_proposal, "spread": exp_spread, "rating": exp_rating,
           "pricing": exp_pricing, "decision": exp_decision, "cad": exp_cad, "limits": exp_limits,
           "disbursement": exp_disbursement, "covenants": exp_covenants, "mer": exp_mer,
           "workItems": exp_work_items, "documents": exp_documents, "analysis": exp_analysis,
           "proposals": exp_proposals, "commentary": exp_commentary, "pricingExceptions": exp_pricing_exceptions,
-          "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews}
+          "schedules": exp_schedules, "collections": exp_collections, "ratingReviews": exp_rating_reviews,
+          "structure": exp_structure, "validity": exp_validity, "scoringApproval": exp_scoring_approval,
+          "perfection": exp_perfection}
 
 
 def comparable(name, facts):
@@ -774,7 +823,8 @@ def main():
               and f"No application: {uref}" in (s.get("reason") or "")
               and "origination-service" in (s.get("reason") or ""), s)
     for name, needle in (("rating", "No rating computed"), ("pricing", "No pricing of record"),
-                         ("decision", f"No decision routed for {uref}")):
+                         ("decision", f"No decision routed for {uref}"),
+                         ("scoringApproval", f"No rating for {uref}"), ("structure", f"No structure for {uref}")):
         s = probe.get(name) or {}
         check(f"U: {name} is NONE (the read answered, nothing recorded) with facts null — never a 0 / false",
               s.get("state") == "NONE" and s.get("facts") is None and needle in (s.get("reason") or ""), s)
@@ -782,7 +832,8 @@ def main():
           "analysis) — every other read answered for the unknown ref",
           probe.get("notStatedSections") == [n for n in SECTIONS if n in ORIGINATION_SECTIONS],
           probe.get("notStatedSections"))
-    for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections"):
+    for name in ("pricingExceptions", "ratingReviews", "proposals", "commentary", "schedules", "collections",
+                 "perfection"):
         s = probe.get(name) or {}
         check(f"U: {name} answered (OK) with total 0 — an empty list from its read, quoted as such",
               s.get("state") == "OK" and (s.get("facts") or {}).get("total", (s.get("facts") or {}).get(
@@ -834,6 +885,17 @@ def main():
           and latestB.get("quorumRequired") == routedB.get("quorumRequired")
           and isinstance(latestB.get("routingBasis"), dict)
           and latestB["routingBasis"].get("basis") == (routedB.get("routingBasis") or {}).get("basis"), latestB)
+    saB = (cvB.get("scoringApproval") or {}).get("facts") or {}
+    ratB = (cvB.get("rating") or {}).get("facts") or {}
+    check("B: scoringApproval quotes risk's approval routing for the rating (authority = the rating's own)",
+          (cvB.get("scoringApproval") or {}).get("state") == "OK" and saB.get("requiredAuthority")
+          == ratB.get("requiredAuthority") and saB.get("confirmed") is True, (saB, ratB))
+    check("B: a deal with no specialised structure reads structure NONE, quoting origination's own 404",
+          (cvB.get("structure") or {}).get("state") == "NONE" and "No structure" in
+          ((cvB.get("structure") or {}).get("reason") or ""), cvB.get("structure"))
+    valB = (cvB.get("validity") or {}).get("facts") or {}
+    check("B: validity quotes the confirmed rating's validity (ratingId = the rating's id)",
+          (cvB.get("validity") or {}).get("state") == "OK" and valB.get("ratingId") == ratB.get("id"), (valB, ratB))
     check("B: no approving decision of record (null — never a fabricated sanction)",
           ((cvB.get("decision") or {}).get("facts") or {}).get("approvingOfRecord", "absent") is None,
           (cvB.get("decision") or {}).get("facts"))
