@@ -171,6 +171,11 @@ a.navlink.navlink-action:hover { background: var(--ocean-active); border-color: 
   .stage-more-menu { position: fixed; left: 12px; right: 12px; top: auto; max-width: none; }
 }
 
+/* A stage status can be long ("ATTENTION · 2 COVENANT TESTS BREACHED / OVERDUE · 1 OPEN COLLECTIONS CASE"):
+   in the hub header and the stage summary its chip wraps instead of widening a phone page (§14). */
+[data-stage-status] .badge.status-chip, [data-stage-summary] .badge.status-chip,
+.readiness-row .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+
 /* ---- the stage hub body (pages/StageHub.tsx): side column first when narrow, two columns at ≥ 1280 px ---- */
 .hub-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .hub-main, .hub-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

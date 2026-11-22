@@ -301,7 +301,62 @@ const RULES = {
   "allow-needs-reason": "an allow comment must state its reason after a dash",
   "inline-style-count": "inline-style count rose above scripts/inline-style-baseline.json",
   "no-raw-json": "JSON.stringify / a <pre> dump in a read view (§8A) — render with ValueView / plainText / formatScalar; JSON text only in a raw-JSON editor tab or a labelled download",
+  "journey-place": "every registry key (screens.ts S()) has exactly one JOURNEY place in case-stages.ts and vice versa; every stage tab's place is its stage (Deal Workspace is case-wide); every hub maps to its own stage (§12.1, §17)",
+  "nba-no-write": "the case navigator never writes (§7.2a, §17 d): no useAction( / useConfirm( / <GateButton / a POST|PUT|PATCH|DELETE literal / the acting identity passed as a call argument in the case files",
 };
+
+/* ------------------------------------------------------------------ case navigator (journey-place, nba-no-write) */
+
+/** The files the Next action / case state live in: they never write (§7.3). */
+const NBA_FILES = /^src\/(case-frame\.tsx|case-next-action\.tsx|case-state\.ts|case-rules\.ts|pages\/StageHub\.tsx|pages\/hub-[\w-]+\.tsx|pages\/DecisionBrief\.tsx)$/;
+
+/**
+ * journey-place: the registry keys of screens.ts (parsed, like e2e_common) against case-stages.ts (loaded
+ * directly: it has no imports, so node strips its types). Returns violations as {line, msg} for the file
+ * being linted (case-stages.ts or screens.ts); [] for any other file.
+ */
+let journeyCache = null;
+async function journeyProblems() {
+  if (journeyCache) return journeyCache;
+  const out = [];
+  try {
+    const src = fs.readFileSync(path.join(SRC, "screens.ts"), "utf8");
+    const reg = [];
+    const re = /\bS\(\s*"([\w-]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(\w+),\s*"([\w-]+)",[\s\S]*?\)(?=,\s*\n)/g;
+    for (let m; (m = re.exec(src));) reg.push({ key: m[1], group: m[3] });
+    process.removeAllListeners("warning");
+    const S = await import(path.join(SRC, "case-stages.ts"));
+    const keys = new Set(reg.map((r) => r.key));
+    const seen = new Set();
+    for (const r of reg) {
+      if (seen.has(r.key)) out.push(`registry key ${r.key} is declared twice`);
+      seen.add(r.key);
+      if (!S.JOURNEY[r.key]) out.push(`registry key ${r.key} has no JOURNEY place`);
+    }
+    for (const k of Object.keys(S.JOURNEY)) if (!keys.has(k)) out.push(`JOURNEY names ${k}, which is not a registry key`);
+    for (const st of S.STAGES) {
+      if (S.JOURNEY[st.hubKey] !== st.key) out.push(`hub ${st.hubKey} maps to ${S.JOURNEY[st.hubKey]}, not ${st.key}`);
+      const hub = reg.find((r) => r.key === st.hubKey);
+      if (!hub || hub.group !== S.CASE_GROUP) out.push(`hub ${st.hubKey} is not an S() line in the "${S.CASE_GROUP}" group`);
+      for (const t of st.tabs) {
+        if (!keys.has(t.key)) out.push(`stage ${st.key} tab ${t.key} is not a registry key`);
+        else if (!S.CASE_WIDE.has(t.key) && S.JOURNEY[t.key] !== st.key) out.push(`stage ${st.key} tab ${t.key} has place ${S.JOURNEY[t.key]}`);
+      }
+    }
+    for (const r of reg) if (r.group === S.CASE_GROUP && !S.isHubKey(r.key)) out.push(`${r.key} is in the Case group but is not a stage hub`);
+    // Every stage-mapped key is a tab of its own stage (no key is framed without a tab to reach it).
+    for (const k of Object.keys(S.JOURNEY)) {
+      const p = S.JOURNEY[k];
+      if (!S.isStageKey(p) || S.isHubKey(k)) continue;
+      if (!S.stageDef(p).tabs.some((t) => t.key === k)) out.push(`${k} is placed in ${p} but is not one of its tabs`);
+    }
+  } catch (e) {
+    out.push(`case-stages.ts could not be loaded (${String(e?.message ?? e).slice(0, 160)})`);
+  }
+  journeyCache = out;
+  return out;
+}
+const JOURNEY_PROBLEMS = (fileArgs.length === 0 || fileArgs.some((f) => /(^|\/)(case-stages|screens)\.ts$/.test(f))) ? await journeyProblems() : [];
 /**
  * WARNINGS — reported, never counted in the violation total and never failing --strict. A nudge toward a
  * contract rule whose detection is too loose to fail a build on.
@@ -523,6 +578,21 @@ function lintFile(abs) {
         if (!last || !PROSE.test(last)) { add(m.index, "no-raw-json", `<pre> child {${expr.slice(0, 50)}} is not a prose string`); return; }
       }
     });
+  }
+
+  // ---- case navigator: journey-place (reported on case-stages.ts, else on screens.ts) and nba-no-write
+  const journeyHost = files.some((f) => rel(f) === "src/case-stages.ts") ? "src/case-stages.ts" : "src/screens.ts";
+  if (file === journeyHost) for (const p of JOURNEY_PROBLEMS) found.push({ line: 1, rule: "journey-place", msg: `${RULES["journey-place"]} — ${p}` });
+  if (NBA_FILES.test(file)) {
+    each(/\buseAction\s*\(/g, (m) => add(m.index, "nba-no-write", "useAction("));
+    each(/\buseConfirm\s*\(/g, (m) => add(m.index, "nba-no-write", "useConfirm("));
+    each(/<GateButton\b/g, (m) => add(m.index, "nba-no-write", "<GateButton"));
+    each(/["'`](POST|PUT|PATCH|DELETE)["'`]/g, (m) => add(m.index, "nba-no-write", `"${m[1]}" literal`));
+    each(/[(,]\s*(ctx\.actor|useApp\(\)\.actor)\s*[,)]/g, (m) => add(m.index, "nba-no-write", `${m[1]} as a call argument`));
+    // an actor destructured from useApp() passed as a call argument
+    if (/\b(?:const|let|var)\s*\{[^}]*\bactor\b[^}]*\}\s*=\s*useApp\(\s*\)/.test(code)) {
+      each(/[(,]\s*actor\s*[,)]/g, (m) => add(m.index, "nba-no-write", "the acting identity (actor from useApp()) as a call argument"));
+    }
   }
 
   // ---- reads, actors, payloads, refs (ts + tsx)

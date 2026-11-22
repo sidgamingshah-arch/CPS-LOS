@@ -22,11 +22,22 @@
  * Config via env: E2E_BASE_URL (default http://localhost:5173), E2E_GATEWAY_URL
  * (default http://localhost:8080), E2E_ACTOR (default demo.user), E2E_SHOTS (screenshot dir).
  * Chromium is located from PLAYWRIGHT_BROWSERS_PATH (pre-installed) or Playwright's default.
+ *
+ * BOTH NAVIGATION MODES (case navigator, contract §15): the screen sweep runs in module navigation
+ * (today's shell, every pre-existing check) and then in case navigation (`--nav=modules` / `--nav=case`
+ * narrow it; default both). In case mode each screenshot must still show its OWN screen (breadcrumb
+ * screen = label, one h1 = label) with the case frame above it on a stage-mapped route — the frame never
+ * replaces the page. `--read-only` (or E2E_READ_ONLY=1) skips the one write the smoke makes (authoring a
+ * CODE_VALUE default through the gateway), for runs against a shared stack.
  */
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { GW, registry, launch, login, gotoView } from "./e2e_common.mjs";
+import { GW, BASE, ACTOR, registry, launch, login, gotoView, stageMap, gw } from "./e2e_common.mjs";
+
+const ARGV = process.argv.slice(2);
+const NAV_ARG = (ARGV.find((a) => a.startsWith("--nav=")) || "--nav=modules,case").slice(6).split(",").filter((x) => x === "case" || x === "modules");
+const READ_ONLY = ARGV.includes("--read-only") || process.env.E2E_READ_ONLY === "1";
 
 const SHOTS = process.env.E2E_SHOTS || path.join(os.tmpdir(), "helix-e2e-shots");
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -62,10 +73,50 @@ const shot = async (n) => { try { await page.screenshot({ path: path.join(SHOTS,
 /** The screen identity check every step uses: breadcrumb = label, and h1 = label once migrated. */
 const ownScreen = (info, label) => info.crumb === label && (info.h1.length === 0 || (info.h1.length === 1 && info.h1[0] === label));
 
+/**
+ * The case-navigation pass: sign in with ?nav=case in a fresh context, open the sample deal, then every
+ * core screen — each must show its OWN screen (breadcrumb screen and h1 = its label), framed exactly when
+ * its journey place is a stage (case-stages.ts), with the five stage hubs added.
+ */
+async function caseModePass() {
+  const ST = await stageMap();
+  const deals = (await gw("GET", "/origination/api/applications")).data || [];
+  const sample = process.env.SAMPLE_REF || (deals.find((d) => ["APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED"].includes(String(d.status))) || {}).reference;
+  if (!sample) { warn("case mode: no sanctioned deal on the stack to frame", false); return; }
+  const c = await launch({ width: 1460, height: 940 });
+  const p = c.page;
+  const before = errors.length;
+  p.on("pageerror", (e) => errors.push({ screen: `case:${screen}`, hard: true, msg: String(e && e.message || e) }));
+  try {
+    await login(p, ACTOR, { nav: "case" });
+    await p.goto(`${BASE}/#/workspace/${sample}`, { waitUntil: "domcontentloaded" });
+    await p.waitForTimeout(800);
+    const keys = [...KEYS, ...ST.STAGES.map((s) => s.hubKey)];
+    const labels = Object.fromEntries(registry({ hubs: true }).map((s) => [s.key, s.label]));
+    let loaded = 0;
+    for (const key of keys) {
+      screen = key;
+      try {
+        const info = await gotoView(p, key, labels[key]);
+        await p.waitForTimeout(500);
+        const framed = await p.evaluate(() => document.querySelector(".content .case-frame")?.getAttribute("data-stage") ?? null);
+        const wantFramed = ST.isHubKey(key) || ST.isStageKey(ST.journeyOf(key));
+        await p.screenshot({ path: path.join(SHOTS, `case-${key}.png`) }).catch(() => {});
+        const own = ownScreen(info, labels[key]);
+        ok(`case mode: ${labels[key]}`, own && (wantFramed ? !!framed : !framed),
+          [own ? "" : `shows crumb=${info.crumb} h1=${JSON.stringify(info.h1)}`, `frame=${framed ?? "none"} (expected ${wantFramed ? "framed" : "unframed"})`].filter(Boolean).join(" · "));
+        if (own) loaded++;
+      } catch (e) { ok(`case mode: ${labels[key]}`, false, "render failed: " + (e.message || e).slice(0, 160)); }
+    }
+    ok("case mode: every core screen and hub showed its own screen", loaded === keys.length, `${loaded}/${keys.length}`);
+    ok("case mode: no uncaught page error", errors.slice(before).filter((e) => e.hard).length === 0);
+  } finally { await c.browser.close(); }
+}
+
 try {
   // Login (persona select defaults; pick E2E_ACTOR when security.mode === none).
   screen = "login";
-  await login(page);
+  await login(page, ACTOR, { nav: "modules" });
   await page.waitForTimeout(900);
   ok("login → app shell renders", await page.locator(".topbar").count() > 0);
 
@@ -176,10 +227,14 @@ try {
     ok("policy editor: Mandatory/Hidden field grid renders", /Mandatory/i.test(t) && /Hidden/i.test(t));
   } catch (e) { ok("policy-editor flow", false, (e.message || String(e)).slice(0, 160)); }
 
+  // Case navigation pass (contract §15): its own browser context, so module mode above is untouched.
+  if (NAV_ARG.includes("case")) await caseModePass();
+
   // Feature — master default: author one (maker-checker) via the live gateway from the browser
   // context, then confirm the resolver surfaces it as isDefault (what CodeSelect pre-selects).
   screen = "master-default";
-  try {
+  if (READ_ONLY) warn("master default: skipped (--read-only: the smoke makes no write)", true);
+  else try {
     const r = await page.evaluate(async (GW) => {
       const dom = "E2E_SMOKE_DEFAULT";
       const values = [{ code: "A", label: "A", sortOrder: 1 }, { code: "B", label: "B", sortOrder: 2, default: true }];

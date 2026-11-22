@@ -1044,7 +1044,7 @@ function InternalApp() {
             <DemoBanner />
             <GovernanceStrip />
           </div>
-          <div className="content" data-view={view}>
+          <div className="content" data-view={view} data-case-state={caseActive ? "on" : undefined}>
             {renderView()}
           </div>
         </main>
