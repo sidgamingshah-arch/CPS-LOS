@@ -583,9 +583,9 @@ public class DocIntelligenceService {
         detail.put("capability", "document-intelligence");
         detail.put("modelCall", false);
         String why = switch (cause == null ? CAUSE_NOT_STATED : cause) {
-            case CAUSE_NO_SOURCE_TEXT -> "the document has no source text, so nothing was read from it";
+            case CAUSE_NO_SOURCE_TEXT -> "the document has no source text and nothing was read from it";
             case CAUSE_UNREADABLE_SOURCE_TEXT ->
-                    "the document has text, but the parser could not read any field from it, so nothing was read";
+                    "the document has text, but the parser could not read any field from it";
             case CAUSE_LEGACY_TEMPLATE ->
                     "its values are legacy doc-intel-v1 template output, never read from the document";
             default -> "nothing was read from the document (whether it had text is not stated)";

@@ -280,9 +280,16 @@ public class UboService {
         // threshold above is the one in force NOW; a pack change since the resolve does not re-classify
         // the flags, so stating only the current one would misdescribe them.
         Map<String, Object> d = last == null || last.getDetail() == null ? Map.of() : last.getDetail();
-        Double classifiedPct = d.get("uboThresholdPct") instanceof Number n ? n.doubleValue() : null;
-        Double classifiedFraction = d.get("uboThreshold") instanceof Number n ? n.doubleValue()
-                : classifiedPct == null ? null : classifiedPct / 100.0;
+        // A resolve stamped before the pack-driven threshold recorded only the fraction (uboThreshold), with no
+        // pct and no source: its percentage is that fraction restated exactly, and its source stays unstated.
+        Double statedPct = d.get("uboThresholdPct") instanceof Number n ? n.doubleValue() : null;
+        Double statedFraction = d.get("uboThreshold") instanceof Number n ? n.doubleValue() : null;
+        Double classifiedPct = statedPct != null ? statedPct
+                : statedFraction == null ? null
+                : java.math.BigDecimal.valueOf(statedFraction).movePointRight(2).doubleValue();
+        Double classifiedFraction = statedFraction != null ? statedFraction
+                : classifiedPct == null ? null
+                : java.math.BigDecimal.valueOf(classifiedPct).movePointLeft(2).doubleValue();
         String classifiedSource = d.get("uboThresholdSource") instanceof String x ? x : null;
         String classifiedJurisdiction = d.get("jurisdiction") instanceof String x ? x : null;
         String basis;

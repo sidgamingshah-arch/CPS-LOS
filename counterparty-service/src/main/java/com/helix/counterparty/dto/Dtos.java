@@ -131,9 +131,11 @@ public final class Dtos {
      * at, read back from the last {@code UBO_RESOLVED} event (which records it): {@code classifiedThreshold}
      * / {@code classifiedThresholdPct} / {@code classifiedThresholdSource} / {@code classifiedJurisdiction}
      * and {@code classifiedAt} (that resolve's time). {@code classificationBasis} says where they come from:
-     * {@code RESOLVE_EVENT} (the last resolve recorded its threshold), {@code RESOLVE_EVENT_NO_THRESHOLD}
-     * (a resolve recorded before the threshold was — the flags may predate a threshold change; only the
-     * resolve time is stated), {@code NO_RESOLVE_EVENT} (nodes exist but no resolve is on the trail) or
+     * {@code RESOLVE_EVENT} (the last resolve recorded its threshold — a resolve stamped before the
+     * pack-driven threshold recorded only the fraction, which is restated as the percentage with the source
+     * left null), {@code RESOLVE_EVENT_NO_THRESHOLD} (the resolve recorded no threshold at all — the flags
+     * may predate a threshold change; only the resolve time is stated), {@code NO_RESOLVE_EVENT} (nodes
+     * exist but no resolve is on the trail) or
      * {@code NOT_RESOLVED} (no nodes). {@code thresholdChangedSinceResolve} is true when the percentage or
      * the jurisdiction in force now differs from the one the flags were classified at, false when they
      * agree, and null when the classification threshold is not stated; {@code classificationNote} says the
