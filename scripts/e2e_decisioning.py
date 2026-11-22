@@ -51,6 +51,10 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      route (409 UNKNOWN_AUTHORITY, no row) and at decide (409, for the lowest role and a CRO alike, nothing
      recorded), and the same deal re-routed under the governed pack decides normally. SKIPPED, and said so,
      when the live databases are not reachable from the harness.
+  0l. A route holds no database connection across its upstream reads (DecisionService.initiate is reads
+     outside any transaction, then one short re-check + write): on a route made slow by 80 planted live
+     siblings (one origination envelope read each), a probe reading decision-service in a tight loop never
+     waits for the route; the route still aggregates every sibling. The planted rows are removed afterwards.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED in a finally block. Since P0-3a a v1-shaped pack (no declared
@@ -68,6 +72,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1102,9 +1107,115 @@ def run_off_ladder_and_declared_committee_section():
     check_figures_unchanged("0k (ii)/(iii)", k_before, figures_of_record(kref))
 
 
+ROUTE_SIBLINGS = 80
+
+
+def _timed_call(method, path, actor="credit.ops"):
+    t0 = time.monotonic()
+    st, b = call(method, path, actor=actor)
+    return st, b, t0, time.monotonic()
+
+
+def run_route_holds_no_connection_section():
+    """0l — DecisionService.initiate used to be @Transactional around every upstream read it makes, so the
+    service's ONE SQLite connection was held for the whole route and every read in decision-service waited
+    behind it. The route is now reads-outside-the-transaction, then one short re-check + write. Pinned on a
+    route made deliberately slow and measurable: the obligor has ROUTE_SIBLINGS other applications, each with
+    a PENDING decision PLANTED in decision.db (copied from a real routed sibling), so the route reads one
+    envelope per sibling from origination. While it runs, a probe reads decision-service in a tight loop; no
+    probe may wait for the route (old code: the probe sent just after the route began waited until it
+    committed). The planted rows are removed afterwards."""
+    print("\n== 0l. A route holds no database connection across its upstream reads ==")
+    if not os.path.exists(DECISION_DB):
+        print(f"  SKIP  0l needs the live decision.db at {DECISION_DB} to plant the obligor's sibling decisions;"
+              " the route's connection hold is NOT asserted on this run")
+        return
+    cp = new_counterparty("NCX")
+    tref, _ = rated_deal("NCT", 1_000_000, counterparty=cp)
+    tdec = must(*call("POST", f"/decision/api/decisions/{tref}/route", actor="credit.ops"),
+                "route the template sibling (single signatory)")
+    sibs = []
+    for i in range(ROUTE_SIBLINGS):
+        st, app = call("POST", "/origination/api/applications", {
+            "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+            "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+            "requestedAmount": 1000, "currency": "INR", "tenorMonths": 12, "purpose": f"0l sibling {i}",
+            "collateralType": None, "collateralValue": 0, "secured": False}, actor="rm.user")
+        sibs.append(must(st, app, f"0l sibling application {i}")["reference"])
+    conn = sqlite3.connect(DECISION_DB, timeout=30)
+    planted_ids = []
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(credit_decisions)") if r[1] != "id"]
+        sel = ", ".join("?" if c == "application_reference" else f'"{c}"' for c in cols)
+        names = ", ".join(f'"{c}"' for c in cols)
+        for sref in sibs:
+            cur = conn.execute(f"INSERT INTO credit_decisions ({names}) SELECT {sel} FROM credit_decisions"
+                               " WHERE id = ? AND status = 'PENDING_APPROVAL'", (sref, tdec["id"]))
+            if cur.rowcount == 1:
+                planted_ids.append(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+    try:
+        check(f"0l non-vacuity: {ROUTE_SIBLINGS} sibling applications on the obligor each hold a PLANTED PENDING"
+              " decision (copied from a real single-signatory route)", len(planted_ids) == ROUTE_SIBLINGS,
+              f"{len(planted_ids)} of {ROUTE_SIBLINGS}")
+        xref, _ = rated_deal("NCR", 10_000_000, priced=True, counterparty=cp)
+        x_before = figures_of_record(xref)
+        probe_ref = f"NO-SUCH-DEAL-{int(time.time() * 1000)}"
+        result = {}
+
+        def route():
+            result["route"] = _timed_call("POST", f"/decision/api/decisions/{xref}/route")
+
+        th = threading.Thread(target=route)
+        th.start()
+        probes = []
+        while th.is_alive():
+            st, b, a, z = _timed_call("GET", f"/decision/api/decisions/{probe_ref}/history", actor="rm.user")
+            probes.append((a, z, st))
+        th.join()
+        st, xd, r0, r1 = result["route"]
+        xd = must(st, xd, "0l the slow route")
+        dur = r1 - r0
+        members = ((xd.get("routingBasis") or {}).get("obligorAggregate") or {}).get("members") or []
+        check("0l non-vacuity: the route read one envelope per live sibling — every planted sibling and the"
+              " template are counted members of the obligor aggregate", len(members) == ROUTE_SIBLINGS + 1,
+              f"{len(members)} counted")
+        inside = [(a, z, s) for a, z, s in probes if a >= r0 + 0.05 * dur and a <= r1 - 0.05 * dur]
+        worst = max((z - a for a, z, _ in inside), default=None)
+        check("0l non-vacuity: the route was slow enough to measure (>= 0.2 s) and the probe read decision-service"
+              " at least 5 times while it ran, every read 200",
+              dur >= 0.2 and len(inside) >= 5 and all(s == 200 for _, _, s in inside),
+              f"route {dur:.3f}s, {len(inside)} probes inside, statuses {sorted({s for _, _, s in inside})}")
+        check("0l no decision-service read waited for the route: the slowest probe sent while it ran took under"
+              " half the route's time (a held connection made it wait until the route committed)",
+              worst is not None and worst < 0.5 * dur,
+              f"slowest probe {worst if worst is None else round(worst, 3)}s vs route {dur:.3f}s")
+        check("0l the restructured route still routes on the obligor aggregate (deal + every live sibling)",
+              xd.get("status") == "PENDING_APPROVAL"
+              and (xd.get("routingBasis") or {}).get("routedOn") == "OBLIGOR_AGGREGATE"
+              and abs(float(xd.get("routedExposure") or 0)
+                      - (float((xd.get("routingBasis") or {}).get("dealExposure") or 0)
+                         + float(((xd.get("routingBasis") or {}).get("obligorAggregate") or {})
+                                 .get("otherLiveExposure") or 0))) < 0.01,
+              str((xd.get("status"), xd.get("routedExposure"), (xd.get("routingBasis") or {}).get("routedOn"))))
+        check_figures_unchanged("0l", x_before, figures_of_record(xref))
+    finally:
+        if planted_ids:
+            conn = sqlite3.connect(DECISION_DB, timeout=30)
+            try:
+                conn.execute(f"DELETE FROM credit_decisions WHERE id IN ({','.join('?' * len(planted_ids))})",
+                             planted_ids)
+                conn.commit()
+            finally:
+                conn.close()
+
+
 try:
     run_doa_total_section()
     run_off_ladder_and_declared_committee_section()
+    run_route_holds_no_connection_section()
     author_committee_pack()
     st, chk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
     chk = must(st, chk, "committee pack active")

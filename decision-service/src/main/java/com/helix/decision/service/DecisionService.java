@@ -19,7 +19,9 @@ import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.repo.CommitteeVoteRepository;
 import com.helix.decision.repo.CreditDecisionRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,12 +54,23 @@ public class DecisionService {
     private final DoaExposure exposures;
     /** Pins (and governs) the FX snapshot a cross-currency routing converted at. */
     private final RoutingFxPin fxPin;
+    /** {@link #initiate}'s one short write transaction, opened only after every upstream read has answered. */
+    private final TransactionTemplate txTemplate;
+    /**
+     * Serialises credit-decision ROUTES in this service, as the single SQLite connection used to while
+     * {@link #initiate} held it — but WITHOUT holding the connection: decides, reads and every other service's
+     * callbacks proceed while a route waits on its upstream reads. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
+     */
+    private final java.util.concurrent.locks.ReentrantLock routeLock = new java.util.concurrent.locks.ReentrantLock(true);
+    static final long ROUTE_LOCK_WAIT_SECONDS = 120;
 
     public DecisionService(CreditDecisionRepository decisions, UpstreamClient upstream,
                            DoaRouter router, ActorDirectory roles, AuditService audit,
                            ConditionPrecedentService conditionsPrecedent, CommitteeVoteRepository votes,
                            NotificationService notifications, CoiService coi,
-                           ApprovalGateClient gates, DoaExposure exposures, RoutingFxPin fxPin) {
+                           ApprovalGateClient gates, DoaExposure exposures, RoutingFxPin fxPin,
+                           PlatformTransactionManager txManager) {
+        this.txTemplate = new TransactionTemplate(txManager);
         this.exposures = exposures;
         this.fxPin = fxPin;
         this.decisions = decisions;
@@ -72,9 +85,63 @@ public class DecisionService {
         this.gates = gates;
     }
 
-    @Transactional
+    /**
+     * Routes a deal for its credit decision.
+     *
+     * <h2>No database connection is held across an upstream read</h2>
+     * <p>This method used to be {@code @Transactional} around everything it does — the gate read, origination's
+     * credit inputs, envelope(s) and spread versions, risk-service's summary, config-service's matrix,
+     * limit-service's FX table and pin, and the engine's instance / gate writes — so the service's ONE SQLite
+     * connection (Hikari pool size 1) was held for the whole of every route: every read and every decide in this
+     * service waited behind each route's slowest upstream, and any upstream that read this service back would
+     * have waited on itself. Restructured the way {@code CadService.limitRelease} was:</p>
+     * <ol>
+     *   <li>every READ runs outside any transaction (the local ones each in their own short auto-transaction),
+     *       and the routing is resolved from them — every refusal (409 / 502) still happens here, before
+     *       anything is written anywhere;</li>
+     *   <li>a COMMITTEE is convened in the engine, still before any row exists (fail-loud: if the gate cannot be
+     *       armed nothing is written, so a routed committee always has a live gate — the old rollback guarantee);</li>
+     *   <li>ONE short {@link #txTemplate} transaction RE-CHECKS what the routing was formed on — the deal's latest
+     *       decision (id, status and local vote count) and the latest decision of every sibling the obligor
+     *       aggregate looked at — and writes the decision and its APPROVAL_ROUTED event. Anything that moved is
+     *       a 409 naming it, with nothing written: re-route.</li>
+     * </ol>
+     * <p>Routes themselves stay serialised in-process ({@link #routeLock}), as the held connection serialised
+     * them, so two routes never interleave between the reads and the write; nothing else waits on that lock.</p>
+     */
     public CreditDecision initiate(String reference, String actor) {
-        refuseRerouteOverLiveRound(reference);
+        boolean locked;
+        try {
+            locked = routeLock.tryLock(ROUTE_LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("ROUTING_BUSY: the route of " + reference + " was interrupted while waiting"
+                    + " for another credit-decision route to finish; nothing was routed — route again");
+        }
+        if (!locked) {
+            throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
+                    + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — route again");
+        }
+        try {
+            return routeUnlocked(reference, actor);
+        } finally {
+            routeLock.unlock();
+        }
+    }
+
+    /** What a route read before its write: the deal's latest decision, as {@link #initiate} re-checks it. */
+    private record PriorSnapshot(Long id, String status, long localVotes) {
+        static PriorSnapshot of(CreditDecision d, CommitteeVoteRepository votes) {
+            return d == null ? new PriorSnapshot(null, null, 0)
+                    : new PriorSnapshot(d.getId(), d.getStatus(), votes.countByDecisionId(d.getId()));
+        }
+    }
+
+    private CreditDecision routeUnlocked(String reference, String actor) {
+        CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
+                .orElse(null);
+        PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
+        refuseRerouteOverLiveRound(reference, priorRow);
         CreditInputsDto inputs = upstream.creditInputs(reference);
         // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
         // check only the rating, so a deal re-spread after rating — with SIMULATED demo lines that
@@ -159,7 +226,6 @@ public class DecisionService {
         // routing time. Absent key (every existing pack) -> false -> behaviour unchanged.
         decision.setRequireCoiAttestation(coiRequired(doaPack));
         decision.setStatus("PENDING_APPROVAL");
-        CreditDecision saved = decisions.save(decision);
 
         // COMMITTEE TIERS ARE CONVENED IN THE ENGINE. The quorum ladder is no longer a second
         // approval state machine in this service: workflow-service's WorkflowEngine arms a
@@ -168,16 +234,48 @@ public class DecisionService {
         // and the SLA sweep apply to it with no committee-specific code.
         //
         // This is FAIL-LOUD on purpose (ApprovalGateClient): a committee whose gate could not be
-        // armed must not be left "PENDING_APPROVAL" with nowhere to vote. The rollback of this
-        // transaction takes the CreditDecision row with it, so route() either produces a routed deal
-        // WITH a live gate or produces nothing. A single-approver tier opens no gate at all and is
-        // byte-identical to before.
+        // armed must not be left "PENDING_APPROVAL" with nowhere to vote. It is convened BEFORE the
+        // decision row exists and outside any transaction, so a refusal or an outage here leaves no row:
+        // route() either produces a routed deal WITH a live gate or produces nothing. (It used to run inside
+        // the route's transaction, holding the service's one connection across the engine's HTTP writes.)
+        // A single-approver tier opens no gate at all and is byte-identical to before.
         if (routing.committee()) {
-            saved.setApprovalGateStageKey(
+            decision.setApprovalGateStageKey(
                     convene(reference, inputs.jurisdiction(), inputs.segment(),
-                            saved.getQuorumRequired(), actor, actor));
-            saved = decisions.save(saved);
+                            decision.getQuorumRequired(), actor, actor));
         }
+        return txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision, routing, deviations,
+                committeeClassEnforced, inputs, doaPack));
+    }
+
+    /**
+     * {@link #initiate}'s one short transaction: re-check what the routing was formed on, then write. The deal's
+     * latest decision must be the one the route read (same id, status and local vote count — a decide, a vote or
+     * another route in between is a 409), and every sibling the obligor aggregate looked at must still carry the
+     * latest decision it was counted (or not counted) on: the aggregate is this service's own state, which the
+     * held connection used to freeze for the length of the route.
+     */
+    private CreditDecision persistRouted(String reference, PriorSnapshot prior, RoutedExposure exposure,
+                                         CreditDecision decision, DoaRouter.Routing routing, List<String> deviations,
+                                         boolean committeeClassEnforced, CreditInputsDto inputs, RulePackDto doaPack) {
+        PriorSnapshot now = PriorSnapshot.of(
+                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null), votes);
+        if (!now.equals(prior)) {
+            throw ApiException.conflict("ROUTING_MOVED: the credit decision of " + reference + " changed while this"
+                    + " route read its inputs (it was " + priorLabel(prior) + ", it is now " + priorLabel(now)
+                    + ") — nothing was routed; route again on the current state");
+        }
+        for (Map.Entry<String, String> sib : exposure.siblingState().entrySet()) {
+            String current = siblingState(decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(sib.getKey())
+                    .orElse(null));
+            if (!current.equals(sib.getValue())) {
+                throw ApiException.conflict("ROUTING_MOVED: the obligor aggregate of " + reference + " moved while"
+                        + " this route read its inputs — sibling application " + sib.getKey() + "'s latest credit"
+                        + " decision was " + sib.getValue() + " and is now " + current + "; nothing was routed —"
+                        + " route again on the current aggregate");
+            }
+        }
+        CreditDecision saved = decisions.save(decision);
 
         Map<String, Object> routedDetail = new LinkedHashMap<>();
         routedDetail.put("requiredAuthority", routing.requiredAuthority());
@@ -215,6 +313,17 @@ public class DecisionService {
         return saved;
     }
 
+    private static String priorLabel(PriorSnapshot p) {
+        return p.id() == null ? "no decision"
+                : "decision #" + p.id() + " " + p.status() + " with " + p.localVotes() + " local vote(s)";
+    }
+
+    /** A sibling's latest decision as the obligor aggregate read it: what {@link #persistRouted} re-checks. */
+    private static String siblingState(CreditDecision d) {
+        return d == null ? "none"
+                : "#" + d.getId() + " " + d.getStatus() + (d.getOutcome() == null ? "" : " " + d.getOutcome());
+    }
+
     /** {@link CreditDecision#getDecisionMode()} values. */
     static final String MODE_COMMITTEE = "COMMITTEE";
     static final String MODE_SINGLE_SIGNATORY = "SINGLE_SIGNATORY";
@@ -232,7 +341,7 @@ public class DecisionService {
      * share of it, the obligor's other live exposure, and the evidence of how it was formed.
      */
     record RoutedExposure(double amount, double dealExposure, double otherLiveExposure, String matrixCurrency,
-                          Map<String, Object> basis) {
+                          Map<String, Object> basis, Map<String, String> siblingState) {
     }
 
     /**
@@ -311,11 +420,12 @@ public class DecisionService {
         basis.put("obligorAggregate", agg.evidence());
         basis.put("routedOn", agg.otherLiveExposure() > 0 ? ROUTED_ON_OBLIGOR : ROUTED_ON_DEAL);
         basis.put("routedExposure", routed);
-        return new RoutedExposure(routed, own.amount(), agg.otherLiveExposure(), matrixCcy, basis);
+        return new RoutedExposure(routed, own.amount(), agg.otherLiveExposure(), matrixCcy, basis, agg.siblingState());
     }
 
     /** The obligor's other live exposure in the matrix currency, and the evidence: every sibling, counted or not. */
-    private record ObligorAggregate(double otherLiveExposure, Map<String, Object> evidence) {
+    private record ObligorAggregate(double otherLiveExposure, Map<String, Object> evidence,
+                                    Map<String, String> siblingState) {
     }
 
     /**
@@ -348,6 +458,8 @@ public class DecisionService {
         List<Map<String, Object>> uncounted = new ArrayList<>();
         int uncountedTotal = 0;
         double other = 0.0;
+        // Every sibling's latest decision as read here, counted or not — persistRouted re-checks it.
+        Map<String, String> siblingState = new LinkedHashMap<>();
         if (counterpartyRef == null || counterpartyRef.isBlank()) {
             ev.put("note", "origination names no counterparty reference for " + reference
                     + " — there is no obligor to aggregate over");
@@ -356,6 +468,7 @@ public class DecisionService {
                 if (app == null || app.reference() == null || app.reference().equalsIgnoreCase(reference)) continue;
                 CreditDecision d = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(app.reference())
                         .orElse(null);
+                siblingState.put(app.reference(), siblingState(d));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("applicationReference", app.reference());
                 m.put("applicationStatus", app.status());
@@ -388,7 +501,7 @@ public class DecisionService {
         ev.put("notCounted", uncounted);
         ev.put("notCountedTotal", uncountedTotal);
         ev.put("otherLiveExposure", DoaExposure.round2(other));
-        return new ObligorAggregate(DoaExposure.round2(other), ev);
+        return new ObligorAggregate(DoaExposure.round2(other), ev, siblingState);
     }
 
     /** Null when the sibling's exposure is live (counted); otherwise why it is not. */
@@ -597,9 +710,7 @@ public class DecisionService {
      * be finished, or voided by sending the lifecycle back, before the deal is routed again.
      * A round with no votes carries nothing, so re-routing over it is unaffected.
      */
-    private void refuseRerouteOverLiveRound(String reference) {
-        CreditDecision prior = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
-                .orElse(null);
+    private void refuseRerouteOverLiveRound(String reference, CreditDecision prior) {
         if (prior == null || !"PENDING_APPROVAL".equals(prior.getStatus()) || !prior.isCommitteeMode()
                 || prior.getApprovalGateStageKey() == null) {
             return;
