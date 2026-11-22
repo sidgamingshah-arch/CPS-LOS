@@ -137,7 +137,12 @@ export const bookMoneyFull = (v: number | null | undefined, t?: BookTruth) =>
 /** One book figure in its stated currency; a null figure reads "Not stated" with its reason as a title. */
 export function BookAmount({ v, t }: { v: number | null | undefined; t: BookTruth }) {
   if (v == null || Number.isNaN(v)) return <span className="muted" title={notStatedReason(t)}>Not stated</span>;
-  return <span title={bookMoneyFull(v, t)}>{bookMoney(v, t)}</span>;
+  return <span className="nowrap" title={bookMoneyFull(v, t)}>{bookMoney(v, t)}</span>;
+}
+
+/** A figure the service could not state: "Not stated" and the per-currency amounts that stand in for it (wraps). */
+export function NotStatedBreakdown({ t, map }: { t: BookTruth; map: Record<string, number | null> | null | undefined }) {
+  return <span title={notStatedReason(t)}><span className="muted">Not stated · </span><CcyList map={map} /></span>;
 }
 
 /** An amount in a named currency from a per-currency breakdown (UNSTATED keeps no symbol and says so). */
@@ -359,9 +364,9 @@ export function DistTable({ id, map, total, t, byCcy, onPick, keyHeader = "Key",
   const cols: Col<DistRow>[] = [
     { key: "key", header: keyHeader, value: (r) => r.key },
     {
-      key: "ead", header: ccy ? `EAD (${ccy})` : "EAD", align: "right", nowrap: true,
+      key: "ead", header: ccy ? `EAD (${ccy})` : "EAD", align: "right",
       render: (r) => (r.ead == null && r.byCcy
-        ? <span title={notStatedReason(truth)}><span className="muted">Not stated · </span><CcyList map={r.byCcy} /></span>
+        ? <NotStatedBreakdown t={truth} map={r.byCcy} />
         : <BookAmount v={r.ead} t={truth} />),
       value: (r) => r.ead ?? -1,
     },

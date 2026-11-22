@@ -10,8 +10,8 @@ import {
 } from "../ui";
 import {
   BandChip, BandSummary, BookAmount, BookBasisChip, BookBasisLine, type BookTruth, CcyList, CountTable, CurrencyBreakdown,
-  DaysOnBookTable, DistTable, ExcludedExposures, FX_UNAVAILABLE, BookWarnings, JurisdictionSelect, bookMoney,
-  ccyAmount, isMixed, limitTruth, materialThreshold, notStatedReason, totalsTruth, truthCcy,
+  DaysOnBookTable, DistTable, ExcludedExposures, FX_UNAVAILABLE, BookWarnings, JurisdictionSelect, NotStatedBreakdown, bookMoney,
+  ccyAmount, isMixed, limitTruth, materialThreshold, totalsTruth, truthCcy,
 } from "./BookShared";
 
 /*
@@ -310,9 +310,9 @@ function StagingTable({ summary, t, onPick }: { summary: any; t: BookTruth; onPi
     { key: "stage", header: "Stage", render: (r) => <StatusChip status={r.stage} />, value: (r) => r.stage },
     { key: "n", header: "Exposures", align: "right", value: (r) => r.n },
     {
-      key: "prov", header: ccy ? `Provision (${ccy})` : "Provision", align: "right", nowrap: true, value: (r) => r.prov ?? -1,
+      key: "prov", header: ccy ? `Provision (${ccy})` : "Provision", align: "right", value: (r) => r.prov ?? -1,
       render: (r) => (r.prov == null && r.byCcy
-        ? <span title={notStatedReason(t)}><span className="muted">Not stated · </span><CcyList map={r.byCcy} /></span>
+        ? <NotStatedBreakdown t={t} map={r.byCcy} />
         : <BookAmount v={r.prov} t={t} />),
     },
   ];

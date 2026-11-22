@@ -8,7 +8,7 @@ import {
 import {
   BandChip, BandSummary, BookAmount, BookBasisChip, BookBasisLine, type BookTruth, BookWarnings, CcyList, CountTable,
   CurrencyBreakdown, DaysOnBookTable, DistTable, ExcludedExposures, JurisdictionSelect, isMixed, limitTruth,
-  materialThreshold, notStatedReason, totalsTruth, truthCcy,
+  materialThreshold, NotStatedBreakdown, totalsTruth, truthCcy,
 } from "./BookShared";
 
 /*
@@ -234,7 +234,7 @@ function EclTable({ byJs, byJsCcy, t, onPick }: {
   const cell = (r: EclRow, st: string) => {
     const v = r.cells[st];
     const raw = r.ccy[st];
-    if (v == null && raw) return <span title={notStatedReason(t)}><span className="muted">Not stated · </span><CcyList map={raw} /></span>;
+    if (v == null && raw) return <NotStatedBreakdown t={t} map={raw} />;
     if (v == null) return <span className="muted" title="No exposure at this stage in this jurisdiction">—</span>;
     return (
       <>
@@ -246,7 +246,7 @@ function EclTable({ byJs, byJsCcy, t, onPick }: {
   const cols: Col<EclRow>[] = [
     { key: "jurisdiction", header: "Jurisdiction", render: (r) => <span className="ref">{r.jurisdiction}</span>, value: (r) => r.jurisdiction },
     ...ECL_STAGES.map((st, i): Col<EclRow> => ({
-      key: `s${i + 1}`, header: `Stage ${i + 1}${ccy ? ` (${ccy})` : ""}`, align: "right", nowrap: true,
+      key: `s${i + 1}`, header: `Stage ${i + 1}${ccy ? ` (${ccy})` : ""}`, align: "right",
       render: (r) => cell(r, st), value: (r) => r.cells[st] ?? -1,
     })),
   ];
