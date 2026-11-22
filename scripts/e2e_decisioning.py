@@ -59,6 +59,14 @@ Three connected additions to the credit-decision lane, all behaviour-preserving
      waits for the route; the route still aggregates every sibling; and (b) a sibling DECIDED while the route
      is in flight makes its write 409 ROUTING_MOVED (the write re-checks the aggregate the held connection used
      to freeze), nothing written, and a re-route then routes. The planted rows are removed afterwards.
+  0m. A committee VOTE holds no database connection across the workflow engine (decide() on the committee
+     path is admission + engine calls outside any transaction, then one short re-check + write): on votes made
+     slow by 15000 recorded dissents PLANTED on the round in the live workflow.db (returned with every gate
+     read and recordApproval), a probe reading decision-service in a tight loop never waits for either vote
+     (the pending one or the quorum-meeting one); the router and a repeat voter are still 403, the second
+     member decides it BY COMMITTEE with the same trail (two HUMAN COMMITTEE_VOTE_CAST, one SYSTEM
+     DECISION_RECORDED naming both), and the figures of record are byte-identical. The planted rows are
+     removed afterwards; SKIPPED, and said so, when workflow.db is not reachable from the harness.
 
 The committee DOA_MATRIX flag is authored into a transient IN-RBI pack version at
 the start and RESTORED in a finally block. Since P0-3a a v1-shaped pack (no declared
@@ -1259,10 +1267,156 @@ def run_route_holds_no_connection_section():
                 conn.close()
 
 
+WORKFLOW_DB = os.path.join(os.path.dirname(DECISION_DB), "workflow.db")
+VOTE_PLANTED_DISSENTS = 15000
+
+
+def _vote_with_probe(ref, member, body):
+    """Cast one committee vote on a thread while the probe reads decision-service in a tight loop.
+    Returns (status, body, vote seconds, probes sent while it ran, slowest of those probes)."""
+    probe_ref = f"NO-SUCH-DEAL-{int(time.time() * 1000)}"
+    result = {}
+
+    def vote():
+        t0 = time.monotonic()
+        st, b = call("POST", f"/decision/api/decisions/{ref}/decide", body, actor=member)
+        result["vote"] = (st, b, t0, time.monotonic())
+
+    th = threading.Thread(target=vote)
+    th.start()
+    probes = []
+    while th.is_alive():
+        st, b, a, z = _timed_call("GET", f"/decision/api/decisions/{probe_ref}/history", actor="rm.user")
+        probes.append((a, z, st))
+    th.join()
+    st, b, v0, v1 = result["vote"]
+    dur = v1 - v0
+    inside = [(a, z, s) for a, z, s in probes if v0 + 0.05 * dur <= a <= v1 - 0.05 * dur]
+    worst = max((z - a for a, z, _ in inside), default=None)
+    return st, b, dur, inside, worst
+
+
+def run_vote_holds_no_connection_section():
+    """0m — decide() was @Transactional around everything, so a COMMITTEE vote held decision-service's ONE SQLite
+    connection across every workflow-engine call it makes (the gate read and recordApproval; convene on the
+    pre-engine path), and every read in decision-service waited behind the engine. A committee vote is now reads
+    and engine calls outside any transaction, then one short re-check + write. Pinned on votes made deliberately
+    slow and measurable: the round of a fresh committee deal is given VOTE_PLANTED_DISSENTS recorded DISSENTS,
+    PLANTED in the live workflow.db (DECLINE rows by names nobody holds, so they count toward no quorum and
+    collide with no member), which the engine returns with every gate read and every recordApproval. While each
+    vote runs, a probe reads decision-service in a tight loop; no probe may wait for the vote (old code: a probe
+    sent just after the vote began waited until it committed). The committee itself behaves exactly as before:
+    one vote leaves it pending, the router and a repeat voter are refused, the second member decides it BY
+    COMMITTEE, and the figures of record are byte-identical. The planted rows are removed afterwards."""
+    print("\n== 0m. A committee vote holds no database connection across the workflow engine ==")
+    if not (os.path.exists(DECISION_DB) and os.path.exists(WORKFLOW_DB)):
+        print(f"  SKIP  0m needs the live decision.db and workflow.db beside {DECISION_DB} to plant the round's"
+              " dissents; the committee vote's connection hold is NOT asserted on this run")
+        return
+    mref, _ = rated_deal("NCV", committee_amount, priced=True)
+    m_before = figures_of_record(mref)
+    md = must(*call("POST", f"/decision/api/decisions/{mref}/route", actor="credit.ops"),
+              "0m route the committee fixture")
+    st, g0 = gate_of(mref)
+    g0 = must(st, g0, "0m the fixture's engine gate")
+    check("0m non-vacuity: the fixture routed as a committee of two with an armed, empty engine gate",
+          md.get("committeeMode") is True and md.get("quorumRequired") == 2
+          and md.get("approvalGateStageKey") == "APPROVAL" and g0.get("armed") is True
+          and g0.get("approvals") == 0 and not (g0.get("recordedApprovals") or []) and g0.get("entryStamp"),
+          str((md.get("requiredAuthority"), md.get("committeeMode"), md.get("quorumRequired"),
+               {k: g0.get(k) for k in ("armed", "approvals", "entryStamp")})))
+    members = committee_members(md["requiredAuthority"], md.get("routedBy"), 2)
+    if len(members) < 2:
+        check("0m non-vacuity: two distinct eligible committee members", False, str(members))
+        return
+    entry = int(g0["entryStamp"])
+    conn = sqlite3.connect(f"file:{WORKFLOW_DB}?mode=rw", uri=True, timeout=30)
+    planted = 0
+    try:
+        row = conn.execute("SELECT id FROM workflow_instances WHERE application_reference = ?", (mref,)).fetchone()
+        if row is not None:
+            now_ms = int(time.time() * 1000)
+            cur = conn.executemany(
+                "INSERT INTO workflow_approvals (instance_id, stage_key, entry_stamp, approver, approver_type,"
+                " approver_role, outcome, approving, rationale, conditions, cast_at)"
+                " VALUES (?, 'APPROVAL', ?, ?, 'HUMAN', ?, 'DECLINE', 0, '0m planted dissent', '[]', ?)",
+                [(row[0], entry, f"zz.0m.dissent.{i:05d}", md["requiredAuthority"], now_ms)
+                 for i in range(VOTE_PLANTED_DISSENTS)])
+            planted = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    try:
+        st, g1 = gate_of(mref)
+        check(f"0m non-vacuity: the fixture's round holds {VOTE_PLANTED_DISSENTS} PLANTED dissents and still no"
+              " approval — the gate the engine returns on every read and every recordApproval is that heavy",
+              planted == VOTE_PLANTED_DISSENTS and st == 200 and g1.get("armed") is True
+              and g1.get("approvals") == 0 and len(g1.get("recordedApprovals") or []) == VOTE_PLANTED_DISSENTS
+              and g1.get("entryStamp") == g0.get("entryStamp"),
+              str((planted, st, (g1 or {}).get("approvals"), len((g1 or {}).get("recordedApprovals") or []))))
+
+        a, b = members[0], members[1]
+        body = {"outcome": "APPROVE", "role": md["requiredAuthority"], "rationale": "0m vote"}
+        st, v1, dur, inside, worst = _vote_with_probe(mref, a, dict(body, rationale=f"0m vote ({a})"))
+        check(f"0m the first vote ({a}) is recorded and leaves the committee pending (one of two)",
+              st == 200 and (v1 or {}).get("status") == "PENDING_APPROVAL", f"{st} {str(v1)[:300]}")
+        check("0m non-vacuity: the vote was slow enough to measure (>= 0.2 s) and the probe read decision-service"
+              " at least 5 times while it ran, every read 200",
+              dur >= 0.2 and len(inside) >= 5 and all(s == 200 for _, _, s in inside),
+              f"vote {dur:.3f}s, {len(inside)} probes inside, statuses {sorted({s for _, _, s in inside})}")
+        check("0m no decision-service read waited for the vote: the slowest probe sent while it ran took under half"
+              " the vote's time (a held connection made it wait until the vote committed)",
+              worst is not None and worst < 0.5 * dur,
+              f"slowest probe {worst if worst is None else round(worst, 3)}s vs vote {dur:.3f}s")
+        st, g2 = gate_of(mref)
+        check("0m ...and the engine holds that one approval (plus the planted dissents), not yet satisfied",
+              st == 200 and g2.get("approvals") == 1 and g2.get("satisfied") is False
+              and [x.get("approver") for x in (g2.get("recordedApprovals") or []) if x.get("approving")] == [a],
+              str((st, (g2 or {}).get("approvals"), (g2 or {}).get("satisfied"))))
+
+        # Every committee behaviour is unchanged: the router and a repeat voter are refused, nothing moves.
+        st, r = call("POST", f"/decision/api/decisions/{mref}/decide", dict(body, rationale="0m router"),
+                     actor=md.get("routedBy") or "credit.ops")
+        check("0m the router still cannot vote on its own deal (403)", st == 403, f"{st} {str(r)[:200]}")
+        st, r = call("POST", f"/decision/api/decisions/{mref}/decide", dict(body, rationale="0m again"), actor=a)
+        check(f"0m '{a}' still cannot vote twice in one round (403)", st == 403, f"{st} {str(r)[:200]}")
+        st, dnow = call("GET", f"/decision/api/decisions/{mref}")
+        check("0m ...and the decision is still PENDING_APPROVAL after both refusals",
+              st == 200 and dnow.get("status") == "PENDING_APPROVAL", str((st, (dnow or {}).get("status"))))
+
+        st, v2, dur2, inside2, worst2 = _vote_with_probe(mref, b, dict(body, rationale=f"0m vote ({b})"))
+        check(f"0m the second member ({b}) meets the quorum: DECIDED, APPROVE, by COMMITTEE",
+              st == 200 and (v2 or {}).get("status") == "DECIDED" and v2.get("outcome") == "APPROVE"
+              and v2.get("decidedBy") == "COMMITTEE", f"{st} {str(v2)[:300]}")
+        check("0m no decision-service read waited for the quorum-meeting vote either (its finalisation is one short"
+              " write after the engine has answered)",
+              dur2 >= 0.2 and len(inside2) >= 5 and worst2 is not None and worst2 < 0.5 * dur2,
+              f"vote {dur2:.3f}s, {len(inside2)} probes inside, slowest {worst2}")
+        t, _, _ = routed_event(mref)
+        rec = [e for e in t if e.get("eventType") == "DECISION_RECORDED"]
+        cast = [e for e in t if e.get("eventType") == "COMMITTEE_VOTE_CAST"]
+        check("0m the trail is unchanged in shape: one COMMITTEE_VOTE_CAST per member (HUMAN) and one SYSTEM"
+              " DECISION_RECORDED naming both approving members",
+              len(cast) == 2 and all(e.get("actorType") == "HUMAN" for e in cast) and len(rec) == 1
+              and rec[0].get("actorType") == "SYSTEM"
+              and {m.get("approver") for m in ((rec[0].get("detail") or {}).get("approvingMembers") or [])} == {a, b},
+              str([(e.get("eventType"), e.get("actorType")) for e in cast + rec]))
+        check_figures_unchanged("0m", m_before, figures_of_record(mref))
+    finally:
+        conn = sqlite3.connect(f"file:{WORKFLOW_DB}?mode=rw", uri=True, timeout=30)
+        try:
+            conn.execute("DELETE FROM workflow_approvals WHERE approver LIKE 'zz.0m.dissent.%' AND entry_stamp = ?",
+                         (entry,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
 try:
     run_doa_total_section()
     run_off_ladder_and_declared_committee_section()
     run_route_holds_no_connection_section()
+    run_vote_holds_no_connection_section()
     author_committee_pack()
     st, chk = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX")
     chk = must(st, chk, "committee pack active")
