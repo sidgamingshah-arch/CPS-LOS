@@ -163,8 +163,11 @@ public class DecisionQueueMirror {
      */
     public MirrorOutcome onCadClosed(Long caseId, String applicationRef, String domainAct, String actor) {
         if (caseId == null || blank(applicationRef)) return null;
+        // Only the COMPLETION retires the deal's stage rows. The limit release is the idempotent re-close of the
+        // case's own row: by then a DOCUMENTATION stage row can only be a later re-entry, which is live work.
+        boolean sweepStages = "CAD_COMPLETED".equals(domainAct);
         return run("CAD " + domainAct + " #" + caseId, client -> client.closeMirror(cadClose(caseId, applicationRef,
-                domainAct, actor, true)));
+                domainAct, actor, sweepStages)));
     }
 
     // ---------------------------------------------------------------------------------------------- reconcile
@@ -216,7 +219,9 @@ public class DecisionQueueMirror {
                         : null;
                 // Stages only with a known completion time (the bound) — never an unbounded sweep.
                 boolean sweepStages = latestOfApp && done != null && done.getOccurredAt() != null;
-                closes.add(cadClose(c.getId(), c.getApplicationRef(), "CAD_" + status,
+                // The act named is the one the attributed actor performed: the COMPLETION (a LIMIT_RELEASED case
+                // was completed first, and its row is the documentation row the completion disposed of).
+                closes.add(cadClose(c.getId(), c.getApplicationRef(), "CAD_COMPLETED",
                         done == null ? "unrecorded" : done.getActor(), sweepStages)
                         .stagesOpenedBefore(done == null ? null : done.getOccurredAt()));
             }

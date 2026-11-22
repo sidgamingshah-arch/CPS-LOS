@@ -6,12 +6,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,8 +59,16 @@ public class TaskClient {
 
     public TaskClient(@Value("${helix.workflow-service.base-url}") String baseUrl,
                       @Value("${spring.application.name:helix-service}") String serviceName,
+                      @Value("${helix.workflow-service.connect-timeout-ms:3000}") int connectTimeoutMs,
+                      @Value("${helix.workflow-service.read-timeout-ms:10000}") int readTimeoutMs,
                       ObjectProvider<AuditService> audit) {
-        this.client = RestClient.builder().baseUrl(baseUrl).build();
+        // BOUNDED: several mirror calls run while the caller's transaction still holds the service's ONE SQLite
+        // connection (inside the transaction, or in afterCommit before the connection is released). With no
+        // timeout a hung workflow-service would hold that connection — and so the whole service — indefinitely.
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        rf.setConnectTimeout(Duration.ofMillis(connectTimeoutMs));
+        rf.setReadTimeout(Duration.ofMillis(readTimeoutMs));
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(rf).build();
         this.servicePrincipal = "system." + (serviceName == null || serviceName.isBlank()
                 ? "helix-service" : serviceName.trim());
         this.audit = audit;
