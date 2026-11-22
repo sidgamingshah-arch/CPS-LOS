@@ -15,14 +15,17 @@ resolved role lacks a permission.
 
 **Embedded in CPS** (the process started with ``CPS_EMBEDDED=1``, see ``config.cps_embedded``),
 a request carrying ``X-Actor`` is authenticated as that CPS principal with no session login — the
-same trust CPS's own services extend to the header. CPS's gateway is the boundary (this process
-listens on loopback only): given a CPS bearer token it sets ``X-Actor`` from the verified subject
-and strips a client-supplied one; without a token, in its default PERMISSIVE mode, it passes the
-client's ``X-Actor`` through, exactly as it does for the Java services. ``X-CPS-Roles`` is NOT
-verified by the gateway today — see ``_cps_role``. The role comes from that header through
-``[cps].role_map``, else ``[cps].default_role``. The actor is the principal's ``username``, so it
-is what every ownership check and audit record carries. Without ``CPS_EMBEDDED`` the header is
-ignored and nothing about authentication changes.
+same trust CPS's own services extend to the header. CPS's gateway is the boundary: this process
+listens on loopback only under ``cps-run.sh``, and under docker-compose it sits alone on a private
+network (``finextract-net``) shared only with CPS's gateway and origination-service, so nothing else
+can reach it to assert a header. Given a CPS bearer token the gateway sets ``X-Actor`` from the
+verified subject and strips a client-supplied one; without a token, in its default PERMISSIVE mode,
+it passes the client's ``X-Actor`` through, exactly as it does for the Java services. The gateway
+STRIPS a client's ``X-CPS-Roles`` on this module's route, so a browser request gets the default role;
+only a CPS service calling this module directly can state one — see ``_cps_role``. The role comes
+from that header through ``[cps].role_map``, else ``[cps].default_role``. The actor is the
+principal's ``username``, so it is what every ownership check and audit record carries. Without
+``CPS_EMBEDDED`` the header is ignored and nothing about authentication changes.
 """
 from __future__ import annotations
 
@@ -170,9 +173,11 @@ def _cps_role(header: str | None, cps) -> Role:
     caller stated who it is, and the default would hand a role it does not hold to someone CPS
     knows is, say, a compliance officer.
 
-    THE HEADER IS AS TRUSTWORTHY AS WHATEVER SETS IT. CPS's gateway strips and re-sets ``X-Actor``
-    for a token-bearing request but does not touch ``X-CPS-Roles``, so until it sets this header
-    from the ACTOR_ROLE directory (and strips a client's), a caller can name its own role here.
+    THE HEADER IS AS TRUSTWORTHY AS WHATEVER CAN REACH THIS PROCESS. CPS's gateway removes a
+    client's ``X-CPS-Roles`` on the ``/finextract/**`` route (so a browser gets the default role), and
+    the only other caller that can reach this process — origination-service, on loopback or on
+    ``finextract-net`` under docker-compose — sends none. A process that can reach this port directly
+    by any other path can name its own role here; that is why the port is never exposed.
     """
     if header is None or not header.strip():
         return Role(cps.default_role)

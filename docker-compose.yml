@@ -13,6 +13,16 @@
 # heuristic, config's 502 naming the hand-authored RATING_PD_MAP path). They publish NO host port:
 # CPS's gateway (/finextract/**, /aicam/**, /autoscoring/**) is the way in, as on loopback under
 # run-all.sh, and AI CAM's ten internal services (8101-8110) stay inside its container.
+#
+# Each module is also NOT on the shared `default` network. Embedded in CPS (CPS_EMBEDDED=1) a module
+# authenticates a request by its X-Actor (and X-CPS-Roles) header, as CPS's Java services do, and it
+# binds 0.0.0.0 inside its container so CPS can reach it — so on `default` ANY container of this
+# project (the UI's, every Java service's) could reach it and assert any actor and any role, or use
+# FinExtract's passwordless demo login, none of which the gateway lets through. Each module therefore
+# sits alone on its own `internal` network, shared ONLY with CPS's gateway (which strips a client's
+# X-CPS-Roles and refuses FinExtract's login route) and with the CPS service(s) that call it
+# server-to-server (`networks:` below; scripts/e2e_gateway_module_trust.py pins the membership to
+# the *_SERVICE_URL each service is given).
 
 name: helix
 
@@ -35,6 +45,8 @@ services:
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8081:8081"]
     volumes: ["config-data:/data"]
+    # autoscoring-net: the only way to the Auto-scoring module (the PD calibration import above).
+    networks: [default, autoscoring-net]
 
   counterparty-service:
     build: { <<: *service-build, args: { SERVICE: counterparty-service } }
@@ -80,6 +92,8 @@ services:
       FINEXTRACT_SERVICE_URL: http://finextract:8091
     ports: ["8083:8083"]
     volumes: ["origination-data:/data"]
+    # finextract-net: the only way to the FinExtract module (the adoption calls above).
+    networks: [default, finextract-net]
 
   risk-service:
     build: { <<: *service-build, args: { SERVICE: risk-service } }
@@ -94,6 +108,8 @@ services:
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8084:8084"]
     volumes: ["risk-data:/data"]
+    # autoscoring-net: the only way to the Auto-scoring module (the /model/suggest answers above).
+    networks: [default, autoscoring-net]
     depends_on: [config-service, origination-service]
 
   decision-service:
@@ -117,6 +133,8 @@ services:
       AICAM_SERVICE_URL: http://aicam:8092
     ports: ["8085:8085"]
     volumes: ["decision-data:/data"]
+    # aicam-net: the only way to the AI CAM module (the CAM narrative above).
+    networks: [default, aicam-net]
     depends_on: [config-service, counterparty-service, origination-service, risk-service, workflow-service]
 
   portfolio-service:
@@ -190,6 +208,9 @@ services:
       AICAM_SERVICE_URL: http://aicam:8092
       AUTOSCORING_SERVICE_URL: http://autoscoring:8093
     ports: ["8080:8080"]
+    # The UI's way in to every module (the /finextract/**, /aicam/**, /autoscoring/** routes): the
+    # gateway is on each module's private network.
+    networks: [default, finextract-net, aicam-net, autoscoring-net]
     depends_on:
       - config-service
       - counterparty-service
@@ -203,14 +224,19 @@ services:
 
   # ---- built-in Python modules (modules/*) -------------------------------------------------
   # Each mirrors its modules/<m>/cps-run.sh (see the Dockerfile's header for the flag-by-flag
-  # mapping); the one difference is binding 0.0.0.0 inside the container so the CPS services reach
-  # it over this network. No `ports:` — never published to the host.
+  # mapping); the one difference is binding 0.0.0.0 inside the container so its CPS callers reach
+  # it. No `ports:` — never published to the host — and no `default` network: each is reachable
+  # only on its own private network (see the header), the compose counterpart of cps-run.sh's
+  # loopback-only bind.
 
   finextract:
     build: { context: ., dockerfile: docker/Dockerfile.finextract }
     environment:
       CPS_EMBEDDED: "1"
     volumes: ["finextract-data:/data"]
+    # With the gateway and origination-service only: FinExtract trusts X-Actor / X-CPS-Roles when
+    # embedded, and its demo-mode login is passwordless.
+    networks: [finextract-net]
 
   aicam:
     build: { context: ., dockerfile: docker/Dockerfile.aicam }
@@ -220,13 +246,15 @@ services:
       CAM_GATEWAY_PORT: "8092"
       CAM_DATA_DIR: /data
       # AI CAM's gateway honours X-Actor only from these client addresses (default loopback, which
-      # under compose is no CPS caller at all — decision-service and the gateway reach it from this
-      # network). The private ranges Docker allocates bridge networks from: the module publishes no
-      # host port, so only containers on this project's network, and the Docker host itself (the
-      # loopback-equivalent of run-all.sh), can reach it. Narrow this to the project network's
-      # subnet in a deployment that pins one.
+      # under compose is no CPS caller at all — decision-service and the gateway reach it over
+      # aicam-net). The private ranges Docker allocates bridge networks from: the module publishes no
+      # host port and sits only on aicam-net, so the only containers that can reach it at all are
+      # the gateway and decision-service. Narrow this to aicam-net's subnet in a deployment that
+      # pins one.
       CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
     volumes: ["aicam-data:/data"]
+    # With the gateway and decision-service only.
+    networks: [aicam-net]
 
   autoscoring:
     build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
@@ -235,9 +263,12 @@ services:
       # The Host names answered: the compose service name risk-service and config-service call,
       # and the loopback names the container's own health probe uses.
       CPS_AUTOSCORING_ALLOWED_HOSTS: autoscoring,localhost,127.0.0.1
-      # The offline scripted client (cps-run.sh's default). `anthropic` needs ANTHROPIC_API_KEY.
+      # The offline scripted client (cps-run.sh's default). `anthropic` needs ANTHROPIC_API_KEY and
+      # egress, which autoscoring-net (internal) does not give: see the networks block below.
       AUTOSCORING_LLM: fixture
     volumes: ["autoscoring-data:/data"]
+    # With the gateway, risk-service and config-service only.
+    networks: [autoscoring-net]
 
   frontend:
     build:
@@ -247,6 +278,19 @@ services:
         VITE_GATEWAY_URL: http://localhost:8080
     ports: ["5173:80"]
     depends_on: [gateway-service]
+
+# One private network per built-in module: the module, CPS's gateway and the module's
+# server-to-server CPS callers, nothing else (see the header). `internal: true` also gives the
+# module no egress: each runs offline here (FinExtract's stub LLM and OCR, AI CAM's mock provider,
+# Auto-scoring's fixture client). A hosted model provider needs egress for THAT module alone — attach
+# it to a separate, non-internal network with no other member, never to `default`.
+networks:
+  finextract-net:
+    internal: true
+  aicam-net:
+    internal: true
+  autoscoring-net:
+    internal: true
 
 volumes:
   config-data:

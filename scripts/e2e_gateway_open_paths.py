@@ -35,8 +35,13 @@ Proves:
      /config/actuator/health (GET and HEAD) and /info through the gateway, and every route's
      /actuator/health even with an invalid bearer (open: the token is not verified for a probe);
   6. the rest of the rule is unchanged: login is open, a token-less write elsewhere is 401, the same
-     write with a token carries the subject, a token-less read passes.
-Fails on the old code at 2, 3 and 4.
+     write with a token carries the subject, a token-less read passes;
+  7. guards for module trust (refute minor 14, the gateway half; docker-compose.yml's network
+     isolation is pinned by e2e_gateway_module_trust): a client's X-CPS-Roles on /finextract/**,
+     /aicam/** and /autoscoring/** never reaches the module, and FinExtract's login and Auto-scoring's
+     /api/cps/** are refused at the gateway (token-less 401, with a token the route's 403), never
+     forwarded.
+Fails on the old code at 2, 3 and 4 (7 guards behaviour the old gateway already had).
 """
 import http.server
 import json
@@ -103,7 +108,7 @@ def as_json(txt):
 
 
 # ---------------------------------------------------------------- recording stub upstream
-SEEN = []           # (method, path, x-actor, authorization) of every request that reached the stub
+SEEN = []           # (method, path, x-actor, authorization, x-cps-roles) of every request that reached the stub
 SEEN_LOCK = threading.Lock()
 
 
@@ -112,7 +117,8 @@ class Stub(http.server.BaseHTTPRequestHandler):
 
     def _answer(self, with_body=True):
         with SEEN_LOCK:
-            SEEN.append((self.command, self.path, self.headers.get("X-Actor"), self.headers.get("Authorization")))
+            SEEN.append((self.command, self.path, self.headers.get("X-Actor"), self.headers.get("Authorization"),
+                         self.headers.get("X-CPS-Roles")))
         payload = json.dumps({"stub": True, "method": self.command, "path": self.path,
                               "actor": self.headers.get("X-Actor"), "status": "UP"}).encode()
         self.send_response(200)
@@ -337,6 +343,30 @@ try:
     st, t = hcall("GET", GWB + "/actuator/gateway/routes")
     check("guard: the gateway publishes no route-admin actuator endpoint (/actuator/gateway/routes 404)",
           st == 404, f"HTTP {st} {t[:120]}")
+
+    # ============================================================ 7. module routes (guards, refute minor 14)
+    # The gateway half of module trust (docker-compose.yml is the other half, pinned statically by
+    # e2e_gateway_module_trust): a client cannot state a module role through the gateway, and the
+    # module-internal paths are refused before they are forwarded.
+    print("== 7. guards: the module routes strip a client's roles and refuse the module-internal paths")
+    for mod in ("finextract", "aicam", "autoscoring"):
+        marker = f"mod-{mod}-{NONCE}"
+        st, t = hcall("GET", f"{GWB}/{mod}/api/v1/me?{marker}", headers={"X-Actor": "rm.user", "X-CPS-Roles": "ADMIN"})
+        hits = seen_paths(marker)
+        check(f"/{mod}/**: a client's X-CPS-Roles never reaches the module (stripped; X-Actor forwarded as today)",
+              st == 200 and len(hits) == 1 and hits[0][4] is None and hits[0][2] == "rm.user",
+              f"HTTP {st} {hits}")
+    # Token-less, the write is the filter's 401; WITH a valid token it passes the filter and meets the
+    # route's own 403. Either way nothing is forwarded.
+    for i, (label, path) in enumerate((("FinExtract's passwordless demo login", "/finextract/api/v1/auth/login"),
+                                       ("Auto-scoring's server-to-server /api/cps/**", "/autoscoring/api/cps/answers"))):
+        for j, (how, hdrs) in enumerate((("token-less", {}),
+                                         ("with a valid token", {"Authorization": "Bearer " + (TOKEN or "")}))):
+            marker = f"blk{i}{j}-{NONCE}"
+            st, t = hcall("POST", f"{GWB}{path}?{marker}", {"username": "admin"}, headers=hdrs)
+            want = (401, 403) if j == 0 else (403,)
+            check(f"{label} is refused at the gateway {how} ({'/'.join(map(str, want))}) and never forwarded",
+                  st in want and seen_paths(marker) == [], f"HTTP {st} {seen_paths(marker)}")
 
 except SystemExit:
     pass
