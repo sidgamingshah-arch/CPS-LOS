@@ -49,7 +49,7 @@ export default function Mis() {
             return (
               <>
                 <EclTable byJs={e.byJurisdictionStage} byJsCcy={e.byJurisdictionStageCurrency} t={t} onPick={(j) => drill(`jurisdiction:${j}`)} />
-                <div className="mt-8"><BookBasisLine t={t} what="Provisions" /></div>
+                <div className="mt-8"><BookBasisLine t={t} what="Provisions" chip={false} /></div>
                 <BookWarnings t={t} />
               </>
             );
@@ -194,7 +194,7 @@ function ConcentrationCard({ q, jur }: { q: AsyncResult<any>; jur: string }) {
           empty={{ title: "No concentration yet", sub: "Concentration lines appear once exposures are booked." }}>
           {() => (
             <>
-              <div className="mb-8"><BookBasisLine t={t} what="Shares and limits" /></div>
+              <div className="mb-8"><BookBasisLine t={t} what="Shares and limits" chip={false} /></div>
               <ExcludedExposures t={t} />
               <DataTable minimal id="mis-conc-dimensions" columns={dimCols} rows={dims} rowKey={(d) => d.dimension}
                 onRowClick={(d) => setOpenDim(openDim === d.dimension ? null : d.dimension)}

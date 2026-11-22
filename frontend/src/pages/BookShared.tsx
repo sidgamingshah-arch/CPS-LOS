@@ -225,8 +225,12 @@ export function BookBasisChip({ t }: { t: BookTruth }) {
     title={`The service names a currency basis this screen does not know (${t.basis}); figures are quoted as returned.`} />;
 }
 
-/** The basis in words (wraps): chip + sentence + the rates in a disclosure. */
-export function BookBasisLine({ t, what = "Figures" }: { t: BookTruth; what?: string }) {
+/**
+ * The basis in words (wraps): chip + sentence + the rates in a disclosure. `chip={false}` drops the chip where
+ * the same card's corner already shows it — one chip per card (at phone width the corner chip wraps to just
+ * above the card body, and a second identical chip would only repeat it).
+ */
+export function BookBasisLine({ t, what = "Figures", chip = true }: { t: BookTruth; what?: string; chip?: boolean }) {
   const ccy = t.currency ?? "";
   const rates = fxRates(t.fx);
   const asOf = fxAsOf(t.fx);
@@ -253,7 +257,7 @@ export function BookBasisLine({ t, what = "Figures" }: { t: BookTruth; what?: st
   }
   return (
     <span className="row gap-6 small book-basis" data-basis={t.basis ?? "LEGACY"}>
-      <BookBasisChip t={t} />
+      {chip && <BookBasisChip t={t} />}
       <span className="muted">{sentence}</span>
       {rates.length > 0 && (
         <InfoDot title="Governed FX rates used"

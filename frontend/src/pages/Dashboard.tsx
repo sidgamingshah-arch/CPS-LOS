@@ -96,7 +96,7 @@ export default function Dashboard() {
                   <Stat label="Reported provision" value={<BookAmount v={s.totalReportedProvision} t={t} />}
                     onClick={() => scrollTo("dash-staging")} title="Jump to ECL staging" />
                 </StatGrid>
-                <div className="mt-8"><BookBasisLine t={t} /></div>
+                <div className="mt-8"><BookBasisLine t={t} chip={false} /></div>
                 <CurrencyBreakdown id="dash-book-ccy" t={t} counts={s.exposureCountByCurrency}
                   measures={[
                     { key: "ead", header: "EAD", map: s.eadByCurrency },
@@ -143,7 +143,7 @@ export default function Dashboard() {
                 <Stat label="Total RWA" value={<BookAmount v={p.totalRwa} t={t} />} onClick={drillAll} title={drillTitle} />
                 <Stat label="Open signals" value={p.openSignals ?? 0} onClick={() => scrollTo("dash-watchlist")} title="Jump to the early-warning watchlist" />
               </StatGrid>
-              <div className="mt-8"><BookBasisLine t={t} /></div>
+              <div className="mt-8"><BookBasisLine t={t} chip={false} /></div>
               <CurrencyBreakdown id="dash-p360-ccy" t={t} counts={p.exposureCountByCurrency}
                 measures={[{ key: "ead", header: "EAD", map: p.eadByCurrency }, { key: "rwa", header: "RWA", map: p.rwaByCurrency }]} />
               <BookWarnings t={t} />
@@ -175,7 +175,7 @@ export default function Dashboard() {
           empty={{ title: jur ? "No exposures booked yet" : "Resolving the jurisdiction…" }}>
           {(m: any) => (
             <>
-              <div className="mb-8"><BookBasisLine t={limitTruth(m)} what="Shares and limits" /></div>
+              <div className="mb-8"><BookBasisLine t={limitTruth(m)} what="Shares and limits" chip={false} /></div>
               <MultiDimTable dims={m.dimensions} onPick={canMis ? () => nav("mis") : undefined} />
               <ExcludedExposures t={limitTruth(m)} />
               <BookWarnings t={limitTruth(m)} />
@@ -197,7 +197,7 @@ export default function Dashboard() {
             return (
               <>
                 <StressTable outcomes={s.outcomes} t={t} />
-                <div className="mt-8"><BookBasisLine t={t} /></div>
+                <div className="mt-8"><BookBasisLine t={t} chip={false} /></div>
                 <StressByCurrency t={t} byCcy={s.outcomesByCurrency} />
                 <BookWarnings t={t} />
               </>
@@ -375,7 +375,7 @@ function ConcentrationCard({ q, jur, drill }: { q: AsyncResult<any>; jur: string
           const t = limitTruth(c);
           return (
           <>
-            <div className="mb-8"><BookBasisLine t={t} what="Exposures and limits" /></div>
+            <div className="mb-8"><BookBasisLine t={t} what="Exposures and limits" chip={false} /></div>
             <ExcludedExposures t={t} />
             {(c.breaches ?? []).length > 0 && (
               <Notice kind="err" title={`${c.breaches.length} limit breach(es)`}>
