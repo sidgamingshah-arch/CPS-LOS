@@ -9,6 +9,7 @@
  *                                    tiers; any other type (and every unread field) through ValueView.
  *  - TemplateLinesReadout            a FINANCIAL_TEMPLATE's lines as one table (kind, key, label, formula).
  */
+import type { ReactNode } from "react";
 import { fmt } from "./api";
 import { useCodes } from "./code-values";
 import { DataTable, KeyValue, ValueView, formatScalar, humanizeKey, isOpaqueId, plainText, shortId } from "./ui";
@@ -149,18 +150,25 @@ function PctTable({ id, map, keyHeader, valueHeader }: { id: string; map: Record
   return (
     <DataTable id={id} minimal rows={rows} rowKey={(r) => r.k}
       columns={[
-        { key: "k", header: keyHeader, value: (r) => r.k, render: (r) => <span title={r.k}>{humanizeKey(r.k)}</span> },
+        { key: "k", header: keyHeader, value: (r) => r.k, render: (r) => <span title={r.k}>{readoutLabel(r.k)}</span> },
         { key: "v", header: valueHeader, align: "right", value: (r) => (isNum(r.v) ? r.v : plainText(r.v)),
           render: (r) => (isNum(r.v) ? <span className="num" title={String(r.v)}>{pct(r.v)}</span> : <ValueView value={r.v} compact />) },
       ]} />
   );
 }
 
+/** Acronyms the shared key humaniser does not yet keep in these packs' keys ("crm_collateral_haircuts" → "CRM …"). */
+const READOUT_ACRONYMS: Array<[RegExp, string]> = [[/\bsme\b/gi, "SME"], [/\bcrm\b/gi, "CRM"], [/\brw\b/gi, "RW"], [/\bmpbf\b/gi, "MPBF"]];
+/** humanizeKey, keeping the credit acronyms of the readouts' own keys. */
+export function readoutLabel(k: string): string {
+  return READOUT_ACRONYMS.reduce((s, [re, to]) => s.replace(re, to), humanizeKey(k));
+}
+
 const allNum = (m: unknown): m is Record<string, number> => isPlain(m) && Object.keys(m).length > 0 && Object.values(m).every(isNum);
 
 function CapitalSaReadout({ payload }: { payload: Record<string, any> }) {
   const tables: Array<[string, string, string]> = [
-    ["unrated_risk_weights", "Segment", "Risk weight"],
+    ["unrated_risk_weights", "Exposure class", "Risk weight"],
     ["slotting_risk_weights", "Slotting category", "Risk weight"],
     ["crm_collateral_haircuts", "Collateral", "Haircut"],
   ];
@@ -171,14 +179,14 @@ function CapitalSaReadout({ payload }: { payload: Record<string, any> }) {
     <div className="stack gap-6">
       {present.map(([k, kh, vh]) => (
         <div key={k}>
-          <div className="sub mb-8">{humanizeKey(k)}</div>
+          <div className="sub mb-8">{readoutLabel(k)}</div>
           <PctTable id={`pack-${k}`} map={payload[k]} keyHeader={kh} valueHeader={vh} />
         </div>
       ))}
       {scalarPct.length > 0 && (
         <div>
           <div className="sub mb-8">Factors</div>
-          <KeyValue keyPrefix="capf" items={scalarPct.map(([k, v]) => [<span key={k} title={k}>{humanizeKey(k)}</span>, <span className="num">{pct(v)}</span>])} />
+          <KeyValue keyPrefix="capf" items={scalarPct.map(([k, v]) => [<span key={k} title={k}>{readoutLabel(k)}</span>, <span className="num">{pct(v)}</span>])} />
         </div>
       )}
       <Rest value={without(payload, shown)} />
@@ -188,65 +196,130 @@ function CapitalSaReadout({ payload }: { payload: Record<string, any> }) {
 
 /* ------------------------------------------------------------------------------ DOA_MATRIX */
 
-type DoaTier = { _i: number; from: number | null; to: number | null; minGrade?: string; authority?: string;
+/*
+ * How decision-service routes on this matrix (DoaRouter.route + DoaExposure), which the readout must not misstate:
+ *  - a tier has NO lower bound. Tiers are tried in order and the FIRST whose `amount <= max_amount` AND
+ *    `grade at least min_grade` both hold sets the authority, so a small deal with a weak grade routes to a later
+ *    tier; a deal that meets no tier goes to BOARD_COMMITTEE; with `deviation_escalates_one_level` a policy
+ *    deviation then lifts the authority one level.
+ *  - the amount is the deal's routed exposure in the MATRIX currency (never the deal's own): the pack's `currency`
+ *    (or `matrix_currency`); else the jurisdiction's configured DOA currency (helix.decision.doa.jurisdiction-currency,
+ *    default IN-RBI=INR, AE-CBUAE=AED); else limit-service's FX base. Every facility is converted at limit-service FX.
+ *  - credit-decision routing lifts a committee-class authority (CREDIT_COMMITTEE, BOARD_COMMITTEE) to a committee
+ *    with quorum = max(2, the level's declared quorum, committee_default_quorum) (DoaRouter.enforceCommitteeClass).
+ */
+
+type DoaTier = { _i: number; to: number | null; minGrade?: string; authority?: string;
   label?: string; composition?: string; committee?: boolean; quorum?: number; extra: Record<string, any> };
 
 const UNBOUNDED = 1e300;
+/** decision-service's default `helix.decision.doa.jurisdiction-currency` (DoaExposure), mirrored only to NAME it. */
+const DOA_DEFAULT_JURISDICTION_CCY: Record<string, string> = { "IN-RBI": "INR", "AE-CBUAE": "AED" };
+const DOA_CCY_PROPERTY = "helix.decision.doa.jurisdiction-currency";
+/** Authorities.COMMITTEE_CLASS (decision-service). */
+const COMMITTEE_CLASS = new Set(["CREDIT_COMMITTEE", "BOARD_COMMITTEE"]);
+/** Authorities.GRADES — the worst grade; "D or better" admits every grade (an unknown grade ranks as the worst). */
+const WORST_GRADE = "D";
 
-function DoaReadout({ payload }: { payload: Record<string, any> }) {
-  const ccy = typeof payload.currency === "string" && payload.currency ? payload.currency : null;
+/** The currency decision-service resolved for a matrix, when the caller has it (DoaExposure.MatrixCurrency). */
+export type DoaMatrixCurrency = { currency?: string | null; source?: string | null };
+
+const ccyOf = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().toUpperCase() : null);
+
+/** The matrix currency and the sentence that says where it comes from — what routing does, never a guess. */
+function doaCurrency(payload: Record<string, any>, jurisdiction?: string, resolved?: DoaMatrixCurrency | null): { ccy: string | null; note: ReactNode } {
+  const fx = "Every facility is converted into it at limit-service FX before routing.";
+  const declared = ccyOf(payload.currency) ?? ccyOf(payload.matrix_currency);
+  if (declared) return { ccy: declared, note: <>Amounts in the matrix currency, <b>{declared}</b>. {fx}</> };
+  const server = ccyOf(resolved?.currency);
+  if (server && resolved?.source === "FX_BASE") {
+    return { ccy: server, note: <>The pack states no currency and the jurisdiction has no configured DOA currency, so routing compares in limit-service&apos;s FX base, <b>{server}</b>. {fx}</> };
+  }
+  if (server) {
+    return { ccy: server, note: <>The pack states no currency, so routing compares in the jurisdiction&apos;s configured DOA currency, <b>{server}</b>. {fx}</> };
+  }
+  const j = jurisdiction ? jurisdiction.trim().toUpperCase() : "";
+  const byDefault = j ? DOA_DEFAULT_JURISDICTION_CCY[j] : undefined;
+  if (byDefault) {
+    return { ccy: byDefault, note: <span title={`${DOA_CCY_PROPERTY} (decision-service default: ${Object.entries(DOA_DEFAULT_JURISDICTION_CCY).map(([k, v]) => `${k} ${v}`).join(", ")})`}>
+      The pack states no currency, so routing compares in <b>{byDefault}</b>, {j}&apos;s DOA currency in decision-service&apos;s default
+      configuration. {fx}</span> };
+  }
+  return { ccy: null, note: <span title={DOA_CCY_PROPERTY}>
+    The pack states no currency, so routing compares in the jurisdiction&apos;s configured DOA currency (decision-service&apos;s
+    default: {Object.entries(DOA_DEFAULT_JURISDICTION_CCY).map(([k, v]) => `${v} for ${k}`).join(", ")}), or in limit-service&apos;s FX
+    base currency when the jurisdiction has none. {fx}</span> };
+}
+
+function DoaReadout({ payload, jurisdiction, matrixCurrency }: { payload: Record<string, any>; jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency | null }) {
+  const { ccy, note } = doaCurrency(payload, jurisdiction, matrixCurrency);
   const levels: any[] = Array.isArray(payload.levels) ? payload.levels.filter(isPlain) : [];
   const known = ["max_amount", "min_grade", "authority", "committee_label", "composition", "committee", "quorum"];
-  let prev: number | null = null;
-  const tiers: DoaTier[] = levels.map((l, i) => {
-    const to = isNum(l.max_amount) ? l.max_amount : null;
-    const t: DoaTier = {
-      _i: i, from: prev, to, minGrade: l.min_grade, authority: l.authority, label: l.committee_label,
-      composition: l.composition, committee: l.committee, quorum: l.quorum, extra: without(l, known),
-    };
-    prev = to;
-    return t;
-  });
+  const tiers: DoaTier[] = levels.map((l, i) => ({
+    _i: i, to: isNum(l.max_amount) ? l.max_amount : null, minGrade: l.min_grade, authority: l.authority, label: l.committee_label,
+    composition: l.composition, committee: l.committee, quorum: l.quorum, extra: without(l, known),
+  }));
   const amt = (v: number) => (ccy ? fmt.money(v, ccy) : formatScalar(v));
-  const band = (t: DoaTier) => {
-    const top = t.to == null || t.to >= UNBOUNDED ? null : t.to;
-    if (top == null) return t.from == null ? "Any amount" : `Above ${amt(t.from)}`;
-    return t.from == null ? `Up to ${amt(top)}` : `${amt(t.from)} – ${amt(top)}`;
+  const unbounded = (t: DoaTier) => t.to == null || t.to >= UNBOUNDED;
+  // A ceiling only: the router has no lower bound, so a "from – to" band would misstate which deals a tier takes.
+  const ceiling = (t: DoaTier) => (unbounded(t) ? "Any amount" : `Up to ${amt(t.to as number)}`);
+  const ceilingTitle = (t: DoaTier) => (unbounded(t) ? "No upper limit" : `amount ≤ ${ccy ? fmt.moneyFull(t.to as number, ccy) : formatScalar(t.to)}`);
+  const packDefaultQuorum = isNum(payload.committee_default_quorum) ? payload.committee_default_quorum : 2;
+  const quorum = (t: DoaTier): { text: string; title?: string } => {
+    const declared = isNum(t.quorum) ? t.quorum : 0;
+    if (t.authority && COMMITTEE_CLASS.has(String(t.authority).toUpperCase())) {
+      const q = Math.max(2, declared, packDefaultQuorum);
+      return { text: `Committee · quorum ${q}`, title: `A committee-class authority: credit-decision routing convenes a committee with quorum max(2, declared ${declared || "none"}, default ${packDefaultQuorum}) = ${q}${t.committee ? "" : " (the pack does not flag this tier as a committee)"}.` };
+    }
+    if (t.committee) return { text: `Committee · quorum ${Math.max(1, declared || packDefaultQuorum)}` };
+    return { text: "Single signatory" };
   };
-  const bandTitle = (t: DoaTier) => (t.to == null || t.to >= UNBOUNDED ? "no upper limit" : (ccy ? fmt.moneyFull(t.to, ccy) : String(t.to)));
   const anyExtra = tiers.some((t) => Object.keys(t.extra).length > 0);
+  const escalates = payload.deviation_escalates_one_level === true;
   return (
     <div className="stack gap-6">
-      <div className="muted small">
-        {ccy ? <>Amounts in the matrix currency, <b>{ccy}</b>.</> : <>The matrix states no currency — amounts are compared in the deal&apos;s own currency.</>}
+      <div className="muted small">{note}</div>
+      <div className="muted small" data-doa-rule>
+        Tiers are tried in order; the first whose ceiling and grade condition the deal meets applies, so a smaller deal with a
+        weaker grade can route to a later tier. A deal that meets no tier goes to BOARD_COMMITTEE.
+        {escalates ? " A policy deviation then escalates the authority one level." : ""}
       </div>
       <DataTable<DoaTier> id="pack-doa-tiers" minimal rows={tiers} rowKey={(t) => String(t._i)}
         columns={[
-          { key: "_i", header: "Tier", align: "right", value: (t) => t._i + 1, render: (t) => <span className="mono">{t._i + 1}</span> },
-          { key: "band", header: "Amount band", value: (t) => t.to ?? Number.MAX_VALUE, render: (t) => <span title={bandTitle(t)}>{band(t)}</span> },
-          { key: "minGrade", header: "Grade condition", value: (t) => t.minGrade ?? "",
-            render: (t) => (t.minGrade ? <span><span className="badge grade">{t.minGrade}</span> or better</span> : <span className="muted">Any grade</span>) },
-          { key: "authority", header: "Authority", value: (t) => t.authority ?? "",
+          { key: "_i", header: "Tier", align: "right", sortable: false, value: (t) => t._i + 1, render: (t) => <span className="mono">{t._i + 1}</span> },
+          { key: "ceiling", header: "Amount ceiling", sortable: false, value: (t) => (unbounded(t) ? "Any amount" : ceilingTitle(t)),
+            render: (t) => <span title={ceilingTitle(t)}>{ceiling(t)}</span> },
+          { key: "minGrade", header: "Grade condition", sortable: false, value: (t) => t.minGrade ?? "",
+            render: (t) => (t.minGrade
+              ? <span><span className="badge grade">{t.minGrade}</span> or better{String(t.minGrade).toUpperCase() === WORST_GRADE ? <span className="muted small"> (any grade)</span> : null}</span>
+              : <span className="muted">Any grade</span>) },
+          { key: "authority", header: "Authority", sortable: false, value: (t) => t.authority ?? "",
             render: (t) => <div><span className="mono">{t.authority ?? "—"}</span>{t.label && <div className="muted small">{t.label}</div>}</div> },
-          { key: "quorum", header: "Quorum", value: (t) => (t.committee ? t.quorum ?? 0 : 0),
-            render: (t) => (t.committee ? `Committee · ${t.quorum ?? "—"}` : t.committee === false ? "Single signatory" : formatScalar(t.quorum)) },
+          { key: "quorum", header: "Quorum", sortable: false, value: (t) => quorum(t).text,
+            render: (t) => { const q = quorum(t); return <span title={q.title}>{q.text}</span>; } },
           { key: "composition", header: "Composition", sortable: false, render: (t) => <span className="small">{t.composition ?? "—"}</span> },
           ...(anyExtra ? [{ key: "extra", header: "Other", sortable: false, value: (t: DoaTier) => plainText(t.extra),
             render: (t: DoaTier) => <ValueView value={t.extra} compact /> }] : []),
         ]} />
-      <Rest value={without(payload, ["levels", "currency"])} />
+      <Rest value={without(payload, ["levels", "currency", "matrix_currency"])} />
     </div>
   );
 }
 
 /* ------------------------------------------------------------------------------- dispatcher */
 
-/** A rule pack's parameters for a human: a per-type readout where one matters, ValueView otherwise. */
-export function PackReadout({ type, payload }: { type: string; payload: unknown }) {
+/**
+ * A rule pack's parameters for a human: a per-type readout where one matters, ValueView otherwise.
+ * `jurisdiction` (the pack's) and `matrixCurrency` (decision-service's resolved DOA currency, when the caller
+ * has it) let a DOA_MATRIX that declares no currency name the one routing actually compares in.
+ */
+export function PackReadout({ type, payload, jurisdiction, matrixCurrency }: {
+  type: string; payload: unknown; jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency | null;
+}) {
   if (!isPlain(payload)) return <ValueView value={payload} />;
   if (type === "RATING_PD_MAP" && pdLadderOf(payload).length > 0) return <PdMapReadout payload={payload} />;
   if (type === "CAPITAL_SA") return <CapitalSaReadout payload={payload} />;
-  if (type === "DOA_MATRIX" && Array.isArray(payload.levels)) return <DoaReadout payload={payload} />;
+  if (type === "DOA_MATRIX" && Array.isArray(payload.levels)) return <DoaReadout payload={payload} jurisdiction={jurisdiction} matrixCurrency={matrixCurrency} />;
   return <div className="vv-panel"><ValueView value={payload} /></div>;
 }
 

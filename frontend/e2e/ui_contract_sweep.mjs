@@ -46,7 +46,8 @@
  *     P10 no-raw-json      no raw JSON visible (§8A): every visible text run and title attribute in
  *                          .content, open dialogs and toasts is tested against the serialised-structure
  *                          shapes ({"k": / "k": value / [object Object] / a Java Map toString
- *                          {a=1, b=…}); anything inside [data-raw-json-editor] (the explicit raw-JSON
+ *                          {a=1, b=…} / a Java List or Set toString in prose [A, B], "one of [A]",
+ *                          §8A.7); anything inside [data-raw-json-editor] (the explicit raw-JSON
  *                          editor tab) and iframes is skipped. A FAILING check.
  *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
@@ -321,10 +322,15 @@ for (const width of WIDTHS) {
           // The four serialised shapes, plus two the audit found on screen: a JSON string array
           // (["b1225e…"]) and a raw key dump — two camelCase / SCREAMING_SNAKE "key: value" pairs in
           // a row ("facilityReference: FAC-1 · facilityType: TERM_LOAN", "EBITDA_MARGIN: 0.18 · NET_MARGIN: …").
+          // And a Java List / Set toString inside prose: two or more bare tokens in brackets ("[CCC, D]",
+          // "[BOARD_COMMITTEE, CAD_OPS]"; a markdown link "[a, b](url)" excepted), or a ONE-element one
+          // after the phrases a server sentence puts it behind ("needs one of [POLICY_APPROVER]").
           const KEY = "(?:[a-z]+(?:[A-Z][a-z0-9]*)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)";
           const SHAPES = [/[{[]\s*"[^"\n]{1,60}"\s*:/, /"\w+"\s*:\s*("|\d|\{|\[|true|false|null)/, /\[object Object\]/, /\{\w+=[^}]+,\s*\w+=/,
             /\[\s*"[^"\n]*"\s*(,\s*"[^"\n]*"\s*)*\]/,
-            new RegExp(`(?:^|[^\\w])${KEY}:\\s*[^·;\\n]{1,60}?\\s*[·;,]\\s*${KEY}:`)];
+            new RegExp(`(?:^|[^\\w])${KEY}:\\s*[^·;\\n]{1,60}?\\s*[·;,]\\s*${KEY}:`),
+            /\[[A-Za-z][\w.\-]*(?:,\s*[A-Za-z][\w.\-]*)+\](?!\()/,
+            /\b(?:one of|has|of|to)\s\[[A-Z][A-Z0-9_\-]*\]/];
           const roots = [document.querySelector(".content"), ...document.querySelectorAll('[role="dialog"], .toast')]
             .filter((r, i, all) => r && !all.some((o, j) => j !== i && o && o !== r && o.contains(r)));
           const skip = (el) => !!el.closest("[data-raw-json-editor], iframe, script, style, noscript, textarea");

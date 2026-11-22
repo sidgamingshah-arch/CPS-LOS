@@ -779,7 +779,7 @@ check("the Masters propose diff is redacted on both sides",
       "<JsonDiff before={redactSecrets(activeMatch.payload)} after={redactSecrets(payload)} />" in masters_src,
       "the propose-form diff shows an unredacted payload")
 check("rule packs read as per-type readouts (PD ladder, risk weights, DoA tiers) and propose in the inferred form",
-      "<PackReadout type={sel} payload={pack.payload} />" in rulepacks_src and "<PayloadView" not in rulepacks_src
+      "<PackReadout type={sel} payload={pack.payload}" in rulepacks_src and "<PayloadView" not in rulepacks_src
       and all(n in readouts_src for n in ("function PdMapReadout(", "function CapitalSaReadout(", "function DoaReadout(", "CalibrationProvenance"))
       and "shape={shape}" in rulepacks_src,
       "RulePacks still shows PayloadView / proposes without a shape")
@@ -832,7 +832,7 @@ check("Credit Proposal citations go through the shared proposal renderer (endpoi
       "normalizeCitations(latestDoc.citations" not in DP["pages/CreditProposal.tsx"]
       and "<ProposalCitations citations=" in DP["pages/CreditProposal.tsx"]
       and 'rating: "Rating of record"' in DP["pages/proposal-citations.tsx"]
-      and "<span title={value}>" in DP["pages/proposal-citations.tsx"],
+      and "{m[2].toUpperCase()} {m[3]}</span>" in DP["pages/proposal-citations.tsx"],
       "Credit Proposal citations still show the raw endpoint string / nested object")
 check("Rating Modifiers: the inputs panel no longer JSON.stringify's a nested input",
       'typeof v === "object" ? JSON.stringify(v)' not in DP["pages/RatingModifiers.tsx"]
@@ -881,7 +881,7 @@ check("Doc Compare: the side-by-side <pre> states why it is prose (allow with a 
       "ui-contract-allow no-raw-json: oldValue / newValue are always document PROSE" in DP["pages/DocCompare.tsx"],
       "DocCompare's <pre> carries no reasoned allow")
 check("Audit Trail summary and the Credit Intel answer unwrap a pre-fix Java List / Map toString",
-      "readableProse(e.summary)" in DP["pages/AuditLog.tsx"]
+      "readableProse(stored)" in DP["pages/AuditLog.tsx"]
       and "readableProse(ans.answer)" in DP["CopilotPanel.tsx"]
       and "const TO_LIST" in DP["pages/readable-prose.ts"] and "const JAVA_MAP" in DP["pages/readable-prose.ts"],
       "append-only audit rows still show '[RM, COMPLIANCE]' / '{STAGE_1=…}'")
@@ -933,7 +933,7 @@ check("the MER sweep toast is a sentence, not a raw key dump",
       and "function sweepSentence(" in mon_src,
       "Monitoring.tsx still toasts 'markedOverdue 3 · markedEscalated 1'")
 check("export batches with no layout never JSON.stringify a record field; SYNDICATION has its layout",
-      "JSON.stringify(" not in exp_src and 'case "SYNDICATION":' in exp_src
+      "JSON.stringify(" not in exp_src and "PARTICIPANT_STATEMENT: {" in exp_src
       and "<ValueView value={r[k]} compact" in exp_src and "Other fields (" in exp_src,
       "Exports.tsx default column still stringifies objects / drops fields past 14")
 check("the participant feed download is labelled as JSON",
@@ -952,6 +952,76 @@ check("api.ts never puts a JSON body or HTML in an Error message",
       and "export function errorMessageFrom(" in api_src
       and "The server returned an unexpected response" in api_src,
       "api.ts still JSON.parses an HTML body (Unexpected token '<') or throws the raw body")
+
+print("\n== 4f. display fixes from the adversarial verification of the no-raw-JSON round (contract §8A) ==")
+# Each needle fails on 595e313 (the round's gate): the verified defect is gone AND its replacement is present.
+css_src = read("styles.css")
+prec_src = read("pages/PrecedentsCard.tsx")
+rd_src = read("config-readouts.tsx")
+ex2_src = read("pages/Exports.tsx")
+rm_src = read("pages/RatingModifiers.tsx")
+pdp_src = read("pages/ProjectionDepth.tsx")
+cop_src = FILES["CopilotPanel.tsx"]
+aud_src = read("pages/AuditLog.tsx")
+pc_src = read("pages/proposal-citations.tsx")
+cite_loc = region(css_src, ".xai-cite-loc {", "}") or ""
+check("C1: a precedent citation locator wraps inside its card (no nowrap pill running 900 px past it at 390 px)",
+      "white-space: nowrap" not in cite_loc
+      and "white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%;" in cite_loc,
+      "styles.css .xai-cite-loc is still white-space: nowrap")
+check("C1: the selection-rule exposure band reads as money per end, the grade band humanised (not String())",
+      "{String(r.subjectValue)}" not in prec_src
+      and "subjectValueLabel(r.criterion, r.subjectValue)" in prec_src
+      and "`${fmt.money(lo, m[3])} to ${fmt.money(hi, m[3])}`" in prec_src
+      and 'criterion === "GRADE_BAND_MISMATCH"' in prec_src,
+      "PrecedentsCard still prints '750000000..3000000000 INR'")
+check("C4/C12/C18: DOA tiers are ceilings tried in order — no invented 'from – to' / 'Above X' bands",
+      "let prev" not in rd_src and "`Above ${amt(" not in rd_src and "`${amt(t.from)} – ${amt(top)}`" not in rd_src
+      and "`Up to ${amt(t.to as number)}`" in rd_src and '"Any amount"' in rd_src
+      and 'header: "Amount ceiling"' in rd_src
+      and "Tiers are tried in order; the first whose ceiling and grade condition the deal meets applies" in rd_src,
+      "config-readouts DoaReadout still derives a lower bound from the previous tier")
+check("C11: a DOA matrix with no currency states the routing currency (jurisdiction default, else FX base), never the deal's",
+      "the deal&apos;s own currency" not in rd_src
+      and '"AE-CBUAE": "AED"' in rd_src and "helix.decision.doa.jurisdiction-currency" in rd_src
+      and "limit-service&apos;s FX" in rd_src and "jurisdiction?: string; matrixCurrency?: DoaMatrixCurrency" in rd_src,
+      "config-readouts still says a currency-less matrix compares in the deal's own currency")
+check("M10: the unrated risk-weight table is headed 'Exposure class' and the readouts keep SME / CRM / RW / MPBF",
+      '["unrated_risk_weights", "Segment", "Risk weight"]' not in rd_src
+      and '["unrated_risk_weights", "Exposure class", "Risk weight"]' in rd_src
+      and '[/\\bcrm\\b/gi, "CRM"]' in rd_src and '[/\\bsme\\b/gi, "SME"]' in rd_src and "readoutLabel(k)" in rd_src,
+      "config-readouts still heads exposure classes 'Segment' / prints 'Crm collateral haircuts'")
+check("C15: export records are laid out by feed type; OBLIGOR_RATING has PD / LGD / origination grade / exposure class",
+      "recordColumns(b.destination, records)" not in ex2_src and "recordColumns(b.feedType, records)" in ex2_src
+      and "OBLIGOR_RATING: {" in ex2_src and 'gradeCol("originationGrade", "Origination grade")' in ex2_src
+      and 'ratioCol("pd", "PD")' in ex2_src and 'codeCol("exposureClass", "Exposure class")' in ex2_src
+      and "otherFieldsCol(rest)" in ex2_src,
+      "Exports still picks the layout by destination (ECL columns of dashes on the rating feed)")
+check("M6/M2: the export idempotency key and the modifier policy record wrap at 390 px",
+      '<span className="ref">{b.idempotencyKey}</span>' not in ex2_src and '<span className="ref ref-wrap">{b.idempotencyKey}</span>' in ex2_src
+      and '<span className="badge neutral mono" title={text}>{text}</span>' not in rm_src
+      and '<span className="ref ref-wrap">{text}</span>' in rm_src and ".ref.ref-wrap {" in css_src,
+      "a long key / policy id is still a nowrap chip")
+check("M3: scenario deltas and TTM lines read as template / chart labels (codes verbatim beside), deltas in pp",
+      '[k, <span className="num">{signed(Number(v))}</span>]' not in pdp_src
+      and '<span className="ref">{k}</span>, money(v)' not in pdp_src
+      and "driverLabel(k, labels)" in pdp_src and "signedPp(Number(v))" in pdp_src
+      and "<LineName key={k} k={k} />" in pdp_src and "function useTemplateLabels(" in pdp_src,
+      "ProjectionDepth still labels rows with raw driver / line keys")
+check("M4: Credit Intel sources render the cited field paths as humanised chips, not a comma-joined path",
+      "— {c.field}</small>" not in cop_src and "<CitationFields field={c.field} />" in cop_src
+      and "export function CitationFields(" in cop_src,
+      "CopilotPanel still prints 'totalReportedProvision,byStage,provisionByStage'")
+check("M14/M13: the audit summary filters / exports verbatim; the proposal endpoint is visible, not hover-only",
+      "value: (e) => readableProse(e.summary)" not in aud_src and 'value: (e) => e.summary ?? ""' in aud_src
+      and "<SummaryCell text={e.summary} />" in aud_src
+      and "<span title={value}>read from" not in pc_src and 'className="ref ref-wrap small"' in pc_src,
+      "AuditLog rewrites the CSV / the proposal endpoint is only in a title")
+check("P10 catches a Java List / Set toString in prose (the C2 class), and §8A.7 names the shapes",
+      r"/\[[A-Za-z][\w.\-]*(?:,\s*[A-Za-z][\w.\-]*)+\](?!\()/" in SWEEP_SRC
+      and r"/\b(?:one of|has|of|to)\s\[[A-Z][A-Z0-9_\-]*\]/" in SWEEP_SRC
+      and "8A.7 **Java List / Set `toString` in prose**" in CONTRACT_SRC,
+      "ui_contract_sweep P10 / UI-CONTRACT §8A.7 lack the Java collection shapes")
 
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
@@ -1011,7 +1081,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 211   # §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 222   # display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172

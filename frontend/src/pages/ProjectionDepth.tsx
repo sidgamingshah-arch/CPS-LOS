@@ -15,7 +15,7 @@ import { useApp } from "../app-context";
 import {
   Badge, Card, Col, DataTable, DeterministicBadge, EmptyState, ErrorState, Field, GateButton, GovSplit, GradeBadge,
   KeyValue, LoadingState, NavLink, Notice, Panel, ProvenanceBadge, RefusalNotice, Stat, StatGrid, StatusChip,
-  SubjectLink, TableScroll, useAction, useAiCapability, useAsync,
+  SubjectLink, TableScroll, humanizeKey, useAction, useAiCapability, useAsync,
 } from "../ui";
 
 type Year = { year: number; values: Record<string, number> };
@@ -91,6 +91,48 @@ function MethodNotes({ notes }: { notes?: string[] | null }) {
 }
 
 const signed = (v: number) => `${v > 0 ? "+" : ""}${fmt.num(v, 3)}`;
+/** A scenario delta on a rate driver (growth, margin, rate, % of revenue) as signed percentage points: +0.05 → "+5.0 pp". */
+const signedPp = (v: number) => (Number.isFinite(v) ? `${v > 0 ? "+" : ""}${fmt.num(v * 100, 1)} pp` : "—");
+
+/** Canonical chart line labels (origination CanonicalChart + the cash-flow lines); the TTM window states codes only. */
+const CANONICAL_LINE_LABEL: Record<string, string> = {
+  REVENUE: "Revenue", COGS: "COGS", OPERATING_EXPENSES: "Operating expenses", DEPRECIATION: "Depreciation",
+  INTEREST_EXPENSE: "Interest expense", TAX: "Tax", CFO: "Cash flow from operations", GROSS_PROFIT: "Gross profit",
+  EBITDA: "EBITDA", EBIT: "EBIT", PBT: "Profit before tax", PAT: "Profit after tax", TOTAL_ASSETS: "Total assets",
+  CURRENT_ASSETS: "Current assets", CASH: "Cash", CURRENT_LIABILITIES: "Current liabilities",
+  SHORT_TERM_DEBT: "Short-term debt", LONG_TERM_DEBT: "Long-term debt", CURRENT_PORTION_LTD: "Current portion of long-term debt",
+  NET_WORTH: "Net worth", TOTAL_DEBT: "Total debt", WORKING_CAPITAL: "Working capital", DEBT_SERVICE: "Debt service",
+  CFO_INDIRECT: "CFO (indirect method)", CFI: "Cash flow from investing", CFF: "Cash flow from financing", CAPEX: "Capex",
+  WC_CHANGE: "Working-capital change", CF_UNEXPLAINED: "Cash flow unexplained", FREE_CASH_FLOW: "Free cash flow",
+  NET_CHANGE_IN_CASH: "Net change in cash", DSCR: "DSCR",
+};
+
+type Labels = { drivers: Map<string, string>; lines: Map<string, string> };
+
+/**
+ * The deal's projection template labels (driver key → label, proforma line key → label), read from the same
+ * projection view the Projections page already loaded. The depth endpoints state keys only; a failed read
+ * just leaves the humanised key.
+ */
+function useTemplateLabels(dealRef: string): Labels {
+  const q = useAsync<any>(() => projections.view(dealRef), [dealRef]);
+  return useMemo(() => {
+    const drivers = new Map<string, string>();
+    for (const d of q.data?.drivers ?? []) if (d?.key && d?.label) drivers.set(String(d.key), String(d.label));
+    const lines = new Map<string, string>();
+    (q.data?.lineKeys ?? []).forEach((k: string, i: number) => { const l = q.data?.lineLabels?.[i]; if (k && l) lines.set(String(k), String(l)); });
+    return { drivers, lines };
+  }, [q.data]);
+}
+
+/** A driver's label: the template's, else the humanised key. */
+const driverLabel = (k: string, labels?: Labels) => labels?.drivers.get(k) ?? humanizeKey(k);
+/** A line item's label: the template's, else the canonical chart's, else the humanised key. */
+const lineLabel = (k: string, labels?: Labels) => labels?.lines.get(k) ?? CANONICAL_LINE_LABEL[k] ?? humanizeKey(k);
+/** Label first, the code verbatim beside it (as the proforma grid does). */
+function LineName({ k, labels }: { k: string; labels?: Labels }) {
+  return <span title={k}>{lineLabel(k, labels)} <span className="ref small muted">{k}</span></span>;
+}
 
 /* ------------------------------------------------------------------ scenarios */
 
@@ -98,6 +140,7 @@ type GradeProps = { grade?: string | null; gradeUnchanged?: boolean | null };
 
 export function ScenariosTab({ dealRef, grade, gradeUnchanged }: { dealRef: string } & GradeProps) {
   const q = useAsync<any>(() => projections.scenarios(dealRef), [dealRef]);
+  const labels = useTemplateLabels(dealRef);
   if (q.loading && !q.data) return <LoadingState label="Loading the three-scenario proforma" />;
   if (q.error) {
     if (q.errorStatus === 409) {
@@ -133,15 +176,19 @@ export function ScenariosTab({ dealRef, grade, gradeUnchanged }: { dealRef: stri
             <Panel key={s.code} title={<span className="row gap-6"><span className="ref">{s.code}</span><span className="small muted">{s.label}</span></span>}>
               <StatGrid><Stat label="Final-year DSCR" value={gridNum(s.finalDscr)} /></StatGrid>
               <div className="mt-8">
-                <KeyValue keyPrefix={s.code} items={Object.entries(s.deltas ?? {}).map(([k, v]) => [k, <span className="num">{signed(Number(v))}</span>])} />
+                <KeyValue keyPrefix={s.code} items={Object.entries(s.deltas ?? {}).map(([k, v]) => [
+                  <span key={k} title={k}>{driverLabel(k, labels)}</span>,
+                  <span className="num" title={`delta ${signed(Number(v))} added to the driver`}>{signedPp(Number(v))}</span>,
+                ])} />
               </div>
             </Panel>
           ))}
         </div>
         {(d.nonFlexedDrivers ?? []).length > 0 && (
           <div className="small muted mt-8">
-            Not flexed by any scenario: {(d.nonFlexedDrivers as string[]).map((k) => <span key={k} className="ref">{k} </span>)}
-            — so the debt path is identical across scenarios.
+            Not flexed by any scenario: {(d.nonFlexedDrivers as string[]).map((k, i) => (
+              <span key={k} title={k}>{i > 0 ? ", " : ""}{driverLabel(k, labels)}</span>
+            ))} — so the debt path is identical across scenarios.
           </div>
         )}
         <div className="row mt-8">
@@ -184,7 +231,7 @@ export function TtmTab({ dealRef, grade, gradeUnchanged }: { dealRef: string; gr
     { key: "contributionBasis", header: "Basis", render: (p) => <span className="small">{String(p.contributionBasis ?? "").replace(/_/g, " ")}</span> },
   ];
   const refusalCols: Col<any>[] = [
-    { key: "line", header: "Line", render: (r) => <span className="ref">{r.line}</span> },
+    { key: "line", header: "Line", render: (r) => <LineName k={String(r.line ?? "")} /> },
     // A named refusal bucket, not a workflow status: always warn.
     { key: "reason", header: "Refused as", render: (r) => <StatusChip label={String(r.reason ?? "").replace(/_/g, " ")} tone="warn" /> },
     { key: "detail", header: "Detail", render: (r) => <span className="small">{r.detail}</span> },
@@ -228,12 +275,12 @@ export function TtmTab({ dealRef, grade, gradeUnchanged }: { dealRef: string; gr
         <div className="grid cols-2">
           {flows && (
             <Card title="TTM flows">
-              <KeyValue keyPrefix="flow" items={flows.map(([k, v]) => [<span className="ref">{k}</span>, money(v)])} />
+              <KeyValue keyPrefix="flow" items={flows.map(([k, v]) => [<LineName key={k} k={k} />, money(v)])} />
             </Card>
           )}
           {stocks && (
             <Card title={`Stocks as at ${d.stockAsOf ?? "—"}`}>
-              <KeyValue keyPrefix="stock" items={stocks.map(([k, v]) => [<span className="ref">{k}</span>, money(v)])} />
+              <KeyValue keyPrefix="stock" items={stocks.map(([k, v]) => [<LineName key={k} k={k} />, money(v)])} />
             </Card>
           )}
         </div>
@@ -249,6 +296,7 @@ export function TtmTab({ dealRef, grade, gradeUnchanged }: { dealRef: string; gr
 
 export function ConsolidatedTab({ dealRef, grade, gradeUnchanged }: { dealRef: string } & GradeProps) {
   const q = useAsync<any>(() => projections.consolidated(dealRef), [dealRef]);
+  const labels = useTemplateLabels(dealRef);
   if (q.loading && !q.data) return <LoadingState label="Loading the group consolidation" />;
   if (q.error) {
     if (q.errorStatus === 409) {
@@ -277,7 +325,9 @@ export function ConsolidatedTab({ dealRef, grade, gradeUnchanged }: { dealRef: s
     { key: "applicationReference", header: "Deal", render: (m) => m.applicationReference ? <SubjectLink type="Application" id={m.applicationReference} deal={m.applicationReference} /> : "—" },
     { key: "currency", header: "Currency" },
     { key: "driverOverridesNotApplied", header: "Own drivers not applied",
-      render: (m) => (m.driverOverridesNotApplied ?? []).length ? <span className="small">{(m.driverOverridesNotApplied as string[]).join(", ")}</span> : <span className="muted small">none</span> },
+      render: (m) => (m.driverOverridesNotApplied ?? []).length
+        ? <span className="small" title={(m.driverOverridesNotApplied as string[]).join(", ")}>{(m.driverOverridesNotApplied as string[]).map((k) => driverLabel(k, labels)).join(", ")}</span>
+        : <span className="muted small">none</span> },
   ];
   const excludedCols: Col<any>[] = [
     { key: "counterpartyName", header: "Member", render: (m) => <SubjectLink type="Counterparty" id={m.counterpartyRef} cp={m.counterpartyRef} label={m.counterpartyName || m.counterpartyRef} /> },
@@ -333,8 +383,8 @@ export function ConsolidatedTab({ dealRef, grade, gradeUnchanged }: { dealRef: s
       )}
       {(d.years ?? []).length > 0 && (
         <Card title="Consolidated grid"
-          sub={`Unscaled, in ${d.currency ?? "the stated currency"}. Summed across members: ${summed.join(", ") || "none"}. Re-derived from the summed grid (a ratio is never summed): ${rederived.join(", ") || "none"}.`}>
-          <YearGrid lines={lines} base={d.baseYear} years={d.years} />
+          sub={`Unscaled, in ${d.currency ?? "the stated currency"}. Summed across members: ${summed.map((k) => lineLabel(k, labels)).join(", ") || "none"}. Re-derived from the summed grid (a ratio is never summed): ${rederived.map((k) => lineLabel(k, labels)).join(", ") || "none"}.`}>
+          <YearGrid lines={lines} labels={lines.map((k) => lineLabel(k, labels))} base={d.baseYear} years={d.years} />
         </Card>
       )}
       <RatingOfRecord advisoryLabel="Group-consolidated proforma" grade={d.authoritativeGrade} gradeUnchanged={d.gradeUnchanged}

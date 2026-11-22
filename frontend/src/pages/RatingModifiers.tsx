@@ -130,9 +130,11 @@ function PolicyChip({ policy }: { policy: Record<string, any> }) {
     policy.jurisdiction || "default line",
     policy.version != null ? `v${policy.version}` : "",
   ].filter(Boolean).join(" · ") + (policy.recordKey ? ` (${policy.recordKey})` : "");
+  // The record id is plain wrapping mono text (the row's own label already says "Policy record"), so a long id
+  // wraps on a phone instead of being cut by a nowrap chip's ellipsis.
   return (
-    <span className="row gap-6">
-      <span className="badge neutral mono" title={text}>{text}</span>
+    <span className="row gap-6" title={text}>
+      <span className="ref ref-wrap">{text}</span>
       {Object.keys(rest).length > 0 && <ValueView value={rest} compact />}
     </span>
   );
