@@ -238,7 +238,7 @@ function EclTable({ byJs, byJsCcy, t, onPick }: {
     if (v == null) return <span className="muted" title="No exposure at this stage in this jurisdiction">—</span>;
     return (
       <>
-        <BookAmount v={v} t={t} />
+        <BookAmount v={v} t={t} nowrap />
         {mixed && raw && isMixed([raw], t.currency) && <div className="small muted"><CcyList map={raw} /></div>}
       </>
     );

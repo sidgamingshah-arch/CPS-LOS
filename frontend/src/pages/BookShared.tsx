@@ -135,9 +135,10 @@ export const bookMoneyFull = (v: number | null | undefined, t?: BookTruth) =>
   (v == null ? "" : fmt.moneyFull(v, t ? truthCcy(t) : ""));
 
 /** One book figure in its stated currency; a null figure reads "Not stated" with its reason as a title. */
-export function BookAmount({ v, t }: { v: number | null | undefined; t: BookTruth }) {
+/** `nowrap` keeps a table cell's amount on one line; a Stat tile leaves it free to wrap at phone width. */
+export function BookAmount({ v, t, nowrap }: { v: number | null | undefined; t: BookTruth; nowrap?: boolean }) {
   if (v == null || Number.isNaN(v)) return <span className="muted" title={notStatedReason(t)}>Not stated</span>;
-  return <span className="nowrap" title={bookMoneyFull(v, t)}>{bookMoney(v, t)}</span>;
+  return <span className={nowrap ? "nowrap" : undefined} title={bookMoneyFull(v, t)}>{bookMoney(v, t)}</span>;
 }
 
 /** A figure the service could not state: "Not stated" and the per-currency amounts that stand in for it (wraps). */
@@ -367,7 +368,7 @@ export function DistTable({ id, map, total, t, byCcy, onPick, keyHeader = "Key",
       key: "ead", header: ccy ? `EAD (${ccy})` : "EAD", align: "right",
       render: (r) => (r.ead == null && r.byCcy
         ? <NotStatedBreakdown t={truth} map={r.byCcy} />
-        : <BookAmount v={r.ead} t={truth} />),
+        : <BookAmount v={r.ead} t={truth} nowrap />),
       value: (r) => r.ead ?? -1,
     },
   ];

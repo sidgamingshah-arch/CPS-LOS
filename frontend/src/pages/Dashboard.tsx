@@ -313,7 +313,7 @@ function StagingTable({ summary, t, onPick }: { summary: any; t: BookTruth; onPi
       key: "prov", header: ccy ? `Provision (${ccy})` : "Provision", align: "right", value: (r) => r.prov ?? -1,
       render: (r) => (r.prov == null && r.byCcy
         ? <NotStatedBreakdown t={t} map={r.byCcy} />
-        : <BookAmount v={r.prov} t={t} />),
+        : <BookAmount v={r.prov} t={t} nowrap />),
     },
   ];
   if (mixed && rows.some((r) => r.prov != null)) {
