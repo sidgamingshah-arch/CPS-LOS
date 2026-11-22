@@ -126,6 +126,17 @@ public class IpNoteService {
 
     // ---- workflow transitions ----
 
+    /**
+     * The IP_NOTE_APPROVAL mirror close for a disposed-of note — made as THIS service's SERVICE principal on
+     * behalf of the human who acted. It used to be a completion posted AS that human, which workflow-service
+     * refuses whenever the queue assigned the row to somebody else; TaskClient swallowed the 403 and the row
+     * stayed open. {@code closeMirror} never throws and audits a refusal (QUEUE_MIRROR_CLOSE_FAILED).
+     */
+    private static com.helix.common.workflow.TaskClient.MirrorClose ipNoteClose(IpNote n, String actor, String act) {
+        return com.helix.common.workflow.TaskClient.MirrorClose.of("IpNote", n.getIpNoteRef(), "IP_NOTE_APPROVAL",
+                "IPN:" + n.getIpNoteRef(), actor, act, "IP note " + n.getIpNoteRef() + " " + n.getStatus());
+    }
+
     /** DRAFT → PENDING_APPROVAL. Best-effort case-mirror to the approver's queue. */
     @Transactional
     public IpNote submit(String ref, String actor) {
@@ -173,7 +184,7 @@ public class IpNoteService {
         IpNote saved = ipNotes.save(n);
 
         if (taskClient != null) {
-            taskClient.complete("IPN:" + saved.getIpNoteRef(), "approved", actor);
+            taskClient.closeMirror(ipNoteClose(saved, actor, "IP_NOTE_APPROVED"));
         }
         audit.human(actor, "IP_NOTE_APPROVED", "IpNote", saved.getIpNoteRef(),
                 "Approved by %s (%s)".formatted(actor, held == null ? "authority" : held),
@@ -202,7 +213,7 @@ public class IpNoteService {
         n.setDecisionNote(reason);
         IpNote saved = ipNotes.save(n);
         if (taskClient != null) {
-            taskClient.complete("IPN:" + saved.getIpNoteRef(), "rejected", actor);
+            taskClient.closeMirror(ipNoteClose(saved, actor, "IP_NOTE_REJECTED"));
         }
         audit.human(actor, "IP_NOTE_REJECTED", "IpNote", saved.getIpNoteRef(),
                 "Rejected by %s: %s".formatted(actor, reason), Map.of("reason", reason));
@@ -220,10 +231,13 @@ public class IpNoteService {
             throw ApiException.forbiddenAutonomy(
                     "Only the raiser ('" + n.getRaisedBy() + "') can withdraw this IP note");
         }
+        boolean wasPending = n.getStatus() == Status.PENDING_APPROVAL;
         n.setStatus(Status.WITHDRAWN);
         IpNote saved = ipNotes.save(n);
-        if (taskClient != null) {
-            taskClient.complete("IPN:" + saved.getIpNoteRef(), "withdrawn", actor);
+        // A withdrawn note awaits nobody: its approval row is WITHDRAWN (it used to be marked COMPLETED, as
+        // if approved). A DRAFT was never submitted and has no row.
+        if (taskClient != null && wasPending) {
+            taskClient.closeMirror(ipNoteClose(saved, actor, "IP_NOTE_WITHDRAWN").withdrawn());
         }
         audit.human(actor, "IP_NOTE_WITHDRAWN", "IpNote", saved.getIpNoteRef(),
                 "Withdrawn by raiser %s".formatted(actor), Map.of());

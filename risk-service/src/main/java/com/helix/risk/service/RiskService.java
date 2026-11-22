@@ -614,9 +614,13 @@ public class RiskService {
         // Append-only history row. A confirm moves no grade (notchMovement 0) but IS a transition of
         // the authoritative rating — recording it is what makes the gate visible in the history.
         ratingHistory.recordConfirmed(saved, actor);
-        // Best-effort completion of the mirrored RATING_APPROVAL work-item (resolved by dedupeKey).
+        // Best-effort close of the mirrored RATING_APPROVAL work-item — as THIS service on behalf of the
+        // confirmer. Completing it AS the confirmer was refused whenever the queue had assigned the row to
+        // someone else, and the refusal was swallowed; closeMirror logs + audits a refusal instead.
         if (taskClient != null) {
-            taskClient.complete("RATING:" + reference, "Score approved by " + actor, actor);
+            taskClient.closeMirror(com.helix.common.workflow.TaskClient.MirrorClose.of("Rating", reference,
+                    "RATING_APPROVAL", "RATING:" + reference, actor, "RATING_CONFIRMED",
+                    "Score " + saved.getFinalGrade() + " approved by " + actor));
         }
         return saved;
     }
