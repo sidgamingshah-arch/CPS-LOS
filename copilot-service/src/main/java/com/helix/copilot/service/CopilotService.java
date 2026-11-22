@@ -142,7 +142,7 @@ public class CopilotService {
             case MIS_TAT -> misTat(q);
             case QUEUES -> queues(q);
             case PEER_COMPARE -> peerCompare(ref);
-            case LIMITS -> limits(q);
+            case LIMITS -> limits(q, ref);
             case EXPORTS -> exports();
             case DEFINITIONAL -> definitional(q);
             case EXPLAIN -> explain(q, ref);
@@ -239,15 +239,20 @@ public class CopilotService {
         Map<String, Object> pricing = sub(rs, "pricing");
         Map<String, Object> dec = up.decisionLatest(ref);
         StringBuilder sb = new StringBuilder();
+        // The requested amount is the application's own, in the currency origination states beside it.
+        DealCurrency dc = DealCurrency.of(ci);
         sb.append("%s — %s %s for %s (%s, %s). ".formatted(ref, str(ci, "facilityType"),
-                money(dbl(ci, "requestedAmount")), str(ci, "counterpartyName"), str(ci, "segment"), str(ci, "jurisdiction")));
+                money(dc.deal(), dbl(ci, "requestedAmount")), str(ci, "counterpartyName"), str(ci, "segment"),
+                str(ci, "jurisdiction")));
+        if (dc.deal() == null) sb.append("The deal currency could not be read, so the amount carries no currency. ");
         if (rating != null) sb.append("Grade %s (PD %s). ".formatted(str(rating, "finalGrade"), pct(dbl(rating, "pd"))));
         if (pricing != null) sb.append("RAROC %s%s. ".formatted(pct(dbl(pricing, "raroc")),
                 Boolean.TRUE.equals(pricing.get("belowHurdle")) ? " (below hurdle)" : ""));
         if (dec != null) sb.append("Approval: %s, %s.".formatted(str(dec, "status"),
                 dec.get("outcome") == null ? "routed to " + str(dec, "requiredAuthority") : str(dec, "outcome")));
         return Composed.of(sb.toString().trim(), true, List.of(
-                new Citation("origination-service", "/api/applications/" + ref + "/credit-inputs", "facilityType,requestedAmount"),
+                new Citation("origination-service", "/api/applications/" + ref + "/credit-inputs",
+                        "facilityType,requestedAmount,currency"),
                 new Citation("risk-service", "/api/risk/" + ref, "rating.finalGrade,pricing.raroc"),
                 new Citation("decision-service", "/api/decisions/" + ref, "status,outcome")));
     }
@@ -258,10 +263,16 @@ public class CopilotService {
         if (r == null) return Composed.of("No rating exists for " + ref + " yet — the deal must be rated first.", true, List.of());
         String over = Boolean.TRUE.equals(r.get("overridden"))
                 ? " Overridden from %s (reason %s); ".formatted(str(r, "modelGrade"), str(r, "reasonCode")) : " ";
-        return Composed.of(("Final grade %s (model %s, score %s).%sPD %s, LGD %s, EAD %s. Confirmed: %s.")
+        // The rating's EAD is risk-service's facility aggregate, which names no currency: the deal's own is
+        // read from origination beside it.
+        DealCurrency dc = DealCurrency.of(up.creditInputs(ref));
+        String ead = dc.mixed() ? "EAD is not quoted as one figure (" + dc.mixedReason() + ")"
+                : "EAD " + money(dc.aggregate(), dbl(r, "ead"));
+        return Composed.of(("Final grade %s (model %s, score %s).%sPD %s, LGD %s, %s. Confirmed: %s.%s")
                 .formatted(str(r, "finalGrade"), str(r, "modelGrade"), num(dbl(r, "modelScore")), over,
-                        pct(dbl(r, "pd")), pct(dbl(r, "lgd")), money(dbl(r, "ead")), r.get("confirmed")),
-                true, List.of(new Citation("risk-service", "/api/risk/" + ref + "/rating", "finalGrade,pd,lgd,ead")));
+                        pct(dbl(r, "pd")), pct(dbl(r, "lgd")), ead, r.get("confirmed"), dc.unreadNote()),
+                true, List.of(new Citation("risk-service", "/api/risk/" + ref + "/rating", "finalGrade,pd,lgd,ead"),
+                        dc.citation(ref)));
     }
 
     private Composed capital(String ref) {
@@ -269,13 +280,29 @@ public class CopilotService {
         Map<String, Object> cap = sub(up.riskSummary(ref), "capital");
         if (cap == null) return Composed.of("No capital result for " + ref + " — compute capital after rating.", true, List.of());
         Map<String, Object> expl = up.capitalExplain(ref);
-        String text = "Exposure class %s, applied risk weight %s, RWA %s, capital %s (pack %s v%s).".formatted(
-                str(cap, "exposureClass"), pct(dbl(cap, "appliedRiskWeight")), money(dbl(cap, "rwa")),
-                money(dbl(cap, "capitalRequired")), str(cap, "capitalPackCode"), num(dbl(cap, "capitalPackVersion")));
-        if (expl != null && expl.get("explanation") != null) text += " " + expl.get("explanation");
+        DealCurrency dc = DealCurrency.of(up.creditInputs(ref));
+        String text;
+        if (dc.mixed()) {
+            // risk-service adds every facility's exposure and RWA without FX conversion; its own explanation
+            // quotes those sums, so it is not repeated either.
+            text = ("Exposure class %s, applied risk weight %s (pack %s v%s). RWA and capital are not quoted as one "
+                    + "figure each: %s.").formatted(str(cap, "exposureClass"), pct(dbl(cap, "appliedRiskWeight")),
+                    str(cap, "capitalPackCode"), num(dbl(cap, "capitalPackVersion")), dc.mixedReason());
+        } else {
+            text = "Exposure class %s, applied risk weight %s, RWA %s, capital %s (pack %s v%s).".formatted(
+                    str(cap, "exposureClass"), pct(dbl(cap, "appliedRiskWeight")), money(dc.aggregate(), dbl(cap, "rwa")),
+                    money(dc.aggregate(), dbl(cap, "capitalRequired")), str(cap, "capitalPackCode"),
+                    num(dbl(cap, "capitalPackVersion")));
+            if (expl != null && expl.get("explanation") != null) {
+                text += " " + expl.get("explanation")
+                        + (dc.aggregate() == null ? "" : " (its amounts are in " + dc.aggregate() + ")");
+            }
+            text += dc.unreadNote();
+        }
         return Composed.of(text, true, List.of(
                 new Citation("risk-service", "/api/risk/" + ref, "capital.rwa,capital.appliedRiskWeight"),
-                new Citation("risk-service", "/api/risk/" + ref + "/capital/explain", "explanation")));
+                new Citation("risk-service", "/api/risk/" + ref + "/capital/explain", "explanation"),
+                dc.citation(ref)));
     }
 
     private Composed pricing(String ref) {
@@ -283,11 +310,77 @@ public class CopilotService {
         Map<String, Object> p = sub(up.riskSummary(ref), "pricing");
         if (p == null) return Composed.of("No pricing for " + ref + " — compute capital then pricing.", true, List.of());
         boolean below = Boolean.TRUE.equals(p.get("belowHurdle"));
-        return Composed.of(("Recommended rate %s, RAROC %s vs hurdle %s%s. Expected loss %s, capital charge %s. "
+        // Expected loss is priced on the rating's aggregate EAD and the capital charge on the aggregate RWA, so both
+        // are in the facilities' one currency — and neither is quoted when the facilities mix currencies.
+        DealCurrency dc = DealCurrency.of(up.creditInputs(ref));
+        String amounts = dc.mixed()
+                ? "Expected loss and capital charge are not quoted as one figure each: " + dc.mixedReason() + "."
+                : "Expected loss %s, capital charge %s.".formatted(money(dc.aggregate(), dbl(p, "expectedLoss")),
+                        money(dc.aggregate(), dbl(p, "capitalCharge")));
+        return Composed.of(("Recommended rate %s, RAROC %s vs hurdle %s%s. %s%s "
                 + "Advisory only — pricing is the RM/approver's decision.").formatted(
                 pct(dbl(p, "recommendedRate")), pct(dbl(p, "raroc")), pct(dbl(p, "hurdleRaroc")),
-                below ? " — BELOW HURDLE, requires escalation" : "", money(dbl(p, "expectedLoss")), money(dbl(p, "capitalCharge"))),
-                true, List.of(new Citation("risk-service", "/api/risk/" + ref, "pricing.recommendedRate,pricing.raroc")));
+                below ? " — BELOW HURDLE, requires escalation" : "", amounts, dc.unreadNote()),
+                true, List.of(new Citation("risk-service", "/api/risk/" + ref, "pricing.recommendedRate,pricing.raroc"),
+                        dc.citation(ref)));
+    }
+
+    /**
+     * The currency a deal's amounts are in, as origination's credit-inputs state it: the deal's own
+     * {@code currency} (the requested amount's) and the set of its proposed facilities' currencies (a facility
+     * naming none is the deal's, as risk-service prices it). risk-service's rating EAD, RWA, capital, expected loss
+     * and capital charge are sums over the facilities WITHOUT FX conversion and name no currency: they are in one
+     * currency only when every facility is ({@link #aggregate()}), and {@link #mixed()} otherwise.
+     * {@code read} is false when credit-inputs could not be read — the amounts are then plain numbers, said so.
+     */
+    private record DealCurrency(boolean read, String deal, java.util.SortedSet<String> facilities) {
+
+        static DealCurrency of(Map<String, Object> ci) {
+            if (ci == null) return new DealCurrency(false, null, new java.util.TreeSet<>());
+            String deal = code(ci.get("currency"));
+            java.util.TreeSet<String> fac = new java.util.TreeSet<>();
+            boolean unknown = false;
+            if (ci.get("facilities") instanceof List<?> l) {
+                for (Object o : l) {
+                    String c = o instanceof Map<?, ?> f ? code(f.get("currency")) : null;
+                    if (c == null) c = deal;
+                    if (c == null) unknown = true;
+                    else fac.add(c);
+                }
+            }
+            // A facility whose currency no record states makes the aggregate's currency unknowable.
+            if (unknown && !fac.isEmpty()) fac.add("an unstated currency");
+            return new DealCurrency(true, deal, fac);
+        }
+
+        /** The one currency risk-service's facility aggregates are in, or null (mixed, or unread). */
+        String aggregate() {
+            if (facilities.isEmpty()) return deal;
+            return facilities.size() == 1 ? facilities.first() : null;
+        }
+
+        boolean mixed() {
+            return facilities.size() > 1;
+        }
+
+        /** {@code "the deal's facilities are in INR and USD, and risk-service adds them without FX conversion"} */
+        String mixedReason() {
+            List<String> c = new ArrayList<>(facilities);
+            String joined = c.size() == 1 ? c.get(0)
+                    : String.join(", ", c.subList(0, c.size() - 1)) + " and " + c.get(c.size() - 1);
+            return "the deal's facilities are in " + joined + ", and risk-service adds them without FX conversion";
+        }
+
+        /** Said once at the end of an answer whose amounts carry no currency because it could not be read. */
+        String unreadNote() {
+            return !mixed() && aggregate() == null
+                    ? " The deal currency could not be read, so the amounts carry no currency." : "";
+        }
+
+        Citation citation(String ref) {
+            return new Citation("origination-service", "/api/applications/" + ref + "/credit-inputs",
+                    "currency,facilities.currency");
+        }
     }
 
     private Composed spread(String ref) {
@@ -502,9 +595,22 @@ public class CopilotService {
                         num(dbl(s, "exposureCount")), mix.describe(num(dbl(s, "exposureCount"))));
         if (conc != null) {
             List<?> breaches = (List<?>) conc.get("breaches");
-            text += breaches != null && !breaches.isEmpty()
-                    ? " Concentration breaches: " + String.join("; ", breaches.stream().map(Object::toString).toList()) + "."
-                    : " No concentration limit breaches.";
+            if (breaches == null || breaches.isEmpty()) {
+                text += " No concentration limit breaches.";
+            } else if ("INR".equals(mix.single())) {
+                // portfolio-service prints its breach amounts as rupees: true only for an all-INR book.
+                text += " Concentration breaches: " + String.join("; ", breaches.stream().map(Object::toString).toList()) + ".";
+            } else {
+                // Its breach lines print every sum as rupees, and in a mixed book each sum adds currencies
+                // without FX conversion: the breached names are quoted, their amounts are not.
+                text += " Concentration breaches (%d): %s. Their amounts are not quoted: %s.".formatted(breaches.size(),
+                        breachNames(breaches, 8), mix.single() != null
+                                ? "portfolio-service prints them as rupees although every exposure is in " + mix.single()
+                                : !mix.known()
+                                ? "the exposures' currencies could not be read from the exposure list, and portfolio-service "
+                                        + "prints every sum as rupees"
+                                : "portfolio-service adds EAD across currencies without FX conversion and prints the sums as rupees");
+            }
         }
         return Composed.of(text, true, List.of(
                 new Citation("portfolio-service", "/api/portfolio/summary", "totalEad,totalRwa,totalReportedProvision"),
@@ -517,11 +623,34 @@ public class CopilotService {
     private Composed portfolioExposure() {
         Map<String, Object> comp = up.misComposition();
         if (comp == null) return Composed.of("Couldn't retrieve the book composition.", false, List.of());
-        String text = "Book exposure: total EAD %s across %s exposure(s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
-                money(dbl(comp, "totalEad")), num(dbl(comp, "exposureCount")),
-                moneyMap(comp.get("bySegment"), 6), moneyMap(comp.get("byGrade"), 6), moneyMap(comp.get("byJurisdiction"), 6));
+        // /api/mis/composition sums every exposure's EAD per bucket WITHOUT FX conversion and names no currency:
+        // a total or a bucket is quoted only when every exposure in it is in one currency, read from portfolio's
+        // own exposure list. Otherwise the answer gives the EAD per currency and each bucket's count per currency.
+        EadMix mix = EadMix.of(books.exposuresOrNull(), comp.get("exposureCount"), comp.get("totalEad"));
+        String n = num(dbl(comp, "exposureCount"));
+        String text;
+        if (mix.single() != null) {
+            String ccy = mix.single();
+            text = "Book exposure: total EAD %s across %s exposure(s) (all %s). By segment: %s. By grade: %s. By jurisdiction: %s.".formatted(
+                    money(ccy, dbl(comp, "totalEad")), n, ccy,
+                    moneyMap(ccy, comp.get("bySegment"), 6), moneyMap(ccy, comp.get("byGrade"), 6),
+                    moneyMap(ccy, comp.get("byJurisdiction"), 6));
+        } else if (mix.known()) {
+            text = ("Book exposure is not quoted as one EAD figure: %s, and portfolio-service adds their EAD without FX "
+                    + "conversion. EAD by currency: %s. By segment: %s. By grade: %s. By jurisdiction: %s.").formatted(
+                    mix.describe(n), mix.eadByCurrency(this),
+                    mix.buckets("segment", comp.get("bySegment"), 6, this),
+                    mix.buckets("finalGrade", comp.get("byGrade"), 6, this),
+                    mix.buckets("jurisdiction", comp.get("byJurisdiction"), 6, this));
+        } else {
+            text = ("Book exposure across %s exposure(s) is not quoted as an amount: the currency of each exposure could "
+                    + "not be read from the exposure list, and portfolio-service adds EAD without FX conversion. "
+                    + "Segments: %s. Grades: %s. Jurisdictions: %s.").formatted(n, keys(comp.get("bySegment")),
+                    keys(comp.get("byGrade")), keys(comp.get("byJurisdiction")));
+        }
         return Composed.of(text, true, List.of(
-                new Citation("portfolio-service", "/api/mis/composition", "totalEad,bySegment,byGrade,byJurisdiction")));
+                new Citation("portfolio-service", "/api/mis/composition", "totalEad,bySegment,byGrade,byJurisdiction"),
+                new Citation("portfolio-service", "/api/portfolio/exposures", "currency,ead,segment,finalGrade,jurisdiction")));
     }
 
     private Composed concentrationDim() {
@@ -534,14 +663,174 @@ public class CopilotService {
                         pct(dbl(d, "topBucketShare")), num(dbl(d, "breachCount"))))
                 .collect(Collectors.joining("; "));
         List<?> breaches = (List<?>) c.get("breaches");
-        String text = "Whole-book concentration (%s, EAD %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
-                str(c, "jurisdiction"), money(dbl(c, "totalExposure")), num(dbl(c, "dimensionCount")),
+        // totalExposure is the whole book's EAD added across currencies without FX conversion: quoted only when the
+        // exposure list shows one currency and adds up to it.
+        EadMix mix = EadMix.of(books.exposuresOrNull(), null, c.get("totalExposure"));
+        String total = mix.single() != null
+                ? "EAD %s, all %s".formatted(money(mix.single(), dbl(c, "totalExposure")), mix.single())
+                : "EAD not quoted as one figure: " + mix.describe(null)
+                        + ", and portfolio-service adds them without FX conversion";
+        String text = "Whole-book concentration (%s, %s): %s dimension(s) assessed, %s breach(es). Highest concentration: %s.".formatted(
+                str(c, "jurisdiction"), total, num(dbl(c, "dimensionCount")),
                 num(dbl(c, "totalBreaches")), top.isEmpty() ? "—" : top);
-        text += breaches != null && !breaches.isEmpty()
-                ? " Breaches: " + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + "."
-                : " No dimension breaches.";
+        if (mix.single() == null) {
+            // Every share, HHI and breach amount is measured on that unconverted sum.
+            text += mix.known()
+                    ? " Shares and HHI are portfolio-service's own, measured on EAD added across currencies without FX "
+                            + "conversion."
+                    : " Shares and HHI are portfolio-service's own, measured on EAD it adds without FX conversion; the "
+                            + "exposure list could not be read to say whether that sum mixes currencies.";
+        }
+        if (breaches == null || breaches.isEmpty()) {
+            text += " No dimension breaches.";
+        } else if (mix.single() != null) {
+            text += " Breaches (amounts in %s): ".formatted(mix.single())
+                    + breaches.stream().map(Object::toString).limit(6).collect(Collectors.joining("; ")) + ".";
+        } else {
+            text += (mix.known() ? " Breaches (amounts not quoted, as they add currencies): "
+                    : " Breaches (amounts not quoted, as their currency could not be read): ")
+                    + breachNames(breaches, 6) + ".";
+        }
         return Composed.of(text, true, List.of(
-                new Citation("portfolio-service", "/api/portfolio/concentration/multi", "dimensions,hhi,breaches")));
+                new Citation("portfolio-service", "/api/portfolio/concentration/multi", "dimensions,hhi,breaches"),
+                new Citation("portfolio-service", "/api/portfolio/exposures", "currency,ead")));
+    }
+
+    /**
+     * The currency composition of the book's EAD, from portfolio-service's exposure list (one record per exposure,
+     * each with its own {@code currency} and {@code ead}). {@code known} is false when the list could not be read,
+     * an exposure states no currency, or the list does not match the aggregate it is read beside (its count, when
+     * one is given, or its EAD total — the two are read at different moments): then no amount is attributed to a
+     * currency. Sums are per currency only; nothing here adds two currencies.
+     */
+    private record EadMix(boolean known, List<Map<String, Object>> rows, Map<String, Double> eadByCcy,
+                          Map<String, Long> countByCcy) {
+
+        static EadMix of(List<Map<String, Object>> exposures, Object expectedCount, Object expectedEad) {
+            Map<String, Double> ead = new java.util.TreeMap<>();
+            Map<String, Long> count = new java.util.TreeMap<>();
+            if (exposures == null) return new EadMix(false, List.of(), ead, count);
+            boolean known = true;
+            double total = 0;
+            for (Map<String, Object> e : exposures) {
+                Object c = e.get("currency");
+                if (c == null || String.valueOf(c).isBlank()) {
+                    known = false;
+                    continue;
+                }
+                String ccy = String.valueOf(c).trim().toUpperCase(Locale.ROOT);
+                double v = e.get("ead") instanceof Number num ? num.doubleValue() : 0.0;
+                ead.merge(ccy, v, Double::sum);
+                count.merge(ccy, 1L, Long::sum);
+                total += v;
+            }
+            if (expectedCount instanceof Number n && n.longValue() != exposures.size()) known = false;
+            if (expectedCount != null && !(expectedCount instanceof Number)) known = false;
+            if (expectedEad instanceof Number t && Math.abs(t.doubleValue() - total) > 1.0) known = false;
+            return new EadMix(known, exposures, ead, count);
+        }
+
+        /** The book's one currency, or null when it holds several (or its composition is unknown). */
+        String single() {
+            return known && countByCcy.size() == 1 ? countByCcy.keySet().iterator().next() : null;
+        }
+
+        /** {@code "the 156 exposures are in INR (137), AED (17) and USD (2)"} — or why the mix is unknown. */
+        String describe(String exposureCount) {
+            String n = exposureCount != null ? exposureCount : String.valueOf(rows.size());
+            if (!known || countByCcy.isEmpty()) {
+                return "the currency of each exposure could not be read from the exposure list";
+            }
+            List<String> parts = countByCcy.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .map(en -> en.getKey() + " (" + en.getValue() + ")").toList();
+            String joined = parts.size() == 1 ? parts.get(0)
+                    : String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.get(parts.size() - 1);
+            return "the " + n + " exposures are in " + joined;
+        }
+
+        /** {@code "₹2,081.43 Cr across 137, AED 11.42 Bn across 17, USD 1.2 Mn across 2"} — each in its own currency. */
+        String eadByCurrency(CopilotService f) {
+            return countByCcy.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .map(en -> f.money(en.getKey(), eadByCcy.get(en.getKey())) + " across " + en.getValue())
+                    .collect(Collectors.joining(", "));
+        }
+
+        /**
+         * One dimension of the composition (exposure field {@code field}, e.g. {@code segment}): the top {@code n}
+         * buckets by exposure count. A bucket whose exposures are all in one currency quotes portfolio's own bucket
+         * amount in that currency ({@code "SME 12 exposures, AED 1.2 Bn (all AED)"}); a bucket that mixes currencies
+         * gives its count per currency ({@code "LARGE_CORPORATE 40 exposures (INR 37, AED 3)"}) and no amount.
+         */
+        String buckets(String field, Object amounts, int n, CopilotService f) {
+            Map<String, Map<String, Long>> by = new java.util.TreeMap<>();
+            for (Map<String, Object> e : rows) {
+                Object k = e.get(field);
+                String key = k == null ? "UNKNOWN" : String.valueOf(k);
+                String ccy = String.valueOf(e.get("currency")).trim().toUpperCase(Locale.ROOT);
+                by.computeIfAbsent(key, x -> new java.util.TreeMap<>()).merge(ccy, 1L, Long::sum);
+            }
+            if (by.isEmpty()) return "—";
+            Map<?, ?> amt = amounts instanceof Map<?, ?> m ? m : Map.of();
+            return by.entrySet().stream()
+                    .sorted((a, b) -> {
+                        long ca = a.getValue().values().stream().mapToLong(Long::longValue).sum();
+                        long cb = b.getValue().values().stream().mapToLong(Long::longValue).sum();
+                        return ca != cb ? Long.compare(cb, ca) : a.getKey().compareTo(b.getKey());
+                    })
+                    .limit(n)
+                    .map(en -> {
+                        long c = en.getValue().values().stream().mapToLong(Long::longValue).sum();
+                        StringBuilder p = new StringBuilder(en.getKey()).append(' ').append(c)
+                                .append(c == 1 ? " exposure" : " exposures");
+                        if (en.getValue().size() == 1 && amt.get(en.getKey()) instanceof Number v) {
+                            String only = en.getValue().keySet().iterator().next();
+                            p.append(", ").append(f.money(only, v.doubleValue())).append(" (all ").append(only).append(')');
+                        } else if (en.getValue().size() > 1) {
+                            p.append(" (").append(counts(en.getValue())).append(')');
+                        }
+                        return p.toString();
+                    })
+                    .collect(Collectors.joining(" · "));
+        }
+    }
+
+    /** A {key → amount} map's keys only, in its own order — for a composition whose currencies are unknown. */
+    private static String keys(Object mapObj) {
+        if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
+        return m.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
+    }
+
+    /** portfolio-service's single-dimension breach line: {@code "Sector limit breached: X at ₹1 Cr vs limit ₹2 Cr"}. */
+    private static final Pattern BREACH_LIMIT = Pattern.compile("^(.+?) limit breached: (.+) at .+ vs limit .+$");
+    /** Its multi-dimension breach line: {@code "SINGLE_NAME: X at 9000000000 exceeds limit 7500000000 (15% of basis)"}. */
+    private static final Pattern BREACH_MULTI = Pattern.compile("^([^:]+): (.+) at [\\d.,]+ exceeds limit [\\d.,]+ \\(.*\\)$");
+    /** Its multi-dimension warning line: {@code "SINGLE_NAME: X at 91% of limit — WARNING band (approaching 15% cap)"}. */
+    private static final Pattern BREACH_WARN = Pattern.compile("^([^:]+): (.+) at [\\d.,]+% of limit — WARNING band.*$");
+
+    /**
+     * The breached names without their amounts — {@code "Single-name Titan Mega Corp; SECTOR MANUFACTURING (warning
+     * band)"} — for a book whose breach amounts portfolio-service measures on EAD added across currencies (and prints
+     * as rupees). A line of any other shape is not quoted (it may carry such an amount); it is counted instead.
+     */
+    private static String breachNames(List<?> breaches, int n) {
+        List<String> names = new ArrayList<>();
+        int other = 0;
+        for (Object b : breaches) {
+            String s = String.valueOf(b);
+            Matcher m = BREACH_LIMIT.matcher(s);
+            String name = null;
+            if (m.matches()) name = m.group(1) + " " + m.group(2);
+            else if ((m = BREACH_MULTI.matcher(s)).matches()) name = m.group(1) + " " + m.group(2);
+            else if ((m = BREACH_WARN.matcher(s)).matches()) name = m.group(1) + " " + m.group(2) + " (warning band)";
+            if (name == null) other++;
+            else names.add(name);
+        }
+        String shown = names.stream().limit(n).collect(Collectors.joining("; "));
+        int more = Math.max(0, names.size() - n) + other;
+        if (shown.isEmpty()) return more + " breach line(s) of a shape not quoted";
+        return more == 0 ? shown : shown + "; and " + more + " more";
     }
 
     private Composed covenantBreachList() {
@@ -667,9 +956,10 @@ public class CopilotService {
             if (fi == null) return Composed.of("Couldn't retrieve pending FI transactions right now.", false, List.of());
             return Composed.of("FI transactions pending approval: %d%s.".formatted(fi.size(),
                     fi.isEmpty() ? "" : " — " + fi.stream().limit(8)
-                            .map(m -> "%s %s %s".formatted(str(m, "fid"), str(m, "cif"), money(dbl(m, "amount"))))
+                            .map(m -> "%s %s %s".formatted(str(m, "fid"), str(m, "cif"),
+                                    money(code(m.get("currency")), dbl(m, "amount"))))
                             .collect(Collectors.joining("; "))), true,
-                    List.of(new Citation("limit-service", "/api/limits/fi/transactions/pending", "fid,cif,amount")));
+                    List.of(new Citation("limit-service", "/api/limits/fi/transactions/pending", "fid,cif,amount,currency")));
         }
         if (has(q, "concession", "pricing exception", "exception")) {
             List<Map<String, Object>> pe = up.pricingExceptionsPending();
@@ -718,38 +1008,161 @@ public class CopilotService {
         if (pv == null) return notFound(ref);
         List<Map<String, Object>> metrics = list(pv, "metrics");
         String m = metrics.stream().limit(5)
-                .map(x -> "%s: subject %s vs cohort median %s".formatted(str(x, "label"),
+                .map(x -> "ead".equals(x.get("metric")) ? peerEad(ref, pv, x)
+                        : "%s: subject %s vs cohort median %s".formatted(str(x, "label"),
                         num(dbl(x, "subjectValue")), num(dbl(x, "p50"))))
                 .collect(Collectors.joining("; "));
         return Composed.of(("Peer benchmark for %s (%s / %s; cohort of %s): %s. Advisory statistical view over the "
                 + "booked book — never an authoritative figure.").formatted(ref, str(pv, "segment"), str(pv, "sector"),
                 num(dbl(pv, "cohortSize")), m.isEmpty() ? "no comparable metrics" : m), true,
-                List.of(new Citation("portfolio-service", "/api/peers/" + ref, "cohortSize,metrics")));
+                List.of(new Citation("portfolio-service", "/api/peers/" + ref, "cohortSize,metrics"),
+                        new Citation("portfolio-service", "/api/portfolio/exposures", "currency,segment,sector,status")));
     }
 
-    private Composed limits(String q) {
+    /**
+     * The peer EAD metric is an amount: the subject's in its own exposure's currency, and the cohort median beside it
+     * only when every cohort exposure is in that same currency — portfolio-service ranks EAD across currencies without
+     * FX conversion (a USD 600,000 subject read 'subject 600000 vs cohort median 489000000' against an INR cohort).
+     */
+    private String peerEad(String ref, Map<String, Object> pv, Map<String, Object> x) {
+        String ccy = code(books.currencyOf(ref));
+        String subject = x.get("subjectValue") instanceof Number n ? money(ccy, n.doubleValue()) : "—";
+        Map<String, Long> mix = cohortCurrencies(ref, pv);
+        if (ccy != null && mix != null && mix.size() == 1 && mix.containsKey(ccy)) {
+            return "%s: subject %s vs cohort median %s".formatted(str(x, "label"), subject, money(ccy, dbl(x, "p50")));
+        }
+        String why = ccy == null ? "the deal's currency could not be read"
+                : mix == null ? "the cohort's currencies could not be read from the exposure list"
+                : "the cohort's exposures are in " + counts(mix);
+        return ("%s: subject %s; the cohort median is not compared (%s, and portfolio-service ranks EAD without FX "
+                + "conversion)").formatted(str(x, "label"), subject, why);
+    }
+
+    /**
+     * The currency of each exposure in a booked subject's peer cohort, rebuilt from portfolio-service's exposure list
+     * the way its cohort is drawn (ACTIVE exposures, the subject excluded, filtered by the view's basis — segment and
+     * sector, segment, or the whole book). Null when the list cannot be read, an exposure states no currency, the
+     * basis is not one of those, or the rebuilt cohort's size differs from the view's.
+     */
+    private Map<String, Long> cohortCurrencies(String ref, Map<String, Object> pv) {
+        List<Map<String, Object>> all = books.exposuresOrNull();
+        String basis = pv.get("basis") == null ? "" : String.valueOf(pv.get("basis"));
+        if (all == null || !List.of("SEGMENT+SECTOR", "SEGMENT", "ALL_BOOKED").contains(basis)) return null;
+        String seg = pv.get("segment") == null ? "" : String.valueOf(pv.get("segment")).trim();
+        String sec = pv.get("sector") == null ? "" : String.valueOf(pv.get("sector"));
+        Map<String, Long> mix = new java.util.TreeMap<>();
+        long n = 0;
+        for (Map<String, Object> e : all) {
+            Object status = e.get("status");
+            if (status != null && !"ACTIVE".equalsIgnoreCase(String.valueOf(status))) continue;
+            if (ref.equals(String.valueOf(e.get("applicationReference")))) continue;
+            boolean segOk = seg.equalsIgnoreCase(String.valueOf(e.get("segment")));
+            boolean in = switch (basis) {
+                case "SEGMENT+SECTOR" -> segOk && (sec.isBlank() || sec.equalsIgnoreCase(String.valueOf(e.get("sector"))));
+                case "SEGMENT" -> segOk;
+                default -> true;
+            };
+            if (!in) continue;
+            String c = code(e.get("currency"));
+            if (c == null) return null;
+            mix.merge(c, 1L, Long::sum);
+            n++;
+        }
+        return pv.get("cohortSize") instanceof Number s && s.longValue() == n ? mix : null;
+    }
+
+    private Composed limits(String q, String ref) {
         if (has(q, "override")) {
             List<Map<String, Object>> ov = up.limitOverrides();
             if (ov == null) return Composed.of("Couldn't retrieve limit overrides right now.", false, List.of());
+            // Each utilisation is in the currency its own record states; the list is never added up.
             return Composed.of("Limit overrides exercised: %d utilisation(s)%s. Each override is on the review queue.".formatted(ov.size(),
                     ov.isEmpty() ? "" : " — " + ov.stream().limit(8)
-                            .map(u -> "%s %s".formatted(str(u, "cif"), money(dbl(u, "amount"))))
+                            .map(u -> "%s %s".formatted(str(u, "cif"), money(code(u.get("currency")), dbl(u, "amount"))))
                             .collect(Collectors.joining("; "))), true,
-                    List.of(new Citation("limit-service", "/api/limits/overrides", "cif,amount,overrideApplied")));
+                    List.of(new Citation("limit-service", "/api/limits/overrides", "cif,amount,currency,overrideApplied")));
         }
         if (has(q, "fi ", "fi transaction", "financial institution")) {
             return queues("fi transaction");
+        }
+        if (ref != null && !has(q, "country", "department", "dept limit")) {
+            return limitTree(ref);
         }
         List<Map<String, Object>> c = up.countries();
         if (c == null) return Composed.of("Couldn't retrieve country limits right now.", false, List.of());
         if (c.isEmpty()) return Composed.of("No country limits are configured.", true,
                 List.of(new Citation("limit-service", "/api/limits/countries", "country")));
+        // A country limit and its outstanding are in the currency the country record states.
         String joined = c.stream().limit(10)
-                .map(x -> "%s %s (outstanding %s, %s)".formatted(str(x, "country"), money(dbl(x, "overallLimit")),
-                        money(dbl(x, "outstanding")), str(x, "status")))
+                .map(x -> {
+                    String ccy = code(x.get("currency"));
+                    return "%s %s (outstanding %s, %s)".formatted(str(x, "country"), money(ccy, dbl(x, "overallLimit")),
+                            money(ccy, dbl(x, "outstanding")), str(x, "status"));
+                })
                 .collect(Collectors.joining("; "));
         return Composed.of("Country limits (%d): %s.".formatted(c.size(), joined), true, List.of(
-                new Citation("limit-service", "/api/limits/countries", "country,overallLimit,outstanding,status")));
+                new Citation("limit-service", "/api/limits/countries", "country,overallLimit,outstanding,currency,status")));
+    }
+
+    /**
+     * A deal's limit tree: each line's sanctioned amount in the line's own currency (as its node record states it),
+     * and the utilisation and headroom in the currency limit-service carries its ledger in — its tree view names
+     * that base currency ({@code baseCurrency}); the node rows hold their balances in it but do not say so. When the
+     * view cannot be read the balances are not quoted. Nothing is added across lines.
+     */
+    private Composed limitTree(String ref) {
+        List<Map<String, Object>> nodes = up.limitNodes(ref);
+        if (nodes == null) return Composed.of("Couldn't retrieve the limit tree for " + ref + " right now.", false, List.of());
+        Citation byApp = new Citation("limit-service", "/api/limits/by-application?applicationRef=" + ref,
+                "code,sanctionedAmount,currency,status");
+        if (nodes.isEmpty()) return Composed.of("No limit tree has been built for " + ref + " yet.", true, List.of(byApp));
+        String cif = nodes.stream().map(n -> n.get("cif")).filter(java.util.Objects::nonNull).map(String::valueOf)
+                .findFirst().orElse(null);
+        Map<String, Object> view = cif == null ? null : up.limitView(cif);
+        String base = view == null ? null : code(view.get("baseCurrency"));
+        Map<String, Map<String, Object>> balances = new LinkedHashMap<>();
+        for (Map<String, Object> v : list(view, "nodes")) {
+            if (v.get("reference") != null) balances.put(String.valueOf(v.get("reference")), v);
+        }
+        List<Map<String, Object>> shown = nodes.stream().limit(8).toList();
+        String lines = shown.stream()
+                .map(n -> "%s sanctioned %s [%s]".formatted(lineName(n), money(code(n.get("currency")),
+                        dbl(n, "sanctionedAmount")), str(n, "status")))
+                .collect(Collectors.joining("; "));
+        StringBuilder sb = new StringBuilder("Limit tree for %s: %d line(s) — %s.".formatted(ref, nodes.size(), lines));
+        if (base != null && !balances.isEmpty()) {
+            String bal = shown.stream()
+                    .filter(n -> balances.containsKey(String.valueOf(n.get("reference"))))
+                    .map(n -> {
+                        Map<String, Object> v = balances.get(String.valueOf(n.get("reference")));
+                        return "%s outstanding %s, available %s".formatted(lineName(n), money(base, dbl(v, "outstanding")),
+                                money(base, dbl(v, "available")));
+                    })
+                    .collect(Collectors.joining("; "));
+            sb.append(" Utilisation and headroom are carried in the ledger's base currency (%s): %s.".formatted(base, bal));
+        } else {
+            sb.append(" Utilisation and headroom are not quoted: limit-service carries them in its ledger's base "
+                    + "currency, which could not be read.");
+        }
+        sb.append(" Limits are set and released by named humans; this view changes nothing.");
+        List<Citation> cites = new ArrayList<>(List.of(byApp));
+        if (base != null) {
+            cites.add(new Citation("limit-service", "/api/limits/view?cif=" + cif, "baseCurrency,nodes.outstanding,nodes.available"));
+        }
+        return Composed.of(sb.toString(), true, cites);
+    }
+
+    /** {@code "TERM_LOAN LMT-A2FAE207"} — the node's code and its own reference. */
+    private String lineName(Map<String, Object> n) {
+        Object code = n.get("code");
+        Object r = n.get("reference");
+        return (code == null ? "line" : String.valueOf(code)) + (r == null ? "" : " " + r);
+    }
+
+    /** A record's own currency field as an ISO code, or null when it states none. */
+    private static String code(Object v) {
+        if (v == null || String.valueOf(v).isBlank()) return null;
+        return String.valueOf(v).trim().toUpperCase(Locale.ROOT);
     }
 
     private Composed exports() {
@@ -832,14 +1245,17 @@ public class CopilotService {
 
     // ---- book-wide rendering helpers ----
 
-    /** Render a {key → numeric} map as the top-N by value, formatted as money. */
-    private String moneyMap(Object mapObj, int n) {
+    /**
+     * Render a {key → numeric} map as the top-N by value, formatted as money in {@code ccy} — the one currency every
+     * amount in the map is in (the caller establishes that; a map that adds currencies is never passed here).
+     */
+    private String moneyMap(String ccy, Object mapObj, int n) {
         if (!(mapObj instanceof Map<?, ?> m) || m.isEmpty()) return "—";
         return m.entrySet().stream()
                 .filter(e -> e.getValue() instanceof Number)
                 .sorted((a, b) -> Double.compare(((Number) b.getValue()).doubleValue(), ((Number) a.getValue()).doubleValue()))
                 .limit(n)
-                .map(e -> e.getKey() + " " + money(((Number) e.getValue()).doubleValue()))
+                .map(e -> e.getKey() + " " + money(ccy, ((Number) e.getValue()).doubleValue()))
                 .collect(Collectors.joining(", "));
     }
 
@@ -1035,12 +1451,12 @@ public class CopilotService {
     }
 
     /**
-     * Compact rupee formatting for grounded answers: the Indian scale (Cr = crore =
-     * 1e7, L = lakh = 1e5) so a book-level figure reads as "₹26,084.6 Cr", not a
-     * 12-digit run. Trailing zero decimals are trimmed.
+     * Compact rupee formatting, for an amount whose record says it is INR — reached ONLY through
+     * {@link #money(String, Double)}: the Indian scale (Cr = crore = 1e7, L = lakh = 1e5) so a book-level figure
+     * reads as "₹26,084.6 Cr", not a 12-digit run. Trailing zero decimals are trimmed. It used to be the
+     * one-argument {@code money(Double)} every handler called, which put '₹' on AED and USD deal amounts.
      */
-    private String money(Double v) {
-        if (v == null) return "—";
+    private String rupees(double v) {
         double abs = Math.abs(v);
         String sign = v < 0 ? "-" : "";
         if (abs >= 1e7) return sign + "₹" + trim(abs / 1e7) + " Cr";
@@ -1049,16 +1465,17 @@ public class CopilotService {
     }
 
     /**
-     * An amount in a named currency: INR in the rupee form above ({@code ₹83.66 Cr}); any other currency by
-     * its ISO code on the international scale ({@code AED 1.2 Mn}, {@code USD 3.4 bn}) — never a rupee symbol
-     * on a non-INR amount. A null currency is the plain grouped number, with no symbol.
+     * The copilot's ONE money formatter — every amount names the currency its own record states. INR in the
+     * rupee form above ({@code ₹83.66 Cr}); any other currency by its ISO code on the international scale
+     * ({@code AED 1.2 Mn}, {@code USD 3.4 Bn}) — never a rupee symbol on a non-INR amount. A null currency (the
+     * record could not be read) is the plain grouped number, with no symbol; the answer then says so.
      */
     private String money(String ccy, Double v) {
         if (v == null) return "—";
-        if (ccy != null && "INR".equalsIgnoreCase(ccy.trim())) return money(v);
+        if (ccy != null && "INR".equalsIgnoreCase(ccy.trim())) return rupees(v);
         double abs = Math.abs(v);
         String sign = v < 0 ? "-" : "";
-        String amount = abs >= 1e9 ? trim(abs / 1e9) + " bn"
+        String amount = abs >= 1e9 ? trim(abs / 1e9) + " Bn"
                 : abs >= 1e6 ? trim(abs / 1e6) + " Mn"
                 : String.format(Locale.UK, "%,.0f", abs);
         return ccy == null || ccy.isBlank() ? sign + amount : sign + ccy.trim().toUpperCase(Locale.ROOT) + " " + amount;
