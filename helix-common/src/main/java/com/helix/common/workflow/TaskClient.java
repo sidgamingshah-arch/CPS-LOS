@@ -7,6 +7,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -201,8 +203,52 @@ public class TaskClient {
      * {@value #MIRROR_CLOSE_FAILED} into this service's own audit trail (joining the caller's transaction
      * when there is one), then returned.
      */
-    @SuppressWarnings("unchecked")
     public MirrorOutcome closeMirror(MirrorClose req) {
+        MirrorOutcome out = post(req);
+        if (out.failed()) {
+            stampFailure(req, out);
+        }
+        return out;
+    }
+
+    /**
+     * {@link #closeMirror} for a caller INSIDE the transaction that performs the domain act (a noting /
+     * IP-note / concession / deviation / rating decision). The close is deferred to {@code afterCommit}: a
+     * domain act that rolls back never leaves its queue row closed, and an act that commits closes it before
+     * the request returns (afterCommit runs synchronously in the commit). A refusal is logged at WARN at once;
+     * its {@value #MIRROR_CLOSE_FAILED} audit line is written on a separate thread in its OWN transaction —
+     * the committed transaction can take no more writes, and a nested REQUIRES_NEW would wait for the single
+     * SQLite connection the finishing transaction still holds — so it lands a moment after the response.
+     * With no transaction synchronization active this is exactly {@link #closeMirror}.
+     */
+    public void closeMirrorAfterCommit(MirrorClose req) {
+        if (req == null) return;
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            closeMirror(req);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                MirrorOutcome out = post(req);
+                if (out.failed()) {
+                    FAILURE_AUDIT.execute(() -> stampFailure(req, out));
+                }
+            }
+        });
+    }
+
+    /** One daemon thread: writes a deferred close-failure audit line once the committing request releases the pool. */
+    private static final java.util.concurrent.Executor FAILURE_AUDIT =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "queue-mirror-failure-audit");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** The HTTP close itself — never throws, audits nothing; a failure is logged at WARN. */
+    @SuppressWarnings("unchecked")
+    private MirrorOutcome post(MirrorClose req) {
         if (req == null) return new MirrorOutcome("NO_TASK", 0, "no request", List.of(), List.of());
         MirrorOutcome out;
         try {
@@ -238,7 +284,6 @@ public class TaskClient {
             log.warn("queue mirror {} for {}/{} NOT closed after {} by {} — {} {} {}", req.dedupeKey(),
                     req.subjectType(), req.subjectRef(), req.domainAct(), req.onBehalfOf(), out.outcome(),
                     out.httpStatus(), out.message());
-            stampFailure(req, out);
         }
         return out;
     }

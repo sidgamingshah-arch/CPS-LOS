@@ -253,12 +253,12 @@ public class PricingExceptionService {
      * PRICING_EXCEPTION_APPROVAL mirror — as THIS service on behalf of the decider. Nothing used to close a
      * {@code PE:} row at all, so every concession stayed in its approver's queue after the decision. A row still
      * PENDING_L2 stays open (the second approver still owes the act). Best-effort; a refusal is logged and
-     * audited by {@link com.helix.common.workflow.TaskClient#closeMirror}. Authoritative figures untouched.
+     * audited by {@link com.helix.common.workflow.TaskClient#closeMirrorAfterCommit} (after commit). Authoritative figures untouched.
      */
     private PricingException closeMirrorIfDisposed(PricingException pe, String actor) {
         if (taskClient != null && pe != null && pe.getId() != null
                 && ("APPROVED".equals(pe.getStatus()) || "REJECTED".equals(pe.getStatus()))) {
-            taskClient.closeMirror(com.helix.common.workflow.TaskClient.MirrorClose.of("PricingException",
+            taskClient.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("PricingException",
                     pe.getApplicationReference(), "PRICING_EXCEPTION_APPROVAL", "PE:" + pe.getId(), actor,
                     "PRICING_EXCEPTION_" + pe.getStatus(),
                     "Concession #" + pe.getId() + " " + pe.getStatus() + " by " + actor));

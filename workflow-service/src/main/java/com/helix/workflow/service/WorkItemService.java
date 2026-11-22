@@ -284,7 +284,9 @@ public class WorkItemService {
         // was neither a pool member nor a supervisor could close a queue's unassigned work by naming
         // its dedupe key. A CLAIMED task keeps its assignee/supervisor gate. Domain services now close
         // their mirrors through mirrorClose(); this arm remains for an unassigned task named by key.
-        if (!mayComplete && resolvedByDedupe && blank(wi.getAssignee())) {
+        // NAMED: PrincipalKind's name rule reads an ABSENT actor as SERVICE, so a request that simply omits
+        // X-Actor would otherwise walk through the very arm this gate closes.
+        if (!mayComplete && resolvedByDedupe && blank(wi.getAssignee()) && !blank(actor)) {
             mayComplete = principalKindOf(actor) == PrincipalKind.SERVICE;
         }
         if (!mayComplete) {
@@ -299,10 +301,9 @@ public class WorkItemService {
         }
         wi.setStatus("COMPLETED");
         WorkItem saved = items.save(wi);
-        // `systemMirror` above is the giveaway: this method KNOWS the mirror-complete path is a
-        // system principal closing a task that holds no human assignee (TaskClient posts the
-        // dedupeKey as "system"), writes SYSTEM onto the WorkItemEvent row for exactly that case —
-        // and then stamped audit.human for it anyway, naming "system" as the human.
+        // The dedupe-key arm above is the giveaway: this method KNOWS that path is a SERVICE principal
+        // closing a task that holds no human assignee, writes SYSTEM onto the WorkItemEvent row for
+        // exactly that case — and used to stamp audit.human for it anyway, naming "system" as the human.
         String completedByType = normalizeActorType(null, actor);
         appendEvent(ref, "COMPLETED", actor, completedByType, note);
         stampActed(completedByType, actor, "TASK_COMPLETED", "WorkItem", ref,
@@ -410,7 +411,14 @@ public class WorkItemService {
                         + req.stagesOpenedBefore() + ")");
             }
         }
-        List<WorkItem> stageRows = blank(req.stagesThrough())
+        // The stage sweep rides ONLY on a mirror this caller actually holds under the named identity (open or
+        // already closed; stamped with this caller as mirroredBy, or a legacy row with no stamp). Without one,
+        // a service principal could name a made-up identity and retire any deal's stage rows.
+        boolean holdsMirror = family.stream().anyMatch(w -> {
+            Object owner = w.getPayload() == null ? null : w.getPayload().get("mirroredBy");
+            return owner == null || String.valueOf(owner).isBlank() || String.valueOf(owner).equalsIgnoreCase(actor);
+        });
+        List<WorkItem> stageRows = blank(req.stagesThrough()) || !holdsMirror
                 ? List.of() : closeStageRowsThrough(req.subjectRef(), req.stagesThrough().trim(),
                         stagesOpenedBefore, actor, req);
         String outcome = !closed.isEmpty() ? closeAs : (family.isEmpty() ? "NO_TASK" : "ALREADY_CLOSED");

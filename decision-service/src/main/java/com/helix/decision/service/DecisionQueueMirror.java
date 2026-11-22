@@ -194,11 +194,15 @@ public class DecisionQueueMirror {
                         (a, b) -> newer(a, b), LinkedHashMap::new));
         Set<Long> latestIds = latest.values().stream().map(CreditDecision::getId).collect(Collectors.toSet());
         for (CreditDecision d : decisions.findByStatusOrderByCreatedAtDesc("DECIDED")) {
-            // Stage rows only up to the decision's own time: a row a later re-entry opened is live work.
+            // Stage rows only up to the decision's own time: a row a later re-entry opened is live work. With no
+            // recorded decidedAt (a legacy row) that bound is unknown, so no stage row is swept at all.
+            boolean sweepStages = latestIds.contains(d.getId()) && d.getDecidedAt() != null;
             closes.add(decisionClose(d, blank(d.getDecidedBy()) ? "unrecorded" : d.getDecidedBy(),
-                    "CREDIT_DECISION_DECIDED", latestIds.contains(d.getId())).stagesOpenedBefore(d.getDecidedAt()));
+                    "CREDIT_DECISION_DECIDED", sweepStages).stagesOpenedBefore(d.getDecidedAt()));
         }
-        // CAD cases.
+        // CAD cases. The case records no completer and CAD_COMPLETED names only the application, so the
+        // application's LATEST CAD_COMPLETED line is attributed to its LATEST case alone; an earlier case of the
+        // same application (a renewal) is closed on behalf of "unrecorded" rather than of the wrong person.
         Map<String, Long> latestCase = new LinkedHashMap<>();
         for (CadCase c : cadCases.findAll()) {
             if (c.getApplicationRef() == null) continue;
@@ -207,32 +211,46 @@ public class DecisionQueueMirror {
         for (String status : List.of("COMPLETED", "LIMIT_RELEASED")) {
             for (CadCase c : cadCases.findByStatusOrderByCreatedAtAsc(status)) {
                 if (c.getApplicationRef() == null) continue;
-                AuditEvent done = cadCompletion(c.getApplicationRef());
+                boolean latestOfApp = c.getId().equals(latestCase.get(c.getApplicationRef()));
+                AuditEvent done = latestOfApp ? latestAudit("Application", c.getApplicationRef(), "CAD_COMPLETED")
+                        : null;
+                // Stages only with a known completion time (the bound) — never an unbounded sweep.
+                boolean sweepStages = latestOfApp && done != null && done.getOccurredAt() != null;
                 closes.add(cadClose(c.getId(), c.getApplicationRef(), "CAD_" + status,
-                        done == null ? "unrecorded" : done.getActor(),
-                        c.getId().equals(latestCase.get(c.getApplicationRef())))
-                        .stagesOpenedBefore(done != null && done.getOccurredAt() != null
-                                ? done.getOccurredAt() : c.getUpdatedAt()));
+                        done == null ? "unrecorded" : done.getActor(), sweepStages)
+                        .stagesOpenedBefore(done == null ? null : done.getOccurredAt()));
             }
         }
-        // CAD deviations decided at L2 (APPROVED) or rejected.
+        // CAD deviations decided at L2 (APPROVED) or rejected. A rejection records no rejecter on the row (an
+        // L2 rejection leaves approverL2 empty and approverL1 is the person who APPROVED at L1), so the rejecter is
+        // read from the deviation's own CAD_DEVIATION_REJECTED audit line.
         Map<Long, String> caseApp = cadCases.findAll().stream().filter(c -> c.getApplicationRef() != null)
                 .collect(Collectors.toMap(CadCase::getId, CadCase::getApplicationRef, (a, b) -> a));
         for (Deviation dv : deviations.findAll()) {
             if (!"APPROVED".equals(dv.getStatus()) && !"REJECTED".equals(dv.getStatus())) continue;
             String app = caseApp.get(dv.getCadCaseId());
             if (app == null) continue;
-            String by = !blank(dv.getApproverL2()) ? dv.getApproverL2()
-                    : !blank(dv.getApproverL1()) ? dv.getApproverL1() : "unrecorded";
+            String by;
+            if ("REJECTED".equals(dv.getStatus())) {
+                AuditEvent rej = latestAudit("CadDeviation", String.valueOf(dv.getId()), "CAD_DEVIATION_REJECTED");
+                by = rej == null ? "unrecorded" : rej.getActor();
+            } else {
+                by = blank(dv.getApproverL2()) ? "unrecorded" : dv.getApproverL2();
+            }
             closes.add(deviationClose(dv, app, by));
         }
-        // Notings whose approval is disposed of.
+        // Notings whose approval is disposed of — attributed to the act that disposed of the APPROVAL row.
         for (Noting n : notings.findAll()) {
             if (n.getStatus() == null) continue;
             switch (n.getStatus()) {
-                case APPROVED, REJECTED, REVERSED -> closes.add(notingClose(n, n.getDecidedBy(),
+                case APPROVED, REJECTED -> closes.add(notingClose(n, n.getDecidedBy(),
                         "NOTING_" + n.getStatus().name()));
                 case AUTHORIZED -> closes.add(notingClose(n, n.getAuthorisedBy(), "NOTING_AUTHORIZED"));
+                // A reversal comes AFTER the approval (reverse() sets no decider); the row was the approval's, so
+                // it is closed on behalf of whoever approved it — or CAD-authorised it, when that was owed.
+                case REVERSED -> closes.add(!blank(n.getAuthorisedBy())
+                        ? notingClose(n, n.getAuthorisedBy(), "NOTING_AUTHORIZED")
+                        : notingClose(n, n.getDecidedBy(), "NOTING_APPROVED"));
                 case WITHDRAWN -> closes.add(notingClose(n, n.getRaisedBy(), "NOTING_WITHDRAWN").withdrawn());
                 default -> { }
             }
@@ -307,13 +325,13 @@ public class DecisionQueueMirror {
     }
 
     /**
-     * The application's latest CAD_COMPLETED audit line — who completed the case and when (the case records
-     * no completer). Null when the trail has none (or cannot be read).
+     * The subject's latest audit line of {@code eventType} — who performed an act the domain row does not
+     * record, and when. Null when the trail has none (or cannot be read).
      */
-    private AuditEvent cadCompletion(String applicationRef) {
+    private AuditEvent latestAudit(String subjectType, String subjectId, String eventType) {
         try {
-            return audit.forSubject("Application", applicationRef).stream()
-                    .filter(e -> "CAD_COMPLETED".equals(e.getEventType()))
+            return audit.forSubject(subjectType, subjectId).stream()
+                    .filter(e -> eventType.equals(e.getEventType()))
                     .max(Comparator.comparing(AuditEvent::getId))
                     .orElse(null);
         } catch (RuntimeException e) {

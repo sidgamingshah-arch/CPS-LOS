@@ -270,6 +270,9 @@ check("non-vacuity: the probe row is OPEN with no assignee", urow.get("status") 
 st, b = call("POST", f"/workflow/api/tasks/{q(UKEY)}/complete", {"note": "not my queue"}, actor="credit.officer")
 check("a HUMAN who is neither assignee nor supervisor cannot close an unassigned row by its dedupe key (403; "
       "was 200)", st == 403 and task(urow["taskRef"]).get("status") == "OPEN", f"{st} {b}")
+st, b = call("POST", f"/workflow/api/tasks/{q(UKEY)}/complete", {"note": "no actor at all"})
+check("…nor can a request that simply omits X-Actor (an absent name is not a service principal here)",
+      st == 403 and task(urow["taskRef"]).get("status") == "OPEN", f"{st} {b}")
 st, b = call("POST", f"/workflow/api/tasks/{q(UKEY)}/complete", {"note": "system close"}, actor="system")
 check("PRESERVED: a system principal still closes it by its dedupe key",
       st == 200 and ((b or {}).get("task") or {}).get("status") == "COMPLETED", f"{st} {b}")
@@ -381,6 +384,14 @@ check("non-vacuity: convening the committee left open STAGE_APPROVAL and STAGE_I
       len(approvalRows) >= 1 and len(intakeRows) >= 1
       and all(pl(t).get("source") == "WORKFLOW_STAGE_ENTRY" for t in approvalRows + intakeRows),
       str([brief(t) for t in stagesB]))
+st, b = call("POST", "/workflow/api/tasks/mirror/close", {
+    "subjectType": "QueueTruth", "subjectRef": refB, "taskType": "QT_MADE_UP", "dedupeKey": f"QT-FAKE:{SUF}",
+    "onBehalfOf": "nobody", "domainAct": "PROBE", "stagesThrough": "APPROVAL"}, actor=DECISION_SVC)
+stillOpen = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
+check("a service naming a MADE-UP identity sweeps no stage row (NO_TASK, stageRowsClosed empty, rows open)",
+      st == 200 and (b or {}).get("outcome") == "NO_TASK" and b.get("stageRowsClosed") == []
+      and all(stillOpen.get(t["taskRef"], {}).get("status") in OPEN for t in approvalRows + intakeRows),
+      f"{st} {b}")
 members = committee_members(decB.get("requiredAuthority"), ["credit.ops", "credit.officer"],
                             decB.get("quorumRequired"))
 check("distinct eligible members resolved (router and assignee excluded)",
@@ -609,8 +620,15 @@ check("the rating confirm itself succeeds — a queue refusal never touches the 
       st == 200 and (confC or {}).get("confirmed") is True, f"{st} {confC}")
 check("risk-service did NOT close a row another service owns (it stays open)",
       task(squat["taskRef"]).get("status") in OPEN, str(brief(task(squat["taskRef"]))))
-fails = [e for e in subject_audit("risk", "QueueMirror", f"RATING:{refC}")
-         if e.get("eventType") == "QUEUE_MIRROR_CLOSE_FAILED"]
+fails = []
+for _ in range(20):
+    # The close runs after the confirm commits; its failure line is written on a separate thread in its own
+    # transaction (the committed one can take no more writes), so it lands a moment after the response.
+    fails = [e for e in subject_audit("risk", "QueueMirror", f"RATING:{refC}")
+             if e.get("eventType") == "QUEUE_MIRROR_CLOSE_FAILED"]
+    if fails:
+        break
+    time.sleep(0.25)
 check("THE SWALLOW: risk-service stamped QUEUE_MIRROR_CLOSE_FAILED on its own trail (REFUSED, 403, on behalf "
       "of the confirmer)",
       len(fails) == 1 and (fails[0].get("detail") or {}).get("outcome") == "REFUSED"

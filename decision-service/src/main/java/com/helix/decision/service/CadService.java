@@ -697,14 +697,14 @@ public class CadService {
     /**
      * The deviation is disposed of (L2-approved or rejected): its CAD_DEVIATION_APPROVAL mirror closes as THIS
      * service on behalf of the decider — it used to stay open forever (nothing ever completed a {@code DEV:} row).
-     * Best-effort: {@link com.helix.common.workflow.TaskClient#closeMirror} never throws, and a refusal is logged
+     * Best-effort: {@link com.helix.common.workflow.TaskClient#closeMirrorAfterCommit} closes only once this transaction commits, never throws, and a refusal is logged
      * and stamped QUEUE_MIRROR_CLOSE_FAILED on this service's trail.
      */
     private void closeDeviationMirror(Deviation d, String actor) {
         if (taskClient == null || d == null || d.getId() == null) return;
         CadCase c = cases.findById(d.getCadCaseId()).orElse(null);
         if (c == null || c.getApplicationRef() == null) return;
-        taskClient.closeMirror(DecisionQueueMirror.deviationClose(d, c.getApplicationRef(), actor));
+        taskClient.closeMirrorAfterCommit(DecisionQueueMirror.deviationClose(d, c.getApplicationRef(), actor));
     }
 
     // ---- completion + limit release ----

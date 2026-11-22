@@ -616,9 +616,9 @@ public class RiskService {
         ratingHistory.recordConfirmed(saved, actor);
         // Best-effort close of the mirrored RATING_APPROVAL work-item — as THIS service on behalf of the
         // confirmer. Completing it AS the confirmer was refused whenever the queue had assigned the row to
-        // someone else, and the refusal was swallowed; closeMirror logs + audits a refusal instead.
+        // someone else, and the refusal was swallowed; the close runs after commit and a refusal is logged + audited instead.
         if (taskClient != null) {
-            taskClient.closeMirror(com.helix.common.workflow.TaskClient.MirrorClose.of("Rating", reference,
+            taskClient.closeMirrorAfterCommit(com.helix.common.workflow.TaskClient.MirrorClose.of("Rating", reference,
                     "RATING_APPROVAL", "RATING:" + reference, actor, "RATING_CONFIRMED",
                     "Score " + saved.getFinalGrade() + " approved by " + actor));
         }
