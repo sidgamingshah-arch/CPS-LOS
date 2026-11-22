@@ -20,6 +20,10 @@ HMAC branch (HELIX_SECURITY_MODE unset). It never restarts or reconfigures the s
     login (the token) and a real service's health probe go the same way.
   * every other route points at a recording STUB upstream on its own free port, so whether a request
     reached a service, and with which X-Actor, is observed directly.
+  The private gateway inherits this process's environment, so it verifies tokens with the same
+  helix.auth.secret as the shared config-service that mints them (the default, unless
+  HELIX_AUTH_SECRET is exported for both). HELIX_GATEWAY_JAR runs it against another build (e.g. the
+  pre-fix jar, to watch 2-4 fail).
 
 Proves:
   1. the private gateway is ENFORCED;
