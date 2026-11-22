@@ -541,7 +541,8 @@ t("caseViewProblem: a case view of this deal is usable; another deal's, a non-ob
   const r = runV(caseViewOf({ deal: open, decision: decSec({ outcome: "REFER", decidedAt: "2026-11-03T00:00:00Z" }), analysis: sOK({ spreadConfirmed: false, periodCount: 2, lineCount: 40, simulatedLineCount: 0 }) }));
   t("REFER with origination stating the structure OPEN: Request reads DONE (not LOCKED) — 'Structure open again … rework, then re-route'",
     r.s.request.label === "DONE" && /Structure open again/.test(r.s.request.detail) && /re-route/.test(r.s.request.detail));
-  t("…and Evidence follows the record (an unconfirmed spread is IN PROGRESS, not DONE · LOCKED)", r.s.evidence.status === "IN_PROGRESS" && /SPREAD_NOT_CONFIRMED/.test(r.s.evidence.detail));
+  t("…and Evidence follows the record (an unconfirmed spread is IN PROGRESS, not DONE · LOCKED); readiness is NOT MET, not 'routed'",
+    r.s.evidence.status === "IN_PROGRESS" && /SPREAD_NOT_CONFIRMED/.test(r.s.evidence.detail) && r.rd.evidence.state === "NOT_MET" && r.rd.evidence.code === "SPREAD_NOT_CONFIRMED");
 }
 {
   const why = "structureLock: the lock read failed — origination-service: HTTP 404 Not Found (GET /origination/api/applications/HLX-T/locks)";

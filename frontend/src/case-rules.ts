@@ -713,7 +713,10 @@ function readinessRows(f: CaseFacts, stages: StageState[], d: DecisionFact | nul
   let ev: ReadinessRow;
   if (s2.status === "LOADING") ev = row("evidence", "LOADING", "Reading the case", evFacts);
   else if (s2.status === "NOT_STATED") ev = row("evidence", "NOT_STATED", s2.detail, evFacts);
-  else if (routed || (ana?.spreadConfirmed && rating?.confirmed)) ev = row("evidence", "MET", routed ? s2.detail : "Spread and rating confirmed: what routing requires.", evFacts);
+  // Routed locks the financials — unless origination's own verdict states them open again (a DECIDED REFER).
+  else if ((routed && !(fl?.s === "ok" && !fl.v.locked)) || (ana?.spreadConfirmed && rating?.confirmed)) {
+    ev = row("evidence", "MET", routed && !(fl?.s === "ok" && !fl.v.locked) ? s2.detail : "Spread and rating confirmed: what routing requires.", evFacts);
+  }
   else if (ana && ana.simulatedCells > 0 && !ana.spreadConfirmed) ev = row("evidence", "BLOCKED", s2.detail, evFacts, "SIMULATED_SPREAD");
   else if (!ana?.spreadConfirmed) ev = row("evidence", "NOT_MET", "SPREAD_NOT_CONFIRMED: routing refuses an unconfirmed spread.", evFacts, "SPREAD_NOT_CONFIRMED");
   else ev = row("evidence", "NOT_MET", "Routing refuses an unconfirmed rating.", evFacts);
