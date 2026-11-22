@@ -1,24 +1,38 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   tasks, queries, counterparty, origination, ipNotes, notings, optimiser, cad, perfection, mer, portfolio,
   masters, inboundMail, collections, ratingReview, counterpartyLifecycle, fmt,
 } from "../api";
 import { canOpen, normaliseType, routeForMaster, useApp } from "../app-context";
 import { authorityLabel, meetsAuthority, sameActor } from "../authz";
+import { buildViewer } from "../case-next-action";
 import { isDemoSuperUser, personaLabel, personasFor, type Persona } from "../role-scope";
-import { screenMeta, subjectTypeLabel } from "../screens";
+import { screenMeta, stageHubKey, stageLabel, subjectTypeLabel, type StageKey } from "../screens";
 import {
-  type AsyncResult, ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge,
-  GradeBadge, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, SourceBadge, Stat,
-  StatGrid, StatusChip, SubjectLink, Tabs, type Tone, humanize, useAsync, useCanOpen, useFocus,
+  type AsyncResult, ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DegradedNotice, DeterministicBadge,
+  EmptyState, GradeBadge, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, ProvenanceBadge, SourceBadge, Stat,
+  StatGrid, StatusChip, SubjectLink, Tabs, type Tone, humanize, useAsync, useCanOpen, useDeals, useFocus,
 } from "../ui";
 import { bookMoney } from "./BookShared";
+import {
+  type Bucket, type CadViewRead, type CaseWorked, type DealLite, type PricingExceptionRead, type QueueRow, type TaskPlace,
+  type TileKey, type WorkItemRow,
+  ENGINE_STAGE_TO_CASE, TILE_KEYS, ageDays, ageing, bucketCounts, casesIWork, classifyTask, dealStageOf, engineStageKey,
+  engineStale, isEngineItem, isOpenItem, isReturn, narrowCadView, narrowWorkItem, pastDueInBrowser, queueMismatches,
+  sortQueue, tileCounts,
+} from "./work-items";
 
 /*
  * My Workspace — the role-scoped landing. It is composed from read-only queues; it holds no figure
  * of record and writes nothing. Every queue is a real read (loading / error / empty states, never a
  * swallowed failure), every row deep-links to the screen that resolves it with the row's identity as
  * focus (contract §13.4), and the human gates those screens carry are named on the card.
+ *
+ * Case-led navigation (docs/CASE-NAV-PLAN.md §9): the WorkItem queue is "What needs my attention?" —
+ * each row is placed and classified by pages/work-items.ts from the WorkItem's own taskType, payload,
+ * assignee and createdBy (never a per-row case state; the only per-row read is the CAD case view of a
+ * VISIBLE CAD row). Workflow-engine stage items are folded away (P0-1b). Every domain queue card below
+ * stays: the WorkItem mirror is best-effort, so where it and a domain card disagree, a Notice says so.
  */
 
 type Rows = AsyncResult<any[]>;
@@ -27,7 +41,6 @@ const up = (s: unknown) => String(s ?? "").toUpperCase();
 /** Fetch only for the personas that show the queue; the others never render the card. */
 const when = (on: boolean, fn: () => Promise<any[]>) => (on ? fn() : Promise.resolve([] as any[]));
 
-const TASK_CLOSED = new Set(["COMPLETED", "WITHDRAWN", "CANCELLED"]);
 const QUERY_CLOSED = new Set(["RESOLVED", "CLOSED", "CANCELLED", "WITHDRAWN"]);
 const PIPELINE = new Set(["INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING", "PENDING_APPROVAL"]);
 const ANALYSIS = new Set(["INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
@@ -65,8 +78,69 @@ function countOf(qs: Rows[], n: () => number): React.ReactNode {
 }
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
+/* ---- per-viewer conveniences (never state of record; storage may be unavailable) ---- */
+const TILE_PREF = "helix.home.stageTile";
+const BUCKET_PREF = "helix.home.queueTab";
+function readPref(key: string, actor: string): string | null {
+  try {
+    const o = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return o && typeof o[actor] === "string" ? o[actor] : null;
+  } catch { return null; }
+}
+function writePref(key: string, actor: string, value: string) {
+  try {
+    const o = JSON.parse(localStorage.getItem(key) ?? "{}") || {};
+    o[actor] = value;
+    localStorage.setItem(key, JSON.stringify(o));
+  } catch { /* storage unavailable (private window): the choice lasts this visit only */ }
+}
+type TileChoice = TileKey | "all";
+type TabChoice = Bucket | "all";
+const isTile = (v: string | null): v is TileChoice => v === "all" || (TILE_KEYS as readonly string[]).includes(v ?? "");
+const isTab = (v: string | null): v is TabChoice => v === "all" || v === "mine" || v === "waiting" || v === "blocked";
+/** The landing tab: what needs the viewer's own act first (a remembered choice wins). */
+const DEFAULT_TAB: TabChoice = "mine";
+
+const narrowAll = (d: any[] | null | undefined): WorkItemRow[] =>
+  (d ?? []).map(narrowWorkItem).filter((t): t is WorkItemRow => !!t && isOpenItem(t));
+const tileLabel = (k: TileKey) => (k === "other" ? "Other" : stageLabel(k));
+const cadCaseIdOf = (t: WorkItemRow): number | null => {
+  const k = String(t.taskType ?? "").toUpperCase();
+  const v = t.payload.cadCaseId;
+  return (k === "CAD_DOCUMENTATION" || k === "CAD_DEVIATION_APPROVAL") && (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) ? Number(v) : null;
+};
+
+/**
+ * The CAD case views of the CAD rows that are VISIBLE in the queue (plan §9: the only per-row read). Each id is
+ * read once per visit and kept, so switching tabs does not re-read; a failed read is kept and stated on the row.
+ */
+function useCadViews(): { views: Map<number, CadViewRead>; want: (ids: number[]) => void } {
+  const [views, setViews] = useState<Map<number, CadViewRead>>(() => new Map());
+  const asked = useRef(new Set<number>());
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const want = useCallback((ids: number[]) => {
+    const todo = [...new Set(ids)].filter((id) => !asked.current.has(id));
+    if (!todo.length) return;
+    todo.forEach((id) => asked.current.add(id));
+    setViews((m) => { const n = new Map(m); todo.forEach((id) => n.set(id, { s: "loading" })); return n; });
+    for (const id of todo) {
+      cad.view(id).then(
+        (raw) => {
+          if (!alive.current) return;
+          const v = narrowCadView(raw);
+          setViews((m) => new Map(m).set(id, v ? { s: "ok", v } : { s: "failed", error: "the CAD case view states no case" }));
+        },
+        (e: any) => { if (alive.current) setViews((m) => new Map(m).set(id, { s: "failed", error: String(e?.message ?? e) })); },
+      );
+    }
+  }, []);
+  return { views, want };
+}
+
 export default function RoleDashboard() {
-  const { actor, roles } = useApp();
+  const app = useApp();
+  const { actor, roles } = app;
   // P1-WS-a: one lane per held role, unioned — never a see-all collapse to ADMIN. Nav scope is separate.
   const lanes = personasFor(actor, roles);
   const demoSuper = isDemoSuperUser(actor);
@@ -114,7 +188,6 @@ export default function RoleDashboard() {
     Promise.all(REVIEW_STATUSES.map((status) => ratingReview.list({ status }))).then((a) => a.flat())), dep);
   const rerate = useAsync(() => when(showRerate, () => counterpartyLifecycle.allRerateFlags({ status: "OPEN" })), dep);
 
-  const openTasks = (d: any[]) => d.filter((t) => !TASK_CLOSED.has(up(t.status)));
   const openQueries = (d: any[]) => d.filter((q) => !QUERY_CLOSED.has(up(q.status)));
   const myColl = (d: any[]) => d.filter((c) => sameActor(c.assignedTo, actor) && !COLL_CLOSED.has(up(c.status)));
   const writeOffsForMe = (d: any[]) => d.filter((c) =>
@@ -129,6 +202,63 @@ export default function RoleDashboard() {
 
   // The union of every held lane's quick links, in lane order, without repeats.
   const quick = [...new Set(lanes.flatMap((l) => QUICK_LINKS[l]))];
+
+  // ---- "What needs my attention?" (plan §9): the WorkItem queue, placed and classified per row ----
+  const viewer = useMemo(() => buildViewer(app),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [app.actor, app.roles, app.workspace, app.aiEnabled]);
+  // The deal list (session-cached) names each row's counterparty and recorded status; a failure is stated.
+  const dealStore = useDeals();
+  const dealsByRef = useMemo(() => new Map<string, any>(dealStore.deals.map((d: any) => [String(d?.reference), d])), [dealStore.deals]);
+  const dealsRead = !dealStore.loading && !dealStore.error;
+  const laneItems = useMemo(() => narrowAll(taskLane.data), [taskLane.data]);
+  const selfItems = useMemo(() => narrowAll(myTasks.data), [myTasks.data]);
+  const domainItems = useMemo(() => laneItems.filter((t) => !isEngineItem(t)), [laneItems]);
+  const engineItems = useMemo(() => laneItems.filter(isEngineItem), [laneItems]);
+  const pricingById = useMemo(() => new Map<number, PricingExceptionRead>((pendPricing.data ?? [])
+    .map((x: any) => [Number(x?.id), { status: x?.status ?? null, approverL1: x?.approverL1 ?? null }])), [pendPricing.data]);
+  const { views: cadViews, want: wantCadViews } = useCadViews();
+  const rows: QueueRow[] = domainItems.map((item) => {
+    const cid = cadCaseIdOf(item);
+    const pid = Number(item.payload.pricingExceptionId);
+    return { item, cls: classifyTask(item, viewer, cid != null ? cadViews.get(cid) : undefined, { pricing: Number.isFinite(pid) ? pricingById.get(pid) : undefined }) };
+  });
+  const [tile, setTileState] = useState<TileChoice>(() => { const v = readPref(TILE_PREF, actor); return isTile(v) ? v : "all"; });
+  const [tab, setTabState] = useState<TabChoice>(() => { const v = readPref(BUCKET_PREF, actor); return isTab(v) ? v : DEFAULT_TAB; });
+  useEffect(() => {
+    const t = readPref(TILE_PREF, actor); setTileState(isTile(t) ? t : "all");
+    const b = readPref(BUCKET_PREF, actor); setTabState(isTab(b) ? b : DEFAULT_TAB);
+  }, [actor]);
+  const setTile = (k: TileChoice) => { setTileState(k); writePref(TILE_PREF, actor, k); };
+  const setTab = (k: TabChoice) => { setTabState(k); writePref(BUCKET_PREF, actor, k); };
+  const tiles = tileCounts(rows);
+  const inTile = tile === "all" ? rows : rows.filter((r) => r.cls.place.stage === tile);
+  const counts = bucketCounts(inTile);
+  const shown = sortQueue(tab === "all" ? inTile : inTile.filter((r) => r.cls.bucket === tab));
+  const visibleCad = shown.slice(0, LIMIT).map((r) => cadCaseIdOf(r.item)).filter((x): x is number => x != null);
+  const visibleKey = visibleCad.join(",");
+  useEffect(() => { wantCadViews(visibleCad); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleKey, wantCadViews]);
+  const nowMs = Date.now();
+  const aged = ageing(rows, nowMs);
+  // The WorkItem mirror is best-effort: compare it with each domain card shown above, on the viewer's own rows.
+  const okRead = (q: Rows) => !q.loading && !q.error && q.data != null;
+  const mismatches = scope === "self" && okRead(myTasks) ? queueMismatches([
+    ...(isCredit ? [
+      { what: "The decision queue", taskType: "CREDIT_DECISION_APPROVAL", domainLabel: "Deals awaiting my decision", domain: okRead(deals) ? len(deals, awaitingDecision) : null },
+      { what: "The noting queue", taskType: "NOTING_APPROVAL", domainLabel: "Notings awaiting my approval", domain: okRead(pendNotings) ? len(pendNotings, notingsForMe) : null },
+      { what: "The pricing-exception queue", taskType: "PRICING_EXCEPTION_APPROVAL", domainLabel: "Pricing exceptions awaiting me", domain: okRead(pendPricing) ? len(pendPricing, pricingForMe) : null },
+    ] : []),
+    ...(isCad ? [{ what: "The CAD documentation queue", taskType: "CAD_DOCUMENTATION", domainLabel: "CAD inbox", domain: okRead(cadCases) ? len(cadCases, (d) => d.filter(cadOpen)) : null }] : []),
+  ], selfItems) : [];
+  const myCpRefs = useMemo(() => new Set<string>((cps.data ?? []).filter((c: any) => sameActor(c.rmId, actor)).map((c: any) => String(c.reference))), [cps.data, actor]);
+  const dealLites: DealLite[] = useMemo(() => dealStore.deals.map((d: any) => ({
+    reference: String(d?.reference), counterpartyRef: d?.counterpartyRef ?? null, counterpartyName: d?.counterpartyName ?? null,
+    status: d?.status ?? null, updatedAt: d?.updatedAt ?? null,
+  })), [dealStore.deals]);
+  const worked = casesIWork(selfItems, dealLites, myCpRefs);
+  const returns = sortQueue(rows.filter((r) => isReturn(r.item)));
 
   return (
     <div className="stack">
@@ -154,8 +284,9 @@ export default function RoleDashboard() {
         </>} />
 
       <StatGrid>
-        <Stat label={scope === "team" ? "Team open tasks" : "My open tasks"} value={countOf([taskLane], () => len(taskLane, openTasks))}
-          onClick={() => scrollTo("home-tasks")} title="Jump to the task list" />
+        <Stat label={scope === "team" ? "Team open tasks" : "My open tasks"} value={countOf([taskLane], () => domainItems.length)}
+          onClick={() => scrollTo("home-tasks")}
+          title={`Jump to What needs my attention? — open queue items; ${engineItems.length} workflow-engine stage item(s) are listed separately (P0-1b)`} />
         <Stat label="My open queries / RFIs" value={countOf([myQueries], () => len(myQueries, openQueries))}
           onClick={() => scrollTo("home-queries")} title="Jump to the query threads" />
         {isCredit && <>
@@ -186,12 +317,22 @@ export default function RoleDashboard() {
         </Notice>
       )}
 
-      {/* ---- my work ---- */}
-      <QueueCard id="home-tasks" title={scope === "team" ? "My team's tasks" : "My tasks"}
+      {/* ---- my work: What needs my attention? (plan §9) ---- */}
+      {/* Stage tiles: a tile filters the queue below (remembered per viewer); counts are the open queue items per case stage. */}
+      <StatGrid>
+        {TILE_KEYS.map((k) => (
+          <Stat key={`tile-${k}`} label={tileLabel(k)} value={countOf([taskLane], () => tiles[k])}
+            delta={tile === k ? "Filtering the queue" : undefined}
+            onClick={() => setTile(tile === k ? "all" : k)}
+            title={tile === k ? `Showing ${tileLabel(k)} items only — click to show every stage` : `Show only ${tileLabel(k)} items in What needs my attention?`} />
+        ))}
+      </StatGrid>
+
+      <Card id="home-tasks" title="What needs my attention?"
         sub={scope === "team"
-          ? "Open work items across me and my direct reports (USER_HIERARCHY)."
-          : "Case-management work items assigned to me."}
-        head={<>
+          ? "Open work items across me and my direct reports (USER_HIERARCHY), each placed in its case stage with its next action."
+          : "Case-management work items assigned to me, each placed in its case stage with its next action. Who may act is a hint, like a gate's pre-check; the server decides."}>
+        <div className="stack mb-8">
           <Tabs active={scope} onChange={(k) => setScope(k as "self" | "team")}
             tabs={[{ key: "self", label: "My tasks" }, { key: "team", label: "My team" }]} />
           {/* P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get,
@@ -201,15 +342,100 @@ export default function RoleDashboard() {
             {canMasters ? <NavLink to="masters" opts={{ focus: "type:FIELD_ACCESS" }}>FIELD_ACCESS master</NavLink> : "FIELD_ACCESS master"}.
             {" "}The screens do not apply it yet, and server enforcement is not yet wired.
           </div>
-        </>}
-        q={taskLane} select={openTasks} what="your tasks" cols={taskCols} rowKey={(t) => String(t.taskRef ?? t.id)}
-        empty={{ title: scope === "team" ? "No open team tasks" : "No open tasks", sub: "Work items routed to you by the workflow engine appear here." }}
-        viewAll={<NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink>} />
+        </div>
+        <AsyncState q={taskLane} what="your tasks" isEmpty={(d) => narrowAll(d).length === 0}
+          empty={{ title: scope === "team" ? "No open team tasks" : "No open tasks", sub: "Work items routed to you appear here.",
+            action: <NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink> }}>
+          {() => (
+            <>
+              <Tabs active={tab} onChange={(k) => setTab(k as TabChoice)}
+                tabs={[
+                  { key: "mine", label: `Needs my action (${counts.mine})` },
+                  { key: "waiting", label: `Waiting on others (${counts.waiting})` },
+                  { key: "blocked", label: `Blocked (${counts.blocked})` },
+                  { key: "all", label: `All open (${counts.all})` },
+                ]} />
+              {tile !== "all" && (
+                <div className="row gap-6 mt-8 small">
+                  <span>Showing {tileLabel(tile)} items only.</span>
+                  <Button kind="subtle" size="sm" onClick={() => setTile("all")}>Show every stage</Button>
+                </div>
+              )}
+              {!dealsRead && dealStore.error && (
+                <DegradedNotice source="The deal list" error={dealStore.error}>counterparty names and deal statuses are not shown on the rows</DegradedNotice>
+              )}
+              <div className="mt-8">
+                <DataTable minimal id="home-tasks" columns={queueCols(dealsByRef, dealsRead, nowMs)} rows={shown.slice(0, LIMIT)}
+                  rowKey={(r) => r.item.taskRef}
+                  empty={<EmptyState title={tab === "mine" ? "Nothing needs your action" : tab === "waiting" ? "Nothing is waiting on others"
+                    : tab === "blocked" ? "Nothing is blocked" : "No open items"}
+                    sub={tile === "all" ? "The other tabs hold the rest of your open items." : `In ${tileLabel(tile)}; other stages are filtered out.`} />} />
+              </div>
+              <div className="row gap-6 mt-8 small muted">
+                {shown.length > LIMIT && <span>Showing {LIMIT} of {shown.length}</span>}
+                <span title="calendar days · checked in browser; business-day SLA not stated">Age is in calendar days, checked in this browser; the business-day SLA and the escalation owner are not stated by the server.</span>
+                <NavLink to="casework" kind="chip">View all in Delegation · Casework →</NavLink>
+              </div>
+              {engineItems.length > 0 && <EnginePanel items={engineItems} dealsByRef={dealsByRef} dealsRead={dealsRead} nowMs={nowMs} />}
+            </>
+          )}
+        </AsyncState>
+      </Card>
+
+      {/* Ageing & blockers (plan §9 item 6): no new reads; engine stage items are not counted (their clock does not follow the deal). */}
+      <StatGrid>
+        <Stat label="Past due · server SLA" value={countOf([taskLane], () => aged.slaBreached)} tone={aged.slaBreached ? "bad" : undefined}
+          title="Open items the server flags slaBreached" />
+        <Stat label="Past due · checked in browser" value={countOf([taskLane], () => aged.pastDueBrowser)} tone={aged.pastDueBrowser ? "warn" : undefined}
+          title="Open items whose dueAt is before now, checked in this browser — not a server SLA status" />
+        <Stat label="Blocked" value={countOf([taskLane], () => aged.blocked)} tone={aged.blocked ? "warn" : undefined}
+          title="Items whose next step the record states is held (e.g. a waiver awaiting its decision)" />
+        <Stat label="Oldest open (calendar days)" value={aged.oldestDays == null && okRead(taskLane) ? "—" : countOf([taskLane], () => aged.oldestDays ?? 0)}
+          title="calendar days · checked in browser; business-day SLA not stated" />
+        <Stat label="Escalation owner" value="NOT STATED"
+          title="A WorkItem carries no escalation owner; none is invented (backend follow-up, plan §13)" />
+      </StatGrid>
+
+      {mismatches.length > 0 && (
+        <Notice kind="info" title="The queue and the records it mirrors disagree">
+          {mismatches.map((m) => (
+            <div key={m.what}>
+              {m.what} shows {m.queueRows} row{m.queueRows === 1 ? "" : "s"} for you; “{m.domainLabel}” lists {m.domain}.
+            </div>
+          ))}
+          <div className="small muted mt-4">
+            The queue mirror is best-effort and assigns each item to one member of its pool, so each card reads its own records — nothing is reconciled here.
+          </div>
+        </Notice>
+      )}
+
+      <Pair>
+        <Card id="home-cases" title="Cases I am working"
+          sub="Deals among my open queue items, then live deals of counterparties I own as RM (at most 12). The stage is from the deal's recorded status; the case's own status is computed on its hub.">
+          <AsyncState q={myTasks} what="your open items" isEmpty={() => worked.length === 0}
+            empty={{ title: "No cases in your queue", sub: "A deal appears here once a queue item for it is assigned to you, or you own its counterparty as RM." }}>
+            {() => (
+              <>
+                {!dealsRead && dealStore.error && <DegradedNotice source="The deal list" error={dealStore.error}>counterparty names and stages are not shown</DegradedNotice>}
+                <DataTable minimal id="home-cases" columns={caseCols} rows={worked} rowKey={(c) => c.ref} />
+              </>
+            )}
+          </AsyncState>
+        </Card>
+        <Card id="home-returns" title="Returned for rework"
+          sub="Open items a send-back reopened to me (rework cycle 1 or more). The returned row itself is closed; this is the fresh item it opened.">
+          <AsyncState q={taskLane} what="your returned items" isEmpty={() => returns.length === 0}
+            empty={{ title: "Nothing returned for rework", sub: "An item sent back to you appears here with the sender's reason." }}>
+            {() => <DataTable minimal id="home-returns" columns={returnCols(dealsByRef, dealsRead, nowMs)} rows={returns.slice(0, LIMIT)} rowKey={(r) => r.item.taskRef} />}
+          </AsyncState>
+        </Card>
+      </Pair>
 
       <Pair>
         <QueueCard id="home-queries" title="My queries / RFIs" sub="Open collaboration threads addressed to me. Open one to read the thread."
-          q={myQueries} select={openQueries} what="your query threads" cols={queryCols(setOpenQuery)}
+          q={myQueries} select={openQueries} what="your query threads" cols={queryCols(setOpenQuery, dealsByRef)}
           rowKey={(x) => String(x.queryRef ?? x.id)} onRowClick={(x) => x.queryRef && setOpenQuery(x.queryRef)}
+          footer={<span title="A query thread carries no proposal-section key (plan §13)">Linked to the proposal section: NOT STATED</span>}
           empty={{ title: "No open queries", sub: "Queries and RFIs addressed to you appear here." }} />
         <QueueCard id="home-collections" title="My collections cases" sub="Open collections cases assigned to me. A case opens the deal's collections section."
           right={<HumanBadge label="NAMED HUMAN DECIDES" />}
@@ -461,37 +687,217 @@ function TaskSubject({ t }: { t: any }) {
   );
 }
 
-const taskCols: Col<any>[] = [
-  {
-    key: "taskType", header: "Work item",
-    render: (t) => (
+/* ---------------------------------------------------------------- the queue's cells (plan §9 item 1) */
+
+const AGE_BASIS = "calendar days · checked in browser; business-day SLA not stated";
+
+/** A stage label as a chip: a place, not a state. */
+function StageChip({ stage, title }: { stage: TileKey | StageKey | null; title?: string }) {
+  const label = stage == null ? "STAGE NOT STATED" : tileLabel(stage);
+  // tone: a case stage names WHERE an item sits, never a status of record — neutral (contract §5 override)
+  return <StatusChip label={label} tone="neutral" title={title ?? (stage == null ? "No case stage is stated for this item" : undefined)} />;
+}
+
+/** The row's own deal: the reference (its Deal Workspace), the counterparty and the item's case stage. */
+function CaseCell({ t, place, dealsByRef, dealsRead }: { t: WorkItemRow; place: TaskPlace; dealsByRef: Map<string, any>; dealsRead: boolean }) {
+  if (!place.deal) {
+    return (
       <span>
-        <SubjectLink type="Task" id={t.taskRef} label={humanize(t.taskType) || t.taskRef} title="Open this task on Delegation · Casework" />
-        <br /><span className="small muted ref">{t.taskRef}</span>
+        <span className="small muted">{subjectTypeLabel(t.subjectType) || humanize(t.subjectType) || "Subject"}</span>{" "}
+        {t.subjectRef ? <SubjectLink type={t.subjectType ?? ""} id={t.subjectRef} deal={null} /> : <span className="muted">—</span>}
+        <br /><span className="small muted">This item names no deal</span>
+        <br /><StageChip stage={place.stage} />
       </span>
-    ),
-    value: (t) => t.taskType ?? "",
-  },
-  { key: "subjectRef", header: "About", render: (t) => <TaskSubject t={t} />, value: (t) => t.subjectRef ?? "" },
-  { key: "assignee", header: "Owner", render: (t) => who(t.assignee), value: (t) => t.assignee ?? "" },
-  { key: "priority", header: "Priority", align: "right", value: (t) => t.priority ?? 0 },
-  {
-    key: "dueAt", header: "Due", nowrap: true,
-    render: (t) => (t.dueAt
-      ? <span className="row gap-6">{fmt.date(t.dueAt)}{t.slaBreached && <StatusChip status="OVERDUE" label="SLA BREACHED" />}</span>
-      : <span className="muted">—</span>),
-    value: (t) => t.dueAt ?? "",
-  },
-  { key: "status", header: "Status", render: (t) => <StatusChip status={t.status} tone={TASK_TONE[up(t.status)]} />, value: (t) => t.status ?? "" },
+    );
+  }
+  const d = dealsByRef.get(place.deal);
+  const cp = d?.counterpartyName ?? (typeof t.payload.counterpartyName === "string" ? t.payload.counterpartyName : null);
+  const known = !!d || !dealsRead;
+  return (
+    <span>
+      {known ? <SubjectLink type="Application" id={place.deal} title="Open the deal" /> : <span className="ref">{place.deal}</span>}
+      <br /><span className="small muted">{cp ?? (dealsRead && !d ? "Not on the deal list" : "Counterparty not stated")}</span>
+      <br /><StageChip stage={place.stage} title="The case stage this item's act belongs to" />
+    </span>
+  );
+}
+
+/** The one link per row: the screen that resolves the item, carrying the row's OWN deal (contract §13.1) and focus. */
+function NextActionCell({ r }: { r: QueueRow }) {
+  const { item: t, cls } = r;
+  const p = cls.place;
+  const link = p.screen
+    ? <NavLink to={p.screen} deal={p.deal ?? undefined} withoutDeal={!p.deal} opts={p.focus ? { focus: p.focus } : undefined} showDisabled
+        title={`${p.headline} — on ${screenMeta(p.screen)?.label ?? p.screen}`}>{p.headline} →</NavLink>
+    : t.subjectRef
+      ? <SubjectLink type={t.subjectType ?? ""} id={t.subjectRef} deal={p.deal} label={`${p.headline} →`} />
+      : <span>{p.headline}</span>;
+  return (
+    <span>
+      {link}
+      <br /><span className="small muted">{cls.stance}</span>
+    </span>
+  );
+}
+
+function BlockedByCell({ cls }: { cls: QueueRow["cls"] }) {
+  if (cls.stale) return <span><StatusChip status="STALE" /> <span className="small">{cls.stale}</span></span>;
+  if (cls.blockedBy) {
+    return (
+      <span>
+        {cls.bucket === "blocked" && <><StatusChip status="BLOCKED" title={cls.blockedBy.code ? `Server code ${cls.blockedBy.code}` : undefined} /> </>}
+        <span className="small">{cls.blockedBy.text}</span>
+      </span>
+    );
+  }
+  if (cls.note) return <span className="small muted">{cls.note}</span>;
+  return <span className="muted" title="Nothing on the item or its record states a block">—</span>;
+}
+
+function DueCell({ t, nowMs }: { t: WorkItemRow; nowMs: number }) {
+  const past = pastDueInBrowser(t, nowMs);
+  if (!t.dueAt && !t.slaBreached) return <span className="muted">—</span>;
+  return (
+    <span className="row gap-6">
+      {t.dueAt ? fmt.date(t.dueAt) : <span className="muted">no due date</span>}
+      {t.slaBreached
+        ? <StatusChip status="OVERDUE" label="SLA BREACHED" title="The server's SLA flag (slaBreached)" />
+        // tone: a due date passed in the browser's clock is a check, not a server status — warn (contract §8.6)
+        : past && <StatusChip label="PAST DUE · CHECKED IN BROWSER" tone="warn" title="dueAt is before now in this browser's clock; the server has not flagged an SLA breach" />}
+    </span>
+  );
+}
+
+const ageText = (createdAt: string | null, nowMs: number) => {
+  const a = ageDays(createdAt, nowMs);
+  return a == null ? "age not stated" : `open ${a} day${a === 1 ? "" : "s"}`;
+};
+
+function WorkItemCell({ t }: { t: WorkItemRow }) {
+  return (
+    <span>
+      <SubjectLink type="Task" id={t.taskRef} label={humanize(t.taskType) || t.taskRef} title="Open this task on Delegation · Casework" />
+      <br /><span className="small muted ref">{t.taskRef}</span>
+      {/* tone: a returned (rework) item awaits rework — warn, as SENT_BACK does (contract §5 override) */}
+      {isReturn(t) && <><br /><StatusChip label={`RETURNED · CYCLE ${t.reworkCycle}`} tone="warn" title="Returned for rework by a send-back" /></>}
+    </span>
+  );
+}
+
+const queueCols = (dealsByRef: Map<string, any>, dealsRead: boolean, nowMs: number): Col<QueueRow>[] => [
+  { key: "taskType", header: "Work item", render: (r) => <WorkItemCell t={r.item} />, value: (r) => r.item.taskType ?? "" },
+  { key: "case", header: "Case", render: (r) => <CaseCell t={r.item} place={r.cls.place} dealsByRef={dealsByRef} dealsRead={dealsRead} />,
+    value: (r) => r.cls.place.deal ?? r.item.subjectRef ?? "" },
+  { key: "assignee", header: "Owner", render: (r) => (r.item.assignee ? ref(r.item.assignee) : <span className="muted">Unclaimed · {r.item.queueKey ?? "queue not stated"}</span>),
+    value: (r) => r.item.assignee ?? "" },
+  { key: "blockedBy", header: "Blocked by", render: (r) => <BlockedByCell cls={r.cls} />, value: (r) => r.cls.blockedBy?.text ?? r.cls.stale ?? "" },
+  { key: "next", header: "Next action", render: (r) => <NextActionCell r={r} />, value: (r) => r.cls.place.headline },
+  { key: "age", header: "Age", nowrap: true, title: AGE_BASIS, render: (r) => <span title={AGE_BASIS}>{ageText(r.item.createdAt, nowMs)}</span>,
+    value: (r) => ageDays(r.item.createdAt, nowMs) ?? -1 },
+  { key: "dueAt", header: "Due · SLA", nowrap: true, render: (r) => <DueCell t={r.item} nowMs={nowMs} />, value: (r) => r.item.dueAt ?? "" },
+  { key: "status", header: "Status", render: (r) => <StatusChip status={r.item.status} tone={TASK_TONE[up(r.item.status)]} />, value: (r) => r.item.status ?? "" },
 ];
 
-const queryCols = (open: (ref: string) => void): Col<any>[] => [
+const returnCols = (dealsByRef: Map<string, any>, dealsRead: boolean, nowMs: number): Col<QueueRow>[] => [
+  { key: "taskType", header: "Work item", render: (r) => <WorkItemCell t={r.item} />, value: (r) => r.item.taskType ?? "" },
+  { key: "case", header: "Case", render: (r) => <CaseCell t={r.item} place={r.cls.place} dealsByRef={dealsByRef} dealsRead={dealsRead} />,
+    value: (r) => r.cls.place.deal ?? r.item.subjectRef ?? "" },
+  { key: "createdBy", header: "Returned by", render: (r) => ref(r.item.createdBy), value: (r) => r.item.createdBy ?? "" },
+  // The sender's reason is DATA, never instructions: plain text (contract §9.5).
+  { key: "reason", header: "Reason", render: (r) => (typeof r.item.payload.reworkReason === "string" && r.item.payload.reworkReason
+    ? <span>{r.item.payload.reworkReason}</span> : <span className="muted">No reason recorded</span>), value: (r) => String(r.item.payload.reworkReason ?? "") },
+  { key: "next", header: "Next action", render: (r) => <NextActionCell r={r} />, value: (r) => r.cls.place.headline },
+  { key: "age", header: "Age", nowrap: true, title: AGE_BASIS, render: (r) => <span title={AGE_BASIS}>{ageText(r.item.createdAt, nowMs)}</span>,
+    value: (r) => ageDays(r.item.createdAt, nowMs) ?? -1 },
+];
+
+const caseCols: Col<CaseWorked>[] = [
+  { key: "ref", header: "Case", nowrap: true, render: (c) => (
+    <span><SubjectLink type="Application" id={c.ref} title="Open the deal" /><br /><span className="small muted">{c.counterpartyName ?? "Counterparty not stated"}</span></span>
+  ), value: (c) => c.ref },
+  { key: "stage", header: "Stage", render: (c) => <StageChip stage={c.stage} title={`From the deal's recorded status${c.status ? ` (${c.status})` : ""}; the case's own status is computed on its hub`} />,
+    value: (c) => c.stage ?? "" },
+  { key: "status", header: "Deal status (origination)", render: (c) => (c.status ? <StatusChip status={c.status} /> : <span className="muted">Not stated</span>), value: (c) => c.status ?? "" },
+  { key: "why", header: "Why listed", render: (c) => (
+    <span className="small">{[c.items ? `${c.items} open item${c.items === 1 ? "" : "s"} of yours` : null, c.rm ? "your counterparty (RM)" : null].filter(Boolean).join(" · ")}</span>
+  ), value: (c) => c.items },
+  { key: "open", header: "", sortable: false, filterable: false, csv: false, render: (c) => (c.stage
+    ? <NavLink to={stageHubKey(c.stage)} deal={c.ref} title={`Open the case on its ${stageLabel(c.stage)} hub`}>Open case →</NavLink>
+    : <NavLink to="workspace" deal={c.ref} title="No stage is stated for this deal's recorded status">Full case file →</NavLink>) },
+];
+
+/* ---------------------------------------------------------------- workflow-engine stage items (folded, plan §9 item 3) */
+
+type EngineRow = { t: WorkItemRow; key: string | null; stale: ReturnType<typeof engineStale>; dealStatus: string | null };
+
+function EnginePanel({ items, dealsByRef, dealsRead, nowMs }: { items: WorkItemRow[]; dealsByRef: Map<string, any>; dealsRead: boolean; nowMs: number }) {
+  const rows: EngineRow[] = items.map((t) => {
+    const ds = t.subjectRef ? dealsByRef.get(t.subjectRef)?.status ?? null : null;
+    return { t, key: engineStageKey(t), stale: engineStale(t, ds), dealStatus: ds };
+  });
+  const groups = new Map<string, EngineRow[]>();
+  for (const r of rows) { const k = r.key ?? "—"; groups.set(k, [...(groups.get(k) ?? []), r]); }
+  const oldestFirst = (a: EngineRow, b: EngineRow) => String(a.t.createdAt ?? "").localeCompare(String(b.t.createdAt ?? ""));
+  const summary = [...groups.entries()].map(([key, rs]) => ({ key, rows: rs.sort(oldestFirst) }))
+    .sort((a, b) => TILE_KEYS.indexOf(ENGINE_STAGE_TO_CASE[a.key] ?? "other") - TILE_KEYS.indexOf(ENGINE_STAGE_TO_CASE[b.key] ?? "other") || a.key.localeCompare(b.key));
+  const staleN = rows.filter((r) => r.stale).length;
+  const staleText = (r: EngineRow) => (r.stale
+    ? `The engine item sits in ${stageLabel(r.stale.engineStage)}; the deal's recorded status reads ${r.stale.dealStatus}${r.stale.dealStage ? ` (${stageLabel(r.stale.dealStage)})` : ""}`
+    : "");
+  return (
+    <Panel className="mt-12" title={`Workflow-engine stage items (${items.length}): the engine is not driven by domain events yet (P0-1b)`}
+      right={staleN ? <StatusChip status="STALE" label={`${staleN} STALE`} title="Engine items whose stage sorts before the deal's recorded status" /> : undefined}>
+      <div className="small muted mb-8">
+        These rows are the engine's own stage-entry items. Their stage does not follow the deal, so they never place a case, set an owner or count toward the tabs above; open one on Workflow Tracker to see the engine view.
+        {!dealsRead && " The deal list could not be read, so STALE is not judged."}
+      </div>
+      <DataTable minimal id="home-engine-summary" rows={summary} rowKey={(g) => g.key} columns={[
+        { key: "key", header: "Engine stage", render: (g) => <span>{String(g.rows[0]?.t.payload.stageLabel ?? humanize(g.key))}<br /><span className="small muted ref">{g.key}</span></span>, value: (g) => g.key },
+        { key: "case", header: "Case stage", render: (g) => <StageChip stage={ENGINE_STAGE_TO_CASE[g.key] ?? null} title="ENGINE_STAGE_TO_CASE (the seeded WORKFLOW_DEFINITION's stage keys)" />, value: (g) => ENGINE_STAGE_TO_CASE[g.key] ?? "" },
+        { key: "n", header: "Items", align: "right", value: (g) => g.rows.length },
+        { key: "stale", header: "STALE", align: "right", render: (g) => { const n = g.rows.filter((r) => r.stale).length; return n ? <StatusChip status="STALE" label={`${n} STALE`} /> : <span className="muted">0</span>; }, value: (g) => g.rows.filter((r) => r.stale).length },
+        { key: "oldest", header: "Oldest", render: (g) => { const o = g.rows[0]; return o ? <span><TaskSubject t={o.t} /><br /><span className="small muted">{ageText(o.t.createdAt, nowMs)}</span></span> : <span className="muted">—</span>; }, value: (g) => g.rows[0]?.t.createdAt ?? "" },
+      ]} />
+      <details className="mt-8">
+        <summary className="small">Show all {items.length} engine stage item{items.length === 1 ? "" : "s"}</summary>
+        <div className="mt-8">
+          <DataTable id="home-engine" rows={rows.sort(oldestFirst)} rowKey={(r) => r.t.taskRef} initialPageSize={10} columns={[
+            { key: "taskType", header: "Stage item", render: (r) => <WorkItemCell t={r.t} />, value: (r) => r.t.taskType ?? "" },
+            { key: "deal", header: "Deal", render: (r) => (r.t.subjectRef
+              ? <span><span className="ref">{r.t.subjectRef}</span><br /><span className="small muted">{dealsByRef.get(r.t.subjectRef)?.counterpartyName ?? "Counterparty not stated"}</span></span>
+              : <span className="muted">—</span>), value: (r) => r.t.subjectRef ?? "" },
+            { key: "dealStage", header: "Deal's recorded status", render: (r) => (r.dealStatus
+              ? <span><StatusChip status={r.dealStatus} /><br /><StageChip stage={dealStageOf(r.dealStatus)} title="From the deal's recorded status" /></span>
+              : <span className="muted">Not stated</span>), value: (r) => r.dealStatus ?? "" },
+            { key: "stale", header: "STALE", render: (r) => (r.stale ? <span title={staleText(r)}><StatusChip status="STALE" /></span> : <span className="muted">—</span>), value: (r) => (r.stale ? 1 : 0) },
+            { key: "assignee", header: "Owner", render: (r) => who(r.t.assignee), value: (r) => r.t.assignee ?? "" },
+            { key: "age", header: "Age", nowrap: true, title: AGE_BASIS, render: (r) => <span title={AGE_BASIS}>{ageText(r.t.createdAt, nowMs)}</span>, value: (r) => ageDays(r.t.createdAt, nowMs) ?? -1 },
+            { key: "open", header: "Engine view", render: (r) => <TaskSubject t={r.t} />, value: (r) => r.key ?? "" },
+          ]} />
+        </div>
+      </details>
+    </Panel>
+  );
+}
+
+const queryCols = (open: (ref: string) => void, dealsByRef: Map<string, any>): Col<any>[] => [
   {
     key: "topic", header: "Query",
     render: (x) => <span>{x.topic || humanize(x.subjectType) || "Query"}<br /><span className="small muted ref">{x.queryRef}</span></span>,
     value: (x) => x.topic ?? "",
   },
   { key: "subjectRef", header: "About", render: (x) => (x.subjectRef ? <SubjectLink type={x.subjectType} id={x.subjectRef} /> : ref(null)), value: (x) => x.subjectRef ?? "" },
+  {
+    key: "case", header: "Case",
+    // A thread names a deal only when its subject IS the deal (Application / Deal); nothing else is inferred.
+    render: (x) => {
+      const isDeal = ["APPLICATION", "DEAL"].includes(normaliseType(x.subjectType ?? "")) && !!x.subjectRef;
+      if (!isDeal) return <span className="muted">Not a deal</span>;
+      const d = dealsByRef.get(String(x.subjectRef));
+      return <span><SubjectLink type="Application" id={x.subjectRef} /><br /><StageChip stage={d ? dealStageOf(d.status) : null} title={d ? `From the deal's recorded status (${d.status})` : "The deal's recorded status is not on the deal list"} /></span>;
+    },
+    value: (x) => x.subjectRef ?? "",
+  },
   { key: "raisedBy", header: "Raised by", render: (x) => ref(x.raisedBy), value: (x) => x.raisedBy ?? "" },
   { key: "dueAt", header: "Due", nowrap: true, render: (x) => (x.dueAt ? fmt.date(x.dueAt) : <span className="muted">—</span>), value: (x) => x.dueAt ?? "" },
   { key: "status", header: "Status", render: (x) => <StatusChip status={x.status} tone={QUERY_TONE[up(x.status)]} />, value: (x) => x.status ?? "" },
