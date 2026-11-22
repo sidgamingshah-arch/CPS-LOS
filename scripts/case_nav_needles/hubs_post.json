@@ -1,0 +1,6 @@
+{
+  "_about": "Stub handed over by U1 (case-nav-foundation). The owning Wave B unit adds its REQUIRED needles (each must fail on the foundation merge, --expect-fail) and raises min.",
+  "min": 0,
+  "required": [],
+  "banned": []
+}

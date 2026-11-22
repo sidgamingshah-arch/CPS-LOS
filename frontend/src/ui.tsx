@@ -11,6 +11,7 @@ import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
   type CaseFigure,
 } from "./case-header";
+import { useCaseFrame } from "./case-frame-context";
 
 /** The governance lanes (contract §3.1). One type for every lane prop (critic correction 17). */
 export type Lane = "ai" | "human" | "det" | "source";
@@ -87,8 +88,9 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
   );
 }
 
-export function Badge({ kind = "", children }: { kind?: string; children: React.ReactNode }) {
-  return <span className={`badge ${kind}`}>{children}</span>;
+/** `chip` is an optional machine-readable marker (data-chip), e.g. "rule-derived" on the Next-action panel. */
+export function Badge({ kind = "", children, chip, title }: { kind?: string; children: React.ReactNode; chip?: string; title?: string }) {
+  return <span className={`badge ${kind}`} data-chip={chip} title={title}>{children}</span>;
 }
 
 const GRADE_TONE: Record<string, string> = {
@@ -106,7 +108,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "CLEARED", "RELEASED", "SIGNED", "RECEIVED", "COMPLETED", "DONE", "PASS", "PASSED", "AGREES", "COMPLIANT", "CURED",
     "SETTLED", "FINAL", "FINALISED", "CONVERTED", "ACTIVE", "LIVE", "ENABLED", "ONLINE", "ELIGIBLE", "SATISFIED",
     "RECONCILES", "FULLY_SEARCHED", "MEETS_HURDLE", "WITHIN_DP", "STANDARD", "STAGE_1", "OK", "STRONG", "ADDED",
-    "DISBURSED", "LIMIT_RELEASED", "LIE_CERTIFIED", "DRAWN", "FUNDED"],
+    "DISBURSED", "LIMIT_RELEASED", "LIE_CERTIFIED", "DRAWN", "FUNDED",
+    // case navigator (contract §5): a sanction is the decision's approving outcome of record
+    "SANCTIONED"],
   warn: ["PENDING", "PENDING_APPROVAL", "PENDING_L1", "PENDING_L2", "PENDING_CONFIRMATION", "SUBMITTED", "REVIEWED",
     "PROPOSED", "IN_REVIEW", "AWAITING", "OPEN", "DUE", "DUE_SOON", "ESCALATED", "RE_KYC_DUE", "STAGE_2",
     "CONDITIONAL_APPROVE", "REFER", "DEFERRED", "WAIVED", "EXCEPTION_GRANTED", "PARTIAL", "PARTIALLY_SEARCHED",
@@ -121,7 +125,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
-    "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED"],
+    "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
+    // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
+    "NOT_STARTED", "NOT_STATED", "NOT_REQUIRED"],
 };
 const TONE_OF: Record<string, Tone> = {};
 for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;
@@ -176,14 +182,16 @@ export type ButtonProps = {
   /** Defaults to "button" so a Button inside a form never double-submits. */
   type?: "button" | "submit";
   ariaLabel?: string;
+  /** A toggle button's state (aria-pressed), e.g. the sidebar's By case / By module. */
+  ariaPressed?: boolean;
   className?: string;
 };
 
-export function Button({ children, onClick, kind = "", disabled, busy, title, size, type = "button", ariaLabel, className }: ButtonProps) {
+export function Button({ children, onClick, kind = "", disabled, busy, title, size, type = "button", ariaLabel, ariaPressed, className }: ButtonProps) {
   const cls = ["btn", kind, size === "sm" ? "sm" : "", className ?? ""].filter(Boolean).join(" ");
   return (
     <button type={type} className={cls} onClick={onClick} disabled={disabled || busy} title={title}
-      aria-label={ariaLabel} aria-busy={busy || undefined}>
+      aria-label={ariaLabel} aria-pressed={ariaPressed} aria-busy={busy || undefined}>
       {busy ? "Working…" : children}
     </button>
   );
@@ -2317,9 +2325,10 @@ const dealsStore = makeStore<any[]>(() => origination.list());
 const counterpartiesStore = makeStore<any[]>(() => counterpartyApi.list());
 const syndicatedStore = makeStore<any[]>(() => syndication.deals());
 
-function useStore<T>(store: ReturnType<typeof makeStore<T>>) {
+/** `passive`: subscribe without triggering the load (the shell's case state reads nothing while inactive). */
+function useStore<T>(store: ReturnType<typeof makeStore<T>>, passive = false) {
   const snap = useSyncExternalStore(store.subscribe, store.get, store.get);
-  useEffect(() => { store.load(); }, [store]);
+  useEffect(() => { if (!passive) store.load(); }, [store, passive]);
   return snap;
 }
 
@@ -2335,14 +2344,14 @@ export function ensureDealInCache(ref?: string): void {
 }
 
 /** Every deal (session-cached, shared by every DealContextBar). reload() invalidates the cache. */
-export function useDeals(): { deals: any[]; loading: boolean; error: string | null; errorStatus?: number; reload: () => void } {
-  const s = useStore(dealsStore);
+export function useDeals(opts?: { passive?: boolean }): { deals: any[]; loading: boolean; error: string | null; errorStatus?: number; reload: () => void } {
+  const s = useStore(dealsStore, !!opts?.passive);
   return { deals: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, errorStatus: s.errorStatus, reload: () => { reloadDeals(); } };
 }
 
-/** Every counterparty (session-cached). */
-export function useCounterparties(): { counterparties: any[]; loading: boolean; error: string | null; reload: () => void } {
-  const s = useStore(counterpartiesStore);
+/** Every counterparty (session-cached). `passive` subscribes without loading. */
+export function useCounterparties(opts?: { passive?: boolean }): { counterparties: any[]; loading: boolean; error: string | null; reload: () => void } {
+  const s = useStore(counterpartiesStore, !!opts?.passive);
   return { counterparties: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, reload: () => { reloadCounterparties(); } };
 }
 
@@ -2449,7 +2458,8 @@ export function useCanOpen(view: string): boolean {
  * of the href (the landing page resolves the deal from the focused record; SubjectLink uses it).
  */
 export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, withoutDeal, children, className }: {
-  to: string; deal?: string; opts?: NavOpts; kind?: "link" | "chip" | "button";
+  /** kind "action": the primary-looking link (the Next-action control, contract §7.2a) — a link, never a write. */
+  to: string; deal?: string; opts?: NavOpts; kind?: "link" | "chip" | "button" | "action";
   title?: string; showDisabled?: boolean; withoutDeal?: boolean; children: React.ReactNode; className?: string;
 }) {
   const ctx = useApp();
@@ -2459,7 +2469,8 @@ export function NavLink({ to, deal, opts, kind = "link", title, showDisabled, wi
     return <span className="navlink disabled" title={reason}>{children} <span className="small">({reason})</span></span>;
   }
   const href = buildHash(to, deal ?? (withoutDeal ? undefined : ctx.ref), opts);
-  const cls = ["navlink", kind === "chip" ? "navlink-chip" : kind === "button" ? "btn ghost sm navlink-btn" : "", className ?? ""]
+  const cls = ["navlink", kind === "chip" ? "navlink-chip" : kind === "button" ? "btn ghost sm navlink-btn"
+    : kind === "action" ? "btn sm navlink-btn navlink-action" : "", className ?? ""]
     .filter(Boolean).join(" ");
   return (
     <a className={cls} href={href} title={title ?? screenMeta(to)?.label}
@@ -3543,6 +3554,18 @@ const dealItem = (d: any, note?: string): EntityPickerItem => ({
   meta: note ? `${d.status ?? ""} · ${note}` : (d.status ?? undefined),
 });
 
+/**
+ * The deal picker's items (contract §2.2): every deal (or those passing `filter`), with the active deal
+ * listed first — marked "not eligible here" — when the filter leaves it out. The case head's Switch deal
+ * picker and DealContextBar build the SAME list.
+ */
+export function dealPickerItems(deals: any[], deal: any | null, filter?: (d: any) => boolean): EntityPickerItem[] {
+  const eligible = !deal || !filter || filter(deal);
+  const list = (filter ? deals.filter((d) => filter(d)) : deals).map((d) => dealItem(d));
+  if (deal && !list.some((i) => i.id === deal.reference)) list.unshift(dealItem(deal, eligible ? undefined : "not eligible here"));
+  return list;
+}
+
 const dealStatusText = (d: any) => String(d?.status ?? "").replace(/_/g, " ");
 /**
  * Why the active deal is outside a screen's deal filter. Only the sanctioned filter is about the
@@ -3562,20 +3585,31 @@ function ineligibleDealText(deal: any, filterLabel: string): React.ReactNode {
  * ineligible active deal is SAID so — the active deal is never silently replaced or auto-picked.
  * Registers itself while mounted so the topbar hides its deal chip.
  */
+/**
+ * The notice a deal-filtered screen shows when the active deal is outside its filter (extracted from
+ * DealContextBar so the case frame — which renders no picker on the page — can still say it).
+ */
+export function DealEligibilityNotice({ deal, filter, filterLabel }: { deal: any | null; filter?: (d: any) => boolean; filterLabel?: string }) {
+  if (!deal || !filter || filter(deal)) return null;
+  return <Notice kind="warn">{ineligibleDealText(deal, filterLabel ?? "eligible deals")}</Notice>;
+}
+
 export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
   filter?: (d: any) => boolean; filterLabel?: string; label?: string;
 }) {
   const ctx = useApp();
   const { registerDealBar } = ctx;
-  useEffect(() => registerDealBar(), [registerDealBar]);
+  // Inside the case frame (contract §2.2) the case head IS the deal context: it registers as the deal bar
+  // and owns the only deal picker (behind Switch deal), so this bar renders nothing — except the
+  // eligibility notice of a deal-filtered screen.
+  const frame = useCaseFrame();
+  const framed = !!frame;
+  useEffect(() => (framed ? undefined : registerDealBar()), [registerDealBar, framed]);
   const { deals, loading, error } = useDeals();
   const { deal } = useDeal();
   const eligible = !deal || !filter || filter(deal);
-  const items = useMemo(() => {
-    const list = (filter ? deals.filter((d) => filter(d)) : deals).map((d) => dealItem(d));
-    if (deal && !list.some((i) => i.id === deal.reference)) list.unshift(dealItem(deal, eligible ? undefined : "not eligible here"));
-    return list;
-  }, [deals, filter, deal, eligible]);
+  const items = useMemo(() => dealPickerItems(deals, deal, filter), [deals, filter, deal]);
+  if (framed) return <DealEligibilityNotice deal={deal} filter={filter} filterLabel={filterLabel} />;
   return (
     <div className="deal-bar" data-deal={ctx.ref ?? ""}>
       <div className="deal-bar-row">
@@ -3597,9 +3631,7 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
       </div>
       {deal && <DealCaseFacts reference={deal.reference} deal={deal} />}
       {error && <DegradedNotice source="Deal list" error={error}>the picker cannot list deals</DegradedNotice>}
-      {deal && !eligible && (
-        <Notice kind="warn">{ineligibleDealText(deal, filterLabel ?? "eligible deals")}</Notice>
-      )}
+      {deal && !eligible && <DealEligibilityNotice deal={deal} filter={filter} filterLabel={filterLabel} />}
     </div>
   );
 }
@@ -3607,7 +3639,7 @@ export function DealContextBar({ filter, filterLabel, label = "Deal" }: {
 /* ---------------------------------------------------------------- case header facts (§2.2a) */
 
 /** One label + figure pair; the basis is its title (desktop) and is repeated in the row's InfoDot (touch). */
-function CaseFact({ fact, k, title, tone, figure, value, children }: {
+export function CaseFact({ fact, k, title, tone, figure, value, children }: {
   fact: string; k: string; title: string; tone?: string;
   /** The figure behind a money fact — exposed as data-state / data-source / data-amount / data-currency for e2e. */
   figure?: CaseFigure | null;
@@ -3628,7 +3660,7 @@ function CaseFact({ fact, k, title, tone, figure, value, children }: {
   );
 }
 
-function figureNode(f: CaseFigure) {
+export function figureNode(f: CaseFigure) {
   if (f.state === "NOT_STATED") return <span className="case-fact-v not-stated">Not stated</span>;
   return (
     <span className="case-fact-v num">
@@ -3637,7 +3669,7 @@ function figureNode(f: CaseFigure) {
     </span>
   );
 }
-const figureTitle = (f: CaseFigure) => (f.state === "STATED" ? f.basis : f.reason);
+export const figureTitle = (f: CaseFigure) => (f.state === "STATED" ? f.basis : f.reason);
 
 /**
  * The case header facts under the deal picker (contract §2.2a; REVIEW-ASSESSMENT 4A.5 / 4A.7):
@@ -3731,6 +3763,30 @@ export function CounterpartyContextBar({ filter, label = "Counterparty" }: { fil
   // explicit choice when the deal changes; one chosen afterwards may still differ on purpose).
   const dealCp = deal?.counterpartyRef ? String(deal.counterpartyRef) : undefined;
   const cpMismatch = !derivedFromDeal && !!value && !!dealCp && value !== dealCp && cpRef !== dealCp;
+  // Inside the case frame the counterparty IS the deal's (a frame exists only when ctx.cp is unset or equals
+  // it, contract §2.3): the bar is read-only, with "Another counterparty…" revealing today's picker. Picking
+  // one sets ctx.cp, the frame condition fails and the page renders unframed — without remounting.
+  const framed = !!useCaseFrame();
+  const [pickOther, setPickOther] = useState(false);
+  if (framed && !pickOther) {
+    return (
+      <div className="cp-bar cp-bar-locked" data-cp={value ?? ""} data-locked="true">
+        <div className="deal-bar-row">
+          <div className="deal-bar-facts">
+            <span className="deal-bar-cp" title="Counterparty">{cp?.legalName ?? deal?.counterpartyName ?? value ?? "Counterparty not stated"}</span>
+            {(cp?.reference ?? value) && <span className="ref" title="CIF">{cp?.reference ?? value}</span>}
+            {cp?.lifecycleStatus && <StatusChip status={cp.lifecycleStatus} />}
+            {deal && <span className="muted small">from deal <span className="ref">{deal.reference}</span></span>}
+          </div>
+          <div className="deal-bar-links">
+            {value && ctx.view !== "counterparties" && <NavLink to="counterparties" opts={{ cp: value }}>Counterparty profile →</NavLink>}
+            <Button kind="subtle" size="sm" onClick={() => setPickOther(true)}>Another counterparty…</Button>
+          </div>
+        </div>
+        {error && <DegradedNotice source="Counterparty list" error={error}>the counterparty's name cannot be read</DegradedNotice>}
+      </div>
+    );
+  }
   return (
     <div className="cp-bar" data-cp={value ?? ""}>
       <div className="deal-bar-row">
@@ -3772,6 +3828,9 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
 }) {
   const ctx = useApp();
   const { ref, deal, loading, error, errorStatus } = useDeal();
+  // Inside the case frame the deal is the case head's (contract §2.2): the copy never says "pick one in
+  // the Deal picker above" — the only picker is behind Switch deal.
+  const framed = !!useCaseFrame();
   if (!ref) {
     const recent = ctx.recentDeals.slice(0, 5);
     return (
@@ -3787,11 +3846,21 @@ export function RequireDeal({ children, title, sub, filter, filterLabel }: {
   if (!deal && loading) return <LoadingState label={`Loading ${ref}`} />;
   if (!deal) {
     if (errorStatus === 404) {
-      return <EmptyState glyph="?" title={`Deal ${ref} not found`} sub="The link names a deal that does not exist. Pick another deal above."
+      return <EmptyState glyph="?" title={`Deal ${ref} not found`}
+        sub={framed ? "The link names a deal that does not exist. Use Switch deal in the case head." : "The link names a deal that does not exist. Pick another deal above."}
         action={<NavLink to="deals">Open the pipeline →</NavLink>} />;
     }
     if (error) return <ErrorState what={`deal ${ref}`} error={error} status={errorStatus} />;
     return <LoadingState label={`Loading ${ref}`} />;
+  }
+  if (filter && !filter(deal) && framed) {
+    const lbl = filterLabel ?? SANCTIONED_LABEL;
+    return <EmptyState glyph="◴"
+      title={lbl === SANCTIONED_LABEL ? `${ref} reads ${dealStatusText(deal)}` : `${ref} is not among the ${lbl}`}
+      sub={lbl === SANCTIONED_LABEL
+        ? `${ref} reads ${dealStatusText(deal)} — this screen works on ${lbl}; see Review & sanction for where the decision stands.`
+        : `This screen works on ${lbl}; use Switch deal in the case head for another deal.`}
+      action={lbl === SANCTIONED_LABEL ? <NavLink to="stage-review" kind="chip">Review &amp; sanction →</NavLink> : undefined} />;
   }
   if (filter && !filter(deal)) {
     const lbl = filterLabel ?? SANCTIONED_LABEL;

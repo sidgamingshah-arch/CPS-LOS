@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import { screenMeta, writesDealToUrl } from "./screens";
-import { isNavItemInScope, type Workspace } from "./role-scope";
+import { isNavItemInScope, type NavMode, type Workspace } from "./role-scope";
 
 /**
  * Navigation options. Each has its OWN channel (docs/UI-CONTRACT.md §2.5–2.6):
@@ -97,6 +97,20 @@ export interface AppCtx {
   /** DealContextBar registers while mounted; the topbar hides its deal chip only then. */
   registerDealBar: () => () => void;
   dealBarMounted: boolean;
+
+  /* ---- case navigator (contract §2.7, §16) ---- */
+  /**
+   * The navigation mode: "case" (stage hubs, the case frame) or "modules" (today's tree). A per-actor
+   * preference (helix.nav.mode), resolved by role-scope resolveNavMode; never part of the URL.
+   * Optional so the portal shell's context needs none; absent reads "modules".
+   */
+  navMode?: NavMode;
+  /** Where the mode came from: the actor's explicit choice, the role's ROLE_WORKSPACE navMode, or the lane default. */
+  navModeSource?: "explicit" | "role" | "default";
+  /** Store the actor's explicit choice. */
+  setNavMode?: (mode: NavMode) => void;
+  /** Drop the actor's explicit choice (back to the role default). */
+  resetNavMode?: () => void;
 }
 
 export const AppContext = createContext<AppCtx>({
@@ -117,6 +131,10 @@ export const AppContext = createContext<AppCtx>({
   recentDeals: [],
   registerDealBar: () => () => {},
   dealBarMounted: false,
+  navMode: "modules",
+  navModeSource: "default",
+  setNavMode: () => {},
+  resetNavMode: () => {},
 });
 
 export const useApp = () => useContext(AppContext);

@@ -50,6 +50,24 @@
  *                          §8A.7); anything inside [data-raw-json-editor] (the explicit raw-JSON
  *                          editor tab) and iframes is skipped. A FAILING check.
  *
+ *   NAVIGATION MODES (--nav=modules [default] | case | case,modules) — case navigator, contract §15:
+ *     modules  today's shell: every check above, plus
+ *       M1 sidebar-baseline  (once) each persona's sidebar [data-view] list and landing equal
+ *                            e2e/fixtures/nav-baseline.json (captured on 3b086af) + its stated deltas
+ *       M2 no-case-reads     a non-hub route mounts no case state (.content has no data-case-state) and,
+ *                            on a book / config / record screen, the network shows no case-only read
+ *     case     the same F / P checks with the case frame on, plus (FOUNDATION-owned)
+ *       C1 frame             stage routes render .case-frame[data-stage=stageOf(key)], hubs too, others none
+ *       C2 one-deal-bar      framed: exactly one .deal-bar in .content (the case head, data-deal = sample) and no
+ *                            visible .deal-bar-picker outside .case-head (an in-body "Deal" picker is a WARN)
+ *       C3 stage-bar         framed: 5 .stage-seg[data-status] in the case-rules vocabulary
+ *       C4 next-action       framed: a .nba-strip or [data-nba-card]; its control, if any, is a.navlink-btn to a key
+ *       C5 case-sidebar      the sidebar has home + 5 .nav-stage + .nav-all-modules
+ *       C6 h1-top            ≥ 1280: with the cards closed the page h1 starts ≤ 380 px (390: P2 covers overflow)
+ *       C7 no-writes         zero non-GET requests from the browser during the case pass
+ *       C8 cp-unframed       (once per width) #/limits?cp=<another counterparty> is unframed and shows the
+ *                            picker plus the mismatch Notice
+ *
  * SAMPLE_REF: env, else $E2E_FIXTURES' sampleRef (contract_fixtures.mjs), else the first sanctioned
  * deal (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) on the gateway. Writes a JSON report and exits
  * 1 when an assertion fails — with --foundation-only, only when a FOUNDATION assertion fails; with
@@ -58,7 +76,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { BASE, GW, FRONTEND, registry, launch, login, gw } from "./e2e_common.mjs";
+import { BASE, GW, FRONTEND, ACTOR, registry, launch, login, gw, stageMap, loadPlaywright, chromePath } from "./e2e_common.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => { const a = argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : undefined; };
@@ -67,9 +85,13 @@ const REPORT_ONLY = argv.includes("--report-only");
 const WIDTHS = (opt("widths") || "1440,390").split(",").map(Number).filter(Boolean);
 const REPORT = opt("report") || path.join(os.tmpdir(), "helix-ui-contract-sweep.json");
 const FIXTURES = process.env.E2E_FIXTURES || path.join(os.tmpdir(), "helix-contract-fixtures.json");
+const NAVS = (opt("nav") || "modules").split(",").filter((x) => x === "case" || x === "modules");
 const FOUNDATION_FILES = new Set(["src/ui.tsx", "src/App.tsx", "src/app-context.tsx", "src/screens.ts", "src/governed.tsx",
   "src/api.ts", "src/xai.tsx", "src/PeerBenchmark.tsx", "src/CommandPalette.tsx", "src/CopilotDock.tsx", "src/CopilotPanel.tsx",
-  "src/notification-center.tsx", "src/pages/PostureChip.tsx", "src/role-scope.ts", "src/authz.ts", "src/main.tsx"]);
+  "src/notification-center.tsx", "src/pages/PostureChip.tsx", "src/role-scope.ts", "src/authz.ts", "src/main.tsx",
+  // the case navigator (foundation-owned)
+  "src/case-stages.ts", "src/case-rules.ts", "src/case-state.ts", "src/case-next-action.tsx", "src/case-frame.tsx",
+  "src/case-frame-context.ts", "src/case-header.ts", "src/pages/StageHub.tsx"]);
 
 /* ---- error attribution (F8 vs P3) ------------------------------------------------------------
    A console error's Playwright location is wherever console.error was CALLED — for every React
@@ -150,13 +172,28 @@ function attribute(e) {
 const BENIGN = [/DevTools/i, /favicon/i, /ResizeObserver/i, /Download the React/i, /\[vite\]/i, /net::ERR_/i,
   /Failed to load resource/i, /manifest/i, /\[ui-contract\] status ".*" is not in the statusTone vocabulary/];
 
-const REG = registry();
+const REG = registry({ hubs: true });
 const SCREEN = Object.fromEntries(REG.map((s) => [s.key, s]));
+const ST = await stageMap();
 const wanted = (opt("routes") || "").split(",").filter(Boolean);
-const ROUTES = (wanted.length ? wanted : REG.filter((s) => s.nav).map((s) => s.key)).filter((k) => {
-  if (!SCREEN[k]) { console.error(`unknown route ${k}`); process.exit(2); }
-  return true;
-});
+for (const k of wanted) if (!SCREEN[k]) { console.error(`unknown route ${k}`); process.exit(2); }
+/** Module mode: today's nav routes (hubs excluded, exactly as before); case mode: every nav route + the 5 hubs. */
+const routesFor = (navMode) => (wanted.length ? wanted
+  : REG.filter((s) => s.nav && (navMode === "case" || s.group !== ST.CASE_GROUP)).map((s) => s.key));
+const ROUTES = routesFor(NAVS.includes("case") ? "case" : "modules");
+/**
+ * C7's only exemptions: stateless read POSTs a PAGE issues on load in BOTH navigation modes (they persist
+ * nothing and exist before the case navigator) — each named with the page that sends it. The frame, the
+ * hubs and the next action send none (lint nba-no-write).
+ */
+const PAGE_READ_POSTS = [
+  { re: /\/config\/api\/models\/validate(\?|$)/, page: "Model Builder's live validation of the draft model (persists nothing)" },
+];
+const STAGE_STATUSES = new Set(["DONE", "IN_PROGRESS", "BLOCKED", "NOT_STARTED", "CLOSED", "NOT_APPLICABLE", "NOT_STATED", "LOADING"]);
+/** Endpoints only the case state reads (not the DealContextBar's case header), for M2 on book / config / record screens. */
+const CASE_ONLY = (ref) => [`/applications/${ref}/structure`, `/decisions/${ref}/credit-proposal/versions`, `/commentary/applications/${ref}`,
+  `/risk/${ref}/pricing/exception`, `/by-application/${ref}/release-status`, `/disbursement/${ref}`, `/covenants/tracking/${ref}`,
+  `/mer/${ref}`, `/approval-gates/`, `/cps/gate/${ref}`];
 const DEAL_CTX = new Set(["deal", "record-deal"]);
 const REF_IN_URL = new Set(["deal", "record-deal", "record"]);
 
@@ -175,15 +212,74 @@ async function providerIsNone() {
 
 const SAMPLE = await sampleRef();
 const PROVIDER_NONE = await providerIsNone();
-console.log(`ui_contract_sweep: ${ROUTES.length} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
+console.log(`ui_contract_sweep: ${NAVS.map((n) => `${n} ${routesFor(n).length}`).join(" + ")} route(s) × [${WIDTHS.join(", ")}] · sample ${SAMPLE} · provider ${PROVIDER_NONE ? "none" : "live / unknown"} · ${BASE} → ${GW}`);
+
+/** The sample deal's counterparty and another counterparty (C8). */
+const DEALS = (await gw("GET", "/origination/api/applications")).data || [];
+const SAMPLE_CP = (DEALS.find((d) => d.reference === SAMPLE) || {}).counterpartyRef || null;
+const OTHER_CP = ((await gw("GET", "/counterparty/api/counterparties")).data || []).map((c) => c.reference).find((r) => r && r !== SAMPLE_CP) || null;
+const BASELINE = (() => { try { return JSON.parse(fs.readFileSync(path.join(FRONTEND, "e2e", "fixtures", "nav-baseline.json"), "utf8")); } catch { return null; } })();
 
 const results = [];
-const popoverChecked = new Set();   // F11 runs once per width
+const warnings = [];
+const popoverChecked = new Set();   // F11 runs once per width (per navigation mode)
+
+/* ---- M1: each baseline persona's module-mode sidebar and landing (fresh browser context each) ---- */
+async function sidebarBaseline() {
+  const checks = [];
+  if (!BASELINE) { checks.push({ id: "M1 sidebar-baseline", owner: "foundation", pass: false, detail: "e2e/fixtures/nav-baseline.json is missing" }); return checks; }
+  const { name, pw } = loadPlaywright();
+  const exe = name === "playwright-core" ? chromePath() : undefined;
+  const browser = await pw.chromium.launch(exe ? { executablePath: exe, headless: true, args: ["--no-sandbox"] } : {});
+  try {
+    for (const [persona, b] of Object.entries(BASELINE.personas)) {
+      const context = await browser.newContext({ viewport: BASELINE.viewport || { width: 1460, height: 900 } });
+      const page = await context.newPage();
+      try {
+        await login(page, persona, { nav: "modules" });
+        await page.waitForTimeout(1200);
+        const got = await page.evaluate(() => ({
+          items: Array.from(document.querySelectorAll(".sidebar .nav-group a.nav-item[data-view]")).map((a) => a.getAttribute("data-view")),
+          landing: document.querySelector(".content")?.getAttribute("data-view"),
+          roles: localStorage.getItem("helix.roles"),
+        }));
+        const add = BASELINE.deltas?.[persona]?.add ?? [];
+        const want = [...new Set([...b.items, ...add])].sort();
+        const have = [...got.items].sort();
+        const missing = want.filter((k) => !have.includes(k)), extra = have.filter((k) => !want.includes(k));
+        checks.push({ id: "M1 sidebar-baseline", owner: "foundation", pass: !missing.length && !extra.length && got.landing === b.landing,
+          detail: `${persona}: ${have.length} items (want ${want.length})${missing.length ? ` missing ${missing}` : ""}${extra.length ? ` extra ${extra}` : ""} · landing ${got.landing} (want ${b.landing})`, route: `sidebar:${persona}` });
+      } catch (e) {
+        checks.push({ id: "M1 sidebar-baseline", owner: "foundation", pass: false, detail: `${persona}: ${String(e?.message || e).slice(0, 160)}`, route: `sidebar:${persona}` });
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+  return checks;
+}
+if (NAVS.includes("modules") && !argv.includes("--no-baseline")) {
+  const m1 = await sidebarBaseline();
+  for (const c of m1) {
+    results.push({ route: c.route, width: 1460, nav: "modules", checks: [c] });
+    console.log(`${c.pass ? "PASS" : "FAIL"}  1460  ${c.route.padEnd(22)} M1 ${c.detail}`);
+  }
+}
+
+for (const navMode of NAVS) {
+const NAV_ROUTES = routesFor(navMode);
 for (const width of WIDTHS) {
   const height = width <= 640 ? 844 : 900;
   const { browser, page } = await launch({ width, height });
   let current = "login";
   const errors = [];
+  /** Non-GET requests the browser sends to the gateway (C7), per route. */
+  const writes = [];
+  const gets = [];
+  page.on("request", (r) => {
+    const u = r.url();
+    if (!u.startsWith(GW)) return;
+    if (r.method() !== "GET" && r.method() !== "OPTIONS") writes.push({ route: current, m: r.method(), u: u.slice(GW.length) });
+    else if (r.method() === "GET") gets.push({ route: current, u: u.slice(GW.length) });
+  });
   page.on("pageerror", (e) => errors.push({ route: current, hard: true, msg: String(e?.message || e), full: String(e?.message || e), stack: String(e?.stack || ""), loc: "" }));
   page.on("console", (m) => {
     if (m.type() !== "error") return;
@@ -193,16 +289,21 @@ for (const width of WIDTHS) {
     errors.push({ route: current, hard: false, msg: t.slice(0, 300), full: t, stack: "", loc });
   });
   try {
-    await login(page);
+    await login(page, ACTOR, { nav: navMode });
+    // The case pass measures the frame as a phone user first gets it and C6 needs the cards closed.
+    if (navMode === "case") await page.evaluate(() => { try { localStorage.setItem("helix.case.cards", "closed"); } catch { /* none */ } });
     // Seed the active deal once through a deep link; every later deal-scoped route is opened WITHOUT
     // the ref, so the sweep proves the shell carries the deal across modules (contract §2.8).
     await page.goto(`${BASE}/#/risklab/${SAMPLE}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => document.querySelector(".crumb-screen")?.textContent?.trim() === "Risk Lab", null, { timeout: 15000 });
+    writes.length = 0;   // the sign-in POST is not part of the pass
 
-    for (const key of ROUTES) {
+    for (const key of NAV_ROUTES) {
       const s = SCREEN[key];
       current = key;
       const before = errors.length;
+      const writesBefore = writes.length;
+      const getsBefore = gets.length;
       const checks = [];
       const add = (id, owner, pass, detail = "") => checks.push({ id, owner, pass: !!pass, detail });
       try {
@@ -371,6 +472,60 @@ for (const width of WIDTHS) {
         });
         add("P10 no-raw-json", "page", rawJson.length === 0, rawJson.join(" | ").slice(0, 600));
 
+        // ---- the case navigator (contract §15): C1–C6 per route in the case pass, M2 in the module pass
+        const journey = ST.journeyOf(key);
+        const hub = ST.isHubKey(key);
+        if (navMode === "case") {
+          const expectFramed = hub || ST.isStageKey(journey);
+          if (expectFramed) {
+            // the stage statuses settle once the case state's reads answer (never asserted while READING)
+            await page.waitForFunction(() => document.querySelectorAll(".stage-seg").length === 5
+              && !document.querySelector('.stage-seg[data-status="LOADING"]'), null, { timeout: 10000 }).catch(() => {});
+          }
+          const c = await page.evaluate(() => {
+            const content = document.querySelector(".content");
+            const frame = content?.querySelector(".case-frame");
+            const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
+            const bars = content ? Array.from(content.querySelectorAll(".deal-bar")) : [];
+            const strayPickers = content ? Array.from(content.querySelectorAll(".deal-bar-picker")).filter((p) => vis(p) && !p.closest(".case-head")) : [];
+            const dealPickers = content ? Array.from(content.querySelectorAll(".entity-picker")).filter((p) => vis(p) && !p.closest(".case-head")
+              && /^Deal$/i.test(p.querySelector(".entity-picker-label")?.textContent?.trim() ?? "")) : [];
+            const segs = frame ? Array.from(frame.querySelectorAll(".stage-seg")).map((s) => s.getAttribute("data-status")) : [];
+            const nba = content?.querySelector(".nba-strip, [data-nba-card]");
+            const controls = content ? Array.from(content.querySelectorAll(".nba-strip a, [data-nba-card] .btnrow a")).map((a) => ({
+              cls: a.className, view: (/^#\/([\w-]+)/.exec(a.getAttribute("href") || "") || [])[1] || null })) : [];
+            const side = document.querySelector(".sidebar");
+            const h1 = content?.querySelector(".page-header h1");
+            return {
+              framed: !!frame, stage: frame?.getAttribute("data-stage") ?? null, bars: bars.length, barDeal: bars[0]?.getAttribute("data-deal") ?? null,
+              barIsHead: !!bars[0]?.classList.contains("case-head"), strayPickers: strayPickers.length, dealPickers: dealPickers.length,
+              segs, nba: !!nba, controls,
+              sideHome: !!side?.querySelector('a.nav-item[data-view="home"]'), sideStages: side?.querySelectorAll(".nav-stage").length ?? 0,
+              sideAll: !!side?.querySelector(".nav-all-modules"),
+              h1Top: h1 ? Math.round(h1.getBoundingClientRect().top + window.scrollY) : null,
+              cardsOpen: !!frame?.querySelector("details.case-cards[open]"),
+            };
+          });
+          const wantStage = hub ? journey : ST.CASE_WIDE.has(key) ? null : ST.stageOf(key);
+          add("C1 frame", "foundation", expectFramed ? (c.framed && (wantStage == null || c.stage === wantStage)) : !c.framed,
+            `framed=${c.framed} stage=${c.stage} expected ${expectFramed ? wantStage ?? "any stage" : "no frame"}`);
+          if (expectFramed) {
+            add("C2 one-deal-bar", "foundation", c.bars === 1 && c.barIsHead && c.barDeal === SAMPLE && c.strayPickers === 0,
+              `${c.bars} .deal-bar (case head ${c.barIsHead}, data-deal ${c.barDeal}) · ${c.strayPickers} stray deal picker(s)`);
+            if (c.dealPickers) warnings.push({ id: "C2 in-body Deal picker", route: key, width, nav: navMode, detail: `${c.dealPickers} in-body "Deal" picker(s) (the WARN list, plan §13)` });
+            add("C3 stage-bar", "foundation", c.segs.length === 5 && c.segs.every((x) => STAGE_STATUSES.has(x)), `segs=${c.segs.join(",")}`);
+            add("C4 next-action", "foundation", c.nba && c.controls.every((x) => /\bnavlink-btn\b/.test(x.cls) && !!x.view && !!SCREEN[x.view]),
+              `nba=${c.nba} controls=${JSON.stringify(c.controls).slice(0, 200)}`);
+            if (width >= 1280) add("C6 h1-top", "foundation", !c.cardsOpen && c.h1Top != null && c.h1Top <= 380, `h1 top ${c.h1Top}px (cards ${c.cardsOpen ? "open" : "closed"})`);
+          }
+          add("C5 case-sidebar", "foundation", c.sideHome && c.sideStages === 5 && c.sideAll, `home=${c.sideHome} stages=${c.sideStages} allModules=${c.sideAll}`);
+        } else if (!hub) {
+          const m2 = await page.evaluate(() => document.querySelector(".content")?.getAttribute("data-case-state") ?? null);
+          const caseOnly = ["config", "book", "record", "none"].includes(s.context)
+            ? gets.slice(getsBefore).filter((g) => CASE_ONLY(SAMPLE).some((p) => g.u.includes(p))).map((g) => g.u) : [];
+          add("M2 no-case-reads", "foundation", m2 == null && caseOnly.length === 0, `data-case-state=${m2} · case-only reads ${caseOnly.join(" | ").slice(0, 200)}`);
+        }
+
         // P6 / P7 / P8 — phone only
         if (width <= 640) {
           const ph = await page.evaluate(() => {
@@ -486,29 +641,63 @@ for (const width of WIDTHS) {
       const show = (list) => list.map((e) => `${e.hard ? "[uncaught] " : ""}${e.msg.split("\n")[0].slice(0, 140)} {${e.at.owner}: ${e.at.file ?? e.at.why}}`).join(" | ").slice(0, 400);
       add("F8 errors-shell", "foundation", shellErr.length === 0, show(shellErr));
       add("P3 errors", "page", pageErr.length === 0, show(pageErr));
-      results.push({ route: key, width, checks });
+      if (navMode === "case") {
+        const all7 = writes.slice(writesBefore);
+        const w = all7.filter((x) => !PAGE_READ_POSTS.some((p) => p.re.test(x.u)));
+        const exempt = all7.length - w.length;
+        add("C7 no-writes", "foundation", w.length === 0,
+          (w.map((x) => `${x.m} ${x.u}`).join(" | ") + (exempt ? ` (${exempt} page read-POST(s) exempt: ${[...new Set(all7.filter((x) => !w.includes(x)).map((x) => x.u.split("?")[0]))].join(", ")})` : "")).slice(0, 300));
+      }
+      results.push({ route: key, width, nav: navMode, checks });
       const failed = checks.filter((c) => !c.pass);
       const fF = failed.filter((c) => c.owner === "foundation").length, pF = failed.length - fF;
-      console.log(`${failed.length ? "FAIL" : "PASS"}  ${String(width).padStart(4)}  ${key.padEnd(22)} ${fF ? `foundation:${fF} ` : ""}${pF ? `page:${pF} ` : ""}${failed.map((c) => c.id.split(" ")[0]).join(",")}`);
+      console.log(`${failed.length ? "FAIL" : "PASS"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${key.padEnd(22)} ${fF ? `foundation:${fF} ` : ""}${pF ? `page:${pF} ` : ""}${failed.map((c) => c.id.split(" ")[0]).join(",")}`);
+    }
+
+    // C8 — once per width, LAST (it leaves an explicit counterparty behind): another counterparty on Limits
+    // renders unframed with today's picker and the mismatch Notice (contract §2.3).
+    if (navMode === "case" && OTHER_CP) {
+      const checks = [];
+      current = "limits?cp";
+      try {
+        await page.goto(`${BASE}/#/limits?cp=${encodeURIComponent(OTHER_CP)}`, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "limits", null, { timeout: 15000 });
+        await page.waitForTimeout(1800);
+        const c8 = await page.evaluate(() => {
+          const content = document.querySelector(".content");
+          return {
+            framed: !!content?.querySelector(".case-frame"),
+            picker: !!content?.querySelector(".cp-bar .deal-bar-picker"),
+            mismatch: Array.from(content?.querySelectorAll(".cp-bar .notice") ?? []).some((n) => /Active deal/.test(n.textContent || "")),
+          };
+        });
+        checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: !c8.framed && c8.picker && c8.mismatch, detail: JSON.stringify(c8) });
+      } catch (e) {
+        checks.push({ id: "C8 cp-unframed", owner: "foundation", pass: false, detail: String(e?.message || e).slice(0, 200) });
+      }
+      results.push({ route: "limits?cp=<other>", width, nav: navMode, checks });
+      console.log(`${checks[0].pass ? "PASS" : "FAIL"}  ${String(width).padStart(4)}  ${navMode.padEnd(7)} ${"limits?cp=<other>".padEnd(22)} ${checks[0].pass ? "" : checks[0].detail}`);
     }
   } finally {
     await browser.close();
   }
 }
+}
 
-const all = results.flatMap((r) => r.checks.map((c) => ({ ...c, route: r.route, width: r.width })));
+const all = results.flatMap((r) => r.checks.map((c) => ({ ...c, route: r.route, width: r.width, nav: r.nav ?? "modules" })));
 const fail = all.filter((c) => !c.pass);
 const byId = {};
 for (const c of fail) byId[c.id] = (byId[c.id] || 0) + 1;
 const foundationFails = fail.filter((c) => c.owner === "foundation");
 const summary = {
-  base: BASE, gateway: GW, sample: SAMPLE, providerNone: PROVIDER_NONE, widths: WIDTHS, routes: ROUTES.length,
+  base: BASE, gateway: GW, sample: SAMPLE, providerNone: PROVIDER_NONE, widths: WIDTHS, routes: ROUTES.length, navs: NAVS,
   assertions: all.length, failed: fail.length, foundationFailed: foundationFails.length,
   pageFailed: fail.length - foundationFails.length, failuresById: byId,
 };
-fs.writeFileSync(REPORT, JSON.stringify({ summary, results }, null, 2) + "\n");
+fs.writeFileSync(REPORT, JSON.stringify({ summary, results, warnings }, null, 2) + "\n");
 console.log(`\n================ UI CONTRACT SWEEP ================`);
 console.log(JSON.stringify(summary, null, 2));
-for (const c of foundationFails) console.log(`  [foundation] ${c.width} ${c.route} ${c.id}: ${c.detail}`);
+for (const c of foundationFails) console.log(`  [foundation] ${c.nav} ${c.width} ${c.route} ${c.id}: ${c.detail}`);
+for (const w of warnings) console.log(`  [warn] ${w.nav} ${w.width} ${w.route} ${w.id}: ${w.detail}`);
 console.log(`report: ${REPORT}`);
 process.exit(REPORT_ONLY ? 0 : FOUNDATION_ONLY ? (foundationFails.length ? 1 : 0) : (fail.length ? 1 : 0));
