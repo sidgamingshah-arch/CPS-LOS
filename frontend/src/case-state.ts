@@ -33,7 +33,7 @@ import {
   type CovenantsFact, type CpGatesFact, type DealFact, type DecisionFact, type DrawdownFact, type EnvelopeFact, type Fact,
   type MerFact, type NbaStep, type PerfectionFact, type PricingExceptionFact, type ProposalsFact, type RatingReviewFact,
   type ReleaseFact, type RoundFact, type ScheduleFact, type ScoringApprovalFact, type StructureFact, type SummaryFact,
-  type TaskFact, type ValidityFact, type CollectionsFact,
+  type TaskFact, type ValidityFact, type CollectionsFact, type Viewer,
 } from "./case-rules";
 import { useCounterparties, useDeals } from "./ui";
 import { releaseMeaning, releasePosture } from "./pages/LimitReleaseStatus";
@@ -58,6 +58,13 @@ export type CaseStateResult = {
   /** Re-read every fact (invalidateCaseHeader(ref)). */
   reload: () => void;
 };
+
+/**
+ * The props every stage-hub summary (pages/hub-<stage>.tsx) takes (plan §6.3). When `inScope` is false the
+ * viewer's workspace scope excludes every screen of the stage: the summary renders ONE Notice and nothing
+ * else (status-only stages, §4).
+ */
+export type StageSummaryProps = { reference: string; deal: any; cs: CaseStateResult; viewer: Viewer; inScope: boolean };
 
 const MAX_CP_GATES = 6;
 const FOCUS_REREAD_MS = 15000;
@@ -165,8 +172,8 @@ export function useCaseState(ref: string | undefined, o: { active: boolean }): C
   const on = !!ref && o.active;
   const bump = useBump(on ? ref : undefined);
   const epoch = useInboxEpoch();
-  const { deals, loading: dealsLoading, error: dealsError } = useDeals();
-  const { counterparties, loading: cpsLoading, error: cpsError } = useCounterparties();
+  const { deals, loading: dealsLoading, error: dealsError } = useDeals({ passive: !on });
+  const { counterparties, loading: cpsLoading, error: cpsError } = useCounterparties({ passive: !on });
 
   // ---- 1 deal: the shared deal cache, else one fetch of the row
   const cached = on ? deals.find((d) => d?.reference === ref) ?? null : null;

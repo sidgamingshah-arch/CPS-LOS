@@ -13,9 +13,14 @@ import { trapDialog } from "./ui";
 
 export type NavTarget = { key: string; label: string };
 
+/** The registry group of the five stage hubs (screens.ts CASE_GROUP); the palette lists them as "Case". */
+const CASE_SECTION = "Case";
+
 type Row =
   | { kind: "recent"; view: string; label: string; meta: string; ref?: string; opts?: NavOpts }
   | { kind: "screen"; key: string; label: string; section: string }
+  /** A stage hub (registry group "Case"): listed in its own Case section, ahead of the screens. */
+  | { kind: "case"; key: string; label: string; section: string }
   | { kind: "counterparty"; label: string; meta: string; ref?: string }
   | { kind: "deal"; label: string; meta: string; ref: string }
   | { kind: "group"; label: string; meta: string; ref?: string }
@@ -31,7 +36,8 @@ type Target = { view: string; ref?: string; opts?: NavOpts; label: string; meta:
 function toTarget(row: Row): Target {
   switch (row.kind) {
     case "recent": return { view: row.view, ref: row.ref, opts: row.opts, label: row.label, meta: row.meta };
-    case "screen": return { view: row.key, label: row.label, meta: row.section };
+    case "screen":
+    case "case": return { view: row.key, label: row.label, meta: row.section };
     case "counterparty": return { view: "counterparties", opts: row.ref ? { cp: row.ref } : undefined, label: row.label, meta: row.meta };
     case "deal": return { view: "workspace", ref: row.ref, label: row.label, meta: row.meta };
     case "group": return { view: "groups", opts: row.ref ? { focus: `group:${row.ref}` } : undefined, label: row.label, meta: row.meta };
@@ -142,7 +148,9 @@ export default function CommandPalette({
     const screenRows: Row[] = screens
       .filter((s) => canOpen(s.key))
       .filter((s) => matchAny(s.label, s.section))
-      .map((s) => ({ kind: "screen", key: s.key, label: s.label, section: s.section }));
+      .map((s) => ({ kind: s.section === CASE_SECTION ? "case" : "screen", key: s.key, label: s.label, section: s.section }));
+    const caseRows = screenRows.filter((r) => r.kind === "case");
+    const plainScreenRows = screenRows.filter((r) => r.kind === "screen");
 
     const cpRows: Row[] = (may("counterparties") ? cps ?? [] : [])
       .filter((c) => matchAny(c.legalName, c.reference, c.recordType))
@@ -205,7 +213,8 @@ export default function CommandPalette({
 
     return [
       ...recentRows,
-      ...screenRows,
+      ...caseRows,
+      ...plainScreenRows,
       ...cpRows,
       ...dealRows,
       ...groupRows,
@@ -253,7 +262,7 @@ export default function CommandPalette({
   // Render with section headers, preserving a flat index for arrow-nav. The
   // render order below MUST match the concatenation order of `rows` above.
   let idx = -1;
-  const metaOf = (row: Row) => (row.kind === "screen" ? row.section : row.meta);
+  const metaOf = (row: Row) => (row.kind === "screen" || row.kind === "case" ? row.section : row.meta);
   const renderRow = (row: Row) => {
     idx += 1;
     const i = idx;
@@ -306,6 +315,7 @@ export default function CommandPalette({
             </div>
           )}
           {section("Recent", "recent")}
+          {section("Case", "case")}
           {section("Screens", "screen")}
           {section("Counterparties", "counterparty")}
           {section("Deals", "deal")}

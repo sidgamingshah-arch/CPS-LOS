@@ -5,14 +5,21 @@ import {
 } from "./app-context";
 import { auth, governance, llm, LLM_CHANGED_EVENT, masters, origination, setAuthToken } from "./api";
 import {
-  resolveWorkspace, parseRoleWorkspaceMaster, isNavItemInScope,
-  type RoleWorkspaceMap, type Workspace,
+  resolveWorkspace, resolveNavMode, parseRoleWorkspaceMaster, isNavItemInScope, isNavMode,
+  type NavMode, type RoleWorkspaceMap, type Workspace,
 } from "./role-scope";
-import { SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta } from "./screens";
+import {
+  SCREENS, navGroups, screenMeta, isScreen, groupOf, type ScreenMeta,
+  CASE_WIDE, isHubKey, isStageKey, journeyOf, stageLabel, stageHubKey, stageOf, type StageKey,
+} from "./screens";
 import {
   Toast, GovernanceStrip, ConfirmHost, PageHeader, RequireDeal,
-  EmptyState, NavLink, Badge, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
+  EmptyState, NavLink, Badge, Button, ensureDealInCache, toastKind, trapDialog, useAsync, type ToastMsg,
 } from "./ui";
+import { useCaseState } from "./case-state";
+import { CaseFrameContext, type CaseFrameValue } from "./case-frame-context";
+import { CaseFrame, CaseNavSection } from "./case-frame";
+import StageHub from "./pages/StageHub";
 import CommandPalette from "./CommandPalette";
 import CopilotDock from "./CopilotDock";
 import Login from "./pages/Login";
@@ -179,6 +186,12 @@ const ROUTES: Record<string, () => React.ReactElement> = {
   notifications: () => <Notifications />,
   audit: () => <AuditLog />,
   portal: () => <Portal />,
+  // ---- the five stage hubs (case navigator): always their own case frame once a deal is active
+  "stage-request": () => <StageHub stage="request" />,
+  "stage-evidence": () => <StageHub stage="evidence" />,
+  "stage-review": () => <StageHub stage="review" />,
+  "stage-release": () => <StageHub stage="release" />,
+  "stage-monitoring": () => <StageHub stage="monitoring" />,
 };
 
 /** The command palette's screen list, derived from the registry (nav screens only). */
@@ -234,6 +247,42 @@ const SESSION_KEYS = ["helix.token", "helix.actor", "helix.roles", "helix.view",
 const clearSessionStorage = () => { for (const k of SESSION_KEYS) lsDel(k); };
 const RECENT_MAX = 8;
 const NAV_COLLAPSE_KEY = "helix.nav.collapsed.v2";
+
+/* ---- navigation mode (case navigator, contract §2.7): a PER-ACTOR preference, never part of the URL ----
+   helix.nav.mode = JSON {[actor]: "case" | "modules"}. Deliberately NOT in SESSION_KEYS: an actor's choice
+   survives that actor's logout and never applies to another actor. Every read and write is best-effort. */
+const NAV_MODE_KEY = "helix.nav.mode";
+/** The "All modules" disclosure in case mode (a UI preference, identity-free). */
+const NAV_ALL_MODULES_KEY = "helix.nav.allModules";
+function readNavModes(): Record<string, NavMode> {
+  try {
+    const v = JSON.parse(localStorage.getItem(NAV_MODE_KEY) ?? "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter(([a, m]) => !!a && isNavMode(m))) as Record<string, NavMode>;
+  } catch { return {}; }
+}
+const writeNavModes = (m: Record<string, NavMode>) => lsSet(NAV_MODE_KEY, JSON.stringify(m));
+/**
+ * The `?nav=case|modules` boot override (like the legacy ?token=): read once, then stripped from the URL
+ * with replaceState (the hash route is kept). It exists for e2e and demos.
+ */
+let navOverride: { v: NavMode | null } | null = null;   // read once per page load (StrictMode re-runs initialisers)
+function takeNavOverride(): NavMode | null {
+  if (navOverride) return navOverride.v;
+  navOverride = { v: readNavOverride() };
+  return navOverride.v;
+}
+function readNavOverride(): NavMode | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get("nav");
+    if (v == null) return null;
+    params.delete("nav");
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, "", window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
+    return isNavMode(v) ? v : null;
+  } catch { return null; }
+}
 
 /** The external portal token from #/portal?token=… or the legacy ?token=, else null. */
 function detectPortalToken(): string | null {
@@ -315,6 +364,18 @@ export default function App() {
 
 function InternalApp() {
   const boot = useMemo(bootRoute, []);
+  // ?nav= applies at once: saved as the signed-in actor's choice, or — on the Login screen — held for the
+  // next actor who signs in (pendingNav, applied in onLogin).
+  const pendingNav = useRef<NavMode | null>(null);
+  const [navChoices, setNavChoices] = useState<Record<string, NavMode>>(() => {
+    const stored = readNavModes();
+    const o = takeNavOverride();
+    if (!o) return stored;
+    const who = lsGet("helix.actor", "");
+    if (who && lsGet("helix.token", "")) { const next = { ...stored, [who]: o }; writeNavModes(next); return next; }
+    pendingNav.current = o;
+    return stored;
+  });
   const [view, setView] = useState(boot.view);
   const [unknownKey, setUnknownKey] = useState<string | undefined>(boot.unknownKey);
   const [ref, setRef] = useState<string | undefined>(boot.ref);
@@ -586,15 +647,31 @@ function InternalApp() {
     setActor(who);
     setRoles(rolesArg);
     lsSet("helix.roles", JSON.stringify(rolesArg));
+    // A ?nav= opened on the Login screen is the choice of whoever signs in next (and only theirs).
+    let choices = navChoices;
+    if (pendingNav.current) {
+      choices = { ...readNavModes(), [who]: pendingNav.current };
+      pendingNav.current = null;
+      writeNavModes(choices);
+      setNavChoices(choices);
+    }
     // A role-scoped (non-see-all) identity lands on its workspace landing — UNLESS the user opened
     // a deep link that is in scope (critic correction 2): then they land exactly where it points.
+    // In CASE navigation every identity (see-all included) lands on its case landing (My Workspace by
+    // default) when no hash route was opened; module navigation keeps today's landing.
     const ws = resolveWorkspace(who, rolesArg, roleWorkspace);
-    if (ws.seeAll) return;
+    const mode = resolveNavMode(who, rolesArg, roleWorkspace, choices[who]).mode;
     const h = parseHash(window.location.hash);
     const m = h && isScreen(h.view) ? screenMeta(h.view) : undefined;
+    if (mode === "case") {
+      if (!m) { setView(ws.caseLanding); return; }
+      if (!ws.seeAll && m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.caseLanding);
+      return;
+    }
+    if (ws.seeAll) return;
     if (!m) { setView(ws.landing); return; }
     if (m.nav && !isNavItemInScope(ws, m.scopeGroup, m.key)) setView(ws.landing);
-  }, [roleWorkspace]);
+  }, [roleWorkspace, navChoices]);
   const onLogout = useCallback(() => {
     // Full teardown: drop every auth/session key, reset the api client + all in-memory identity
     // state, clear the URL hash so the next person does not land on this user's deal, then
@@ -697,23 +774,70 @@ function InternalApp() {
     }
   }, [workspace, view]);
 
+  // ---- navigation mode (contract §2.7): explicit per-actor choice > ROLE_WORKSPACE navMode > lane default
+  const navRes = useMemo(() => resolveNavMode(actor, roles, roleWorkspace, actor ? navChoices[actor] : undefined),
+    [actor, roles, roleWorkspace, navChoices]);
+  const navMode: NavMode = navRes.mode;
+  const setNavMode = useCallback((m: NavMode) => {
+    if (!actor) return;
+    setNavChoices((c) => { const next = { ...c, [actor]: m }; writeNavModes(next); return next; });
+  }, [actor]);
+  const resetNavMode = useCallback(() => {
+    if (!actor) return;
+    setNavChoices((c) => { const next = { ...c }; delete next[actor]; writeNavModes(next); return next; });
+  }, [actor]);
+
+  // ---- the ONE case state (case-state.ts): active only for a deal in case mode, or on a stage hub. In
+  // module mode on a non-hub route it reads nothing, so module-mode network traffic is unchanged.
+  const caseActive = !!token && !!ref && (navMode === "case" || isHubKey(view));
+  const caseState = useCaseState(ref, { active: caseActive });
+  const journey = journeyOf(view);
+  const caseDealRow = caseState?.ref === ref ? caseState?.deal : null;
+  // Counterparty screens frame only when ctx.cp is unset or IS the deal's counterparty (contract §2.3);
+  // while the deal row is still loading and ctx.cp is explicit the comparison cannot be made: no frame yet.
+  const cpMatches = screenMeta(view)?.context !== "counterparty" || !cp
+    || (!!caseDealRow && cp === String(caseDealRow.counterpartyRef ?? ""));
+  const framed = !!ref && view !== "notfound" && view !== "portal"
+    && (isHubKey(view) || (navMode === "case" && isStageKey(journey) && cpMatches));
+  // The case-wide workspace keeps the last concrete stage framed (written after render, never during it).
+  const caseStageRef = useRef<StageKey | null>(null);
+  useEffect(() => {
+    if (framed && !CASE_WIDE.has(view)) { const s = stageOf(view); if (s) caseStageRef.current = s; }
+  }, [view, framed]);
+  const frameStage: StageKey = (CASE_WIDE.has(view) ? caseStageRef.current ?? caseState?.state.active : stageOf(view))
+    ?? caseState?.state.active ?? "request";
+  const frameValue = useMemo<CaseFrameValue | null>(
+    () => (framed && ref ? { ref, stage: frameStage, view, state: caseState } : null),
+    [framed, ref, frameStage, view, caseState]);
+
   const ctx = useMemo<AppCtx>(() => ({
     actor, roles, notify, nav, aiEnabled, ref,
     view, filter, focus, focusSeq, cp,
     setDeal, setCounterparty, setFilter, consumeFocus, refreshAi, refreshLlm: loadLlm,
     llmProvider, recentDeals, workspace, registerDealBar, dealBarMounted: dealBars > 0,
+    navMode, navModeSource: navRes.source, setNavMode, resetNavMode,
   }), [actor, roles, notify, nav, aiEnabled, ref, view, filter, focus, focusSeq, cp, setDeal, setCounterparty,
-       setFilter, consumeFocus, refreshAi, loadLlm, llmProvider, recentDeals, workspace, registerDealBar, dealBars]);
+       setFilter, consumeFocus, refreshAi, loadLlm, llmProvider, recentDeals, workspace, registerDealBar, dealBars,
+       navMode, navRes.source, setNavMode, resetNavMode]);
 
   const meta: ScreenMeta | undefined = screenMeta(view);
   // The compact active-deal chip: shown while a deal is active and NO DealContextBar is on screen
-  // (critic correction 13 — record screens without a deal bar keep the chip).
+  // (critic correction 13 — record screens without a deal bar keep the chip). The case head registers as
+  // the deal bar, so a framed view hides it; elsewhere in case mode it opens the case's active stage hub.
   const showDealChip = !!ref && dealBars === 0 && view !== "workspace";
+  const chipTarget = navMode === "case" ? stageHubKey(caseState?.state.active ?? "request") : "workspace";
+  // Breadcrumb (§2.6): the stage label on a framed screen, "Case" on a hub; the screen label is the registry's.
+  const crumbGroup = isHubKey(view) ? "Case" : framed && isStageKey(journey) ? stageLabel(frameStage) : (meta?.group ?? "Overview");
+
+  // "All modules" (case mode): collapsed by default, auto-expanded on an All-modules / My-work screen.
+  const [allModulesOpen, setAllModulesOpen] = useState(() => lsGet(NAV_ALL_MODULES_KEY, "0") === "1");
+  useEffect(() => { if (journey === "modules" || journey === "mywork") setAllModulesOpen(true); }, [journey]);
+  useEffect(() => { lsSet(NAV_ALL_MODULES_KEY, allModulesOpen ? "1" : "0"); }, [allModulesOpen]);
 
   // No token → the front door. Everything behind it requires a verified identity.
   if (!token) return <Login onLogin={onLogin} />;
 
-  const renderView = () => {
+  const renderPage = () => {
     if (view === "workspace") {
       if (ref) return <DealWorkspace reference={ref} />;
       return (
@@ -736,6 +860,61 @@ function InternalApp() {
     if (view === "portal") return <PortalScreen />;
     return ROUTES[view]();
   };
+  /**
+   * The frame wrapper is ALWAYS mounted (contract §2.7): CaseFrame returns [frame head | null, page], so
+   * the page keeps one tree position and turning the frame on or off never remounts it. Unframed, the
+   * wrapper adds no DOM node — module mode renders exactly as before.
+   */
+  const renderView = () => (
+    <CaseFrameContext.Provider value={frameValue}>
+      <CaseFrame>{renderPage()}</CaseFrame>
+    </CaseFrameContext.Provider>
+  );
+
+  /** Today's module tree (same canOpen filter, per-group collapse state and hrefs) — both modes use it. */
+  const moduleTree = () => navGroups().map((g) => {
+    const groupCollapsed = isGroupCollapsed(g.title);
+    // canOpen: hides only a WHOLLY-AI screen when its capability is off (critic 18 — Risk
+    // Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates
+    // and stay reachable), plus the role scope on each item's LEGACY scopeGroup.
+    const items = g.items.filter((n) => canOpen(n.key, { aiEnabled, workspace }));
+    if (items.length === 0) return null;
+    const groupId = `navgrp-${g.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
+    return (
+      <div key={g.title} className={`nav-group${groupCollapsed ? " collapsed" : ""}`}>
+        <button
+          className="nav-group-title"
+          onClick={() => toggleGroup(g.title)}
+          aria-expanded={!groupCollapsed}
+          aria-controls={groupId}
+        >
+          <span>{g.title}</span>
+          <span className="chev" aria-hidden="true">▾</span>
+        </button>
+        <div className="nav-group-items" id={groupId}>
+          {items.map((n) => (
+            <a
+              key={n.key}
+              href={buildHash(n.key, ref)}
+              className={`nav-item${view === n.key ? " active" : ""}`}
+              onClick={(e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                nav(n.key);
+              }}
+              title={n.label}
+              data-glyph={n.label.charAt(0)}
+              data-view={n.key}
+              aria-current={view === n.key ? "page" : undefined}
+            >
+              <span className="dot" aria-hidden="true" /> <span className="nav-label">{n.label}</span>
+            </a>
+          ))}
+        </div>
+      </div>
+    );
+  });
+  const homeMeta = screenMeta("home");
 
   return (
     <AppContext.Provider value={ctx}>
@@ -756,50 +935,40 @@ function InternalApp() {
               {railCollapsed ? "»" : "«"}
             </button>
           </div>
-          <nav className="nav" aria-label="Primary">
-            {navGroups().map((g) => {
-              const groupCollapsed = isGroupCollapsed(g.title);
-              // canOpen: hides only a WHOLLY-AI screen when its capability is off (critic 18 — Risk
-              // Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates
-              // and stay reachable), plus the role scope on each item's LEGACY scopeGroup.
-              const items = g.items.filter((n) => canOpen(n.key, { aiEnabled, workspace }));
-              if (items.length === 0) return null;
-              const groupId = `navgrp-${g.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
-              return (
-                <div key={g.title} className={`nav-group${groupCollapsed ? " collapsed" : ""}`}>
-                  <button
-                    className="nav-group-title"
-                    onClick={() => toggleGroup(g.title)}
-                    aria-expanded={!groupCollapsed}
-                    aria-controls={groupId}
-                  >
-                    <span>{g.title}</span>
-                    <span className="chev" aria-hidden="true">▾</span>
-                  </button>
-                  <div className="nav-group-items" id={groupId}>
-                    {items.map((n) => (
-                      <a
-                        key={n.key}
-                        href={buildHash(n.key, ref)}
-                        className={`nav-item${view === n.key ? " active" : ""}`}
-                        onClick={(e) => {
-                          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                          e.preventDefault();
-                          nav(n.key);
-                        }}
-                        title={n.label}
-                        data-glyph={n.label.charAt(0)}
-                        data-view={n.key}
-                        aria-current={view === n.key ? "page" : undefined}
-                      >
-                        <span className="dot" aria-hidden="true" /> <span className="nav-label">{n.label}</span>
-                      </a>
-                    ))}
-                  </div>
+          <nav className="nav" aria-label="Primary" data-nav-mode={navMode}>
+            {navMode === "case" ? (
+              <>
+                {/* Case navigation (contract §12.1): My Workspace · the Case section · All modules ▸ (today's tree). */}
+                <a href={buildHash("home", ref)} className={`nav-item nav-home${view === "home" ? " active" : ""}`}
+                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); nav("home"); }}
+                  title={homeMeta?.label} data-glyph={homeMeta?.label.charAt(0)} data-view="home" aria-current={view === "home" ? "page" : undefined}>
+                  <span className="dot" aria-hidden="true" /> <span className="nav-label">{homeMeta?.label}</span>
+                </a>
+                <CaseNavSection state={caseState} activeStage={framed ? frameStage : null} />
+                <button className="nav-group-title nav-all-modules" aria-expanded={allModulesOpen} aria-controls="nav-all-modules-tree"
+                  onClick={() => setAllModulesOpen((o) => !o)}>
+                  <span>All modules</span>
+                  <span className="chev" aria-hidden="true">{allModulesOpen ? "▾" : "▸"}</span>
+                </button>
+                <div id="nav-all-modules-tree" className={`nav-all-modules-tree${allModulesOpen ? "" : " collapsed"}`}>
+                  {moduleTree()}
                 </div>
-              );
-            })}
+              </>
+            ) : moduleTree()}
           </nav>
+          {/* The mode toggle (§2.1): By case / By module, per actor; Reset while an explicit choice is stored. */}
+          <div className="nav-mode" role="group" aria-label="Navigation">
+            <span className="nav-mode-label">Navigation</span>
+            <Button size="sm" kind="subtle" ariaPressed={navMode === "case"} onClick={() => setNavMode("case")} title="By case">
+              <span className="nav-mode-long">By case</span><span className="nav-mode-short" aria-hidden="true">C</span>
+            </Button>
+            <Button size="sm" kind="subtle" ariaPressed={navMode === "modules"} onClick={() => setNavMode("modules")} title="By module">
+              <span className="nav-mode-long">By module</span><span className="nav-mode-short" aria-hidden="true">M</span>
+            </Button>
+            {navRes.source === "explicit" && (
+              <span className="nav-mode-reset"><Button size="sm" kind="subtle" onClick={resetNavMode}>Reset to my role&apos;s default</Button></span>
+            )}
+          </div>
           {/* On a phone / tablet the topbar shows only Logout; the drawer carries the identity. */}
           <div className="nav-identity">
             <span className="ta-label">Signed in as</span> <b className="mono">{actor}</b>
@@ -813,13 +982,14 @@ function InternalApp() {
               <button ref={hamburgerRef} className="hamburger" aria-label="Toggle navigation"
                 aria-expanded={navOpen} aria-controls="app-sidebar" onClick={() => setNavOpen((o) => !o)}>≡</button>
               <nav className="crumbs" aria-label="Breadcrumb">
-                <span className="crumb-group">{meta?.group ?? "Overview"}</span>
+                <span className="crumb-group">{crumbGroup}</span>
                 <span className="crumb-sep" aria-hidden="true">›</span>
                 <span className="crumb-screen" aria-current="page">{meta?.label ?? "Screen not found"}</span>
               </nav>
               {showDealChip && (
-                <a className="deal-chip" href={buildHash("workspace", ref)} title={`Open the deal workspace for ${ref}`}
-                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey) return; e.preventDefault(); nav("workspace", ref); }}>
+                <a className="deal-chip" href={buildHash(chipTarget, ref)}
+                  title={chipTarget === "workspace" ? `Open the deal workspace for ${ref}` : `Open the case ${ref} at its active stage`}
+                  onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey) return; e.preventDefault(); nav(chipTarget, ref); }}>
                   <span className="ci-dot" aria-hidden="true" />
                   <span className="deal-chip-text">{dealName && <span className="deal-chip-name">{dealName} · </span>}<b className="ref">{ref}</b></span>
                   <span aria-hidden="true">→</span>

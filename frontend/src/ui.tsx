@@ -182,14 +182,16 @@ export type ButtonProps = {
   /** Defaults to "button" so a Button inside a form never double-submits. */
   type?: "button" | "submit";
   ariaLabel?: string;
+  /** A toggle button's state (aria-pressed), e.g. the sidebar's By case / By module. */
+  ariaPressed?: boolean;
   className?: string;
 };
 
-export function Button({ children, onClick, kind = "", disabled, busy, title, size, type = "button", ariaLabel, className }: ButtonProps) {
+export function Button({ children, onClick, kind = "", disabled, busy, title, size, type = "button", ariaLabel, ariaPressed, className }: ButtonProps) {
   const cls = ["btn", kind, size === "sm" ? "sm" : "", className ?? ""].filter(Boolean).join(" ");
   return (
     <button type={type} className={cls} onClick={onClick} disabled={disabled || busy} title={title}
-      aria-label={ariaLabel} aria-busy={busy || undefined}>
+      aria-label={ariaLabel} aria-pressed={ariaPressed} aria-busy={busy || undefined}>
       {busy ? "Working…" : children}
     </button>
   );
@@ -2323,9 +2325,10 @@ const dealsStore = makeStore<any[]>(() => origination.list());
 const counterpartiesStore = makeStore<any[]>(() => counterpartyApi.list());
 const syndicatedStore = makeStore<any[]>(() => syndication.deals());
 
-function useStore<T>(store: ReturnType<typeof makeStore<T>>) {
+/** `passive`: subscribe without triggering the load (the shell's case state reads nothing while inactive). */
+function useStore<T>(store: ReturnType<typeof makeStore<T>>, passive = false) {
   const snap = useSyncExternalStore(store.subscribe, store.get, store.get);
-  useEffect(() => { store.load(); }, [store]);
+  useEffect(() => { if (!passive) store.load(); }, [store, passive]);
   return snap;
 }
 
@@ -2341,14 +2344,14 @@ export function ensureDealInCache(ref?: string): void {
 }
 
 /** Every deal (session-cached, shared by every DealContextBar). reload() invalidates the cache. */
-export function useDeals(): { deals: any[]; loading: boolean; error: string | null; errorStatus?: number; reload: () => void } {
-  const s = useStore(dealsStore);
+export function useDeals(opts?: { passive?: boolean }): { deals: any[]; loading: boolean; error: string | null; errorStatus?: number; reload: () => void } {
+  const s = useStore(dealsStore, !!opts?.passive);
   return { deals: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, errorStatus: s.errorStatus, reload: () => { reloadDeals(); } };
 }
 
-/** Every counterparty (session-cached). */
-export function useCounterparties(): { counterparties: any[]; loading: boolean; error: string | null; reload: () => void } {
-  const s = useStore(counterpartiesStore);
+/** Every counterparty (session-cached). `passive` subscribes without loading. */
+export function useCounterparties(opts?: { passive?: boolean }): { counterparties: any[]; loading: boolean; error: string | null; reload: () => void } {
+  const s = useStore(counterpartiesStore, !!opts?.passive);
   return { counterparties: s.data ?? [], loading: s.loading || !s.loaded, error: s.error, reload: () => { reloadCounterparties(); } };
 }
 
