@@ -39,7 +39,7 @@ import { ProposalCitations } from "./proposal-citations";
 import { RatioFigure, ratioLabel } from "./ratio-format";
 import { exactLineFigure, isCanonicalLine, lineFigure } from "./statement-lines";
 import { ratingConfirmBlock, ratingRefusalRule } from "./rating-sod";
-import { useSpreadConfirmCheck } from "./spread-confirm";
+import { isSimulatedSource, useSpreadConfirmCheck } from "./spread-confirm";
 import {
   ChargePostureStrip, HoldingRegistry, MarketDataControls, PriorChargeCell, RegistryIdCell, RegistrySearchCell,
   RevaluationTable, postureIndex, useConnectorMode, type Revaluation,
@@ -1173,7 +1173,7 @@ function SpreadingCard({ reference, deal, q, onChange }: { reference: string; de
                         <td className="num">{c.derived ? <span title={fig.title}>{fig.text}</span> : <SpreadCell cell={c} onCommit={overrideCell} />}</td>
                         <td>{c.overridden ? <StatusChip status={c.materialOverride ? "MAJOR" : "CHANGED"} label={c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"} />
                           : c.derived ? <span className="muted">—</span>
-                          : c.sourceDocument === "SIMULATED" ? <SimChip label="SIMULATED" />
+                          : isSimulatedSource(c.sourceDocument) ? <SimChip label="SIMULATED" />
                           : <small className="prov">{c.sourceDocument} {c.sourcePage}</small>}</td>
                       </tr>
                       );

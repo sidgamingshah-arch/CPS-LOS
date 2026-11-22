@@ -57,9 +57,10 @@ public class DecisionService {
     /** {@link #initiate}'s one short write transaction, opened only after every upstream read has answered. */
     private final TransactionTemplate txTemplate;
     /**
-     * Serialises credit-decision ROUTES in this service, as the single SQLite connection used to while
-     * {@link #initiate} held it — but WITHOUT holding the connection: decides, reads and every other service's
-     * callbacks proceed while a route waits on its upstream reads. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
+     * Serialises credit-decision ROUTES and COMMITTEE VOTES in this service, as the single SQLite connection used to
+     * while {@link #initiate} and {@link #decide} held it — but WITHOUT holding the connection: single-signatory
+     * decides, reads and every other service's callbacks proceed while a route waits on its upstream reads or a
+     * vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
     private final java.util.concurrent.locks.ReentrantLock routeLock = new java.util.concurrent.locks.ReentrantLock(true);
     static final long ROUTE_LOCK_WAIT_SECONDS = 120;
@@ -107,7 +108,8 @@ public class DecisionService {
      *       a 409 naming it, with nothing written: re-route.</li>
      * </ol>
      * <p>Routes themselves stay serialised in-process ({@link #routeLock}), as the held connection serialised
-     * them, so two routes never interleave between the reads and the write; nothing else waits on that lock.</p>
+     * them, so two routes never interleave between the reads and the write; only committee votes share that lock
+     * ({@link #decide}), so a vote and a route never interleave either.</p>
      */
     public CreditDecision initiate(String reference, String actor) {
         boolean locked;
@@ -626,8 +628,71 @@ public class DecisionService {
         return out;
     }
 
-    @Transactional
+    /**
+     * Records a credit decision — one signature on a single-signatory tier, one committee member's vote on a
+     * committee tier.
+     *
+     * <h2>A committee vote holds no database connection across the engine</h2>
+     * <p>This method used to be {@code @Transactional} around everything, so a committee vote held the service's
+     * ONE SQLite connection (Hikari pool size 1) across every workflow-engine call it makes — the gate read, the
+     * engine's {@code recordApproval} write and, for a pre-engine committee, {@code convene} — and every other
+     * read and write in decision-service waited behind the engine. The committee path is now restructured the way
+     * {@link #initiate} was:</p>
+     * <ol>
+     *   <li>every READ and every engine call runs outside any transaction (the local reads each in their own short
+     *       auto-transaction), and every refusal — the authority rank, COI, the convergence rules, the round's
+     *       honour of the routing ({@link #requireRoundHonoursDecision}) — happens before anything is written
+     *       locally, in the order it always did;</li>
+     *   <li>ONE short {@link #txTemplate} transaction re-checks that the decision is still the one the vote was
+     *       cast on (the deal's latest decision, same status, same gate stage) and writes the vote's projection,
+     *       its audit event and, at quorum, the finalisation — the same writes, atomically, as before;</li>
+     *   <li>committee decides are serialised in-process with each other and with routes ({@link #routeLock}), as
+     *       the held connection serialised them, so a vote and a re-route of the same deal never interleave
+     *       between the engine and the local write — and nothing else waits on that lock.</li>
+     * </ol>
+     * <p>The single-signatory path calls no engine; it is unchanged — one transaction around its reads, checks
+     * and write.</p>
+     */
     public CreditDecision decide(String reference, DecisionRequest req, String actor) {
+        if (!latest(reference).isCommitteeMode()) {
+            CreditDecision decided = txTemplate.execute(status -> decideSingleSignatory(reference, req, actor));
+            if (decided != null) {
+                return decided;
+            }
+            // null: the deal was re-routed to a committee between the two reads — nothing was written; it is
+            // decided as a committee vote below.
+        }
+        boolean locked;
+        try {
+            locked = routeLock.tryLock(ROUTE_LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("DECISION_BUSY: the committee vote on " + reference + " was interrupted while"
+                    + " waiting for another credit-decision route or vote to finish; nothing was recorded — vote again");
+        }
+        if (!locked) {
+            throw ApiException.conflict("DECISION_BUSY: another credit-decision route or vote has been in progress for"
+                    + " over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — vote again");
+        }
+        try {
+            Admission a = admit(reference, req, actor);
+            if (!a.decision().isCommitteeMode()) {
+                throw ApiException.conflict("DECISION_MOVED: the credit decision of " + reference + " was re-routed"
+                        + " to a single signatory (decision #" + a.decision().getId() + ") while this decide was"
+                        + " being admitted — nothing was recorded; decide again");
+            }
+            return castCommitteeVote(reference, a.decision(), req, a.outcome(), a.qualifyingRole(), actor);
+        } finally {
+            routeLock.unlock();
+        }
+    }
+
+    /** What every decide is admitted on, before any write: the decision, the outcome and the decider's role. */
+    private record Admission(CreditDecision decision, DecisionOutcome outcome, String qualifyingRole) {
+    }
+
+    /** decide()'s refusals, in the order they always ran — every one before anything is written anywhere. */
+    private Admission admit(String reference, DecisionRequest req, String actor) {
         CreditDecision decision = latest(reference);
         if ("DECIDED".equals(decision.getStatus())) {
             throw ApiException.conflict("This application has already been decided");
@@ -649,11 +714,24 @@ public class DecisionService {
         if (decision.isRequireCoiAttestation()) {
             coi.assertCleared(reference, actor);
         }
+        return new Admission(decision, outcome, qualifyingRole);
+    }
+
+    /**
+     * The single-signatory decide, inside {@link #decide}'s one transaction, exactly as before. Returns null —
+     * having written nothing — when the deal's latest decision turns out to be a committee's (re-routed since
+     * {@link #decide} looked), so it is decided as a committee vote outside this transaction instead.
+     */
+    private CreditDecision decideSingleSignatory(String reference, DecisionRequest req, String actor) {
+        Admission a = admit(reference, req, actor);
+        CreditDecision decision = a.decision();
+        DecisionOutcome outcome = a.outcome();
+        String qualifyingRole = a.qualifyingRole();
 
         // Committee tiers (flagged in the DOA_MATRIX pack) require a quorum of distinct votes;
         // a single-authority tier keeps the original one-approver path (behaviour-preserving).
         if (decision.isCommitteeMode()) {
-            return castCommitteeVote(reference, decision, req, outcome, qualifyingRole, actor);
+            return null;
         }
 
         decision.setOutcome(outcome.name());
@@ -812,27 +890,42 @@ public class DecisionService {
      * rationale, the free-text conditions and the structured conditions of sanction all come from the
      * engine's round, exactly as the lost finalisation would have recorded them. It is stamped as a
      * SYSTEM convergence naming the caller as the requester, never as the caller's human act.</p>
+     *
+     * <h2>Transaction boundary</h2>
+     * <p>Runs OUTSIDE any transaction ({@link #decide} holds {@link #routeLock}, not the connection): the gate
+     * read, {@code recordApproval} and — for a pre-engine committee — {@code convene} and origination's credit
+     * inputs are HTTP calls no connection waits on. Every local write is in ONE short {@link #txTemplate}
+     * transaction that first re-checks the decision ({@link #currentForWrite}): a pre-engine committee's gate-stage
+     * pin, the vote's projection, its audit and (at quorum) the finalisation commit together, as they did when the
+     * whole method was one transaction. A finalisation's refusals ({@link #admitFinalisation}) all run before
+     * that write, so a refused finalisation still leaves nothing local — the engine's vote stands, as it always
+     * did, and the convergence branch finalises from it on the next call.</p>
      */
     private CreditDecision castCommitteeVote(String reference, CreditDecision decision, DecisionRequest req,
                                              DecisionOutcome outcome, String qualifyingRole, String actor) {
         String stageKey = decision.getApprovalGateStageKey();
         if (stageKey == null) {
             // A committee decision with no gate stage key was routed BEFORE the committee's state
-            // moved into the engine. Today's routing cannot produce one: initiate() is @Transactional
-            // and fail-loud, so it returns a routed committee deal WITH a live gate or rolls back.
+            // moved into the engine. Today's routing cannot produce one: initiate() is fail-loud and
+            // convenes the gate before the decision row exists, so it returns a routed committee deal
+            // WITH a live gate or writes nothing.
             // (This comment used to say the null meant "the engine was unreachable when the deal was
             // routed" and that arming a gate here was "a repair, not a second committee". Neither was
             // true: the only real case is a pre-engine committee still in flight, and for one that
             // already holds votes a fresh gate IS a second committee.)
             requireNoPreEngineVotes(decision);
             // Nothing is on the local ledger, so arming the gate now drops no vote and lets nobody
-            // vote twice — it is the gate today's routing would have armed.
+            // vote twice — it is the gate today's routing would have armed. Convened outside any
+            // transaction; the stage key is pinned on the decision in the SAME short write transaction
+            // as the vote's projection (as it used to commit with it), so a vote the engine then
+            // refuses leaves the decision exactly as it was.
             CreditInputsDto inputs = upstream.creditInputs(reference);
             stageKey = convene(reference, inputs.jurisdiction(), inputs.segment(),
                     decision.getQuorumRequired(), decision.getRoutedBy(), actor);
-            decision.setApprovalGateStageKey(stageKey);
-            decisions.save(decision);
         }
+        final String gateStage = stageKey;
+        final boolean pinStage = decision.getApprovalGateStageKey() == null;
+        final CreditDecision admitted = decision;
 
         ApprovalGateClient.GateView before = gates.gate(reference, stageKey);
         if (before.armed() && before.satisfied()) {
@@ -847,38 +940,101 @@ public class DecisionService {
             }
             // This branch never reaches the engine's recordApproval, so the engine's router
             // exclusion does not run here; it is applied locally instead. The round itself is
-            // re-validated in finaliseFromGate — a satisfied flag is not taken on trust.
+            // re-validated in admitFinalisation — a satisfied flag is not taken on trust.
             if (decision.getRoutedBy() != null && decision.getRoutedBy().equalsIgnoreCase(actor)) {
                 throw ApiException.forbiddenAutonomy("'" + actor + "' routed this deal and cannot"
                         + " also finalise its committee");
             }
-            return finaliseFromGate(reference, decision, before, outcome, null, actor, true);
+            DecisionOutcome finalOutcome = admitFinalisation(reference, admitted, before, outcome, true);
+            return txTemplate.execute(status -> finaliseFromGate(reference,
+                    currentForWrite(reference, admitted, gateStage, pinStage), before, finalOutcome, outcome, null,
+                    actor, true));
         }
 
         ApprovalGateClient.GateView gate = gates.recordApproval(reference, stageKey, outcome.name(),
                 qualifyingRole, req.rationale(), req.conditions(), actor);
-        CommitteeVote mine = projectAcceptedVote(reference, decision, gate, outcome, qualifyingRole, req, actor);
-        audit.human(actor, "COMMITTEE_VOTE_CAST", "Application", reference,
-                "%s vote by %s (%s)".formatted(outcome, actor, qualifyingRole),
-                Map.of("outcome", outcome.name(), "voter", actor, "role", qualifyingRole,
-                        "gateStageKey", stageKey, "approvals", gate.approvals(),
-                        "quorum", gate.quorum()));
+        // A quorum-meeting vote's finalisation is ADMITTED before anything local is written (the round is ranked
+        // member by member against the directory, the COI gate re-run) — reads, outside any transaction. It used
+        // to run after the projection below, inside the one transaction, whose rollback then took the projection
+        // with it; a refusal here leaves the same local state: nothing.
+        DecisionOutcome finalOutcome = gate.satisfied() ? admitFinalisation(reference, admitted, gate, outcome, false)
+                : null;
+        CreditDecision result = txTemplate.execute(status -> {
+            CreditDecision current = currentForWrite(reference, admitted, gateStage, pinStage);
+            CommitteeVote mine = projectAcceptedVote(reference, current, gate, outcome, qualifyingRole, req, actor);
+            audit.human(actor, "COMMITTEE_VOTE_CAST", "Application", reference,
+                    "%s vote by %s (%s)".formatted(outcome, actor, qualifyingRole),
+                    Map.of("outcome", outcome.name(), "voter", actor, "role", qualifyingRole,
+                            "gateStageKey", gateStage, "approvals", gate.approvals(),
+                            "quorum", gate.quorum()));
+            if (!gate.satisfied()) {
+                return current;   // quorum not yet met — still PENDING_APPROVAL
+            }
+            return finaliseFromGate(reference, current, gate, finalOutcome, outcome, mine, actor, false);
+        });
 
         if (!gate.satisfied()) {
+            // After the vote's commit, in the notification's own transaction: a notification error can neither
+            // fail the vote nor mark its transaction rollback-only.
             try {
                 notifications.enqueue(new NotificationService.Enqueue("COMMITTEE_QUORUM_PENDING",
                         "COMMITTEE_QUORUM_PENDING", "Application", reference,
-                        "decision:" + decision.getId() + ":pending:" + gate.approvals()
+                        "decision:" + result.getId() + ":pending:" + gate.approvals()
                                 + "of" + gate.quorum(),
-                        null, Map.of("borrower", decision.getCounterpartyName(),
+                        null, Map.of("borrower", result.getCounterpartyName(),
                         "approvals", gate.approvals(), "quorum", gate.quorum(), "reference", reference,
-                        "authority", decision.getRequiredAuthority()), null), actor);
+                        "authority", result.getRequiredAuthority()), null), actor);
             } catch (Exception e) {
                 // never fail the vote on a notification error
             }
-            return decision;   // quorum not yet met — still PENDING_APPROVAL
         }
-        return finaliseFromGate(reference, decision, gate, outcome, mine, actor, false);
+        return result;
+    }
+
+    /**
+     * Inside a committee decide's write transaction: the decision the vote / finalisation was admitted on must
+     * still be the deal's LATEST decision, in the same status, on the same gate stage — re-read, not trusted from
+     * the admission. A committee decide no longer holds the connection across the engine, so this is where a
+     * decision that moved in between is caught: 409, nothing written. (Routes and committee decides share
+     * {@link #routeLock}, so in this service only something outside both can move it.)
+     */
+    private CreditDecision currentForWrite(String reference, CreditDecision admitted, String gateStage,
+                                           boolean pinStage) {
+        if (!pinStage) {
+            return requireStillPending(reference, admitted, gateStage);
+        }
+        // A pre-engine committee convened by this decide: the row must still carry NO stage key and still hold no
+        // local vote (the round requireNoPreEngineVotes admitted), and it is pinned to the gate just convened, in
+        // this transaction, together with whatever the vote writes.
+        CreditDecision current = requireStillPending(reference, admitted, null);
+        if (votes.countByDecisionId(current.getId()) > 0) {
+            throw ApiException.conflict("DECISION_MOVED: decision #" + current.getId() + " gained a vote on the local"
+                    + " ledger while its committee gate was being convened — nothing was recorded here; re-route the"
+                    + " deal to convene the committee in the engine");
+        }
+        current.setApprovalGateStageKey(gateStage);
+        return decisions.save(current);
+    }
+
+    private CreditDecision requireStillPending(String reference, CreditDecision admitted, String stageKey) {
+        CreditDecision current = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        if (current == null || !current.getId().equals(admitted.getId())) {
+            throw ApiException.conflict("DECISION_MOVED: the credit decision of " + reference + " was re-routed while"
+                    + " this committee decide was in flight (decision #" + admitted.getId() + " was admitted; the"
+                    + " latest is now " + (current == null ? "none" : "#" + current.getId()) + ") — nothing was"
+                    + " recorded here; decide the current decision");
+        }
+        if ("DECIDED".equals(current.getStatus())) {
+            throw ApiException.conflict("This application has already been decided");
+        }
+        if (!java.util.Objects.equals(current.getStatus(), admitted.getStatus())
+                || !java.util.Objects.equals(current.getApprovalGateStageKey(), stageKey)) {
+            throw ApiException.conflict("DECISION_MOVED: decision #" + current.getId() + " moved while this committee"
+                    + " decide was in flight (it was " + admitted.getStatus() + " on gate " + stageKey + ", it is now "
+                    + current.getStatus() + " on gate " + current.getApprovalGateStageKey() + ") — nothing was"
+                    + " recorded here; decide again on the current state");
+        }
+        return current;
     }
 
     /**
@@ -982,10 +1138,40 @@ public class DecisionService {
      *                         that is not the round's own outcome (non-approving, or the other approving
      *                         outcome) is refused here rather than overridden.
      * @param closingVote      the local projection of the quorum-meeting vote (vote path only).
+     * @param finalOutcome     what the round decided, as {@link #admitFinalisation} established it — every
+     *                         refusal of a finalisation runs there, BEFORE this write (and its transaction)
+     *                         begins.
      */
     private CreditDecision finaliseFromGate(String reference, CreditDecision decision,
-                                            ApprovalGateClient.GateView gate, DecisionOutcome requestedOutcome,
+                                            ApprovalGateClient.GateView gate, DecisionOutcome finalOutcome,
+                                            DecisionOutcome requestedOutcome,
                                             CommitteeVote closingVote, String actor, boolean convergence) {
+        List<ApprovalDto> round = gate.approvalsOrEmpty();
+        List<String> aggregated = new ArrayList<>();
+        for (ApprovalDto a : round) {
+            if (a.conditions() != null) {
+                for (String c : a.conditions()) if (!aggregated.contains(c)) aggregated.add(c);
+            }
+        }
+        ApprovalDto quorumMeeting = null;
+        for (ApprovalDto a : round) {
+            if (a.approving()) quorumMeeting = a;     // id order — the last approving vote closed the round
+        }
+        RoundConditions sanction = structuredConditionsOfRound(decision, round, closingVote);
+        return recordFinalisation(reference, decision, gate, round, finalOutcome, requestedOutcome, aggregated,
+                quorumMeeting, sanction, actor, convergence);
+    }
+
+    /**
+     * EVERY REFUSAL OF A COMMITTEE FINALISATION, before anything is written: the round must honour this decision's
+     * routing ({@link #requireRoundHonoursDecision} — each approving member re-ranked against the directory, the
+     * COI gate re-run), and on the convergence path the caller's request must be the round's own outcome. Reads
+     * only (the engine's round is already in hand), so it runs outside any transaction. Returns what the round
+     * decided.
+     */
+    private DecisionOutcome admitFinalisation(String reference, CreditDecision decision,
+                                              ApprovalGateClient.GateView gate, DecisionOutcome requestedOutcome,
+                                              boolean convergence) {
         List<ApprovalDto> round = gate.approvalsOrEmpty();
         requireRoundHonoursDecision(reference, decision, gate, round);
         if (convergence && !approves(requestedOutcome)) {
@@ -1019,18 +1205,15 @@ public class DecisionService {
                     + " stays PENDING_APPROVAL. Submit " + finalOutcome + " to finalise it from that round (its"
                     + " rationale and conditions are the round's, not the request's)");
         }
-        List<String> aggregated = new ArrayList<>();
-        for (ApprovalDto a : round) {
-            if (a.conditions() != null) {
-                for (String c : a.conditions()) if (!aggregated.contains(c)) aggregated.add(c);
-            }
-        }
-        ApprovalDto quorumMeeting = null;
-        for (ApprovalDto a : round) {
-            if (a.approving()) quorumMeeting = a;     // id order — the last approving vote closed the round
-        }
-        RoundConditions sanction = structuredConditionsOfRound(decision, round, closingVote);
+        return finalOutcome;
+    }
 
+    /** {@link #finaliseFromGate}'s writes: the decision DECIDED by COMMITTEE, its CPs and its audit trail. */
+    private CreditDecision recordFinalisation(String reference, CreditDecision decision,
+                                              ApprovalGateClient.GateView gate, List<ApprovalDto> round,
+                                              DecisionOutcome finalOutcome, DecisionOutcome requestedOutcome,
+                                              List<String> aggregated, ApprovalDto quorumMeeting,
+                                              RoundConditions sanction, String actor, boolean convergence) {
         decision.setOutcome(finalOutcome.name());
         decision.setDeciderRole(decision.getRequiredAuthority());
         decision.setDecidedBy("COMMITTEE");

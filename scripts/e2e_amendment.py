@@ -10,11 +10,18 @@ Post-sanction facility amendment via DoA — e2e.
      the freed/granted headroom is immediately drawable.
   4. Guards: decrease below committed drawdowns blocked; one PROPOSED
      amendment per facility; tenor extension applies to the limit node.
+  5. (8b) An amendment whose stored authority is OFF the Authorities ladder (planted in the live
+     decision.db, as e2e_decisioning 0k does — the router can no longer produce one) is refused
+     409 UNKNOWN_AUTHORITY naming it, for the lowest ladder rung and a CRO alike, with nothing
+     applied to the facility or the limit tree; reject stays the way out. (rank -1 used to let
+     ANY role through.) SKIPPED, and said so, when decision.db is not reachable.
 """
 import json
 import sys
 import urllib.error
 import urllib.request
+
+import off_ladder_plant as offl
 
 GW = "http://localhost:8080"
 PASS, FAIL = 0, 0
@@ -223,6 +230,43 @@ st, audit_rows = call("GET", "/decision/api/audit")
 check("FACILITY_AMENDMENT_APPROVED stamped HUMAN",
       any(a.get("eventType") == "FACILITY_AMENDMENT_APPROVED" and a.get("actorType") == "HUMAN"
           for a in audit_rows), "")
+
+print("\n== 8b. An amendment whose stored authority is OFF the Authorities ladder is refused for everybody ==")
+OFF = offl.OFF_LADDER
+if not offl.available():
+    offl.skip("8b", "a proposed amendment")
+else:
+    st, a4 = call("POST", f"/decision/api/amendments/{ref}/propose",
+                  {"facilityRef": fref, "newAmount": 245_000_000, "reason": "8b off-ladder fixture"}, actor="rm.user")
+    a4 = must(st, a4, "propose the 8b fixture (an individual-tier increase)")
+    planted = offl.execute("UPDATE facility_amendments SET required_authority = ? WHERE id = ? AND status = 'PROPOSED'"
+                           " AND required_authority = ?", (OFF, a4["id"], a4["requiredAuthority"]))
+    held = offl.actor_roles(call)
+    st, a4now = call("GET", f"/decision/api/amendments/{ref}")
+    a4row = next((x for x in (a4now or []) if x.get("id") == a4["id"]), {})
+    check(f"8b non-vacuity: the PROPOSED amendment (routed {a4['requiredAuthority']}) now requires '{OFF}'; rm.head"
+          " holds only the lowest ladder rung and cro outranks every real tier, so no refusal below is a rank refusal",
+          planted == 1 and a4row.get("requiredAuthority") == OFF and a4row.get("status") == "PROPOSED"
+          and set(held.get("rm.head") or []) <= {"RM_HEAD", "RM"} and "BOARD_COMMITTEE" in (held.get("cro") or []),
+          str((planted, a4row.get("requiredAuthority"), held.get("rm.head"), held.get("cro"))))
+    for who in ("rm.head", "credit.officer", "cro"):
+        st, body = call("POST", f"/decision/api/amendments/{a4['id']}/approve", {"comment": f"8b by {who}"}, actor=who)
+        check(f"8b '{who}' cannot approve an amendment requiring '{OFF}' -> 409 UNKNOWN_AUTHORITY naming it"
+              " (rank -1 used to let ANY role through)", offl.refused(st, body), f"{st} {body}")
+    st, a4now = call("GET", f"/decision/api/amendments/{ref}")
+    a4row = next((x for x in (a4now or []) if x.get("id") == a4["id"]), {})
+    st, facs8 = call("GET", f"/origination/api/applications/{ref}/facilities")
+    st, node8 = call("GET", f"/limits/api/limits/by-facility?applicationRef={ref}&facilityRef={fref}")
+    check("8b ...and nothing was applied: still PROPOSED, no decider, the facility of record and the limit node"
+          " still at 240M",
+          a4row.get("status") == "PROPOSED" and a4row.get("decidedBy") is None
+          and abs(next(f for f in facs8 if f["reference"] == fref)["amount"] - INCREASED) < 1
+          and abs(node8["sanctionedAmount"] - INCREASED) < 1,
+          str((a4row.get("status"), a4row.get("decidedBy"), node8.get("sanctionedAmount"))))
+    st, a4r = call("POST", f"/decision/api/amendments/{a4['id']}/reject",
+                   {"reason": "8b: routed under a pack whose authority is off the ladder"}, actor="credit.officer")
+    check("8b the way out stays open: a ladder-authority holder REJECTS it (reject is not ranked against it)",
+          st == 200 and a4r["status"] == "REJECTED", f"{st} {a4r}")
 
 print("\n== 9. A multi-currency deal's amendment routes on its FX-converted total (the same basis as its decision) ==")
 st, fx = call("GET", "/limits/api/limits/eod/fx")
