@@ -2699,16 +2699,42 @@ const ACRONYMS: Record<string, string> = {
   ebitda: "EBITDA", mer: "MER", cad: "CAD", cap: "CAP", ews: "EWS", erm: "ERM", gl: "GL", cpr: "CPR",
   inr: "INR", usd: "USD", aed: "AED", sla: "SLA", tat: "TAT", sod: "SoD", ai: "AI", api: "API", url: "URL",
   urls: "URLs", json: "JSON", aicam: "AI CAM", llm: "LLM", csv: "CSV", pdf: "PDF", rm: "RM", cfo: "CFO", fcf: "FCF",
-  // comparison / unit suffixes common in policy payloads ("exposureGte" → "Exposure ≥", "rwPct" → "Rw %")
-  gte: "≥", lte: "≤", pct: "%",
+  // data-code tokens that are acronyms, never words ("CAM_TERM_LOAN" → "CAM term loan", "lcLimit" → "LC limit")
+  cam: "CAM", sme: "SME", nbfc: "NBFC", lc: "LC", bg: "BG", crm: "CRM", rw: "RW", mpbf: "MPBF", npa: "NPA",
+  // comparison OPERATORS common in policy payloads ("exposureGte" → "Exposure ≥"). Never a UNIT: "pct" stays the
+  // word "pct" — a label cannot tell a fraction (0.15 = 15%) from a whole percent (10), so it claims neither.
+  gte: "≥", lte: "≤",
 };
+
+/** A key's word tokens as written: camelCase / snake_case / SCREAMING_CASE / kebab-case ("amountPaid" → amount · Paid). */
+function keyTokens(s: string): string[] {
+  return s
+    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean);
+}
 
 /**
  * A field key → sentence-case words for a label: camelCase, snake_case, SCREAMING_CASE, kebab-case and
  * dotted paths ("thresholds.warn" → "Thresholds · Warn"), with the platform's acronyms kept
  * ("exposureAfterCcf" → "Exposure after CCF", "packageSha256s" → "Package SHA-256s",
- * "EBITDA_MARGIN" → "EBITDA margin"). Keys that are DATA codes rather than field names stay as written:
- * a short all-caps code or grade ("AAA", "BBB+"), a hyphen/slash code ("IN-RBI", "USD/INR"), a tenor ("1Y").
+ * "EBITDA_MARGIN" → "EBITDA margin").
+ *
+ * FIGURE POLICY — a label never INVENTS a unit. "Deterministic figures throughout" means a figure carries a
+ * unit only when its SOURCE declares one, and a key name is not a declaration. So "pct" stays the word
+ * "pct" ("single_name_pct_capital" → "Single name pct capital"): the same suffix holds a fraction (0.15 =
+ * 15%) on one payload and a whole percent (10) on the next, and a "%" beside 0.15 is a wrong figure.
+ * Operators (gte / lte → ≥ / ≤) are not units and stay.
+ *
+ * DATA CODES are never sentence-cased into other words: a short all-caps code or grade ("AAA", "BBB+"), a
+ * hyphen/slash code or currency pair ("IN-RBI", "USD/INR"), a tenor ("1Y") and a letters+digits code of
+ * any length ("FY2025", "HXTL205827") stay as written; inside a key a grade bucket stays upper case
+ * ("AAA_AA" → "AAA AA"), and inside a SCREAMING key so do a lone letter and a roman numeral
+ * ("MPBF_METHOD_II" → "MPBF method II"); code acronyms stay acronyms ("CAM_TERM_LOAN" → "CAM term
+ * loan", LC, BG, NBFC, SME). Where a whole map is keyed by codes shown as DATA (facility types, buckets,
+ * segments, aliases) ValueView shows the keys VERBATIM instead (mapKeyLabel); a screen with a code-value
+ * label (useCodes) prefers that label and falls back to the verbatim code.
  */
 export function humanizeKey(key: string): string {
   if (key == null) return "";
@@ -2717,23 +2743,40 @@ export function humanizeKey(key: string): string {
   if (/^[A-Z]{1,3}[+-]?$/.test(s) || /^[A-Z0-9]+([-/][A-Z0-9]+)+$/.test(s)) return s;
   if (/^\d+[A-Za-z]{1,2}$/.test(s)) return s.toUpperCase();
   if (s.includes(".") && !/\s/.test(s)) return s.split(".").filter(Boolean).map(humanizeKey).join(" · ");
-  const words = s
-    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .split(/[\s_-]+/)
-    .filter(Boolean)
+  const screaming = !/[a-z]/.test(s);
+  const words = keyTokens(s)
     .map((w) => {
       const lw = w.toLowerCase();
       // "cap" is a ceiling in a policy payload ("caps", "cap: 2") far more often than the Credit Action
       // Plan, so only an already-uppercase CAP token ("CAP_STATUS") reads as the acronym.
       if (lw === "cap" && w !== "CAP") return lw;
       if (Object.prototype.hasOwnProperty.call(ACRONYMS, lw)) return ACRONYMS[lw];   // never "constructor" → a function
-      if (/^[A-Z]+\d+[A-Z]*$/.test(w) && w.length <= 8) return w;        // FY2025, P1, Q3 stay codes
+      if (/^[A-Z]+\d+[A-Z\d]*$/.test(w)) return w;                       // FY2025, P1, Q3, HXTL205827 stay codes
+      if (/^(?:AA|AAA|BB|BBB|CC|CCC)[+-]?$/.test(w)) return w;          // a grade bucket as written ("AAA_AA")
+      // In a SCREAMING key a lone letter ("TIER_A") or a roman numeral ("METHOD_II") is a code, not "a" / "ii".
+      if (screaming && (/^[A-Z][+-]?$/.test(w) || /^(?:II|III|IV|VI|VII|VIII|IX)$/.test(w))) return w;
       const m = /^([a-z]{3,})(\d+)$/i.exec(w);                             // stage2 → stage 2
       return m ? `${m[1].toLowerCase()} ${m[2]}` : lw;
     });
   const out = words.join(" ");
   return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/** A key that is a DATA code (enum value, facility type, bucket, segment, alias): UPPER_SNAKE or letters+digits. */
+const CODE_KEY_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*[+-]?$/;
+/** True when a map key is a data code rather than a field name ("AAA_AA", "CAM_TERM_LOAN", "HXTL205827", "LC"). */
+export function isDataCodeKey(k: string): boolean {
+  return CODE_KEY_RE.test(String(k ?? ""));
+}
+/**
+ * Labels for ONE map's keys. A map whose keys are ALL data codes keeps them VERBATIM: they are the same
+ * codes its values and sibling lists show (an alias map HXTL205827 → TERM_LOAN, ECRA buckets AAA_AA,
+ * segment caps SME_CORPORATE), and sentence-casing them ("Hxtl 205827", "Aaa aa") renames the data. Any
+ * other map labels its keys with humanizeKey. (plainText — the tooltip / CSV basis — keeps humanizeKey, so
+ * a flattened "Key: value · Key: value" run never reads as a raw SCREAMING_SNAKE key dump.)
+ */
+export function mapKeyLabel(keys: string[]): (k: string) => string {
+  return keys.length > 0 && keys.every(isDataCodeKey) ? (k) => k : humanizeKey;
 }
 
 const HEX_ID_RE = /^[0-9a-f]{24,}$/i;
@@ -2786,20 +2829,38 @@ function coerceStructured(v: unknown): unknown {
 const looksStructured = (v: unknown) => typeof v === "string" && coerceStructured(v) !== v;
 
 const NUM_FMT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
-const UNGROUPED_KEY = /(year|^fy|fy$|version|code|number|^no$|rank|pin|zip|port|^id$|Id$|_id$|seq|index|^i$)/i;
+/** Whole key WORDS that name an identifier, not a quantity: a number under one prints ungrouped ("2025", "10234"). */
+const UNGROUPED_WORDS = new Set([
+  "year", "years", "fy", "version", "code", "number", "no", "rank", "pin", "pincode", "zip", "zipcode", "postcode",
+  "port", "id", "seq", "index",
+]);
+/**
+ * True when the key names an identifier — tested on WHOLE words of the key (humanizeKey's tokeniser), never on
+ * substrings: "securedPortion", "reportedProvision", "exportAmount" and "amountPaid" are amounts and group;
+ * "facilityId", "fiscalYear", "versionNo", "FY2025", "pin_code" and "seq" do not.
+ */
+function ungroupedKey(key: string): boolean {
+  if (key === "i") return true;                                        // a loop / row index
+  return keyTokens(String(key)).some((w) => {
+    const lw = w.toLowerCase();
+    return UNGROUPED_WORDS.has(lw) || /^fy\d+$/.test(lw);
+  });
+}
 
 /**
  * One scalar for a human: null / undefined / "" → "—"; booleans Yes / No; finite numbers with locale
- * grouping (en-US — no currency is known here, ≤ 6 dp, no unit added; a year-like integer or a key naming a year / code / version /
- * id is not grouped); an ISO date → "12 Mar 2026", an ISO date-time → "12 Mar 2026, 14:05"; a hash or
- * UUID → "abcd12…ef90"; a serialised structure → its plainText(); any other string verbatim.
+ * grouping (en-US, ≤ 6 dp) and NO unit — no currency, %, "x" or "days" is known here, and the figure policy
+ * (see humanizeKey) adds a unit only where the source declares one; a year-like integer, or a key whose
+ * WORDS name a year / code / version / id, is not grouped; an ISO date → "12 Mar 2026", an ISO date-time →
+ * "12 Mar 2026, 14:05"; a hash or UUID → "abcd12…ef90"; a serialised structure → its plainText(); any other
+ * string verbatim.
  */
 export function formatScalar(value: unknown, key?: string): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") {
     if (!Number.isFinite(value)) return String(value);
-    if ((key && UNGROUPED_KEY.test(key)) || (Number.isInteger(value) && value >= 1800 && value <= 2200)) return String(value);
+    if ((key && ungroupedKey(key)) || (Number.isInteger(value) && value >= 1800 && value <= 2200)) return String(value);
     return NUM_FMT.format(value);
   }
   if (typeof value === "bigint") return value.toString();
@@ -2925,6 +2986,8 @@ function VvObject({ obj, depth, maxRows, compact }: {
   const [all, setAll] = useState(false);
   const [opened, setOpened] = useState(false);
   const entries = Object.entries(obj).filter(([, x]) => x !== undefined);
+  // A map keyed entirely by data codes (facility types, buckets, aliases) keeps its keys verbatim (mapKeyLabel).
+  const label = mapKeyLabel(entries.map(([k]) => k));
   if (entries.length === 0) return <span className="muted">—</span>;
   if (depth > 3 && !opened) {
     return (
@@ -2943,7 +3006,7 @@ function VvObject({ obj, depth, maxRows, compact }: {
       <span className="vv-inline">
         {shown.map(([k, x]) => (
           <span key={k} className="vv-pair">
-            <span className="vv-k">{humanizeKey(k)}</span>{" "}
+            <span className="vv-k" title={k}>{label(k)}</span>{" "}
             <ValueView value={x} depth={d + 1} maxRows={maxRows} compact k={k} />
           </span>
         ))}
@@ -2959,7 +3022,7 @@ function VvObject({ obj, depth, maxRows, compact }: {
           || (Array.isArray(x) && x.length > 0 && !x.every(isScalarValue));
         return (
           <React.Fragment key={k}>
-            <div className={`vv-k${block ? " vv-k-block" : ""}`} title={k}>{humanizeKey(k)}</div>
+            <div className={`vv-k${block ? " vv-k-block" : ""}`} title={k}>{label(k)}</div>
             <div className={`vv-v${block ? " vv-v-block" : ""}`}><ValueView value={x} depth={d + 1} maxRows={maxRows} k={k} /></div>
           </React.Fragment>
         );
@@ -2975,7 +3038,8 @@ function VvObject({ obj, depth, maxRows, compact }: {
  * Any value, rendered for a human (contract §8A) — the replacement for every JSON dump in a read view.
  * scalar → formatScalar (a hash / UUID short in mono, full in its title); array of scalars → neutral
  * chips; array of objects → a compact table (humanised union-of-keys headers, ValueView cells, beyond
- * `maxRows` a "Show N more"); object → an indented key/value list with humanizeKey labels (a nested
+ * `maxRows` a "Show N more"); object → an indented key/value list with humanizeKey labels (a map keyed
+ * entirely by data codes keeps its keys verbatim — mapKeyLabel; numbers carry no invented unit; a nested
  * object or table drops under its label); deeper than 3 levels → an "N more fields" disclosure.
  * `compact` (table cells) renders an object as inline "Key value · Key value" runs. A serialised JSON
  * string, a flat Java Map toString or a List toString is parsed and rendered the same way.

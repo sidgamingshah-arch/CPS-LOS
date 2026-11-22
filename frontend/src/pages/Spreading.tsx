@@ -7,6 +7,8 @@ import {
   RefusalNotice, RequireDeal, SimChip, StatusChip, TableScroll, Tabs, humanizeKey, useAction, useAsync,
 } from "../ui";
 import FinExtractPanel from "./FinExtractPanel";
+import { RatioFigure, ratioLabel } from "./ratio-format";
+import { exactLineFigure, isCanonicalLine, lineFigure } from "./statement-lines";
 import { useSpreadConfirmCheck, versionStatus, type SpreadVersion } from "./spread-confirm";
 
 /**
@@ -73,35 +75,14 @@ const sourceOf = (c: any) =>
  */
 const FINANCIALS_EDITABLE = new Set(["DRAFT", "INTAKE", "SPREADING", "RATING", "CAPITAL", "PRICING"]);
 
-/**
- * What a spread line measures. Every canonical chart line is money; a FINANCIAL_TEMPLATE may add lines
- * that are not (fin-mfg's INVENTORY_DAYS "Inventory days" = INVENTORY / COGS * 365, a capacity-utilisation
- * %, a "(x)" multiple). The template line states only key / label / formula, so the unit is read from
- * those: days, %, a multiple, else money. Money formatting stays for money lines only — a day count
- * printed as "₹91" (or "₹0") is a wrong figure on screen.
+/*
+ * What a spread line measures follows THE FIGURE POLICY (statement-lines.ts): a canonical chart-of-accounts
+ * line is money; a FINANCIAL_TEMPLATE line (key / label / formula only) declares no unit and shows its plain
+ * number under the template's own label ("Inventory days", "Capacity utilisation (%)", "Guarded DSCR"). The
+ * unit is never guessed from the key, the label or the formula — the guess read "Revenue / Turnover" as a
+ * multiple ("4500000000.00x"), weeks as "26.07x" and a flag or a tier as rupees. Ratios use the shared
+ * ratio table (ratio-format.tsx), the same one the Deal Workspace, Commentary and Company Rating read.
  */
-type LineUnit = "money" | "days" | "pct" | "ratio";
-function lineUnit(key: string, label?: string | null, formula?: string | null): LineUnit {
-  const k = String(key || "").toUpperCase();
-  const l = String(label || "").toLowerCase();
-  const f = String(formula || "");
-  if (/_DAYS$/.test(k) || /\bdays\b/.test(l) || /\*\s*36[05]\b/.test(f)) return "days";
-  if (/(_PCT|_PERCENT|_PERCENTAGE)$/.test(k) || /%|\bper ?cent/.test(l)) return "pct";
-  if (/(_RATIO|_TURNOVER|_COVERAGE|_COVER|_MULTIPLE|_TIMES)$/.test(k) || /\(x\)|\bratio\b|\bturnover\b|\bcover(age)?\b|\bmultiple\b/.test(l)
-    || /^\s*[A-Z][A-Z0-9_]*\s*\/\s*[A-Z][A-Z0-9_]*\s*$/.test(f)) return "ratio";
-  return "money";
-}
-const UNIT_LABEL: Record<LineUnit, string> = { money: "", days: "days", pct: "%", ratio: "multiple (x)" };
-const dp1 = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 1 });
-/** A line's figure in its own unit; money through fmt.money in the shown currency. */
-function formatLine(v: number, unit: LineUnit, ccy: string, formula?: string | null): string {
-  if (v == null || Number.isNaN(v)) return "—";
-  if (unit === "days") return `${dp1(v)} days`;
-  if (unit === "ratio") return `${v.toFixed(2)}x`;
-  // A % line holds percentage points unless its formula is a plain fraction (no × 100) of at most 1.
-  if (unit === "pct") return /100/.test(String(formula || "")) || Math.abs(v) > 1 ? `${dp1(v)}%` : fmt.pct(v, 1);
-  return fmt.money(v, ccy);
-}
 
 export default function Spreading() {
   return (
@@ -157,16 +138,21 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
   for (const l of [...(template.data?.extraInputLines || []), ...(template.data?.extraDerivedLines || [])] as any[]) {
     if (l?.key) templateLines[String(l.key)] = { label: l.label, formula: l.formula };
   }
+  // A canonical line keeps the engine's chart label; a template line reads under the TEMPLATE's own label
+  // (it states the unit: "Inventory days", "Capacity utilisation (%)"), and a cell labelled only with its
+  // key (an extraction-mapped template input: "INVENTORY") never shows the bare key as its label.
   const labelOf = (key: string) => {
     const t = templateLines[key];
+    const canonical = isCanonicalLine(key);
     for (const p of periods) {
       const c = cellOf(p, key);
       if (c) {
-        return { label: c.label as string, derived: !!c.derived, formula: t?.formula,
-          unit: lineUnit(key, t?.label ?? c.label, t?.formula) };
+        const cellLabel = c.label && c.label !== key ? String(c.label) : "";
+        const label = (canonical ? cellLabel || t?.label : t?.label || cellLabel) || humanizeKey(key);
+        return { label, derived: !!c.derived, formula: t?.formula, canonical, template: !!t };
       }
     }
-    return { label: humanizeKey(key), derived: false, formula: t?.formula, unit: lineUnit(key, t?.label, t?.formula) };
+    return { label: t?.label || humanizeKey(key), derived: false, formula: t?.formula, canonical, template: !!t };
   };
   const reloadAll = () => { analysis.reload(); trail.reload(); };
   const dropDraft = (id: number) => setDrafts((d) => { const n = { ...d }; delete n[id]; return n; });
@@ -180,8 +166,8 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
     const facts = (
       <KeyValue items={[
         ["Line", `${cell.label} · ${period.label}`],
-        ["Stored figure", fmt.moneyFull(cell.value, ccy)],
-        ["New figure", fmt.moneyFull(v, ccy)],
+        ["Stored figure", exactLineFigure(cell.taxonomyKey, cell.value, ccy)],
+        ["New figure", exactLineFigure(cell.taxonomyKey, v, ccy)],
         ["Source", sourceOf(cell)],
       ]} />
     );
@@ -409,7 +395,11 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                         <td>
                           {meta.label}
                           {meta.derived && <small className="muted"> · derived</small>}
-                          {meta.unit !== "money" && <small className="muted"> · {UNIT_LABEL[meta.unit]}</small>}
+                          {!meta.canonical && (
+                            <small className="muted" title="Outside the canonical chart a line declares no unit: its figure is the plain number, under the label that states the unit">
+                              {" "}· {meta.template ? "template line" : "unit not stated"}
+                            </small>
+                          )}
                           <br /><small className="muted mono">{key}</small>
                         </td>
                         {periods.map((p: any) => {
@@ -422,13 +412,14 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                               <Badge kind={c.materialOverride ? "warn" : "info"}>{c.materialOverride ? "MATERIAL OVERRIDE" : "OVERRIDE"}</Badge>
                             </div>
                           );
-                          // A non-money line (days, %, a multiple) is never restated or given a currency symbol.
-                          const shownLine = meta.unit === "money" ? shown : c.value;
+                          // Money (a canonical line) in the shown currency; a line that declares no unit is never
+                          // restated or given a currency — its stored figure, plain.
+                          const fig = meta.canonical ? lineFigure(key, shown, shownCcy) : lineFigure(key, c.value, null);
                           if (c.derived) {
                             return (
                               <td key={p.periodId} className="num muted nowrap"
-                                title={meta.formula ? `${meta.label} = ${meta.formula}` : undefined}>
-                                {formatLine(shownLine, meta.unit, shownCcy, meta.formula)}
+                                title={[meta.formula ? `${meta.label} = ${meta.formula}` : "", fig.title].filter(Boolean).join(" · ")}>
+                                {fig.text}
                               </td>
                             );
                           }
@@ -436,8 +427,9 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                           if (showPres && p.currency !== presCcy) {
                             return (
                               <td key={p.periodId} className="num nowrap"
-                                title={meta.unit === "money" ? `native ${fmt.moneyFull(c.value, p.currency || "")}` : undefined}>
-                                {formatLine(shownLine, meta.unit, shownCcy, meta.formula)}{overrideChip}
+                                title={meta.canonical ? `native ${fmt.moneyFull(c.value, p.currency || "")}`
+                                  : `${fig.title} · as reported in ${p.currency || "the period's currency"}, not restated`}>
+                                {fig.text}{overrideChip}
                               </td>
                             );
                           }
@@ -448,7 +440,8 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
                                 <ConfDot c={c.confidence} simulated={isSim} />
                                 <input className="dt-edit-input right" inputMode="decimal"
                                   aria-label={`${meta.label} ${p.label}`}
-                                  value={drafts[c.id] ?? Math.round(c.value).toLocaleString("en-US")}
+                                  value={drafts[c.id] ?? (meta.canonical ? Math.round(c.value).toLocaleString("en-US")
+                                    : Number(c.value).toLocaleString("en-US", { maximumFractionDigits: 6 }))}
                                   readOnly={!!lockReason}
                                   title={lockReason ? `${sourceOf(c)} — ${lockReason}` : sourceOf(c)}
                                   onChange={(e) => { const val = e.target.value; setDrafts((d) => ({ ...d, [c.id]: val })); }}
@@ -474,12 +467,12 @@ function SpreadingBody({ refId, deal }: { refId: string; deal: any }) {
 
           <div className="grid cols-2">
             <Card title="Ratios" sub="Computed per period from the working spread." right={<DeterministicBadge />}>
-              <RatiosTable periods={periods} />
+              <RatiosTable periods={periods} templateRatios={template.data?.extraRatios || []} />
             </Card>
             <Card title="Trends & benchmark flags" right={<DeterministicBadge />}
               sub={presCcy ? `Cross-period trends computed in ${presCcy} (ratios are currency-agnostic).` : undefined}>
               {a?.trends && Object.keys(a.trends).length > 0
-                ? <KeyValue keyPrefix="trend" items={Object.entries(a.trends).map(([k, v]: [string, any]) => [<span key={k} title={k}>{humanizeKey(k)}</span>, fmt.pct(v)])} />
+                ? <KeyValue keyPrefix="trend" items={Object.entries(a.trends).map(([k, v]: [string, any]) => [<span key={k} title={k}>{ratioLabel(k)}</span>, <RatioFigure code={k} v={v} />])} />
                 : <p className="muted small">The engine stated no trends for this spread (one period, or no comparable lines).</p>}
               {(a?.benchmarkFlags || []).length > 0 && (
                 <Notice kind="warn" title="Benchmark flags">{a.benchmarkFlags.join(" · ")}</Notice>
@@ -539,15 +532,25 @@ function TemplateCard({ t }: { t: any }) {
   );
 }
 
-function RatiosTable({ periods }: { periods: any[] }) {
+/**
+ * The per-period ratio table through the SHARED ratio table (ratio-format.tsx): a standard ratio reads in its
+ * declared unit (margins / returns / cash conversion as %, leverage / coverage / DSCR as x) exactly as the
+ * Deal Workspace, Commentary and Company Rating show it; a template ratio declares no unit and reads as its
+ * plain number under the template's own label ("Stock cover (months)", "CRAR (%)"). A standard code wins a
+ * collision, as the engine's precedence does.
+ */
+function RatiosTable({ periods, templateRatios = [] }: { periods: any[]; templateRatios?: any[] }) {
   const ratioKeys: string[] = [];
   periods.forEach((p) => Object.keys(p.ratios || {}).forEach((k) => { if (!ratioKeys.includes(k)) ratioKeys.push(k); }));
   if (ratioKeys.length === 0) return <p className="muted small">The engine stated no ratios for this spread.</p>;
+  const tmplLabel: Record<string, string> = {};
+  for (const r of templateRatios) if (r?.key && r?.label) tmplLabel[String(r.key)] = String(r.label);
+  const label = (k: string) => ratioLabel(k, tmplLabel[k]);
   const cols: Col<string>[] = [
-    { key: "ratio", header: "Ratio", render: (k) => <>{humanizeKey(k)}<br /><small className="muted mono">{k}</small></>, value: (k) => humanizeKey(k) },
+    { key: "ratio", header: "Ratio", render: (k) => <>{label(k)}<br /><small className="muted mono">{k}</small></>, value: (k) => label(k) },
     ...periods.map((p) => ({
       key: `p-${p.periodId}`, header: String(p.label), align: "right" as const, nowrap: true,
-      render: (k: string) => { const v = (p.ratios || {})[k]; return v == null ? "—" : fmt.num(v); },
+      render: (k: string) => { const v = (p.ratios || {})[k]; return v == null ? "—" : <RatioFigure code={k} v={v} />; },
       value: (k: string) => (p.ratios || {})[k] ?? 0,
     })),
   ];

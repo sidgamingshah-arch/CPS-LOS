@@ -27,7 +27,7 @@ import {
   Tabs, useAction, useAsync, useCanOpen, useDeals, useFocus,
 } from "../ui";
 import type { Col, EntityPickerItem, SelectOption } from "../ui";
-import { CapitalTraceView, PricingBreakdownView } from "./engine-trace";
+import { CapitalTraceView, PricingBreakdownView, ratioPct } from "./engine-trace";
 
 /*
  * GOVERNED VOCABULARIES come from their masters, never from a literal in this file.
@@ -209,7 +209,7 @@ function AttachedBeside({ row }: { row: RarocCaseRow }) {
       advisoryLane="det"
       advisoryLabel={`Case quote · ${row.caseRef}`}
       advisory={<KeyValue keyPrefix="quote" items={[
-        ["Recommended rate", <span className="num">{fmt.pct(row.recommendedRate)}</span>],
+        ["Recommended rate", <span className="num">{ratioPct(row.recommendedRate)}</span>],
         ["RAROC", <span className="num">{fmt.pct(row.raroc, 1)}</span>],
         ["Hurdle", <StatusChip status={row.belowHurdle ? "BELOW_HURDLE" : "MEETS_HURDLE"} />],
       ]} />}
@@ -218,7 +218,7 @@ function AttachedBeside({ row }: { row: RarocCaseRow }) {
       unchangedLabel="PRICING OF RECORD · PRESERVED"
       auth={<>
         <KeyValue keyPrefix="record" items={[
-          ["Recommended rate", <span className="num">{fmt.pct(pricing.recommendedRate)}</span>],
+          ["Recommended rate", <span className="num">{ratioPct(pricing.recommendedRate)}</span>],
           ["RAROC", <span className="num">{fmt.pct(pricing.raroc, 1)}</span>],
           ["Hurdle", <StatusChip status={pricing.belowHurdle ? "BELOW_HURDLE" : "MEETS_HURDLE"} />],
         ]} />
@@ -525,7 +525,7 @@ export default function RarocCase() {
     { key: "assumedGrade", header: "Grade", render: (r) => <GradeBadge grade={r.assumedGrade} /> },
     {
       key: "recommendedRate", header: "Rate", align: "right",
-      render: (r) => r.status === "DRAFT" ? <span className="muted">—</span> : <span className="num">{fmt.pct(r.recommendedRate)}</span>,
+      render: (r) => r.status === "DRAFT" ? <span className="muted">—</span> : <span className="num">{ratioPct(r.recommendedRate)}</span>,
     },
     {
       key: "raroc", header: "RAROC", align: "right",
@@ -733,7 +733,7 @@ export default function RarocCase() {
           </span>}
         >
           <StatGrid>
-            <Stat label="Recommended rate" value={fmt.pct(selected.recommendedRate)} />
+            <Stat label="Recommended rate" value={ratioPct(selected.recommendedRate)} />
             <Stat label="RAROC" value={fmt.pct(selected.raroc, 1)}
               tone={selected.belowHurdle ? "bad" : "ok"}
               delta={`hurdle ${fmt.pct(selected.hurdleRaroc, 1)}`} />
@@ -818,7 +818,10 @@ export default function RarocCase() {
                   ["Guarantor", <>{String(captured.guarantorName || "—")}
                     {Number(captured.guaranteeAmount) > 0 && ` · ${fmt.money(Number(captured.guaranteeAmount), ccy)}`}</>],
                   ["Group", String(captured.groupName || captured.groupReference || "—")],
-                  ["Assumed DSCR", <span className="num">{String(captured.assumedDscr)}</span>],
+                  // A DSCR is a multiple; 0 / absent is the server default for "none stated", never a DSCR of 0.
+                  ["Assumed DSCR", Number(captured.assumedDscr) > 0
+                    ? <span className="num" title={String(captured.assumedDscr)}>{Number(captured.assumedDscr).toFixed(2)}x</span>
+                    : <span className="muted" title={`Stored as ${String(captured.assumedDscr ?? "nothing")} — no DSCR was stated for this quote`}>Not stated</span>],
                   ["DD evidence", captured.dueDiligenceDone ? "Yes" : "No"],
                 ]} />
               </Panel>

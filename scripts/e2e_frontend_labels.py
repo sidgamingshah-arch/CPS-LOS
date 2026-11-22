@@ -857,9 +857,11 @@ check("Commentary sources: structured provenance (ratios table, AI CAM sentence)
       and "Technical detail" in DP["pages/commentary-sources.tsx"]
       and "<RatioTable" in DP["pages/commentary-sources.tsx"],
       "commentary sources still render as 'rawKey: value' / UUID dumps")
+# Updated by the figure-units round (by design): the suffix rule (endsWith("_MARGIN") …, every other code
+# "x") was replaced by an EXPLICIT table of the codes the engine computes; section 4f pins the table itself.
 check("ratios read with their label and unit (x / %), the server's FiguresPackageService.ratioUnit rule",
-      'EBITDA_MARGIN: "EBITDA margin"' in DP["pages/ratio-format.tsx"]
-      and 'k.endsWith("_MARGIN") || k.startsWith("RETURN_ON_")' in DP["pages/ratio-format.tsx"]
+      'EBITDA_MARGIN: { label: "EBITDA margin", unit: "fraction" }' in DP["pages/ratio-format.tsx"]
+      and 'DSCR: { label: "DSCR", unit: "multiple" }' in DP["pages/ratio-format.tsx"]
       and "ratioLabel(k)" in DP["pages/DealWorkspace.tsx"],
       "ratio labels / units missing")
 check("AI CAM memo panel: the module run id and package hash are short ids, not a raw UUID",
@@ -916,9 +918,11 @@ check("counterparty profile suggestions show a structured value as a ValueView t
       "{k}: {v.length > 40" not in cp_src and "<ValueView value={cellValue(cell)}" in cp_src
       and "profileFieldLabel(k)" in cp_src,
       "Counterparties.tsx still chips String(cellValue(cell)) under the raw key")
+# Updated by the figure-units round (by design): lineUnit / formatLine guessed a unit from key / label /
+# formula and was replaced by the declared-unit policy (statement-lines.ts); section 4f pins the policy.
 check("spread lines format by their unit — a day count is not money ('Inventory days ₹0')",
-      '{fmt.money(shown, shownCcy)}</td>;' not in sp_src and "function lineUnit(" in sp_src
-      and "formatLine(shownLine, meta.unit" in sp_src and "_DAYS$" in sp_src,
+      '{fmt.money(shown, shownCcy)}</td>;' not in sp_src and "lineFigure(key, shown, shownCcy)" in sp_src
+      and "isCanonicalLine(key)" in sp_src,
       "Spreading.tsx still formats every derived line with fmt.money")
 check("the Spread versions table states each version's status and checker (SPREAD_CONFIRMED)",
       'header: "Confirmed by"' in sp_src and "versionStatus(x, latestVersion, a?.spreadConfirmed)" in sp_src
@@ -1023,6 +1027,87 @@ check("P10 catches a Java List / Set toString in prose (the C2 class), and §8A.
       and "8A.7 **Java List / Set `toString` in prose**" in CONTRACT_SRC,
       "ui_contract_sweep P10 / UI-CONTRACT §8A.7 lack the Java collection shapes")
 
+print("\n== 4g. figure units: a unit is shown only where the source declares it ==")
+# The §8A renderers once INVENTED units from key names: humanizeKey turned "pct" into "%" (0.15 read as
+# "0.15%"), Spreading's lineUnit read "Revenue / Turnover" as a multiple and weeks / flags / tiers as money,
+# ratio-format made every unknown ratio an "x", the rollup ×100'd an already-percent field. The policy now:
+# canonical chart lines are money, template lines / ratios carry NO unit, standard ratios read through ONE
+# explicit table, data codes stay verbatim. Every needle below fails on 595e313. The canonical lists are
+# compared against the helix-common Java sources, so the frontend copy cannot drift from the engine.
+JAVA_TAX = ROOT / "helix-common" / "src" / "main" / "java" / "com" / "helix" / "common" / "taxonomy"
+
+
+def java_list(src, name):
+    m = re.search(r"List<String>\s+" + name + r"\s*=\s*List\.of\(([^;]*?)\);", src, re.S)
+    return re.findall(r'"([A-Z0-9_]+)"', m.group(1)) if m else None
+
+
+def ts_list(src, name):
+    m = re.search(r"export const " + name + r"\s*=\s*\[([^\]]*)\]", src, re.S)
+    return re.findall(r'"([A-Z0-9_]+)"', m.group(1)) if m else None
+
+
+chart_src = (JAVA_TAX / "CanonicalChart.java").read_text(encoding="utf-8")
+std_src = (JAVA_TAX / "StandardRatios.java").read_text(encoding="utf-8")
+sl_path = SRC / "pages" / "statement-lines.ts"
+sl_src = sl_path.read_text(encoding="utf-8") if sl_path.is_file() else ""     # absent on 595e313 → FAILs, not an exit
+rf_src = read("pages/ratio-format.tsx")
+dw_src = read("pages/DealWorkspace.tsx")
+or_src = read("pages/obligor-rollup.tsx")
+et_src = read("pages/engine-trace.tsx")
+rc_src = read("pages/RarocCase.tsx")
+cs_src = read("pages/commentary-sources.tsx")
+acr = region(ui, "const ACRONYMS", "};") or ""
+check("humanizeKey never turns the word 'pct' into a unit symbol ('Single name pct capital', not '% capital')",
+      acr != "" and not re.search(r"\bpct\s*:", acr) and 'gte: "≥", lte: "≤"' in acr,
+      "ui.tsx ACRONYMS still maps pct → %")
+check("humanizeKey keeps data codes as codes (HXTL205827, CAM, LC, BG, NBFC, SME) instead of sentence-casing them",
+      "w.length <= 8) return w;" not in ui and 'cam: "CAM"' in acr and 'lc: "LC"' in acr and 'nbfc: "NBFC"' in acr
+      and 'sme: "SME"' in acr,
+      "the letters+digits code cap or the code acronyms are missing")
+check("a map keyed entirely by data codes shows its keys verbatim in ValueView (mapKeyLabel)",
+      "export function mapKeyLabel(" in ui and "const label = mapKeyLabel(entries.map(([k]) => k));" in ui
+      and '<span className="vv-k">{humanizeKey(k)}</span>' not in ui,
+      "VvObject still humanises 'AAA_AA' into 'Aaa aa'")
+check("formatScalar's ungrouped rule tests WHOLE key words (securedPortion / amountPaid group)",
+      "UNGROUPED_KEY = /(year|^fy" not in ui and "function ungroupedKey(" in ui and "keyTokens(String(key))" in ui,
+      "the substring regex (port / Id$) is still in formatScalar")
+sl_lists = [ts_list(sl_src, n) for n in ("CANONICAL_INPUT_LINES", "CANONICAL_DERIVED_LINES", "CANONICAL_CASH_FLOW_LINES")]
+java_lists = [java_list(chart_src, n) for n in ("INPUT_LINES", "DERIVED_LINES", "CASH_FLOW_LINES")]
+check("the money lines are EXACTLY helix-common CanonicalChart INPUT / DERIVED / CASH_FLOW lines",
+      all(j for j in java_lists) and sl_lists == java_lists,
+      f"statement-lines {sl_lists} vs CanonicalChart {java_lists}")
+check("a template line has NO money fallback: canonical → money, anything else → its plain number",
+      'return { text: plainNumber(n), unit: "none"' in sl_src and "if (isCanonicalLine(key)) {" in sl_src
+      and "function lineUnit(" not in sp_src and "return fmt.money(v, ccy);" not in sp_src
+      and "c.derived ? fmt.money(c.value, ccy)" not in dw_src and "lineFigure(c.taxonomyKey, c.value, ccy)" in dw_src
+      and "money(r.v, ccy)" not in or_src and "lineFigure(r.code, r.v, ccy)" in or_src,
+      "a screen still guesses a unit for a template line or prints it as money")
+std_rows = re.findall(r"^\s+([A-Z_]+): \{ label: \"[^\"]+\", unit: \"(fraction|multiple)\" \},", rf_src, re.M)
+std_keys = java_list(std_src, "KEYS")
+check("ONE explicit ratio table = StandardRatios.KEYS + the three growth trends; no suffix guess, no 'x' default",
+      std_keys is not None and [k for k, _ in std_rows] == std_keys + ["REVENUE_GROWTH", "EBITDA_GROWTH", "DEBT_GROWTH"]
+      and 'endsWith("_MARGIN")' not in rf_src and ': `${n.toFixed(2)}x`' not in rf_src
+      and 'if (unit === "multiple") return `${n.toFixed(2)}x`;' in rf_src and "return plainNumber(n);" in rf_src,
+      f"table {[k for k, _ in std_rows]} vs StandardRatios {std_keys}")
+check("the SAME ratio table drives Spreading, Deal Workspace, Commentary and Company Rating (C13)",
+      'from "./ratio-format"' in sp_src and "<RatioFigure code={k} v={v} />" in sp_src
+      and "fmt.num(v); }" not in sp_src and "<RatioFigure code={k} v={v} />" in dw_src
+      and "<RatioTable" in cs_src and "<RatioTable" in or_src,
+      "Spreading's ratio table still prints bare decimals (0.20) beside Workspace's 20.0%")
+check("the rollup: utilisationPct is already a percent (never ×100 again), latestVariance reads in pp",
+      '"utilisationPct", "utilisation"]' not in or_src and 'const PCT_POINTS = new Set(["utilisationPct"]);' in or_src
+      and " pp</span>" in or_src,
+      "obligor-rollup still treats utilisationPct as a fraction / latestVariance as a relative %")
+check("engine-trace rates foot (≤ 4 dp, exact title, premium in bps); facility types by code label or verbatim",
+      "maximumFractionDigits: 4" in et_src and "fmt.pct(n, 2)" not in et_src and "ratioBps(f.liquidityPremium)" in et_src
+      and "function CodeLabel(" in et_src and "useCodes(domain)" in et_src and "humanize(code)" not in et_src,
+      "a 4.5 bp premium still reads 0.04% / 'LC' still reads 'Lc'")
+check("no invented figure on the RAROC case or the Workspace capital card (DSCR 0, raw boolean, bare amounts)",
+      "{String(captured.assumedDscr)}</span>" not in rc_src and "Not stated" in rc_src
+      and "String(capital.dueDiligenceUpliftApplied)" not in dw_src and "explanationWithMoney(" in dw_src,
+      "'Assumed DSCR 0' / 'DD uplift applied false' / 'exposure of 800000000' still on screen")
+
 print("\n== 5. anti-vacuity: the corpus was really read ==")
 # Every assertion above is a substring test over FILES. If the dict were empty, or a page were
 # silently truncated, the `not in` checks in section 1 would all pass for the wrong reason.
@@ -1081,7 +1166,7 @@ check("no corrected chip is driven by a hard-coded literal instead of the run's 
 # removal makes it fail, that is the suite asking you to say out loud that coverage shrank.
 # Raised from 57 by the D7 round: 12 banned constants, 14 positive replacements and 11 AI-arm
 # (mirror) needles were added, plus 3 pages to the corpus.
-MIN_ASSERTIONS = 222   # display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
+MIN_ASSERTIONS = 233   # figure units +11 (section 4g) on 222; display fixes +11 (section 4f) on 211; §8A origination pages +11 (section 4e) on 200; §8A deal pages +16 (section 4d) on 184; 3b-risk +6 (2 banned, 4 required) and step 4 +7, both on 94; U6 +33 (4 banned,
                        # 28 required incl. the CPT helper, 1 Disbursement guard) on 127; §8A foundation
                        # +12 (section 4b: renderers, DataTable cell/basis, citations, payload/diff/bulk,
                        # lint, sweep, contract, GateButton) on 160; §8A config screens +12 (section 4c) on 172
