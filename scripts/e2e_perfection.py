@@ -18,7 +18,10 @@ Proves the Wave-2 perfection module end-to-end:
      limit-release need X-Actor (400), a CAD checker role (403 for compliance.officer) and a checker who
      made no item resolved — complied it, or raised the waiver that waived it (403, maker-checker, 8c);
      limits are released only under an APPROVED credit decision (409 NO_APPROVED_DECISION); a case
-     carrying a pre-fix FALLBACK key cannot complete (409); a deviation decision needs X-Actor (400).
+     carrying a pre-fix FALLBACK key cannot complete (409); a deviation decision needs X-Actor (400); a
+     REJECTION disposes only of a deviation still pending its level — a PENDING_L1 one rejects (200), a
+     REJECTED one cannot be rejected again and an L2-APPROVED waiver cannot be rejected afterwards (409,
+     the waiver stays APPROVED and its item WAIVED).
   8. The CAD checklist is resolved BY PRODUCT x SECURITY (CadService.resolveChecklist), in two
      dimensions whose documents UNION: the product list '<FT>:*' plus, for each security, '<FT>:<SEC>' >
      '*:<SEC>' > LEGACY. A TERM_LOAN x PROPERTY deal gets TERM_LOAN:PROPERTY (mortgage + title items),
@@ -521,6 +524,32 @@ check("an unsecured case does NOT complete with nothing complied -> 409 (the hum
 un_items = un["items"]
 for it in un_items[:-1]:
     call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-UNS"}, actor="cad.officer")
+
+
+def deviation_of(case_id, dev_id):
+    st, v = call("GET", f"/decision/api/cad/cases/{case_id}")
+    return next((d for d in ((v or {}).get("deviations") or []) if d.get("id") == dev_id), {}) if st == 200 else {}
+
+
+def item_of(case_id, item_id):
+    st, v = call("GET", f"/decision/api/cad/cases/{case_id}")
+    return next((i for i in ((v or {}).get("items") or []) if i.get("id") == item_id), {}) if st == 200 else {}
+
+
+# A REJECTION disposes only of a deviation still PENDING its level. A first waiver is rejected at L1 (allowed),
+# and the rejected deviation cannot be rejected again (409: the reject branch used to have no status guard).
+dv0 = must(*call("POST", f"/decision/api/cad/items/{un_items[-1]['id']}/deviation",
+                 {"type": "WAIVER", "reason": "first ask: board resolution to follow"}, actor="cad.ops"),
+           "raise a first waiver (cad.ops)")
+st, rj = call("POST", f"/decision/api/cad/deviations/{dv0['id']}/decision", {"approve": False, "comment": "no: L1"},
+              actor="cad.l1")
+check("a deviation still PENDING_L1 can be rejected (200 REJECTED)",
+      st == 200 and (rj or {}).get("status") == "REJECTED", f"{st} {rj}")
+st, rj2 = call("POST", f"/decision/api/cad/deviations/{dv0['id']}/decision",
+               {"approve": False, "comment": "second rejection"}, actor="cad.l2")
+check("a REJECTED deviation cannot be rejected again (409; its first rejection stands)",
+      st == 409 and deviation_of(un["cadCase"]["id"], dv0["id"]).get("decisionComment") == "no: L1",
+      f"{st} {rj2} {deviation_of(un['cadCase']['id'], dv0['id'])}")
 dv = must(*call("POST", f"/decision/api/cad/items/{un_items[-1]['id']}/deviation",
                 {"type": "WAIVER", "reason": "board resolution to follow"}, actor="cad.ops"), "raise a waiver (cad.ops)")
 must(*call("POST", f"/decision/api/cad/deviations/{dv['id']}/decision", {"approve": True, "comment": "L1"},
@@ -535,6 +564,15 @@ check("a deviation decision with NO X-Actor is 400 (no default 'cad.checker' pri
 st, r = call("POST", f"/decision/api/cad/cases/{un['cadCase']['id']}/complete", actor="lmo.user")
 check("...a CAD_OPS checker who made none of its items completes it",
       st == 200 and (r or {}).get("cadCase", {}).get("status") == "COMPLETED", f"{st} {r}")
+st, rj3 = call("POST", f"/decision/api/cad/deviations/{dv['id']}/decision",
+               {"approve": False, "comment": "late rejection"}, actor="cad.l1")
+check("an L2-APPROVED waiver cannot be rejected afterwards (409; the old reject branch accepted it)",
+      st == 409 and "APPROVED" in json.dumps(rj3 or {}), f"{st} {rj3}")
+check("...the waiver is still APPROVED and its checklist item still WAIVED",
+      deviation_of(un["cadCase"]["id"], dv["id"]).get("status") == "APPROVED"
+      and item_of(un["cadCase"]["id"], un_items[-1]["id"]).get("status") == "WAIVED",
+      f"{deviation_of(un['cadCase']['id'], dv['id']).get('status')} "
+      f"{item_of(un['cadCase']['id'], un_items[-1]['id']).get('status')}")
 
 print("-- 8d. A facility type with no record falls back to LEGACY, labelled --")
 ref_lg, name_lg = new_deal("LEG", "PROJECT_LOAN", "PROPERTY", 400_000_000)

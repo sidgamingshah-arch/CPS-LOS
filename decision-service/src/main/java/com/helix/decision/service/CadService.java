@@ -651,6 +651,9 @@ public class CadService {
         return saved;
     }
 
+    /** The deviation statuses still awaiting a decision at their level — the only ones a rejection may dispose of. */
+    static final java.util.Set<String> PENDING_DEVIATION_STATUSES = java.util.Set.of("PENDING_L1", "PENDING_L2");
+
     @Transactional
     public Deviation decideDeviation(Long devId, boolean approve, String comment, String actor) {
         requireNamedActor(actor, "decide a CAD deviation");
@@ -658,14 +661,25 @@ public class CadService {
         if (actor.equalsIgnoreCase(d.getRaisedBy())) {
             throw ApiException.forbiddenAutonomy("Approver cannot be the raiser (segregation of duties)");
         }
-        d.setDecisionComment(comment);
         if (!approve) {
+            // A rejection disposes of a deviation that is still PENDING its level (L1 or L2) — nothing else.
+            // There used to be no status guard here: an L2-APPROVED deviation (its item already WAIVED) could
+            // be "rejected" afterwards, leaving a REJECTED deviation beside a WAIVED item and re-closing its
+            // mirror; a REJECTED one could be rejected again, overwriting the first rejection's comment.
+            if (!PENDING_DEVIATION_STATUSES.contains(d.getStatus())) {
+                throw ApiException.conflict("CAD deviation #" + devId + " is " + d.getStatus() + " — only a deviation"
+                        + " still pending its level-1 or level-2 decision can be rejected"
+                        + ("APPROVED".equals(d.getStatus())
+                        ? " (it was approved at both levels and its checklist item is WAIVED)" : ""));
+            }
+            d.setDecisionComment(comment);
             d.setStatus("REJECTED");
             audit.human(actor, "CAD_DEVIATION_REJECTED", "CadDeviation", String.valueOf(devId), "Rejected", Map.of());
             Deviation rejected = deviations.save(d);
             closeDeviationMirror(rejected, actor);
             return rejected;
         }
+        d.setDecisionComment(comment);
         switch (d.getStatus()) {
             case "PENDING_L1" -> {
                 d.setApproverL1(actor);
