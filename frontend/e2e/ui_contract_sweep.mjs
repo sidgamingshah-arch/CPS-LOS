@@ -181,6 +181,14 @@ for (const k of wanted) if (!SCREEN[k]) { console.error(`unknown route ${k}`); p
 const routesFor = (navMode) => (wanted.length ? wanted
   : REG.filter((s) => s.nav && (navMode === "case" || s.group !== ST.CASE_GROUP)).map((s) => s.key));
 const ROUTES = routesFor(NAVS.includes("case") ? "case" : "modules");
+/**
+ * C7's only exemptions: stateless read POSTs a PAGE issues on load in BOTH navigation modes (they persist
+ * nothing and exist before the case navigator) — each named with the page that sends it. The frame, the
+ * hubs and the next action send none (lint nba-no-write).
+ */
+const PAGE_READ_POSTS = [
+  { re: /\/config\/api\/models\/validate(\?|$)/, page: "Model Builder's live validation of the draft model (persists nothing)" },
+];
 const STAGE_STATUSES = new Set(["DONE", "IN_PROGRESS", "BLOCKED", "NOT_STARTED", "CLOSED", "NOT_APPLICABLE", "NOT_STATED", "LOADING"]);
 /** Endpoints only the case state reads (not the DealContextBar's case header), for M2 on book / config / record screens. */
 const CASE_ONLY = (ref) => [`/applications/${ref}/structure`, `/decisions/${ref}/credit-proposal/versions`, `/commentary/applications/${ref}`,
@@ -634,8 +642,11 @@ for (const width of WIDTHS) {
       add("F8 errors-shell", "foundation", shellErr.length === 0, show(shellErr));
       add("P3 errors", "page", pageErr.length === 0, show(pageErr));
       if (navMode === "case") {
-        const w = writes.slice(writesBefore);
-        add("C7 no-writes", "foundation", w.length === 0, w.map((x) => `${x.m} ${x.u}`).join(" | ").slice(0, 300));
+        const all7 = writes.slice(writesBefore);
+        const w = all7.filter((x) => !PAGE_READ_POSTS.some((p) => p.re.test(x.u)));
+        const exempt = all7.length - w.length;
+        add("C7 no-writes", "foundation", w.length === 0,
+          (w.map((x) => `${x.m} ${x.u}`).join(" | ") + (exempt ? ` (${exempt} page read-POST(s) exempt: ${[...new Set(all7.filter((x) => !w.includes(x)).map((x) => x.u.split("?")[0]))].join(", ")})` : "")).slice(0, 300));
       }
       results.push({ route: key, width, nav: navMode, checks });
       const failed = checks.filter((c) => !c.pass);
