@@ -1,0 +1,602 @@
+package com.helix.decision.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
+import com.helix.decision.client.CaseReadClient;
+import com.helix.decision.client.CaseReadClient.Read;
+import com.helix.decision.client.CaseReadClient.Upstream;
+import com.helix.decision.dto.CaseViewDtos.CaseSection;
+import com.helix.decision.dto.CaseViewDtos.CaseView;
+import com.helix.decision.entity.CadCase;
+import com.helix.decision.entity.Covenant;
+import com.helix.decision.entity.CreditDecision;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+
+import static com.helix.decision.dto.CaseViewDtos.NONE;
+import static com.helix.decision.dto.CaseViewDtos.NOT_STATED;
+import static com.helix.decision.dto.CaseViewDtos.OK;
+
+/**
+ * The case view ({@code GET /api/case/{ref}}): one read of the facts the case-led navigator's case state
+ * needs (docs/CASE-NAV-PLAN.md §5.2, §13), assembled from the EXISTING reads and nothing else.
+ *
+ * <p><b>A pure aggregation.</b> Every value is quoted from the endpoint its section names in
+ * {@code sources} — the upstream ones as the raw JSON they answered ({@link CaseReadClient}), this
+ * service's own as its entities serialised by the SAME {@link ObjectMapper} the controllers use, so a
+ * quoted figure is byte-identical to the endpoint's. The only arithmetic is counting the rows of a list
+ * the section quotes (and, for covenants, comparing two recorded instants exactly as the navigator's
+ * {@code covenant-sanction.tsx} does); each such fact states its basis. No figure is derived.</p>
+ *
+ * <p><b>Honest gaps.</b> Each section is independently fail-soft: a read that fails — an upstream down, a
+ * 5xx, a 404 from a read that never 404s for a known deal — makes THAT section {@code NOT_STATED} with the
+ * upstream's reason and no facts, never a 5xx for the whole view and never a {@code 0} / {@code false}. A
+ * fact no existing read carries (the structure lock) is listed in the section's {@code notStated}.</p>
+ *
+ * <p><b>Read-only.</b> No write, no audit event, no X-Actor. Deliberately NOT {@code @Transactional}: the
+ * one-connection SQLite pool must not be held across the upstream HTTP calls, so each local read takes and
+ * returns the connection on its own.</p>
+ */
+@Service
+public class CaseViewService {
+
+    private static final Logger log = LoggerFactory.getLogger(CaseViewService.class);
+
+    private static final Set<String> APPROVING = Set.of("APPROVE", "CONDITIONAL_APPROVE");
+    private static final Set<String> CAD_COMPLETED = Set.of("COMPLETED", "LIMIT_RELEASED");
+    private static final Set<String> CHECKLIST_RESOLVED = Set.of("COMPLIED", "WAIVED");
+    private static final Set<String> DEVIATION_PENDING = Set.of("PENDING_L1", "PENDING_L2");
+    /** MerService.ACTIVE: an MER item not yet CLEARED or WAIVED. */
+    private static final Set<String> MER_OPEN = Set.of("OPEN", "SUBMITTED", "OVERDUE", "ESCALATED");
+    /** WorkItemService.OPEN_STATES: the inbox statuses. */
+    private static final Set<String> TASK_OPEN = Set.of("OPEN", "ASSIGNED");
+
+    private final CaseReadClient upstream;
+    private final DecisionService decisions;
+    private final CadService cad;
+    private final DisbursementService disbursements;
+    private final CovenantService covenants;
+    private final MerService mer;
+    private final ObjectMapper json;
+
+    public CaseViewService(CaseReadClient upstream, DecisionService decisions, CadService cad,
+                           DisbursementService disbursements, CovenantService covenants, MerService mer,
+                           ObjectMapper json) {
+        this.upstream = upstream;
+        this.decisions = decisions;
+        this.cad = cad;
+        this.disbursements = disbursements;
+        this.covenants = covenants;
+        this.mer = mer;
+        this.json = json;
+    }
+
+    public CaseView view(String reference) {
+        String ref = reference == null ? "" : reference.trim();
+        if (ref.isEmpty()) {
+            throw ApiException.badRequest("An application reference is required");
+        }
+        String asOf = Instant.now().toString();
+        String r = UriUtils.encodePathSegment(ref, StandardCharsets.UTF_8);
+
+        CaseSection deal = section("deal", () -> deal(ref, r));
+        CaseSection proposal = section("proposal", () -> proposal(ref, r));
+        CaseSection spread = section("spread", () -> spread(ref, r));
+        Read riskRead = upstream.get(Upstream.RISK, "/api/risk/{ref}", ref);
+        CaseSection rating = section("rating", () -> rating(riskRead, r));
+        CaseSection pricing = section("pricing", () -> pricing(riskRead, r));
+        // The decision history is read ONCE and serves the decision section and the covenant comparison.
+        DecisionFacts dec = decisionFacts(ref);
+        CaseSection decision = section("decision", () -> decision(dec, r));
+        CaseSection cadSection = section("cad", () -> cad(ref, r));
+        CaseSection limits = section("limits", () -> limits(ref, r));
+        CaseSection disbursement = section("disbursement", () -> disbursement(ref, r));
+        CaseSection covenantSection = section("covenants", () -> covenants(ref, r, dec));
+        CaseSection merSection = section("mer", () -> mer(ref, r));
+        CaseSection workItems = section("workItems", () -> workItems(ref, r));
+
+        Map<String, CaseSection> all = new LinkedHashMap<>();
+        all.put("deal", deal);
+        all.put("proposal", proposal);
+        all.put("spread", spread);
+        all.put("rating", rating);
+        all.put("pricing", pricing);
+        all.put("decision", decision);
+        all.put("cad", cadSection);
+        all.put("limits", limits);
+        all.put("disbursement", disbursement);
+        all.put("covenants", covenantSection);
+        all.put("mer", merSection);
+        all.put("workItems", workItems);
+        List<String> notStatedSections = all.entrySet().stream()
+                .filter(e -> NOT_STATED.equals(e.getValue().state())).map(Map.Entry::getKey).toList();
+
+        return new CaseView(ref, asOf, true,
+                "A pure aggregation of existing reads: every fact is quoted from the read named in its section's "
+                        + "sources (re-reading it returns the same value); a count is the number of rows of a list "
+                        + "that read returned; nothing is computed and nothing is written. A read that failed makes "
+                        + "its section NOT_STATED with the reason — never 0 / false.",
+                deal, proposal, spread, rating, pricing, decision, cadSection, limits, disbursement,
+                covenantSection, merSection, workItems, notStatedSections);
+    }
+
+    // ------------------------------------------------------------------------------------------ sections
+
+    /** GET /origination/api/applications/{ref}: the deal's stored status, requested amount and currency. */
+    private CaseSection deal(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r);
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}", ref);
+        if (!read.ok()) {
+            return gap(src, read, "the application read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "reference", "status", "requestedAmount",
+                "currency", "facilityType", "tenorMonths", "counterpartyRef", "counterpartyName", "jurisdiction",
+                "segment", "spreadConfirmed", "createdAt", "updatedAt");
+        // No existing read states the lock: origination enforces it at WRITE time (409 STRUCTURE_LOCKED /
+        // FINANCIALS_LOCKED) from this deal's decision history. Re-deriving its rule here would be a second
+        // owner of that state, so the fact is stated as a gap — the decision section carries the history.
+        facts.put("structureLock", null);
+        notStated.add("structureLock: origination-service exposes no structure-lock read; it enforces "
+                + "STRUCTURE_LOCKED / FINANCIALS_LOCKED (409) at write time from this deal's decision history "
+                + "(the decision section quotes that history)");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /origination/api/applications/{ref}/envelope: the proposed main-line total and its basis. */
+    private CaseSection proposal(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/envelope");
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/envelope", ref);
+        if (!read.ok()) {
+            return gap(src, read, "the deal envelope read");
+        }
+        JsonNode env = read.body();
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(env, notStated, "", "totalProposedAmount", "totalProposedBasis",
+                "totalProposedReason", "currency", "proposedByCurrency", "tenorMonths");
+        JsonNode fac = env.get("facilities");
+        if (fac != null && fac.isArray()) {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (JsonNode f : fac) {
+                rows.add(quote(f, notStated, "facilities[].", "reference", "ordinal", "primary", "facilityType",
+                        "amount", "currency"));
+            }
+            facts.put("mainLineFacilityCount", fac.size());
+            facts.put("mainLineFacilityCountBasis", "rows of the envelope's facilities list (sublimits sit inside "
+                    + "their parent facility and are not counted)");
+            facts.put("facilities", rows);
+        } else {
+            facts.put("mainLineFacilityCount", null);
+            facts.put("facilities", null);
+            notStated.add("facilities: the envelope read returned no facilities list");
+        }
+        return new CaseSection(OK, List.of(src), null, facts, dedupe(notStated));
+    }
+
+    /** GET /origination/api/applications/{ref}/spread/versions: the latest spread version and its confirmation. */
+    private CaseSection spread(String ref, String r) {
+        String src = src(Upstream.ORIGINATION, "/api/applications/" + r + "/spread/versions");
+        Read read = upstream.get(Upstream.ORIGINATION, "/api/applications/{ref}/spread/versions", ref);
+        if (!read.ok()) {
+            return gap(src, read, "the spread version read");
+        }
+        JsonNode rows = read.body();
+        if (!rows.isArray()) {
+            return notStated(src, "origination-service answered the spread version read with something other "
+                    + "than a list");
+        }
+        if (rows.isEmpty()) {
+            return new CaseSection(NONE, List.of(src), "No spread version recorded for " + ref, null, List.of());
+        }
+        JsonNode latest = null;
+        for (JsonNode v : rows) {
+            if (latest == null || v.path("versionNo").asLong(Long.MIN_VALUE) >= latest.path("versionNo").asLong(Long.MIN_VALUE)) {
+                latest = v;
+            }
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(latest, notStated, "", "versionNo", "createdBy", "createdAt", "source",
+                "confirmed", "confirmedBy", "confirmedAt", "note");
+        facts.put("versionCount", rows.size());
+        facts.put("basis", "the version with the highest versionNo in the spread version timeline");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /risk/api/risk/{ref} → rating: the latest rating row, its confirmation and its calibration pins. */
+    private CaseSection rating(Read read, String r) {
+        String src = src(Upstream.RISK, "/api/risk/" + r);
+        if (!read.ok()) {
+            return gap(src, read, "the risk summary read");
+        }
+        JsonNode rating = read.body().get("rating");
+        if (rating == null || rating.isNull()) {
+            return new CaseSection(NONE, List.of(src), "No rating computed (the risk summary's rating is null)",
+                    null, List.of());
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(rating, notStated, "", "id", "finalGrade", "modelGrade", "pd", "lgd",
+                "overridden", "escalated", "confirmed", "confirmedBy", "confirmedAt", "approvalRequired",
+                "requiredAuthority", "approvalStatus", "createdAt");
+        facts.put("pins", quote(rating, notStated, "pins.", "pdPackId", "pdPackCode", "pdPackVersion", "lgdPackCode",
+                "lgdPackVersion", "scorecardPackCode", "scorecardPackVersion", "modelKey", "modelVersion",
+                "calibrationSource", "calibrationRef", "pinBasis"));
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /risk/api/risk/{ref} → pricing: the pricing of record, quoted (the figures are risk-service's). */
+    private CaseSection pricing(Read read, String r) {
+        String src = src(Upstream.RISK, "/api/risk/" + r);
+        if (!read.ok()) {
+            return gap(src, read, "the risk summary read");
+        }
+        JsonNode pricing = read.body().get("pricing");
+        if (pricing == null || pricing.isNull()) {
+            return new CaseSection(NONE, List.of(src), "No pricing of record (the risk summary's pricing is null)",
+                    null, List.of());
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(pricing, notStated, "", "id", "recommendedRate", "raroc", "hurdleRaroc",
+                "belowHurdle", "createdAt");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** The decision reads, taken once: latest ({@code GET /api/decisions/{ref}}) and the whole history. */
+    private record DecisionFacts(CreditDecision latest, List<CreditDecision> history, String noneReason,
+                                 String failure) {
+    }
+
+    private DecisionFacts decisionFacts(String ref) {
+        try {
+            List<CreditDecision> history = decisions.history(ref);
+            CreditDecision latest;
+            try {
+                latest = decisions.latest(ref);
+            } catch (ApiException e) {
+                if (e.getStatus() == HttpStatus.NOT_FOUND) {
+                    return new DecisionFacts(null, history, e.getMessage(), null);
+                }
+                throw e;
+            }
+            return new DecisionFacts(latest, history, null, null);
+        } catch (RuntimeException e) {
+            log.warn("case view: decision read failed for {} ({})", ref, e.toString());
+            return new DecisionFacts(null, null, null, UpstreamErrors.reason("decision-service", e));
+        }
+    }
+
+    /**
+     * GET /decision/api/decisions/{ref} (+ /history): the latest decision's routing and outcome, and the
+     * approving decision of record — the most recently DECIDED APPROVE / CONDITIONAL_APPROVE row by decidedAt
+     * (rating-grades.tsx sanctionOf), which a later re-route or REFER does not lift.
+     */
+    private CaseSection decision(DecisionFacts d, String r) {
+        List<String> sources = List.of(local("/api/decisions/" + r), local("/api/decisions/" + r + "/history"));
+        if (d.failure() != null) {
+            return new CaseSection(NOT_STATED, sources, "decision read failed: " + d.failure(), null, List.of());
+        }
+        if (d.latest() == null) {
+            return new CaseSection(NONE, sources, d.noneReason(), null, List.of());
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = new LinkedHashMap<>();
+        JsonNode latest = json.valueToTree(d.latest());
+        Map<String, Object> l = quote(latest, notStated, "latest.", "id", "status", "outcome", "requiredAuthority",
+                "decisionMode", "committeeMode", "quorumRequired", "committeeLabel", "approvalGateStageKey",
+                "routedBy", "routedExposure", "amount", "currency", "finalGrade", "decidedBy", "deciderRole",
+                "decidedAt", "doaPackCode", "doaPackVersion", "ruleApplied", "createdAt");
+        JsonNode basis = latest.get("routingBasis");
+        if (basis == null || basis.isNull()) {
+            l.put("routingBasis", null);
+            notStated.add("latest.routingBasis: not recorded — routed before V99.1 (LEGACY_SINGLE_SIGNATORY)");
+        } else {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            for (String k : List.of("basis", "routedOn", "currency", "matrixCurrency", "dealCurrency",
+                    "requestedAmount", "facilityCount", "fxSource", "dealExposure", "routedExposure")) {
+                if (basis.has(k)) {
+                    summary.put(k, basis.get(k));
+                }
+            }
+            l.put("routingBasis", summary);
+        }
+        facts.put("latest", l);
+        facts.put("historyCount", d.history().size());
+
+        CreditDecision sanction = d.history().stream()
+                .filter(c -> "DECIDED".equals(c.getStatus()) && c.getOutcome() != null
+                        && APPROVING.contains(c.getOutcome().toUpperCase(Locale.ROOT)) && c.getDecidedAt() != null)
+                .max(Comparator.comparing(CreditDecision::getDecidedAt))
+                .orElse(null);
+        facts.put("approvingOfRecord", sanction == null ? null
+                : quote(json.valueToTree(sanction), notStated, "approvingOfRecord.", "id", "status", "outcome",
+                "requiredAuthority", "decisionMode", "finalGrade", "routedExposure", "currency", "decidedBy",
+                "decidedAt"));
+        facts.put("approvingOfRecordBasis", "the most recently decided (decidedAt) DECIDED APPROVE / "
+                + "CONDITIONAL_APPROVE row of the decision history; a later re-route or REFER does not lift it");
+        return new CaseSection(OK, sources, null, facts, dedupe(notStated));
+    }
+
+    /** GET /decision/api/cad/cases?applicationRef={ref} (+ /cases/{id} for the latest case's checklist). */
+    private CaseSection cad(String ref, String r) {
+        List<CadCase> cases = cad.inbox(null, ref);
+        String listSrc = local("/api/cad/cases?applicationRef=" + r);
+        Map<String, Object> facts = new LinkedHashMap<>();
+        List<String> notStated = new ArrayList<>();
+        facts.put("total", cases.size());
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (CadCase c : cases) {
+            rows.add(quote(json.valueToTree(c), notStated, "cases[].", "id", "status", "cpType", "checklistKey",
+                    "createdBy", "createdAt", "updatedAt"));
+        }
+        facts.put("cases", rows);
+        if (cases.isEmpty()) {
+            facts.put("latest", null);
+            return new CaseSection(OK, List.of(listSrc), null, facts, notStated);
+        }
+        CadCase latest = cases.stream().max(Comparator.comparing(CadCase::getId)).orElseThrow();
+        String viewSrc = local("/api/cad/cases/" + latest.getId());
+        JsonNode view = json.valueToTree(cad.view(latest.getId()));
+        JsonNode c = view.get("cadCase");
+        Map<String, Object> l = quote(c, notStated, "latest.", "id", "status", "checklistKey", "createdBy",
+                "createdAt", "updatedAt");
+        String status = c.path("status").isTextual() ? c.get("status").asText() : null;
+        l.put("completed", status == null ? null : CAD_COMPLETED.contains(status));
+        l.put("limitReleased", status == null ? null : "LIMIT_RELEASED".equals(status));
+        l.put("completedBasis", "status COMPLETED or LIMIT_RELEASED (limitReleased: LIMIT_RELEASED)");
+        int itemCount = 0;
+        int mandatory = 0;
+        int mandatoryResolved = 0;
+        for (JsonNode i : view.path("items")) {
+            itemCount++;
+            if (i.path("mandatory").asBoolean(false)) {
+                mandatory++;
+                if (CHECKLIST_RESOLVED.contains(i.path("status").asText(""))) {
+                    mandatoryResolved++;
+                }
+            }
+        }
+        int pendingDeviations = 0;
+        for (JsonNode dv : view.path("deviations")) {
+            if (DEVIATION_PENDING.contains(dv.path("status").asText(""))) {
+                pendingDeviations++;
+            }
+        }
+        l.put("itemCount", itemCount);
+        l.put("mandatoryTotal", mandatory);
+        l.put("mandatoryResolved", mandatoryResolved);
+        l.put("pendingDeviations", pendingDeviations);
+        l.put("checklistBasis", "rows of the case view's items (resolved = COMPLIED or WAIVED) and deviations "
+                + "(pending = PENDING_L1 or PENDING_L2)");
+        facts.put("latest", l);
+        return new CaseSection(OK, List.of(listSrc, viewSrc), null, facts, dedupe(notStated));
+    }
+
+    /** GET /limits/api/limits/by-application/{ref}/release-status: the limit tree's release posture. */
+    private CaseSection limits(String ref, String r) {
+        String src = src(Upstream.LIMITS, "/api/limits/by-application/" + r + "/release-status");
+        Read read = upstream.get(Upstream.LIMITS, "/api/limits/by-application/{ref}/release-status", ref);
+        if (!read.ok()) {
+            // The read answers an empty tree as 200 totalNodes 0 — a 404 here is a gap, not "no tree".
+            return gap(src, read, "the limit release-status read");
+        }
+        List<String> notStated = new ArrayList<>();
+        Map<String, Object> facts = quote(read.body(), notStated, "", "totalNodes", "releaseRequiredNodes",
+                "awaitingRelease", "released", "byStatus", "releasedBy", "releasedAt");
+        return new CaseSection(OK, List.of(src), null, facts, notStated);
+    }
+
+    /** GET /decision/api/disbursement/{ref}: drawdowns by status, and the latest. */
+    private CaseSection disbursement(String ref, String r) {
+        JsonNode rows = json.valueToTree(disbursements.historyFor(ref));
+        Map<String, Object> facts = new LinkedHashMap<>();
+        List<String> notStated = new ArrayList<>();
+        facts.put("total", rows.size());
+        facts.put("byStatus", countBy(rows, "status"));
+        // historyFor answers newest first (id descending).
+        facts.put("latest", rows.isEmpty() ? null : quote(rows.get(0), notStated, "latest.", "id", "facilityRef",
+                "drawdownNo", "status", "amount", "currency", "requestedBy", "requestedAt", "releasedAt"));
+        return new CaseSection(OK, List.of(local("/api/disbursement/" + r)), null, facts, notStated);
+    }
+
+    /**
+     * GET /decision/api/decisions/{ref}/covenants: how many, how many active, and which were added / changed
+     * after the approving decision of record (covenant-sanction.tsx: createdAt / updatedAt later than its
+     * decidedAt; a covenant added after it is not also counted as changed).
+     */
+    private CaseSection covenants(String ref, String r, DecisionFacts d) {
+        List<Covenant> list = covenants.list(ref);
+        List<String> sources = new ArrayList<>(List.of(local("/api/decisions/" + r + "/covenants")));
+        Map<String, Object> facts = new LinkedHashMap<>();
+        List<String> notStated = new ArrayList<>();
+        facts.put("total", list.size());
+        facts.put("active", list.stream().filter(Covenant::isActive).count());
+        CreditDecision sanction = d.history() == null ? null : d.history().stream()
+                .filter(c -> "DECIDED".equals(c.getStatus()) && c.getOutcome() != null
+                        && APPROVING.contains(c.getOutcome().toUpperCase(Locale.ROOT)) && c.getDecidedAt() != null)
+                .max(Comparator.comparing(CreditDecision::getDecidedAt))
+                .orElse(null);
+        if (d.failure() != null) {
+            facts.put("addedAfterSanction", null);
+            facts.put("changedAfterSanction", null);
+            notStated.add("addedAfterSanction / changedAfterSanction: the decision history could not be read ("
+                    + d.failure() + ")");
+        } else if (sanction == null) {
+            facts.put("addedAfterSanction", null);
+            facts.put("changedAfterSanction", null);
+            notStated.add("addedAfterSanction / changedAfterSanction: no approving decision of record — nothing "
+                    + "was sanctioned for a covenant to be added or changed after");
+        } else {
+            sources.add(local("/api/decisions/" + r + "/history"));
+            Instant decided = sanction.getDecidedAt();
+            List<Long> added = new ArrayList<>();
+            List<Long> changed = new ArrayList<>();
+            int undated = 0;
+            for (Covenant c : list) {
+                if (c.getCreatedAt() == null) {
+                    undated++;
+                    continue;
+                }
+                if (c.getCreatedAt().isAfter(decided)) {
+                    added.add(c.getId());
+                } else if (c.getUpdatedAt() != null && c.getUpdatedAt().isAfter(decided)) {
+                    changed.add(c.getId());
+                }
+            }
+            facts.put("sanctionDecisionId", sanction.getId());
+            facts.put("sanctionDecidedAt", json.valueToTree(sanction).get("decidedAt"));
+            facts.put("addedAfterSanction", added);
+            facts.put("changedAfterSanction", changed);
+            if (undated > 0) {
+                notStated.add("addedAfterSanction: " + undated + " covenant(s) carry no createdAt and cannot be dated");
+            }
+        }
+        facts.put("afterSanctionBasis", "covenant ids whose createdAt (added) / updatedAt (changed, not added) is "
+                + "later than the approving decision of record's decidedAt");
+        return new CaseSection(OK, sources, null, facts, notStated);
+    }
+
+    /** GET /decision/api/mer/summary?reference={ref} (quoted whole) + GET /decision/api/mer/{ref} (open items). */
+    private CaseSection mer(String ref, String r) {
+        JsonNode summary = json.valueToTree(mer.summary(ref));
+        JsonNode items = json.valueToTree(mer.list(ref));
+        Map<String, Object> facts = new LinkedHashMap<>();
+        List<String> notStated = new ArrayList<>();
+        facts.put("summary", summary);
+        List<Map<String, Object>> open = new ArrayList<>();
+        for (JsonNode m : items) {
+            if (MER_OPEN.contains(m.path("status").asText(""))) {
+                open.add(quote(m, notStated, "openItems[].", "id", "itemType", "category", "description",
+                        "criticality", "owner", "dueDate", "status"));
+            }
+        }
+        facts.put("openCount", open.size());
+        facts.put("openItems", open);
+        facts.put("openBasis", "items whose status is OPEN, SUBMITTED, OVERDUE or ESCALATED (not CLEARED / WAIVED)");
+        return new CaseSection(OK, List.of(local("/api/mer/summary?reference=" + r), local("/api/mer/" + r)),
+                null, facts, dedupe(notStated));
+    }
+
+    /** GET /workflow/api/tasks/subject?ref={ref}: the open WorkItems on the deal, with owner and due date. */
+    private CaseSection workItems(String ref, String r) {
+        String src = src(Upstream.WORKFLOW, "/api/tasks/subject?ref=" + r);
+        Read read = upstream.get(Upstream.WORKFLOW, "/api/tasks/subject?ref={ref}", ref);
+        if (!read.ok()) {
+            return gap(src, read, "the work-item subject read");
+        }
+        JsonNode rows = read.body();
+        if (!rows.isArray()) {
+            return notStated(src, "workflow-service answered the subject read with something other than a list");
+        }
+        List<String> notStated = new ArrayList<>();
+        List<Map<String, Object>> open = new ArrayList<>();
+        for (JsonNode t : rows) {
+            if (!TASK_OPEN.contains(t.path("status").asText(""))) {
+                continue;
+            }
+            Map<String, Object> row = quote(t, notStated, "openItems[].", "taskRef", "subjectType", "taskType",
+                    "queueKey", "assignee", "status", "priority", "dueAt", "slaHours", "slaBreached", "reworkCycle",
+                    "createdBy", "createdAt");
+            JsonNode payload = t.path("payload");
+            String key = payload.hasNonNull("requiredAuthority") ? "requiredAuthority"
+                    : payload.hasNonNull("authority") ? "authority" : null;
+            row.put("ownerRole", key == null ? null : payload.get(key));
+            row.put("ownerRoleKey", key == null ? null : "payload." + key);
+            open.add(row);
+        }
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("total", rows.size());
+        facts.put("openCount", open.size());
+        facts.put("openItems", open);
+        facts.put("openBasis", "items whose status is OPEN or ASSIGNED (the inbox statuses)");
+        notStated.add("openItems[].ownerRole: stated only where the item's payload names requiredAuthority "
+                + "(decision / rating items) or authority (pricing-exception items); otherwise null — the queueKey "
+                + "is the owning pool");
+        notStated.add("openItems[].businessDaySla / escalationOwner: no server field carries them");
+        return new CaseSection(OK, List.of(src), null, facts, dedupe(notStated));
+    }
+
+    // ------------------------------------------------------------------------------------------ helpers
+
+    /** Runs one section; any failure of a LOCAL read becomes that section's NOT_STATED, never the view's 5xx. */
+    private CaseSection section(String name, Supplier<CaseSection> build) {
+        try {
+            return build.get();
+        } catch (RuntimeException e) {
+            log.warn("case view: section {} not stated ({})", name, e.toString());
+            return new CaseSection(NOT_STATED, List.of(), name + " read failed: "
+                    + UpstreamErrors.reason("decision-service", e), null, List.of());
+        }
+    }
+
+    /**
+     * A failed upstream read as a NOT_STATED section. A 404 is stated as such — for every read here a known
+     * deal answers 200 (an empty list, a null record, a zero-node tree), so a 404 means the upstream does not
+     * know the deal, which is a gap, not "none yet".
+     */
+    private static CaseSection gap(String src, Read read, String what) {
+        String why = read.notFound()
+                ? what + " answered 404 (" + read.reason() + ")"
+                : what + " failed: " + read.reason();
+        return new CaseSection(NOT_STATED, List.of(src), why, null, List.of());
+    }
+
+    private static CaseSection notStated(String src, String why) {
+        return new CaseSection(NOT_STATED, List.of(src), why, null, List.of());
+    }
+
+    /**
+     * Copies each named field of {@code node} VERBATIM (the JSON value the read returned, a stated null
+     * included). A field the node does not carry is null here and listed in {@code notStated} — an absent
+     * value is never defaulted.
+     */
+    private static Map<String, Object> quote(JsonNode node, List<String> notStated, String prefix, String... fields) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String f : fields) {
+            if (node != null && node.has(f)) {
+                out.put(f, node.get(f));
+            } else {
+                out.put(f, null);
+                notStated.add(prefix + f + ": not returned by the source read");
+            }
+        }
+        return out;
+    }
+
+    /** Rows of a JSON list counted by one field's value (a row without the field counts under "NOT_STATED"). */
+    private static Map<String, Integer> countBy(JsonNode rows, String field) {
+        Map<String, Integer> out = new TreeMap<>();
+        for (JsonNode n : rows) {
+            JsonNode v = n.get(field);
+            out.merge(v == null || v.isNull() ? NOT_STATED : v.asText(), 1, Integer::sum);
+        }
+        return out;
+    }
+
+    private static List<String> dedupe(List<String> notStated) {
+        return notStated.stream().distinct().toList();
+    }
+
+    private static String src(Upstream u, String path) {
+        return "GET " + CaseReadClient.gatewayPrefix(u) + path;
+    }
+
+    private static String local(String path) {
+        return "GET /decision" + path;
+    }
+}
