@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""
+Queue truth — a queue row closes when the domain act happens (queue-closes-on-domain-act).
+
+THE LIVE DEFECT. For credit.officer 81 items were open, 49 of them CREDIT_DECISION_APPROVAL rows for deals
+already DECIDED. decision-service closed its approval.queue mirror by dedupe key AS THE DECIDER; approval.queue
+is ROUND_ROBIN, so the row was usually assigned to somebody else; workflow-service (rightly) refused a person
+completing another person's task with 403; TaskClient swallowed the 403. The row stayed ASSIGNED for ever.
+The same for CAD_DOCUMENTATION after LIMIT_RELEASED (the CAD checker is never the cad.queue maker), for the
+engine's STAGE_* rows of a decided deal, and for mirrors nothing closed at all (CAD deviations, rejected /
+CAD-authorised / withdrawn notings, decided concessions).
+
+THE FIX. A domain service closes ITS OWN mirror on workflow-service's system-mirror path
+(POST /workflow/api/tasks/mirror/close) as its SERVICE principal (system.<service>), naming the human in
+onBehalfOf. This suite proves, every assertion failing on the old code unless marked as a preserved guard:
+
+  1. the system-mirror path admits ONLY a service principal: a HUMAN, an AI_AGENT and a blank actor are 403;
+     an identity with no row is 200 NO_TASK; onBehalfOf is mandatory;
+  2. a single-signatory decision decided by a NON-ASSIGNEE closes its CREDIT_DECISION_APPROVAL row
+     COMPLETED, completedBy system.decision-service, onBehalfOf the decider — while a person still gets 403
+     completing someone else's row on the normal path (preserved), a person gets 403 on the mirror path, and
+     another service cannot close this service's mirror (mirroredBy);
+     the rating's RATING_APPROVAL row is closed the same way by system.risk-service;
+  3. a committee decision closes its DEC row on behalf of the member whose vote closed the round, and
+     retires the engine's STAGE_INTAKE / STAGE_APPROVAL rows of that deal, leaving STAGE_DOCUMENTATION open;
+  4. CAD: a decided deviation closes its CAD_DEVIATION_APPROVAL row; CAD complete by a non-assignee checker
+     closes CAD_DOCUMENTATION and the STAGE_DOCUMENTATION row; limit release is an idempotent re-close;
+  5. notings: reject, CAD-authorise and withdraw (WITHDRAWN, not COMPLETED) close the NOTING_APPROVAL row;
+  6. a refusal is never silent: a row pre-squatted under a foreign mirroredBy is refused 403 and risk-service
+     stamps QUEUE_MIRROR_CLOSE_FAILED on its own trail — the rating confirm itself is unaffected;
+  7. reconcile closes rows whose domain act already happened (a stale rework row here, the live stale rows on
+     a shared book) and touches no decision record; afterwards no open approval-queue row of an approval-queue
+     member belongs to a DECIDED decision.
+"""
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+GW = "http://localhost:8080"
+PASS, FAIL = 0, 0
+SUF = str(int(time.time() * 1000))[-7:]
+DECISION_SVC = "system.decision-service"
+RISK_SVC = "system.risk-service"
+OPEN = ("OPEN", "ASSIGNED")
+MIRROR_PATH = "SYSTEM_MIRROR"
+
+
+def call(method, path, body=None, actor=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(GW + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if actor is not None:
+        req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, json.loads(txt) if txt else None
+        except Exception:
+            return e.code, txt
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  PASS  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def must(st, b, label, status=200):
+    if st != status:
+        print(f"  ERROR {label}: HTTP {st} {b}")
+        print(f"\n{PASS} passed, {FAIL + 1} failed")
+        sys.exit(1)
+    return b
+
+
+def canon(o):
+    return json.dumps(o, sort_keys=True)
+
+
+def q(s):
+    return urllib.parse.quote(str(s), safe="")
+
+
+def tasks_for(subject_type, ref):
+    st, t = call("GET", f"/workflow/api/tasks/subject?type={q(subject_type)}&ref={q(ref)}")
+    return t if st == 200 and isinstance(t, list) else []
+
+
+def task(tref):
+    st, t = call("GET", f"/workflow/api/tasks/{q(tref)}")
+    return t if st == 200 and isinstance(t, dict) else {}
+
+
+def timeline(tref):
+    st, t = call("GET", f"/workflow/api/tasks/{q(tref)}/timeline")
+    return t if st == 200 and isinstance(t, list) else []
+
+
+def subject_audit(svc, subject_type, subject_id):
+    st, ev = call("GET", f"/{svc}/api/audit/subject?type={q(subject_type)}&id={q(subject_id)}")
+    return ev if st == 200 and isinstance(ev, list) else []
+
+
+def pl(t):
+    return (t or {}).get("payload") or {}
+
+
+def mirror_closed(t, service, on_behalf, status="COMPLETED"):
+    p = pl(t)
+    return ((t or {}).get("status") == status and p.get("completedBy") == service
+            and p.get("onBehalfOf") == on_behalf and p.get("completionPath") == MIRROR_PATH)
+
+
+def brief(t):
+    return {k: (t or {}).get(k) for k in ("taskRef", "taskType", "status", "assignee", "dedupeKey")} | {
+        k: pl(t).get(k) for k in ("completedBy", "onBehalfOf", "domainAct", "completionPath", "mirroredBy")}
+
+
+def one(rows, task_type, dedupe=None):
+    return [t for t in rows if t.get("taskType") == task_type and (dedupe is None or t.get("dedupeKey") == dedupe)]
+
+
+def period(label, rev, cogs, opex, dep, intexp, tax, ta, ca, cash, cl, std, ltd, cpltd, nw, cfo):
+    def line(v):
+        return {"value": v, "sourceDocument": f"queue_truth_{SUF}.pdf", "sourcePage": "P12",
+                "coordinates": "tbl1", "confidence": 0.97}
+    return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {
+        "REVENUE": line(rev), "COGS": line(cogs), "OPERATING_EXPENSES": line(opex), "DEPRECIATION": line(dep),
+        "INTEREST_EXPENSE": line(intexp), "TAX": line(tax), "TOTAL_ASSETS": line(ta), "CURRENT_ASSETS": line(ca),
+        "CASH": line(cash), "CURRENT_LIABILITIES": line(cl), "SHORT_TERM_DEBT": line(std),
+        "LONG_TERM_DEBT": line(ltd), "CURRENT_PORTION_LTD": line(cpltd), "NET_WORTH": line(nw), "CFO": line(cfo)}}
+
+
+def new_deal(tag, amount):
+    """counterparty -> application -> spread -> confirm (the smoke's healthy financials)."""
+    st, cp = call("POST", "/counterparty/api/counterparties", {
+        "legalName": f"Queue Truth {tag} {SUF} Ltd", "legalForm": "PUBLIC_LTD",
+        "registrationNo": f"QT{tag}{SUF}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+        "sector": "MANUFACTURING", "country": "IN", "listedEntity": True, "regulatedFi": False, "pep": False,
+        "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
+    cp = must(st, cp, f"counterparty {tag}")
+    st, app = call("POST", "/origination/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": amount, "currency": "INR", "tenorMonths": 36, "purpose": f"Queue truth {tag}",
+        "collateralType": "PROPERTY", "collateralValue": amount * 1.5, "secured": True}, actor="rm.user")
+    app = must(st, app, f"application {tag}")
+    ref = app["reference"]
+    must(*call("POST", f"/origination/api/applications/{ref}/spread", {"periods": [
+        period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9, 0.15e9, 0.12e9, 6e9, 2.5e9, 0.6e9, 1.5e9, 0.5e9, 1.2e9,
+               0.2e9, 2.8e9, 0.7e9),
+        period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.18e9, 0.16e9, 0.10e9, 5.6e9, 2.3e9, 0.5e9, 1.45e9, 0.55e9,
+               1.25e9, 0.2e9, 2.5e9, 0.6e9)]}, actor="analyst.user")[:2], f"spread {tag}")
+    must(*call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")[:2],
+         f"spread confirm {tag}")
+    return cp, ref
+
+
+CONFIRMER = {"CREDIT_OFFICER": "credit.officer", "CREDIT_COMMITTEE": "credit.committee", "CRO": "cro"}
+
+
+def rate_and_confirm(ref, tag):
+    must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user")[:2], f"rate {tag}")
+    st, sa = call("GET", f"/risk/api/risk/{ref}/scoring-approval")
+    sa = must(st, sa, f"scoring approval {tag}")
+    who = CONFIRMER.get(str(sa.get("requiredAuthority")), "cro")
+    st, conf = call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor=who)
+    return who, sa, st, conf
+
+
+# ---- committee members (as e2e_smoke): distinct seeded holders of the routed rank, the router excluded ----
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
+_SEEDED_MEMBERS = ["cro", "credit.committee", "credit.officer.bot", "demo.user"]
+
+
+def committee_members(authority, exclude, quorum):
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    held = {}
+    if st == 200 and isinstance(recs, list):
+        held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+                for r in recs if r.get("status", "ACTIVE") == "ACTIVE"}
+    order = ["cro"] + (["credit.committee"] if authority == "CREDIT_COMMITTEE" else []) + _SEEDED_MEMBERS
+    out = []
+    for a in order:
+        if a in out or a.lower() in {str(x or "").lower() for x in exclude}:
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+print("== 1. The system-mirror path admits only a SERVICE principal ==")
+PROBE = {"subjectType": "CreditDecision", "subjectRef": f"QT-NONE-{SUF}", "taskType": "CREDIT_DECISION_APPROVAL",
+         "dedupeKey": f"DEC:qt{SUF}", "onBehalfOf": "credit.officer", "domainAct": "PROBE"}
+st, b = call("POST", "/workflow/api/tasks/mirror/close", PROBE, actor="credit.officer")
+check("a HUMAN principal on the system-mirror path is refused 403 (a person can never close a task through it)",
+      st == 403 and "HUMAN" in json.dumps(b), f"{st} {b}")
+st, b = call("POST", "/workflow/api/tasks/mirror/close", PROBE)
+check("a blank X-Actor on the system-mirror path is 403", st == 403, f"{st} {b}")
+AI_AGENT = f"ai.agent.queue{SUF}"
+st, rec = call("POST", "/config/api/masters/ACTOR_ROLE",
+               {"recordKey": AI_AGENT, "payload": {"displayName": f"Queue AI agent {SUF}", "roles": ["AI_AGENT"]}},
+               actor="config.admin")
+rec = must(st, rec, "submit the AI_AGENT ACTOR_ROLE record")
+must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")[:2],
+     "approve the AI_AGENT ACTOR_ROLE record")
+time.sleep(6)   # workflow-service's ActorDirectory cache TTL (5s default)
+st, b = call("POST", "/workflow/api/tasks/mirror/close", PROBE, actor=AI_AGENT)
+check("an AI_AGENT principal on the system-mirror path is 403", st == 403 and "AI_AGENT" in json.dumps(b),
+      f"{st} {b}")
+st, b = call("POST", "/workflow/api/tasks/mirror/close", PROBE, actor=DECISION_SVC)
+check("a SERVICE principal is admitted; an identity with no row is 200 NO_TASK and closes nothing",
+      st == 200 and isinstance(b, dict) and b.get("outcome") == "NO_TASK" and b.get("closed") == []
+      and b.get("completedBy") == DECISION_SVC and b.get("onBehalfOf") == "credit.officer", f"{st} {b}")
+st, b = call("POST", "/workflow/api/tasks/mirror/close", {**PROBE, "onBehalfOf": " "}, actor=DECISION_SVC)
+check("onBehalfOf (who performed the domain act) is mandatory (400)", st == 400, f"{st} {b}")
+st, b = call("POST", "/workflow/api/tasks/mirror/close", {**PROBE, "closeAs": "APPROVED"}, actor=DECISION_SVC)
+check("closeAs outside COMPLETED / WITHDRAWN is 400 (the mirror never approves anything)", st == 400, f"{st} {b}")
+
+
+print("== 2. Single-signatory decision decided by a NON-ASSIGNEE closes its approval row ==")
+cpA, refA = new_deal("A", 40_000_000)
+whoA, saA, st, confA = rate_and_confirm(refA, "A")
+check("deal A's rating confirmed by the authority the scoring policy requires (approval was required)",
+      st == 200 and (confA or {}).get("confirmed") is True and saA.get("approvalRequired") is True,
+      f"{st} {confA} {saA}")
+ratA = one(tasks_for("Rating", refA), "RATING_APPROVAL", f"RATING:{refA}")
+check("the RATING_APPROVAL row closed as system.risk-service on behalf of the confirmer",
+      len(ratA) == 1 and mirror_closed(ratA[0], RISK_SVC, whoA)
+      and pl(ratA[0]).get("domainAct") == "RATING_CONFIRMED"
+      and pl(ratA[0]).get("mirroredBy") == RISK_SVC, str([brief(t) for t in ratA]))
+
+st, decA = call("POST", f"/decision/api/decisions/{refA}/route", actor="credit.ops")
+decA = must(st, decA, "route deal A")
+check("deal A routes to an INDIVIDUAL tier (single signatory)",
+      decA.get("committeeMode") is False and decA.get("requiredAuthority") in ("RM_HEAD", "CREDIT_OFFICER"),
+      str({k: decA.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired")}))
+dkeyA = f"DEC:{decA['id']}"
+rowsA = one(tasks_for("CreditDecision", refA), "CREDIT_DECISION_APPROVAL", dkeyA)
+check("routing opened ONE approval-queue row, stamped mirroredBy system.decision-service",
+      len(rowsA) == 1 and rowsA[0].get("status") in OPEN and rowsA[0].get("queueKey") == "approval.queue"
+      and pl(rowsA[0]).get("mirroredBy") == DECISION_SVC, str([brief(t) for t in rowsA]))
+trefA = rowsA[0]["taskRef"]
+# Make the assignee deterministic and NOT the decider: the pool supervisor reassigns it to credit.committee.
+st, ass = call("POST", f"/workflow/api/tasks/{trefA}/assign",
+               {"assignee": "credit.committee", "reason": "queue-truth: the decider is not the assignee"}, actor="cro")
+check("the approval.queue supervisor reassigns the row to credit.committee (fixture)",
+      st == 200 and (ass or {}).get("assignee") == "credit.committee" and ass.get("status") == "ASSIGNED", f"{st} {ass}")
+# PRESERVED (passes on old and new code): a person still cannot complete another person's task.
+st, b = call("POST", f"/workflow/api/tasks/{trefA}/complete", {"note": "not mine"}, actor="credit.officer")
+check("PRESERVED: a human non-assignee completing the row by its TSK- ref is 403", st == 403, f"{st} {b}")
+st, b = call("POST", f"/workflow/api/tasks/{q(dkeyA)}/complete", {"note": "not mine"}, actor="credit.officer")
+check("PRESERVED: a human non-assignee completing it by its dedupe key is 403", st == 403, f"{st} {b}")
+CLOSE_A = {"subjectType": "CreditDecision", "subjectRef": refA, "taskType": "CREDIT_DECISION_APPROVAL",
+           "dedupeKey": dkeyA, "onBehalfOf": "credit.officer", "domainAct": "CREDIT_DECISION_DECIDED"}
+st, b = call("POST", "/workflow/api/tasks/mirror/close", CLOSE_A, actor="credit.officer")
+check("a human naming the row on the system-mirror path is 403", st == 403, f"{st} {b}")
+st, b = call("POST", "/workflow/api/tasks/mirror/close", CLOSE_A, actor=RISK_SVC)
+check("ANOTHER service cannot close decision-service's mirror (mirroredBy) — 403", st == 403, f"{st} {b}")
+check("…and neither refusal moved the row (still ASSIGNED to credit.committee)",
+      task(trefA).get("status") == "ASSIGNED" and task(trefA).get("assignee") == "credit.committee",
+      str(brief(task(trefA))))
+
+st, finA = call("POST", f"/decision/api/decisions/{refA}/decide",
+                {"outcome": "APPROVE", "role": decA.get("requiredAuthority"), "rationale": "Within delegation."},
+                actor="credit.officer")
+finA = must(st, finA, "decide deal A")
+check("credit.officer (NOT the assignee) decides deal A",
+      finA.get("status") == "DECIDED" and finA.get("decidedBy") == "credit.officer", str(finA))
+rowA = task(trefA)
+check("THE DEFECT: the CREDIT_DECISION_APPROVAL row is COMPLETED — completedBy system.decision-service, "
+      "onBehalfOf the decider (was: ASSIGNED for ever behind a swallowed 403)",
+      mirror_closed(rowA, DECISION_SVC, "credit.officer")
+      and pl(rowA).get("domainAct") == "CREDIT_DECISION_DECIDED", str(brief(rowA)))
+check("the row still names who it was assigned to — the closer is not dressed up as the assignee",
+      rowA.get("assignee") == "credit.committee", str(brief(rowA)))
+tlA = [e for e in timeline(trefA) if e.get("event") == "COMPLETED"]
+check("its timeline has ONE COMPLETED event, by the service principal, typed SYSTEM, naming the decider",
+      len(tlA) == 1 and tlA[0].get("actor") == DECISION_SVC and tlA[0].get("actorType") == "SYSTEM"
+      and "credit.officer" in (tlA[0].get("note") or ""), str(tlA))
+auA = [e for e in subject_audit("workflow", "WorkItem", trefA) if e.get("eventType") == "TASK_COMPLETED"]
+check("workflow's TASK_COMPLETED is SYSTEM and its detail records completedBy / onBehalfOf / prior assignee",
+      len(auA) == 1 and auA[0].get("actorType") == "SYSTEM"
+      and (auA[0].get("detail") or {}).get("completedBy") == DECISION_SVC
+      and (auA[0].get("detail") or {}).get("onBehalfOf") == "credit.officer"
+      and (auA[0].get("detail") or {}).get("priorAssignee") == "credit.committee"
+      and (auA[0].get("detail") or {}).get("completionPath") == MIRROR_PATH,
+      str([(e.get("actor"), e.get("actorType"), e.get("detail")) for e in auA]))
+check("decision-service recorded no mirror-close failure for this decision",
+      not [e for e in subject_audit("decision", "QueueMirror", dkeyA)
+           if e.get("eventType") == "QUEUE_MIRROR_CLOSE_FAILED"], "")
+st, inbox = call("GET", "/workflow/api/tasks/inbox?assignee=credit.committee", actor="credit.committee")
+check("the decided deal has left credit.committee's inbox",
+      st == 200 and not any(t.get("taskRef") == trefA for t in (inbox or [])), f"{st}")
+st, again = call("POST", "/workflow/api/tasks/mirror/close", CLOSE_A, actor=DECISION_SVC)
+check("a second close is idempotent: 200 ALREADY_CLOSED, nothing closed, one COMPLETED event",
+      st == 200 and (again or {}).get("outcome") == "ALREADY_CLOSED" and again.get("closed") == []
+      and len([e for e in timeline(trefA) if e.get("event") == "COMPLETED"]) == 1, f"{st} {again}")
+
+
+print("== 3. Committee decision closes its row and retires the deal's STAGE_* rows through APPROVAL ==")
+cpB, refB = new_deal("B", 400_000_000)
+whoB, saB, st, confB = rate_and_confirm(refB, "B")
+check("deal B's rating confirmed", st == 200 and (confB or {}).get("confirmed") is True, f"{st} {confB}")
+st, decB = call("POST", f"/decision/api/decisions/{refB}/route", actor="credit.ops")
+decB = must(st, decB, "route deal B")
+check("deal B routes to a committee-class authority (committee mode, quorum >= 2, gate on APPROVAL)",
+      decB.get("committeeMode") is True and decB.get("quorumRequired", 0) >= 2
+      and decB.get("approvalGateStageKey") == "APPROVAL",
+      str({k: decB.get(k) for k in ("requiredAuthority", "committeeMode", "quorumRequired", "approvalGateStageKey")}))
+dkeyB = f"DEC:{decB['id']}"
+rowsB = one(tasks_for("CreditDecision", refB), "CREDIT_DECISION_APPROVAL", dkeyB)
+check("routing opened ONE approval-queue row for the committee decision",
+      len(rowsB) == 1 and rowsB[0].get("status") in OPEN, str([brief(t) for t in rowsB]))
+trefB = rowsB[0]["taskRef"]
+st, ass = call("POST", f"/workflow/api/tasks/{trefB}/assign",
+               {"assignee": "credit.officer", "reason": "queue-truth: no voter is the assignee"}, actor="cro")
+check("the committee row is reassigned to credit.officer, who does not vote (fixture)",
+      st == 200 and (ass or {}).get("assignee") == "credit.officer", f"{st} {ass}")
+stagesB = tasks_for("WorkflowInstance", refB)
+approvalRows = [t for t in one(stagesB, "STAGE_APPROVAL") if t.get("status") in OPEN]
+intakeRows = [t for t in one(stagesB, "STAGE_INTAKE") if t.get("status") in OPEN]
+check("non-vacuity: convening the committee left open STAGE_APPROVAL and STAGE_INTAKE rows",
+      len(approvalRows) >= 1 and len(intakeRows) >= 1
+      and all(pl(t).get("source") == "WORKFLOW_STAGE_ENTRY" for t in approvalRows + intakeRows),
+      str([brief(t) for t in stagesB]))
+members = committee_members(decB.get("requiredAuthority"), ["credit.ops", "credit.officer"],
+                            decB.get("quorumRequired"))
+check("distinct eligible members resolved (router and assignee excluded)",
+      len(members) >= 2 and "credit.ops" not in members and "credit.officer" not in members, str(members))
+vote = {"outcome": "APPROVE", "role": decB.get("requiredAuthority"), "rationale": "Strong coverage."}
+finB, closer = None, None
+for m in members:
+    st, finB = call("POST", f"/decision/api/decisions/{refB}/decide", vote, actor=m)
+    if st != 200:
+        break
+    closer = m
+    if (finB or {}).get("status") == "DECIDED":
+        break
+check("the committee decides deal B (DECIDED by COMMITTEE)",
+      (finB or {}).get("status") == "DECIDED" and finB.get("decidedBy") == "COMMITTEE", f"{st} {finB}")
+rowB = task(trefB)
+check("the committee's approval row is COMPLETED as system.decision-service on behalf of the member whose "
+      "vote closed the round",
+      mirror_closed(rowB, DECISION_SVC, closer) and rowB.get("assignee") == "credit.officer", str(brief(rowB)))
+stagesB2 = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
+check("THE STAGE ROWS: every STAGE_APPROVAL / STAGE_INTAKE row open before the decision is now COMPLETED "
+      "by system.decision-service on behalf of the closing member (was: open beside a DECIDED decision)",
+      all(mirror_closed(stagesB2.get(t["taskRef"]), DECISION_SVC, closer) for t in approvalRows + intakeRows),
+      str([brief(stagesB2.get(t["taskRef"])) for t in approvalRows + intakeRows]))
+docRows = [t for t in stagesB2.values() if t.get("taskType") == "STAGE_DOCUMENTATION"]
+check("STAGE_DOCUMENTATION (documentation still owed) is minted by the engine and left OPEN by the decision",
+      len(docRows) >= 1 and all(t.get("status") in OPEN for t in docRows), str([brief(t) for t in docRows]))
+
+
+print("== 4. CAD: deviation, completion by a non-assignee checker, limit release ==")
+st, cad = call("POST", "/decision/api/cad/cases",
+               {"applicationRef": refB, "counterpartyName": cpB["legalName"], "cpType": "NEW"}, actor="cad.officer")
+cad = must(st, cad, "CAD initiate (deal B)")
+case_id = cad["cadCase"]["id"]
+items = cad["items"]
+check("non-vacuity: the CAD case opened with a checklist", len(items) >= 1, str(len(items)))
+cadRows = one(tasks_for("CadCase", refB), "CAD_DOCUMENTATION", f"CAD:{case_id}")
+check("opening the case created ONE cad.queue row (mirroredBy decision-service)",
+      len(cadRows) == 1 and cadRows[0].get("status") in OPEN and pl(cadRows[0]).get("mirroredBy") == DECISION_SVC,
+      str([brief(t) for t in cadRows]))
+cadRef = cadRows[0]["taskRef"]
+st, ass = call("POST", f"/workflow/api/tasks/{cadRef}/assign",
+               {"assignee": "cad.ops", "reason": "queue-truth: the checker is not the assignee"}, actor="credit.ops")
+check("the cad.queue supervisor reassigns the row to cad.ops (fixture)",
+      st == 200 and (ass or {}).get("assignee") == "cad.ops", f"{st} {ass}")
+for it in items[:-1]:
+    call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-QT"}, actor="cad.officer")
+last = items[-1]
+st, dev = call("POST", f"/decision/api/cad/items/{last['id']}/deviation",
+               {"type": "WAIVER", "reason": "queue-truth waiver"}, actor="cad.officer")
+dev = must(st, dev, "raise deviation")
+devRows = one(tasks_for("CadCase", refB), "CAD_DEVIATION_APPROVAL", f"DEV:{dev['id']}")
+check("the deviation opened ONE approval row", len(devRows) == 1 and devRows[0].get("status") in OPEN,
+      str([brief(t) for t in devRows]))
+must(*call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {"approve": True, "comment": "L1"},
+           actor="cad.l1")[:2], "deviation L1")
+check("an L1-approved deviation (L2 still owed) keeps its row open",
+      task(devRows[0]["taskRef"]).get("status") in OPEN, str(brief(task(devRows[0]["taskRef"]))))
+must(*call("POST", f"/decision/api/cad/deviations/{dev['id']}/decision", {"approve": True, "comment": "L2"},
+           actor="cad.l2")[:2], "deviation L2")
+devRow = task(devRows[0]["taskRef"])
+check("the L2-approved deviation's row is COMPLETED on behalf of the L2 approver (nothing ever closed it before)",
+      mirror_closed(devRow, DECISION_SVC, "cad.l2") and pl(devRow).get("domainAct") == "CAD_DEVIATION_APPROVED",
+      str(brief(devRow)))
+st, comp = call("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker")
+comp = must(st, comp, "CAD complete")
+check("cad.maker (a checker who complied nothing, NOT the assignee) completes the case",
+      comp["cadCase"]["status"] == "COMPLETED", str(comp.get("cadCase")))
+cadRow = task(cadRef)
+check("THE DEFECT: the CAD_DOCUMENTATION row is COMPLETED — system.decision-service on behalf of the checker",
+      mirror_closed(cadRow, DECISION_SVC, "cad.maker") and pl(cadRow).get("domainAct") == "CAD_COMPLETED"
+      and cadRow.get("assignee") == "cad.ops", str(brief(cadRow)))
+stagesB3 = {t["taskRef"]: t for t in tasks_for("WorkflowInstance", refB)}
+check("the deal's STAGE_DOCUMENTATION row is COMPLETED on the same act",
+      all(mirror_closed(stagesB3.get(t["taskRef"]), DECISION_SVC, "cad.maker") for t in docRows),
+      str([brief(stagesB3.get(t["taskRef"])) for t in docRows]))
+st, rel = call("POST", f"/decision/api/cad/cases/{case_id}/limit-release",
+               {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True, "comment": "ok"},
+               actor="cad.maker")
+check("limit release succeeds (LIMIT_RELEASED)", st == 200 and rel["cadCase"]["status"] == "LIMIT_RELEASED",
+      f"{st} {rel and rel.get('cadCase')}")
+check("limit release re-closes idempotently: still COMPLETED, exactly one COMPLETED event",
+      task(cadRef).get("status") == "COMPLETED"
+      and len([e for e in timeline(cadRef) if e.get("event") == "COMPLETED"]) == 1,
+      str([e.get("event") for e in timeline(cadRef)]))
+
+
+print("== 5. Notings: reject, CAD authorise and withdraw close the approval row ==")
+st, nts = call("GET", "/config/api/masters/NOTING_TYPE", actor="rm.user")
+have = {r.get("recordKey") for r in (nts or []) if r.get("status", "ACTIVE") == "ACTIVE"} if st == 200 else set()
+for key, payload in (("CAM_NOTE", {"routing": "FIXED_ROLE", "approverRole": "CREDIT_OFFICER", "cadRequired": False,
+                                   "fields": ["reviewPeriod", "summary"]}),
+                     ("DEFERRAL_WAIVER", {"routing": "FIXED_ROLE", "approverRole": "CREDIT_OFFICER",
+                                          "cadRequired": True, "fields": ["docRef", "reason"]})):
+    if key not in have:
+        st, rec = call("POST", "/config/api/masters/NOTING_TYPE", {"recordKey": key, "payload": payload},
+                       actor="master.maker")
+        rec = must(st, rec, f"seed NOTING_TYPE {key}")
+        must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="master.checker")[:2],
+             f"approve NOTING_TYPE {key}")
+
+
+def noting(ntype, title):
+    st, n = call("POST", "/decision/api/notings", {"notingType": ntype, "subjectType": "Application",
+                                                   "subjectRef": refA, "title": title}, actor="rm.user")
+    n = must(st, n, f"create {ntype}")
+    must(*call("POST", f"/decision/api/notings/{n['notingRef']}/submit", actor="rm.user")[:2], f"submit {ntype}")
+    rows = one(tasks_for("Noting", n["notingRef"]), "NOTING_APPROVAL", f"NTG:{n['notingRef']}")
+    check(f"{ntype}: submitting opened ONE NOTING_APPROVAL row", len(rows) == 1 and rows[0].get("status") in OPEN,
+          str([brief(t) for t in rows]))
+    return n["notingRef"], rows[0]["taskRef"] if rows else None
+
+
+nRej, tRej = noting("CAM_NOTE", "queue-truth reject")
+st, b = call("POST", f"/decision/api/notings/{nRej}/reject", {"reason": "queue-truth: not now"}, actor="credit.officer")
+check("noting rejected", st == 200 and (b or {}).get("status") == "REJECTED", f"{st} {b}")
+check("a REJECTED noting's row is COMPLETED on behalf of the rejecter (was: open for ever)",
+      mirror_closed(task(tRej), DECISION_SVC, "credit.officer")
+      and pl(task(tRej)).get("domainAct") == "NOTING_REJECTED", str(brief(task(tRej))))
+nCad, tCad = noting("DEFERRAL_WAIVER", "queue-truth CAD authorise")
+st, b = call("POST", f"/decision/api/notings/{nCad}/approve", {"note": "credit ok"}, actor="credit.officer")
+check("a CAD-required noting approves to PENDING_CAD", st == 200 and (b or {}).get("status") == "PENDING_CAD",
+      f"{st} {b}")
+check("PENDING_CAD keeps the row open (CAD authorisation still owed)", task(tCad).get("status") in OPEN,
+      str(brief(task(tCad))))
+st, b = call("POST", f"/decision/api/notings/{nCad}/cad-authorize", {"note": "docs perfected"}, actor="cad.maker")
+check("CAD authorises the noting", st == 200 and (b or {}).get("status") == "AUTHORIZED", f"{st} {b}")
+check("the AUTHORIZED noting's row is COMPLETED on behalf of the CAD authoriser (was: open for ever)",
+      mirror_closed(task(tCad), DECISION_SVC, "cad.maker"), str(brief(task(tCad))))
+nWd, tWd = noting("CAM_NOTE", "queue-truth withdraw")
+st, b = call("POST", f"/decision/api/notings/{nWd}/withdraw", actor="rm.user")
+check("the raiser withdraws the noting", st == 200 and (b or {}).get("status") == "WITHDRAWN", f"{st} {b}")
+check("a WITHDRAWN noting's row is WITHDRAWN (not COMPLETED) on behalf of the raiser",
+      mirror_closed(task(tWd), DECISION_SVC, "rm.user", status="WITHDRAWN"), str(brief(task(tWd))))
+
+
+print("== 6. A refusal is never silent ==")
+cpC, refC = new_deal("C", 30_000_000)
+# A row pre-squatted under the mirror's identity by somebody else, claiming another service as its owner.
+st, squat = call("POST", "/workflow/api/tasks", {
+    "subjectType": "Rating", "subjectRef": refC, "taskType": "RATING_APPROVAL", "queueKey": f"QT_SQUAT_{SUF}",
+    "dedupeKey": f"RATING:{refC}", "payload": {"mirroredBy": "system.origination-service"}}, actor="rm.user")
+squat = must(st, squat, "pre-squat the rating mirror identity")
+whoC, saC, st, confC = rate_and_confirm(refC, "C")
+check("the rating confirm itself succeeds — a queue refusal never touches the domain act",
+      st == 200 and (confC or {}).get("confirmed") is True, f"{st} {confC}")
+check("risk-service did NOT close a row another service owns (it stays open)",
+      task(squat["taskRef"]).get("status") in OPEN, str(brief(task(squat["taskRef"]))))
+fails = [e for e in subject_audit("risk", "QueueMirror", f"RATING:{refC}")
+         if e.get("eventType") == "QUEUE_MIRROR_CLOSE_FAILED"]
+check("THE SWALLOW: risk-service stamped QUEUE_MIRROR_CLOSE_FAILED on its own trail (REFUSED, 403, on behalf "
+      "of the confirmer)",
+      len(fails) == 1 and (fails[0].get("detail") or {}).get("outcome") == "REFUSED"
+      and (fails[0].get("detail") or {}).get("httpStatus") == 403
+      and (fails[0].get("detail") or {}).get("onBehalfOf") == whoC
+      and (fails[0].get("detail") or {}).get("principal") == RISK_SVC,
+      str([(e.get("eventType"), e.get("detail")) for e in fails]))
+
+
+print("== 7. Reconcile closes rows whose domain act already happened; touches no decision ==")
+# A stale rework row of deal A's decided approval (what a send-back leaves): legacy-shaped, no mirroredBy.
+st, stale = call("POST", "/workflow/api/tasks", {
+    "subjectType": "CreditDecision", "subjectRef": refA, "taskType": "CREDIT_DECISION_APPROVAL",
+    "queueKey": "approval.queue", "dedupeKey": f"{dkeyA}:rework:1", "payload": {"decisionId": decA["id"]}},
+    actor="credit.ops")
+stale = must(st, stale, "a stale rework row on a DECIDED decision")
+check("non-vacuity: the stale row is open beside a DECIDED decision", stale.get("status") in OPEN, str(brief(stale)))
+st, decA_before = call("GET", f"/decision/api/decisions/{refA}/history")
+st2, decB_before = call("GET", f"/decision/api/decisions/{refB}/history")
+st, b = call("POST", "/decision/api/queue-mirror/reconcile")
+check("reconcile needs a named actor (403)", st == 403, f"{st} {b}")
+st, rep = call("POST", "/decision/api/queue-mirror/reconcile", actor="credit.ops")
+check("reconcile runs (200) with no failures", st == 200 and isinstance(rep, dict) and rep.get("failures") == []
+      and rep.get("examined", 0) >= 4, f"{st} {rep}")
+staleRow = task(stale["taskRef"])
+check("reconcile closed the stale rework row on behalf of the recorded decider",
+      mirror_closed(staleRow, DECISION_SVC, "credit.officer"), str(brief(staleRow)))
+st, decA_after = call("GET", f"/decision/api/decisions/{refA}/history")
+st2, decB_after = call("GET", f"/decision/api/decisions/{refB}/history")
+check("INVARIANT: every decision record of both deals is byte-identical across reconcile",
+      canon(decA_before) == canon(decA_after) and canon(decB_before) == canon(decB_after), "")
+au = subject_audit("decision", "QueueMirror", "decision-service")
+check("reconcile is SYSTEM-audited with its requester",
+      any(e.get("eventType") == "QUEUE_MIRROR_RECONCILED" and e.get("actorType") == "SYSTEM"
+          and (e.get("detail") or {}).get("requestedBy") == "credit.ops" for e in au), str(au[-1:] if au else au))
+st, rep2 = call("POST", "/decision/api/queue-mirror/reconcile", actor="credit.ops")
+check("a second reconcile closes nothing new (idempotent)",
+      st == 200 and rep2.get("rowsClosed") == 0 and rep2.get("stageRowsClosed") == 0, f"{st} {rep2}")
+
+# THE HEADLINE, on whatever book this runs against: no approval-queue member holds an open approval row
+# for a decision that is already DECIDED, and no open STAGE_APPROVAL row belongs to a deal whose latest
+# decision is DECIDED.
+stale_dec, stale_stage = [], []
+for member in ("credit.officer", "credit.committee"):
+    st, ib = call("GET", f"/workflow/api/tasks/inbox?assignee={member}", actor=member)
+    for t in (ib or []) if st == 200 else []:
+        if t.get("taskType") == "CREDIT_DECISION_APPROVAL":
+            did = pl(t).get("decisionId")
+            st3, hist = call("GET", f"/decision/api/decisions/{q(t.get('subjectRef'))}/history")
+            d = next((x for x in (hist or []) if st3 == 200 and x.get("id") == did), None)
+            if d is not None and d.get("status") == "DECIDED":
+                stale_dec.append((member, t.get("taskRef"), t.get("dedupeKey")))
+        elif t.get("taskType") == "STAGE_APPROVAL":
+            st3, latest = call("GET", f"/decision/api/decisions/{q(t.get('subjectRef'))}")
+            if st3 == 200 and (latest or {}).get("status") == "DECIDED":
+                stale_stage.append((member, t.get("taskRef"), t.get("subjectRef")))
+check("QUEUE TRUTH: no approval-queue member holds an open CREDIT_DECISION_APPROVAL row for a DECIDED decision",
+      not stale_dec, str(stale_dec[:10]))
+check("QUEUE TRUTH: no open STAGE_APPROVAL row belongs to a deal whose latest decision is DECIDED",
+      not stale_stage, str(stale_stage[:10]))
+
+print(f"\n{PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)
