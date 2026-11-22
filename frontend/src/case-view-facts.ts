@@ -339,6 +339,9 @@ export function factsFromCaseView(ref: string, view: CaseView, deps: CaseViewDep
       releaseRequiredNodes: num(f.releaseRequiredNodes) ?? gap("releaseRequiredNodes: not stated by the release-status read"),
       awaitingRelease: num(f.awaitingRelease) ?? gap("awaitingRelease: not stated by the release-status read"),
       released: f.released === true, byStatus: counts(f.byStatus), releasedBy: arr(f.releasedBy).map(String),
+      // limit-service's release time, as the release-status read states it — absent (the hub then says "not
+      // stated") when the read did not return it, never null for "nothing released".
+      ...("releasedAt" in f && !limitsS.notStated.some((x) => x.startsWith("releasedAt:")) ? { releasedAt: f.releasedAt } : {}),
     };
     releaseRaw = rs;
     return {

@@ -558,6 +558,28 @@ const LISTED = {
   mer: (rows) => rows.filter((x) => MER_OPEN.has(up(x.status))),
 };
 const COUNTED = ["schedules", "collections", "ratingReviews", "drawdowns", "mer"];
+/**
+ * The fields of the raw rows the hubs and the next-action panel READ (hub-evidence, hub-release, DecisionBrief,
+ * hub-request, hub-monitoring, case-header proposedExposure / existingExposure, gate-consequence, rating-grades).
+ * A field the fan-out's row holds must be in the case view's row too: comparing only the fields both carry
+ * cannot see one the view leaves out, and a hub then reads it as "not stated" (or worse, as a default).
+ */
+const HUB_READS = {
+  summary: ["rating.id", "rating.finalGrade", "rating.modelGrade", "rating.confirmed", "rating.approvalStatus", "rating.requiredAuthority",
+    "rating.overridden", "rating.overriddenBy", "rating.scoreBreakdown.gradeSource", "rating.pdPackCode", "rating.pdPackVersion", "rating.lgdPackCode",
+    "rating.lgdPackVersion", "rating.scorecardPackCode", "rating.scorecardPackVersion", "rating.modelKey", "rating.modelVersion", "rating.calibrationSource",
+    "capital.rwa", "capital.capitalRequired", "capital.capitalPackCode", "capital.capitalPackVersion",
+    "pricing.raroc", "pricing.hurdleRaroc", "pricing.belowHurdle", "pricing.capitalCharge"],
+  decisionRow: ["id", "status", "outcome", "requiredAuthority", "decisionMode", "committeeMode", "quorumRequired", "committeeLabel", "approvalGateStageKey",
+    "routedBy", "routedExposure", "currency", "finalGrade", "decidedBy", "deciderRole", "decidedAt", "doaPackCode", "doaPackVersion", "ruleApplied",
+    "createdAt", "requireCoiAttestation", "deviations", "conditions", "routingBasis.currency", "routingBasis.matrixCurrency", "routingBasis.dealCurrency",
+    "routingBasis.facilityCount", "routingBasis.dealExposure", "routingBasis.dealExposureInDealCurrency", "routingBasis.note", "routingBasis.fxSnapshot",
+    "routingBasis.obligorAggregate", "routingBasis.routedOn", "routingBasis.routedExposure"],
+  release: ["totalNodes", "releaseRequiredNodes", "awaitingRelease", "released", "byStatus", "releasedBy", "releasedAt"],
+  round: ["approvals", "quorum", "satisfied"],
+  structure: ["structure.structureType", "valid"],
+};
+const holds = (row, p) => { let v = row; for (const k of p.split(".")) { if (!isObj(v) || !(k in v)) return false; v = v[k]; } return true; };
 const FACT_KEYS = ["deal", "decision", "summary", "validity", "tasks", "envelope", "structure", "counterparty", "documents", "analysis", "proposals",
   "commentary", "pricingExceptions", "round", "scoringApproval", "cad", "release", "drawdowns", "perfection", "cpGates", "covenants", "schedules",
   "mer", "collections", "ratingReviews"];
@@ -602,6 +624,8 @@ function compareDeal(label, fan, cv) {
     const out = [];
     common(a, b, "", new Set(), out);
     t(`${label}: raw ${k} row — every field both paths carry is equal`, out.length === 0, out.join("; "));
+    const missing = (HUB_READS[k] ?? []).filter((p) => holds(a, p) && !holds(b, p));
+    t(`${label}: raw ${k} row — every field a hub reads that the fan-out's row holds, the case view's row holds too`, missing.length === 0, missing.join(", "));
   }
   // What the rules derive from them.
   const sf = fan.state, sc = R.deriveCase(C);

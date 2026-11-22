@@ -61,6 +61,11 @@
       "case-view-facts.ts",
       "requestedBy: str(l.requestedBy), authorizedBy: str(l.authorizedBy), milestoneSequence: num(l.milestoneSequence),",
       "mapper: the latest drawdown's authoriser and PF milestone are the drawdown row's"
+    ],
+    [
+      "case-view-facts.ts",
+      "...(\"releasedAt\" in f && !limitsS.notStated.some((x) => x.startsWith(\"releasedAt:\")) ? { releasedAt: f.releasedAt } : {}),",
+      "mapper: the raw release row carries limit-service's release time the view quotes (absent only when the read did not return it)"
     ]
   ],
   "banned": [
