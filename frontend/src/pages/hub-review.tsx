@@ -1,15 +1,22 @@
 /**
- * hub-review — the Review & sanction hub's stage summary (docs/CASE-NAV-PLAN.md §6.3).
+ * hub-review — the Review & sanction hub's stage summary (docs/CASE-NAV-PLAN.md §6.3; unit U3
+ * case-nav-hubs-pre-sanction). Default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }.
  *
- * STUB handed over by the foundation (U1) to U3 `case-nav-hubs-pre-sanction`, with the final signature:
- * default export, props StageSummaryProps { reference, deal, cs, viewer, inScope }. Until U3 fills it, it
- * renders the stage's status and detail quoted from the case rules — and, out of scope (§4), ONE Notice.
- * U3 owns this file and the new DecisionBrief.tsx (request as routed, what changed, key risks, deviations,
- * conditions, the routing record, memo links). It never writes (lint nba-no-write).
+ * The decision surface comes before the memo (plan §0 goal 6): the summary IS the Decision brief
+ * (pages/DecisionBrief.tsx) — the request as routed, what changed, key risks, deviations, conditions, the
+ * routing record and the memo links — each quoted from its record. Its hub-only reads (the decision history,
+ * the committee votes, the covenants) live in the brief. Out of scope (§4) it is ONE Notice. It never writes
+ * (lint nba-no-write).
  */
 import type { StageSummaryProps } from "../case-state";
 import { StageSummaryPlaceholder } from "../case-frame";
+import { DecisionBrief } from "./DecisionBrief";
 
-export default function ReviewSummary({ cs, inScope }: StageSummaryProps) {
-  return <StageSummaryPlaceholder stage="review" cs={cs} inScope={inScope} />;
+export default function ReviewSummary({ reference, cs, inScope }: StageSummaryProps) {
+  if (!inScope) return <StageSummaryPlaceholder stage="review" cs={cs} inScope={false} />;
+  return (
+    <div className="stack" data-stage-summary="review">
+      <DecisionBrief reference={reference} cs={cs} />
+    </div>
+  );
 }
