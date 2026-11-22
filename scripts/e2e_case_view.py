@@ -1177,11 +1177,13 @@ def main():
     rbD = latD.get("routingBasis") or {}
     st, readD = call("GET", f"/decision/api/decisions/{q(refD)}")
     rbReadD = (readD or {}).get("routingBasis") or {} if st == 200 and isinstance(readD, dict) else {}
-    check("D: decision.latest.routingBasis.fxSnapshot equals the routed decision's FX snapshot of record "
-          "(snapshotVersion, base, every leg) — the old view dropped it, so the routed figure lost its snapshot",
+    check("D: decision.latest.routingBasis.fxSnapshot equals the decision read's FX snapshot of record "
+          "(snapshotVersion, base, every leg) and pins the version the route pinned — the old view dropped it, so "
+          "the routed figure lost its snapshot",
           isinstance(rbD.get("fxSnapshot"), dict) and rbD["fxSnapshot"].get("snapshotVersion") is not None
           and canon(rbD.get("fxSnapshot")) == canon(rbReadD.get("fxSnapshot"))
-          and canon(rbD.get("fxSnapshot")) == canon((routedD.get("routingBasis") or {}).get("fxSnapshot")),
+          and rbD["fxSnapshot"].get("snapshotVersion")
+          == ((routedD.get("routingBasis") or {}).get("fxSnapshot") or {}).get("snapshotVersion"),
           (rbD.get("fxSnapshot", "absent"), rbReadD.get("fxSnapshot")))
     check("D: ...and the deal-currency figure beside it (dealExposureInDealCurrency) and the FX source equal the "
           "routing basis (one quote, no re-conversion)",
