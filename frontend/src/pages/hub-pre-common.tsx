@@ -11,10 +11,10 @@
  *  - A field a read does not return is NOT STATED, naming what was not read — never inferred.
  *  - Nothing here writes (lint nba-no-write covers pages/hub-*.tsx): its only controls are links.
  */
-import { type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import "./hub-pre.css";
 import { fmt } from "../api";
-import { caseKey, maybe, useBump, useRead, type CaseFigure, type CaseRead } from "../case-header";
+import { caseKey, maybe, shared, useBump, type CaseFigure, type CaseRead } from "../case-header";
 import { STAGE_LABELS, STAGE_TONE, type Fact } from "../case-rules";
 import type { CaseStateResult } from "../case-state";
 import type { StageKey } from "../screens";
@@ -34,11 +34,45 @@ export function dealVersion(cs: CaseStateResult, deal: any): string | undefined 
 }
 
 /**
- * A hub-only read under the shared case key. `on` false reads nothing. The read's 404 is null ("none yet").
+ * The settled answer of each hub-only read, by subject (`<kind>|<ref>`), with the full case key it answered.
+ * A hub remounts on every stage or tab change while the shell's case state does not, so without this a hub
+ * would re-read its rows each time it is opened. An answer is reused only for the SAME key — the same deal
+ * status and the same re-read counter — so any useAction write (invalidateCaseHeader) or a moved deal status
+ * reads afresh, exactly when the case state does. A failure is never kept: the next mount retries.
+ */
+const settledReads = new Map<string, { key: string; data: unknown }>();
+
+/**
+ * A hub-only read under the shared case key (`<kind>|<ref>|<deal status>|<bump>`): de-duplicated with the
+ * case state's and the header's read of the same kind (case-header `shared`, 5 s), reused across hub
+ * remounts for the same key, and re-read on invalidateCaseHeader(ref). `on` false reads nothing. A 404 is
+ * null ("none yet"); any other failure is `error` (the caller renders a DegradedNotice). While a re-read of
+ * the same subject is in flight the previous answer stays on screen (as case-header useRead does).
  */
 export function useHubRead<T>(kind: string, ref: string, version: string | undefined, on: boolean, fn: () => Promise<T>): CaseRead<T | null> {
   const bump = useBump(on ? ref : undefined);
-  return useRead<T | null>(on ? caseKey(kind, ref, version, bump) : null, on ? `${kind}|${ref}` : null, () => maybe(fn()));
+  const key = on ? caseKey(kind, ref, version, bump) : null;
+  const subject = `${kind}|${ref}`;
+  const [failure, setFailure] = useState<{ key: string; error: string } | null>(null);
+  const [, settle] = useState(0);
+  const hit = key ? settledReads.get(subject) : undefined;
+  const fresh = !!hit && hit.key === key;
+  useEffect(() => {
+    if (!key || fresh) return;
+    let alive = true;
+    shared(key, () => maybe(fn())).then(
+      (data) => { settledReads.set(subject, { key, data }); if (alive) { setFailure(null); settle((n) => n + 1); } },
+      (e: any) => { if (alive) setFailure({ key, error: String(e?.message ?? e ?? "read failed") }); },
+    );
+    return () => { alive = false; };
+    // fn is a fresh closure each render; the key names the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, fresh]);
+  if (!key) return { data: null, error: null, loading: false };
+  if (fresh) return { data: hit!.data as T | null, error: null, loading: false };
+  if (failure && failure.key === key) return { data: null, error: failure.error, loading: false };
+  // In flight: keep the previous answer of this subject (a re-read), else loading.
+  return hit ? { data: hit.data as T | null, error: null, loading: false } : { data: null, error: null, loading: true };
 }
 
 /**
